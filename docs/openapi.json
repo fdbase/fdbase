@@ -341,6 +341,52 @@
         ],
         "type": "object"
       },
+      "ASRPluginSpeakerMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_name": {
+            "type": "string"
+          },
+          "candidate_similarity": {
+            "format": "double",
+            "type": "number"
+          },
+          "candidate_voiceprint_id": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "similarity": {
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "type": "string"
+          },
+          "speaking_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "voiceprint_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "matched"
+        ],
+        "type": "object"
+      },
       "ASRStatus": {
         "additionalProperties": false,
         "properties": {
@@ -1828,6 +1874,113 @@
           "digest",
           "published_at"
         ],
+        "type": "object"
+      },
+      "ApplyEvolutionPair": {
+        "additionalProperties": false,
+        "properties": {
+          "match_mode": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "wrong_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "wrong_text",
+          "right_text"
+        ],
+        "type": "object"
+      },
+      "ApplyEvolutionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyEvolutionResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rejected_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "applied_count",
+          "rejected_count",
+          "terms"
+        ],
+        "type": "object"
+      },
+      "ApplyGlossaryEvolutionBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyGlossaryEvolutionBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edited_text": {
+            "type": "string"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ApplyEvolutionPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "raw_text": {
+            "type": "string"
+          },
+          "reject": {
+            "type": "boolean"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ApplyUpdateInputBody": {
@@ -5470,6 +5623,102 @@
         ],
         "type": "object"
       },
+      "ClaimMeetingSpeakerBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ClaimMeetingSpeakerBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "display_name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "embedding_192d": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "me",
+              "contact"
+            ],
+            "type": "string"
+          },
+          "save_voiceprint": {
+            "type": "boolean"
+          },
+          "source_tag": {
+            "type": "string"
+          },
+          "speaker_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker_id",
+          "display_name"
+        ],
+        "type": "object"
+      },
+      "ClaimSpeakerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ClaimSpeakerResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "meeting": {
+            "$ref": "#/components/schemas/Meeting"
+          },
+          "reprocessed_via_plugin": {
+            "type": "boolean"
+          },
+          "voiceprint": {
+            "$ref": "#/components/schemas/SpeakerVoiceprint"
+          }
+        },
+        "required": [
+          "meeting",
+          "reprocessed_via_plugin",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
       "ClusterStatusOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8260,6 +8509,60 @@
           "slug",
           "name"
         ],
+        "type": "object"
+      },
+      "CreateGlossaryTermBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateGlossaryTermBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "",
+              "hotword",
+              "correction"
+            ],
+            "type": "string"
+          },
+          "match_mode": {
+            "enum": [
+              "",
+              "literal",
+              "ignorecase",
+              "regex"
+            ],
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "weight": {
+            "format": "double",
+            "type": "number"
+          },
+          "wrong_pattern": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "CreateMCPServerBodyInputBody": {
@@ -12007,6 +12310,81 @@
         ],
         "type": "object"
       },
+      "EnrollVoiceprintBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/EnrollVoiceprintBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "audio_file_id": {
+            "type": "string"
+          },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "embedding_192d": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "embedding_model_id": {
+            "type": "string"
+          },
+          "end_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "me",
+              "contact"
+            ],
+            "type": "string"
+          },
+          "source_tag": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "start_sec": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "type": "object"
+      },
       "EntrySnapshot": {
         "additionalProperties": false,
         "properties": {
@@ -12356,6 +12734,66 @@
         },
         "required": [
           "uri"
+        ],
+        "type": "object"
+      },
+      "EvolutionCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "occurrences": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pinyin_match": {
+            "type": "boolean"
+          },
+          "pinyin_near": {
+            "type": "boolean"
+          },
+          "reviewed_by": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wrong_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "wrong_text",
+          "right_text",
+          "occurrences",
+          "pinyin_match",
+          "pinyin_near",
+          "status",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -14580,6 +15018,78 @@
           "counts",
           "groups",
           "items"
+        ],
+        "type": "object"
+      },
+      "GlossaryTerm": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/GlossaryTerm.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hits": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "match_mode": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "weight": {
+            "format": "double",
+            "type": "number"
+          },
+          "wrong_pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "kind",
+          "match_mode",
+          "weight",
+          "hits",
+          "enabled",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -18523,6 +19033,42 @@
         ],
         "type": "object"
       },
+      "ListGlossaryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListGlossaryOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/EvolutionCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListKnowledgeGapsResult": {
         "additionalProperties": false,
         "properties": {
@@ -19515,6 +20061,37 @@
           }
         },
         "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListVoiceprintsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListVoiceprintsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerVoiceprint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "policy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
           "items"
         ],
         "type": "object"
@@ -20697,6 +21274,12 @@
           },
           "space_slug": {
             "type": "string"
+          },
+          "speaker_matches": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ASRPluginSpeakerMatch"
+            },
+            "type": "object"
           },
           "speakers": {
             "items": {
@@ -29751,6 +30334,87 @@
         ],
         "type": "object"
       },
+      "SpeakerVoiceprint": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpeakerVoiceprint.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "centroid_dim": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "consent_source": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "embedding_model_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "prototype_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "display_name",
+          "role",
+          "aliases",
+          "embedding_model_id",
+          "centroid_dim",
+          "prototype_count",
+          "auto_update",
+          "consent_source",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "Spec": {
         "additionalProperties": false,
         "properties": {
@@ -33956,6 +34620,33 @@
         },
         "type": "object"
       },
+      "UpdateVoiceprintPolicyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateVoiceprintPolicyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "policy": {
+            "description": "Tenant voiceprint governance policy",
+            "enum": [
+              "disabled",
+              "personal_only",
+              "org_opt_in"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
       "UpdateWorkflowInput": {
         "additionalProperties": false,
         "properties": {
@@ -35216,6 +35907,38 @@
           "name",
           "kind",
           "reason"
+        ],
+        "type": "object"
+      },
+      "VoiceprintPolicyState": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/VoiceprintPolicyState.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_id",
+          "policy"
         ],
         "type": "object"
       },
@@ -47056,6 +47779,143 @@
         ]
       }
     },
+    "/api/v1/meetings/glossary": {
+      "get": {
+        "operationId": "list-meetings-glossary",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListGlossaryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List tenant/space ASR hotwords, correction rules, and pending evolution candidates",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "create-meetings-glossary-term",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGlossaryTermBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryTerm"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an ASR hotword or exact/regex correction rule for the organization or space",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/glossary/evolve/apply": {
+      "post": {
+        "operationId": "apply-meetings-glossary-evolution",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyGlossaryEvolutionBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyEvolutionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve/apply pending ASR evolution candidates or diff pairs into the tenant glossary",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
     "/api/v1/meetings/recipes/run": {
       "post": {
         "operationId": "run-meeting-recipe",
@@ -47092,6 +47952,187 @@
           }
         },
         "summary": "Run a cross-meeting extraction recipe to synthesize action items and table rows",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints": {
+      "get": {
+        "operationId": "list-meetings-voiceprints",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListVoiceprintsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List speaker voiceprint profiles visible under the tenant voiceprint policy",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "enroll-meetings-voiceprint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollVoiceprintBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerVoiceprint"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Explicitly enroll a speaker voiceprint (direct 192d embedding or audio extraction via ext-local-asr)",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints/policy": {
+      "get": {
+        "operationId": "get-meetings-voiceprint-policy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintPolicyState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get tenant-level voiceprint governance policy (disabled | personal_only | org_opt_in)",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "put": {
+        "operationId": "update-meetings-voiceprint-policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVoiceprintPolicyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintPolicyState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update tenant-level voiceprint governance policy with immutable audit logging (owner/admin only)",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints/{id}": {
+      "delete": {
+        "operationId": "delete-meetings-voiceprint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Physically hard-delete a speaker voiceprint and all prototypes (Right to Erasure + audit_logs)",
         "tags": [
           "Meetings"
         ]
@@ -47839,6 +48880,57 @@
           }
         },
         "summary": "Get per-speaker duration, turn count, word count, and speaking share within one meeting",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/speakers/claim": {
+      "post": {
+        "operationId": "claim-meeting-speaker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimMeetingSpeakerBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimSpeakerResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Claim a speaker in a meeting, optionally save their voiceprint prototype, and run 0-GPU asr.reprocess to refresh transcript \u0026 search_tokens",
         "tags": [
           "Meetings"
         ]

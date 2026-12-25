@@ -114,13 +114,14 @@ func TestConnectorsAPI_WebhookCDC_AutoL1_AndConflicts(t *testing.T) {
 		t.Fatalf("connectors.Migrate: %v", err)
 	}
 	svc := modconnectors.NewService(modconnectors.ServiceConfig{
-		Pool:         tk.Pool,
-		DirectPool:   tk.Pool,
-		Vault:        tk.Vault,
-		EventBus:     tk.EventBus,
-		Approvals:    tk.Approvals,
-		Wire:         hub,
-		NetsecPolicy: netsec.Policy{},
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EventBus:      tk.EventBus,
+		Approvals:     tk.Approvals,
+		Wire:          hub,
+		NetsecPolicy:  netsec.Policy{},
+		EnableMockERP: true,
 	})
 	handler.Auth = tk.Auth
 	handler.Store = tk.Store

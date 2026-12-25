@@ -317,8 +317,11 @@ type Meeting struct {
 	EnhancedMD       string              `json:"enhanced_md"`
 	SummaryJSON      SummaryData         `json:"summary_json"`
 	ActionItems      []ActionItem        `json:"action_items"`
-	Segments         []TranscriptSegment `json:"segments"`
-	Speakers         []SpeakerStat       `json:"speakers"`
+	Segments         []TranscriptSegment              `json:"segments"`
+	RawSegments      []ASRPluginSegment               `json:"-"`
+	SpeakerCentroids map[string][]float32             `json:"-"`
+	SpeakerMatches   map[string]ASRPluginSpeakerMatch `json:"speaker_matches,omitempty"`
+	Speakers         []SpeakerStat                    `json:"speakers"`
 	Chapters         []Chapter           `json:"chapters"`
 	Keywords         []Keyword           `json:"keywords"`
 	Attachments      []Attachment        `json:"attachments"`

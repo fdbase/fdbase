@@ -34,15 +34,16 @@ func setupConnectorsService(t *testing.T, tk *testkernel.TestKernel, pol netsec.
 		t.Fatalf("connectors.Migrate: %v", err)
 	}
 	return connectors.NewService(connectors.ServiceConfig{
-		Pool:         tk.Pool,
-		DirectPool:   tk.Pool,
-		Vault:        tk.Vault,
-		EventBus:     tk.EventBus,
-		Approvals:    tk.Approvals,
-		Wire:         wireDisp,
-		NetsecPolicy: pol,
-		RetryBase:    10 * time.Millisecond,
-		RetryMax:     50 * time.Millisecond,
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EventBus:      tk.EventBus,
+		Approvals:     tk.Approvals,
+		Wire:          wireDisp,
+		NetsecPolicy:  pol,
+		RetryBase:     10 * time.Millisecond,
+		RetryMax:      50 * time.Millisecond,
+		EnableMockERP: true,
 	})
 }
 
@@ -1013,11 +1014,12 @@ func TestConnectors_CordisPlugin_CapabilityTokens_AndLIFOUnloadCleanup(t *testin
 	plugin := connectors.NewPlugin(connectors.PluginConfig{
 		DisableSchedulers: true,
 		ServiceConfig: connectors.ServiceConfig{
-			Pool:       tk.Pool,
-			DirectPool: tk.Pool,
-			Vault:      tk.Vault,
-			EventBus:   tk.EventBus,
-			Approvals:  tk.Approvals,
+			Pool:          tk.Pool,
+			DirectPool:    tk.Pool,
+			Vault:         tk.Vault,
+			EventBus:      tk.EventBus,
+			Approvals:     tk.Approvals,
+			EnableMockERP: true,
 		},
 	})
 	tk.MountPlugin(t, plugin)
@@ -1102,11 +1104,12 @@ func TestConnectors_PG17JobPool_AsyncSyncJob(t *testing.T) {
 		t.Fatalf("NewWorkerPool: %v", err)
 	}
 	svc := connectors.NewService(connectors.ServiceConfig{
-		Pool:      tk.Pool,
-		Vault:     tk.Vault,
-		EventBus:  tk.EventBus,
-		Approvals: tk.Approvals,
-		JobPool:   wp,
+		Pool:          tk.Pool,
+		Vault:         tk.Vault,
+		EventBus:      tk.EventBus,
+		Approvals:     tk.Approvals,
+		JobPool:       wp,
+		EnableMockERP: true,
 	})
 	svc.RegisterJobHandlers(wp)
 	if err := wp.Start(ctx); err != nil {

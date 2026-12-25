@@ -291,6 +291,20 @@ func ClassifyOfficialPlugins(entries []PluginSummaryEntry) (official []string, t
 	return official, thirdParty
 }
 
+// StopCtx adapts Stop to context-taking shutdown cleanup hooks.
+func (s *DiagnosticsService) StopCtx(context.Context) { s.Stop() }
+
+// StartDiagnosticsServiceBestEffort constructs and starts DiagnosticsService, logging on non-fatal init error.
+func StartDiagnosticsServiceBestEffort(ctx context.Context, cfg config.Config, sb *SupportBundleService) *DiagnosticsService {
+	svc, err := NewDiagnosticsServiceFromConfig(cfg, sb, nil)
+	if err != nil {
+		slog.Warn("failed to initialize diagnostics service; continuing without diagnostics", "error", err)
+		return nil
+	}
+	svc.Start(ctx)
+	return svc
+}
+
 // NewDiagnosticsServiceFromConfig constructs DiagnosticsService directly from app config.
 func NewDiagnosticsServiceFromConfig(cfg config.Config, sb *SupportBundleService, plugins OfficialPluginsProvider) (*DiagnosticsService, error) {
 	return NewDiagnosticsService(DiagnosticsConfig{

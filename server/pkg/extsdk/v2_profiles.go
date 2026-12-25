@@ -103,7 +103,18 @@ const (
 	ProfileFDE        ProfileName = "fde"
 	ProfileWorkspace  ProfileName = "workspace"
 	ProfileEnterprise ProfileName = "enterprise"
+
+	// DefaultProfileName is the canonical default profile when PatchConfig.Profile is empty.
+	DefaultProfileName ProfileName = ProfileFDE
 )
+
+var builtinProfileOrder = [...]ProfileName{
+	ProfileMinimal,
+	ProfileBase,
+	ProfileFDE,
+	ProfileWorkspace,
+	ProfileEnterprise,
+}
 
 // ProfileConfig declares the default plugin set and PG capabilities for a named profile.
 type ProfileConfig struct {
@@ -143,22 +154,21 @@ func (p PatchConfig) Validate() error {
 	return nil
 }
 
-// BuiltinProfiles returns the canonical minimal, workspace, and enterprise profiles.
+// BuiltinProfiles returns all 5 canonical FDBase assembly profiles
+// (`minimal`, `base`, `fde`, `workspace`, `enterprise`), sourced from DefaultProfile SSOT.
 func BuiltinProfiles() map[ProfileName]ProfileConfig {
-	pMin, _ := DefaultProfile(ProfileMinimal)
-	pWS, _ := DefaultProfile(ProfileWorkspace)
-	pEnt, _ := DefaultProfile(ProfileEnterprise)
-	return map[ProfileName]ProfileConfig{
-		ProfileMinimal:    pMin,
-		ProfileWorkspace:  pWS,
-		ProfileEnterprise: pEnt,
+	out := make(map[ProfileName]ProfileConfig, len(builtinProfileOrder))
+	for _, name := range builtinProfileOrder {
+		cfg, _ := DefaultProfile(name)
+		out[name] = cfg
 	}
+	return out
 }
 
 // DefaultProfile is the single source of truth for all 5 FDBase assembly profiles:
 //   - minimal:    Layer 1+2 security microkernel only (0 Layer 3 plugins)
 //   - base:       Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio)
-//   - fde:        Base + Workflows + GitKB + optional Refinery/RAG (Fit-Out ready, zero office UI)
+//   - fde:        Base + Workflows + GitKB + KB Connectors + optional Refinery/RAG (Fit-Out ready, zero office UI)
 //   - workspace:  Polymorphic knowledge & collaboration suite (VFS, Tables, Conversations, Projects,
 //                 Collab, Channels, Samples, Ontology + optional Git/Meetings/Calendar/Refinery/RAG)
 //   - enterprise: Full built-in platform (all 17 built-in modules + optional Refinery/RAG)
@@ -190,7 +200,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	case ProfileFDE:
 		return ProfileConfig{
 			Name:        ProfileFDE,
-			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, Fit-Out runtime, and optional Refinery/RAG.",
+			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, KB Connectors, Fit-Out runtime, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-ontology",
 				"ext-connectors",
@@ -200,6 +210,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-devstudio",
 				"ext-workflows",
 				"ext-git",
+				"ext-kb-connectors",
 			},
 			OptionalPlugins: []string{
 				"ext-refinery",
@@ -273,7 +284,7 @@ func ResolveEffectivePlugins(patch PatchConfig) ([]string, error) {
 	}
 	profileName := patch.Profile
 	if profileName == "" {
-		profileName = ProfileWorkspace
+		profileName = DefaultProfileName
 	}
 	prof, ok := DefaultProfile(profileName)
 	if !ok {

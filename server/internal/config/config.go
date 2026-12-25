@@ -202,21 +202,21 @@ var StandardDataDirs = []string{
 
 // Config holds runtime configuration for the FDBase control plane (fdbased).
 type Config struct {
-	Port              string
-	DataDir           string
-	WebDistDir        string
-	PiBin             string
-	DatabaseURL       string
-	DatabaseDirectURL string
-	PublicURL         string
-	GatewayURL        string
-	SetupToken        string
-	TrustedProxies    []string
-	MasterKey         string
-	MasterKeyPrev     string
-	HostMemoryLimitMB int
-	AgentUID              int
-	AgentGID              int
+	Port                   string
+	DataDir                string
+	WebDistDir             string
+	PiBin                  string
+	DatabaseURL            string
+	DatabaseDirectURL      string
+	PublicURL              string
+	GatewayURL             string
+	SetupToken             string
+	TrustedProxies         []string
+	MasterKey              string
+	MasterKeyPrev          string
+	HostMemoryLimitMB      int
+	AgentUID               int
+	AgentGID               int
 	AgentSupervisorSocket  string
 	RequireDualUID         *bool // nil = auto (true in production deploy modes, false in local binary dev)
 	PluginLocalExecEnabled *bool // nil = auto (false in kubernetes/helm pure-container modes, true otherwise)
@@ -224,6 +224,9 @@ type Config struct {
 	// Model gateway outbound SSRF policy: allows non-local providers to reach RFC1918/ULA/Tailnet
 	// private LAN gateways when explicitly enabled (FDBASE_GATEWAY_ALLOW_PRIVATE_LAN, default false).
 	GatewayAllowPrivateLAN bool
+	// ConnectorsEnableMockERP explicitly opts in to registering the dev/test MockERPDriver
+	// in mod-connectors (FDBASE_CONNECTORS_ENABLE_MOCK_ERP, default false — fail-closed in production).
+	ConnectorsEnableMockERP bool
 	// Extra allowlisted ACP CLI binaries (comma-separated, FDBASE_ACP_ALLOWED_BINS).
 	ACPAllowedBins []string
 	// Optional remote catalog JSON refresh URL (FDBASE_CATALOG_REFRESH_URL).
@@ -303,71 +306,72 @@ func Load() Config {
 	}
 
 	return Config{
-		Port:                   envFirstOrDefault("8080", "FDBASE_PORT"),
-		DataDir:                dataDir,
-		WebDistDir:             envFirstOrDefault("../web/dist", "FDBASE_WEB_DIST_DIR"),
-		PiBin:                  envFirstOrDefault("pi", "FDBASE_PI_BIN"),
-		DatabaseURL:            dbURL,
-		DatabaseDirectURL:      dbDirectURL,
-		PublicURL:              envFirstOrDefault("http://localhost:8080", "FDBASE_PUBLIC_URL"),
-		GatewayURL:             envFirstNonEmpty("FDBASE_GATEWAY_URL"),
-		SetupToken:             envFirstNonEmpty("FDBASE_SETUP_TOKEN", "FDBASE_BOOTSTRAP_TOKEN"),
-		TrustedProxies:         envCSVFirst("FDBASE_TRUSTED_PROXIES"),
-		MasterKey:              envFirstNonEmpty("FDBASE_MASTER_KEY"),
-		MasterKeyPrev:          envFirstNonEmpty("FDBASE_MASTER_KEY_PREV"),
-		HostMemoryLimitMB:      envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB"),
-		AgentUID:               envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
-		AgentGID:               envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
-		AgentSupervisorSocket:  envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
-		RequireDualUID:         envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
-		PluginLocalExecEnabled: envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
-		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
-		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
-		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
-		NodeID:                 envFirstOrDefault(defaultNodeID, "FDBASE_NODE_ID"),
-		NodePeerURL:            envFirstNonEmpty("FDBASE_NODE_PEER_URL"),
-		ClusterPeers:           envFirstNonEmpty("FDBASE_CLUSTER_PEERS"),
-		ClusterSecret:          envFirstNonEmpty("FDBASE_CLUSTER_SECRET"),
-		ClusterChannel:         envFirstOrDefault("fdbase_ctrl", "FDBASE_CLUSTER_CHANNEL"),
-		RuntimeDriver:          strings.ToLower(envFirstOrDefault("process", "FDBASE_RUNTIME_DRIVER")),
-		RunnerImage:            envFirstOrDefault("fdbase-runner:latest", "FDBASE_RUNNER_IMAGE"),
-		RunnerBinary:           envFirstOrDefault("docker", "FDBASE_RUNNER_BINARY"),
-		RunnerNetwork:          envFirstOrDefault("none", "FDBASE_RUNNER_NETWORK"),
-		RunnerMemoryLimitMB:    envIntOrDefaultFirst(512, 64, "FDBASE_RUNNER_MEMORY_MB"),
-		RunnerPIDsLimit:        envIntOrDefaultFirst(128, 16, "FDBASE_RUNNER_PIDS_LIMIT"),
-		RunnerCPUs:             envFloatOrDefaultFirst(1.0, 0.1, "FDBASE_RUNNER_CPUS"),
-		RunnerOCIRuntime:       envFirstNonEmpty("FDBASE_RUNNER_OCI_RUNTIME"),
-		RefineryURL:            envFirstNonEmpty("FDBASE_REFINERY_URL"),
-		RefineryAPIKey:         envFirstNonEmpty("FDBASE_REFINERY_API_KEY"),
-		RefineryEngine:         strings.ToLower(envFirstOrDefault("auto", "FDBASE_REFINERY_ENGINE")),
-		ASRURL:                 envFirstNonEmpty("FDBASE_ASR_URL"),
-		ASRAPIKey:              envFirstNonEmpty("FDBASE_ASR_API_KEY"),
-		ASRModel:               envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL"),
-		AppsDir:                envFirstNonEmpty("FDBASE_APPS_DIR"),
-		BackupsDir:             envFirstNonEmpty("FDBASE_BACKUPS_DIR"),
-		DeployMode:             DetectDeployMode(),
-		OfflineMode:            envBoolOrDefaultFirst(false, "FDBASE_OFFLINE_MODE"),
-		UpdateCheckEnabled:     envBoolOrDefaultFirst(true, "FDBASE_UPDATE_CHECK_ENABLED"),
-		UpdateManifestURL:      envFirstOrDefault(DefaultUpdateManifestURL, "FDBASE_UPDATE_MANIFEST_URL"),
-		UpdateMirrorURL:        envFirstNonEmpty("FDBASE_UPDATE_MIRROR_URL"),
-		UpdateChannel:          normalizeUpdateChannel(envFirstOrDefault(DefaultUpdateChannel, "FDBASE_UPDATE_CHANNEL")),
-		ExternalDBBackup:       envBoolOrDefaultFirst(false, "FDBASE_EXTERNAL_DB_BACKUP"),
-		UpdaterSocketPath:      envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
-		TelemetryEnabled:       envOptionalBoolFirst("FDBASE_TELEMETRY_ENABLED"),
-		CrashReportEnabled:     envOptionalBoolFirst("FDBASE_CRASH_REPORT_ENABLED"),
-		IngestURL:              envFirstOrDefault(DefaultIngestURL, "FDBASE_INGEST_URL"),
-		Profile:                NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
-		PatchFile:              envFirstNonEmpty("FDBASE_PATCH_FILE"),
-		StorageBackend:         NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),
-		S3Endpoint:             envFirstNonEmpty("FDBASE_S3_ENDPOINT"),
-		S3PublicEndpoint:       envFirstNonEmpty("FDBASE_S3_PUBLIC_ENDPOINT"),
-		S3Region:               envFirstOrDefault("us-east-1", "FDBASE_S3_REGION"),
-		S3Bucket:               envFirstOrDefault("fdbase", "FDBASE_S3_BUCKET"),
-		S3Prefix:               envFirstNonEmpty("FDBASE_S3_PREFIX"),
-		S3AccessKeyID:          envFirstNonEmpty("FDBASE_S3_ACCESS_KEY", "FDBASE_S3_ACCESS_KEY_ID"),
-		S3SecretAccessKey:      envFirstNonEmpty("FDBASE_S3_SECRET_KEY", "FDBASE_S3_SECRET_ACCESS_KEY"),
-		S3UsePathStyle:         envBoolOrDefaultFirst(true, "FDBASE_S3_USE_PATH_STYLE"),
-		S3AllowPrivateLAN:      envBoolOrDefaultFirst(false, "FDBASE_S3_ALLOW_PRIVATE_LAN"),
+		Port:                    envFirstOrDefault("8080", "FDBASE_PORT"),
+		DataDir:                 dataDir,
+		WebDistDir:              envFirstOrDefault("../web/dist", "FDBASE_WEB_DIST_DIR"),
+		PiBin:                   envFirstOrDefault("pi", "FDBASE_PI_BIN"),
+		DatabaseURL:             dbURL,
+		DatabaseDirectURL:       dbDirectURL,
+		PublicURL:               envFirstOrDefault("http://localhost:8080", "FDBASE_PUBLIC_URL"),
+		GatewayURL:              envFirstNonEmpty("FDBASE_GATEWAY_URL"),
+		SetupToken:              envFirstNonEmpty("FDBASE_SETUP_TOKEN", "FDBASE_BOOTSTRAP_TOKEN"),
+		TrustedProxies:          envCSVFirst("FDBASE_TRUSTED_PROXIES"),
+		MasterKey:               envFirstNonEmpty("FDBASE_MASTER_KEY"),
+		MasterKeyPrev:           envFirstNonEmpty("FDBASE_MASTER_KEY_PREV"),
+		HostMemoryLimitMB:       envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB"),
+		AgentUID:                envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
+		AgentGID:                envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
+		AgentSupervisorSocket:   envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
+		RequireDualUID:          envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
+		PluginLocalExecEnabled:  envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
+		GatewayAllowPrivateLAN:  envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
+		ConnectorsEnableMockERP: envBoolOrDefaultFirst(false, "FDBASE_CONNECTORS_ENABLE_MOCK_ERP"),
+		ACPAllowedBins:          envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
+		CatalogRefreshURL:       envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
+		NodeID:                  envFirstOrDefault(defaultNodeID, "FDBASE_NODE_ID"),
+		NodePeerURL:             envFirstNonEmpty("FDBASE_NODE_PEER_URL"),
+		ClusterPeers:            envFirstNonEmpty("FDBASE_CLUSTER_PEERS"),
+		ClusterSecret:           envFirstNonEmpty("FDBASE_CLUSTER_SECRET"),
+		ClusterChannel:          envFirstOrDefault("fdbase_ctrl", "FDBASE_CLUSTER_CHANNEL"),
+		RuntimeDriver:           strings.ToLower(envFirstOrDefault("process", "FDBASE_RUNTIME_DRIVER")),
+		RunnerImage:             envFirstOrDefault("fdbase-runner:latest", "FDBASE_RUNNER_IMAGE"),
+		RunnerBinary:            envFirstOrDefault("docker", "FDBASE_RUNNER_BINARY"),
+		RunnerNetwork:           envFirstOrDefault("none", "FDBASE_RUNNER_NETWORK"),
+		RunnerMemoryLimitMB:     envIntOrDefaultFirst(512, 64, "FDBASE_RUNNER_MEMORY_MB"),
+		RunnerPIDsLimit:         envIntOrDefaultFirst(128, 16, "FDBASE_RUNNER_PIDS_LIMIT"),
+		RunnerCPUs:              envFloatOrDefaultFirst(1.0, 0.1, "FDBASE_RUNNER_CPUS"),
+		RunnerOCIRuntime:        envFirstNonEmpty("FDBASE_RUNNER_OCI_RUNTIME"),
+		RefineryURL:             envFirstNonEmpty("FDBASE_REFINERY_URL"),
+		RefineryAPIKey:          envFirstNonEmpty("FDBASE_REFINERY_API_KEY"),
+		RefineryEngine:          strings.ToLower(envFirstOrDefault("auto", "FDBASE_REFINERY_ENGINE")),
+		ASRURL:                  envFirstNonEmpty("FDBASE_ASR_URL"),
+		ASRAPIKey:               envFirstNonEmpty("FDBASE_ASR_API_KEY"),
+		ASRModel:                envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL"),
+		AppsDir:                 envFirstNonEmpty("FDBASE_APPS_DIR"),
+		BackupsDir:              envFirstNonEmpty("FDBASE_BACKUPS_DIR"),
+		DeployMode:              DetectDeployMode(),
+		OfflineMode:             envBoolOrDefaultFirst(false, "FDBASE_OFFLINE_MODE"),
+		UpdateCheckEnabled:      envBoolOrDefaultFirst(true, "FDBASE_UPDATE_CHECK_ENABLED"),
+		UpdateManifestURL:       envFirstOrDefault(DefaultUpdateManifestURL, "FDBASE_UPDATE_MANIFEST_URL"),
+		UpdateMirrorURL:         envFirstNonEmpty("FDBASE_UPDATE_MIRROR_URL"),
+		UpdateChannel:           normalizeUpdateChannel(envFirstOrDefault(DefaultUpdateChannel, "FDBASE_UPDATE_CHANNEL")),
+		ExternalDBBackup:        envBoolOrDefaultFirst(false, "FDBASE_EXTERNAL_DB_BACKUP"),
+		UpdaterSocketPath:       envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
+		TelemetryEnabled:        envOptionalBoolFirst("FDBASE_TELEMETRY_ENABLED"),
+		CrashReportEnabled:      envOptionalBoolFirst("FDBASE_CRASH_REPORT_ENABLED"),
+		IngestURL:               envFirstOrDefault(DefaultIngestURL, "FDBASE_INGEST_URL"),
+		Profile:                 NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
+		PatchFile:               envFirstNonEmpty("FDBASE_PATCH_FILE"),
+		StorageBackend:          NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),
+		S3Endpoint:              envFirstNonEmpty("FDBASE_S3_ENDPOINT"),
+		S3PublicEndpoint:        envFirstNonEmpty("FDBASE_S3_PUBLIC_ENDPOINT"),
+		S3Region:                envFirstOrDefault("us-east-1", "FDBASE_S3_REGION"),
+		S3Bucket:                envFirstOrDefault("fdbase", "FDBASE_S3_BUCKET"),
+		S3Prefix:                envFirstNonEmpty("FDBASE_S3_PREFIX"),
+		S3AccessKeyID:           envFirstNonEmpty("FDBASE_S3_ACCESS_KEY", "FDBASE_S3_ACCESS_KEY_ID"),
+		S3SecretAccessKey:       envFirstNonEmpty("FDBASE_S3_SECRET_KEY", "FDBASE_S3_SECRET_ACCESS_KEY"),
+		S3UsePathStyle:          envBoolOrDefaultFirst(true, "FDBASE_S3_USE_PATH_STYLE"),
+		S3AllowPrivateLAN:       envBoolOrDefaultFirst(false, "FDBASE_S3_ALLOW_PRIVATE_LAN"),
 	}
 }
 

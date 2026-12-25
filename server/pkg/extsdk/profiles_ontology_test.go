@@ -8,13 +8,13 @@ import (
 )
 
 func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) {
-	// 1. BuiltinProfiles() keeps 3 legacy keys for backward compatibility.
-	legacy := extsdk.BuiltinProfiles()
-	if len(legacy) != 3 {
-		t.Fatalf("BuiltinProfiles() len = %d, want 3", len(legacy))
+	// 1. BuiltinProfiles() and AllBuiltinProfiles() share a single SSOT exposing all 5 profiles.
+	builtin := extsdk.BuiltinProfiles()
+	if len(builtin) != 5 {
+		t.Fatalf("BuiltinProfiles() len = %d, want 5", len(builtin))
 	}
 
-	// 2. AllBuiltinProfiles() exposes all 5 profiles.
+	// 2. AllBuiltinProfiles() exposes the exact same 5 profiles as BuiltinProfiles() and DefaultProfile().
 	all := extsdk.AllBuiltinProfiles()
 	if len(all) != 5 {
 		t.Fatalf("AllBuiltinProfiles() len = %d, want 5", len(all))
@@ -26,11 +26,21 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 		extsdk.ProfileWorkspace,
 		extsdk.ProfileEnterprise,
 	} {
-		if _, ok := all[name]; !ok {
+		bCfg, bOK := builtin[name]
+		if !bOK {
+			t.Errorf("BuiltinProfiles() missing %q", name)
+		}
+		aCfg, aOK := all[name]
+		if !aOK {
 			t.Errorf("AllBuiltinProfiles() missing %q", name)
 		}
-		if _, ok := extsdk.DefaultProfile(name); !ok {
+		dCfg, dOK := extsdk.DefaultProfile(name)
+		if !dOK {
 			t.Errorf("DefaultProfile(%q) returned ok=false", name)
+		}
+		if !slices.Equal(bCfg.EnabledPlugins, dCfg.EnabledPlugins) || !slices.Equal(bCfg.OptionalPlugins, dCfg.OptionalPlugins) ||
+			!slices.Equal(aCfg.EnabledPlugins, dCfg.EnabledPlugins) || !slices.Equal(aCfg.OptionalPlugins, dCfg.OptionalPlugins) {
+			t.Errorf("profile %q drifted across BuiltinProfiles/AllBuiltinProfiles/DefaultProfile", name)
 		}
 	}
 
@@ -43,20 +53,33 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 	if !slices.Equal(basePlugins, wantBase) {
 		t.Fatalf("base plugins = %v, want %v", basePlugins, wantBase)
 	}
-	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-agentrooms", "ext-workflows"} {
+	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-agentrooms", "ext-workflows", "ext-kb-connectors", "ext-channels", "ext-cloudassets"} {
 		if slices.Contains(basePlugins, forbidden) {
 			t.Errorf("base profile must not include %q", forbidden)
 		}
 	}
 
-	// 4. FDE profile: base + workflows + gitkb (plus optional refinery/ragpgvector), zero office suite.
+	// 4. FDE profile: base + workflows + gitkb + kb-connectors (plus optional refinery/ragpgvector), zero office suite.
 	fdePlugins, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{Profile: extsdk.ProfileFDE})
 	if err != nil {
 		t.Fatalf("ResolveEffectivePlugins(fde): %v", err)
 	}
-	wantFDE := []string{"ext-collab", "ext-connectors", "ext-devstudio", "ext-git", "ext-ontology", "ext-tables", "ext-vfs", "ext-workflows"}
+	wantFDE := []string{"ext-collab", "ext-connectors", "ext-devstudio", "ext-git", "ext-kb-connectors", "ext-ontology", "ext-tables", "ext-vfs", "ext-workflows"}
 	if !slices.Equal(fdePlugins, wantFDE) {
 		t.Fatalf("fde plugins = %v, want %v", fdePlugins, wantFDE)
+	}
+	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-calendar", "ext-agentrooms", "ext-channels", "ext-cloudassets"} {
+		if slices.Contains(fdePlugins, forbidden) {
+			t.Errorf("fde profile must not include %q", forbidden)
+		}
+	}
+	// Empty PatchConfig.Profile falls back to ProfileFDE (not legacy ProfileWorkspace).
+	defaultEmptyPlugins, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{})
+	if err != nil {
+		t.Fatalf("ResolveEffectivePlugins(empty): %v", err)
+	}
+	if !slices.Equal(defaultEmptyPlugins, wantFDE) {
+		t.Fatalf("ResolveEffectivePlugins(empty) = %v, want FDE %v", defaultEmptyPlugins, wantFDE)
 	}
 	fdeCfg, _ := extsdk.DefaultProfile(extsdk.ProfileFDE)
 	if !slices.Contains(fdeCfg.OptionalPlugins, "ext-refinery") || !slices.Contains(fdeCfg.OptionalPlugins, "ext-rag-pgvector") {

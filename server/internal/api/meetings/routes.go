@@ -36,6 +36,8 @@ func init() {
 			return http.StatusForbidden, "MEETINGS_PERSONAL_ISOLATION_REQUIRED"
 		case errors.Is(err, modmeetings.ErrVoiceprintForbidden):
 			return http.StatusForbidden, "MEETINGS_VOICEPRINT_FORBIDDEN"
+		case errors.Is(err, modmeetings.ErrVoiceprintAccessDenied):
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modmeetings.ErrNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modmeetings.ErrConsentRequired):
@@ -669,10 +671,11 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 	}
 
 	input := modmeetings.TranscribeInput{
-		OrgID:     httpx.CurrentOrgID(r.Context()),
-		SpaceID:   sp.ID,
-		SpaceSlug: sp.Slug,
-		CreatedBy: httpx.CurrentUserID(r.Context()),
+		OrgID:         httpx.CurrentOrgID(r.Context()),
+		SpaceID:       sp.ID,
+		SpaceSlug:     sp.Slug,
+		CreatedBy:     httpx.CurrentUserID(r.Context()),
+		CreatedByRole: currentUserRole(r.Context()),
 	}
 
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
@@ -815,8 +818,10 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 
 	// Enforce compliance gates BEFORE persisting audio or calling upstream ASR.
 	if input.EnableCrossMeetingVoiceprint {
-		httpx.WriteRawErr(w, modmeetings.ErrVoiceprintForbidden)
-		return
+		if _, vpErr := h.Meetings.CheckVoiceprintPolicyAllowed(r.Context(), input.OrgID, input.SpaceSlug, input.CreatedBy); vpErr != nil {
+			httpx.WriteRawErr(w, vpErr)
+			return
+		}
 	}
 	if !input.ConsentAck && (input.ConsentAckAt == nil || input.ConsentAckAt.IsZero()) {
 		httpx.WriteRawErr(w, modmeetings.ErrConsentRequired)
@@ -856,10 +861,10 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 	}
 
 	probedDurSec := int(modmeetings.ProbeWAVDurationMS(input.Audio) / 1000)
-	asrClient, asrStatus := h.Meetings.ResolveASR(r.Context(), input.OrgID)
+	asrStatus := h.Meetings.ResolveASRStatus(r.Context(), input.OrgID)
 
-	// Graceful degradation when no ASR is configured: persist audio_only meeting instead of discarding audio with 503.
-	if !asrStatus.Configured || asrClient == nil {
+	// Graceful degradation when no ASR (neither wire v2 plugin nor env/gateway Whisper) is configured.
+	if !asrStatus.Configured {
 		progress := 100
 		m, err := h.Meetings.IngestTranscript(r.Context(), modmeetings.IngestInput{
 			OrgID:                        input.OrgID,
@@ -898,7 +903,8 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Async mode: immediately return created meeting in status=transcribing and run ASR in background.
+	// Async mode: persist meeting in status=transcribing and enqueue durable PG17 fdbase_jobs task
+	// (eliminates legacy bare `go func()` goroutines and hardcoded 5-minute timeouts).
 	if input.Async {
 		progress := 25
 		m, err := h.Meetings.IngestTranscript(r.Context(), modmeetings.IngestInput{
@@ -932,33 +938,27 @@ func (h *Handler) handleTranscribeMeeting(w http.ResponseWriter, r *http.Request
 			httpx.WriteRawErr(w, err)
 			return
 		}
-		bgCtx := context.WithoutCancel(r.Context())
-		meetingID := m.ID
-		asrReq := modmeetings.TranscribeRequest{
-			Filename: input.Filename,
-			MimeType: input.MimeType,
-			Audio:    input.Audio,
-			Language: input.Language,
-			Prompt:   input.Prompt,
-			Hotwords: input.Hotwords,
+		if _, enqErr := h.Meetings.EnqueueTranscriptionJob(r.Context(), modmeetings.TranscribeJobPayload{
+			MeetingID:                    m.ID,
+			OrgID:                        m.OrgID,
+			SpaceID:                      m.SpaceID,
+			SpaceSlug:                    m.SpaceSlug,
+			AudioFileID:                  m.AudioFileID,
+			Filename:                     input.Filename,
+			MimeType:                     input.MimeType,
+			Language:                     input.Language,
+			Prompt:                       input.Prompt,
+			Hotwords:                     input.Hotwords,
+			TemplateKey:                  input.TemplateKey,
+			AutoEnhance:                  input.AutoEnhance,
+			RequestedBy:                  input.CreatedBy,
+			RequestedRole:                currentUserRole(r.Context()),
+			EnableCrossMeetingVoiceprint: input.EnableCrossMeetingVoiceprint,
+		}); enqErr != nil {
+			_ = h.Meetings.UpdateTranscriptionState(r.Context(), m.ID, modmeetings.StatusFailed, 0, "入队转写任务失败", enqErr.Error())
+			httpx.WriteRawErr(w, enqErr)
+			return
 		}
-		tplKey := input.TemplateKey
-		autoEnhance := input.AutoEnhance
-		go func() {
-			runCtx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
-			defer cancel()
-			res, tErr := asrClient.Transcribe(runCtx, asrReq)
-			if tErr != nil {
-				_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusFailed, 0, "语音转写失败，可点击重试", tErr.Error())
-				return
-			}
-			if autoEnhance {
-				_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusAnalyzing, 80, "正在生成 AI 智能纪要...", "")
-			}
-			if _, aErr := h.Meetings.ApplyTranscriptionResult(runCtx, meetingID, res, tplKey, autoEnhance); aErr != nil {
-				_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusFailed, 0, "写入转写结果失败", aErr.Error())
-			}
-		}()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(m)
