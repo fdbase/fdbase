@@ -105,7 +105,9 @@ export function useShellNavigation({
   // Re-parse unresolved deep-link hash (e.g. #/<external-plugin>/<subpath>) once ui-manifest loads
   useEffect(() => {
     if (!pendingDeepLinkHash) return;
-    return shellCapabilities.registry.subscribe(() => {
+    let active = true;
+    const tryResolvePending = () => {
+      if (!active) return;
       if (typeof window !== "undefined" && window.location.hash !== pendingDeepLinkHash) {
         setPendingDeepLinkHash(null);
         return;
@@ -118,7 +120,14 @@ export function useShellNavigation({
         applyRouteSlice(slice);
         setPendingDeepLinkHash(null);
       }
-    });
+    };
+    const unsubscribe = shellCapabilities.registry.subscribe(tryResolvePending);
+    // Cover the render-to-effect race when manifestLoaded already flipped before subscribe attached.
+    queueMicrotask(tryResolvePending);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [applyRouteSlice, pendingDeepLinkHash, shellCapabilities.registry]);
 
   const clearPendingDeepLink = useCallback(() => setPendingDeepLinkHash(null), []);
@@ -133,6 +142,7 @@ export function useShellNavigation({
         query?: Record<string, string> | null;
       },
     ) => {
+      setPendingDeepLinkHash(null);
       const caps = shellCapabilitiesRef.current;
       const resolvedNav: NavKey = caps.isNavEnabled(nav) ? nav : caps.defaultNav;
       const nextSpace = opts?.spaceSlug ?? selectedSpaceSlugRef.current;

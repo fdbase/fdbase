@@ -231,10 +231,12 @@ export function App() {
       typeof window !== "undefined" &&
       window.location.hash === pendingDeepLinkHash;
     if (effectiveNav !== activeNav || staleHash) {
+      if (staleHash) queueMicrotask(clearPendingDeepLink);
       syncHash({ nav: effectiveNav, spaceSlug: selectedSpaceSlug }, { replace: true });
     }
   }, [
     activeNav,
+    clearPendingDeepLink,
     effectiveNav,
     gate,
     pendingDeepLinkHash,
@@ -590,10 +592,12 @@ export function App() {
   const navigationSlice = useMemo<ShellNavigationSliceInput>(
     () => ({
       activeNav: effectiveNav,
-      vaultTargetFile,
-      routeTargetId,
-      routeSubTarget,
-      routeQuery,
+      vaultTargetFile: resolvedPendingSlice
+        ? resolvedPendingSlice.vaultTargetFile
+        : vaultTargetFile,
+      routeTargetId: resolvedPendingSlice ? resolvedPendingSlice.routeTargetId : routeTargetId,
+      routeSubTarget: resolvedPendingSlice ? resolvedPendingSlice.routeSubTarget : routeSubTarget,
+      routeQuery: resolvedPendingSlice ? resolvedPendingSlice.routeQuery : routeQuery,
       newChatCounter,
       paletteOpen,
       shortcutsOpen,
@@ -624,6 +628,7 @@ export function App() {
       openPalette,
       openShortcuts,
       paletteOpen,
+      resolvedPendingSlice,
       routeQuery,
       routeSubTarget,
       routeTargetId,

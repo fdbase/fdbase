@@ -1066,36 +1066,53 @@ function handleIframeRpcPayload(
       return rpcReject(validated.code.toLowerCase());
     }
     const req = validated.request;
+    // Lock sync_route to the active host space; cross-space navigation must use navigate_uri.
+    if (req.spaceSlug && req.spaceSlug !== opts.spaceSlug) {
+      reply(
+        false,
+        undefined,
+        "SPACE_SWITCH_FORBIDDEN",
+        "sync_route cannot switch spaces; use navigate_uri for cross-space navigation",
+      );
+      return rpcReject("space_switch_forbidden");
+    }
+    const scopedReq: IframeSyncRouteRequest = {
+      ...(req.target !== undefined ? { target: req.target } : {}),
+      ...(req.subTarget !== undefined ? { subTarget: req.subTarget } : {}),
+      ...(req.query !== undefined ? { query: req.query } : {}),
+      ...(opts.spaceSlug ? { spaceSlug: opts.spaceSlug } : {}),
+      replace: req.replace ?? true,
+    };
     if (typeof opts.onSyncRoute === "function") {
-      opts.onSyncRoute(req);
-      reply(true, { synced: true, ...req });
+      opts.onSyncRoute(scopedReq);
+      reply(true, { synced: true, ...scopedReq });
       return RPC_ACCEPTED;
     }
     if (typeof opts.syncHash === "function" && opts.navKey) {
       opts.syncHash(
         {
           nav: opts.navKey,
-          spaceSlug: req.spaceSlug ?? opts.spaceSlug,
+          spaceSlug: opts.spaceSlug,
           target:
-            req.target === undefined
+            scopedReq.target === undefined
               ? (opts.routeTargetId ?? undefined)
-              : (req.target ?? undefined),
+              : (scopedReq.target ?? undefined),
           subTarget:
-            req.subTarget === undefined
+            scopedReq.subTarget === undefined
               ? (opts.routeSubTarget ?? undefined)
-              : (req.subTarget ?? undefined),
+              : (scopedReq.subTarget ?? undefined),
           query:
-            req.query === undefined
+            scopedReq.query === undefined
               ? opts.routeQuery
                 ? { ...opts.routeQuery }
                 : undefined
-              : req.query
-                ? { ...req.query }
+              : scopedReq.query
+                ? { ...scopedReq.query }
                 : undefined,
         },
-        { replace: req.replace ?? true },
+        { replace: scopedReq.replace ?? true },
       );
-      reply(true, { synced: true, ...req });
+      reply(true, { synced: true, ...scopedReq });
       return RPC_ACCEPTED;
     }
     reply(

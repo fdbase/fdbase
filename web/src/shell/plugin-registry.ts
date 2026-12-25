@@ -628,6 +628,91 @@ function hasRemoteViewRenderer(entry: ShellSlotEntry): boolean {
   return Boolean(meta && ("tone_ir" in meta || "root" in meta || "blocks" in meta));
 }
 
+export interface ResolvedRemoteRouteSlot {
+  readonly slot: ShellSlotEntry | undefined;
+  readonly preferRemote: boolean;
+  readonly isRemoteL1Block: boolean;
+  readonly isRemoteIframe: boolean;
+  readonly entryUrl: string | undefined;
+  readonly renderTier: string | undefined;
+  readonly meta: ShellSlotEntry["meta"];
+  readonly extensionSlug: string | undefined;
+  readonly fullHeight: boolean | undefined;
+  readonly showHeaderSpaceContext: boolean | undefined;
+  readonly maxWidthClass: string | undefined;
+}
+
+function isSlotRemoteViewCandidate(entry: ShellSlotEntry | undefined): entry is ShellSlotEntry {
+  if (!entry || entry.renderTier === "builtin") return false;
+  return hasRemoteViewRenderer(entry);
+}
+
+/**
+ * Resolves the authoritative remote renderer slot and layout hints across `view.route` and
+ * `nav.workspace`/`nav.operations` slots. Ensures `nav.workspace`-only Stage 2 overrides
+ * (with `override_builtin: true` or `prefer_remote_views`) are never shadowed by a colliding
+ * built-in `view.route` slot's `renderTier: "builtin"` or `extensionSlug: "mod-*"`, and
+ * guards against empty overrides that lack an actual remote renderer.
+ */
+export function resolveActiveRemoteSlot(
+  exactActiveRoute: ShellSlotEntry | undefined,
+  activeNavEntry: ShellSlotEntry | undefined,
+): ResolvedRemoteRouteSlot {
+  const remoteSlot = isSlotRemoteViewCandidate(exactActiveRoute)
+    ? exactActiveRoute
+    : isSlotRemoteViewCandidate(activeNavEntry)
+      ? activeNavEntry
+      : undefined;
+
+  const preferRemote = Boolean(
+    remoteSlot && (exactActiveRoute?.overrideBuiltin || activeNavEntry?.overrideBuiltin),
+  );
+  const hasLocalViewRenderer =
+    !preferRemote && Boolean(exactActiveRoute?.component || exactActiveRoute?.renderView);
+
+  const entryUrl = remoteSlot?.entryUrl;
+  const renderTier = remoteSlot?.renderTier;
+  const meta = remoteSlot?.meta;
+  const metaObj = asMetaRecord(meta);
+  const hasToneIR = Boolean(
+    metaObj && ("tone_ir" in metaObj || "root" in metaObj || "blocks" in metaObj),
+  );
+
+  const isRemoteL1Block =
+    !hasLocalViewRenderer &&
+    Boolean(remoteSlot) &&
+    (renderTier === "l1_block" || (!entryUrl && hasToneIR));
+  const isRemoteIframe =
+    !hasLocalViewRenderer &&
+    !isRemoteL1Block &&
+    Boolean(entryUrl) &&
+    (renderTier === "l2_iframe" || renderTier === "l3_iframe");
+
+  return {
+    slot: remoteSlot,
+    preferRemote,
+    isRemoteL1Block,
+    isRemoteIframe,
+    entryUrl,
+    renderTier,
+    meta,
+    extensionSlug: remoteSlot?.extensionSlug,
+    fullHeight: preferRemote
+      ? (remoteSlot?.fullHeight ?? exactActiveRoute?.fullHeight ?? activeNavEntry?.fullHeight)
+      : (exactActiveRoute?.fullHeight ?? activeNavEntry?.fullHeight),
+    showHeaderSpaceContext: preferRemote
+      ? (remoteSlot?.showHeaderSpaceContext ??
+        exactActiveRoute?.showHeaderSpaceContext ??
+        activeNavEntry?.showHeaderSpaceContext)
+      : (exactActiveRoute?.showHeaderSpaceContext ?? activeNavEntry?.showHeaderSpaceContext),
+    maxWidthClass: preferRemote
+      ? (remoteSlot?.maxWidthClass ??
+        exactActiveRoute?.maxWidthClass ??
+        activeNavEntry?.maxWidthClass)
+      : (exactActiveRoute?.maxWidthClass ?? activeNavEntry?.maxWidthClass),
+  };
+}
+
 function matchesSet(
   set: ReadonlySet<string>,
   first?: string,

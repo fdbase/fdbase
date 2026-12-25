@@ -1,7 +1,9 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
+import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
+import { useShellNavigation } from "@/hooks/useShellNavigation";
 import { clearEtagCache } from "@/lib/http";
 import { I18nProvider } from "@/lib/i18n";
 import {
@@ -548,7 +550,7 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe syn
         routeQuery: { view: "gantt" },
       });
 
-      // 3. Security validation: sync_route rejects traversal & scheme injection fail-closed
+      // 3. Security validation: sync_route rejects traversal, scheme injection & unauthorized spaceSlug spoofing fail-closed
       const replies: Array<Record<string, unknown>> = [];
       const mockPort = {
         postMessage(payload: unknown) {
@@ -566,11 +568,24 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe syn
             params: { target: badTarget },
           },
           mockPort,
-          { navKey: "ext_pm", syncHash },
+          { navKey: "ext_pm", spaceSlug: "eng", syncHash },
         );
         expect(rej.accepted).toBe(false);
         expect(replies[0]).toMatchObject({ ok: false, error: "INVALID_ROUTE_TARGET" });
       }
+
+      // Spoofing another/unauthorized spaceSlug MUST be rejected fail-closed and never call syncHash
+      const spoofCallsBefore = syncHash.mock.calls.length;
+      const spoofReply = await callRpc({
+        channel: IFRAME_RPC_CHANNEL,
+        version: 1,
+        id: "spoof-space",
+        method: "sync_route",
+        params: { target: "item-1", spaceSlug: "secret-tenant" },
+      });
+      expect(spoofReply.ok).toBe(false);
+      expect(spoofReply.error).toBe("SPACE_SWITCH_FORBIDDEN");
+      expect(syncHash.mock.calls.length).toBe(spoofCallsBefore);
     } finally {
       guestPort.close();
       unmount();
@@ -727,6 +742,294 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe syn
     } finally {
       markerScope.dispose();
       disposeBuiltins();
+    }
+  });
+
+  it("supports nav.workspace-only Stage 2 override (iframe render, fullHeight, api_proxy boundPluginSlug) and guards empty overrides", async () => {
+    window.localStorage.setItem("fdbase-locale", "en");
+    const registry = new ShellPluginRegistry();
+    const disposeBuiltins = registerBuiltinShellPlugins(registry, { connectNavigation: false });
+    const markerScope = registry.createPluginContext("test:builtin-cal-nav-only");
+    markerScope.registerSlot({
+      id: "route.calendar",
+      slot: "view.route",
+      navKey: "calendar",
+      order: 55,
+      renderTier: "builtin",
+      extensionSlug: "mod-calendar",
+      extensionAliases: ["ext-calendar", "calendar"],
+      renderView: () => <div data-testid="builtin-calendar-marker">BUILTIN_CAL</div>,
+    });
+
+    try {
+      // 1. nav.workspace-only override WITH l2_iframe entry_url (NO remote view.route slot!)
+      registry.applyUIManifest({
+        profile: "workspace",
+        extensions: [
+          { slug: "mod-calendar", enabled: true },
+          { slug: "workspace-calendar", enabled: true },
+        ],
+        slots: [
+          {
+            id: "ext-cal-nav-only",
+            slot: "nav.workspace",
+            extension: "workspace-calendar",
+            nav_key: "calendar",
+            title: "External Calendar",
+            render_tier: "l2_iframe",
+            entry_url: "/apps/workspace-calendar/index.html",
+            override_builtin: true,
+          },
+        ],
+      });
+
+      const mockFetch = vi.fn(async () => {
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      globalThis.fetch = mockFetch;
+
+      const { container, unmount } = render(
+        <ShellRegistryContext.Provider value={registry}>
+          <I18nProvider>
+            <ShellWorkspace
+              retryingWorkspace={false}
+              appVersionDisplay="0.3.0"
+              showL2SecurityBanner={false}
+              deferringSecurityBanner={false}
+              badgeContext={{
+                pendingApprovalsCount: 0,
+                showL0UpdateDot: false,
+                hasSecurityUpdateAlert: false,
+              }}
+              inDesktop={false}
+              hasTopChrome={false}
+              macDesktop={false}
+              isApplePlatform={false}
+              desktopAppInfo={null}
+              desktopServer={null}
+              sidebarCollapsed={false}
+              lastVaultNav="spaces"
+              mobileCaptureMounted={false}
+              paletteMounted={false}
+              paletteTriggerSource="pointer"
+              shortcutsMounted={false}
+              colorMode="light"
+              onSetColorMode={vi.fn()}
+              onCycleColorMode={vi.fn()}
+              onSetMobileCaptureOpen={vi.fn()}
+              onSetPaletteOpen={vi.fn()}
+              onSetShortcutsOpen={vi.fn()}
+              onSetCreateOpen={vi.fn()}
+              onSpaceCreated={vi.fn(async () => {})}
+              onToggleSidebarCollapsed={vi.fn()}
+              onDismissApiError={vi.fn()}
+              onDeferSecurityBanner={vi.fn()}
+              onOpenDesktopServerLauncher={vi.fn()}
+              onOpenDesktopPreferences={vi.fn()}
+              onSignOut={vi.fn(async () => {})}
+              onNewChat={vi.fn()}
+              viewRenderContext={makeViewRenderContext({ activeNav: "calendar" })}
+            />
+          </I18nProvider>
+        </ShellRegistryContext.Provider>,
+      );
+
+      try {
+        // Built-in React calendar view is suppressed; remote iframe mounts with fullHeight layout
+        expect(container.querySelector('[data-testid="builtin-calendar-marker"]')).toBeNull();
+        expect((container.firstElementChild as HTMLElement).className).toContain("h-dvh");
+        const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+        expect(iframe).not.toBeNull();
+        expect(iframe.getAttribute("src")).toBe("/apps/workspace-calendar/index.html");
+        expect(iframe.getAttribute("sandbox")).toBe(IFRAME_SANDBOX_ATTR);
+
+        // api_proxy binds workspace-calendar (NOT builtin mod-calendar!)
+        const initTransfers: Array<{ transfer?: Transferable[] }> = [];
+        Object.defineProperty(iframe, "contentWindow", {
+          value: {
+            postMessage(_p: unknown, _t: string, transfer?: Transferable[]) {
+              initTransfers.push({ transfer });
+            },
+          } as unknown as Window,
+          configurable: true,
+        });
+        fireEvent.load(iframe);
+        const guestPort = initTransfers[0]?.transfer?.[0] as MessagePort;
+        const callRpc = createRpcClient(guestPort);
+        try {
+          const proxyReply = await callRpc({
+            channel: IFRAME_RPC_CHANNEL,
+            version: 1,
+            id: "nav-only-proxy",
+            method: "api_proxy",
+            params: {
+              method: "GET",
+              path: "/api/v1/ext/routes/workspace-calendar/events",
+            },
+          });
+          expect(proxyReply.ok).toBe(true);
+          expect(mockFetch).toHaveBeenCalledTimes(1);
+        } finally {
+          guestPort.close();
+        }
+      } finally {
+        unmount();
+      }
+
+      // 2. Guard: a nav.workspace slot with override_builtin: true but NO remote renderer MUST NOT suppress built-in view.
+      registry.applyUIManifest({
+        profile: "workspace",
+        extensions: [
+          { slug: "mod-calendar", enabled: true },
+          { slug: "workspace-calendar", enabled: true },
+        ],
+        slots: [
+          {
+            id: "ext-cal-empty-override",
+            slot: "nav.workspace",
+            extension: "workspace-calendar",
+            nav_key: "calendar",
+            title: "Metadata-only Calendar",
+            override_builtin: true,
+          },
+        ],
+      });
+
+      const { container: c2, unmount: unmount2 } = render(
+        <ShellRegistryContext.Provider value={registry}>
+          <I18nProvider>
+            <ShellViewHost context={makeViewRenderContext({ activeNav: "calendar" })} />
+          </I18nProvider>
+        </ShellRegistryContext.Provider>,
+      );
+      try {
+        expect(c2.querySelector('[data-testid="builtin-calendar-marker"]')).not.toBeNull();
+        expect(c2.querySelector("iframe")).toBeNull();
+      } finally {
+        unmount2();
+      }
+    } finally {
+      markerScope.dispose();
+      disposeBuiltins();
+    }
+  });
+
+  it("resolves pendingDeepLinkHash even when manifestLoaded flips before effect subscribes, and clears it on navigateTo", async () => {
+    const registry = new ShellPluginRegistry();
+    const disposeNav = registerNavigationResolver({
+      resolveNavFromSlug: (slug) => registry.resolveNavFromSlug(slug),
+      getSlugForNav: (nav) => registry.getSlugForNav(nav),
+      getHashFormatForNav: (nav) => registry.getHashFormatForNav(nav),
+      resolveRouteForFdbUri: (parsed, fallback) => registry.resolveRouteForFdbUri(parsed, fallback),
+      getDefaultNav: () => registry.getCapabilitiesSnapshot().defaultNav,
+    });
+    const deepHash = "#/ext-pm/task-9?tab=files";
+    window.history.replaceState(null, "", deepHash);
+
+    function Harness({ preloadManifest }: { preloadManifest: boolean }) {
+      const [activeNav, setActiveNav] = useState("hub");
+      const [spaceSlug, setSpaceSlug] = useState("eng");
+      const [routeTargetId, setRouteTargetId] = useState<string | null>(null);
+      const [, setRouteSubTarget] = useState<string | null>(null);
+      const [routeQuery, setRouteQuery] = useState<Record<string, string> | null>(null);
+      const [, setVaultTargetFile] = useState<string | null>(null);
+      const [, setCreateOpen] = useState(false);
+      const [, setLastVaultNav] = useState<"spaces" | "tables">("spaces");
+
+      const snap = registry.getCapabilitiesSnapshot();
+      const caps = {
+        ...snap,
+        registry,
+        getSlots: registry.getSlots.bind(registry),
+        getVisibleSlots: registry.getVisibleSlots.bind(registry),
+      };
+      const capsRef = useRef(caps);
+      capsRef.current = caps;
+      const spaceRef = useRef(spaceSlug);
+      spaceRef.current = spaceSlug;
+      const spacesRef = useRef([]);
+
+      const nav = useShellNavigation({
+        initialRawHash: deepHash,
+        shellCapabilities: caps,
+        shellCapabilitiesRef: capsRef,
+        selectedSpaceSlugRef: spaceRef,
+        spacesRef,
+        setSelectedSpaceSlug: setSpaceSlug,
+        setCreateOpen,
+        setActiveNav,
+        setLastVaultNav,
+        setVaultTargetFile,
+        setRouteTargetId,
+        setRouteSubTarget,
+        setRouteQuery,
+      });
+      // Flip manifestLoaded AFTER useState initializes pendingDeepLinkHash but BEFORE useEffect subscribes!
+      if (preloadManifest && !registry.getCapabilitiesSnapshot().manifestLoaded) {
+        registry.applyUIManifest({
+          profile: "workspace",
+          extensions: [{ slug: "ext-pm", enabled: true }],
+          slots: [
+            {
+              id: "route-pm",
+              slot: "view.route",
+              extension: "ext-pm",
+              nav_key: "ext_pm",
+              path: "/ext-pm",
+              route_slugs: ["ext-pm"],
+              render_tier: "l2_iframe",
+              entry_url: "/apps/ext-pm/index.html",
+            },
+          ],
+        });
+      }
+      return (
+        <div
+          data-testid="harness"
+          data-nav={activeNav}
+          data-target={routeTargetId ?? ""}
+          data-tab={routeQuery?.tab ?? ""}
+          data-pending={nav.pendingDeepLinkHash ?? ""}
+        >
+          <button
+            type="button"
+            data-testid="go-settings"
+            onClick={() => nav.navigateTo("settings")}
+          >
+            Go Settings
+          </button>
+        </div>
+      );
+    }
+
+    try {
+      // 1. manifestLoaded flips during render before useEffect attaches subscribe()
+      const { getByTestId, unmount } = render(<Harness preloadManifest />);
+      await waitFor(() => {
+        const el = getByTestId("harness");
+        expect(el.getAttribute("data-nav")).toBe("ext_pm");
+        expect(el.getAttribute("data-target")).toBe("task-9");
+        expect(el.getAttribute("data-tab")).toBe("files");
+        expect(el.getAttribute("data-pending")).toBe("");
+      });
+      unmount();
+
+      // 2. Calling navigateTo before manifest loads clears pendingDeepLinkHash immediately
+      registry.reset();
+      window.history.replaceState(null, "", deepHash);
+      const { getByTestId: get2, unmount: unmount2 } = render(<Harness preloadManifest={false} />);
+      expect(get2("harness").getAttribute("data-pending")).toBe(deepHash);
+      fireEvent.click(get2("go-settings"));
+      await waitFor(() => {
+        expect(get2("harness").getAttribute("data-pending")).toBe("");
+        expect(get2("harness").getAttribute("data-nav")).toBe("settings");
+      });
+      unmount2();
+    } finally {
+      disposeNav();
     }
   });
 });
