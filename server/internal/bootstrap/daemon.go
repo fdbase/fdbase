@@ -413,6 +413,23 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("initialize system update service: %w", err)
 	}
 	updateSvc.Start(bgCtx)
+	diagnosticsSvc, err := coreops.NewDiagnosticsServiceFromConfig(cfg, supportBundleSvc, func() ([]string, int) {
+		var official []string
+		var thirdParty int
+		for _, e := range extRegistry.List() {
+			id := strings.ToLower(strings.TrimSpace(e.ID))
+			if !e.External || strings.HasPrefix(id, "fdbase.") || strings.HasPrefix(id, "com.fdbase.") {
+				official = append(official, e.Slug)
+			} else {
+				thirdParty++
+			}
+		}
+		return official, thirdParty
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize diagnostics service: %w", err)
+	}
+	diagnosticsSvc.Start(bgCtx)
 	metricsCfg.UpdateMetrics = updateSvc
 	subscribeAuthRevokedFanout(eventBus, cordisContainer, runTokens, authEvents, computeSvc, computeNodeHub, haBus)
 	router, _ := BuildControlPlaneRouter(ControlPlaneRuntime{
@@ -421,7 +438,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		GWStore: gwStore, RunTokens: runTokens, GWProxy: gwProxy, ComputeSvc: computeSvc, ComputeNodeHub: computeNodeHub,
 		ApprovalSvc: approvalSvc, ExtRegistry: extRegistry, CordisContainer: cordisContainer, WireHub: wireHub,
 		HasPGVector: pgCaps.PGVector, RefineryEnabled: refineryActive, Metrics: coreops.NewMetricsCollector(metricsCfg), DualLedger: dualLedgerSvc,
-		SupportBundle: supportBundleSvc, GDPRSvc: gdprSvc, BackupMgr: backupMgr, UpdateSvc: updateSvc, HABus: haBus,
+		SupportBundle: supportBundleSvc, GDPRSvc: gdprSvc, BackupMgr: backupMgr, UpdateSvc: updateSvc, Diagnostics: diagnosticsSvc, HABus: haBus,
 		JobPool: jobPool, EventBus: eventBus,
 		SetSpacePolicy: func(pCtx context.Context, spaceID, policy string) error {
 			return storage.SetSpaceModelPolicyPG(pCtx, dbMgr.Pooled(), spaceID, policy)
@@ -445,6 +462,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	addCleanup(func(context.Context) { _ = computeNodeHub.Close() })
 	addCleanup(warnClose("cordis container shutdown returned error", cordisContainer.Shutdown))
 	addCleanup(func(context.Context) { _ = wireHub.Close() })
+	addCleanup(func(context.Context) { diagnosticsSvc.Stop() })
 	addCleanup(func(context.Context) { updateSvc.Stop() })
 	_, convEnabled := extruntime.LookupOne(cordisContainer, CapConversationsService)
 	slog.Info("starting fdbased control plane",

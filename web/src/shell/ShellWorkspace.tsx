@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useMemo } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToneBottomTabBar, type ToneBottomTabItem } from "@/components/tone/bottom-tab-bar";
@@ -37,6 +37,10 @@ import { ShellResourceDrawerHost } from "@/shell/ResourceDrawerHost";
 import { ShellHeader } from "@/shell/ShellHeader";
 import { ShellSidebar } from "@/shell/ShellSidebar";
 import { ShellViewHost } from "@/shell/ShellViewHost";
+
+const LazyFeedbackModal = lazy(() =>
+  import("@/components/feedback/FeedbackModal").then((m) => ({ default: m.FeedbackModal })),
+);
 import {
   ShellCompatContextBridge,
   useHasShellContext,
@@ -589,6 +593,17 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
       ? "mx-auto flex min-h-0 flex-1 w-full max-w-[1760px] flex-col"
       : "mx-auto w-full max-w-[1760px]";
 
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpenEvent = () => setFeedbackOpen(true);
+    window.addEventListener("fdbase:open-feedback", onOpenEvent);
+    return () => window.removeEventListener("fdbase:open-feedback", onOpenEvent);
+  }, []);
+
+  const handleOpenFeedback = useCallback(() => setFeedbackOpen(true), []);
+  const handleCloseFeedback = useCallback(() => setFeedbackOpen(false), []);
+
   const sidebarSharedProps = useMemo(
     () => ({
       activeNav: effectiveNav,
@@ -607,6 +622,7 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
       onNavigate: onNavigateTo,
       onCloseMobileNav: handleCloseMobileNav,
       onOpenCreateSpace: onOpenCreateDialog,
+      onOpenFeedback: handleOpenFeedback,
     }),
     [
       accountMenuItems,
@@ -616,6 +632,7 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
       canReadSystemInfo,
       effectiveNav,
       handleCloseMobileNav,
+      handleOpenFeedback,
       onNavigateTo,
       onOpenCreateDialog,
       opsSlots,
@@ -827,6 +844,15 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
             open={createOpen}
             onClose={handleCloseCreate}
             onCreated={onSpaceCreated}
+          />
+        </Suspense>
+      )}
+      {feedbackOpen && (
+        <Suspense fallback={null}>
+          <LazyFeedbackModal
+            open={feedbackOpen}
+            onClose={handleCloseFeedback}
+            routeHint={effectiveNav}
           />
         </Suspense>
       )}

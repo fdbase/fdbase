@@ -194,6 +194,8 @@ export interface SetupBootstrapRequest {
   display_name: string;
   password: string;
   setup_token?: string;
+  crash_reporting_enabled?: boolean;
+  telemetry_enabled?: boolean;
   provider?: SetupBootstrapProviderInput;
 }
 

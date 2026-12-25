@@ -98,6 +98,7 @@ type ShellConfig struct {
 	GatewayProxy http.Handler
 	Metrics      *coreops.MetricsCollector
 	Updates      *coreops.UpdateService
+	Diagnostics  *coreops.DiagnosticsService
 	HA           *ha.ControlBus
 	EventBus     drivers.EventBus
 	HACallbacks  HACallbacks
@@ -198,6 +199,9 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
+	if cfg.Diagnostics != nil {
+		r.Use(cfg.Diagnostics.RecoverMiddleware)
+	}
 	r.Use(bootIDMiddleware())
 	r.Use(securityHeadersMiddleware())
 	if cfg.Container != nil {

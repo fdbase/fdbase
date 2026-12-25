@@ -6749,6 +6749,253 @@
         ],
         "type": "object"
       },
+      "CrashBreadcrumb": {
+        "additionalProperties": false,
+        "properties": {
+          "cat": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CrashErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/CrashFrame"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "message"
+        ],
+        "type": "object"
+      },
+      "CrashFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "col": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "fn": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CrashReport": {
+        "additionalProperties": false,
+        "properties": {
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/components/schemas/CrashBreadcrumb"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/CrashErrorDetail"
+          },
+          "fatal": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "triggered_by": {
+            "type": "string"
+          },
+          "user_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "crash_id",
+          "install_id",
+          "client",
+          "app_version",
+          "os",
+          "arch",
+          "fatal",
+          "source",
+          "fingerprint",
+          "error",
+          "triggered_by",
+          "occurred_at"
+        ],
+        "type": "object"
+      },
+      "CrashReportInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CrashReportInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/components/schemas/CrashBreadcrumb"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/CrashErrorDetail"
+          },
+          "fatal": {
+            "type": "boolean"
+          },
+          "os": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "triggered_by": {
+            "type": "string"
+          },
+          "user_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "CrashSubmitResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CrashSubmitResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "forwarded": {
+            "type": "boolean"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "saved_locally": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "crash_id",
+          "fingerprint",
+          "saved_locally",
+          "forwarded",
+          "offline",
+          "disabled"
+        ],
+        "type": "object"
+      },
       "CreateAPITokenInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -10119,6 +10366,80 @@
         ],
         "type": "object"
       },
+      "DiagnosticsPreferences": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiagnosticsPreferences.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
+          "crash_reporting_locked_by_env": {
+            "type": "boolean"
+          },
+          "ingest_url": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "last_telemetry_sent_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "offline_mode": {
+            "type": "boolean"
+          },
+          "recent_crash_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
+          },
+          "telemetry_locked_by_env": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "install_id",
+          "offline_mode",
+          "crash_reporting_enabled",
+          "telemetry_enabled",
+          "crash_reporting_locked_by_env",
+          "telemetry_locked_by_env",
+          "recent_crash_count"
+        ],
+        "type": "object"
+      },
+      "DiagnosticsPreferencesPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiagnosticsPreferencesPatch.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "DisableUserOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -12007,6 +12328,133 @@
           "base_path",
           "spec_source",
           "path_count"
+        ],
+        "type": "object"
+      },
+      "FeedbackInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FeedbackInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "feedback_id": {
+            "type": "string"
+          },
+          "include_diagnostics": {
+            "type": "boolean"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "related_crash_id": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "screenshots": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackScreenshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "description"
+        ],
+        "type": "object"
+      },
+      "FeedbackResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FeedbackResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "export_needed": {
+            "type": "boolean"
+          },
+          "feedback_id": {
+            "type": "string"
+          },
+          "forwarded": {
+            "type": "boolean"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "feedback_id",
+          "ticket_code",
+          "forwarded"
+        ],
+        "type": "object"
+      },
+      "FeedbackScreenshot": {
+        "additionalProperties": false,
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data_base64"
         ],
         "type": "object"
       },
@@ -23416,6 +23864,33 @@
         ],
         "type": "object"
       },
+      "RecentCrashesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RecentCrashesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CrashReport"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "RecipeDiffRow": {
         "additionalProperties": false,
         "properties": {
@@ -26616,6 +27091,9 @@
             "default": "USD",
             "type": "string"
           },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
           "default_locale": {
             "default": "en",
             "type": "string"
@@ -26646,6 +27124,9 @@
           },
           "setup_token": {
             "type": "string"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
           },
           "username": {
             "minLength": 2,
@@ -29284,6 +29765,83 @@
           "sort_order",
           "uri",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "TelemetryPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TelemetryPayload.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "deploy_mode": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "metrics": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "official_plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "os": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "third_party_plugin_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uptime_bucket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "install_id",
+          "client",
+          "app_version",
+          "os",
+          "arch",
+          "deploy_mode",
+          "profile",
+          "uptime_bucket",
+          "official_plugins",
+          "third_party_plugin_count",
+          "metrics"
         ],
         "type": "object"
       },
@@ -46541,6 +47099,47 @@
         ]
       }
     },
+    "/api/v1/ops/crashes": {
+      "post": {
+        "operationId": "submit-client-crash",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrashReportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrashSubmitResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Record and optionally forward a redacted client crash report or supplemental user note",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/diagnostics-snapshot": {
       "get": {
         "operationId": "get-ops-diagnostics-snapshot",
@@ -46568,6 +47167,210 @@
           }
         },
         "summary": "Generate a lightweight, strictly redacted JSON diagnostics snapshot for copy/share troubleshooting (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/crashes": {
+      "get": {
+        "operationId": "list-recent-crashes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentCrashesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List recently captured redacted server and client crash reports (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/preferences": {
+      "get": {
+        "operationId": "get-diagnostics-preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get effective diagnostics, crash reporting, and transparent opt-out telemetry preferences",
+        "tags": [
+          "Ops"
+        ]
+      },
+      "patch": {
+        "operationId": "update-diagnostics-preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiagnosticsPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update crash reporting and anonymous product telemetry preferences (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/reset-id": {
+      "post": {
+        "operationId": "reset-diagnostics-install-id",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate the anonymous random install_id used for diagnostics and telemetry (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/telemetry-preview": {
+      "get": {
+        "operationId": "preview-diagnostics-telemetry",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryPayload"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect the exact anonymized telemetry JSON payload before transmission (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/feedback": {
+      "post": {
+        "operationId": "submit-user-feedback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Submit user-initiated help request or bug feedback with optional screenshots and redacted diagnostics",
         "tags": [
           "Ops"
         ]

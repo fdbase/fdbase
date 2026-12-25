@@ -420,6 +420,107 @@ export const settingsApi = {
     };
   },
 
+  getDiagnosticsPreferences(): Promise<{
+    install_id: string;
+    offline_mode: boolean;
+    crash_reporting_enabled: boolean;
+    telemetry_enabled: boolean;
+    crash_reporting_locked_by_env: boolean;
+    telemetry_locked_by_env: boolean;
+    ingest_url?: string;
+    last_telemetry_sent_at?: string;
+    recent_crash_count: number;
+  }> {
+    return requestJSON("/api/v1/ops/diagnostics/preferences");
+  },
+
+  updateDiagnosticsPreferences(patch: {
+    crash_reporting_enabled?: boolean;
+    telemetry_enabled?: boolean;
+  }): Promise<{
+    install_id: string;
+    offline_mode: boolean;
+    crash_reporting_enabled: boolean;
+    telemetry_enabled: boolean;
+    crash_reporting_locked_by_env: boolean;
+    telemetry_locked_by_env: boolean;
+    ingest_url?: string;
+    last_telemetry_sent_at?: string;
+    recent_crash_count: number;
+  }> {
+    return requestJSON("/api/v1/ops/diagnostics/preferences", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  resetDiagnosticsInstallId(): Promise<{
+    install_id: string;
+    offline_mode: boolean;
+    crash_reporting_enabled: boolean;
+    telemetry_enabled: boolean;
+    crash_reporting_locked_by_env: boolean;
+    telemetry_locked_by_env: boolean;
+    recent_crash_count: number;
+  }> {
+    return requestJSON("/api/v1/ops/diagnostics/reset-id", { method: "POST" });
+  },
+
+  previewDiagnosticsTelemetry(): Promise<Record<string, unknown>> {
+    return requestJSON("/api/v1/ops/diagnostics/telemetry-preview");
+  },
+
+  submitFeedback(payload: {
+    client?: "web" | "desktop";
+    category: "bug" | "help" | "feature" | "ux";
+    severity?: "blocker" | "annoying" | "minor";
+    title?: string;
+    description: string;
+    contact?: string;
+    route?: string;
+    related_crash_id?: string;
+    locale?: string;
+    os?: string;
+    include_diagnostics?: boolean;
+    screenshots?: Array<{ filename?: string; mime_type?: string; data_base64: string }>;
+  }): Promise<{
+    ok: boolean;
+    feedback_id: string;
+    ticket_code: string;
+    forwarded: boolean;
+    offline?: boolean;
+    export_needed?: boolean;
+  }> {
+    return requestJSON("/api/v1/ops/feedback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async downloadOfflineFeedbackBundle(payload: {
+    client?: "web" | "desktop";
+    category: "bug" | "help" | "feature" | "ux";
+    description: string;
+    contact?: string;
+    route?: string;
+    related_crash_id?: string;
+    locale?: string;
+    os?: string;
+    include_diagnostics?: boolean;
+    screenshots?: Array<{ filename?: string; mime_type?: string; data_base64: string }>;
+  }): Promise<{ blob: Blob; filename: string }> {
+    const { blob, filename } = await requestBlob("/api/v1/ops/feedback/offline-bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      blob,
+      filename: filename || `fdbase-feedback-${stamp}.zip`,
+    };
+  },
+
   exportGdprDsar(userId: string): Promise<DSARExportResponse> {
     return requestJSON<DSARExportResponse>("/api/v1/gdpr/dsar/export", {
       method: "POST",

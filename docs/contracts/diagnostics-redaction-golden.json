@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "description": "Cross-client golden redaction test vectors shared by fdbase server (Go), web (TS), desktop (Rust), mobile (Kotlin/Swift), and ingest-worker (CF Worker).",
+  "cases": [
+    {
+      "name": "postgres_dsn",
+      "input": "failed connecting to postgres://admin:s3cr3tPass@db.internal:5432/fdbase?sslmode=require",
+      "must_not_contain": ["s3cr3tPass", "db.internal:5432"]
+    },
+    {
+      "name": "http_userinfo",
+      "input": "upstream proxy https://deploy:topsecret@proxy.corp.local/api failed",
+      "must_not_contain": ["deploy:topsecret", "topsecret"]
+    },
+    {
+      "name": "bearer_and_jwt",
+      "input": "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+      "must_not_contain": ["eyJhbGciOi", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"]
+    },
+    {
+      "name": "api_keys_and_fdb_tokens",
+      "input": "keys sk-proj-abcd1234efgh5678 and fdb_live_99887766 and ghp_1234567890abcdef1234",
+      "must_not_contain": ["sk-proj-abcd1234efgh5678", "fdb_live_99887766", "ghp_1234567890abcdef1234"]
+    },
+    {
+      "name": "fdbase_encrypted_ciphertext",
+      "input": "vault decode error on enc:v1:YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=",
+      "must_not_contain": ["YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo="]
+    },
+    {
+      "name": "json_secret_fields",
+      "input": "{\"api_key\":\"my-secret-value\",\"password\":\"hunter2\",\"safe\":\"visible\"}",
+      "must_not_contain": ["my-secret-value", "hunter2"],
+      "must_contain": ["visible"]
+    },
+    {
+      "name": "private_key_pem",
+      "input": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----",
+      "must_not_contain": ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ=="]
+    },
+    {
+      "name": "home_directory_paths",
+      "input": "panic at /Users/alice/work/project/main.go:42 and C:\\Users\\bob\\AppData\\Local\\fdbase\\config.json",
+      "must_not_contain": ["/Users/alice/", "C:\\Users\\bob\\"]
+    }
+  ]
+}

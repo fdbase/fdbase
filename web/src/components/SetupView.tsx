@@ -6,6 +6,7 @@ import {
   type FabricLinkProviderInfo,
 } from "@/components/fabric-visuals/FabricLinkPulse";
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneCheckbox } from "@/components/ui/checkbox";
 import type { ToneRadioOption } from "@/components/ui/radio-group";
 import type { ToneSegmentedOption } from "@/components/ui/segmented-control";
 import type { ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
@@ -103,6 +104,7 @@ export function SetupView({
     handlePickDesktopFolder,
   } = useSetupDesktopContext(step);
   const [hasTopChrome, setHasTopChrome] = useState(false);
+  const [diagnosticsConsent, setDiagnosticsConsent] = useState(true);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -657,6 +659,7 @@ export function SetupView({
           providerApiKey,
           providerIsLocal,
           providerModel,
+          diagnosticsConsent,
         }),
       );
       if (desktopSelectedFolder) {
@@ -973,6 +976,16 @@ export function SetupView({
                     onSkipWithDemo={() => void handleFinish(true)}
                     onFinish={() => void handleFinish(false)}
                   />
+
+                  <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
+                    <ToneCheckbox
+                      size="sm"
+                      checked={diagnosticsConsent}
+                      onCheckedChange={setDiagnosticsConsent}
+                      label={t("setup.diagnostics.label")}
+                      description={t("setup.diagnostics.desc")}
+                    />
+                  </div>
                 </div>
               )}
             </ToneTransitionPanel>
