@@ -27,10 +27,11 @@ const (
 	StateDiscarded = "discarded"
 
 	// Standard FDBase background queue names.
-	QueueRefinery      = "refinery"
-	QueueTableRecalc   = "table_recalc"
-	QueueHITLResume    = "hitl_resume"
-	QueueWorkflowAsync = "workflow_async"
+	QueueRefinery           = "refinery"
+	QueueTableRecalc        = "table_recalc"
+	QueueHITLResume         = "hitl_resume"
+	QueueWorkflowAsync      = "workflow_async"
+	QueueMeetingsTranscribe = "meetings_transcribe"
 
 	DefaultMaxAttempts = 5
 	DefaultBackoffBase = time.Second

@@ -61,6 +61,15 @@ export interface UIManifestSlotContribution {
   path?: string;
   uri_pattern?: string;
   nav_key?: string;
+  route_slugs?: string[];
+  hash_format?: "standard" | "spaces" | "tables";
+  uri_providers?: string[];
+  uri_kinds?: string[];
+  full_height?: boolean;
+  max_width_class?: string;
+  show_header_space_context?: boolean;
+  keep_nav_on_space_switch?: boolean;
+  override_builtin?: boolean;
   order?: number;
   capability?: string;
   render_tier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
@@ -72,6 +81,7 @@ export interface UIManifestResponse {
   profile?: string;
   etag?: string;
   allowed_entry_origins?: string[];
+  prefer_remote_views?: boolean | string[];
   capabilities?: Record<string, boolean> | string[];
   extensions?: Array<{
     slug: string;

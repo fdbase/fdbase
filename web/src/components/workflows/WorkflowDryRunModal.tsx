@@ -21,7 +21,7 @@ import { formatRunStatus } from "@/lib/human-format";
 import { pickLocalized, useI18n } from "@/lib/i18n";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 
-import { STEP_TYPE_META, type WorkflowDraft } from "./workflow-types";
+import { DAG_NODE_TYPE_META, type WorkflowDraft } from "./workflow-types";
 
 export interface WorkflowDryRunModalProps {
   open: boolean;
@@ -93,11 +93,24 @@ export function WorkflowDryRunModal({
     try {
       let run: WorkflowRunDetailV2;
       if (draft) {
+        const pinData: Record<string, unknown> = {};
+        if (draft.graph?.nodes) {
+          for (const n of draft.graph.nodes) {
+            if (n.pin_data !== undefined && n.pin_data !== null) pinData[n.id] = n.pin_data;
+          }
+        }
         run = await apiWorkflowsStudio.dryRunWorkflowDraft(spaceSlug, {
           name: draft.name || workflowName || "Draft",
           trigger_type: draft.trigger_type,
           trigger_config: draft.trigger_config,
           steps: draft.steps,
+          ...(draft.schema_version === 2 && draft.graph
+            ? {
+                schema_version: 2,
+                graph: draft.graph,
+                ...(Object.keys(pinData).length > 0 ? { pin_data: pinData } : {}),
+              }
+            : {}),
           trigger_event: payload,
         });
       } else if (workflowId) {
@@ -139,7 +152,7 @@ export function WorkflowDryRunModal({
   const dryRunPlanSteps = useMemo<ReadonlyArray<ToneAgentPlanStep>>(
     () =>
       nodes.map((node, idx) => {
-        const meta = STEP_TYPE_META[node.step_type];
+        const meta = DAG_NODE_TYPE_META[node.step_type];
         const label = meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type;
         return {
           id: node.id || `dry-plan-${idx}`,
@@ -161,7 +174,7 @@ export function WorkflowDryRunModal({
   const dryRunTraceSteps = useMemo<ReadonlyArray<ToneToolTraceStep>>(
     () =>
       nodes.map((node, idx) => {
-        const meta = STEP_TYPE_META[node.step_type];
+        const meta = DAG_NODE_TYPE_META[node.step_type];
         const label = meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type;
         return {
           id: node.id || `dry-trace-${idx}`,

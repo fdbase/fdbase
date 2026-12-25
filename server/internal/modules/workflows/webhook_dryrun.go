@@ -46,19 +46,24 @@ type RotateWebhookResult struct {
 
 // DryRunInput controls dry-run execution of a saved workflow.
 type DryRunInput struct {
-	TriggerEvent json.RawMessage `json:"trigger_event,omitempty"`
-	Steps        []WorkflowStep  `json:"steps,omitempty"`
+	TriggerEvent json.RawMessage            `json:"trigger_event,omitempty"`
+	Steps        []WorkflowStep             `json:"steps,omitempty"`
+	Graph        *WorkflowGraph             `json:"graph,omitempty"`
+	PinData      map[string]json.RawMessage `json:"pin_data,omitempty"`
 }
 
 // DryRunDraftInput allows dry-running an unsaved workflow definition directly inside the builder.
 type DryRunDraftInput struct {
-	OrgID        string          `json:"org_id,omitempty"`
-	SpaceID      string          `json:"space_id,omitempty"`
-	SpaceSlug    string          `json:"space_slug,omitempty"`
-	Name         string          `json:"name,omitempty"`
-	TriggerType  string          `json:"trigger_type,omitempty"`
-	TriggerEvent json.RawMessage `json:"trigger_event,omitempty"`
-	Steps        []WorkflowStep  `json:"steps"`
+	OrgID         string                     `json:"org_id,omitempty"`
+	SpaceID       string                     `json:"space_id,omitempty"`
+	SpaceSlug     string                     `json:"space_slug,omitempty"`
+	Name          string                     `json:"name,omitempty"`
+	TriggerType   string                     `json:"trigger_type,omitempty"`
+	TriggerEvent  json.RawMessage            `json:"trigger_event,omitempty"`
+	Steps         []WorkflowStep             `json:"steps"`
+	SchemaVersion int                        `json:"schema_version,omitempty"`
+	Graph         *WorkflowGraph             `json:"graph,omitempty"`
+	PinData       map[string]json.RawMessage `json:"pin_data,omitempty"`
 }
 
 // RetryRunInput controls resuming a failed run from its failed step (or an explicit step index).
@@ -262,8 +267,17 @@ func (s *Service) DryRunWorkflow(ctx context.Context, workflowID string, in DryR
 	if err != nil {
 		return WorkflowRunWithNodes{}, err
 	}
+	if in.Graph != nil && len(in.Graph.Nodes) > 0 {
+		norm := NormalizeWorkflowGraph(*in.Graph)
+		if err := ValidateWorkflowGraph(norm); err != nil {
+			return WorkflowRunWithNodes{}, err
+		}
+		wf.Graph = &norm
+		wf.SchemaVersion = 2
+	}
 	if len(in.Steps) > 0 {
-		if err := validateSteps(in.Steps); err != nil {
+		allowDAGStepTypes := wf.SchemaVersion == 2 || (wf.Graph != nil && len(wf.Graph.Nodes) > 0)
+		if err := validateStepsForSchema(in.Steps, allowDAGStepTypes); err != nil {
 			return WorkflowRunWithNodes{}, err
 		}
 		wf.Steps = in.Steps
@@ -271,6 +285,26 @@ func (s *Service) DryRunWorkflow(ctx context.Context, workflowID string, in DryR
 	triggerEvent, err := normalizeJSONObject("trigger_event", in.TriggerEvent)
 	if err != nil {
 		return WorkflowRunWithNodes{}, err
+	}
+
+	if wf.SchemaVersion == 2 || (wf.Graph != nil && len(wf.Graph.Nodes) > 0) || len(in.PinData) > 0 {
+		graph := EffectiveGraph(wf)
+		pinJSON := json.RawMessage(`{}`)
+		if len(in.PinData) > 0 {
+			if b, mErr := json.Marshal(in.PinData); mErr == nil {
+				pinJSON = b
+			}
+		}
+		run, err := s.insertDAGWorkflowRun(ctx, wf, RunStatusRunning, 0, "", triggerEvent, graph, pinJSON, true, "", false, "")
+		if err != nil {
+			return WorkflowRunWithNodes{}, err
+		}
+		return s.executeDAG(ctx, wf, run, graph, GraphExecInput{
+			TriggerEvent: triggerEvent,
+			PinData:      in.PinData,
+			DryRun:       true,
+			Persist:      true,
+		})
 	}
 
 	run, err := s.insertWorkflowRunEx(ctx, wf, RunStatusRunning, 0, "", triggerEvent, false, true, "")
@@ -284,6 +318,28 @@ func (s *Service) DryRunWorkflow(ctx context.Context, workflowID string, in DryR
 func (s *Service) DryRunDraft(ctx context.Context, in DryRunDraftInput) (WorkflowRunWithNodes, error) {
 	if s == nil {
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: workflows service is nil", ErrInvalidInput)
+	}
+	if in.Graph != nil && len(in.Graph.Nodes) > 0 {
+		name := strings.TrimSpace(in.Name)
+		if name == "" {
+			name = "Draft Workflow"
+		}
+		wf := Workflow{
+			ID:                    "draft",
+			OrgID:                 in.OrgID,
+			SpaceID:               in.SpaceID,
+			SpaceSlug:             in.SpaceSlug,
+			Name:                  name,
+			RunAsServicePrincipal: true,
+			TriggerType:           in.TriggerType,
+			SchemaVersion:         2,
+			Graph:                 in.Graph,
+		}
+		return s.ExecuteGraphInMemory(ctx, wf, *in.Graph, GraphExecInput{
+			TriggerEvent: in.TriggerEvent,
+			PinData:      in.PinData,
+			DryRun:       true,
+		})
 	}
 	if err := validateSteps(in.Steps); err != nil {
 		return WorkflowRunWithNodes{}, err
@@ -622,7 +678,39 @@ func matchTriggerFilters(triggerConfig, eventData json.RawMessage) bool {
 		return true
 	}
 
-	matchMap, _ := cfg["match"].(map[string]any)
+	matchMap := make(map[string]any)
+	if rawMatch, ok := cfg["match"].(map[string]any); ok {
+		for k, v := range rawMatch {
+			matchMap[k] = v
+		}
+	}
+	// Compatibility bridge for `match_field` (map form, "key=value" shorthand, or paired with match_value/value).
+	var matchFieldPresence string
+	switch mf := cfg["match_field"].(type) {
+	case map[string]any:
+		for k, v := range mf {
+			if _, exists := matchMap[k]; !exists {
+				matchMap[k] = v
+			}
+		}
+	case string:
+		fieldExpr := strings.TrimSpace(mf)
+		if fieldExpr != "" {
+			if eq := strings.IndexAny(fieldExpr, "=:"); eq > 0 {
+				k := strings.TrimSpace(fieldExpr[:eq])
+				v := strings.TrimSpace(fieldExpr[eq+1:])
+				if k != "" && v != "" {
+					matchMap[k] = v
+				}
+			} else if mv, hasMV := cfg["match_value"]; hasMV && mv != nil {
+				matchMap[fieldExpr] = mv
+			} else if v, hasV := cfg["value"]; hasV && v != nil {
+				matchMap[fieldExpr] = v
+			} else {
+				matchFieldPresence = fieldExpr
+			}
+		}
+	}
 	// Also support top-level shorthand keys table_slug / path_prefix in trigger_config.
 	tableSlugFilter := strings.TrimSpace(fmt.Sprint(cfg["table_slug"]))
 	if cfg["table_slug"] == nil {
@@ -633,7 +721,7 @@ func matchTriggerFilters(triggerConfig, eventData json.RawMessage) bool {
 		pathPrefixFilter = ""
 	}
 
-	if len(matchMap) == 0 && tableSlugFilter == "" && pathPrefixFilter == "" {
+	if len(matchMap) == 0 && tableSlugFilter == "" && pathPrefixFilter == "" && matchFieldPresence == "" {
 		return true
 	}
 
@@ -671,6 +759,12 @@ func matchTriggerFilters(triggerConfig, eventData json.RawMessage) bool {
 
 	if !checkTable(tableSlugFilter) || !checkPathPrefix(pathPrefixFilter) {
 		return false
+	}
+	if matchFieldPresence != "" {
+		val, ok := resolveTemplatePath(data, matchFieldPresence)
+		if !ok || isConditionValueEmpty(val) {
+			return false
+		}
 	}
 
 	for k, expectedRaw := range matchMap {

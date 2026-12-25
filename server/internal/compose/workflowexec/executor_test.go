@@ -397,6 +397,23 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		t.Fatalf("unexpected AgentPrompt wait=false output: %s", noWaitRaw)
 	}
 
+	// Verify legacy `agent_id` alias resolves the same profile as `agent_profile_id`.
+	legacyAliasCfg, _ := json.Marshal(map[string]any{
+		"agent_id": prof.ID,
+		"prompt":   "Summarize via legacy agent_id",
+		"wait":     false,
+	})
+	legacyAliasRaw, err := exec.AgentPrompt(ctx, sc, legacyAliasCfg)
+	if err != nil {
+		t.Fatalf("AgentPrompt legacy agent_id failed: %v", err)
+	}
+	var legacyAliasOut map[string]any
+	if err := json.Unmarshal(legacyAliasRaw, &legacyAliasOut); err != nil ||
+		legacyAliasOut["agent_profile_id"] != prof.ID ||
+		legacyAliasOut["agent_profile_name"] != prof.Name {
+		t.Fatalf("expected legacy agent_id to resolve profile %q, got %s", prof.Name, legacyAliasRaw)
+	}
+
 	waitCfg, _ := json.Marshal(map[string]any{
 		"conversation_id": noWaitOut["conversation_id"],
 		"prompt":          "Confirm readiness",

@@ -341,6 +341,52 @@
         ],
         "type": "object"
       },
+      "ASRPluginSpeakerMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_name": {
+            "type": "string"
+          },
+          "candidate_similarity": {
+            "format": "double",
+            "type": "number"
+          },
+          "candidate_voiceprint_id": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "similarity": {
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "type": "string"
+          },
+          "speaking_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "voiceprint_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "matched"
+        ],
+        "type": "object"
+      },
       "ASRStatus": {
         "additionalProperties": false,
         "properties": {
@@ -1212,6 +1258,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "space_slug_added": {
+            "type": "boolean"
+          },
+          "space_slug_updated": {
+            "format": "int64",
+            "type": "integer"
+          },
           "table_name": {
             "type": "string"
           }
@@ -1821,6 +1874,113 @@
           "digest",
           "published_at"
         ],
+        "type": "object"
+      },
+      "ApplyEvolutionPair": {
+        "additionalProperties": false,
+        "properties": {
+          "match_mode": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "wrong_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "wrong_text",
+          "right_text"
+        ],
+        "type": "object"
+      },
+      "ApplyEvolutionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyEvolutionResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rejected_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "applied_count",
+          "rejected_count",
+          "terms"
+        ],
+        "type": "object"
+      },
+      "ApplyGlossaryEvolutionBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyGlossaryEvolutionBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "candidate_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edited_text": {
+            "type": "string"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ApplyEvolutionPair"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "raw_text": {
+            "type": "string"
+          },
+          "reject": {
+            "type": "boolean"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ApplyUpdateInputBody": {
@@ -5463,6 +5623,102 @@
         ],
         "type": "object"
       },
+      "ClaimMeetingSpeakerBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ClaimMeetingSpeakerBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "display_name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "embedding_192d": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "me",
+              "contact"
+            ],
+            "type": "string"
+          },
+          "save_voiceprint": {
+            "type": "boolean"
+          },
+          "source_tag": {
+            "type": "string"
+          },
+          "speaker_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker_id",
+          "display_name"
+        ],
+        "type": "object"
+      },
+      "ClaimSpeakerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ClaimSpeakerResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "meeting": {
+            "$ref": "#/components/schemas/Meeting"
+          },
+          "reprocessed_via_plugin": {
+            "type": "boolean"
+          },
+          "voiceprint": {
+            "$ref": "#/components/schemas/SpeakerVoiceprint"
+          }
+        },
+        "required": [
+          "meeting",
+          "reprocessed_via_plugin",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
       "ClusterStatusOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6963,6 +7219,253 @@
         ],
         "type": "object"
       },
+      "CrashBreadcrumb": {
+        "additionalProperties": false,
+        "properties": {
+          "cat": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CrashErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/CrashFrame"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "message"
+        ],
+        "type": "object"
+      },
+      "CrashFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "col": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "fn": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CrashReport": {
+        "additionalProperties": false,
+        "properties": {
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/components/schemas/CrashBreadcrumb"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/CrashErrorDetail"
+          },
+          "fatal": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "triggered_by": {
+            "type": "string"
+          },
+          "user_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "crash_id",
+          "install_id",
+          "client",
+          "app_version",
+          "os",
+          "arch",
+          "fatal",
+          "source",
+          "fingerprint",
+          "error",
+          "triggered_by",
+          "occurred_at"
+        ],
+        "type": "object"
+      },
+      "CrashReportInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CrashReportInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/components/schemas/CrashBreadcrumb"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/CrashErrorDetail"
+          },
+          "fatal": {
+            "type": "boolean"
+          },
+          "os": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "triggered_by": {
+            "type": "string"
+          },
+          "user_note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "CrashSubmitResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CrashSubmitResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_id": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "forwarded": {
+            "type": "boolean"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "saved_locally": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "crash_id",
+          "fingerprint",
+          "saved_locally",
+          "forwarded",
+          "offline",
+          "disabled"
+        ],
+        "type": "object"
+      },
       "CreateAPITokenInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8008,6 +8511,60 @@
         ],
         "type": "object"
       },
+      "CreateGlossaryTermBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateGlossaryTermBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "",
+              "hotword",
+              "correction"
+            ],
+            "type": "string"
+          },
+          "match_mode": {
+            "enum": [
+              "",
+              "literal",
+              "ignorecase",
+              "regex"
+            ],
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "weight": {
+            "format": "double",
+            "type": "number"
+          },
+          "wrong_pattern": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateMCPServerBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8836,15 +9393,25 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "minLength": 1,
             "type": "string"
+          },
+          "published_as_tool": {
+            "type": "boolean"
           },
           "run_as_service_principal": {
             "type": "boolean"
           },
           "schedule": {
             "$ref": "#/components/schemas/UpsertScheduleInput"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "steps": {
             "items": {
@@ -8855,6 +9422,7 @@
               "null"
             ]
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "default": "manual",
@@ -8862,8 +9430,50 @@
           }
         },
         "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateWorkflowCredentialBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateWorkflowCredentialBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "oauth_meta": {},
+          "provider_kind": {
+            "type": "string"
+          },
+          "secret": {},
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
           "name",
-          "steps"
+          "secret"
         ],
         "type": "object"
       },
@@ -8962,6 +9572,70 @@
         ],
         "type": "object"
       },
+      "Credential": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Credential.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "oauth_meta": {},
+          "org_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "slug",
+          "name",
+          "kind",
+          "allowed_domains",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "CrossSchemaFKInfo": {
         "additionalProperties": false,
         "properties": {
@@ -8980,6 +9654,9 @@
           "created_index": {
             "type": "string"
           },
+          "direction": {
+            "type": "string"
+          },
           "dropped": {
             "type": "boolean"
           },
@@ -8990,6 +9667,12 @@
             "type": "string"
           },
           "ref_table": {
+            "type": "string"
+          },
+          "source_schema": {
+            "type": "string"
+          },
+          "source_table": {
             "type": "string"
           }
         },
@@ -10510,6 +11193,80 @@
         ],
         "type": "object"
       },
+      "DiagnosticsPreferences": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiagnosticsPreferences.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
+          "crash_reporting_locked_by_env": {
+            "type": "boolean"
+          },
+          "ingest_url": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "last_telemetry_sent_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "offline_mode": {
+            "type": "boolean"
+          },
+          "recent_crash_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
+          },
+          "telemetry_locked_by_env": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "install_id",
+          "offline_mode",
+          "crash_reporting_enabled",
+          "telemetry_enabled",
+          "crash_reporting_locked_by_env",
+          "telemetry_locked_by_env",
+          "recent_crash_count"
+        ],
+        "type": "object"
+      },
+      "DiagnosticsPreferencesPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiagnosticsPreferencesPatch.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "DisableUserOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -10832,11 +11589,22 @@
             "readOnly": true,
             "type": "string"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "type": "string"
           },
           "org_id": {
             "type": "string"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "space_id": {
             "type": "string"
@@ -10874,6 +11642,13 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
           },
           "steps": {
             "items": {
@@ -11535,6 +12310,81 @@
         ],
         "type": "object"
       },
+      "EnrollVoiceprintBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/EnrollVoiceprintBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "audio_file_id": {
+            "type": "string"
+          },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "embedding_192d": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "embedding_model_id": {
+            "type": "string"
+          },
+          "end_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "me",
+              "contact"
+            ],
+            "type": "string"
+          },
+          "source_tag": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "start_sec": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "type": "object"
+      },
       "EntrySnapshot": {
         "additionalProperties": false,
         "properties": {
@@ -11665,6 +12515,16 @@
               "https://example.com/errors/example"
             ],
             "format": "uri",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ErrorPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "default_output": {},
+          "strategy": {
             "type": "string"
           }
         },
@@ -11874,6 +12734,66 @@
         },
         "required": [
           "uri"
+        ],
+        "type": "object"
+      },
+      "EvolutionCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "occurrences": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pinyin_match": {
+            "type": "boolean"
+          },
+          "pinyin_near": {
+            "type": "boolean"
+          },
+          "reviewed_by": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wrong_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "wrong_text",
+          "right_text",
+          "occurrences",
+          "pinyin_match",
+          "pinyin_near",
+          "status",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -12432,6 +13352,133 @@
           "base_path",
           "spec_source",
           "path_count"
+        ],
+        "type": "object"
+      },
+      "FeedbackInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FeedbackInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "contact": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "feedback_id": {
+            "type": "string"
+          },
+          "include_diagnostics": {
+            "type": "boolean"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "related_crash_id": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "screenshots": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackScreenshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "description"
+        ],
+        "type": "object"
+      },
+      "FeedbackResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FeedbackResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "export_needed": {
+            "type": "boolean"
+          },
+          "feedback_id": {
+            "type": "string"
+          },
+          "forwarded": {
+            "type": "boolean"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "ticket_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "feedback_id",
+          "ticket_code",
+          "forwarded"
+        ],
+        "type": "object"
+      },
+      "FeedbackScreenshot": {
+        "additionalProperties": false,
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data_base64"
         ],
         "type": "object"
       },
@@ -13974,6 +15021,78 @@
         ],
         "type": "object"
       },
+      "GlossaryTerm": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/GlossaryTerm.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hits": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "match_mode": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "right_text": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "weight": {
+            "format": "double",
+            "type": "number"
+          },
+          "wrong_pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "kind",
+          "match_mode",
+          "weight",
+          "hits",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "GovernanceHealthSummary": {
         "additionalProperties": false,
         "properties": {
@@ -14104,6 +15223,29 @@
           "resource_id",
           "in_degree",
           "out_degree"
+        ],
+        "type": "object"
+      },
+      "GraphViewport": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          },
+          "zoom": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "zoom"
         ],
         "type": "object"
       },
@@ -17891,6 +19033,42 @@
         ],
         "type": "object"
       },
+      "ListGlossaryOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListGlossaryOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/EvolutionCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListKnowledgeGapsResult": {
         "additionalProperties": false,
         "properties": {
@@ -18887,6 +20065,37 @@
         ],
         "type": "object"
       },
+      "ListVoiceprintsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListVoiceprintsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerVoiceprint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "policy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
+          "items"
+        ],
+        "type": "object"
+      },
       "ListWebhookDeliveriesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -18968,6 +20177,33 @@
         ],
         "type": "object"
       },
+      "ListWorkflowCredentialsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowCredentialsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListWorkflowEventCatalogOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -18983,6 +20219,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/WorkflowEventCatalogItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListWorkflowNodeCatalogOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowNodeCatalogOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeCatalogItem"
             },
             "type": [
               "array",
@@ -20012,6 +21275,12 @@
           "space_slug": {
             "type": "string"
           },
+          "speaker_matches": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ASRPluginSpeakerMatch"
+            },
+            "type": "object"
+          },
           "speakers": {
             "items": {
               "$ref": "#/components/schemas/SpeakerStat"
@@ -20745,6 +22014,123 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "NodeCatalogItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string"
+          },
+          "default_config": {},
+          "description": {
+            "type": "string"
+          },
+          "ecosystem": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_schema": {},
+          "name": {
+            "type": "string"
+          },
+          "name_zh": {
+            "type": "string"
+          },
+          "node_type": {
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/NodePortSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "requires_credential_kind": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "source_handles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "node_type",
+          "name",
+          "description",
+          "category",
+          "ecosystem"
+        ],
+        "type": "object"
+      },
+      "NodePortSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "NodePosition": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
         "type": "object"
       },
       "NumericAudit": {
@@ -21992,6 +23378,50 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "PartialRunInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PartialRunInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_run_id": {
+            "type": "string"
+          },
+          "dirty_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "target_node_id": {
+            "type": "string"
+          },
+          "trigger_event": {}
+        },
+        "required": [
+          "target_node_id"
+        ],
         "type": "object"
       },
       "Participant": {
@@ -24468,6 +25898,33 @@
         ],
         "type": "object"
       },
+      "RecentCrashesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RecentCrashesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CrashReport"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "RecipeDiffRow": {
         "additionalProperties": false,
         "properties": {
@@ -25859,6 +27316,23 @@
         "required": [
           "job"
         ],
+        "type": "object"
+      },
+      "RetryPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "backoff_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jitter": {
+            "type": "boolean"
+          },
+          "max_retries": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "RetryRunInput": {
@@ -27668,6 +29142,9 @@
             "default": "USD",
             "type": "string"
           },
+          "crash_reporting_enabled": {
+            "type": "boolean"
+          },
           "default_locale": {
             "default": "en",
             "type": "string"
@@ -27698,6 +29175,9 @@
           },
           "setup_token": {
             "type": "string"
+          },
+          "telemetry_enabled": {
+            "type": "boolean"
           },
           "username": {
             "minLength": 2,
@@ -28851,6 +30331,87 @@
           "ratio",
           "turns",
           "word_count"
+        ],
+        "type": "object"
+      },
+      "SpeakerVoiceprint": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpeakerVoiceprint.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "centroid_dim": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "consent_source": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "embedding_model_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string"
+          },
+          "prototype_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "display_name",
+          "role",
+          "aliases",
+          "embedding_model_id",
+          "centroid_dim",
+          "prototype_count",
+          "auto_update",
+          "consent_source",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -30555,6 +32116,83 @@
           "sort_order",
           "uri",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "TelemetryPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TelemetryPayload.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "deploy_mode": {
+            "type": "string"
+          },
+          "install_id": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "metrics": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "official_plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "os": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "third_party_plugin_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uptime_bucket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "install_id",
+          "client",
+          "app_version",
+          "os",
+          "arch",
+          "deploy_mode",
+          "profile",
+          "uptime_bucket",
+          "official_plugins",
+          "third_party_plugin_count",
+          "metrics"
         ],
         "type": "object"
       },
@@ -32982,6 +34620,33 @@
         },
         "type": "object"
       },
+      "UpdateVoiceprintPolicyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateVoiceprintPolicyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "policy": {
+            "description": "Tenant voiceprint governance policy",
+            "enum": [
+              "disabled",
+              "personal_only",
+              "org_opt_in"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
       "UpdateWorkflowInput": {
         "additionalProperties": false,
         "properties": {
@@ -33000,8 +34665,14 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "type": "string"
+          },
+          "published_as_tool": {
+            "type": "boolean"
           },
           "run_as_service_principal": {
             "type": "boolean"
@@ -33009,12 +34680,17 @@
           "schedule": {
             "$ref": "#/components/schemas/UpsertScheduleInput"
           },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "steps": {
             "items": {
               "$ref": "#/components/schemas/WorkflowStep"
             },
             "type": "array"
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "type": "string"
@@ -34234,6 +35910,38 @@
         ],
         "type": "object"
       },
+      "VoiceprintPolicyState": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/VoiceprintPolicyState.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_id",
+          "policy"
+        ],
+        "type": "object"
+      },
       "WashCommitResult": {
         "additionalProperties": false,
         "properties": {
@@ -34668,6 +36376,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "has_webhook_secret": {
             "type": "boolean"
           },
@@ -34683,11 +36394,18 @@
           "org_id": {
             "type": "string"
           },
+          "published_as_tool": {
+            "type": "boolean"
+          },
           "run_as_service_principal": {
             "type": "boolean"
           },
           "schedule": {
             "$ref": "#/components/schemas/WorkflowSchedule"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "space_id": {
             "type": "string"
@@ -34704,6 +36422,7 @@
               "null"
             ]
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "type": "string"
@@ -34730,10 +36449,58 @@
           "trigger_type",
           "trigger_config",
           "steps",
+          "schema_version",
           "enabled",
           "version",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowDAGSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "error_workflow_id": {
+            "type": "string"
+          },
+          "max_concurrency": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_duration_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_steps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_handle": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_handle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target"
         ],
         "type": "object"
       },
@@ -34815,12 +36582,103 @@
         ],
         "type": "object"
       },
+      "WorkflowGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowEdge"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/WorkflowDAGSettings"
+          },
+          "viewport": {
+            "$ref": "#/components/schemas/GraphViewport"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "WorkflowNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {},
+          "credentials": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "error_policy": {
+            "$ref": "#/components/schemas/ErrorPolicy"
+          },
+          "id": {
+            "type": "string"
+          },
+          "join_mode": {
+            "type": "string"
+          },
+          "join_required": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "pin_data": {},
+          "position": {
+            "$ref": "#/components/schemas/NodePosition"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryPolicy"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "position"
+        ],
+        "type": "object"
+      },
       "WorkflowNodeRun": {
         "additionalProperties": false,
         "properties": {
           "attempt": {
             "format": "int64",
             "type": "integer"
+          },
+          "branch_handle": {
+            "type": "string"
           },
           "error": {
             "type": "string"
@@ -34833,7 +36691,20 @@
             "type": "string"
           },
           "input_json": {},
+          "iteration_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "output_blob_uri": {
+            "type": "string"
+          },
           "output_json": {},
+          "parent_node_run_id": {
+            "type": "string"
+          },
           "run_id": {
             "type": "string"
           },
@@ -34880,6 +36751,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "engine_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "error": {
             "type": "string"
           },
@@ -34887,11 +36762,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "frontier_json": {},
           "id": {
             "type": "string"
           },
           "is_dry_run": {
             "type": "boolean"
+          },
+          "is_partial_run": {
+            "type": "boolean"
+          },
+          "lease_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_owner": {
+            "type": "string"
           },
           "org_id": {
             "type": "string"
@@ -34899,6 +36785,7 @@
           "parent_run_id": {
             "type": "string"
           },
+          "pin_data_json": {},
           "space_id": {
             "type": "string"
           },
@@ -34907,6 +36794,9 @@
             "type": "string"
           },
           "status": {
+            "type": "string"
+          },
+          "target_node_id": {
             "type": "string"
           },
           "trigger_event": {},
@@ -34976,6 +36866,65 @@
         ],
         "type": "object"
       },
+      "WorkflowRunWait": {
+        "additionalProperties": false,
+        "properties": {
+          "consumed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "iteration_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "payload_json": {},
+          "resume_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resume_result_json": {},
+          "resumed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "wait_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "run_id",
+          "node_id",
+          "iteration_index",
+          "wait_kind",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "WorkflowRunWithNodes": {
         "additionalProperties": false,
         "properties": {
@@ -35000,6 +36949,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "engine_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "error": {
             "type": "string"
           },
@@ -35007,11 +36960,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "frontier_json": {},
           "id": {
             "type": "string"
           },
           "is_dry_run": {
             "type": "boolean"
+          },
+          "is_partial_run": {
+            "type": "boolean"
+          },
+          "lease_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_owner": {
+            "type": "string"
           },
           "nodes": {
             "items": {
@@ -35028,6 +36992,7 @@
           "parent_run_id": {
             "type": "string"
           },
+          "pin_data_json": {},
           "space_id": {
             "type": "string"
           },
@@ -35038,6 +37003,9 @@
           "status": {
             "type": "string"
           },
+          "target_node_id": {
+            "type": "string"
+          },
           "trigger_event": {},
           "updated_at": {
             "format": "date-time",
@@ -35045,6 +37013,15 @@
           },
           "waiting_approval_id": {
             "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRunWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "workflow_id": {
             "type": "string"
@@ -45802,6 +47779,143 @@
         ]
       }
     },
+    "/api/v1/meetings/glossary": {
+      "get": {
+        "operationId": "list-meetings-glossary",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListGlossaryOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List tenant/space ASR hotwords, correction rules, and pending evolution candidates",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "create-meetings-glossary-term",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGlossaryTermBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryTerm"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an ASR hotword or exact/regex correction rule for the organization or space",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/glossary/evolve/apply": {
+      "post": {
+        "operationId": "apply-meetings-glossary-evolution",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyGlossaryEvolutionBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyEvolutionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve/apply pending ASR evolution candidates or diff pairs into the tenant glossary",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
     "/api/v1/meetings/recipes/run": {
       "post": {
         "operationId": "run-meeting-recipe",
@@ -45838,6 +47952,187 @@
           }
         },
         "summary": "Run a cross-meeting extraction recipe to synthesize action items and table rows",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints": {
+      "get": {
+        "operationId": "list-meetings-voiceprints",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListVoiceprintsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List speaker voiceprint profiles visible under the tenant voiceprint policy",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "post": {
+        "operationId": "enroll-meetings-voiceprint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollVoiceprintBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerVoiceprint"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Explicitly enroll a speaker voiceprint (direct 192d embedding or audio extraction via ext-local-asr)",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints/policy": {
+      "get": {
+        "operationId": "get-meetings-voiceprint-policy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintPolicyState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get tenant-level voiceprint governance policy (disabled | personal_only | org_opt_in)",
+        "tags": [
+          "Meetings"
+        ]
+      },
+      "put": {
+        "operationId": "update-meetings-voiceprint-policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVoiceprintPolicyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintPolicyState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update tenant-level voiceprint governance policy with immutable audit logging (owner/admin only)",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/voiceprints/{id}": {
+      "delete": {
+        "operationId": "delete-meetings-voiceprint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Physically hard-delete a speaker voiceprint and all prototypes (Right to Erasure + audit_logs)",
         "tags": [
           "Meetings"
         ]
@@ -46585,6 +48880,57 @@
           }
         },
         "summary": "Get per-speaker duration, turn count, word count, and speaking share within one meeting",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/speakers/claim": {
+      "post": {
+        "operationId": "claim-meeting-speaker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimMeetingSpeakerBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimSpeakerResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Claim a speaker in a meeting, optionally save their voiceprint prototype, and run 0-GPU asr.reprocess to refresh transcript \u0026 search_tokens",
         "tags": [
           "Meetings"
         ]
@@ -48109,6 +50455,47 @@
         ]
       }
     },
+    "/api/v1/ops/crashes": {
+      "post": {
+        "operationId": "submit-client-crash",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrashReportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrashSubmitResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Record and optionally forward a redacted client crash report or supplemental user note",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/diagnostics-snapshot": {
       "get": {
         "operationId": "get-ops-diagnostics-snapshot",
@@ -48136,6 +50523,210 @@
           }
         },
         "summary": "Generate a lightweight, strictly redacted JSON diagnostics snapshot for copy/share troubleshooting (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/crashes": {
+      "get": {
+        "operationId": "list-recent-crashes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentCrashesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List recently captured redacted server and client crash reports (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/preferences": {
+      "get": {
+        "operationId": "get-diagnostics-preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get effective diagnostics, crash reporting, and transparent opt-out telemetry preferences",
+        "tags": [
+          "Ops"
+        ]
+      },
+      "patch": {
+        "operationId": "update-diagnostics-preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiagnosticsPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update crash reporting and anonymous product telemetry preferences (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/reset-id": {
+      "post": {
+        "operationId": "reset-diagnostics-install-id",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsPreferences"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate the anonymous random install_id used for diagnostics and telemetry (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/diagnostics/telemetry-preview": {
+      "get": {
+        "operationId": "preview-diagnostics-telemetry",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryPayload"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect the exact anonymized telemetry JSON payload before transmission (Admin/Owner)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/feedback": {
+      "post": {
+        "operationId": "submit-user-feedback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Submit user-initiated help request or bug feedback with optional screenshots and redacted diagnostics",
         "tags": [
           "Ops"
         ]
@@ -54679,6 +57270,96 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/workflow-credentials": {
+      "get": {
+        "operationId": "list-space-workflow-credentials",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowCredentialsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List encrypted workflow credentials metadata for a space (plaintext secrets are never returned)",
+        "tags": [
+          "Workflows"
+        ]
+      },
+      "post": {
+        "operationId": "create-space-workflow-credential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkflowCredentialBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a Vault-encrypted workflow credential with optional domain allowlist",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/workflows": {
       "get": {
         "operationId": "list-space-workflows",
@@ -54815,6 +57496,47 @@
           }
         },
         "summary": "Simulate an unsaved workflow draft with mock trigger_event without mutating state or triggering side effects",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/workflows/node-catalog": {
+      "get": {
+        "operationId": "list-space-workflow-node-catalog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowNodeCatalogOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List unified Workflow v2 node \u0026 tool catalog (native, Ontology, MCP, and ecosystem plugins)",
         "tags": [
           "Workflows"
         ]
@@ -57783,6 +60505,47 @@
         ]
       }
     },
+    "/api/v1/workflow-credentials/{id}": {
+      "delete": {
+        "operationId": "delete-workflow-credential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a Vault-encrypted workflow credential",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/workflow-runs/{run_id}": {
       "get": {
         "operationId": "get-workflow-run",
@@ -58163,6 +60926,57 @@
           }
         },
         "summary": "Simulate a saved workflow without executing side effects and record an auditable dry-run trace",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/{id}/partial-run": {
+      "post": {
+        "operationId": "partial-run-workflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartialRunInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunWithNodes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Execute a single target node or minimal ancestor subgraph with optional Pin Data",
         "tags": [
           "Workflows"
         ]

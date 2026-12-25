@@ -59,6 +59,7 @@ type Handler struct {
 	Backups       *coreops.BackupManager
 	Updates       *coreops.UpdateService
 	SupportBundle *coreops.SupportBundleService
+	Diagnostics   *coreops.DiagnosticsService
 	Jobs          *platformjobs.WorkerPool
 	HA            *ha.ControlBus
 	Gateway       *gateway.Store
@@ -263,6 +264,7 @@ type DashboardBriefOutput struct {
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	mountStreaming(http.MethodGet, "/api/v1/ops/support-bundle", h.handleSupportBundleDownload)
 	h.registerUpdateRawRoutes(r, mountStreaming)
+	h.registerDiagnosticsRawRoutes(r, mountStreaming)
 }
 
 func (h *Handler) handleSupportBundleDownload(w http.ResponseWriter, r *http.Request) {
@@ -904,6 +906,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	h.registerUpdateHumaRoutes(api)
+	h.registerDiagnosticsHumaRoutes(api)
 	h.registerAdoptExternalHumaRoutes(api)
 }
 

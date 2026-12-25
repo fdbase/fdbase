@@ -96,7 +96,14 @@ function AuthenticatedApp() {
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const { locale, toneLocale, setLocale, hasExplicitLocale, updateBrand, t } = useI18n();
 
-  const initialRoute = useMemo(() => computeRouteStateFromHash(readInitialHash()), []);
+  const initialRawHash = useMemo(
+    () => (typeof window === "undefined" ? "" : window.location.hash),
+    [],
+  );
+  const initialRoute = useMemo(
+    () => computeRouteStateFromHash(readInitialHash(initialRawHash)),
+    [initialRawHash],
+  );
 
   const [gate, setGate] = useState<AppGate>("loading");
   const [auth, setAuth] = useState<AuthMeResponse | null>(null);
@@ -213,7 +220,17 @@ function AuthenticatedApp() {
   const bootstrapHydratedRef = useRef(false);
   const manifestFetchedRef = useRef(false);
 
-  const { syncHash, navigateTo, handleNavigateUri } = useShellNavigation({
+  const {
+    pendingDeepLinkHash,
+    resolvedPendingSlice,
+    applyRouteSlice,
+    clearPendingDeepLink,
+    syncHash,
+    navigateTo,
+    handleNavigateUri,
+  } = useShellNavigation({
+    initialRawHash,
+    shellCapabilities,
     shellCapabilitiesRef,
     selectedSpaceSlugRef,
     spacesRef,
@@ -228,35 +245,46 @@ function AuthenticatedApp() {
   });
 
   const effectiveNav: NavKey = resolveEffectiveNav(
-    activeNav,
+    resolvedPendingSlice?.activeNav ?? activeNav,
     shellCapabilities.manifestLoaded,
     shellCapabilities.isNavEnabled,
     shellCapabilities.defaultNav,
   );
 
-  // Keep external URL hash synchronized when ui-manifest disables the requested route
+  // Keep external URL hash synchronized when ui-manifest disables or cannot resolve the requested route
   useEffect(() => {
-    if (effectiveNav !== activeNav) {
+    if (gate !== "ready" || !shellCapabilities.manifestLoaded || resolvedPendingSlice) return;
+    const staleHash =
+      Boolean(pendingDeepLinkHash) &&
+      typeof window !== "undefined" &&
+      window.location.hash === pendingDeepLinkHash;
+    if (effectiveNav !== activeNav || staleHash) {
+      if (staleHash) queueMicrotask(clearPendingDeepLink);
       syncHash({ nav: effectiveNav, spaceSlug: selectedSpaceSlug }, { replace: true });
     }
-  }, [activeNav, effectiveNav, selectedSpaceSlug, syncHash]);
+  }, [
+    activeNav,
+    clearPendingDeepLink,
+    effectiveNav,
+    gate,
+    pendingDeepLinkHash,
+    resolvedPendingSlice,
+    selectedSpaceSlug,
+    shellCapabilities.manifestLoaded,
+    syncHash,
+  ]);
 
   // Listen to browser back / forward hashchange
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onHashChange = () => {
-      const slice = computeRouteStateFromHash(parseHashRoute(window.location.hash));
+      clearPendingDeepLink();
       setCreateOpen(false);
-      setActiveNav(slice.activeNav);
-      if (slice.spaceSlug) setSelectedSpaceSlug(slice.spaceSlug);
-      setVaultTargetFile(slice.vaultTargetFile);
-      setRouteTargetId(slice.routeTargetId);
-      setRouteSubTarget(slice.routeSubTarget);
-      setRouteQuery(slice.routeQuery);
+      applyRouteSlice(computeRouteStateFromHash(parseHashRoute(window.location.hash)));
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [applyRouteSlice, clearPendingDeepLink]);
 
   const cycleColorMode = useCallback(() => {
     setColorMode(cycleColorModePreference(colorMode));
@@ -592,10 +620,12 @@ function AuthenticatedApp() {
   const navigationSlice = useMemo<ShellNavigationSliceInput>(
     () => ({
       activeNav: effectiveNav,
-      vaultTargetFile,
-      routeTargetId,
-      routeSubTarget,
-      routeQuery,
+      vaultTargetFile: resolvedPendingSlice
+        ? resolvedPendingSlice.vaultTargetFile
+        : vaultTargetFile,
+      routeTargetId: resolvedPendingSlice ? resolvedPendingSlice.routeTargetId : routeTargetId,
+      routeSubTarget: resolvedPendingSlice ? resolvedPendingSlice.routeSubTarget : routeSubTarget,
+      routeQuery: resolvedPendingSlice ? resolvedPendingSlice.routeQuery : routeQuery,
       newChatCounter,
       paletteOpen,
       shortcutsOpen,
@@ -604,6 +634,7 @@ function AuthenticatedApp() {
       createSpaceOpen: createOpen,
       setVaultTargetFile,
       setRouteTargetId,
+      setRouteSubTarget,
       setRouteQuery,
       navigateTo,
       syncHash,
@@ -625,6 +656,7 @@ function AuthenticatedApp() {
       openPalette,
       openShortcuts,
       paletteOpen,
+      resolvedPendingSlice,
       routeQuery,
       routeSubTarget,
       routeTargetId,
@@ -639,6 +671,12 @@ function AuthenticatedApp() {
     () => void handleDeferSecurityBanner(),
     [handleDeferSecurityBanner],
   );
+  const handleLoginSuccess = useCallback((me: AuthMeResponse) => {
+    explicitSignOutInFlight = false;
+    setAuth(me);
+    setRevokedNotice(false);
+    setGate("ready");
+  }, []);
 
   const gateScreen = renderAppGateScreen({
     gate,
@@ -668,12 +706,7 @@ function AuthenticatedApp() {
       setGate("ready");
     },
     onDismissRevokedNotice: () => setRevokedNotice(false),
-    onLoginSuccess: (me) => {
-      explicitSignOutInFlight = false;
-      setAuth(me);
-      setRevokedNotice(false);
-      setGate("ready");
-    },
+    onLoginSuccess: handleLoginSuccess,
     onPasswordChanged: (nextAuth) => setAuth(nextAuth),
     onSignOut: () => void handleSignOut(),
   });

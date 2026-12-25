@@ -340,15 +340,17 @@ FDBase never locks you into Docker and **never embeds PostgreSQL inside Electron
 | **OEM Appliance (ISO / Cloud-init)** | Pre-installed Debian 12 / Ubuntu 24.04 air-gapped appliances with per-device `.master.key` & custom `brand.json` | [`deploy/oem/README.md`](deploy/oem/README.md) |
 | **FDBase Node / Edge (Rust)** | Headless on-prem compute & local filesystem bridge (`fdbase-node`) + 4-protocol local Agent Harness | [`fdbase/desktop` (`edge/`)](https://github.com/fdbase/desktop/tree/main/edge) |
 | **FDBase Desktop (Optional Shell)** | Thin anti-RCE Electron multi-server shell (`contextIsolation` + `sandbox` + OS keychain, zero embedded PG17) | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
-| **FDBase Mobile (Pure Native)** | Pure-native Android (Kotlin 2 + Jetpack Compose) & iOS (Swift 6 + SwiftUI) sharing Tone UI v1.3 & L1 Tone IR | [`fdbase/mobile`](https://github.com/fdbase/mobile) |
+| **FDBase iOS (Pure Native)** | Pure-native iOS (Swift 6 + SwiftUI) client with Tone UI v1.3, 14-block / 9-chart L1 Tone IR & GRDB offline cache | [`fdbase/ios`](https://github.com/fdbase/ios) |
+| **FDBase Android (Pure Native)** | Pure-native Android (Kotlin 2 + Jetpack Compose) client with Tone UI v1.3, 14-block / 9-chart L1 Tone IR & Room offline cache | [`fdbase/android`](https://github.com/fdbase/android) |
 
-### Seven-Repository Open-Source Ecosystem (`github.com/fdbase`)
+### Multi-Repository Open-Source Ecosystem (`github.com/fdbase`)
 
 | Repository | Role & Highlights |
 | :--- | :--- |
-| **`fdbase/fdbase`** *(this repo)* | Core server, L1/L2 protocols, 19 built-in L3 modules, Web Studio, `server/pkg/extsdk@v0.8.0`, TS/Python Wire SDKs & `fdbase-conformance` |
+| **`fdbase/fdbase`** *(this repo)* | Core server, L1/L2 protocols, 19 built-in L3 modules, Web Studio, `server/pkg/extsdk@v0.8.0`, TS/Python Wire SDKs, mobile contract SSOT (`docs/contracts/mobile/`) & `fdbase-conformance` |
 | [`fdbase/desktop`](https://github.com/fdbase/desktop) | Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (zero embedded PG17/Docker) |
-| [`fdbase/mobile`](https://github.com/fdbase/mobile) | Pure-native Android (Kotlin 2 + Compose) & iOS (Swift 6 + SwiftUI) with native 14-block / 9-chart L1 Tone IR |
+| [`fdbase/ios`](https://github.com/fdbase/ios) | Pure-native iOS (Swift 6 + SwiftUI) client with native 14-block / 9-chart L1 Tone IR |
+| [`fdbase/android`](https://github.com/fdbase/android) | Pure-native Android (Kotlin 2 + Jetpack Compose) client with native 14-block / 9-chart L1 Tone IR |
 | [`fdbase/plugins`](https://github.com/fdbase/plugins) | 10 Gold-certified cloud code plugins (`v0.8.0`): 7 IM channels (`channel-bundle`) + 3 KB connectors (Feishu / Notion / Confluence) |
 | [`fdbase/templates`](https://github.com/fdbase/templates) | 3 Gold zero-code business templates (`v0.8.0`) + 3 pure-JSON OKLCH Tone UI v1.3 themes |
 | [`fdbase/registry`](https://github.com/fdbase/registry) | 17/17 Ed25519-signed catalog publishing `https://fdbase.com/registry/index.json` (+ `.sig`), private mirror & air-gap support |

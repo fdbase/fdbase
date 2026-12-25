@@ -53,8 +53,9 @@ type Handler struct {
 	Audit             *coreops.AuditService
 	OnRevokeUser      func(ctx context.Context, orgID, userID, reason string, closeCode int)
 	OnRevokeUserNodes func(ctx context.Context, orgID, userID, reason string, closeCode int)
-	OnRoleUpdated     func(ctx context.Context, orgID, userID, newRole string)
-	EnrollPairNode    func(ctx context.Context, in EnrollPairNodeInput) (*EnrollPairNodeResult, error)
+	OnRoleUpdated        func(ctx context.Context, orgID, userID, newRole string)
+	EnrollPairNode       func(ctx context.Context, in EnrollPairNodeInput) (*EnrollPairNodeResult, error)
+	OnDiagnosticsConsent func(crashReporting, telemetry *bool)
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -119,8 +120,10 @@ type SetupBootstrapInput struct {
 		Email           string                       `json:"email,omitempty"`
 		DisplayName     string                       `json:"display_name,omitempty"`
 		Password        string                       `json:"password" minLength:"8"`
-		SetupToken      string                       `json:"setup_token,omitempty"`
-		Provider        *SetupBootstrapProviderInput `json:"provider,omitempty"`
+		SetupToken            string                       `json:"setup_token,omitempty"`
+		Provider              *SetupBootstrapProviderInput `json:"provider,omitempty"`
+		CrashReportingEnabled *bool                        `json:"crash_reporting_enabled,omitempty"`
+		TelemetryEnabled      *bool                        `json:"telemetry_enabled,omitempty"`
 	}
 }
 
@@ -504,6 +507,10 @@ func (h *Handler) RegisterHuma(api huma.API) {
 					})
 				}
 			}
+		}
+
+		if h.OnDiagnosticsConsent != nil && (in.Body.CrashReportingEnabled != nil || in.Body.TelemetryEnabled != nil) {
+			h.OnDiagnosticsConsent(in.Body.CrashReportingEnabled, in.Body.TelemetryEnabled)
 		}
 
 		out := &SetupBootstrapOutput{

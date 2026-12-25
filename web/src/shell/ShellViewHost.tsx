@@ -8,6 +8,7 @@ import {
   IFRAME_SANDBOX_ATTR,
   type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
+  type IframeSyncRouteRequest,
   createIframeRpcChannelHost,
   resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
@@ -15,6 +16,7 @@ import {
 import {
   type ShellSlotEntry,
   type ShellViewRenderContext,
+  resolveActiveRemoteSlot,
   shellPluginRegistry,
 } from "@/shell/plugin-registry";
 import { SandboxedSlotIframe } from "@/shell/SandboxedSlotIframe";
@@ -27,7 +29,7 @@ import {
   useShellSpace,
   useVisibleShellSlots,
 } from "@/shell/shell-hooks";
-import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
+import { validateToneIRProps } from "@/shell/tone-ir";
 
 const LazyToneStatusView = lazy(() =>
   import("@/components/ui/status-view").then((m) => ({ default: m.ToneStatusView })),
@@ -88,7 +90,17 @@ function ShellViewHostInner() {
     onRefreshWorkspace,
     onOpenCreateSpace,
   } = useShellSpace();
-  const { activeNav, onNavigateUri } = useShellNavigation();
+  const {
+    activeNav,
+    routeTargetId,
+    routeSubTarget,
+    routeQuery,
+    setRouteTargetId,
+    setRouteSubTarget,
+    setRouteQuery,
+    syncHash,
+    onNavigateUri,
+  } = useShellNavigation();
   const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
   const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
@@ -114,20 +126,15 @@ function ShellViewHostInner() {
     [activeNav, opsNavSlots, workspaceNavSlots],
   );
 
-  const hasLocalViewRenderer = Boolean(exactActiveRoute?.component || exactActiveRoute?.renderView);
-
   // Remote L1 Tone IR or L2/L3 iframe view contributed by a third-party extension via ui-manifest
-  const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
-  const remoteTier = exactActiveRoute?.renderTier ?? activeNavEntry?.renderTier;
-  const remoteMeta = exactActiveRoute?.meta ?? activeNavEntry?.meta;
-  const isRemoteL1BlockView =
-    !hasLocalViewRenderer &&
-    (remoteTier === "l1_block" || (!remoteEntryUrl && hasToneIRPayload(remoteMeta)));
-  const isRemoteIframeView =
-    !hasLocalViewRenderer &&
-    !isRemoteL1BlockView &&
-    Boolean(remoteEntryUrl) &&
-    (remoteTier === "l2_iframe" || remoteTier === "l3_iframe");
+  const remoteView = useMemo(
+    () => resolveActiveRemoteSlot(exactActiveRoute, activeNavEntry),
+    [activeNavEntry, exactActiveRoute],
+  );
+  const remoteEntryUrl = remoteView.entryUrl;
+  const remoteMeta = remoteView.meta;
+  const isRemoteL1BlockView = remoteView.isRemoteL1Block;
+  const isRemoteIframeView = remoteView.isRemoteIframe;
 
   const validatedL1Doc = useMemo(
     () => (isRemoteL1BlockView ? validateToneIRProps(remoteMeta) : null),
@@ -141,16 +148,37 @@ function ShellViewHostInner() {
         : null,
     [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
-  const boundPluginSlug = resolveSafeBoundPluginSlug(
-    exactActiveRoute?.extensionSlug ?? activeNavEntry?.extensionSlug,
-    safeRemoteEntryUrl,
-  );
+  const boundPluginSlug = resolveSafeBoundPluginSlug(remoteView.extensionSlug, safeRemoteEntryUrl);
   const iframeRpcContext = useMemo(
     () => ({
       locale,
       spaceSlug: selectedSpaceSlug,
+      navKey: activeNav,
+      routeTargetId,
+      routeSubTarget,
+      routeQuery,
       ...(boundPluginSlug ? { boundPluginSlug } : {}),
       onNavigateUri,
+      syncHash,
+      onSyncRoute: (req: IframeSyncRouteRequest) => {
+        const nextTarget = req.target === undefined ? routeTargetId : req.target;
+        const nextSubTarget = req.subTarget === undefined ? routeSubTarget : req.subTarget;
+        const nextQuery =
+          req.query === undefined ? routeQuery : req.query ? { ...req.query } : null;
+        if (req.target !== undefined) setRouteTargetId(nextTarget);
+        if (req.subTarget !== undefined) setRouteSubTarget?.(nextSubTarget);
+        if (req.query !== undefined) setRouteQuery(nextQuery);
+        syncHash(
+          {
+            nav: activeNav,
+            spaceSlug: selectedSpaceSlug,
+            target: nextTarget ?? undefined,
+            subTarget: nextSubTarget ?? undefined,
+            query: nextQuery ?? undefined,
+          },
+          { replace: req.replace ?? true },
+        );
+      },
       onOpenResourceDrawer: (req: IframeResourceDrawerRequest) => {
         shellPluginRegistry.openResourceDrawer({
           uri: req.uri,
@@ -161,7 +189,20 @@ function ShellViewHostInner() {
         });
       },
     }),
-    [boundPluginSlug, locale, onNavigateUri, selectedSpaceSlug],
+    [
+      activeNav,
+      boundPluginSlug,
+      locale,
+      onNavigateUri,
+      routeQuery,
+      routeSubTarget,
+      routeTargetId,
+      selectedSpaceSlug,
+      setRouteQuery,
+      setRouteSubTarget,
+      setRouteTargetId,
+      syncHash,
+    ],
   );
 
   if (isRemoteL1BlockView) {
@@ -215,9 +256,13 @@ function ShellViewHostInner() {
       );
     }
     const title =
-      (locale.toLowerCase().startsWith("zh") ? activeNavEntry?.titleZh : activeNavEntry?.title) ??
+      (locale.toLowerCase().startsWith("zh")
+        ? (exactActiveRoute?.titleZh ?? activeNavEntry?.titleZh)
+        : (exactActiveRoute?.title ?? activeNavEntry?.title)) ??
+      exactActiveRoute?.title ??
       activeNavEntry?.title ??
       activeNav;
+    const isFullHeightIframe = remoteView.fullHeight !== false;
     return (
       <SandboxedSlotIframe
         entryUrl={safeRemoteEntryUrl}
@@ -229,6 +274,12 @@ function ShellViewHostInner() {
         iframeHostsRef={iframeHostsRef}
         createChannelHost={createIframeRpcChannelHost}
         onLoad={() => undefined}
+        className={
+          isFullHeightIframe
+            ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]"
+            : undefined
+        }
+        frameClassName={isFullHeightIframe ? "h-full min-h-0 w-full flex-1 border-0" : undefined}
       />
     );
   }

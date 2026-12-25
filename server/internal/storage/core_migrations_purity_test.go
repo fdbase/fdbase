@@ -17,22 +17,30 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (3)
+	// meetings (8)
 	"meetings",
 	"meeting_rules",
 	"meeting_attachments",
+	"org_voiceprint_policies",
+	"speaker_voiceprints",
+	"voiceprint_prototypes",
+	"asr_glossary_terms",
+	"asr_evolution_candidates",
 	// calendar (5)
 	"calendars",
 	"calendar_events",
 	"event_occurrences",
 	"calendar_sync_outbox",
 	"calendar_reminder_dispatches",
-	// workflows (5)
+	// workflows (8)
 	"workflows",
 	"workflow_runs",
 	"workflow_node_runs",
 	"workflow_schedules",
 	"calendar_holidays",
+	"workflow_run_waits",
+	"workflow_credentials",
+	"workflow_plugin_kv",
 	// projects (4)
 	"projects",
 	"project_members",

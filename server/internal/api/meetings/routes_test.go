@@ -21,12 +21,14 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
+	"github.com/fdbase/fdbase/server/internal/compose/meetingswire"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
 	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
@@ -36,6 +38,39 @@ type stubASRClient struct {
 
 func (s *stubASRClient) Transcribe(ctx context.Context, req modmeetings.TranscribeRequest) (*modmeetings.TranscribeResult, error) {
 	return s.fn(ctx, req)
+}
+
+type stubRouteASRPlugin struct {
+	slug string
+	fn   func(ctx context.Context, req modmeetings.ASRPluginTranscribeRequest) (*modmeetings.ASRPluginTranscribeResult, error)
+}
+
+func (s *stubRouteASRPlugin) Available(_ context.Context) (string, bool) { return s.slug, s.slug != "" }
+func (s *stubRouteASRPlugin) Transcribe(ctx context.Context, req modmeetings.ASRPluginTranscribeRequest) (*modmeetings.ASRPluginTranscribeResult, error) {
+	return s.fn(ctx, req)
+}
+func (s *stubRouteASRPlugin) Reprocess(_ context.Context, _ modmeetings.ASRPluginReprocessRequest) (*modmeetings.ASRPluginReprocessResult, error) {
+	return nil, modmeetings.ErrASRNotConfigured
+}
+func (s *stubRouteASRPlugin) ExtractVoiceprint(_ context.Context, _ modmeetings.ASRPluginExtractVoiceprintRequest) (*modmeetings.ASRPluginExtractVoiceprintResult, error) {
+	return nil, modmeetings.ErrASRNotConfigured
+}
+func (s *stubRouteASRPlugin) EvolveDiff(_ context.Context, _ modmeetings.ASRPluginEvolveDiffRequest) (*modmeetings.ASRPluginEvolveDiffResult, error) {
+	return nil, modmeetings.ErrASRNotConfigured
+}
+
+type stubRouteTicketIssuer struct{}
+
+func (stubRouteTicketIssuer) IssueScopedFileTicket(_ context.Context, req contracts.ScopedFileTicketRequest) (*contracts.ScopedFileTicket, error) {
+	return &contracts.ScopedFileTicket{
+		Ticket:    "fdft_v1.route_stub.sig",
+		StreamURL: "/api/v1/ext/vfs-stream/fdft_v1.route_stub.sig",
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+		SpaceSlug: req.SpaceSlug,
+		RelPath:   ".meetings/audio/plugin-sync.wav",
+		PluginID:  req.PluginID,
+		MimeType:  "audio/wav",
+	}, nil
 }
 
 func mountStandaloneMeetingsRouter(h *Handler, principal *auth.Principal) chi.Router {
@@ -309,7 +344,26 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	}
 	tableStore := tables.NewStore(k.Pool)
 	projSvc := modprojects.NewService(k.Pool, k.EventBus)
-	mtgSvc := modmeetings.NewService(k.Pool, k.EventBus)
+	mtgSvc := modmeetings.NewService(
+		k.Pool, k.EventBus,
+		modmeetings.WithVFSFileReader(meetingswire.BuildVFSFileReader(vfs)),
+		modmeetings.WithAuditRecorder(meetingswire.BuildAuditRecorder(k.Audit)),
+	)
+	jobPool, jpErr := platformjobs.NewWorkerPool(platformjobs.WorkerPoolConfig{
+		Pool:         k.Pool,
+		DirectPool:   k.Pool,
+		PollInterval: 30 * time.Millisecond,
+		BackoffBase:  20 * time.Millisecond,
+		BackoffMax:   60 * time.Millisecond,
+	})
+	if jpErr != nil {
+		t.Fatalf("NewWorkerPool: %v", jpErr)
+	}
+	mtgSvc.RegisterTranscriptionJobHandler(jobPool)
+	if startErr := jobPool.Start(ctx); startErr != nil {
+		t.Fatalf("jobPool.Start: %v", startErr)
+	}
+	t.Cleanup(func() { _ = jobPool.Stop(context.Background()) })
 
 	h.Auth = k.Auth
 	h.Store = k.Store
@@ -820,6 +874,171 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	if resp.StatusCode != http.StatusGone {
 		t.Fatalf("retry purged transcribe expected 410, got %d", resp.StatusCode)
 	}
+
+	// 7b. Enterprise Voiceprint Policy (1A), Enroll/Delete, Claim, and Glossary HTTP routes.
+	resp, raw = k.AuthRequest(t, alice, http.MethodGet, "/api/v1/meetings/voiceprints/policy", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"policy":"disabled"`) {
+		t.Fatalf("GET voiceprints/policy expected disabled, got %d %s", resp.StatusCode, raw)
+	}
+	// Non-admin member cannot change tenant policy -> 403
+	resp, _ = k.AuthRequest(t, alice, http.MethodPut, "/api/v1/meetings/voiceprints/policy", map[string]any{"policy": "org_opt_in"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member PUT voiceprints/policy expected 403, got %d", resp.StatusCode)
+	}
+	// Enroll while disabled -> 403 MEETINGS_VOICEPRINT_FORBIDDEN
+	vec192 := make([]float32, 192)
+	vec192[0] = 1.0
+	resp, raw = k.AuthRequest(t, k.Owner, http.MethodPost, "/api/v1/meetings/voiceprints", map[string]any{
+		"display_name":   "Alice",
+		"embedding_192d": vec192,
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "MEETINGS_VOICEPRINT_FORBIDDEN") {
+		t.Fatalf("POST voiceprints under disabled expected 403 MEETINGS_VOICEPRINT_FORBIDDEN, got %d %s", resp.StatusCode, raw)
+	}
+	// Owner switches policy to org_opt_in -> 200
+	resp, raw = k.AuthRequest(t, k.Owner, http.MethodPut, "/api/v1/meetings/voiceprints/policy", map[string]any{"policy": "org_opt_in"})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"policy":"org_opt_in"`) {
+		t.Fatalf("owner PUT voiceprints/policy expected 200, got %d %s", resp.StatusCode, raw)
+	}
+	// Enroll -> 201, List -> 200, Delete -> 200 (hard delete)
+	resp, raw = k.AuthRequest(t, k.Owner, http.MethodPost, "/api/v1/meetings/voiceprints", map[string]any{
+		"display_name":   "Alice",
+		"role":           "me",
+		"embedding_192d": vec192,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST voiceprints expected 201, got %d %s", resp.StatusCode, raw)
+	}
+	var createdVP modmeetings.SpeakerVoiceprint
+	_ = json.Unmarshal(raw, &createdVP)
+	resp, raw = k.AuthRequest(t, alice, http.MethodGet, "/api/v1/meetings/voiceprints", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), createdVP.ID) {
+		t.Fatalf("GET voiceprints expected %s, got %d %s", createdVP.ID, resp.StatusCode, raw)
+	}
+	resp, _ = k.AuthRequest(t, k.Owner, http.MethodDelete, "/api/v1/meetings/voiceprints/"+createdVP.ID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE voiceprints expected 200, got %d", resp.StatusCode)
+	}
+	// Claim speaker on meeting -> 200
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/"+mtg.ID+"/speakers/claim", map[string]any{
+		"speaker_id":      "Alice",
+		"display_name":    "Alice Chen",
+		"save_voiceprint": true,
+		"embedding_192d":  vec192,
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Alice Chen") {
+		t.Fatalf("POST speakers/claim expected 200, got %d %s", resp.StatusCode, raw)
+	}
+	// Glossary create, list, evolve/apply + org-level RBAC + regex safety validation
+	// Non-admin member cannot mutate org-level global glossary or approve org-level evolution -> 403
+	resp, _ = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"kind": "hotword",
+		"term": "UnauthorizedGlobalTerm",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member org-level POST glossary expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary/evolve/apply", map[string]any{
+		"pairs": []map[string]any{{"wrong_text": "bad", "right_text": "good"}},
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member org-level POST glossary/evolve/apply expected 403, got %d", resp.StatusCode)
+	}
+	// Owner can create org-level global glossary -> 201
+	resp, raw = k.AuthRequest(t, k.Owner, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"kind":   "hotword",
+		"term":   "OrgGlobalTerm",
+		"weight": 4.0,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("owner org-level POST glossary expected 201, got %d %s", resp.StatusCode, raw)
+	}
+	// Malformed or overlong regex correction rule -> 400 INVALID_INPUT (prevents org-wide ASR DoS)
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"space_slug":    spaceAlpha.Slug,
+		"kind":          "correction",
+		"wrong_pattern": "[unclosed",
+		"right_text":    "fixed",
+		"match_mode":    "regex",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid regex glossary term expected 400, got %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"space_slug":    spaceAlpha.Slug,
+		"kind":          "correction",
+		"wrong_pattern": strings.Repeat("a", 257),
+		"right_text":    "fixed",
+		"match_mode":    "regex",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("overlong regex glossary term expected 400, got %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"space_slug":    spaceAlpha.Slug,
+		"kind":          "correction",
+		"wrong_pattern": "声[闻文]治理",
+		"right_text":    "声纹治理",
+		"match_mode":    "regex",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("valid regex glossary term expected 201, got %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary", map[string]any{
+		"space_slug": spaceAlpha.Slug,
+		"kind":       "hotword",
+		"term":       "FDBase",
+		"weight":     3.0,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST glossary expected 201, got %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = k.AuthRequest(t, alice, http.MethodGet, "/api/v1/meetings/glossary?space_slug="+spaceAlpha.Slug, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "FDBase") {
+		t.Fatalf("GET glossary failed: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/meetings/glossary/evolve/apply", map[string]any{
+		"space_slug": spaceAlpha.Slug,
+		"pairs":      []map[string]any{{"wrong_text": "飞书底座", "right_text": "FDBase底座"}},
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"applied_count":1`) {
+		t.Fatalf("POST glossary/evolve/apply failed: %d %s", resp.StatusCode, raw)
+	}
+
+	// 7c. Plugin-only sync transcription (NO Whisper ASRClient configured, ONLY ext-local-asr wire v2 plugin):
+	// POST /api/v1/spaces/{slug}/meetings/transcribe with async=false must succeed (201 ready), never 503.
+	mtgSvc.SetASRClient(nil)
+	mtgSvc.SetScopedFileTicketIssuer(stubRouteTicketIssuer{})
+	mtgSvc.SetASRPluginClient(&stubRouteASRPlugin{
+		slug: "ext-local-asr",
+		fn: func(_ context.Context, req modmeetings.ASRPluginTranscribeRequest) (*modmeetings.ASRPluginTranscribeResult, error) {
+			if !strings.HasPrefix(req.AudioTicketURL, "/api/v1/ext/vfs-stream/") {
+				return nil, errors.New("missing scoped-ticket stream URL")
+			}
+			return &modmeetings.ASRPluginTranscribeResult{
+				Text:        "Sync plugin transcribed utterance.",
+				Language:    "en",
+				DurationSec: 4.0,
+				BackendMode: "mlx-coreml",
+				Segments: []modmeetings.ASRPluginSegment{
+					{SpeakerID: "SPEAKER_01", Speaker: "Alice", StartMS: 500, EndMS: 3500, Text: "Sync plugin transcribed utterance."},
+				},
+			}, nil
+		},
+	})
+	resp, raw = k.AuthRequest(t, alice, http.MethodPost, "/api/v1/spaces/"+spaceAlpha.Slug+"/meetings/transcribe", map[string]any{
+		"title":        "Plugin Sync Call",
+		"filename":     "plugin-sync.wav",
+		"audio_base64": b64WAV,
+		"consent_ack":  true,
+		"async":        false,
+	})
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(raw), `"status":"ready"`) || !strings.Contains(string(raw), "Sync plugin transcribed utterance") {
+		t.Fatalf("plugin-only sync transcribe expected 201 ready, got %d %s", resp.StatusCode, raw)
+	}
+	mtgSvc.SetASRPluginClient(nil)
+	mtgSvc.SetScopedFileTicketIssuer(nil)
 
 	// 8. Delete meeting -> 200, subsequent GET -> 404
 	resp, _ = k.AuthRequest(t, alice, http.MethodDelete, "/api/v1/meetings/"+mtg.ID, nil)

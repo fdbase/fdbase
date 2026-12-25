@@ -78,6 +78,7 @@ type ControlPlaneRuntime struct {
 	GDPRSvc              *coreops.GDPRService
 	BackupMgr            *coreops.BackupManager
 	UpdateSvc            *coreops.UpdateService
+	Diagnostics          *coreops.DiagnosticsService
 	HABus                *ha.ControlBus
 	JobPool              *platformjobs.WorkerPool
 	EventBus             drivers.EventBus
@@ -270,8 +271,9 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			Audit:              auditSvc,
 			OnRevokeUser:       revokeUserCascade,
 			OnRevokeUserNodes:  revokeUserNodes,
-			OnRoleUpdated:      broadcastRoleUpdated,
-			EnrollPairNode:     enrollPairNode,
+			OnRoleUpdated:        broadcastRoleUpdated,
+			EnrollPairNode:       enrollPairNode,
+			OnDiagnosticsConsent: rt.Diagnostics.ApplyConsentCallback(),
 		},
 		&apigateway.Handler{
 			Auth:            rt.AuthSvc,
@@ -321,6 +323,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			Backups:       rt.BackupMgr,
 			Updates:       rt.UpdateSvc,
 			SupportBundle: rt.SupportBundle,
+			Diagnostics:   rt.Diagnostics,
 			Jobs:          rt.JobPool,
 			HA:            rt.HABus,
 			Gateway:       rt.GWStore,
@@ -346,7 +349,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 
 	shellCfg := server.ShellConfig{
 		Config: rt.Cfg, Store: rt.Store, Ops: rt.OpsProbe, Auth: rt.AuthSvc, OIDC: rt.OIDCSvc, Brand: rt.BrandMgr,
-		GatewayProxy: rt.GWProxy, Metrics: rt.Metrics, Updates: rt.UpdateSvc, HA: rt.HABus, EventBus: rt.EventBus,
+		GatewayProxy: rt.GWProxy, Metrics: rt.Metrics, Updates: rt.UpdateSvc, Diagnostics: rt.Diagnostics, HA: rt.HABus, EventBus: rt.EventBus,
 		Approvals: rt.ApprovalSvc, ExtRegistry: rt.ExtRegistry, Container: rt.CordisContainer,
 		CountPendingApprovals: countPendingApprovals, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 		HACallbacks: buildHACallbacks(rt, authEvents, computeSvc),

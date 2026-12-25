@@ -95,6 +95,7 @@ export interface ShellNavigationSliceInput {
   createSpaceOpen?: boolean;
   setVaultTargetFile: (path: string | null) => void;
   setRouteTargetId: (id: string | null) => void;
+  setRouteSubTarget?: (sub: string | null) => void;
   setRouteQuery: (query: Record<string, string> | null) => void;
   navigateTo: (nav: NavKey, opts?: ShellNavigateOptions) => void;
   syncHash: (route: HashRoute, opts?: { replace?: boolean }) => void;
@@ -268,6 +269,7 @@ export function ShellContextProvider({
     createSpaceOpen = false,
     setVaultTargetFile,
     setRouteTargetId,
+    setRouteSubTarget,
     setRouteQuery,
     navigateTo,
     syncHash,
@@ -294,6 +296,7 @@ export function ShellContextProvider({
         createSpaceOpen,
         setVaultTargetFile,
         setRouteTargetId,
+        setRouteSubTarget,
         setRouteQuery,
         navigateTo,
         selectView: navigateTo,
@@ -321,6 +324,7 @@ export function ShellContextProvider({
       routeSubTarget,
       routeTargetId,
       setRouteQuery,
+      setRouteSubTarget,
       setRouteTargetId,
       setVaultTargetFile,
       shortcutsOpen,

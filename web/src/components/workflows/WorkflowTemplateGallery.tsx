@@ -98,6 +98,8 @@ export function WorkflowTemplateGallery({
         id: st.id || `${st.type}_${idx + 1}`,
         config: st.config ? { ...st.config } : {},
       })),
+      schema_version: tpl.schema_version === 2 && tpl.graph ? 2 : 1,
+      graph: tpl.graph ?? null,
       sample_trigger_event: tpl.sample_trigger_event || {},
     };
     onApplyTemplate(draft);

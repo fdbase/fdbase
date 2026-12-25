@@ -84,6 +84,23 @@ func (s *Service) TriggerRun(ctx context.Context, workflowID string, in TriggerR
 		}
 	}
 
+	if wf.SchemaVersion == 2 || (wf.Graph != nil && len(wf.Graph.Nodes) > 0) {
+		graph := EffectiveGraph(wf)
+		if err := ValidateWorkflowGraph(graph); err != nil {
+			return WorkflowRunWithNodes{}, err
+		}
+		run, err := s.insertDAGWorkflowRun(ctx, wf, RunStatusRunning, in.Depth, dedupeKey, triggerEvent, graph, json.RawMessage(`{}`), false, "", false, "")
+		if err != nil {
+			return WorkflowRunWithNodes{}, err
+		}
+		s.publishRunEvent(ctx, "ext.workflows.run.started", wf, run)
+		return s.executeDAG(ctx, wf, run, graph, GraphExecInput{
+			TriggerEvent: triggerEvent,
+			DryRun:       false,
+			Persist:      true,
+		})
+	}
+
 	run, err := s.insertWorkflowRun(ctx, wf, RunStatusRunning, in.Depth, dedupeKey, triggerEvent, false)
 	if err != nil {
 		return WorkflowRunWithNodes{}, err
@@ -108,7 +125,19 @@ func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision s
 		return WorkflowRunWithNodes{}, fmt.Errorf("%w: unsupported approval decision %q", ErrInvalidInput, decision)
 	}
 
-	// Atomically claim the waiting run in PostgreSQL so concurrent wakeups cannot double-execute.
+	// Check Workflow v2 multi-wait table first (two-phase HA-safe wakeup).
+	gatePayload, _ := json.Marshal(map[string]any{
+		"approval_id": approvalID,
+		"decision":    decision,
+		"resumed_at":  s.now().Format(time.RFC3339Nano),
+	})
+	if v2Res, v2Err := s.ResumeWaitByKey(ctx, WaitKindApproval, approvalID, gatePayload); v2Err == nil {
+		return v2Res, nil
+	} else if !errors.Is(v2Err, ErrNotFound) {
+		return WorkflowRunWithNodes{}, v2Err
+	}
+
+	// Fallback to v1 single waiting_approval_id wakeup for legacy linear runs.
 	var run WorkflowRun
 	var rawTrig, rawCtx []byte
 	err := s.pool.QueryRow(ctx, `

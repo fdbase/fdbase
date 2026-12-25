@@ -43,7 +43,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const rawProfile = process.env.VITE_FDBASE_PROFILE ?? env.VITE_FDBASE_PROFILE ?? "";
   const profile = rawProfile.trim().toLowerCase();
-  const pruneWorkspaceSuite = profile === "base" || profile === "fde";
+  const pruneWorkspaceSuite = profile === "minimal" || profile === "base" || profile === "fde";
 
   return {
     plugins: [fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite), react(), tailwindcss()],
@@ -121,6 +121,9 @@ export default defineConfig(({ mode }) => {
               id.includes("/@tanstack/virtual-core/")
             ) {
               return "tables-virtual";
+            }
+            if (id.includes("/@xyflow/") || id.includes("/zustand/")) {
+              return "workflow-canvas";
             }
             if (
               id.includes("/node_modules/react/") ||

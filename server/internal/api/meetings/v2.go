@@ -168,7 +168,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 				},
 			}, nil
 		}
-		_, status := h.Meetings.ResolveASR(ctx, httpx.CurrentOrgID(ctx))
+		status := h.Meetings.ResolveASRStatus(ctx, httpx.CurrentOrgID(ctx))
 		return &MeetingASRStatusOutput{Body: status}, nil
 	})
 
@@ -310,13 +310,72 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
 
-		asrClient, asrStatus := h.Meetings.ResolveASR(ctx, existing.OrgID)
-		if !asrStatus.Configured || asrClient == nil {
+		asrStatus := h.Meetings.ResolveASRStatus(ctx, existing.OrgID)
+		if !asrStatus.Configured {
 			_ = h.Meetings.UpdateTranscriptionState(ctx, existing.ID, modmeetings.StatusAudioOnly, 100, asrStatus.Hint, "")
 			refreshed, _ := h.Meetings.GetMeeting(ctx, existing.ID)
 			if refreshed != nil {
 				return &MeetingOutput{Body: *refreshed}, nil
 			}
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", asrStatus.Hint)
+		}
+
+		if in.Body.Async {
+			_ = h.Meetings.UpdateTranscriptionState(ctx, existing.ID, modmeetings.StatusTranscribing, 35, "正在语音转写中...", "")
+			if _, enqErr := h.Meetings.EnqueueTranscriptionJob(ctx, modmeetings.TranscribeJobPayload{
+				MeetingID:     existing.ID,
+				OrgID:         existing.OrgID,
+				SpaceID:       existing.SpaceID,
+				SpaceSlug:     existing.SpaceSlug,
+				AudioFileID:   existing.AudioFileID,
+				Filename:      existing.AudioFilename,
+				MimeType:      existing.AudioMimeType,
+				Language:      in.Body.Language,
+				Prompt:        in.Body.Prompt,
+				Hotwords:      in.Body.Hotwords,
+				TemplateKey:   in.Body.TemplateKey,
+				AutoEnhance:   in.Body.AutoEnhance,
+				RequestedBy:   httpx.CurrentUserID(ctx),
+				RequestedRole: currentUserRole(ctx),
+			}); enqErr != nil {
+				_ = h.Meetings.UpdateTranscriptionState(ctx, existing.ID, modmeetings.StatusFailed, 0, "入队转写任务失败", enqErr.Error())
+				return nil, httpx.MapErr(enqErr)
+			}
+			refreshed, err := h.Meetings.GetMeeting(ctx, existing.ID)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			return &MeetingOutput{Body: *refreshed}, nil
+		}
+
+		if asrStatus.Source == "plugin" {
+			if err := h.Meetings.ProcessTranscriptionJob(ctx, modmeetings.TranscribeJobPayload{
+				MeetingID:     existing.ID,
+				OrgID:         existing.OrgID,
+				SpaceID:       existing.SpaceID,
+				SpaceSlug:     existing.SpaceSlug,
+				AudioFileID:   existing.AudioFileID,
+				Filename:      existing.AudioFilename,
+				MimeType:      existing.AudioMimeType,
+				Language:      in.Body.Language,
+				Prompt:        in.Body.Prompt,
+				Hotwords:      in.Body.Hotwords,
+				TemplateKey:   in.Body.TemplateKey,
+				AutoEnhance:   in.Body.AutoEnhance,
+				RequestedBy:   httpx.CurrentUserID(ctx),
+				RequestedRole: currentUserRole(ctx),
+			}); err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			updated, err := h.Meetings.GetMeeting(ctx, existing.ID)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			return &MeetingOutput{Body: *updated}, nil
+		}
+
+		asrClient, _ := h.Meetings.ResolveASR(ctx, existing.OrgID)
+		if asrClient == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", asrStatus.Hint)
 		}
 
@@ -345,34 +404,6 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			Language: in.Body.Language,
 			Prompt:   in.Body.Prompt,
 			Hotwords: in.Body.Hotwords,
-		}
-
-		if in.Body.Async {
-			_ = h.Meetings.UpdateTranscriptionState(ctx, existing.ID, modmeetings.StatusTranscribing, 35, "正在语音转写中...", "")
-			bgCtx := context.WithoutCancel(ctx)
-			meetingID := existing.ID
-			templateKey := in.Body.TemplateKey
-			autoEnhance := in.Body.AutoEnhance
-			go func() {
-				runCtx, cancel := context.WithTimeout(bgCtx, 5*time.Minute)
-				defer cancel()
-				res, tErr := asrClient.Transcribe(runCtx, asrReq)
-				if tErr != nil {
-					_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusFailed, 0, "语音转写失败，可点击重试", tErr.Error())
-					return
-				}
-				if autoEnhance {
-					_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusAnalyzing, 80, "正在生成 AI 智能纪要...", "")
-				}
-				if _, aErr := h.Meetings.ApplyTranscriptionResult(runCtx, meetingID, res, templateKey, autoEnhance); aErr != nil {
-					_ = h.Meetings.UpdateTranscriptionState(runCtx, meetingID, modmeetings.StatusFailed, 0, "写入转写结果失败", aErr.Error())
-				}
-			}()
-			refreshed, err := h.Meetings.GetMeeting(ctx, existing.ID)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			return &MeetingOutput{Body: *refreshed}, nil
 		}
 
 		_ = h.Meetings.UpdateTranscriptionState(ctx, existing.ID, modmeetings.StatusTranscribing, 40, "正在语音转写...", "")
@@ -697,6 +728,8 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 		out.Body.Deleted = in.AttID
 		return out, nil
 	})
+
+	h.registerVoiceprintAndGlossaryRoutes(api)
 
 	// Document streaming endpoints in OpenAPI so `make openapi` stays 100% synchronized.
 	api.OpenAPI().AddOperation(&huma.Operation{

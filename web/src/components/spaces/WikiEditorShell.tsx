@@ -42,6 +42,7 @@ import {
 import {
   type ClipboardEvent,
   type DragEvent,
+  type FocusEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -74,6 +75,9 @@ import { WikiSlashMenu } from "./WikiSlashMenu";
 import { WikiTocSidebar } from "./WikiTocSidebar";
 
 ensureWikiNodeRenderersRegistered();
+
+export const WIKI_MARKDOWN_SYNC_DEBOUNCE_MS = 200;
+export const WIKI_TOC_DEBOUNCE_MS = 200;
 
 const WIKI_LEXICAL_THEME = {
   paragraph: "my-1.5 text-[length:var(--tone-text-sm)] leading-relaxed text-[var(--tone-ink)]",
@@ -183,54 +187,253 @@ export function WikiEditorShell({
   const [inTable, setInTable] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
 
+  const [headings, setHeadings] = useState<WikiHeadingItem[]>(() => extractMarkdownHeadings(value));
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<LexicalEditor | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editorModeRef = useRef<"visual" | "source">(editorMode);
+  const valueRef = useRef<string>(value);
+  const onChangeRef = useRef(onChange);
+  const onSaveRef = useRef(onSave);
+  const isDirtyRef = useRef(isDirty);
+  const savingRef = useRef(saving);
   const lastEmittedMdRef = useRef<string>(value);
+  const prevValuePropRef = useRef<string>(value);
+  const prevRelPathRef = useRef<string>(relPath);
+  const lastTocSourceRef = useRef<string>(value);
+  const pendingEditorStateRef = useRef<EditorState | null>(null);
+  const serializeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isComposingRef = useRef<boolean>(false);
   const [composerKey, setComposerKey] = useState(0);
+
+  useEffect(() => {
+    editorModeRef.current = editorMode;
+    valueRef.current = value;
+    onChangeRef.current = onChange;
+    onSaveRef.current = onSave;
+    isDirtyRef.current = isDirty;
+    savingRef.current = saving;
+  }, [editorMode, isDirty, onChange, onSave, saving, value]);
 
   useEffect(() => {
     setWikiNavigateHandler(onNavigateUri);
     return () => setWikiNavigateHandler(undefined);
   }, [onNavigateUri]);
 
-  // If external value changes (e.g. conflict resolved with server copy), sync into Lexical directly.
+  const clearSerializeTimer = useCallback(() => {
+    if (serializeTimerRef.current !== null) {
+      clearTimeout(serializeTimerRef.current);
+      serializeTimerRef.current = null;
+    }
+  }, []);
+
+  const clearTocTimer = useCallback(() => {
+    if (tocTimerRef.current !== null) {
+      clearTimeout(tocTimerRef.current);
+      tocTimerRef.current = null;
+    }
+  }, []);
+
+  const syncHeadingsNow = useCallback(
+    (markdown: string) => {
+      clearTocTimer();
+      if (markdown === lastTocSourceRef.current) return;
+      lastTocSourceRef.current = markdown;
+      setHeadings(extractMarkdownHeadings(markdown));
+    },
+    [clearTocTimer],
+  );
+
+  const scheduleTocSync = useCallback(
+    (markdown: string) => {
+      if (markdown === lastTocSourceRef.current) {
+        clearTocTimer();
+        return;
+      }
+      clearTocTimer();
+      tocTimerRef.current = setTimeout(() => {
+        tocTimerRef.current = null;
+        if (markdown === lastTocSourceRef.current) return;
+        lastTocSourceRef.current = markdown;
+        setHeadings(extractMarkdownHeadings(markdown));
+      }, WIKI_TOC_DEBOUNCE_MS);
+    },
+    [clearTocTimer],
+  );
+
+  const flushPendingMarkdown = useCallback(
+    (opts?: {
+      forceReadEditor?: boolean;
+      updateToc?: boolean;
+    }): { markdown: string; changed: boolean } => {
+      clearSerializeTimer();
+      const editorState = opts?.forceReadEditor
+        ? (editorRef.current?.getEditorState() ?? pendingEditorStateRef.current)
+        : pendingEditorStateRef.current;
+      pendingEditorStateRef.current = null;
+      if (!editorState) {
+        return { markdown: lastEmittedMdRef.current, changed: false };
+      }
+      let md = lastEmittedMdRef.current;
+      editorState.read(() => {
+        md = $convertToMarkdownString(WIKI_MARKDOWN_TRANSFORMERS);
+      });
+      const changed = md !== lastEmittedMdRef.current;
+      if (changed) {
+        lastEmittedMdRef.current = md;
+        onChangeRef.current(md);
+      }
+      if (opts?.updateToc !== false) {
+        syncHeadingsNow(md);
+      }
+      return { markdown: md, changed };
+    },
+    [clearSerializeTimer, syncHeadingsNow],
+  );
+
+  const scheduleLexicalFlush = useCallback(
+    (forceReadEditor = false) => {
+      clearSerializeTimer();
+      serializeTimerRef.current = setTimeout(() => {
+        serializeTimerRef.current = null;
+        if (isComposingRef.current) return;
+        flushPendingMarkdown({ forceReadEditor });
+      }, WIKI_MARKDOWN_SYNC_DEBOUNCE_MS);
+    },
+    [clearSerializeTimer, flushPendingMarkdown],
+  );
+
+  // Flush any pending visual edits synchronously on unmount and clean up all timers.
   useEffect(() => {
+    return () => {
+      clearTocTimer();
+      flushPendingMarkdown({ updateToc: false });
+    };
+  }, [clearTocTimer, flushPendingMarkdown]);
+
+  // Reset pending timers when switching files, or sync external value updates
+  // (e.g. conflict resolved with server copy) into Lexical directly.
+  useEffect(() => {
+    if (relPath !== prevRelPathRef.current) {
+      prevRelPathRef.current = relPath;
+      prevValuePropRef.current = value;
+      lastEmittedMdRef.current = value;
+      isComposingRef.current = false;
+      clearSerializeTimer();
+      pendingEditorStateRef.current = null;
+      syncHeadingsNow(value);
+      return;
+    }
+
+    const valueChanged = value !== prevValuePropRef.current;
+    prevValuePropRef.current = value;
+    if (!valueChanged) return;
+
     if (value !== lastEmittedMdRef.current) {
       lastEmittedMdRef.current = value;
-      if (editorMode === "visual" && editorRef.current) {
+      clearSerializeTimer();
+      pendingEditorStateRef.current = null;
+      if (editorModeRef.current === "visual" && editorRef.current) {
         editorRef.current.update(() => {
           $convertFromMarkdownString(value.replace(/\r\n?/g, "\n"), WIKI_MARKDOWN_TRANSFORMERS);
         });
       }
+      syncHeadingsNow(value);
+      return;
     }
-  }, [editorMode, value]);
 
-  const headings = useMemo(() => extractMarkdownHeadings(value), [value]);
+    scheduleTocSync(value);
+  }, [clearSerializeTimer, relPath, scheduleTocSync, syncHeadingsNow, value]);
+
+  // Ensure Cmd/Ctrl+S always synchronously flushes pending debounced edits before saving.
+  useEffect(() => {
+    const handleGlobalSaveShortcut = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s")) return;
+      const target = e.target as Node | null;
+      const insideShell = Boolean(shellRef.current && target && shellRef.current.contains(target));
+      if (
+        !insideShell &&
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (editorModeRef.current === "visual") {
+        const { changed } = flushPendingMarkdown({ forceReadEditor: true });
+        if ((isDirtyRef.current || changed) && !savingRef.current) {
+          void onSaveRef.current();
+        }
+      } else {
+        syncHeadingsNow(valueRef.current);
+        if (isDirtyRef.current && !savingRef.current) {
+          void onSaveRef.current();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleGlobalSaveShortcut, { capture: true });
+    return () => window.removeEventListener("keydown", handleGlobalSaveShortcut, { capture: true });
+  }, [flushPendingMarkdown, syncHeadingsNow]);
 
   const handleLexicalChange = useCallback(
     (editorState: EditorState) => {
-      editorState.read(() => {
-        const md = $convertToMarkdownString(WIKI_MARKDOWN_TRANSFORMERS);
-        if (md !== lastEmittedMdRef.current) {
-          lastEmittedMdRef.current = md;
-          onChange(md);
-        }
-      });
+      pendingEditorStateRef.current = editorState;
+      if (isComposingRef.current) {
+        clearSerializeTimer();
+        return;
+      }
+      scheduleLexicalFlush();
     },
-    [onChange],
+    [clearSerializeTimer, scheduleLexicalFlush],
+  );
+
+  const handleVisualCompositionStart = useCallback(() => {
+    isComposingRef.current = true;
+    clearSerializeTimer();
+  }, [clearSerializeTimer]);
+
+  const handleVisualCompositionEnd = useCallback(() => {
+    isComposingRef.current = false;
+    if (pendingEditorStateRef.current || editorRef.current) {
+      scheduleLexicalFlush(true);
+    }
+  }, [scheduleLexicalFlush]);
+
+  const handleVisualBlur = useCallback(
+    (e: FocusEvent<HTMLDivElement>) => {
+      const nextFocused = e.relatedTarget as Node | null;
+      if (nextFocused && e.currentTarget.contains(nextFocused)) {
+        return;
+      }
+      isComposingRef.current = false;
+      flushPendingMarkdown({ forceReadEditor: true });
+    },
+    [flushPendingMarkdown],
   );
 
   const handleModeSwitch = useCallback(
     (nextMode: "visual" | "source") => {
       if (nextMode === editorMode) return;
-      if (nextMode === "visual") {
+      if (nextMode === "source") {
+        isComposingRef.current = false;
+        flushPendingMarkdown({ forceReadEditor: true });
+      } else {
+        clearSerializeTimer();
+        pendingEditorStateRef.current = null;
         lastEmittedMdRef.current = value;
+        syncHeadingsNow(value);
         setComposerKey((k) => k + 1);
       }
+      editorModeRef.current = nextMode;
       setEditorMode(nextMode);
     },
-    [editorMode, value],
+    [clearSerializeTimer, editorMode, flushPendingMarkdown, syncHeadingsNow, value],
   );
 
   const uploadAndInsertImages = useCallback(
@@ -263,9 +466,12 @@ export function WikiEditorShell({
           const alt = file.name.replace(/\.[^.]+$/, "") || t("wiki.image.defaultAlt");
 
           if (editorMode === "visual" && editorRef.current) {
-            editorRef.current.update(() => {
-              $insertNodes([$createWikiImageNode(imgUrl, alt)]);
-            });
+            editorRef.current.update(
+              () => {
+                $insertNodes([$createWikiImageNode(imgUrl, alt)]);
+              },
+              { discrete: true },
+            );
           } else {
             workingMd = `${workingMd}\n![${alt}](${imgUrl})\n`;
             sourceUpdated = true;
@@ -274,6 +480,8 @@ export function WikiEditorShell({
         if (sourceUpdated) {
           lastEmittedMdRef.current = workingMd;
           onChange(workingMd);
+        } else if (editorMode === "visual" && editorRef.current) {
+          flushPendingMarkdown({ forceReadEditor: true });
         }
         toneToast.success(t("wiki.image.uploaded"));
       } catch (err) {
@@ -282,7 +490,7 @@ export function WikiEditorShell({
         setUploadingImage(false);
       }
     },
-    [editorMode, onChange, relPath, spaceSlug, t, uploadingImage, value],
+    [editorMode, flushPendingMarkdown, onChange, relPath, spaceSlug, t, uploadingImage, value],
   );
 
   const handleDrop = useCallback(
@@ -348,6 +556,7 @@ export function WikiEditorShell({
 
   return (
     <div
+      ref={shellRef}
       className="flex min-h-[420px] min-w-0 flex-1 flex-col gap-2.5"
       onDrop={handleDrop}
       onDragOver={(e) => {
@@ -527,6 +736,9 @@ export function WikiEditorShell({
                 if (isImeComposing(e)) return;
                 if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
                   e.preventDefault();
+                  e.stopPropagation();
+                  e.nativeEvent.stopPropagation();
+                  syncHeadingsNow(value);
                   if (isDirty && !saving) void onSave();
                 }
               }}
@@ -536,7 +748,12 @@ export function WikiEditorShell({
             />
           ) : (
             <LexicalComposer key={`${relPath}-${composerKey}`} initialConfig={initialConfig}>
-              <div className="relative min-h-[380px] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-4 py-3">
+              <div
+                className="relative min-h-[380px] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-4 py-3"
+                onBlur={handleVisualBlur}
+                onCompositionStart={handleVisualCompositionStart}
+                onCompositionEnd={handleVisualCompositionEnd}
+              >
                 <RichTextPlugin
                   contentEditable={
                     <ContentEditable

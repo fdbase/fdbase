@@ -2747,6 +2747,7 @@ export const en: TranslationDict = {
   "humanError.field.provider": "Provider",
   "humanError.field.model": "Model",
   "humanFormat.status.succeeded": "Succeeded",
+  "humanFormat.status.partialSucceeded": "Partial Succeeded",
   "humanFormat.status.running": "Running",
   "humanFormat.status.pending": "Waiting",
   "humanFormat.status.waitingApproval": "Waiting for approval",
@@ -3147,4 +3148,60 @@ export const en: TranslationDict = {
   "kbLiving.capture.failed": "Could not save to Knowledge Space. Please try again.",
   "kbLiving.capture.titleRequired": "Please enter a title",
   "kbLiving.capture.contentRequired": "Please enter content to save",
+  "feedback.navButton": "Help & Feedback",
+  "feedback.title": "Help & Feedback",
+  "feedback.desc":
+    "Spotted a bug or need help? Send it straight to us — secrets and workspace content are automatically redacted.",
+  "feedback.categoryLabel": "Feedback category",
+  "feedback.category.bug": "Report a bug",
+  "feedback.category.help": "Get help",
+  "feedback.category.feature": "Suggestion",
+  "feedback.whatHappened": "What happened?",
+  "feedback.placeholder":
+    "Describe what you saw or steps to reproduce (paste screenshots directly with Ctrl/Cmd+V)",
+  "feedback.addScreenshot": "Add screenshot ({{count}}/{{max}})",
+  "feedback.removeScreenshot": "Remove screenshot",
+  "feedback.contactLabel": "Contact (optional)",
+  "feedback.contactPlaceholder": "Email or handle if you'd like a reply",
+  "feedback.includeDiagnostics":
+    "Include redacted runtime diagnostics (zero secrets or workspace content)",
+  "feedback.previewPayload": "Preview redacted diagnostic payload",
+  "feedback.copyJson": "Copy JSON",
+  "feedback.exportZip": "Export ZIP",
+  "feedback.exportOfflineBundle": "Export offline bundle",
+  "feedback.send": "Send feedback",
+  "feedback.cancel": "Cancel",
+  "feedback.done": "Done",
+  "feedback.receivedTitle": "Feedback received",
+  "feedback.ticketLabel": "Reference ticket: ",
+  "feedback.submittedToast": "Feedback submitted ({{ticket}}). Thank you!",
+  "feedback.offlineSavedToast": "Offline feedback bundle saved: {{filename}}",
+  "feedback.errDescRequired": "Please describe the issue or question.",
+  "feedback.errImageType": "Only PNG, JPEG, or WebP images are supported.",
+  "feedback.errImageSize": "Each screenshot must be under 4 MB.",
+  "feedback.errOfflineHint": "(You can also export an offline ZIP bundle below.)",
+  "diagnostics.title": "Crash Reporting & Transparent Telemetry",
+  "diagnostics.hint":
+    "Helps us fix crashes faster. All payloads are redacted locally before leaving your instance — zero workspace data, prompts, or secrets.",
+  "diagnostics.rotateId": "Rotate install ID",
+  "diagnostics.openFeedback": "Send Help / Bug Feedback",
+  "diagnostics.offlineTitle": "Offline mode active (zero egress)",
+  "diagnostics.offlineDesc":
+    "FDBASE_OFFLINE_MODE is enabled. All outbound crash and telemetry traffic is physically disabled; feedback exports an offline redacted ZIP.",
+  "diagnostics.crashLabel": "Automatic redacted crash reports",
+  "diagnostics.crashDesc":
+    "Sends redacted error stacks when the UI or server crashes unexpectedly.",
+  "diagnostics.telemetryLabel": "Anonymous product telemetry",
+  "diagnostics.telemetryDesc":
+    "Sends a daily anonymized heartbeat (random ID, version, OS/arch, deploy mode, official plugin slugs).",
+  "diagnostics.envLocked": "Env locked",
+  "diagnostics.releaseZeroTelemetryNote":
+    "Release feeds at fdbase.com/releases remain 100% zero-telemetry; diagnostics use a separate auditable endpoint.",
+  "diagnostics.previewTelemetry": "Preview anonymized telemetry JSON payload",
+  "diagnostics.updatedToast": "Diagnostics preferences updated",
+  "diagnostics.rotatedToast": "Anonymous install ID rotated",
+  "setup.diagnostics.label":
+    "Help improve FDBase (send redacted crash reports & anonymous version telemetry)",
+  "setup.diagnostics.desc":
+    "Never includes workspace content, prompts, or secrets. Uncheck here or turn off anytime in Ops Settings.",
 };

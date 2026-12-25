@@ -43,7 +43,6 @@ var legacyProductionFileSizeRatchet = map[string]int{
 	"internal/modules/kb/acl.go":                          1540,
 	"internal/modules/kb/governance.go":                   1668,
 	"internal/modules/kbconnectors/service.go":            1783,
-	"internal/modules/meetings/ingest.go":                 1595,
 	"internal/modules/ontology/action.go":                 1583,
 	"internal/modules/tables/formula.go":                  1986,
 	"internal/modules/tables/formula_fast.go":             1527,

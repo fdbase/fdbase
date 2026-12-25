@@ -616,8 +616,10 @@ func (h *Handler) handleExtVFSStreamPut(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteRawErr(w, err)
 		return
 	}
-	if trigger := h.refineryTrigger(); trigger != nil {
-		_, _ = trigger.TriggerRefine(r.Context(), claims.SpaceSlug, sf.RelPath, false)
+	if !modkb.ShouldSkipRefineryPath(sf.RelPath) {
+		if trigger := h.refineryTrigger(); trigger != nil {
+			_, _ = trigger.TriggerRefine(r.Context(), claims.SpaceSlug, sf.RelPath, false)
+		}
 	}
 	if h.Audit != nil {
 		h.Audit.Record(r.Context(), coreops.AuditWriteInput{

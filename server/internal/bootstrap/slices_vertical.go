@@ -89,20 +89,33 @@ func sliceAgentRooms() BuiltinSlice {
 	}
 }
 
+func resolveGatewayClient(st *BuiltinBootstrapState) *gateway.Client {
+	if st.AIDeps != nil && st.AIDeps.GatewayClient != nil {
+		return st.AIDeps.GatewayClient
+	}
+	if st.GWStore != nil {
+		return gateway.NewClient(st.GWStore, gateway.WithClientAllowPrivateLAN(st.Cfg.GatewayAllowPrivateLAN))
+	}
+	return nil
+}
+
+func resolveExtToolRegistry(st *BuiltinBootstrapState) *extruntime.ToolRegistry {
+	if st.Container != nil {
+		return st.Container.Tools()
+	}
+	return nil
+}
+
 func sliceWorkflows() BuiltinSlice {
 	return BuiltinSlice{
-		Slug:             workflows.ModuleSlug,
-		Manifest:         workflows.ManifestV2,
+		Slug: workflows.ModuleSlug, Manifest: workflows.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiworkflows.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			wfExecutor := workflowexec.BuildHardenedExecutor(workflowexec.Deps{
-				Approvals:     st.ApprovalSvc,
-				Tables:        resolveService(st, CapTablesStore),
-				Conversations: resolveService(st, CapConversationsService),
-				Container:     st.Container,
-				KBSearch:      resolveService(st, CapKBSearch),
-				EventBus:      st.EventBus,
-				PublicURL:     st.Cfg.PublicURL,
+			wfExecutor := workflowexec.BuildHardenedV2Executor(workflowexec.Deps{
+				Approvals: st.ApprovalSvc, Tables: resolveService(st, CapTablesStore), Conversations: resolveService(st, CapConversationsService),
+				Container: st.Container, KBSearch: resolveService(st, CapKBSearch), EventBus: st.EventBus,
+				GatewayClient: resolveGatewayClient(st), ToolRegistry: st.ToolRegistry, ExtToolRegistry: resolveExtToolRegistry(st),
+				Auth: st.AuthSvc, Store: st.Store, BlobStore: resolveService(st, CapBlobStore), PublicURL: st.Cfg.PublicURL,
 			})
 			mod := workflows.NewModule(st.DBMgr.Pooled(), wfExecutor, st.EventBus)
 			mod.SetMigrationPool(st.DBMgr.Direct())
@@ -111,6 +124,7 @@ func sliceWorkflows() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.SetVault(st.Vault)
+			wfExecutor.BindService(svc)
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
@@ -121,23 +135,23 @@ func sliceWorkflows() BuiltinSlice {
 			s.RegisterSearchProvider(&providers.WorkflowsSearchProvider{Workflows: svc}, extruntime.WithSearchKinds("workflows"), extruntime.WithSearchPriority(60))
 			s.RegisterResolver([]string{"workflows", "ext:workflows"}, &providers.WorkflowsResolver{Store: st.Store, Workflows: svc})
 			if st.ToolRegistry != nil {
-				st.ToolRegistry.RegisterInScope(s, &toolproviders.WorkflowsProvider{
-					GetService:       func() *workflows.Service { return svc },
-					ResolveSpaceSlug: resolveToolSpaceSlug(st),
-				})
+				st.ToolRegistry.RegisterInScope(s, &toolproviders.WorkflowsProvider{GetService: func() *workflows.Service { return svc }, ResolveSpaceSlug: resolveToolSpaceSlug(st)})
 			}
-			s.RegisterScheduler(extruntime.ScheduledJobSpec{
-				Name: "workflows.schedules", Interval: 15 * time.Second, TickTimeout: 45 * time.Second,
-			}, func(tCtx context.Context) {
+			s.RegisterScheduler(extruntime.ScheduledJobSpec{Name: "workflows.schedules", Interval: 15 * time.Second, TickTimeout: 45 * time.Second}, func(tCtx context.Context) {
 				if n, err := svc.ProcessDueSchedules(tCtx, time.Now().UTC(), 20); err != nil {
 					slog.Warn("workflows schedule sweep failed", "error", err)
 				} else if n > 0 {
 					slog.Info("workflows schedule sweep triggered runs", "count", n)
 				}
 			})
-			s.RegisterScheduler(extruntime.ScheduledJobSpec{
-				Name: "workflows.digests", Interval: 30 * time.Second, TickTimeout: 20 * time.Second,
-			}, func(tCtx context.Context) {
+			s.RegisterScheduler(extruntime.ScheduledJobSpec{Name: "workflows.waits", Interval: 15 * time.Second, TickTimeout: 45 * time.Second}, func(tCtx context.Context) {
+				if n, err := svc.ProcessDueWaits(tCtx, time.Now().UTC(), 50); err != nil {
+					slog.Warn("workflows waits sweep failed", "error", err)
+				} else if n > 0 {
+					slog.Info("workflows waits sweep resumed runs", "count", n)
+				}
+			})
+			s.RegisterScheduler(extruntime.ScheduledJobSpec{Name: "workflows.digests", Interval: 30 * time.Second, TickTimeout: 20 * time.Second}, func(tCtx context.Context) {
 				if cards, err := svc.FlushDigests(tCtx, true); err != nil {
 					slog.Warn("workflows digest flush failed", "error", err)
 				} else if len(cards) > 0 {
@@ -146,12 +160,9 @@ func sliceWorkflows() BuiltinSlice {
 			})
 			if st.DualLedgerSvc != nil {
 				dl := st.DualLedgerSvc
-				s.RegisterMetricProvider(extruntime.MetricProviderFunc{
-					Name: "workflows",
-					Fn: func(mCtx context.Context, orgID, _ string) (extruntime.MetricSnapshot, error) {
-						return extruntime.MetricSnapshot{"failed_workflow_runs_24h": dl.CountFailedWorkflowRuns24h(mCtx, orgID)}, nil
-					},
-				})
+				s.RegisterMetricProvider(extruntime.MetricProviderFunc{Name: "workflows", Fn: func(mCtx context.Context, orgID, _ string) (extruntime.MetricSnapshot, error) {
+					return extruntime.MetricSnapshot{"failed_workflow_runs_24h": dl.CountFailedWorkflowRuns24h(mCtx, orgID)}, nil
+				}})
 			}
 			extruntime.Provide(s, CapWorkflowsService, svc)
 			RegisterWorkflowJobHandler(st.JobPool, svc)
@@ -173,7 +184,7 @@ func sliceWorkflows() BuiltinSlice {
 					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 				}
 			}
-			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc}
+			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, NodeCatalog: wfExecutor.ToolBridge()}
 			extruntime.Inject(s, CapDevStudioService, func(child *extruntime.Scope, ds *devstudio.Service) error {
 				wfHandler.SetDevStudio(ds)
 				child.Defer(func(context.Context) error { wfHandler.SetDevStudio(nil); return nil })
@@ -303,21 +314,16 @@ func sliceMeetings() BuiltinSlice {
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			kbVFS := resolveService(st, CapKBVFS)
 			var meetingOpts []meetings.ServiceOption
-			var gwClient *gateway.Client
-			if st.AIDeps != nil && st.AIDeps.GatewayClient != nil {
-				gwClient = st.AIDeps.GatewayClient
-			} else if st.GWStore != nil {
-				gwClient = gateway.NewClient(st.GWStore, gateway.WithClientAllowPrivateLAN(st.Cfg.GatewayAllowPrivateLAN))
-			}
-			if gwClient != nil {
+			if gwClient := resolveGatewayClient(st); gwClient != nil {
 				meetingOpts = append(meetingOpts, meetings.WithEnhancer(meetingswire.BuildLLMEnhancer(gwClient)))
 			}
 			if st.GWStore != nil {
 				meetingOpts = append(meetingOpts, meetings.WithASRResolver(meetingswire.BuildASRResolver(st.GWStore)))
 			}
-			if kbVFS != nil {
-				meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(meetingswire.BuildAudioDeleter(kbVFS)))
-			}
+			meetingOpts = append(meetingOpts, meetingswire.BuildVoiceServiceOptions(meetingswire.VoiceServiceDeps{
+				Auth: st.AuthSvc, Store: st.Store, VFS: kbVFS, Vault: st.Vault, Audit: st.AuditSvc,
+				ExtRegistry: st.ExtRegistry, Container: st.Container, WireHub: resolveService(st, CapWireHub), PublicBaseURL: st.Cfg.PublicURL,
+			})...)
 			if strings.TrimSpace(st.Cfg.ASRURL) != "" {
 				asrClient, err := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
 					BaseURL: st.Cfg.ASRURL,
@@ -339,6 +345,12 @@ func sliceMeetings() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
+			svc.RegisterTranscriptionJobHandler(st.JobPool)
+			extruntime.Inject(s, CapCalendarService, func(child *extruntime.Scope, calSvc *calendar.Service) error {
+				svc.SetCalendarPriorProvider(meetingswire.BuildCalendarPriorProvider(calSvc))
+				child.Defer(func(context.Context) error { svc.SetCalendarPriorProvider(nil); return nil })
+				return nil
+			})
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
@@ -420,11 +432,7 @@ func sliceCalendar() BuiltinSlice {
 					slog.Info("calendar upcoming reminders dispatched", "count", n)
 				}
 			})
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicalendar.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Calendar: svc,
-			}))
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicalendar.Handler{Auth: st.AuthSvc, Store: st.Store, Calendar: svc}))
 			return nil
 		},
 	}
@@ -536,11 +544,7 @@ func sliceCloudAssets() BuiltinSlice {
 			})
 			RegisterSpaceInUseGuardInScope(s, st.Store, "cloudassets", svc.HasSpaceAssetStores)
 			extruntime.Provide(s, extruntime.CapCloudAssetFetcher, contracts.CloudAssetFetcher(svc))
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicloudassets.Handler{
-				Auth:        st.AuthSvc,
-				Store:       st.Store,
-				CloudAssets: svc,
-			}))
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicloudassets.Handler{Auth: st.AuthSvc, Store: st.Store, CloudAssets: svc}))
 			return nil
 		},
 	}

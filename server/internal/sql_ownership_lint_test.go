@@ -86,9 +86,14 @@ var knownDomainTables = map[string]string{
 	"git_issues":       "internal/modules/gitkb",
 
 	// Module: meetings (`mod_meetings`)
-	"meetings":            "internal/modules/meetings",
-	"meeting_rules":       "internal/modules/meetings",
-	"meeting_attachments": "internal/modules/meetings",
+	"meetings":                 "internal/modules/meetings",
+	"meeting_rules":            "internal/modules/meetings",
+	"meeting_attachments":      "internal/modules/meetings",
+	"org_voiceprint_policies":  "internal/modules/meetings",
+	"speaker_voiceprints":      "internal/modules/meetings",
+	"voiceprint_prototypes":    "internal/modules/meetings",
+	"asr_glossary_terms":       "internal/modules/meetings",
+	"asr_evolution_candidates": "internal/modules/meetings",
 
 	// Module: calendar (`mod-calendar`)
 	"calendars":                    "internal/modules/calendar",
@@ -98,11 +103,14 @@ var knownDomainTables = map[string]string{
 	"calendar_reminder_dispatches": "internal/modules/calendar",
 
 	// Module: workflows (`mod_workflows`)
-	"workflows":          "internal/modules/workflows",
-	"workflow_runs":      "internal/modules/workflows",
-	"workflow_node_runs": "internal/modules/workflows",
-	"workflow_schedules": "internal/modules/workflows",
-	"calendar_holidays":  "internal/modules/workflows",
+	"workflows":            "internal/modules/workflows",
+	"workflow_runs":        "internal/modules/workflows",
+	"workflow_node_runs":   "internal/modules/workflows",
+	"workflow_schedules":   "internal/modules/workflows",
+	"calendar_holidays":    "internal/modules/workflows",
+	"workflow_run_waits":   "internal/modules/workflows",
+	"workflow_credentials": "internal/modules/workflows",
+	"workflow_plugin_kv":   "internal/modules/workflows",
 
 	// Module: projects (`mod_projects`)
 	"projects":        "internal/modules/projects",

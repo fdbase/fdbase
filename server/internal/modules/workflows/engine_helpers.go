@@ -15,33 +15,37 @@ type rowScanner interface {
 
 func scanWorkflowRow(row rowScanner) (Workflow, error) {
 	var (
-		wf          Workflow
-		rawTrig     []byte
-		rawSteps    []byte
-		schedID     string
-		schedCron   string
-		schedTZ     string
-		schedCC     string
-		schedWD     bool
-		schedMis    string
-		schedNext   *time.Time
-		schedLast   *time.Time
-		schedEn     bool
-		schedCrAt   *time.Time
-		schedUpAt   *time.Time
-		lrID        string
-		lrStatus    string
-		lrStepIdx   int
-		lrWaitApvID string
-		lrErr       string
-		lrStartAt   *time.Time
-		lrFinishAt  *time.Time
-		lrUpdAt     *time.Time
+		wf            Workflow
+		rawTrig       []byte
+		rawSteps      []byte
+		rawGraph      []byte
+		rawToolSchema []byte
+		schedID       string
+		schedCron     string
+		schedTZ       string
+		schedCC       string
+		schedWD       bool
+		schedMis      string
+		schedNext     *time.Time
+		schedLast     *time.Time
+		schedEn       bool
+		schedCrAt     *time.Time
+		schedUpAt     *time.Time
+		lrID          string
+		lrStatus      string
+		lrStepIdx     int
+		lrWaitApvID   string
+		lrErr         string
+		lrStartAt     *time.Time
+		lrFinishAt    *time.Time
+		lrUpdAt       *time.Time
 	)
 	if err := row.Scan(
 		&wf.ID, &wf.OrgID, &wf.SpaceID, &wf.SpaceSlug,
 		&wf.Name, &wf.Description, &wf.RunAsServicePrincipal,
-		&wf.TriggerType, &rawTrig, &rawSteps, &wf.Enabled, &wf.Version,
+		&wf.TriggerType, &rawTrig, &rawSteps,
+		&wf.SchemaVersion, &rawGraph, &wf.PublishedAsTool, &rawToolSchema,
+		&wf.Enabled, &wf.Version,
 		&wf.WebhookToken, &wf.HasWebhookSecret,
 		&wf.CreatedAt, &wf.UpdatedAt,
 		&schedID, &schedCron, &schedTZ,
@@ -56,6 +60,13 @@ func scanWorkflowRow(row rowScanner) (Workflow, error) {
 	}
 	wf.TriggerConfig = json.RawMessage(rawTrig)
 	wf.Steps = unmarshalStepsSafe(rawSteps)
+	if wf.SchemaVersion <= 0 {
+		wf.SchemaVersion = 1
+	}
+	wf.Graph = unmarshalGraphSafe(rawGraph)
+	if len(rawToolSchema) > 2 {
+		wf.ToolSchema = json.RawMessage(rawToolSchema)
+	}
 	if schedID != "" {
 		sc := &WorkflowSchedule{
 			ID:             schedID,
@@ -106,6 +117,19 @@ func unmarshalStepsSafe(raw []byte) []WorkflowStep {
 		return []WorkflowStep{}
 	}
 	return steps
+}
+
+func unmarshalGraphSafe(raw []byte) *WorkflowGraph {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) <= 2 || bytes.Equal(trimmed, nullJSONBytes) {
+		return nil
+	}
+	var g WorkflowGraph
+	if err := json.Unmarshal(trimmed, &g); err != nil || len(g.Nodes) == 0 {
+		return nil
+	}
+	norm := NormalizeWorkflowGraph(g)
+	return &norm
 }
 
 var dedupeWindowKeyBytes = []byte("dedupe_window")
