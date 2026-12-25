@@ -131,11 +131,12 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 	rep.addCheck(r.checkMCPEndpoint(ctx, rep))
 	rep.addCheck(r.checkResourceResolveEndpoint(ctx, rep))
 
-	// 6. Local FDBase protocol invariants (fdb:// URI, AbstractCardIR <=32B, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
+	// 6. Local FDBase protocol invariants (fdb:// URI, AbstractCardIR <=32B, CloudEvents v1.0, Reverse WS JSON-RPC 2.0, Wire v2 Ecosystem & Host-RPC)
 	rep.addCheck(runURIContractCheck())
 	rep.addCheck(runCardIRContractCheck())
 	rep.addCheck(runCloudEventsContractCheck())
 	rep.addCheck(runReverseWSJSONRPCContractCheck())
+	rep.addCheck(runWireV2EcosystemContractCheck())
 
 	// 7. Optional authenticated live verification (--live-verify) exercising ui-manifest, MCP, resolve & negative isolation.
 	if cfg.LiveVerify {
