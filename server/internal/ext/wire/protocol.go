@@ -40,6 +40,13 @@ const (
 	MethodConnectorSyncBatch = "connector.sync_batch"
 	MethodConnectorWriteback = "connector.writeback"
 	MethodActionExecute      = "action.execute"
+	MethodOntologyQuery      = "ontology.query"
+	MethodOntologyGet        = "ontology.get"
+	MethodOntologyMutate     = "ontology.mutate"
+	MethodEventPublish       = "event.publish"
+	MethodApprovalCreate     = "approval.create"
+	MethodApprovalDecided    = "approval.decided"
+	MethodSpaceLifecycle     = "space.lifecycle"
 	MethodRPCCancel          = "rpc.cancel"
 )
 
@@ -83,6 +90,13 @@ func CanonicalPrimitives() []string {
 		MethodConnectorWriteback,
 		MethodConnectorIngestWebhook,
 		MethodActionExecute,
+		MethodOntologyQuery,
+		MethodOntologyGet,
+		MethodOntologyMutate,
+		MethodEventPublish,
+		MethodApprovalCreate,
+		MethodApprovalDecided,
+		MethodSpaceLifecycle,
 		MethodRPCCancel,
 	}
 }
@@ -104,6 +118,13 @@ func IsSupportedMethod(method string) bool {
 		MethodConnectorWriteback,
 		MethodConnectorIngestWebhook,
 		MethodActionExecute,
+		MethodOntologyQuery,
+		MethodOntologyGet,
+		MethodOntologyMutate,
+		MethodEventPublish,
+		MethodApprovalCreate,
+		MethodApprovalDecided,
+		MethodSpaceLifecycle,
 		MethodRPCCancel:
 		return true
 	}
@@ -339,6 +360,20 @@ func internWireString(b []byte) string {
 		return MethodConnectorIngestWebhook
 	case MethodActionExecute:
 		return MethodActionExecute
+	case MethodOntologyQuery:
+		return MethodOntologyQuery
+	case MethodOntologyGet:
+		return MethodOntologyGet
+	case MethodOntologyMutate:
+		return MethodOntologyMutate
+	case MethodEventPublish:
+		return MethodEventPublish
+	case MethodApprovalCreate:
+		return MethodApprovalCreate
+	case MethodApprovalDecided:
+		return MethodApprovalDecided
+	case MethodSpaceLifecycle:
+		return MethodSpaceLifecycle
 	case MethodRPCCancel:
 		return MethodRPCCancel
 	default:
@@ -678,4 +713,39 @@ type ConnectorWritebackParams struct {
 // ActionExecuteParams is the wire v2 RPC payload for `action.execute`.
 type ActionExecuteParams struct {
 	Request extsdk.ActionExecuteRequest `json:"request"`
+}
+
+// OntologyQueryParams is the wire v2 RPC payload for `ontology.query`.
+type OntologyQueryParams struct {
+	Request extsdk.OntologyQueryRequest `json:"request"`
+}
+
+// OntologyGetParams is the wire v2 RPC payload for `ontology.get`.
+type OntologyGetParams struct {
+	Request extsdk.OntologyGetRequest `json:"request"`
+}
+
+// OntologyMutateParams is the wire v2 RPC payload for `ontology.mutate`.
+type OntologyMutateParams struct {
+	Request extsdk.OntologyMutateRequest `json:"request"`
+}
+
+// EventPublishParams is the wire v2 RPC payload for plugin -> host `event.publish`.
+type EventPublishParams struct {
+	Request extsdk.EventPublishRequest `json:"request"`
+}
+
+// ApprovalCreateParams is the wire v2 RPC payload for plugin -> host `approval.create`.
+type ApprovalCreateParams struct {
+	Request extsdk.ApprovalCreateRequest `json:"request"`
+}
+
+// ApprovalDecidedParams is the wire v2 RPC payload for host -> plugin `approval.decided`.
+type ApprovalDecidedParams struct {
+	Notification extsdk.ApprovalDecidedNotification `json:"notification"`
+}
+
+// SpaceLifecycleParams is the wire v2 RPC payload for host -> plugin `space.lifecycle`.
+type SpaceLifecycleParams struct {
+	Event extsdk.SpaceLifecycleEvent `json:"event"`
 }

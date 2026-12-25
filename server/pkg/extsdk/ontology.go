@@ -38,6 +38,7 @@ const (
 	BackingKindNativeTable        BackingKind = "native_table"
 	BackingKindVFSAsset           BackingKind = "vfs_asset"
 	BackingKindExternalProjection BackingKind = "external_projection"
+	BackingKindWireProvider       BackingKind = "wire_provider"
 )
 
 // PropertyType identifies the semantic type of an Ontology ObjectType property.
@@ -163,6 +164,26 @@ type BackingSourceDef struct {
 	CursorColumn string      `json:"cursorColumn,omitempty" yaml:"cursorColumn,omitempty"`
 	SyncInterval string      `json:"syncInterval,omitempty" yaml:"syncInterval,omitempty"`
 	PathGlob     string      `json:"pathGlob,omitempty" yaml:"pathGlob,omitempty"`
+	PluginSlug   string      `json:"pluginSlug,omitempty" yaml:"pluginSlug,omitempty"`
+	Plugin       string      `json:"plugin,omitempty" yaml:"plugin,omitempty"`
+	ResourceType string      `json:"resourceType,omitempty" yaml:"resourceType,omitempty"`
+	ResourceKind string      `json:"resourceKind,omitempty" yaml:"resourceKind,omitempty"`
+}
+
+// ResolvedPluginSlug returns the canonical wire provider plugin slug from PluginSlug or its YAML/JSON alias Plugin.
+func (b BackingSourceDef) ResolvedPluginSlug() string {
+	if s := strings.TrimSpace(b.PluginSlug); s != "" {
+		return s
+	}
+	return strings.TrimSpace(b.Plugin)
+}
+
+// ResolvedResourceType returns the canonical wire provider resource type from ResourceType or its alias ResourceKind.
+func (b BackingSourceDef) ResolvedResourceType() string {
+	if s := strings.TrimSpace(b.ResourceType); s != "" {
+		return s
+	}
+	return strings.TrimSpace(b.ResourceKind)
 }
 
 // PropertyDef defines a typed attribute on an ObjectType.
@@ -757,13 +778,14 @@ func (s *OntologySchema) Validate() error {
 }
 
 func validateObjectBacking(objID string, b BackingSourceDef) error {
+	hasWireFields := b.PluginSlug != "" || b.Plugin != "" || b.ResourceType != "" || b.ResourceKind != ""
 	switch b.Kind {
 	case BackingKindNativeTable:
 		if !isValidSpaceSegment(b.TableSlug) {
 			return fmt.Errorf("objectType %q backing.tableSlug %q is invalid", objID, b.TableSlug)
 		}
-		if b.Connector != "" || b.SourceTable != "" || b.PathGlob != "" {
-			return fmt.Errorf("objectType %q native_table backing must not set connector/sourceTable/pathGlob", objID)
+		if b.Connector != "" || b.SourceTable != "" || b.PathGlob != "" || hasWireFields {
+			return fmt.Errorf("objectType %q native_table backing must not set connector/sourceTable/pathGlob/pluginSlug/resourceType", objID)
 		}
 	case BackingKindExternalProjection:
 		if !isValidSpaceSegment(b.Connector) {
@@ -784,15 +806,37 @@ func validateObjectBacking(objID string, b BackingSourceDef) error {
 				return fmt.Errorf("objectType %q backing.syncInterval %q must be a valid duration >= 10s", objID, b.SyncInterval)
 			}
 		}
-		if b.TableSlug != "" || b.PathGlob != "" {
-			return fmt.Errorf("objectType %q external_projection backing must not set tableSlug/pathGlob", objID)
+		if b.TableSlug != "" || b.PathGlob != "" || hasWireFields {
+			return fmt.Errorf("objectType %q external_projection backing must not set tableSlug/pathGlob/pluginSlug/resourceType", objID)
 		}
 	case BackingKindVFSAsset:
 		if err := validateSafePathGlob(b.PathGlob); err != nil {
 			return fmt.Errorf("objectType %q backing.pathGlob: %w", objID, err)
 		}
-		if b.TableSlug != "" || b.Connector != "" || b.SourceTable != "" {
-			return fmt.Errorf("objectType %q vfs_asset backing must not set tableSlug/connector/sourceTable", objID)
+		if b.TableSlug != "" || b.Connector != "" || b.SourceTable != "" || hasWireFields {
+			return fmt.Errorf("objectType %q vfs_asset backing must not set tableSlug/connector/sourceTable/pluginSlug/resourceType", objID)
+		}
+	case BackingKindWireProvider:
+		ps := strings.TrimSpace(b.PluginSlug)
+		pa := strings.TrimSpace(b.Plugin)
+		if ps != "" && pa != "" && ps != pa {
+			return fmt.Errorf("objectType %q wire_provider backing has conflicting pluginSlug %q and plugin %q", objID, ps, pa)
+		}
+		pluginSlug := b.ResolvedPluginSlug()
+		if !isValidExtSlug(pluginSlug) {
+			return fmt.Errorf("objectType %q wire_provider backing requires valid pluginSlug (got %q)", objID, pluginSlug)
+		}
+		rt := strings.TrimSpace(b.ResourceType)
+		rk := strings.TrimSpace(b.ResourceKind)
+		if rt != "" && rk != "" && rt != rk {
+			return fmt.Errorf("objectType %q wire_provider backing has conflicting resourceType %q and resourceKind %q", objID, rt, rk)
+		}
+		resType := b.ResolvedResourceType()
+		if !IsValidOntologyIdent(resType) {
+			return fmt.Errorf("objectType %q wire_provider backing requires valid resourceType (got %q)", objID, resType)
+		}
+		if b.TableSlug != "" || b.Connector != "" || b.SourceTable != "" || b.PathGlob != "" || b.SyncMode != "" || b.CursorColumn != "" || b.SyncInterval != "" {
+			return fmt.Errorf("objectType %q wire_provider backing must not set tableSlug/connector/sourceTable/pathGlob/sync fields", objID)
 		}
 	default:
 		return fmt.Errorf("objectType %q has unsupported backing.kind %q", objID, b.Kind)

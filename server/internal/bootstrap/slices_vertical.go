@@ -201,10 +201,7 @@ func sliceProjects() BuiltinSlice {
 				svc.SetApprovalBridge(st.ApprovalSvc)
 				s.Defer(func(context.Context) error { svc.SetApprovalBridge(nil); return nil })
 			}
-			if st.Container != nil {
-				svc.SetResolverRegistry(st.Container.Resolvers())
-				s.Defer(func(context.Context) error { svc.SetResolverRegistry(nil); return nil })
-			}
+			svc.BindScope(s)
 			extruntime.Inject(s, CapProjectVFSBridge, func(child *extruntime.Scope, vb contracts.ProjectVFSBridge) error {
 				svc.SetVFSBridge(vb)
 				child.Defer(func(context.Context) error { svc.SetVFSBridge(nil); return nil })

@@ -145,6 +145,9 @@ func decodeObjectInstance[T any](raw json.RawMessage) (T, error) {
 // Objects returns the strongly-typed object query namespace.
 func (c *Client) Objects() *ObjectsClient { return &ObjectsClient{client: c} }
 
+// Interfaces returns the strongly-typed polymorphic interface query namespace.
+func (c *Client) Interfaces() *InterfacesClient { return &InterfacesClient{client: c} }
+
 // Actions returns the strongly-typed Kinetic action namespace.
 func (c *Client) Actions() *ActionsClient { return &ActionsClient{client: c} }
 
@@ -401,7 +404,160 @@ func (q *QueryBuilder[T]) Get(ctx context.Context, id string) (*T, error) {
 	return &obj, nil
 }
 
+// InterfaceQueryBuilder provides fluent, typed polymorphic queries over an Ontology Interface
+// across all implementing ObjectTypes (native_table, vfs_asset, external_projection, wire_provider).
+type InterfaceQueryBuilder[T any] struct {
+	client      *Client
+	interfaceID string
+	filters     map[string]any
+	limitVal    int
+	offsetVal   int
+}
+
+func newInterfaceQueryBuilder[T any](client *Client, interfaceID string) *InterfaceQueryBuilder[T] {
+	return &InterfaceQueryBuilder[T]{
+		client:      client,
+		interfaceID: interfaceID,
+		filters:     map[string]any{},
+	}
+}
+
+func (q *InterfaceQueryBuilder[T]) clone() *InterfaceQueryBuilder[T] {
+	nf := make(map[string]any, len(q.filters))
+	for k, v := range q.filters {
+		nf[k] = v
+	}
+	return &InterfaceQueryBuilder[T]{
+		client:      q.client,
+		interfaceID: q.interfaceID,
+		filters:     nf,
+		limitVal:    q.limitVal,
+		offsetVal:   q.offsetVal,
+	}
+}
+
+// Where adds an equality filter predicate on an interface property key.
+func (q *InterfaceQueryBuilder[T]) Where(property string, value any) *InterfaceQueryBuilder[T] {
+	cp := q.clone()
+	cp.filters[property] = value
+	return cp
+}
+
+// Limit caps the maximum number of returned polymorphic objects.
+func (q *InterfaceQueryBuilder[T]) Limit(n int) *InterfaceQueryBuilder[T] {
+	cp := q.clone()
+	cp.limitVal = n
+	return cp
+}
+
+// Offset skips the first n matching polymorphic objects.
+func (q *InterfaceQueryBuilder[T]) Offset(n int) *InterfaceQueryBuilder[T] {
+	cp := q.clone()
+	cp.offsetVal = n
+	return cp
+}
+
+// List executes the polymorphic Ontology Interface query and returns matching objects.
+func (q *InterfaceQueryBuilder[T]) List(ctx context.Context) ([]T, error) {
+	body := map[string]any{}
+	if len(q.filters) > 0 {
+		keys := make([]string, 0, len(q.filters))
+		for k := range q.filters {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		clauses := make([]map[string]any, 0, len(keys))
+		for _, k := range keys {
+			clauses = append(clauses, map[string]any{
+				"property": k,
+				"op":       "eq",
+				"value":    q.filters[k],
+			})
+		}
+		body["filters"] = clauses
+	}
+	if q.limitVal > 0 {
+		body["limit"] = q.limitVal
+	}
+	if q.offsetVal > 0 {
+		body["offset"] = q.offsetVal
+	}
+	reqPath := fmt.Sprintf("%s/interfaces/%s/query", q.client.ontologyBasePath(), url.PathEscape(q.interfaceID))
+	_, raw, err := q.client.doJSON(ctx, http.MethodPost, reqPath, body)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Items []json.RawMessage ` + "`json:\"items\"`" + `
+		Data  []json.RawMessage ` + "`json:\"data\"`" + `
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(raw, &env); err == nil && (env.Items != nil || env.Data != nil) {
+		if env.Items != nil {
+			rawItems = env.Items
+		} else {
+			rawItems = env.Data
+		}
+	} else {
+		if err := json.Unmarshal(raw, &rawItems); err != nil {
+			return nil, fmt.Errorf("decode interface list: %w", err)
+		}
+	}
+	items := make([]T, 0, len(rawItems))
+	for _, rm := range rawItems {
+		obj, err := decodeObjectInstance[T](rm)
+		if err != nil {
+			return nil, fmt.Errorf("decode interface item: %w", err)
+		}
+		items = append(items, obj)
+	}
+	return items, nil
+}
+
+// First returns the first matching polymorphic object or nil if none match.
+func (q *InterfaceQueryBuilder[T]) First(ctx context.Context) (*T, error) {
+	items, err := q.Limit(1).List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	first := items[0]
+	return &first, nil
+}
+
 `)
+
+	// Emit Interface structs.
+	for _, iface := range s.Interfaces {
+		typeName := interfaceTypeName(s, iface.ID)
+		fmt.Fprintf(&b, "// %s represents the %q polymorphic Ontology Interface.\n", typeName, iface.ID)
+		fmt.Fprintf(&b, "type %s struct {\n", typeName)
+		propDefs := s.InterfacePropDefs[iface.ID]
+		for _, propKey := range iface.Properties {
+			prop := propDefs[propKey]
+			if prop.Key == "" {
+				prop = extsdk.PropertyDef{Key: propKey, Type: extsdk.PropTypeText}
+			}
+			fieldName := toPascalCase(propKey)
+			goType := goTypeForProperty(prop)
+			fmt.Fprintf(&b, "\t%s %s `json:\"%s,omitempty\"`\n", fieldName, goType, propKey)
+		}
+		fmt.Fprintf(&b, "}\n\n")
+	}
+
+	// Emit InterfacesClient methods.
+	b.WriteString("// InterfacesClient exposes strongly-typed polymorphic query builders for every Ontology Interface.\n")
+	b.WriteString("type InterfacesClient struct{ client *Client }\n\n")
+	for _, iface := range s.Interfaces {
+		typeName := interfaceTypeName(s, iface.ID)
+		methodName := toPascalCase(iface.ID)
+		fmt.Fprintf(&b, "// %s starts a polymorphic query across all ObjectTypes implementing Interface %q.\n", methodName, iface.ID)
+		fmt.Fprintf(&b, "func (ic *InterfacesClient) %s() *InterfaceQueryBuilder[%s] {\n", methodName, typeName)
+		fmt.Fprintf(&b, "\treturn newInterfaceQueryBuilder[%s](ic.client, %q)\n", typeName, iface.ID)
+		fmt.Fprintf(&b, "}\n\n")
+	}
 
 	// Emit ObjectType structs.
 	for _, obj := range s.ObjectTypes {

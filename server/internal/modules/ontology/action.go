@@ -446,7 +446,7 @@ func (s *Service) reverseSnapshotItems(
 	snapshots []StagingDiffItem,
 	failFast bool,
 ) error {
-	nativeTbl, _, _, _, _ := s.getBackends()
+	_, _, _, _, _ = s.getBackends()
 	var errs []error
 	recordErr := func(err error) bool {
 		if err == nil {
@@ -459,54 +459,16 @@ func (s *Service) reverseSnapshotItems(
 	for i := len(snapshots) - 1; i >= 0; i-- {
 		snap := snapshots[i]
 		switch snap.Kind {
-		case extsdk.EffectMutateObject:
-			if snap.ObjectType == "" || snap.ObjectID == "" || len(snap.Before) == 0 {
+		case extsdk.EffectMutateObject, extsdk.EffectCreateObject, extsdk.EffectDeleteObject:
+			if snap.ObjectType == "" || (snap.Kind != extsdk.EffectDeleteObject && snap.ObjectID == "") {
 				continue
 			}
 			objDef, ok := findObjectType(schema, snap.ObjectType)
-			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
+			if !ok {
 				continue
 			}
-			if _, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, snap.ObjectID, sanitizeRestoreProps(snap.Before)); err != nil {
-				if recordErr(fmt.Errorf("ontology: rollback mutate_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
-					return errs[0]
-				}
-			}
-
-		case extsdk.EffectCreateObject:
-			if snap.ObjectType == "" || snap.ObjectID == "" {
-				continue
-			}
-			objDef, ok := findObjectType(schema, snap.ObjectType)
-			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				continue
-			}
-			if err := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, snap.ObjectID, principal); err != nil {
-				if !errors.Is(err, ErrNotFound) {
-					if recordErr(fmt.Errorf("ontology: rollback create_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
-						return errs[0]
-					}
-				}
-			}
-
-		case extsdk.EffectDeleteObject:
-			if snap.ObjectType == "" || len(snap.Before) == 0 {
-				continue
-			}
-			objDef, ok := findObjectType(schema, snap.ObjectType)
-			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				continue
-			}
-			restoreData := sanitizeRestoreProps(snap.Before)
-			if _, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, snap.ObjectID, restoreData); err != nil {
-				if errors.Is(err, ErrNotFound) && snap.ObjectID != "" {
-					// Backends backed by soft-delete tables cannot update deleted rows by ID; recreate with pre-delete payload.
-					if _, recreateErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, "", restoreData); recreateErr != nil {
-						if recordErr(fmt.Errorf("ontology: rollback delete_object recreate %s/%s: %w", snap.ObjectType, snap.ObjectID, recreateErr)) {
-							return errs[0]
-						}
-					}
-				} else if recordErr(fmt.Errorf("ontology: rollback delete_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
+			if err := s.rollbackObjectSnapshot(ctx, spaceID, spaceSlug, schema.Namespace, objDef, principal, snap); err != nil {
+				if recordErr(fmt.Errorf("ontology: rollback %s %s/%s: %w", snap.Kind, snap.ObjectType, snap.ObjectID, err)) {
 					return errs[0]
 				}
 			}
@@ -570,7 +532,7 @@ func (s *Service) commitActionEffects(
 	stagingDiff []StagingDiffItem,
 	snapshotBefore []StagingDiffItem,
 ) (*ActionExecuteResult, error) {
-	nativeTbl, _, extProj, _, wireExec := s.getBackends()
+	_, _, extProj, _, wireExec := s.getBackends()
 	outcomes := make([]EffectOutcome, 0, len(actDef.Effects))
 	committedSnapshots := make([]StagingDiffItem, 0, len(actDef.Effects))
 	actionURI := extsdk.FormatActionURI(schema.Namespace, actDef.ID)
@@ -624,21 +586,14 @@ func (s *Service) commitActionEffects(
 			if !ok {
 				return failWithSaga(fmt.Errorf("%w: missing resolved target %q", ErrActionFailed, eff.Target))
 			}
-			if tm.objectType.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				return failWithSaga(fmt.Errorf("%w: mutate_object requires native_table backend for %q", ErrBackingUnavailable, tm.objectType.ID))
-			}
 			patch := evalPatchMap(eff.Patch, evalEnv)
 			before := make(map[string]any, len(patch))
 			for k := range patch {
 				before[k] = tm.props[k]
 			}
-			updated, err := nativeTbl.UpsertTableRow(ctx, spaceID, tm.objectType.Backing.TableSlug, principal, tm.objectID, patch)
+			objID, err := s.mutateObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID, patch)
 			if err != nil {
 				return failWithSaga(err)
-			}
-			objID := tm.objectID
-			if updated != nil && updated.ID != "" {
-				objID = updated.ID
 			}
 			// Keep in-memory target props fresh so subsequent effects on the same target record accurate prior values.
 			for k, v := range patch {
@@ -665,17 +620,13 @@ func (s *Service) commitActionEffects(
 
 		case extsdk.EffectCreateObject:
 			objDef, ok := findObjectType(schema, eff.ObjectType)
-			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				return failWithSaga(fmt.Errorf("%w: create_object requires native_table backend for %q", ErrBackingUnavailable, eff.ObjectType))
+			if !ok {
+				return failWithSaga(fmt.Errorf("%w: create_object references undeclared objectType %q", ErrNotFound, eff.ObjectType))
 			}
 			patch := evalPatchMap(eff.Patch, evalEnv)
-			created, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, "", patch)
+			newID, err := s.createObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, "", patch)
 			if err != nil {
 				return failWithSaga(err)
-			}
-			newID := ""
-			if created != nil {
-				newID = created.ID
 			}
 			objURI := FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID)
 			committedSnapshots = append(committedSnapshots, StagingDiffItem{
@@ -696,11 +647,11 @@ func (s *Service) commitActionEffects(
 
 		case extsdk.EffectDeleteObject:
 			tm, ok := targetMeta[eff.Target]
-			if !ok || tm.objectType.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				return failWithSaga(fmt.Errorf("%w: delete_object requires native_table backend", ErrBackingUnavailable))
+			if !ok {
+				return failWithSaga(fmt.Errorf("%w: delete_object missing resolved target %q", ErrActionFailed, eff.Target))
 			}
 			beforeDelete := sanitizeRestoreProps(tm.props)
-			if err := nativeTbl.DeleteTableRow(ctx, spaceID, tm.objectType.Backing.TableSlug, tm.objectID, principal); err != nil {
+			if err := s.deleteObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID); err != nil {
 				return failWithSaga(err)
 			}
 			objURI := FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, tm.objectID)
@@ -838,8 +789,8 @@ func (s *Service) commitActionEffects(
 					if !ok {
 						return failWithSaga(fmt.Errorf("%w: wire_function returned undeclared objectType %q", ErrPolicyViolation, m.ObjectType))
 					}
-					if objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-						return failWithSaga(fmt.Errorf("%w: wire_function mutation requires native_table for %q", ErrBackingUnavailable, m.ObjectType))
+					if objDef.Backing.Kind != extsdk.BackingKindNativeTable && objDef.Backing.Kind != extsdk.BackingKindWireProvider {
+						return failWithSaga(fmt.Errorf("%w: wire_function mutation requires native_table or wire_provider for %q", ErrBackingUnavailable, m.ObjectType))
 					}
 					// Validate every patch key against ObjectType schema.
 					if len(m.Patch) > 0 {
@@ -857,7 +808,7 @@ func (s *Service) commitActionEffects(
 					var existingRow *authorizedRow
 					if m.Kind == extsdk.EffectMutateObject || m.Kind == extsdk.EffectDeleteObject {
 						var ospErr error
-						existingRow, ospErr = s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, objDef, m.ObjectID)
+						existingRow, ospErr = s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, schema.Namespace, objDef, m.ObjectID)
 						if ospErr != nil {
 							return failWithSaga(ospErr)
 						}
@@ -870,13 +821,9 @@ func (s *Service) commitActionEffects(
 								before[k] = existingRow.props[k]
 							}
 						}
-						updated, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch)
+						objID, mErr := s.mutateObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
 						if mErr != nil {
 							return failWithSaga(mErr)
-						}
-						objID := m.ObjectID
-						if updated != nil && updated.ID != "" {
-							objID = updated.ID
 						}
 						committedSnapshots = append(committedSnapshots, StagingDiffItem{
 							Index:      idx,
@@ -887,13 +834,9 @@ func (s *Service) commitActionEffects(
 							Before:     before,
 						})
 					case extsdk.EffectCreateObject:
-						created, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch)
+						newID, mErr := s.createObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
 						if mErr != nil {
 							return failWithSaga(mErr)
-						}
-						newID := m.ObjectID
-						if created != nil && created.ID != "" {
-							newID = created.ID
 						}
 						committedSnapshots = append(committedSnapshots, StagingDiffItem{
 							Index:      idx,
@@ -907,7 +850,7 @@ func (s *Service) commitActionEffects(
 						if existingRow != nil {
 							beforeDel = sanitizeRestoreProps(existingRow.props)
 						}
-						if mErr := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, m.ObjectID, principal); mErr != nil {
+						if mErr := s.deleteObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID); mErr != nil {
 							return failWithSaga(mErr)
 						}
 						committedSnapshots = append(committedSnapshots, StagingDiffItem{
@@ -1186,7 +1129,7 @@ func (s *Service) resolveActionTargets(
 		if !ok {
 			return nil, nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, p.ObjectType)
 		}
-		row, err := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, objDef, rawID)
+		row, err := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, schema.Namespace, objDef, rawID)
 		if err != nil {
 			return nil, nil, err
 		}

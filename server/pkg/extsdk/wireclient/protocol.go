@@ -55,6 +55,13 @@ const (
 	MethodConnectorSyncBatch = "connector.sync_batch"
 	MethodConnectorWriteback = "connector.writeback"
 	MethodActionExecute      = "action.execute"
+	MethodOntologyQuery      = "ontology.query"
+	MethodOntologyGet        = "ontology.get"
+	MethodOntologyMutate     = "ontology.mutate"
+	MethodEventPublish       = "event.publish"
+	MethodApprovalCreate     = "approval.create"
+	MethodApprovalDecided    = "approval.decided"
+	MethodSpaceLifecycle     = "space.lifecycle"
 	MethodRPCCancel          = "rpc.cancel"
 )
 

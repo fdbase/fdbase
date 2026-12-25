@@ -17,6 +17,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
@@ -1029,6 +1030,9 @@ func BindScopeBackends(
 		})
 		return nil
 	})
+	if svc != nil {
+		extruntime.Provide(s, extruntime.CapOntologyInterfaceQuerier, contracts.OntologyInterfaceQuerier(&InterfaceQuerierAdapter{Ontology: svc}))
+	}
 }
 
 // WireAdapter adapts *extwire.Hub to ontology.WireActionExecutor.

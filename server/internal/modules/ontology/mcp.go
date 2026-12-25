@@ -61,6 +61,7 @@ func (s *Service) SyncAllActiveNamespaceTools(ctx context.Context) error {
 // syncNamespaceTools atomically disposes the previous child Scope for (spaceID, namespace)
 // and registers fresh typed MCP tools:
 //   - `ontology_query_<ns>_<type>`
+//   - `ontology_query_interface_<ns>_<iface>`
 //   - `ontology_traverse_<ns>_<link>`
 //   - `action_<ns>_<action>`
 // Every tool enforces OSP row filtering, PSP field masking, and L1 HITL approvals before returning!
@@ -110,6 +111,28 @@ func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.O
 		}
 		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			return s.invokeQueryTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, ot.ID, req)
+		})
+	}
+
+	// 1b. Register `ontology_query_interface_<ns>_<iface>` for each polymorphic Interface.
+	for _, ifaceDef := range schema.Interfaces {
+		iface := ifaceDef
+		toolName := fmt.Sprintf("ontology_query_interface_%s_%s", ns, iface.ID)
+		desc := iface.Description
+		if desc == "" {
+			desc = fmt.Sprintf("Polymorphically query all objects implementing interface %s.%s with per-source OSP row security and PSP field masking.", ns, iface.ID)
+		}
+		spec := extsdk.ToolSpec{
+			Name:        toolName,
+			Title:       fmt.Sprintf("Query Interface %s.%s", ns, iface.ID),
+			Description: desc,
+			PluginSlug:  ModuleSlug,
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    true,
+			InputSchema: buildQueryInterfaceToolInputSchema(iface),
+		}
+		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			return s.invokeQueryInterfaceTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, iface.ID, req)
 		})
 	}
 
@@ -343,6 +366,43 @@ func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSp
 	}, nil
 }
 
+func (s *Service) invokeQueryInterfaceTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, ifaceID string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+	var args struct {
+		SpaceSlug  string          `json:"space_slug,omitempty"`
+		Filters    []FilterClause  `json:"filters,omitempty"`
+		Sort       []SortSpec      `json:"sort,omitempty"`
+		Aggregates []AggregateSpec `json:"aggregates,omitempty"`
+		Limit      int             `json:"limit,omitempty"`
+		Offset     int             `json:"offset,omitempty"`
+	}
+	if len(req.Arguments) > 0 {
+		if err := json.Unmarshal(req.Arguments, &args); err != nil {
+			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		}
+	}
+	spaceID, spaceSlug, _, principal, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	res, err := s.QueryInterface(ctx, spaceID, spaceSlug, principal, QueryInterfaceInput{
+		Namespace:  ns,
+		Interface:  ifaceID,
+		Filters:    args.Filters,
+		Sort:       args.Sort,
+		Aggregates: args.Aggregates,
+		Limit:      args.Limit,
+		Offset:     args.Offset,
+	})
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	raw, _ := json.Marshal(res)
+	return &extsdk.ToolResult{
+		Content: string(raw),
+		Data:    raw,
+	}, nil
+}
+
 func (s *Service) invokeTraverseTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, linkType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 	var args struct {
 		SpaceSlug string   `json:"space_slug,omitempty"`
@@ -427,6 +487,14 @@ func buildQueryToolInputSchema(ot extsdk.ObjectTypeDef) map[string]any {
 	for _, p := range ot.Properties {
 		propKeys = append(propKeys, p.Key)
 	}
+	return buildGenericQueryInputSchema(propKeys)
+}
+
+func buildQueryInterfaceToolInputSchema(iface extsdk.InterfaceDef) map[string]any {
+	return buildGenericQueryInputSchema(iface.Properties)
+}
+
+func buildGenericQueryInputSchema(propKeys []string) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{

@@ -279,7 +279,115 @@ class ObjectQueryBuilder(Generic[T]):
             return self._factory(_unwrap_object_instance(parsed))
         return self._factory({})
 
+class InterfaceQueryBuilder(Generic[T]):
+    def __init__(
+        self,
+        http: _HTTPTransport,
+        namespace: str,
+        interface_id: str,
+        factory: Callable[[Dict[str, Any]], T],
+        filters: Optional[Dict[str, Any]] = None,
+        limit_value: Optional[int] = None,
+        offset_value: Optional[int] = None,
+    ) -> None:
+        self._http = http
+        self._namespace = namespace
+        self._interface_id = interface_id
+        self._factory = factory
+        self._filters = dict(filters or {})
+        self._limit = limit_value
+        self._offset = offset_value
+
+    def where(self, **filters: Any) -> "InterfaceQueryBuilder[T]":
+        merged = dict(self._filters)
+        merged.update(filters)
+        return InterfaceQueryBuilder(
+            self._http,
+            self._namespace,
+            self._interface_id,
+            self._factory,
+            merged,
+            self._limit,
+            self._offset,
+        )
+
+    def limit(self, n: int) -> "InterfaceQueryBuilder[T]":
+        return InterfaceQueryBuilder(
+            self._http,
+            self._namespace,
+            self._interface_id,
+            self._factory,
+            dict(self._filters),
+            n,
+            self._offset,
+        )
+
+    def offset(self, n: int) -> "InterfaceQueryBuilder[T]":
+        return InterfaceQueryBuilder(
+            self._http,
+            self._namespace,
+            self._interface_id,
+            self._factory,
+            dict(self._filters),
+            self._limit,
+            n,
+        )
+
+    def list(self) -> List[T]:
+        body: Dict[str, Any] = {}
+        if self._filters:
+            body["filters"] = [
+                {"property": k, "op": "eq", "value": self._filters[k]}
+                for k in sorted(self._filters.keys())
+            ]
+        if self._limit is not None:
+            body["limit"] = self._limit
+        if self._offset is not None:
+            body["offset"] = self._offset
+        sp = urlparse.quote(self._http.space_slug, safe="")
+        ns = urlparse.quote(self._namespace, safe="")
+        iface = urlparse.quote(self._interface_id, safe="")
+        _, parsed = self._http.request_json("POST", f"/api/v1/ontology/spaces/{sp}/namespaces/{ns}/interfaces/{iface}/query", body)
+        rows: List[Any]
+        if isinstance(parsed, list):
+            rows = parsed
+        elif isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
+            rows = parsed["items"]
+        elif isinstance(parsed, dict) and isinstance(parsed.get("data"), list):
+            rows = parsed["data"]
+        else:
+            rows = []
+        return [self._factory(_unwrap_object_instance(r)) for r in rows if isinstance(r, dict)]
+
+    def first(self) -> Optional[T]:
+        rows = self.limit(1).list()
+        return rows[0] if rows else None
+
 `)
+
+	// Emit polymorphic Interface dataclasses.
+	for _, iface := range s.Interfaces {
+		clsName := interfaceTypeName(s, iface.ID)
+		propDefs := s.InterfacePropDefs[iface.ID]
+		fmt.Fprintf(&b, "\n@dataclass\nclass %s:\n", clsName)
+		for _, propKey := range iface.Properties {
+			prop := propDefs[propKey]
+			if prop.Key == "" {
+				prop = extsdk.PropertyDef{Key: propKey, Type: extsdk.PropTypeText}
+			}
+			pyName := safePythonIdent(propKey)
+			fmt.Fprintf(&b, "    %s: Optional[%s] = None\n", pyName, pyTypeForProperty(prop))
+		}
+		fmt.Fprintf(&b, "    _raw: Dict[str, Any] = field(default_factory=dict, repr=False)\n\n")
+		fmt.Fprintf(&b, "    @classmethod\n    def from_dict(cls, data: Dict[str, Any]) -> %q:\n", clsName)
+		fmt.Fprintf(&b, "        return cls(\n")
+		for _, propKey := range iface.Properties {
+			pyName := safePythonIdent(propKey)
+			fmt.Fprintf(&b, "            %s=data.get(%q),\n", pyName, propKey)
+		}
+		fmt.Fprintf(&b, "            _raw=dict(data),\n")
+		fmt.Fprintf(&b, "        )\n")
+	}
 
 	// Emit ObjectType dataclasses.
 	for _, obj := range s.ObjectTypes {
@@ -310,6 +418,18 @@ class ObjectQueryBuilder(Generic[T]):
 		propName := safePythonIdent(obj.ID)
 		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> ObjectQueryBuilder[%s]:\n", propName, clsName)
 		fmt.Fprintf(&b, "        return ObjectQueryBuilder(self._http, self._namespace, %q, %s.from_dict)\n", obj.ID, clsName)
+	}
+
+	// Interfaces namespace
+	b.WriteString("\n\nclass InterfacesNamespace:\n")
+	b.WriteString("    def __init__(self, http: _HTTPTransport, namespace: str) -> None:\n")
+	b.WriteString("        self._http = http\n")
+	b.WriteString("        self._namespace = namespace\n")
+	for _, iface := range s.Interfaces {
+		clsName := interfaceTypeName(s, iface.ID)
+		propName := safePythonIdent(iface.ID)
+		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> InterfaceQueryBuilder[%s]:\n", propName, clsName)
+		fmt.Fprintf(&b, "        return InterfaceQueryBuilder(self._http, self._namespace, %q, %s.from_dict)\n", iface.ID, clsName)
 	}
 
 	// Actions namespace
@@ -375,6 +495,7 @@ class ObjectQueryBuilder(Generic[T]):
     ) -> None:
         self._http = _HTTPTransport(base_url=base_url, token=token, space_slug=space_slug, timeout=timeout, transport=transport)
         self.objects = ObjectsNamespace(self._http, self.namespace)
+        self.interfaces = InterfacesNamespace(self._http, self.namespace)
         self.actions = ActionsNamespace(self._http, self.namespace)
 `)
 
@@ -389,6 +510,10 @@ class ObjectQueryBuilder(Generic[T]):
 		"FDBaseNotFoundError",
 		"FDBaseApprovalPendingError",
 		"ObjectQueryBuilder",
+		"InterfaceQueryBuilder",
+	}
+	for _, iface := range s.Interfaces {
+		exports = append(exports, interfaceTypeName(s, iface.ID))
 	}
 	for _, obj := range s.ObjectTypes {
 		exports = append(exports, toPascalCase(obj.ID))
