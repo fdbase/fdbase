@@ -639,10 +639,12 @@ func TestSupervisor_AppSchemaLifecycleAndRealPG17Isolation(t *testing.T) {
 		Scopes: []string{"*"},
 	})
 
-	// Derive a unique schema suffix to avoid colliding with leftover PG cluster roles.
+	// Derive a unique slug + schema pair so the plugin owns its schema (`ext-sup-<hex>` -> `app_sup_<hex>`).
 	var rnd [4]byte
 	_, _ = rand.Read(rnd[:])
-	schemaName := "app_sup_" + hex.EncodeToString(rnd[:])
+	suffix := hex.EncodeToString(rnd[:])
+	pluginSlug := "ext-sup-" + suffix
+	schemaName := "app_sup_" + suffix
 	roleName := "role_" + schemaName
 	t.Cleanup(func() {
 		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -675,7 +677,7 @@ func TestSupervisor_AppSchemaLifecycleAndRealPG17Isolation(t *testing.T) {
 printf "%s\n%s\n" "$FDBASE_PLUGIN_TOKEN" "$FDBASE_PLUGIN_DATABASE_URL" > "$FDBASE_PLUGIN_DATA_DIR/injected.txt"
 sleep 30
 `
-	arc := buildScriptPackageBytes(t, kp, "ext-pg-iso", true, schemaName, script)
+	arc := buildScriptPackageBytes(t, kp, pluginSlug, true, schemaName, script)
 	st, err := sup.InstallFromStream(ownerCtx, bytes.NewReader(arc), InstallOptions{AutoStart: true})
 	if err != nil {
 		t.Fatalf("InstallFromStream(AutoStart): %v", err)
@@ -684,7 +686,7 @@ sleep 30
 		t.Fatalf("expected schema=%s role=%s, got %+v", schemaName, roleName, st)
 	}
 
-	injected := waitForFileContent(t, filepath.Join(pluginsDir, "ext-pg-iso", "runtime", "data", "injected.txt"), 3*time.Second)
+	injected := waitForFileContent(t, filepath.Join(pluginsDir, pluginSlug, "runtime", "data", "injected.txt"), 3*time.Second)
 	lines := strings.Split(strings.TrimSpace(injected), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 injected lines (token + dsn), got %q", injected)
@@ -695,12 +697,12 @@ sleep 30
 		t.Fatal("SECURITY VIOLATION: plugin received host DATABASE_URL instead of scoped role DSN")
 	}
 
-	// 1. Verify issued Wire Token authenticates cleanly with exact `ext:manage:ext-pg-iso` scope.
+	// 1. Verify issued Wire Token authenticates cleanly with exact `ext:manage:<slug>` scope.
 	tokPrincipal, err := authSvc.AuthenticateAPIToken(ctx, wireToken)
 	if err != nil {
 		t.Fatalf("AuthenticateAPIToken(issued): %v", err)
 	}
-	if len(tokPrincipal.Scopes) != 1 || tokPrincipal.Scopes[0] != "ext:manage:ext-pg-iso" {
+	if len(tokPrincipal.Scopes) != 1 || tokPrincipal.Scopes[0] != "ext:manage:"+pluginSlug {
 		t.Fatalf("unexpected wire token scopes: %+v", tokPrincipal.Scopes)
 	}
 
@@ -738,7 +740,7 @@ sleep 30
 	scopedPool.Close()
 
 	// 5. Uninstall plugin -> Wire Token revoked, PG role NOLOGIN, AND app_<slug> data 100% preserved!
-	if err := sup.Uninstall(ownerCtx, "ext-pg-iso"); err != nil {
+	if err := sup.Uninstall(ownerCtx, pluginSlug); err != nil {
 		t.Fatalf("Uninstall: %v", err)
 	}
 	if _, err := authSvc.AuthenticateAPIToken(ctx, wireToken); err == nil {
@@ -762,4 +764,235 @@ sleep 30
 	if preserved != "preserved-row" {
 		t.Fatalf("preserved row = %q, want %q", preserved, "preserved-row")
 	}
+}
+
+func TestSupervisor_CrossPluginSchemaHijackHardRejected(t *testing.T) {
+	kp, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	schemaIso := &mockSchemaIsolator{}
+	pluginsDir := t.TempDir()
+	sup := New(Config{
+		PluginsDir:        pluginsDir,
+		LocalExecEnabled:  true,
+		TrustedPublicKeys: []ed25519.PublicKey{kp.PublicKey},
+		RequireSignature:  true,
+		SchemaIsolator:    schemaIso,
+	})
+	defer sup.Close(context.Background())
+
+	// 1. Pure ownership validator checks: ext-demo may use app_ext_demo or app_demo, NEVER app_victim.
+	if got, err := ValidateAppSchemaOwnership("ext-demo", ""); err != nil || got != "app_ext_demo" {
+		t.Fatalf("default ext-demo schema = (%q, %v), want (app_ext_demo, nil)", got, err)
+	}
+	if got, err := ValidateAppSchemaOwnership("ext-demo", "app_demo"); err != nil || got != "app_demo" {
+		t.Fatalf("short ext-demo schema = (%q, %v), want (app_demo, nil)", got, err)
+	}
+	if _, err := ValidateAppSchemaOwnership("ext-evil", "app_victim"); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("ext-evil claiming app_victim expected ErrInvalidManifest, got %v", err)
+	}
+	if _, err := ValidateAppSchemaOwnership("demo", "app_ext_demo"); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("non-ext plugin claiming app_ext_demo expected ErrInvalidManifest, got %v", err)
+	}
+
+	// 2. Malicious package `ext-evil` declaring storage.schemaName="app_victim" MUST fail closed at install.
+	evilArc := buildScriptPackageBytes(t, kp, "ext-evil", true, "app_victim", "#!/bin/sh\nsleep 1\n")
+	if _, err := sup.InstallFromStream(context.Background(), bytes.NewReader(evilArc), InstallOptions{}); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("ext-evil hijacking app_victim expected ErrInvalidManifest, got %v", err)
+	}
+	if _, exists := sup.Get("ext-evil"); exists {
+		t.Fatal("rejected ext-evil must not be registered")
+	}
+
+	// 3. ProvisionOrRotateSchemaCredentials & RevokePluginSchemaLogin MUST also reject cross-plugin overrides.
+	if _, err := sup.ProvisionOrRotateSchemaCredentials(context.Background(), "ext-evil", "app_victim"); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("ProvisionOrRotateSchemaCredentials cross-plugin override expected ErrInvalidManifest, got %v", err)
+	}
+	if err := sup.RevokePluginSchemaLogin(context.Background(), "ext-evil", "app_victim"); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("RevokePluginSchemaLogin cross-plugin override expected ErrInvalidManifest, got %v", err)
+	}
+
+	// 4. Schema collision between two distinct installed plugins (`demo` and `ext-demo` both claiming `app_demo`) MUST be rejected!
+	demoArc := buildScriptPackageBytes(t, kp, "demo", true, "app_demo", "#!/bin/sh\nsleep 1\n")
+	if _, err := sup.InstallFromStream(context.Background(), bytes.NewReader(demoArc), InstallOptions{}); err != nil {
+		t.Fatalf("install demo(app_demo): %v", err)
+	}
+	extDemoConflictArc := buildScriptPackageBytes(t, kp, "ext-demo", true, "app_demo", "#!/bin/sh\nsleep 1\n")
+	if _, err := sup.InstallFromStream(context.Background(), bytes.NewReader(extDemoConflictArc), InstallOptions{}); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("conflicting ext-demo claiming demo's app_demo expected ErrInvalidManifest, got %v", err)
+	}
+	if _, err := sup.ProvisionOrRotateSchemaCredentials(context.Background(), "ext-demo", "app_demo"); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("ProvisionOrRotateSchemaCredentials colliding with demo's app_demo expected ErrInvalidManifest, got %v", err)
+	}
+}
+
+type blockingSchemaIsolator struct {
+	mockSchemaIsolator
+	enteredCh chan struct{}
+	releaseCh chan struct{}
+	respectCtx bool
+}
+
+func (b *blockingSchemaIsolator) ProvisionAppSchemaCredentials(ctx context.Context, target string) (*overlay.AppSchemaCredentials, error) {
+	select {
+	case b.enteredCh <- struct{}{}:
+	default:
+	}
+	if b.respectCtx {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-b.releaseCh:
+		}
+	} else {
+		<-b.releaseCh
+	}
+	return b.mockSchemaIsolator.ProvisionAppSchemaCredentials(ctx, target)
+}
+
+func TestSupervisor_ConcurrentStartStopAndUninstall_ZeroOrphanAndRollback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script test requires Unix")
+	}
+	kp, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+
+	// Subtest 1: Stop arrives while Start is blocked in SchemaIsolator (after Wire Token issued).
+	// Even when SchemaIsolator ignores ctx cancellation and finishes provisioning, Start MUST detect
+	// stopRequested, skip/kill process, and roll back BOTH Wire Token and app_<slug> PG LOGIN!
+	t.Run("stop_during_inflight_start_rolls_back_all", func(t *testing.T) {
+		tokIssuer := newMockTokenIssuer()
+		blkIso := &blockingSchemaIsolator{
+			enteredCh:  make(chan struct{}, 1),
+			releaseCh:  make(chan struct{}),
+			respectCtx: false, // force Start to observe completion AFTER Stop set stopRequested
+		}
+		pluginsDir := t.TempDir()
+		sup := New(Config{
+			PluginsDir:          pluginsDir,
+			LocalExecEnabled:    true,
+			TrustedPublicKeys:   []ed25519.PublicKey{kp.PublicKey},
+			RequireSignature:    true,
+			TokenIssuer:         tokIssuer,
+			SchemaIsolator:      blkIso,
+			GracefulStopTimeout: 200 * time.Millisecond,
+		})
+		defer sup.Close(context.Background())
+
+		marker := filepath.Join(pluginsDir, "ext-race", "runtime", "data", "spawned.pid")
+		arc := buildScriptPackageBytes(t, kp, "ext-race", true, "app_race", "#!/bin/sh\necho $$ > \"$FDBASE_PLUGIN_DATA_DIR/spawned.pid\"\nsleep 30\n")
+		if _, err := sup.InstallFromStream(context.Background(), bytes.NewReader(arc), InstallOptions{}); err != nil {
+			t.Fatalf("InstallFromStream: %v", err)
+		}
+
+		startErrCh := make(chan error, 1)
+		go func() {
+			_, sErr := sup.Start(context.Background(), "ext-race")
+			startErrCh <- sErr
+		}()
+
+		<-blkIso.enteredCh
+
+		stopDoneCh := make(chan error, 1)
+		go func() {
+			_, stErr := sup.Stop(context.Background(), "ext-race")
+			stopDoneCh <- stErr
+		}()
+
+		// Give Stop a moment to mark stopRequested and wait on startDone, then release isolator.
+		time.Sleep(40 * time.Millisecond)
+		close(blkIso.releaseCh)
+
+		if sErr := <-startErrCh; !errors.Is(sErr, context.Canceled) {
+			t.Fatalf("Start interrupted by concurrent Stop expected context.Canceled, got %v", sErr)
+		}
+		if stErr := <-stopDoneCh; stErr != nil {
+			t.Fatalf("concurrent Stop returned error: %v", stErr)
+		}
+
+		st, ok := sup.Get("ext-race")
+		if !ok || st.State != StateStopped || st.PID != 0 || st.WireTokenID != "" {
+			t.Fatalf("expected stopped status with 0 PID and cleared token, got (%+v, %v)", st, ok)
+		}
+		if !tokIssuer.IsRevoked("tok-1") {
+			t.Fatal("expected Wire Token tok-1 to be revoked during concurrent Start/Stop rollback")
+		}
+		if len(blkIso.revoked) == 0 || blkIso.revoked[0] != "app_race" {
+			t.Fatalf("expected app_race PG login revoked during concurrent Start/Stop rollback, got %v", blkIso.revoked)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("process should NOT have spawned after Start was canceled before spawn")
+		}
+	})
+
+	// Subtest 2: High-contention -race concurrent Start + Stop/Uninstall hammer with real processes
+	// verifying 0 residual live PIDs and 100% token revocation after every cycle.
+	t.Run("race_hammer_start_vs_stop_zero_orphans", func(t *testing.T) {
+		tokIssuer := newMockTokenIssuer()
+		schemaIso := &mockSchemaIsolator{}
+		pluginsDir := t.TempDir()
+		sup := New(Config{
+			PluginsDir:          pluginsDir,
+			LocalExecEnabled:    true,
+			TrustedPublicKeys:   []ed25519.PublicKey{kp.PublicKey},
+			RequireSignature:    true,
+			TokenIssuer:         tokIssuer,
+			SchemaIsolator:      schemaIso,
+			GracefulStopTimeout: 150 * time.Millisecond,
+			HealthStartupGrace:  time.Hour,
+		})
+		defer sup.Close(context.Background())
+
+		arc := buildScriptPackageBytes(t, kp, "ext-hammer", true, "app_hammer", "#!/bin/sh\necho $$ >> \"$FDBASE_PLUGIN_DATA_DIR/all.pids\"\nsleep 30\n")
+		if _, err := sup.InstallFromStream(context.Background(), bytes.NewReader(arc), InstallOptions{}); err != nil {
+			t.Fatalf("InstallFromStream: %v", err)
+		}
+
+		for i := 0; i < 6; i++ {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_, _ = sup.Start(context.Background(), "ext-hammer")
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(time.Duration(i*5) * time.Millisecond)
+				_, _ = sup.Stop(context.Background(), "ext-hammer")
+			}()
+			wg.Wait()
+			// Final Stop ensures quiescent state at end of each round.
+			if _, err := sup.Stop(context.Background(), "ext-hammer"); err != nil {
+				t.Fatalf("round %d final Stop: %v", i, err)
+			}
+			st, _ := sup.Get("ext-hammer")
+			if st.State != StateStopped || st.PID != 0 {
+				t.Fatalf("round %d expected stopped with PID=0, got %+v", i, st)
+			}
+		}
+
+		// Verify every single PID ever recorded by the child is dead (0 orphan processes!).
+		time.Sleep(50 * time.Millisecond)
+		if raw, err := os.ReadFile(filepath.Join(pluginsDir, "ext-hammer", "runtime", "data", "all.pids")); err == nil {
+			for _, line := range strings.Fields(string(raw)) {
+				if pid, pErr := strconv.Atoi(line); pErr == nil && pid > 0 {
+					if isProcessAlive(pid) {
+						t.Fatalf("ORPHAN PROCESS DETECTED after concurrent Start/Stop hammer: pid=%d", pid)
+					}
+				}
+			}
+		}
+		// Verify every issued token was revoked!
+		tokIssuer.mu.Lock()
+		for id := range tokIssuer.issued {
+			if !tokIssuer.revoked[id] {
+				tokIssuer.mu.Unlock()
+				t.Fatalf("LEAKED WIRE TOKEN %s was not revoked after concurrent Start/Stop hammer", id)
+			}
+		}
+		tokIssuer.mu.Unlock()
+	})
 }

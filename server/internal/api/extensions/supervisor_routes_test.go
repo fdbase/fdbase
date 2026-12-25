@@ -141,7 +141,9 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	}
 	var rnd [4]byte
 	_, _ = rand.Read(rnd[:])
-	schemaName := "app_api_" + hex.EncodeToString(rnd[:])
+	suffix := hex.EncodeToString(rnd[:])
+	pluginSlug := "ext-api-" + suffix
+	schemaName := "app_api_" + suffix
 	roleName := "role_" + schemaName
 	t.Cleanup(func() {
 		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -170,7 +172,8 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	tk.ExtHandler.AllowUnsignedFitout = false
 	tk.ExtHandler.PluginSupervisor = supEnabled
 
-	validPkg := buildSupervisorTestPackage(t, kp, "ext-api-demo", runtime.GOOS, runtime.GOARCH, schemaName, "#!/bin/sh\nsleep 30\n")
+	validPkg := buildSupervisorTestPackage(t, kp, pluginSlug, runtime.GOOS, runtime.GOARCH, schemaName, "#!/bin/sh\nsleep 30\n")
+	hijackPkg := buildSupervisorTestPackage(t, kp, "ext-evil-hijack", runtime.GOOS, runtime.GOARCH, schemaName, "#!/bin/sh\nsleep 1\n")
 	wrongArchPkg := buildSupervisorTestPackage(t, kp, "ext-wrong-arch", "plan9", "mips", "", "#!/bin/sh\nexit 0\n")
 	unsignedPkg := buildSupervisorTestPackage(t, nil, "ext-unsigned", runtime.GOOS, runtime.GOARCH, "", "#!/bin/sh\nexit 0\n")
 
@@ -198,6 +201,10 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("wrong-arch package expected 400, got %d: %s", resp.StatusCode, raw)
 	}
+	resp, raw = doMultipartPackageInstall(t, tk, tk.Owner.Cookie, "", hijackPkg, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-plugin schema hijack package expected 400, got %d: %s", resp.StatusCode, raw)
+	}
 
 	// 3. Valid signed multipart install with auto_start=true -> 200 & running with app_<slug> schema + Wire Token!
 	resp, raw = doMultipartPackageInstall(t, tk, tk.Owner.Cookie, "", validPkg, map[string]string{"auto_start": "true"})
@@ -208,22 +215,22 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("unmarshal install response: %v (raw=%s)", err, raw)
 	}
-	if st.Slug != "ext-api-demo" || st.State != supervisor.StateRunning || st.PID <= 0 || st.SchemaName != schemaName || st.WireTokenScope != "ext:manage:ext-api-demo" {
+	if st.Slug != pluginSlug || st.State != supervisor.StateRunning || st.PID <= 0 || st.SchemaName != schemaName || st.WireTokenScope != "ext:manage:"+pluginSlug {
 		t.Fatalf("unexpected installed status: %+v", st)
 	}
 
 	// 4. List & Get endpoints return status cleanly.
 	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/extensions/runtime/plugins", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ext-api-demo"`) || !strings.Contains(string(raw), `"local_exec_enabled":true`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"`+pluginSlug+`"`) || !strings.Contains(string(raw), `"local_exec_enabled":true`) {
 		t.Fatalf("GET /runtime/plugins unexpected: %d %s", resp.StatusCode, raw)
 	}
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/extensions/runtime/plugins/ext-api-demo", nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/extensions/runtime/plugins/"+pluginSlug, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), schemaName) {
-		t.Fatalf("GET /runtime/plugins/ext-api-demo unexpected: %d %s", resp.StatusCode, raw)
+		t.Fatalf("GET /runtime/plugins/%s unexpected: %d %s", pluginSlug, resp.StatusCode, raw)
 	}
 
 	// 5. Rotate Wire Token -> 200 with new WireTokenID.
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-api-demo/rotate-token", nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/"+pluginSlug+"/rotate-token", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /rotate-token expected 200, got %d: %s", resp.StatusCode, raw)
 	}
@@ -234,17 +241,17 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	}
 
 	// 6. Stop & Uninstall via HTTP -> 200.
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-api-demo/stop", nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/"+pluginSlug+"/stop", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"state":"stopped"`) {
 		t.Fatalf("POST /stop expected 200 stopped, got %d: %s", resp.StatusCode, raw)
 	}
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodDelete, "/api/v1/extensions/runtime/plugins/ext-api-demo", nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodDelete, "/api/v1/extensions/runtime/plugins/"+pluginSlug, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"schema_preserved":true`) {
-		t.Fatalf("DELETE /plugins/ext-api-demo expected 200, got %d: %s", resp.StatusCode, raw)
+		t.Fatalf("DELETE /plugins/%s expected 200, got %d: %s", pluginSlug, resp.StatusCode, raw)
 	}
 
 	// 7. Pure-container mode (LocalExecEnabled=false) MUST reject local binary install/start with 403 PLUGIN_LOCAL_EXEC_DISABLED,
-	//    while allowing Tier 3 container schema credential rotation & revocation!
+	//    while allowing Tier 3 container schema credential rotation & revocation for its own schema (and rejecting hijack)!
 	supContainerOnly := supervisor.New(supervisor.Config{
 		PluginsDir:       filepath.Join(tk.DataDir, "runtime", "plugins"),
 		LocalExecEnabled: false,
@@ -257,17 +264,23 @@ func TestSupervisorRoutes_MultipartLifecycleSecurityAndPureContainerMode(t *test
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "PLUGIN_LOCAL_EXEC_DISABLED") {
 		t.Fatalf("pure-container install expected 403 PLUGIN_LOCAL_EXEC_DISABLED, got %d: %s", resp.StatusCode, raw)
 	}
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-api-demo/start", nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/"+pluginSlug+"/start", nil)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "PLUGIN_LOCAL_EXEC_DISABLED") {
 		t.Fatalf("pure-container start expected 403 PLUGIN_LOCAL_EXEC_DISABLED, got %d: %s", resp.StatusCode, raw)
 	}
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-api-demo/schema-credentials/rotate", map[string]any{
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-evil/schema-credentials/rotate", map[string]any{
+		"schema_name": schemaName,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cross-plugin schema-credentials/rotate hijack expected 400, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/"+pluginSlug+"/schema-credentials/rotate", map[string]any{
 		"schema_name": schemaName,
 	})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), roleName) {
 		t.Fatalf("pure-container schema-credentials/rotate expected 200, got %d: %s", resp.StatusCode, raw)
 	}
-	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/ext-api-demo/schema-credentials/revoke?schema_name="+schemaName, nil)
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/runtime/plugins/"+pluginSlug+"/schema-credentials/revoke?schema_name="+schemaName, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"revoked":true`) {
 		t.Fatalf("pure-container schema-credentials/revoke expected 200, got %d: %s", resp.StatusCode, raw)
 	}

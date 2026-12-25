@@ -243,8 +243,50 @@ type ManagedPluginStatus struct {
 	Healthy           bool       `json:"healthy"`
 }
 
+// ValidateAppSchemaOwnership enforces strict per-plugin PG schema ownership so a plugin
+// cannot hijack another plugin's `app_<slug>` schema. Allowed targets for `slug` are:
+//   - overlay.AppSchemaNameForSlug(slug) (e.g. "ext-demo" -> "app_ext_demo", "demo" -> "app_demo")
+//   - when slug begins with "ext-", overlay.AppSchemaNameForSlug(strings.TrimPrefix(slug, "ext-"))
+//     (e.g. "ext-demo" -> "app_demo")
+//
+// An empty schemaName defaults to the canonical primary schema derived from slug.
+func ValidateAppSchemaOwnership(slug, schemaName string) (string, error) {
+	normSlug := strings.ToLower(strings.TrimSpace(slug))
+	if normSlug == "" {
+		return "", fmt.Errorf("%w: plugin slug is required for app_schema ownership check", ErrInvalidManifest)
+	}
+	primary, err := overlay.AppSchemaNameForSlug(normSlug)
+	if err != nil {
+		return "", fmt.Errorf("%w: derive app_schema for slug %q: %v", ErrInvalidManifest, slug, err)
+	}
+	short := ""
+	if strings.HasPrefix(normSlug, "ext-") {
+		if trimmed := strings.TrimPrefix(normSlug, "ext-"); trimmed != "" {
+			if s, sErr := overlay.AppSchemaNameForSlug(trimmed); sErr == nil {
+				short = s
+			}
+		}
+	}
+
+	raw := strings.ToLower(strings.TrimSpace(schemaName))
+	if raw == "" {
+		return primary, nil
+	}
+	if err := overlay.ValidateAppSchemaName(raw); err != nil {
+		return "", fmt.Errorf("%w: invalid storage.schemaName %q: %v", ErrInvalidManifest, schemaName, err)
+	}
+	if raw == primary || (short != "" && raw == short) {
+		return raw, nil
+	}
+	allowed := primary
+	if short != "" && short != primary {
+		allowed = primary + " or " + short
+	}
+	return "", fmt.Errorf("%w: schema %q does not belong to plugin %q (allowed: %s)", ErrInvalidManifest, raw, normSlug, allowed)
+}
+
 // ResolveAppSchemaTarget determines whether manifest requests `app_schema` PostgreSQL isolation
-// and returns the validated canonical `app_<slug>` schema name.
+// and returns the validated canonical `app_<slug>` schema name owned by manifest.Slug.
 func ResolveAppSchemaTarget(manifest *extsdk.ManifestV2) (string, bool, error) {
 	if manifest == nil || manifest.Storage == nil {
 		return "", false, nil
@@ -252,17 +294,11 @@ func ResolveAppSchemaTarget(manifest *extsdk.ManifestV2) (string, bool, error) {
 	if manifest.Storage.PGIsolation != extsdk.IsolationAppSchema {
 		return "", false, nil
 	}
-	if raw := strings.TrimSpace(manifest.Storage.SchemaName); raw != "" {
-		if err := overlay.ValidateAppSchemaName(raw); err != nil {
-			return "", true, fmt.Errorf("%w: invalid storage.schemaName %q: %v", ErrInvalidManifest, raw, err)
-		}
-		return raw, true, nil
-	}
-	derived, err := overlay.AppSchemaNameForSlug(manifest.Slug)
+	target, err := ValidateAppSchemaOwnership(manifest.Slug, manifest.Storage.SchemaName)
 	if err != nil {
-		return "", true, fmt.Errorf("%w: derive app_schema for slug %q: %v", ErrInvalidManifest, manifest.Slug, err)
+		return "", true, err
 	}
-	return derived, true, nil
+	return target, true, nil
 }
 
 func defaultAgentUID(uid int) int {

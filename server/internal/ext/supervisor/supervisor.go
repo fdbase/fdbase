@@ -45,10 +45,13 @@ type managedPlugin struct {
 	wireTokenRaw string
 	scopedDBURL  string
 
-	starting  bool
-	proc      managedProcess
-	runCancel context.CancelFunc
-	loopDone  chan struct{}
+	starting      bool
+	stopRequested bool
+	startCancel   context.CancelFunc
+	startDone     chan struct{}
+	proc          managedProcess
+	runCancel     context.CancelFunc
+	loopDone      chan struct{}
 }
 
 // PluginProcessSupervisor manages Tier 2 lightweight binary .fdbpkg code plugins:
@@ -212,6 +215,15 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 		s.mu.Unlock()
 		return nil, errors.New("supervisor: supervisor is closed")
 	}
+	if schemaTarget != "" {
+		for otherSlug, other := range s.plugins {
+			if otherSlug != pkg.Slug && other.schemaTarget == schemaTarget {
+				s.mu.Unlock()
+				_ = os.RemoveAll(pluginBaseDir)
+				return nil, fmt.Errorf("%w: app_schema %q is already owned by installed plugin %q", ErrInvalidManifest, schemaTarget, otherSlug)
+			}
+		}
+	}
 	s.plugins[pkg.Slug] = &managedPlugin{
 		pkg:          pkg,
 		extraEnv:     extraCopy,
@@ -257,7 +269,12 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %q", ErrPluginAlreadyRunning, slug)
 	}
+	startCtx, startCancel := context.WithCancel(ctx)
+	startDone := make(chan struct{})
 	mp.starting = true
+	mp.stopRequested = false
+	mp.startCancel = startCancel
+	mp.startDone = startDone
 	mp.status.State = StateStarting
 	mp.status.LastError = ""
 	pkg := mp.pkg
@@ -275,7 +292,16 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 		issuedTok  IssuedToken
 		schemaCred *overlay.AppSchemaCredentials
 		startedOK  bool
+		doneOnce   sync.Once
 	)
+	finishStartSignal := func() {
+		doneOnce.Do(func() {
+			startCancel()
+			close(startDone)
+		})
+	}
+	defer finishStartSignal()
+
 	rollback := func(startErr error) {
 		if startedOK {
 			return
@@ -290,13 +316,19 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 		}
 		s.mu.Lock()
 		mp.starting = false
+		mp.startCancel = nil
+		mp.startDone = nil
 		mp.wireTokenRaw = ""
 		mp.scopedDBURL = ""
-		mp.status.State = StateFailed
+		if mp.stopRequested {
+			mp.status.State = StateStopped
+		} else {
+			mp.status.State = StateFailed
+		}
 		mp.status.PID = 0
 		mp.status.WireTokenID = ""
 		mp.status.Healthy = false
-		if startErr != nil {
+		if startErr != nil && !mp.stopRequested {
 			mp.status.LastError = ScrubSecrets(startErr.Error(), issuedTok.RawToken, s.cfg.HostDatabaseURL, s.cfg.HostMasterKey)
 			if schemaCred != nil {
 				mp.status.LastError = ScrubSecrets(mp.status.LastError, schemaCred.ScopedDatabaseURL)
@@ -305,14 +337,28 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 		s.mu.Unlock()
 	}
 
+	isAborted := func() bool {
+		if startCtx.Err() != nil {
+			return true
+		}
+		s.mu.Lock()
+		aborted := s.closed || mp.stopRequested || s.plugins[slug] != mp
+		s.mu.Unlock()
+		return aborted
+	}
+
 	// Step 1: Auto-issue single-plugin bound Wire Token (`ext:manage:<slug>`).
 	if s.cfg.TokenIssuer != nil {
-		tok, err := s.cfg.TokenIssuer.IssuePluginToken(ctx, slug)
+		tok, err := s.cfg.TokenIssuer.IssuePluginToken(startCtx, slug)
 		if err != nil {
 			rollback(err)
 			return nil, fmt.Errorf("supervisor: issue wire token for %q: %w", slug, err)
 		}
 		issuedTok = tok
+	}
+	if isAborted() {
+		rollback(context.Canceled)
+		return nil, context.Canceled
 	}
 
 	// Step 2 (L2-02): Auto-provision app_<slug> PG Schema/Role & SCRAM-SHA-256 credentials.
@@ -322,13 +368,17 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 			rollback(ErrSchemaProvisionUnavailable)
 			return nil, fmt.Errorf("%w: plugin %q declares storage.pgIsolation=app_schema (%s)", ErrSchemaProvisionUnavailable, slug, schemaTarget)
 		}
-		creds, err := s.cfg.SchemaIsolator.ProvisionAppSchemaCredentials(ctx, schemaTarget)
+		creds, err := s.cfg.SchemaIsolator.ProvisionAppSchemaCredentials(startCtx, schemaTarget)
 		if err != nil {
 			rollback(err)
 			return nil, fmt.Errorf("supervisor: provision app_schema %q for %q: %w", schemaTarget, slug, err)
 		}
 		schemaCred = creds
 		scopedDSN = creds.ScopedDatabaseURL
+	}
+	if isAborted() {
+		rollback(context.Canceled)
+		return nil, context.Canceled
 	}
 
 	// Step 3: Build least-privilege sanitized child environment (zero .master.key / host DATABASE_URL).
@@ -364,7 +414,7 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 	}
 
 	// Step 4: Spawn isolated process (UID 10002 / NO_NEW_PRIVS / Setpgid).
-	proc, err := spawnManagedProcess(ctx, spec)
+	proc, err := spawnManagedProcess(startCtx, spec)
 	if err != nil {
 		rollback(err)
 		return nil, err
@@ -375,15 +425,22 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 	loopDone := make(chan struct{})
 
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || mp.stopRequested || startCtx.Err() != nil || s.plugins[slug] != mp {
+		wasClosed := s.closed
 		s.mu.Unlock()
 		runCancel()
 		_ = proc.TerminateGroup(s.cfg.GracefulStopTimeout)
-		rollback(errors.New("supervisor closed during plugin startup"))
-		return nil, errors.New("supervisor: supervisor is closed")
+		abortErr := context.Canceled
+		if wasClosed {
+			abortErr = errors.New("supervisor: supervisor is closed")
+		}
+		rollback(abortErr)
+		return nil, abortErr
 	}
 	startedOK = true
 	mp.starting = false
+	mp.startCancel = nil
+	mp.startDone = nil
 	mp.proc = proc
 	mp.runCancel = runCancel
 	mp.loopDone = loopDone
@@ -596,6 +653,25 @@ func (s *PluginProcessSupervisor) Stop(ctx context.Context, slug string) (*Manag
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, slug)
 	}
+	mp.stopRequested = true
+	if mp.starting {
+		mp.status.State = StateStopping
+		startCancel := mp.startCancel
+		startDone := mp.startDone
+		s.mu.Unlock()
+		if startCancel != nil {
+			startCancel()
+		}
+		if startDone != nil {
+			<-startDone
+		}
+		s.mu.Lock()
+		mp, ok = s.plugins[slug]
+		if !ok {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, slug)
+		}
+	}
 	runCancel := mp.runCancel
 	loopDone := mp.loopDone
 	tokenID := mp.status.WireTokenID
@@ -736,17 +812,19 @@ func (s *PluginProcessSupervisor) ProvisionOrRotateSchemaCredentials(ctx context
 		}
 		s.mu.Unlock()
 	}
-	if target == "" {
-		derived, err := overlay.AppSchemaNameForSlug(slug)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
-		}
-		target = derived
-	} else {
-		if err := overlay.ValidateAppSchemaName(target); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
+	ownedTarget, err := ValidateAppSchemaOwnership(slug, target)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	for otherSlug, other := range s.plugins {
+		if otherSlug != slug && other.schemaTarget == ownedTarget {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: app_schema %q is already owned by installed plugin %q", ErrInvalidManifest, ownedTarget, otherSlug)
 		}
 	}
+	s.mu.Unlock()
+	target = ownedTarget
 
 	creds, err := s.cfg.SchemaIsolator.ProvisionAppSchemaCredentials(ctx, target)
 	if err != nil {
@@ -769,22 +847,20 @@ func (s *PluginProcessSupervisor) RevokePluginSchemaLogin(ctx context.Context, s
 	if s.cfg.SchemaIsolator == nil {
 		return ErrSchemaProvisionUnavailable
 	}
+	slug = strings.TrimSpace(slug)
 	target := strings.TrimSpace(overrideSchemaName)
 	if target == "" {
 		s.mu.Lock()
-		if mp, ok := s.plugins[strings.TrimSpace(slug)]; ok && mp.schemaTarget != "" {
+		if mp, ok := s.plugins[slug]; ok && mp.schemaTarget != "" {
 			target = mp.schemaTarget
 		}
 		s.mu.Unlock()
 	}
-	if target == "" {
-		derived, err := overlay.AppSchemaNameForSlug(slug)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidManifest, err)
-		}
-		target = derived
+	ownedTarget, err := ValidateAppSchemaOwnership(slug, target)
+	if err != nil {
+		return err
 	}
-	return s.cfg.SchemaIsolator.RevokeAppSchemaLogin(ctx, target)
+	return s.cfg.SchemaIsolator.RevokeAppSchemaLogin(ctx, ownedTarget)
 }
 
 // Get returns a secret-free status snapshot for a single managed plugin.
