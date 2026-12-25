@@ -48,6 +48,11 @@ func (s *Store) recalculateTableStreaming(ctx context.Context, tableID string) (
 	if err != nil {
 		return 0, err
 	}
+	if schema.Table.StorageTier == StorageTierPhysical {
+		if synced, sErr := s.syncPhysicalGeneratedFormulaColumns(ctx, schema); sErr == nil {
+			schema = synced
+		}
+	}
 	sortedComputed, programs, err := s.formula.ValidateAndSortComputedFieldsCached(
 		schema.Table.ID,
 		ComputeSchemaVersion(schema.Fields),
@@ -56,10 +61,25 @@ func (s *Store) recalculateTableStreaming(ctx context.Context, tableID string) (
 	if err != nil {
 		return 0, err
 	}
-	if len(sortedComputed) == 0 {
+	if len(sortedComputed) == 0 || !hasTrackBComputedFields(schema) {
 		return 0, nil
 	}
 
+	// Track B fast path: push pure SUM/COUNT/AVG/MIN/MAX Rollups down to a single PG17 LATERAL CTE UPDATE.
+	if plans, ok := s.buildRollupSQLPlans(ctx, schema, sortedComputed); ok {
+		return s.executeRollupSQLPushdown(ctx, schema, plans, nil)
+	}
+
+	return s.recalculateTableGoStreaming(ctx, schema, sortedComputed, programs, false)
+}
+
+func (s *Store) recalculateTableGoStreaming(
+	ctx context.Context,
+	schema TableWithSchema,
+	sortedComputed []Field,
+	programs map[string]*vm.Program,
+	emitStructuredErrors bool,
+) (int, error) {
 	var (
 		totalUpdated int
 		cursorID     string
@@ -72,7 +92,7 @@ func (s *Store) recalculateTableStreaming(ctx context.Context, tableID string) (
 		if len(recs) == 0 {
 			break
 		}
-		updated, err := s.evaluateAndWriteRecalcBatch(ctx, schema, sortedComputed, programs, recs, false)
+		updated, err := s.evaluateAndWriteRecalcBatch(ctx, schema, sortedComputed, programs, recs, emitStructuredErrors)
 		if err != nil {
 			return totalUpdated, err
 		}
@@ -108,8 +128,13 @@ func (s *Store) recalculateRecordsChunked(
 	if err != nil {
 		return 0, err
 	}
-	if len(sortedComputed) == 0 {
+	if len(sortedComputed) == 0 || !hasTrackBComputedFields(schema) {
 		return 0, nil
+	}
+
+	// Track B fast path: single PG17 LATERAL CTE UPDATE for dirty-row Rollup recalculation.
+	if plans, ok := s.buildRollupSQLPlans(ctx, schema, sortedComputed); ok {
+		return s.executeRollupSQLPushdown(ctx, schema, plans, recordIDs)
 	}
 
 	totalUpdated := 0

@@ -691,9 +691,108 @@ func flipCompareOp(op polTokKind) polTokKind {
 	}
 }
 
+// StorageColumnKind categorizes a logical field type into its canonical storage-aware OSP SQL kind.
+type StorageColumnKind string
+
+const (
+	StorageColumnText       StorageColumnKind = "text"
+	StorageColumnNumeric    StorageColumnKind = "numeric"
+	StorageColumnCurrency   StorageColumnKind = "currency"
+	StorageColumnBoolean    StorageColumnKind = "boolean"
+	StorageColumnTemporal   StorageColumnKind = "temporal"
+	StorageColumnJSONBArray StorageColumnKind = "jsonb_array"
+	StorageColumnArray      StorageColumnKind = "array"
+)
+
+// NormalizeStorageFieldType maps table/ontology/discovery field type names into canonical
+// OSP policy field type identifiers understood consistently by both DialectJSONB and DialectPhysical.
+func NormalizeStorageFieldType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "number", "float", "numeric", "percent", "rating":
+		return "number"
+	case "integer", "int", "auto_number":
+		return "integer"
+	case "currency":
+		return "currency"
+	case "boolean", "bool", "checkbox":
+		return "boolean"
+	case "date":
+		return "date"
+	case "datetime", "timestamp", "timestamptz", "created_time", "updated_time":
+		return "datetime"
+	case "single_select":
+		return "single_select"
+	case "multi_select":
+		return "multi_select"
+	case "link", "object_ref":
+		return "link"
+	case "attachment":
+		return "attachment"
+	case "text[]", "string_list":
+		return "text[]"
+	default:
+		return "text"
+	}
+}
+
+// ClassifyFieldType classifies a field type into its canonical storage-aware OSP comparison kind.
+func ClassifyFieldType(raw string) StorageColumnKind {
+	t := NormalizeStorageFieldType(raw)
+	switch {
+	case t == "currency":
+		return StorageColumnCurrency
+	case isNumericFieldType(t):
+		return StorageColumnNumeric
+	case isBooleanFieldType(t):
+		return StorageColumnBoolean
+	case isTemporalFieldType(t):
+		return StorageColumnTemporal
+	case isJSONBArrayFieldType(t):
+		return StorageColumnJSONBArray
+	case isArrayFieldType(t):
+		return StorageColumnArray
+	default:
+		return StorageColumnText
+	}
+}
+
+// BuildStorageCompileOptions constructs a unified storage-aware CompileOptions for either
+// Tier-1 JSONB (`isPhysical == false`) or Tier-2 strongly-typed physical storage (`isPhysical == true`).
+func BuildStorageCompileOptions(
+	isPhysical bool,
+	fieldTypes map[string]string,
+	columnMap map[string]string,
+	tableAlias string,
+	argOffset int,
+) CompileOptions {
+	normTypes := make(map[string]string, len(fieldTypes))
+	for k, v := range fieldTypes {
+		normTypes[k] = NormalizeStorageFieldType(v)
+	}
+	opts := CompileOptions{
+		Dialect:     DialectJSONB,
+		JSONBColumn: defaultJSONBCol,
+		TableAlias:  strings.TrimSpace(tableAlias),
+		FieldTypes:  normTypes,
+		ArgOffset:   argOffset,
+	}
+	if isPhysical {
+		opts.Dialect = DialectPhysical
+		opts.JSONBColumn = ""
+		if len(columnMap) > 0 {
+			cp := make(map[string]string, len(columnMap))
+			for k, v := range columnMap {
+				cp[k] = v
+			}
+			opts.ColumnMap = cp
+		}
+	}
+	return opts
+}
+
 func isNumericFieldType(t string) bool {
 	switch t {
-	case "number", "integer", "int", "float", "numeric", "currency", "percent", "rating":
+	case "number", "integer", "int", "float", "numeric", "currency", "percent", "rating", "auto_number":
 		return true
 	default:
 		return false

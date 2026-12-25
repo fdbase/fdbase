@@ -15,9 +15,14 @@ const (
 	// upsertKeyLookupBatchSize caps how many keys are pushed down per SQL ANY($2) batch,
 	// eliminating full-table Go map preloads during UpsertKeyField imports.
 	upsertKeyLookupBatchSize = 1000
-	// copyImportChunkSize bounds memory per pgx.CopyFrom staging chunk during large imports.
+	// copyImportChunkSize bounds memory per pgx.CopyFrom chunk during large imports.
 	copyImportChunkSize = 5000
 )
+
+type importLinkSyncItem struct {
+	recordID string
+	data     map[string]any
+}
 
 // resolveUpsertKeyMatches resolves normalized upsert key values to existing record UUIDs
 // in bounded 1,000-key SQL `ANY($2)` batches (never scanning the whole table into Go memory).
@@ -32,7 +37,6 @@ func (s *Store) resolveUpsertKeyMatches(
 		return result, nil
 	}
 
-	// Deduplicate normalized keys.
 	seen := make(map[string]struct{}, len(rawKeys))
 	unique := make([]string, 0, len(rawKeys))
 	for _, k := range rawKeys {
@@ -107,8 +111,9 @@ func (s *Store) resolveUpsertKeyMatches(
 }
 
 // commitImportCopyFrom commits parsed import rows in high-throughput chunks using pgx.CopyFrom
-// into a transaction-local temporary staging table, reducing 5,000-row imports from ~25,000 RTTs
-// to < 10 RTTs while preserving batch_id revisions (1-click UndoBatch) and link synchronization.
+// across BOTH Tier-1 JSONB (`table_records`) and Tier-2 physical tables (`mod_tables_data.t_*`),
+// preserving OSP row filters, Wave 1 `approval_lock_fields` HITL gates, sequence segment allocation,
+// audit revisions (1-click UndoBatch), and async `table_calc_jobs` recalculation for large imports.
 func (s *Store) commitImportCopyFrom(
 	ctx context.Context,
 	schema TableWithSchema,
@@ -154,25 +159,62 @@ func (s *Store) commitImportCopyFrom(
 		return BatchCommitResult{}, err
 	}
 
-	// Tier-2 physical tables delegate cleanly through chunked transactional batching
-	// so every strongly typed physical column stays 100% consistent.
+	var (
+		res BatchCommitResult
+		err error
+	)
 	if schema.Table.StorageTier == StorageTierPhysical {
-		return s.commitImportChunkedPhysical(ctx, schema, actor, rows)
+		res, err = s.commitImportCopyFromPhysical(ctx, schema, actor, rows)
+	} else {
+		res, err = s.commitImportCopyFromJSONB(ctx, schema, actor, rows)
+	}
+	if err != nil {
+		return BatchCommitResult{}, err
 	}
 
+	if err := s.postCommitImportRecalc(ctx, schema, res.RecordIDs); err != nil {
+		return BatchCommitResult{}, err
+	}
+	return res, nil
+}
+
+// postCommitImportRecalc schedules Track B recalculation after bulk import:
+//   - Small imports (<= SyncCalcRowThreshold) recalculate synchronously for immediate feedback;
+//   - Large imports (> SyncCalcRowThreshold) enqueue into `table_calc_jobs` (which atomically triggers
+//     `pg_notify('fdbase_calc_wakeup', table_id)` for zero-latency CalcWorker pickup);
+//   - Tier-2 tables with only Track A GENERATED columns skip redundant Go recalculation completely.
+func (s *Store) postCommitImportRecalc(ctx context.Context, schema TableWithSchema, recordIDs []string) error {
+	if len(recordIDs) == 0 {
+		return nil
+	}
+	if hasTrackBComputedFields(schema) {
+		if len(recordIDs) > SyncCalcRowThreshold {
+			fullScan := len(recordIDs) > CalcJobFullScanFoldThreshold
+			if err := s.EnqueueCalcJob(ctx, schema.Table.ID, "*", recordIDs, fullScan, 0); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.RecalculateRecords(ctx, schema.Table.ID, recordIDs); err != nil {
+				return err
+			}
+		}
+	}
+	s.recalculateReverseLinkedTables(ctx, schema.Table.ID, recordIDs)
+	return nil
+}
+
+func (s *Store) commitImportCopyFromJSONB(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	rows []BatchRowInput,
+) (BatchCommitResult, error) {
 	batchID := uuid.NewString()
 	recActorType := normalizeRecordActorType(actor.Type)
 	revActorType := normalizeRevisionActorType(actor.Type)
 	actorUUID := validUUIDOrEmpty(actor.ID)
 	runUUID := validUUIDOrEmpty(actor.RunID)
-
-	hasLinkFields := false
-	for _, f := range schema.Fields {
-		if f.Type == FieldTypeLink {
-			hasLinkFields = true
-			break
-		}
-	}
+	hasLinkFields := schemaHasLinkFields(schema.Fields)
 
 	res := BatchCommitResult{
 		BatchID:    batchID,
@@ -181,19 +223,16 @@ func (s *Store) commitImportCopyFrom(
 	}
 
 	for start := 0; start < len(rows); start += copyImportChunkSize {
-		end := start + copyImportChunkSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(start+copyImportChunkSize, len(rows))
 		chunk := rows[start:end]
 
-		var insertIdxs []int
+		var insertCount int64
 		var updateIDs []string
-		for i, r := range chunk {
-			if strings.TrimSpace(r.RecordID) == "" {
-				insertIdxs = append(insertIdxs, i)
+		for _, r := range chunk {
+			if rid := strings.TrimSpace(r.RecordID); rid == "" {
+				insertCount++
 			} else {
-				updateIDs = append(updateIDs, strings.TrimSpace(r.RecordID))
+				updateIDs = append(updateIDs, rid)
 			}
 		}
 
@@ -202,17 +241,15 @@ func (s *Store) commitImportCopyFrom(
 			return BatchCommitResult{}, fmt.Errorf("begin copy import tx: %w", err)
 		}
 
-		// Pre-allocate contiguous auto_number segment for all inserts in this chunk (1 RTT or 0 RTT).
 		var firstAutoNum int64
-		if len(insertIdxs) > 0 {
-			firstAutoNum, err = s.nextAutoNumberBatch(ctx, tx, schema.Table.ID, int64(len(insertIdxs)))
+		if insertCount > 0 {
+			firstAutoNum, err = s.nextAutoNumberBatch(ctx, tx, schema.Table.ID, insertCount)
 			if err != nil {
 				_ = tx.Rollback(ctx)
 				return BatchCommitResult{}, err
 			}
 		}
 
-		// Preload existing rows for updates in a single batch query.
 		existingByID := make(map[string]Record, len(updateIDs))
 		if len(updateIDs) > 0 {
 			exRows, qErr := tx.Query(ctx, `
@@ -261,11 +298,7 @@ func (s *Store) commitImportCopyFrom(
 
 		copyBuf := make([][]any, 0, len(chunk))
 		chunkRecIDs := make([]string, 0, len(chunk))
-		type linkSyncItem struct {
-			recordID string
-			data     map[string]any
-		}
-		var linkItems []linkSyncItem
+		var linkItems []importLinkSyncItem
 
 		nextAuto := firstAutoNum
 		for _, r := range chunk {
@@ -290,7 +323,7 @@ func (s *Store) commitImportCopyFrom(
 				chunkRecIDs = append(chunkRecIDs, newID)
 				res.Inserted++
 				if hasLinkFields {
-					linkItems = append(linkItems, linkSyncItem{recordID: newID, data: data})
+					linkItems = append(linkItems, importLinkSyncItem{recordID: newID, data: data})
 				}
 				continue
 			}
@@ -328,11 +361,10 @@ func (s *Store) commitImportCopyFrom(
 			chunkRecIDs = append(chunkRecIDs, existing.ID)
 			res.Updated++
 			if hasLinkFields {
-				linkItems = append(linkItems, linkSyncItem{recordID: existing.ID, data: merged})
+				linkItems = append(linkItems, importLinkSyncItem{recordID: existing.ID, data: merged})
 			}
 		}
 
-		// High-throughput COPY into staging table.
 		if _, err := tx.CopyFrom(
 			ctx,
 			pgx.Identifier{"tmp_tbl_import"},
@@ -343,7 +375,6 @@ func (s *Store) commitImportCopyFrom(
 			return BatchCommitResult{}, mapPGError(err)
 		}
 
-		// Bulk INSERT new records from staging.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO table_records (
 				id, table_id, space_id, auto_number, data, computed, cell_sources,
@@ -359,7 +390,6 @@ func (s *Store) commitImportCopyFrom(
 			return BatchCommitResult{}, mapPGError(err)
 		}
 
-		// Bulk UPDATE modified records from staging.
 		if len(updateIDs) > 0 {
 			if _, err := tx.Exec(ctx, `
 				UPDATE table_records AS tr
@@ -378,7 +408,6 @@ func (s *Store) commitImportCopyFrom(
 			}
 		}
 
-		// Bulk INSERT audit revisions (supports 1-click UndoBatch).
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO table_record_revisions (
 				table_id, record_id, batch_id, run_id, data_version,
@@ -419,43 +448,344 @@ func (s *Store) commitImportCopyFrom(
 		s.dispatchRealtimeAfterCommit(notifyEnv)
 		res.RecordIDs = append(res.RecordIDs, chunkRecIDs...)
 	}
-
-	if hasComputedFields(schema.Fields) && len(res.RecordIDs) > 0 {
-		if _, err := s.RecalculateRecords(ctx, schema.Table.ID, res.RecordIDs); err != nil {
-			return BatchCommitResult{}, err
-		}
-	}
-	if len(res.RecordIDs) > 0 {
-		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, res.RecordIDs)
-	}
 	return res, nil
 }
 
-func (s *Store) commitImportChunkedPhysical(
+// commitImportCopyFromPhysical writes Tier-2 physical table imports directly via binary PG17 `pgx.CopyFrom`
+// straight into `mod_tables_data.t_*` (strictly skipping GENERATED ALWAYS AS STORED columns), with
+// bulk COPY+UPDATE for matched upsert updates and bulk COPY into `table_record_revisions` for 1-click UndoBatch.
+func (s *Store) commitImportCopyFromPhysical(
 	ctx context.Context,
 	schema TableWithSchema,
 	actor Actor,
 	rows []BatchRowInput,
 ) (BatchCommitResult, error) {
+	physName, err := PhysicalTableName(schema.Table.ID)
+	if err != nil {
+		return BatchCommitResult{}, err
+	}
+	relName := strings.TrimPrefix(physName, physicalSchemaName+".")
+
 	batchID := uuid.NewString()
+	recActorType := normalizeRecordActorType(actor.Type)
+	revActorType := normalizeRevisionActorType(actor.Type)
+	actorUUID := validUUIDOrEmpty(actor.ID)
+	runUUID := validUUIDOrEmpty(actor.RunID)
+	hasLinkFields := schemaHasLinkFields(schema.Fields)
+
+	var actorArg, runArg any
+	if actorUUID != "" {
+		actorArg = actorUUID
+	}
+	if runUUID != "" {
+		runArg = runUUID
+	}
+
+	fieldByKey := make(map[string]Field, len(schema.Fields))
+	writablePhys := make([]Field, 0, len(schema.Fields))
+	for _, f := range schema.Fields {
+		fieldByKey[f.FieldKey] = f
+		// Strictly skip PG17 GENERATED ALWAYS AS (...) STORED formula columns on INSERT/COPY/UPDATE.
+		if isPhysicalDataField(f) && !isPhysicalGeneratedFormulaField(f) && isSafePhysicalColName(f.PhysicalCol) {
+			writablePhys = append(writablePhys, f)
+		}
+	}
+
+	insertCopyCols := make([]string, 0, 10+len(writablePhys))
+	insertCopyCols = append(insertCopyCols,
+		"id", "auto_number", "computed", "_extra", "recalc_status",
+		"data_version", "locked", "created_by", "updated_by", "updated_by_type",
+	)
+	for _, f := range writablePhys {
+		insertCopyCols = append(insertCopyCols, f.PhysicalCol)
+	}
+
+	selCols, physSelectFields := physicalSelectList(schema.Fields)
+
 	res := BatchCommitResult{
 		BatchID:    batchID,
 		RecordIDs:  make([]string, 0, len(rows)),
 		Exceptions: make([]CellException, 0),
 	}
+
 	for start := 0; start < len(rows); start += copyImportChunkSize {
-		end := start + copyImportChunkSize
-		if end > len(rows) {
-			end = len(rows)
+		end := min(start+copyImportChunkSize, len(rows))
+		chunk := rows[start:end]
+
+		var insertCount int64
+		var updateIDs []string
+		for _, r := range chunk {
+			if rid := strings.TrimSpace(r.RecordID); rid == "" {
+				insertCount++
+			} else {
+				updateIDs = append(updateIDs, rid)
+			}
 		}
-		part, err := s.CommitBatch(ctx, schema.Table.ID, actor, batchID, rows[start:end])
+
+		tx, err := s.pooled.Begin(ctx)
 		if err != nil {
+			return BatchCommitResult{}, fmt.Errorf("begin physical copy import tx: %w", err)
+		}
+
+		var firstAutoNum int64
+		if insertCount > 0 {
+			firstAutoNum, err = s.nextAutoNumberBatch(ctx, tx, schema.Table.ID, insertCount)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, err
+			}
+		}
+
+		existingByID := make(map[string]Record, len(updateIDs))
+		if len(updateIDs) > 0 {
+			exRows, qErr := tx.Query(ctx, fmt.Sprintf(
+				`SELECT %s FROM %s WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL FOR UPDATE`,
+				selCols, physName,
+			), updateIDs)
+			if qErr != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(qErr)
+			}
+			for exRows.Next() {
+				rec, sErr := scanPhysicalRecord(exRows, schema, physSelectFields)
+				if sErr != nil {
+					exRows.Close()
+					_ = tx.Rollback(ctx)
+					return BatchCommitResult{}, sErr
+				}
+				existingByID[rec.ID] = rec
+			}
+			exRows.Close()
+			if err := exRows.Err(); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, err
+			}
+		}
+
+		insertCopyBuf := make([][]any, 0, insertCount)
+		updateCopyBuf := make([][]any, 0, len(updateIDs))
+		revCopyBuf := make([][]any, 0, len(chunk))
+		chunkRecIDs := make([]string, 0, len(chunk))
+		var linkItems []importLinkSyncItem
+
+		nextAuto := firstAutoNum
+		for _, r := range chunk {
+			rid := strings.TrimSpace(r.RecordID)
+			if rid == "" {
+				newID := uuid.NewString()
+				autoNum := nextAuto
+				nextAuto++
+
+				data := cloneMap(r.Data)
+				for _, f := range schema.Fields {
+					if f.Type == FieldTypeAutoNumber {
+						data[f.FieldKey] = autoNum
+					}
+				}
+				extraJSON, err := marshalPhysicalOverflowJSON(data, fieldByKey)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return BatchCommitResult{}, err
+				}
+				dataJSON, err := json.Marshal(data)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return BatchCommitResult{}, err
+				}
+
+				rowVals := make([]any, 0, len(insertCopyCols))
+				rowVals = append(rowVals,
+					newID, autoNum, []byte("{}"), extraJSON, RecalcStatusIdle,
+					int32(1), false, actorArg, actorArg, recActorType,
+				)
+				for _, f := range writablePhys {
+					rowVals = append(rowVals, coerceValueForPhysicalCol(f.Type, data[f.FieldKey]))
+				}
+				insertCopyBuf = append(insertCopyBuf, rowVals)
+				revCopyBuf = append(revCopyBuf, []any{
+					schema.Table.ID, newID, batchID, runArg, int32(1),
+					[]byte("{}"), dataJSON, revActorType, actor.ID,
+				})
+				chunkRecIDs = append(chunkRecIDs, newID)
+				res.Inserted++
+				if hasLinkFields {
+					linkItems = append(linkItems, importLinkSyncItem{recordID: newID, data: data})
+				}
+				continue
+			}
+
+			existing, ok := existingByID[rid]
+			if !ok {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, fmt.Errorf("%w: record %s", ErrNotFound, rid)
+			}
+			if existing.Locked {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, fmt.Errorf("%w: record %s", ErrRecordLocked, rid)
+			}
+
+			merged := cloneMap(existing.Data)
+			maps.Copy(merged, r.Data)
+			for _, f := range schema.Fields {
+				if f.Type == FieldTypeAutoNumber {
+					merged[f.FieldKey] = existing.AutoNumber
+				}
+			}
+			if err := ValidateCellSizes(merged); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, err
+			}
+			beforeDiff, afterDiff := computeMapDiff(existing.Data, merged)
+			dataChanged := len(beforeDiff) > 0 || len(afterDiff) > 0
+			newVer := existing.DataVersion
+			if dataChanged {
+				newVer++
+			}
+			extraJSON, err := marshalPhysicalOverflowJSON(merged, fieldByKey)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, err
+			}
+
+			updVals := make([]any, 0, 3+len(writablePhys))
+			updVals = append(updVals, existing.ID, extraJSON, int32(newVer))
+			for _, f := range writablePhys {
+				updVals = append(updVals, coerceValueForPhysicalCol(f.Type, merged[f.FieldKey]))
+			}
+			updateCopyBuf = append(updateCopyBuf, updVals)
+			if dataChanged {
+				beforeJSON, _ := json.Marshal(beforeDiff)
+				afterJSON, _ := json.Marshal(afterDiff)
+				revCopyBuf = append(revCopyBuf, []any{
+					schema.Table.ID, existing.ID, batchID, runArg, int32(newVer),
+					beforeJSON, afterJSON, revActorType, actor.ID,
+				})
+			}
+			chunkRecIDs = append(chunkRecIDs, existing.ID)
+			res.Updated++
+			if hasLinkFields {
+				linkItems = append(linkItems, importLinkSyncItem{recordID: existing.ID, data: merged})
+			}
+		}
+
+		// 1. Direct pgx.CopyFrom straight into Tier-2 physical table `mod_tables_data.t_*`.
+		if len(insertCopyBuf) > 0 {
+			if _, err := tx.CopyFrom(
+				ctx,
+				pgx.Identifier{physicalSchemaName, relName},
+				insertCopyCols,
+				pgx.CopyFromRows(insertCopyBuf),
+			); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(err)
+			}
+		}
+
+		// 2. Bulk CopyFrom into temp staging + single UPDATE for matched existing rows (skipping GENERATED cols).
+		if len(updateCopyBuf) > 0 {
+			tmpColsDDL := make([]string, 0, 3+len(writablePhys))
+			tmpColsDDL = append(tmpColsDDL, "id UUID NOT NULL", "_extra JSONB NOT NULL", "data_version INT NOT NULL")
+			updCopyCols := make([]string, 0, 3+len(writablePhys))
+			updCopyCols = append(updCopyCols, "id", "_extra", "data_version")
+			updSets := make([]string, 0, 5+len(writablePhys))
+			updSets = append(updSets,
+				"_extra = s._extra",
+				"data_version = s.data_version",
+				"updated_by = NULLIF($1, '')::uuid",
+				"updated_by_type = $2",
+				"updated_at = now()",
+			)
+			for _, f := range writablePhys {
+				qcol := quotePhysicalIdent(f.PhysicalCol)
+				tmpColsDDL = append(tmpColsDDL, fmt.Sprintf("%s %s", qcol, physicalColumnType(f.Type)))
+				updCopyCols = append(updCopyCols, f.PhysicalCol)
+				updSets = append(updSets, fmt.Sprintf("%s = s.%s", qcol, qcol))
+			}
+
+			if _, err := tx.Exec(ctx, fmt.Sprintf(
+				`CREATE TEMP TABLE tmp_phys_import_upd (%s) ON COMMIT DROP`,
+				strings.Join(tmpColsDDL, ", "),
+			)); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(err)
+			}
+			if _, err := tx.CopyFrom(
+				ctx,
+				pgx.Identifier{"tmp_phys_import_upd"},
+				updCopyCols,
+				pgx.CopyFromRows(updateCopyBuf),
+			); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(err)
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`
+				UPDATE %s AS dst
+				SET %s
+				FROM tmp_phys_import_upd AS s
+				WHERE dst.id = s.id
+			`, physName, strings.Join(updSets, ", ")), actorUUID, recActorType); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(err)
+			}
+		}
+
+		// 3. Bulk CopyFrom audit revisions for 1-click UndoBatch parity.
+		if len(revCopyBuf) > 0 {
+			if _, err := tx.CopyFrom(
+				ctx,
+				pgx.Identifier{"table_record_revisions"},
+				[]string{"table_id", "record_id", "batch_id", "run_id", "data_version", "before_diff", "after_diff", "actor_type", "actor_id"},
+				pgx.CopyFromRows(revCopyBuf),
+			); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, mapPGError(err)
+			}
+		}
+
+		for _, li := range linkItems {
+			if err := syncRecordLinksTx(ctx, tx, schema, li.recordID, li.data); err != nil {
+				_ = tx.Rollback(ctx)
+				return BatchCommitResult{}, err
+			}
+		}
+
+		notifyEnv, err := s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+			TableID: schema.Table.ID,
+			Op:      RealtimeOpRecordUpsert,
+			RowIDs:  chunkRecIDs,
+			ActorID: actor.ID,
+			BatchID: batchID,
+		})
+		if err != nil {
+			_ = tx.Rollback(ctx)
 			return BatchCommitResult{}, err
 		}
-		res.Inserted += part.Inserted
-		res.Updated += part.Updated
-		res.RecordIDs = append(res.RecordIDs, part.RecordIDs...)
-		res.Exceptions = append(res.Exceptions, part.Exceptions...)
+
+		if err := tx.Commit(ctx); err != nil {
+			return BatchCommitResult{}, fmt.Errorf("commit physical copy import chunk: %w", err)
+		}
+		s.dispatchRealtimeAfterCommit(notifyEnv)
+		res.RecordIDs = append(res.RecordIDs, chunkRecIDs...)
 	}
 	return res, nil
+}
+
+func schemaHasLinkFields(fields []Field) bool {
+	for _, f := range fields {
+		if f.Type == FieldTypeLink {
+			return true
+		}
+	}
+	return false
+}
+
+func marshalPhysicalOverflowJSON(data map[string]any, fieldByKey map[string]Field) ([]byte, error) {
+	extraMap := make(map[string]any)
+	for k, v := range data {
+		f, ok := fieldByKey[k]
+		if !ok || !isPhysicalDataField(f) || f.PhysicalCol == physicalOverflowCol || !isSafePhysicalColName(f.PhysicalCol) {
+			extraMap[k] = v
+		}
+	}
+	return json.Marshal(extraMap)
 }

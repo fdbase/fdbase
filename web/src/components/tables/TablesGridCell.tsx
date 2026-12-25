@@ -1,10 +1,11 @@
-import { AlertTriangle, ExternalLink, LocateFixed } from "lucide-react";
+import { AlertTriangle, ExternalLink, LocateFixed, Sparkles } from "lucide-react";
 import { memo, type MutableRefObject } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneInput } from "@/components/ui/input";
+import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTableCell } from "@/components/ui/table";
@@ -43,6 +44,7 @@ export interface TablesGridCellProps {
   isEditing: boolean;
   editingDraft: string;
   isSaving: boolean;
+  isAiRunning?: boolean;
   isFocused: boolean;
   inSelection: boolean;
   isFrozenCol: boolean;
@@ -84,6 +86,7 @@ export interface TablesGridCellProps {
     anomalyReason?: string;
   }) => void;
   onOpenDiffSheetForException: () => void;
+  onRunAiCell?: (record: TableRecord, field: TableField) => Promise<void>;
 }
 
 export const TablesGridCell = memo(function TablesGridCell({
@@ -96,6 +99,7 @@ export const TablesGridCell = memo(function TablesGridCell({
   isEditing,
   editingDraft,
   isSaving,
+  isAiRunning = false,
   isFocused,
   inSelection,
   isFrozenCol,
@@ -117,6 +121,7 @@ export const TablesGridCell = memo(function TablesGridCell({
   onToggleCheckbox,
   onOpenSourceInspector,
   onOpenDiffSheetForException,
+  onRunAiCell,
 }: TablesGridCellProps) {
   const { locale, t } = useI18n();
 
@@ -381,7 +386,16 @@ export const TablesGridCell = memo(function TablesGridCell({
               isNumericField && "justify-end text-right",
             )}
           >
-            {isFx && isCalculating ? (
+            {isAiRunning ? (
+              <span
+                data-testid={`ai-cell-loading-${record.id}-${field.field_key}`}
+                aria-busy="true"
+                className="flex w-full items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-info-ink)]"
+              >
+                <ToneSpinner size="xs" />
+                <ToneSkeleton className="h-3.5 flex-1" />
+              </span>
+            ) : isFx && isCalculating ? (
               <ToneBadge tone="info">{t("tables.calculating")}</ToneBadge>
             ) : isSaving ? (
               <ToneSpinner size="xs" />
@@ -399,6 +413,24 @@ export const TablesGridCell = memo(function TablesGridCell({
               />
             )}
           </div>
+
+          {field.type === "ai" && onRunAiCell && !record.locked && !isAiRunning && (
+            <ToneTooltip content={t("tables.aiFill.recalcCell")}>
+              <ToneButton
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${t("tables.aiFill.recalcCell")} ${field.name} #${record.auto_number}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onRunAiCell(record, field);
+                }}
+                className="h-6 w-6 shrink-0 text-[var(--tone-info-ink)]"
+              >
+                <Sparkles size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </ToneButton>
+            </ToneTooltip>
+          )}
 
           {(hasSource || anomaly) && (
             <ToneTooltip

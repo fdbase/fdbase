@@ -344,25 +344,47 @@ func (s *Store) PromoteTableToPhysical(ctx context.Context, tableID string) (Pro
 		}, nil
 	}
 
-	// 1. Create physical table and assign safe physical_col for each data field (with 1000-col overflow protection).
-	colAssignments, physCols, overCols, err := s.createPhysicalTableDDL(ctx, physName, schema.Fields)
+	// 1. Create physical table and assign safe physical_col for each data field (with 1000-col overflow protection)
+	//    plus PG17 GENERATED ALWAYS AS (...) STORED columns for deterministic Track A formulas.
+	colAssignments, sqlExprAssignments, physCols, overCols, err := s.createPhysicalTableDDL(ctx, physName, schema.Fields)
 	if err != nil {
 		return PromotionResult{}, err
 	}
 
-	// Persist physical_col assignments in table_fields.
+	// Persist physical_col and Track A sql_expr assignments in table_fields.
 	txMeta, err := s.pooled.Begin(ctx)
 	if err != nil {
 		return PromotionResult{}, err
 	}
 	defer func() { _ = txMeta.Rollback(ctx) }()
 	for i := range schema.Fields {
-		if col, ok := colAssignments[schema.Fields[i].ID]; ok {
+		col, hasCol := colAssignments[schema.Fields[i].ID]
+		sqlExpr, hasExpr := sqlExprAssignments[schema.Fields[i].ID]
+		if hasCol && hasExpr {
+			schema.Fields[i].PhysicalCol = col
+			schema.Fields[i].SQLExpr = sqlExpr
+			if _, err := txMeta.Exec(ctx, `
+				UPDATE table_fields SET physical_col = $1, sql_expr = $2, updated_at = now()
+				WHERE id = $3::uuid AND table_id = $4::uuid
+			`, col, sqlExpr, schema.Fields[i].ID, schema.Table.ID); err != nil {
+				return PromotionResult{}, mapPGError(err)
+			}
+		} else if hasCol {
 			schema.Fields[i].PhysicalCol = col
 			if _, err := txMeta.Exec(ctx, `
 				UPDATE table_fields SET physical_col = $1, updated_at = now()
 				WHERE id = $2::uuid AND table_id = $3::uuid
 			`, col, schema.Fields[i].ID, schema.Table.ID); err != nil {
+				return PromotionResult{}, mapPGError(err)
+			}
+		} else if hasExpr {
+			// Formula degraded to Track B Go VM: clear physical_col and sql_expr.
+			schema.Fields[i].PhysicalCol = ""
+			schema.Fields[i].SQLExpr = sqlExpr
+			if _, err := txMeta.Exec(ctx, `
+				UPDATE table_fields SET physical_col = '', sql_expr = $1, updated_at = now()
+				WHERE id = $2::uuid AND table_id = $3::uuid
+			`, sqlExpr, schema.Fields[i].ID, schema.Table.ID); err != nil {
 				return PromotionResult{}, mapPGError(err)
 			}
 		}
@@ -798,7 +820,7 @@ func (s *Store) sweepStrayTier1RowsAfterCutover(ctx context.Context, ddlPool *pg
 
 func countPhysicalColumnAssignments(fields []Field) (physCols, overCols int) {
 	for _, f := range fields {
-		if !isPhysicalDataField(f) {
+		if !isPhysicalDataField(f) && !isPhysicalGeneratedFormulaField(f) {
 			continue
 		}
 		if f.PhysicalCol == physicalOverflowCol {
@@ -810,7 +832,7 @@ func countPhysicalColumnAssignments(fields []Field) (physCols, overCols int) {
 	return physCols, overCols
 }
 
-func (s *Store) createPhysicalTableDDL(ctx context.Context, physName string, fields []Field) (map[string]string, int, int, error) {
+func (s *Store) createPhysicalTableDDL(ctx context.Context, physName string, fields []Field) (map[string]string, map[string]string, int, int, error) {
 	var colDefs []string
 	colDefs = append(colDefs,
 		`id UUID PRIMARY KEY DEFAULT gen_random_uuid()`,
@@ -830,33 +852,92 @@ func (s *Store) createPhysicalTableDDL(ctx context.Context, physName string, fie
 	)
 
 	assignments := make(map[string]string)
+	sqlExprAssignments := make(map[string]string)
 	usedCols := make(map[string]bool, len(fields))
+	workFields := make([]Field, len(fields))
+	copy(workFields, fields)
+
 	physCount := 0
 	overCount := 0
-	for _, f := range fields {
+	for i := range workFields {
+		f := workFields[i]
 		if !isPhysicalDataField(f) {
 			continue
 		}
 		if physCount >= MaxPhysicalColumnsPerTable {
 			assignments[f.ID] = physicalOverflowCol
+			workFields[i].PhysicalCol = physicalOverflowCol
 			overCount++
 			continue
 		}
 		colName := assignPhysicalColName(f.FieldKey, f.PhysicalCol, usedCols)
 		if colName == physicalOverflowCol {
 			assignments[f.ID] = physicalOverflowCol
+			workFields[i].PhysicalCol = physicalOverflowCol
 			overCount++
 			continue
 		}
 		colDefs = append(colDefs, fmt.Sprintf(`%s %s`, quotePhysicalIdent(colName), physicalColumnType(f.Type)))
 		assignments[f.ID] = colName
+		workFields[i].PhysicalCol = colName
 		physCount++
 	}
 
+	// Pass 2: Track A PG17 GENERATED ALWAYS AS (...) STORED columns for deterministic IMMUTABLE formulas.
+	// Non-deterministic / external-dependency formulas (NOW/TODAY/FX/LOOKUP/ROLLUP) cleanly stay on Track B.
+	var pendingGenFormulas []struct {
+		fieldID string
+		colName string
+		pgType  string
+		sqlExpr string
+	}
+	for i := range workFields {
+		f := workFields[i]
+		if f.Type != FieldTypeFormula {
+			continue
+		}
+		compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(f), workFields, StorageTierPhysical)
+		if cErr != nil || compiled.PGType == "" || physCount >= MaxPhysicalColumnsPerTable {
+			sqlExprAssignments[f.ID] = ""
+			continue
+		}
+		colName := assignPhysicalColName(f.FieldKey, f.PhysicalCol, usedCols)
+		if colName == physicalOverflowCol {
+			sqlExprAssignments[f.ID] = ""
+			continue
+		}
+		pendingGenFormulas = append(pendingGenFormulas, struct {
+			fieldID string
+			colName string
+			pgType  string
+			sqlExpr string
+		}{fieldID: f.ID, colName: colName, pgType: compiled.PGType, sqlExpr: compiled.SQL})
+		physCount++
+	}
+
+	// Create base physical table first, then attach GENERATED columns individually so any unforeseen
+	// PG17 immutability rejection degrades ONLY that formula to Track B without blocking promotion.
 	ddl := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (%s)`, physName, strings.Join(colDefs, ", "))
 	if _, err := s.directPool(nil).Exec(ctx, ddl); err != nil {
-		return nil, 0, 0, mapPGError(err)
+		return nil, nil, 0, 0, mapPGError(err)
 	}
+	for _, gf := range pendingGenFormulas {
+		addGenDDL := fmt.Sprintf(
+			`ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s GENERATED ALWAYS AS (%s) STORED`,
+			physName, quotePhysicalIdent(gf.colName), gf.pgType, gf.sqlExpr,
+		)
+		if _, err := s.directPool(nil).Exec(ctx, addGenDDL); err != nil {
+			if isPGGeneratedColFallbackErr(err) {
+				sqlExprAssignments[gf.fieldID] = ""
+				physCount--
+				continue
+			}
+			return nil, nil, 0, 0, mapPGError(err)
+		}
+		assignments[gf.fieldID] = gf.colName
+		sqlExprAssignments[gf.fieldID] = gf.sqlExpr
+	}
+
 	// Ensure active-row auto_number index exists on the physical table.
 	idxName := "idx_" + strings.TrimPrefix(physName, physicalSchemaName+".") + "_active"
 	if err := db.ValidateIdentifier(idxName); err == nil {
@@ -865,13 +946,15 @@ func (s *Store) createPhysicalTableDDL(ctx context.Context, physName string, fie
 			idxName, physName,
 		))
 	}
-	return assignments, physCount, overCount, nil
+	return assignments, sqlExprAssignments, physCount, overCount, nil
 }
 
-// AddPhysicalColumn adds a new column to a Tier-2 physical table (metadata-only instant ADD COLUMN),
-// automatically routing to _extra JSONB once MaxPhysicalColumnsPerTable (1000) is reached.
+// AddPhysicalColumn adds a new column to a Tier-2 physical table (metadata-only instant ADD COLUMN
+// for writable fields, or PG17 `GENERATED ALWAYS AS (...) STORED` for Track A deterministic formulas),
+// automatically routing to _extra JSONB once MaxPhysicalColumnsPerTable (1000) is reached and safely
+// degrading non-deterministic formulas (NOW/TODAY/FX/LOOKUP/ROLLUP) to Track B Go VM.
 func (s *Store) AddPhysicalColumn(ctx context.Context, tableID string, f Field) (string, error) {
-	if !isPhysicalDataField(f) {
+	if !isPhysicalDataField(f) && f.Type != FieldTypeFormula {
 		return "", nil
 	}
 	schema, err := s.GetTableWithSchema(ctx, tableID)
@@ -881,6 +964,10 @@ func (s *Store) AddPhysicalColumn(ctx context.Context, tableID string, f Field) 
 	if schema.Table.StorageTier != StorageTierPhysical {
 		return "", nil
 	}
+	physName, err := PhysicalTableName(schema.Table.ID)
+	if err != nil {
+		return "", err
+	}
 	physCols, _ := countPhysicalColumnAssignments(schema.Fields)
 	usedCols := make(map[string]bool, len(schema.Fields))
 	for _, ef := range schema.Fields {
@@ -888,6 +975,46 @@ func (s *Store) AddPhysicalColumn(ctx context.Context, tableID string, f Field) 
 			usedCols[ef.PhysicalCol] = true
 		}
 	}
+
+	if f.Type == FieldTypeFormula {
+		compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(f), schema.Fields, StorageTierPhysical)
+		if cErr != nil || compiled.PGType == "" || physCols >= MaxPhysicalColumnsPerTable {
+			_, _ = s.pooled.Exec(ctx, `
+				UPDATE table_fields SET physical_col = '', sql_expr = '', updated_at = now()
+				WHERE id = $1::uuid AND table_id = $2::uuid
+			`, f.ID, schema.Table.ID)
+			s.InvalidateTableSchema(schema.Table.ID)
+			return "", nil
+		}
+		colName := assignPhysicalColName(f.FieldKey, f.PhysicalCol, usedCols)
+		if colName == physicalOverflowCol {
+			return "", nil
+		}
+		ddl := fmt.Sprintf(
+			`ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s GENERATED ALWAYS AS (%s) STORED`,
+			physName, quotePhysicalIdent(colName), compiled.PGType, compiled.SQL,
+		)
+		if _, err := s.directPool(nil).Exec(ctx, ddl); err != nil {
+			if isPGGeneratedColFallbackErr(err) {
+				_, _ = s.pooled.Exec(ctx, `
+					UPDATE table_fields SET physical_col = '', sql_expr = '', updated_at = now()
+					WHERE id = $1::uuid AND table_id = $2::uuid
+				`, f.ID, schema.Table.ID)
+				s.InvalidateTableSchema(schema.Table.ID)
+				return "", nil
+			}
+			return "", mapPGError(err)
+		}
+		if _, err := s.pooled.Exec(ctx, `
+			UPDATE table_fields SET physical_col = $1, sql_expr = $2, updated_at = now()
+			WHERE id = $3::uuid AND table_id = $4::uuid
+		`, colName, compiled.SQL, f.ID, schema.Table.ID); err != nil {
+			return "", mapPGError(err)
+		}
+		s.InvalidateTableSchema(schema.Table.ID)
+		return colName, nil
+	}
+
 	colName := physicalOverflowCol
 	if physCols < MaxPhysicalColumnsPerTable {
 		colName = assignPhysicalColName(f.FieldKey, "", usedCols)
@@ -900,10 +1027,6 @@ func (s *Store) AddPhysicalColumn(ctx context.Context, tableID string, f Field) 
 		return physicalOverflowCol, mapPGError(err)
 	}
 
-	physName, err := PhysicalTableName(schema.Table.ID)
-	if err != nil {
-		return "", err
-	}
 	ddl := fmt.Sprintf(`ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s`, physName, quotePhysicalIdent(colName), physicalColumnType(f.Type))
 	if _, err := s.directPool(nil).Exec(ctx, ddl); err != nil {
 		return "", mapPGError(err)
@@ -916,6 +1039,113 @@ func (s *Store) AddPhysicalColumn(ctx context.Context, tableID string, f Field) 
 	}
 	s.InvalidateTableSchema(schema.Table.ID)
 	return colName, nil
+}
+
+// syncPhysicalGeneratedFormulaColumns ensures all Track A eligible formula fields on a Tier-2
+// physical table have up-to-date PG17 `GENERATED ALWAYS AS (...) STORED` columns (handling newly
+// added formulas, edited formula expressions via zero-lock versioned columns, and Track B fallbacks).
+func (s *Store) syncPhysicalGeneratedFormulaColumns(ctx context.Context, schema TableWithSchema) (TableWithSchema, error) {
+	if schema.Table.StorageTier != StorageTierPhysical {
+		return schema, nil
+	}
+	physName, err := PhysicalTableName(schema.Table.ID)
+	if err != nil {
+		return schema, err
+	}
+
+	usedCols := make(map[string]bool, len(schema.Fields))
+	for _, f := range schema.Fields {
+		if f.PhysicalCol != "" && f.PhysicalCol != physicalOverflowCol {
+			usedCols[f.PhysicalCol] = true
+		}
+	}
+
+	changed := false
+	for _, f := range schema.Fields {
+		if f.Type != FieldTypeFormula {
+			continue
+		}
+		compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(f), schema.Fields, StorageTierPhysical)
+		if cErr != nil || compiled.PGType == "" {
+			if f.PhysicalCol != "" || f.SQLExpr != "" {
+				if _, err := s.pooled.Exec(ctx, `
+					UPDATE table_fields SET physical_col = '', sql_expr = '', updated_at = now()
+					WHERE id = $1::uuid AND table_id = $2::uuid
+				`, f.ID, schema.Table.ID); err != nil {
+					return schema, mapPGError(err)
+				}
+				changed = true
+			}
+			continue
+		}
+
+		if f.PhysicalCol == "" {
+			if _, err := s.AddPhysicalColumn(ctx, schema.Table.ID, f); err != nil {
+				return schema, err
+			}
+			changed = true
+			continue
+		}
+
+		// Verify whether the physical column actually exists and matches the current expression.
+		var attGenerated string
+		qErr := s.directPool(nil).QueryRow(ctx, `
+			SELECT COALESCE(a.attgenerated::text, '')
+			FROM pg_attribute a
+			JOIN pg_class c ON c.oid = a.attrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1
+			  AND c.relname = $2
+			  AND a.attname = $3
+			  AND a.attnum > 0
+			  AND NOT a.attisdropped
+		`, physicalSchemaName, strings.TrimPrefix(physName, physicalSchemaName+"."), f.PhysicalCol).Scan(&attGenerated)
+
+		if qErr == nil && attGenerated == "s" && strings.TrimSpace(f.SQLExpr) == compiled.SQL {
+			continue
+		}
+
+		// Formula expression changed (or column missing): allocate a new versioned generated column cleanly.
+		newCol := f.PhysicalCol
+		if qErr == nil {
+			newCol = nextPhysicalColVersion(f.FieldKey, f.PhysicalCol)
+			for usedCols[newCol] || newCol == f.PhysicalCol {
+				newCol = nextPhysicalColVersion(f.FieldKey, newCol)
+			}
+		}
+		if !isSafePhysicalColName(newCol) {
+			continue
+		}
+		usedCols[newCol] = true
+		ddl := fmt.Sprintf(
+			`ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s GENERATED ALWAYS AS (%s) STORED`,
+			physName, quotePhysicalIdent(newCol), compiled.PGType, compiled.SQL,
+		)
+		if _, err := s.directPool(nil).Exec(ctx, ddl); err != nil {
+			if isPGGeneratedColFallbackErr(err) {
+				_, _ = s.pooled.Exec(ctx, `
+					UPDATE table_fields SET physical_col = '', sql_expr = '', updated_at = now()
+					WHERE id = $1::uuid AND table_id = $2::uuid
+				`, f.ID, schema.Table.ID)
+				changed = true
+				continue
+			}
+			return schema, mapPGError(err)
+		}
+		if _, err := s.pooled.Exec(ctx, `
+			UPDATE table_fields SET physical_col = $1, sql_expr = $2, updated_at = now()
+			WHERE id = $3::uuid AND table_id = $4::uuid
+		`, newCol, compiled.SQL, f.ID, schema.Table.ID); err != nil {
+			return schema, mapPGError(err)
+		}
+		changed = true
+	}
+
+	if !changed {
+		return schema, nil
+	}
+	s.InvalidateTableSchema(schema.Table.ID)
+	return s.GetTableWithSchema(ctx, schema.Table.ID)
 }
 
 // MigratePhysicalColumnType changes a Tier-2 field's type with ZERO long table locks:
@@ -1171,7 +1401,7 @@ func upsertPhysicalRowTx(ctx context.Context, tx pgx.Tx, physName string, fields
 	}
 
 	for _, f := range fields {
-		if !isPhysicalDataField(f) || !isSafePhysicalColName(f.PhysicalCol) {
+		if !isPhysicalDataField(f) || isPhysicalGeneratedFormulaField(f) || !isSafePhysicalColName(f.PhysicalCol) {
 			continue
 		}
 		cols = append(cols, quotePhysicalIdent(f.PhysicalCol))

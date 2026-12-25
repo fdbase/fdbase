@@ -66,6 +66,9 @@ export interface TableFieldEditorProps {
   onEnterSubmit?: () => void;
   onNavigateRecord?: (targetTableId: string, recordId: string) => void;
   onInspectSource?: (source: CellSource) => void;
+  onRunAiCell?: () => Promise<void> | void;
+  aiRunning?: boolean;
+  aiProvenance?: CellSource | null;
 }
 
 const LONG_TEXT_NAME_RE =
@@ -604,6 +607,9 @@ export function TableFieldEditor({
   onEnterSubmit,
   onNavigateRecord,
   onInspectSource,
+  onRunAiCell,
+  aiRunning = false,
+  aiProvenance,
 }: TableFieldEditorProps) {
   const { locale, toneLocale, t } = useI18n();
   const isComposingRef = useRef(false);
@@ -637,13 +643,17 @@ export function TableFieldEditor({
     }
   }
 
-  // AI Autofill column -> read-only AI badge + prompt & cell_sources preview
+  // AI Autofill column -> AI badge, provenance chips, single-cell generate/recalc & source inspector
   if (isAiField(field)) {
     return (
       <AiFieldPreview
         field={field}
         value={value}
         record={record}
+        provenance={aiProvenance}
+        running={aiRunning}
+        disabled={disabled}
+        onRunAiCell={onRunAiCell}
         onInspectSource={onInspectSource}
       />
     );

@@ -8,6 +8,7 @@ import (
 
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -103,14 +104,32 @@ func TestWireASRPluginClient(t *testing.T) {
 	k := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	// Register mock ext-local-asr tools on Cordis Container ToolRegistry and invoke via BuildWireASRPluginClient.
+	// Register mock ext-local-asr tools through a real ForkPlugin scope enforcing
+	// ManifestV2 permissions.requiredRole="member" and RequiredScopes=["space:read"]
+	// (matching ext-local-asr/fdbase-extension.json and wire_protocol.py).
+	asrManifest := &extsdk.ManifestV2{
+		SchemaVersion: "2",
+		Slug:          "ext-local-asr",
+		Name:          map[string]string{"en": "Local ASR"},
+		Version:       "0.1.0",
+		Permissions: extsdk.Permissions{
+			RequiredRole: extsdk.RoleMember,
+			Scopes:       []string{"space:read"},
+		},
+	}
+	pluginScope := k.Container.RootScope().ForkPlugin("ext-local-asr-test", "ext-local-asr", extsdk.ScopeLevelSession, asrManifest)
+	t.Cleanup(func() { _ = pluginScope.Dispose(context.Background()) })
+
+	var seenPrincipals []extsdk.Principal
 	for _, toolName := range []string{meetings.ASRToolTranscribe, meetings.ASRToolReprocess, meetings.ASRToolExtractVoiceprint, meetings.ASRToolEvolveDiff} {
 		name := toolName
-		_, err := k.Container.Tools().Register("ext-local-asr", extsdk.ToolSpec{
-			Name:        name,
-			Description: "mock " + name,
-			PluginSlug:  "ext-local-asr",
+		_, err := pluginScope.RegisterToolE(extsdk.ToolSpec{
+			Name:           name,
+			Description:    "mock " + name,
+			PluginSlug:     "ext-local-asr",
+			RequiredScopes: []string{"space:read"},
 		}, func(_ context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			seenPrincipals = append(seenPrincipals, req.Principal)
 			var out any
 			switch req.ToolName {
 			case meetings.ASRToolTranscribe:
@@ -140,18 +159,30 @@ func TestWireASRPluginClient(t *testing.T) {
 			return &extsdk.ToolResult{Data: raw}, nil
 		})
 		if err != nil {
-			t.Fatalf("Register tool %s: %v", name, err)
+			t.Fatalf("RegisterToolE %s: %v", name, err)
 		}
+	}
+
+	// Verify the ToolRegistry policy gate is genuinely active when Principal is omitted.
+	if _, err := k.Container.Tools().Execute(ctx, extsdk.ToolInvocation{ToolName: meetings.ASRToolTranscribe}); err != extruntime.ErrToolForbidden {
+		t.Fatalf("expected ErrToolForbidden without principal, got %v", err)
 	}
 
 	wireClient := BuildWireASRPluginClient(k.Container, nil)
 	if slug, ok := wireClient.Available(ctx); !ok || slug != "ext-local-asr" {
 		t.Fatalf("expected ext-local-asr available, got slug=%q ok=%v", slug, ok)
 	}
+	// 1. Background job worker context (no principal in ctx) -> falls back to authorized system:meetings member principal with space:read.
 	if res, err := wireClient.Transcribe(ctx, meetings.ASRPluginTranscribeRequest{AudioTicketURL: "/api/v1/ext/vfs-stream/t"}); err != nil || res.Text != "hello wire" {
 		t.Fatalf("wire Transcribe failed: %+v err=%v", res, err)
 	}
-	if res, err := wireClient.Reprocess(ctx, meetings.ASRPluginReprocessRequest{}); err != nil || res.Text != "Alice: hello wire" {
+	// 2. Request context with caller principal -> preserves caller identity & upgrades scopes with space:read.
+	callerCtx := extsdk.WithPrincipal(ctx, extsdk.Principal{
+		UserID: k.Owner.User.ID,
+		OrgID:  k.Org.ID,
+		Role:   extsdk.RoleAdmin,
+	})
+	if res, err := wireClient.Reprocess(callerCtx, meetings.ASRPluginReprocessRequest{}); err != nil || res.Text != "Alice: hello wire" {
 		t.Fatalf("wire Reprocess failed: %+v err=%v", res, err)
 	}
 	if res, err := wireClient.ExtractVoiceprint(ctx, meetings.ASRPluginExtractVoiceprintRequest{AudioTicketURL: "/api/v1/ext/vfs-stream/t"}); err != nil || len(res.Embedding192D) != 192 {
@@ -159,5 +190,14 @@ func TestWireASRPluginClient(t *testing.T) {
 	}
 	if res, err := wireClient.EvolveDiff(ctx, meetings.ASRPluginEvolveDiffRequest{RawText: "a", EditedText: "b"}); err != nil || res.Count != 1 {
 		t.Fatalf("wire EvolveDiff failed: %+v err=%v", res, err)
+	}
+	if len(seenPrincipals) != 4 {
+		t.Fatalf("expected 4 tool invocations, got %d", len(seenPrincipals))
+	}
+	if seenPrincipals[0].UserID != "system:meetings" || seenPrincipals[0].Role != extsdk.RoleMember || !seenPrincipals[0].HasScope("space:read") {
+		t.Fatalf("unexpected fallback principal: %+v", seenPrincipals[0])
+	}
+	if seenPrincipals[1].UserID != k.Owner.User.ID || seenPrincipals[1].Role != extsdk.RoleAdmin || !seenPrincipals[1].HasScope("space:read") {
+		t.Fatalf("unexpected propagated caller principal: %+v", seenPrincipals[1])
 	}
 }

@@ -89,6 +89,108 @@
         ],
         "type": "object"
       },
+      "AICellCitation": {
+        "additionalProperties": false,
+        "properties": {
+          "field_key": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AICellProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "type": "string"
+          },
+          "bbox": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AICellCitation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "prompt_hash": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "source_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_title": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_type"
+        ],
+        "type": "object"
+      },
       "AIExtractSourceDoc": {
         "additionalProperties": false,
         "properties": {
@@ -256,6 +358,155 @@
           "extract_mode",
           "created_at"
         ],
+        "type": "object"
+      },
+      "AIFillCellResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/AICellProvenance"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "skipped": {
+            "type": "boolean"
+          },
+          "value": {}
+        },
+        "required": [
+          "record_id",
+          "field_key"
+        ],
+        "type": "object"
+      },
+      "AIFillResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIFillResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "failed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "locked_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AIFillCellResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skipped_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "mode",
+          "updated_count",
+          "skipped_count",
+          "failed_count",
+          "results"
+        ],
+        "type": "object"
+      },
+      "AIFillTableInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIFillTableInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "field_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "prompt_override": {
+            "type": "string"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_field_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "APIToken": {
@@ -902,6 +1153,73 @@
         "required": [
           "expr",
           "message"
+        ],
+        "type": "object"
+      },
+      "AddCaptureSegmentBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AddCaptureSegmentBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "audio_fingerprint": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "seq_no": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "speaker": {
+            "type": "string"
+          },
+          "start_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transcript_text": {
+            "type": "string"
+          },
+          "vfs_file_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq_no",
+          "start_ms",
+          "end_ms",
+          "sha256"
         ],
         "type": "object"
       },
@@ -2227,6 +2545,86 @@
           "char_count",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "AudioSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AudioSegment.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "audio_fingerprint": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dedup_status": {
+            "type": "string"
+          },
+          "duplicate_of_segment_id": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "end_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_duplicate": {
+            "type": "boolean"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "seq_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "start_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "vfs_file_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "org_id",
+          "seq_no",
+          "start_ms",
+          "end_ms",
+          "sha256",
+          "duration_ms",
+          "size_bytes",
+          "dedup_status",
+          "is_duplicate",
+          "created_at"
         ],
         "type": "object"
       },
@@ -4109,6 +4507,200 @@
           "password_login_enabled",
           "oidc_enabled",
           "features"
+        ],
+        "type": "object"
+      },
+      "CaptureSession": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CaptureSession.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "channel_layout": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dedup_group_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "primary_session_id": {
+            "type": "string"
+          },
+          "quality_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "device_id",
+          "source_type",
+          "channel_layout",
+          "started_at",
+          "status",
+          "is_primary",
+          "quality_score",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CaptureSessionDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CaptureSessionDetail.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "channel_layout": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dedup_group_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "primary_session_id": {
+            "type": "string"
+          },
+          "quality_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/AudioSegment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "segments",
+          "id",
+          "org_id",
+          "space_id",
+          "device_id",
+          "source_type",
+          "channel_layout",
+          "started_at",
+          "status",
+          "is_primary",
+          "quality_score",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -6285,6 +6877,69 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "CreateCaptureSessionBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateCaptureSessionBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "channel_layout": {
+            "enum": [
+              "",
+              "mono",
+              "stereo",
+              "dual_track",
+              "dual_track_lr"
+            ],
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "quality_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "source_type": {
+            "enum": [
+              "desktop_dual_track",
+              "mobile_ios",
+              "mobile_android",
+              "usb_watch",
+              "omi_ble",
+              "webhook"
+            ],
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_type"
+        ],
         "type": "object"
       },
       "CreateChannelBodyInputBody": {
@@ -12139,6 +12794,180 @@
           "property",
           "op",
           "value"
+        ],
+        "type": "object"
+      },
+      "FinalizeCaptureSessionBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FinalizeCaptureSessionBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "audio_fingerprint": {
+            "type": "string"
+          },
+          "auto_transcribe": {
+            "type": "boolean"
+          },
+          "consent_ack": {
+            "type": "boolean"
+          },
+          "consent_mode": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "quality_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "retention_policy": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "total_duration_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_segments": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transcript_raw": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "FinalizeCaptureSessionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FinalizeCaptureSessionResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "channel_layout": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "dedup_decision": {
+            "type": "string"
+          },
+          "dedup_group_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint_similarity": {
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "merged_session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "primary_session_id": {
+            "type": "string"
+          },
+          "quality_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "transcription_enqueued": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "transcription_enqueued",
+          "dedup_decision",
+          "id",
+          "org_id",
+          "space_id",
+          "device_id",
+          "source_type",
+          "channel_layout",
+          "started_at",
+          "status",
+          "is_primary",
+          "quality_score",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -18271,6 +19100,70 @@
         ],
         "type": "object"
       },
+      "MGetTableRecordsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MGetTableRecordsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "record_ids"
+        ],
+        "type": "object"
+      },
+      "MGetTableRecordsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MGetTableRecordsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "missing_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "missing_ids"
+        ],
+        "type": "object"
+      },
       "ManagedPluginStatus": {
         "additionalProperties": false,
         "properties": {
@@ -18588,6 +19481,9 @@
           "audio_url": {
             "type": "string"
           },
+          "capture_session_id": {
+            "type": "string"
+          },
           "chapters": {
             "items": {
               "$ref": "#/components/schemas/Chapter"
@@ -18641,6 +19537,16 @@
             "type": "integer"
           },
           "project_id": {
+            "type": "string"
+          },
+          "promoted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "promoted_by": {
+            "type": "string"
+          },
+          "promoted_from_meeting_id": {
             "type": "string"
           },
           "purge_raw_at": {
@@ -21562,6 +22468,39 @@
         ],
         "type": "object"
       },
+      "PromoteMeetingBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PromoteMeetingBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "include_voiceprint_matches": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "redact_speakers": {
+            "type": "boolean"
+          },
+          "strip_raw_audio": {
+            "type": "boolean"
+          },
+          "target_space_id": {
+            "type": "string"
+          },
+          "target_space_slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PromotionResult": {
         "additionalProperties": false,
         "properties": {
@@ -22798,6 +23737,38 @@
           "source_system",
           "source_pk",
           "synced_at"
+        ],
+        "type": "object"
+      },
+      "RecordProvenanceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RecordProvenanceResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cells": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AICellProvenance"
+            },
+            "type": "object"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "record_id",
+          "cells"
         ],
         "type": "object"
       },
@@ -25232,6 +26203,67 @@
           "snippet",
           "anchor_meta",
           "score"
+        ],
+        "type": "object"
+      },
+      "SearchTableRecordsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SearchTableRecordsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "index_only": {
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 20,
+            "format": "int64",
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "SearchTableRecordsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SearchTableRecordsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TableRecordHit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
         ],
         "type": "object"
       },
@@ -28065,6 +29097,59 @@
         "required": [
           "ok",
           "peers"
+        ],
+        "type": "object"
+      },
+      "TableRecordHit": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "match_kind": {
+            "type": "string"
+          },
+          "match_snippet": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id",
+          "table_id",
+          "space_id",
+          "table_name",
+          "table_slug",
+          "auto_number",
+          "data",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -41562,6 +42647,190 @@
         ]
       }
     },
+    "/api/v1/meetings/capture-sessions": {
+      "post": {
+        "operationId": "create-meetings-capture-session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCaptureSessionBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureSession"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a cross-device audio capture session for L1/L2/L3 deduplication",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/capture-sessions/{id}": {
+      "get": {
+        "operationId": "get-meetings-capture-session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureSessionDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a capture session with its dedup group status and ordered audio segments",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/capture-sessions/{id}/finalize": {
+      "post": {
+        "operationId": "finalize-meetings-capture-session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinalizeCaptureSessionBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinalizeCaptureSessionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Finalize a capture session, run L2/L3 cross-device deduplication, elect primary track, and enqueue ASR only for primary",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/capture-sessions/{id}/segments": {
+      "post": {
+        "operationId": "add-meetings-capture-segment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddCaptureSegmentBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioSegment"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Register an audio segment under a capture session with L1 exact deduplication",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
     "/api/v1/meetings/glossary": {
       "get": {
         "operationId": "list-meetings-glossary",
@@ -42563,6 +43832,57 @@
           }
         },
         "summary": "Update user hand-written anchor notes (black ink) without overwriting AI enhancement",
+        "tags": [
+          "Meetings"
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/promote": {
+      "post": {
+        "operationId": "promote-meeting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteMeetingBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meeting"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Explicitly promote a meeting (e.g. from personal-* space) into a target space with optional audio stripping, speaker redaction, voiceprint gating, and immutable audit logging",
         "tags": [
           "Meetings"
         ]
@@ -50833,6 +52153,57 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/ai/fill": {
+      "post": {
+        "operationId": "ai-fill-table-columns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIFillTableInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIFillResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run AI native column fill across selection, empty cells, or all rows with OSP/PSP/HITL and cell provenance",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/batches": {
       "get": {
         "operationId": "list-table-batches",
@@ -52324,6 +53695,157 @@
           }
         },
         "summary": "Duplicate an active table record with a fresh auto_number and recalculated formulas",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/provenance": {
+      "get": {
+        "operationId": "get-table-record-provenance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProvenanceResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get OSP/PSP/Sensitive-protected cell-level provenance for a table record",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records:mget": {
+      "post": {
+        "operationId": "mget-table-records",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MGetTableRecordsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MGetTableRecordsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Batch hydrate authorized records by IDs (\u003c= 200) for pointer-only SSE sync under full OSP/PSP/Sensitive checks",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records:search": {
+      "post": {
+        "operationId": "search-table-records-hybrid",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchTableRecordsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchTableRecordsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unified hybrid search (FTS + trigram + optional vector) over Tier-1 and Tier-2 tables under OSP/PSP/Sensitive checks",
         "tags": [
           "Tables"
         ]

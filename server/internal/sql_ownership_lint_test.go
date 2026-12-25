@@ -94,6 +94,8 @@ var knownDomainTables = map[string]string{
 	"voiceprint_prototypes":    "internal/modules/meetings",
 	"asr_glossary_terms":       "internal/modules/meetings",
 	"asr_evolution_candidates": "internal/modules/meetings",
+	"capture_sessions":         "internal/modules/meetings",
+	"audio_segments":           "internal/modules/meetings",
 
 	// Module: workflows (`mod_workflows`)
 	"workflows":            "internal/modules/workflows",
@@ -156,6 +158,8 @@ var knownDomainTables = map[string]string{
 	"table_field_deps":       "internal/modules/tables",
 	"table_calc_jobs":        "internal/modules/tables",
 	"table_public_forms":     "internal/modules/tables",
+	"table_search_index":     "internal/modules/tables",
+	"table_writeback_outbox": "internal/modules/tables",
 
 	// Core Runtime: Agent Execution Kernel (`internal/runtime/agent`, 0013_agent_runs_core.sql)
 	"agent_runs": "internal/runtime/agent",
