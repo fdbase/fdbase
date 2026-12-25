@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/channels"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -36,16 +36,43 @@ const (
 var ErrScopeForbidden = errors.New("workflows: cross-scope access forbidden")
 
 // Deps supplies kernel and optional module services to BuildHardenedExecutor.
+// Optional agentrooms/channels bridges are consumed exclusively through Layer 2 contracts
+// (or discovered dynamically from Container when active), with zero compile-time module imports.
 type Deps struct {
 	Approvals            *approvals.Service
 	Tables               *tables.Store
 	Conversations        *conversations.Service
-	AgentRooms           *agentrooms.Service
+	AgentProfiles        contracts.AgentProfileReader
+	ChannelCards         contracts.IMChannelCardPoster
+	Container            *extruntime.Container
 	KBSearch             *kb.SearchService
 	EventBus             drivers.EventBus
-	Channels             *channels.Service
 	PublicURL            string
 	AllowPrivateWebhooks bool
+}
+
+func (d Deps) resolveAgentProfiles() contracts.AgentProfileReader {
+	if d.AgentProfiles != nil {
+		return d.AgentProfiles
+	}
+	if d.Container != nil {
+		if r, ok := extruntime.LookupOne(d.Container, extruntime.CapAgentProfileReader); ok {
+			return r
+		}
+	}
+	return nil
+}
+
+func (d Deps) resolveChannelCards() contracts.IMChannelCardPoster {
+	if d.ChannelCards != nil {
+		return d.ChannelCards
+	}
+	if d.Container != nil {
+		if p, ok := extruntime.LookupOne(d.Container, extruntime.CapIMChannelCardPoster); ok {
+			return p
+		}
+	}
+	return nil
 }
 
 // BuildHardenedExecutor constructs a production-hardened workflows.ActionExecutor
@@ -259,7 +286,7 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 			}
 
 			channelsDelivered := 0
-			channelResults := make([]channels.BroadcastResult, 0)
+			channelResults := make([]contracts.ExternalChannelDeliveryResult, 0)
 			targetSlugs := make([]string, 0, len(cfg.ChannelSlugs)+1)
 			seenSlugs := make(map[string]bool)
 			addTargetSlug := func(raw string) {
@@ -274,7 +301,8 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 			}
 			addTargetSlug(cfg.Channel)
 
-			if deps.Channels != nil && (len(targetSlugs) > 0 || cfg.BroadcastChannel) {
+			channelPoster := deps.resolveChannelCards()
+			if channelPoster != nil && (len(targetSlugs) > 0 || cfg.BroadcastChannel) {
 				card := &extsdk.AbstractCardIR{
 					CardID:       fmt.Sprintf("wf-%s-%d", sc.RunID, sc.StepIndex),
 					Title:        title,
@@ -284,9 +312,9 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 				}
 				if len(targetSlugs) > 0 {
 					for _, slug := range targetSlugs {
-						res, sErr := deps.Channels.SendCardToChannel(nCtx, sc.OrgID, slug, strings.TrimSpace(cfg.ThreadKey), card)
+						res, sErr := channelPoster.SendCardToChannel(nCtx, sc.OrgID, slug, strings.TrimSpace(cfg.ThreadKey), card)
 						if sErr != nil {
-							res = channels.BroadcastResult{Slug: slug, OK: false, Error: sErr.Error()}
+							res = contracts.ExternalChannelDeliveryResult{Slug: slug, OK: false, Error: sErr.Error()}
 						}
 						if res.OK {
 							channelsDelivered++
@@ -294,7 +322,7 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 						channelResults = append(channelResults, res)
 					}
 				} else if cfg.BroadcastChannel {
-					if results, bErr := deps.Channels.BroadcastApprovalCard(nCtx, card); bErr == nil {
+					if results, bErr := channelPoster.BroadcastApprovalCard(nCtx, card); bErr == nil {
 						for _, r := range results {
 							if r.OK {
 								channelsDelivered++
@@ -416,20 +444,22 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 			profileID := strings.TrimSpace(cfg.AgentProfileID)
 			profileName := ""
 
-			if profileID != "" && deps.AgentRooms != nil {
-				if prof, pErr := deps.AgentRooms.GetProfile(pCtx, sc.OrgID, profileID); pErr == nil {
-					profileName = prof.Name
-					if engine == "" && strings.TrimSpace(prof.Engine) != "" {
-						engine = strings.TrimSpace(prof.Engine)
-					}
-					if modelAlias == "" && strings.TrimSpace(prof.ModelAlias) != "" {
-						modelAlias = strings.TrimSpace(prof.ModelAlias)
-					}
-					if computeNodeSlug == "" {
-						computeNodeSlug = agentrooms.ExtractTargetNodeSlug(prof.NodeSelector)
-					}
-					if strings.TrimSpace(prof.PersonaMD) != "" {
-						prompt = fmt.Sprintf("[AI 员工角色设定 · %s]\n%s\n\n---\n%s", prof.Name, strings.TrimSpace(prof.PersonaMD), prompt)
+			if profileID != "" {
+				if profileReader := deps.resolveAgentProfiles(); profileReader != nil {
+					if prof, pErr := profileReader.GetProfile(pCtx, sc.OrgID, profileID); pErr == nil && prof != nil {
+						profileName = prof.Name
+						if engine == "" && strings.TrimSpace(prof.Engine) != "" {
+							engine = strings.TrimSpace(prof.Engine)
+						}
+						if modelAlias == "" && strings.TrimSpace(prof.ModelAlias) != "" {
+							modelAlias = strings.TrimSpace(prof.ModelAlias)
+						}
+						if computeNodeSlug == "" {
+							computeNodeSlug = strings.TrimSpace(prof.TargetNodeSlug)
+						}
+						if strings.TrimSpace(prof.PersonaMD) != "" {
+							prompt = fmt.Sprintf("[AI 员工角色设定 · %s]\n%s\n\n---\n%s", prof.Name, strings.TrimSpace(prof.PersonaMD), prompt)
+						}
 					}
 				}
 			}

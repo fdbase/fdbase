@@ -1,7 +1,6 @@
 package kb
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 const (
@@ -25,9 +26,7 @@ const (
 
 // CloudAssetFetcher retrieves raw bytes for an externally mounted cloud asset
 // (e.g. from mod-cloud-assets) without core/kb importing internal/modules/*.
-type CloudAssetFetcher interface {
-	FetchAsset(ctx context.Context, storageID, externalID string) ([]byte, error)
-}
+type CloudAssetFetcher = contracts.CloudAssetFetcher
 
 // AssetCacheStats reports the current footprint and budget of AssetCache.
 type AssetCacheStats struct {

@@ -11,10 +11,10 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -28,8 +28,6 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	if p == nil || p.deps == nil {
 		return out, nil
 	}
-
-	projectsSvc, _, _, devStudioSvc, _ := p.deps.snapshotModules()
 
 	out.ConvMemoryMD = strings.TrimSpace(req.Conversation.MemoryMD)
 	out.SummaryText = strings.TrimSpace(req.Conversation.SummaryText)
@@ -78,49 +76,50 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		})
 	}
 
-	// 3. Project Context Pack when conversation is linked to a project.
-	if projectsSvc != nil && strings.TrimSpace(req.Conversation.ProjectID) != "" {
-		g.Go(func() error {
-			if proj, pErr := projectsSvc.GetProject(gCtx, req.Conversation.ProjectID); pErr == nil && proj != nil &&
-				(req.SpaceID == "" || proj.SpaceID == req.SpaceID) {
-				allowed := true
-				if proj.Visibility == projects.VisibilityPrivate && strings.TrimSpace(req.Actor.UserID) != "" {
-					role := strings.TrimSpace(req.Actor.Role)
-					if role == "" {
-						role = "member"
+	// 3. Dynamic Context Pack Contributors (e.g. mod-projects) discovered via Cordis Container.
+	if p.deps.Container != nil {
+		contributors := extruntime.Lookup(p.deps.Container, extruntime.CapContextPackContributor)
+		if len(contributors) > 0 {
+			g.Go(func() error {
+				cpReq := contracts.ContextPackRequest{
+					OrgID:           req.OrgID,
+					SpaceID:         req.SpaceID,
+					SpaceSlug:       req.Conversation.SpaceSlug,
+					ConversationID:  req.Conversation.ID,
+					ProjectID:       strings.TrimSpace(req.Conversation.ProjectID),
+					CallerUserID:    strings.TrimSpace(req.Actor.UserID),
+					CallerRole:      strings.TrimSpace(req.Actor.Role),
+					Query:           req.UserMessage.ContentMD,
+					BudgetTokens:    4000,
+					EvidenceFetcher: p.deps.BuildContextEvidenceFetcher(),
+				}
+				var parts []string
+				for _, c := range contributors {
+					if c == nil {
+						continue
 					}
-					if ok, cErr := projectsSvc.CanReadProject(gCtx, req.Actor.UserID, role, "read", proj.ID); cErr != nil || !ok {
-						allowed = false
+					if md, err := c.BuildContextPackMarkdown(gCtx, cpReq); err == nil && strings.TrimSpace(md) != "" {
+						parts = append(parts, strings.TrimSpace(md))
 					}
 				}
-				if allowed {
-					if pack, err := projectsSvc.AssembleContextPack(gCtx, projects.AssembleInput{
-						ProjectID:       proj.ID,
-						Query:           req.UserMessage.ContentMD,
-						BudgetTokens:    4000,
-						EvidenceFetcher: p.deps.BuildProjectEvidenceFetcher(),
-					}); err == nil && pack != nil {
-						projectContextMD = RenderContextPackMarkdown(pack)
-					}
+				if len(parts) > 0 {
+					projectContextMD = strings.Join(parts, "\n\n")
 				}
-			}
-			return nil
-		})
+				return nil
+			})
+		}
 	}
 
-	// 4. Progressive Skills Disclosure.
-	if devStudioSvc != nil && strings.TrimSpace(req.OrgID) != "" {
-		g.Go(func() error {
-			if skills, err := devStudioSvc.ListSkills(gCtx, devstudio.ListSkillsFilter{
-				OrgID:       req.OrgID,
-				SpaceID:     req.SpaceID,
-				EnabledOnly: true,
-				Limit:       100,
-			}); err == nil && len(skills) > 0 {
-				skillsPrompt = resolveProgressiveSkills(skills, req.UserMessage.ContentMD, req.AgentPolicy)
-			}
-			return nil
-		})
+	// 4. Progressive Skills Disclosure (dynamically discovered via Cordis CapSkillCatalogReader).
+	if p.deps.Container != nil && strings.TrimSpace(req.OrgID) != "" {
+		if skillCatalog, ok := extruntime.LookupOne(p.deps.Container, extruntime.CapSkillCatalogReader); ok && skillCatalog != nil {
+			g.Go(func() error {
+				if skills, err := skillCatalog.ListEnabledSkills(gCtx, req.OrgID, req.SpaceID, 100); err == nil && len(skills) > 0 {
+					skillsPrompt = resolveProgressiveSkills(skills, req.UserMessage.ContentMD, req.AgentPolicy)
+				}
+				return nil
+			})
+		}
 	}
 
 	// 5. Space tables summary.
@@ -168,8 +167,8 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	return out, nil
 }
 
-// RenderContextPackMarkdown renders a project ContextPack as concise Markdown.
-func RenderContextPackMarkdown(pack *projects.ContextPack) string {
+// RenderContextPackMarkdown renders a business-neutral ContextPackDocument as concise Markdown.
+func RenderContextPackMarkdown(pack *contracts.ContextPackDocument) string {
 	if pack == nil {
 		return ""
 	}
@@ -336,24 +335,25 @@ func writeCollapsedClippedRunes(sb *strings.Builder, s string, maxRunes int) {
 	}
 }
 
-// BuildProjectEvidenceFetcher returns a projects.EvidenceFetcher backed by KBSearch + optional embedder.
-func (d *Deps) BuildProjectEvidenceFetcher() projects.EvidenceFetcher {
+// BuildContextEvidenceFetcher returns a business-neutral contracts.ContextEvidenceFetcher
+// backed by KBSearch + optional GatewayEmbedder.
+func (d *Deps) BuildContextEvidenceFetcher() contracts.ContextEvidenceFetcher {
 	if d == nil || d.KBSearch == nil {
 		return nil
 	}
-	return func(fCtx context.Context, proj *projects.Project, _ []projects.ProjectLink, query string) ([]projects.ContextItem, error) {
+	return func(fCtx context.Context, orgID, spaceID, query string) ([]contracts.ContextEvidenceItem, error) {
 		q := strings.TrimSpace(query)
-		if q == "" || proj == nil {
+		if q == "" || strings.TrimSpace(spaceID) == "" {
 			return nil, nil
 		}
 		searchIn := kb.SearchInput{
-			AllowedSpaceIDs: []string{proj.SpaceID},
+			AllowedSpaceIDs: []string{spaceID},
 			Query:           q,
 			TopK:            6,
 		}
-		_, _, _, _, embedder := d.snapshotModules()
+		embedder := d.kbEmbedder()
 		if embedder != nil && d.KBSearch.HasPGVector(fCtx) {
-			if vec, model, dim, ok := embedder.EmbedQuery(fCtx, proj.OrgID, proj.SpaceID, q); ok {
+			if vec, model, dim, ok := embedder.EmbedQuery(fCtx, orgID, spaceID, q); ok {
 				searchIn.QueryEmbedding = vec
 				searchIn.EmbeddingModel = model
 				searchIn.EmbeddingDim = dim
@@ -363,21 +363,21 @@ func (d *Deps) BuildProjectEvidenceFetcher() projects.EvidenceFetcher {
 		if sErr != nil || len(hits) == 0 {
 			return nil, nil
 		}
-		items := make([]projects.ContextItem, 0, len(hits))
+		items := make([]contracts.ContextEvidenceItem, 0, len(hits))
 		for _, h := range hits {
 			citeURI := normalizeVFSFileCitationURI(fCtx, d.KBVFS, h.SourceURI, h.AnchorMeta)
 			title := h.HeadingPath
 			if title == "" {
 				title = citeURI
 			}
-			items = append(items, projects.ContextItem{
+			items = append(items, contracts.ContextEvidenceItem{
 				ID:        h.ChunkID,
 				Kind:      h.SourceKind,
 				Title:     title,
 				Content:   h.Snippet,
 				Citation:  citeURI,
-				Authority: projects.AuthorityInferred,
-				Freshness: projects.FreshnessFresh,
+				Authority: "inferred",
+				Freshness: "fresh",
 				SourceRev: h.SourceRev,
 			})
 		}

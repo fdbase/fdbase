@@ -38,6 +38,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -212,8 +213,27 @@ func sliceChannels() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apichannels.Handler{} },
 		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			chSvc, _ := GetService(st.Services, CapChannelsService)
+			if chSvc == nil && st.DBMgr != nil && st.DBMgr.Pooled() != nil && st.Vault != nil {
+				wsHub := buildChannelReverseWSHub(st.Cfg, st.ExtRegistry)
+				s.Defer(func(context.Context) error { _ = wsHub.Close(); return nil })
+				pwaKey, _ := st.Vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
+				chSvc = channels.NewService(channels.ServiceConfig{
+					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: st.EventBus,
+					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
+						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
+						GetConvs: func() *conversations.Service {
+							c, _ := extruntime.LookupOne(st.Container, CapConversationsService)
+							return c
+						},
+					},
+					ApprovalDecider: &ChannelApprovalAdapter{Approvals: st.ApprovalSvc, PublicURL: st.Cfg.PublicURL},
+					PublicBaseURL:   st.Cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
+				})
+			}
 			if chSvc != nil {
 				extruntime.Provide(s, CapChannelsService, chSvc)
+				extruntime.Provide(s, extruntime.CapIMChannelCardPoster, channels.NewCardPosterAdapter(chSvc))
+				channels.BindCloudEventSubscriptions(s, st.EventBus, chSvc)
 				if chSvc.Store() != nil {
 					extruntime.Provide(s, CapChannelStatusProbe, buildChannelStatusProbe(chSvc))
 					extruntime.Provide(s, CapExtChannelLister, buildExtChannelLister(chSvc))
