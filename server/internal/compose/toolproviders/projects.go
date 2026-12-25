@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
 )
 
@@ -25,11 +25,11 @@ func (p *ProjectsProvider) Name() string { return "projects" }
 
 func (p *ProjectsProvider) Handles(toolName string) bool { return toolName == "project_context_pack" }
 
-func (p *ProjectsProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *ProjectsProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.GetService == nil || p.GetService() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "project_context_pack",
 			Description: "组装并读取指定项目的 7 段式 Context Pack（项目简介、决策记忆、约束、术语、来源证据、会话摘要、待审批项）。",
@@ -38,13 +38,13 @@ func (p *ProjectsProvider) ListTools(_ context.Context, _ conversations.RunReque
 	}
 }
 
-func (p *ProjectsProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ProjectsProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var projectsSvc *projects.Service
 	if p.GetService != nil {
 		projectsSvc = p.GetService()
 	}
 	if projectsSvc == nil {
-		return conversations.ToolResult{IsError: true, Content: "projects module not enabled"}, nil
+		return contracts.ToolResult{IsError: true, Content: "projects module not enabled"}, nil
 	}
 	var args struct {
 		ProjectID string `json:"project_id"`
@@ -56,14 +56,14 @@ func (p *ProjectsProvider) Execute(ctx context.Context, inv conversations.ToolIn
 		pid = strings.TrimSpace(inv.ProjectID)
 	}
 	if pid == "" {
-		return conversations.ToolResult{IsError: true, Content: "project_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "project_id is required"}, nil
 	}
 	proj, err := projectsSvc.GetProject(ctx, pid)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if err := CheckToolProjectReadAccess(ctx, projectsSvc, inv, proj); err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	var fetcher projects.EvidenceFetcher
 	if p.EvidenceFetcher != nil {
@@ -76,7 +76,7 @@ func (p *ProjectsProvider) Execute(ctx context.Context, inv conversations.ToolIn
 		EvidenceFetcher: fetcher,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	md := ""
 	if p.RenderPack != nil {
@@ -87,23 +87,23 @@ func (p *ProjectsProvider) Execute(ctx context.Context, inv conversations.ToolIn
 		spaceSlug = resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	}
 	projURI := fmt.Sprintf("fdb://%s/projects/project/%s", spaceSlug, pid)
-	citations := []conversations.CitationRef{{URI: projURI, Title: proj.Name, Kind: "project"}}
+	citations := []contracts.CitationRef{{URI: projURI, Title: proj.Name, Kind: "project"}}
 	for _, sec := range pack.Sections {
 		for _, it := range sec.Items {
 			if strings.HasPrefix(it.Citation, "fdb://") {
-				citations = append(citations, conversations.CitationRef{URI: it.Citation, Title: it.Title, Kind: it.Kind})
+				citations = append(citations, contracts.CitationRef{URI: it.Citation, Title: it.Title, Kind: it.Kind})
 			}
 		}
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   md,
 		Citations: citations,
-		Data:      conversations.FormatJSON(pack),
+		Data:      contracts.FormatJSON(pack),
 	}, nil
 }
 
 // CheckToolProjectReadAccess verifies space isolation and private project membership for AI tool calls.
-func CheckToolProjectReadAccess(ctx context.Context, projectsSvc *projects.Service, inv conversations.ToolInvocation, proj *projects.Project) error {
+func CheckToolProjectReadAccess(ctx context.Context, projectsSvc *projects.Service, inv contracts.ToolInvocation, proj *projects.Project) error {
 	if proj == nil {
 		return projects.ErrNotFound
 	}

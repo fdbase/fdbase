@@ -754,3 +754,44 @@ func TestDefaultLocalCLIAgentSpecs_CodexAndQwenArgs(t *testing.T) {
 		t.Fatalf("unexpected qwen args: %v, want [--acp]", qwenSpec.ACPArgs)
 	}
 }
+
+type fakeNodeBridge struct {
+	mu          sync.Mutex
+	nodes       []OnlineComputeNode
+	dispatched  []RemoteDispatchRequest
+	cancelledID string
+}
+
+func (f *fakeNodeBridge) DispatchRun(_ context.Context, req RemoteDispatchRequest, emit func(RunEvent), _ HITLApprovalFunc) (RunResult, error) {
+	f.mu.Lock()
+	f.dispatched = append(f.dispatched, req)
+	f.mu.Unlock()
+	if emit != nil {
+		emit(RunEvent{Type: RunEventTextDelta, Delta: "remote-ok"})
+	}
+	return RunResult{ContentMD: "remote-ok"}, nil
+}
+
+func (f *fakeNodeBridge) CancelRun(_ context.Context, _, runID, _ string) error {
+	f.mu.Lock()
+	f.cancelledID = runID
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeNodeBridge) IsNodeOnline(slug string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, n := range f.nodes {
+		if n.Slug == slug {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeNodeBridge) ListOnlineNodes() []OnlineComputeNode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]OnlineComputeNode(nil), f.nodes...)
+}

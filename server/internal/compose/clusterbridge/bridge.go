@@ -13,7 +13,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 )
@@ -32,7 +32,7 @@ type Bridge struct {
 }
 
 var (
-	_ conversations.NodeDispatchBridge = (*Bridge)(nil)
+	_ contracts.NodeDispatchBridge = (*Bridge)(nil)
 	_ gateway.LocalLLMNodeProxy        = (*Bridge)(nil)
 )
 
@@ -63,7 +63,7 @@ func (b *Bridge) IsNodeOnline(slug string) bool {
 	return false
 }
 
-func (b *Bridge) ListOnlineNodes() []conversations.OnlineComputeNode {
+func (b *Bridge) ListOnlineNodes() []contracts.OnlineComputeNode {
 	if b.local == nil {
 		return nil
 	}
@@ -72,31 +72,31 @@ func (b *Bridge) ListOnlineNodes() []conversations.OnlineComputeNode {
 
 func (b *Bridge) DispatchRun(
 	ctx context.Context,
-	req conversations.RemoteDispatchRequest,
-	emit func(conversations.RunEvent),
-	approve conversations.HITLApprovalFunc,
-) (conversations.RunResult, error) {
+	req contracts.RemoteDispatchRequest,
+	emit func(contracts.RunEvent),
+	approve contracts.HITLApprovalFunc,
+) (contracts.RunResult, error) {
 	if b.local != nil && b.local.IsNodeOnline(req.NodeSlug) {
 		return b.local.DispatchRun(ctx, req, emit, approve)
 	}
 	ownerNode, peerURL, ok := b.resolveRemotePeer(ctx, req.NodeSlug)
 	if !ok {
-		return conversations.RunResult{}, bridge.ErrComputeNodeNotConnected
+		return contracts.RunResult{}, bridge.ErrComputeNodeNotConnected
 	}
 	haBus := b.getHABus()
 	resp, err := platformha.DoSignedPeerJSON(ctx, peerURL, platformha.InternalNodeDispatchPath, req, haBus.NodeID(), haBus.ClusterSecret(), b.streamCli)
 	if err != nil {
-		return conversations.RunResult{}, fmt.Errorf("ha dispatch to peer %s: %w", ownerNode, err)
+		return contracts.RunResult{}, fmt.Errorf("ha dispatch to peer %s: %w", ownerNode, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return conversations.RunResult{}, fmt.Errorf("ha dispatch to peer %s returned HTTP %d: %s", ownerNode, resp.StatusCode, strings.TrimSpace(string(rawErr)))
+		return contracts.RunResult{}, fmt.Errorf("ha dispatch to peer %s returned HTTP %d: %s", ownerNode, resp.StatusCode, strings.TrimSpace(string(rawErr)))
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
-	var finalRes conversations.RunResult
+	var finalRes contracts.RunResult
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -107,10 +107,10 @@ func (b *Bridge) DispatchRun(
 			continue
 		}
 		var frame struct {
-			Type   string                   `json:"type"`
-			Event  *conversations.RunEvent  `json:"event,omitempty"`
-			Result *conversations.RunResult `json:"result,omitempty"`
-			Error  string                   `json:"error,omitempty"`
+			Type   string               `json:"type"`
+			Event  *contracts.RunEvent  `json:"event,omitempty"`
+			Result *contracts.RunResult `json:"result,omitempty"`
+			Error  string               `json:"error,omitempty"`
 		}
 		if err := json.Unmarshal([]byte(rawData), &frame); err != nil {
 			continue

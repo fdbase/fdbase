@@ -14,9 +14,9 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -45,7 +45,7 @@ type MCPBuiltinDeps struct {
 	KBSearch       *kb.SearchService
 	Tables         *tables.Store
 	Approvals      *approvals.Service
-	RunnerRegistry *conversations.RunnerRegistry
+	RunnerRegistry *agent.RunnerRegistry
 }
 
 // MCPBuiltinSpecs returns the canonical ToolSpec definitions for all 8 built-in `fdbase_*` MCP tools.
@@ -604,7 +604,7 @@ func (d MCPBuiltinDeps) handleListRuntimes(ctx context.Context, req extsdk.ToolI
 	if err := decodeJSONArgs(req.Arguments, &args); err != nil {
 		return mcpToolErr(err), nil
 	}
-	modelPolicy := conversations.SpaceModelPolicyAny
+	modelPolicy := agent.SpaceModelPolicyAny
 	if slug := strings.TrimSpace(args.Space); slug != "" {
 		if d.Store == nil {
 			return mcpToolErr(errors.New("space store unavailable")), nil
@@ -618,11 +618,11 @@ func (d MCPBuiltinDeps) handleListRuntimes(ctx context.Context, req extsdk.ToolI
 		}
 		modelPolicy = d.resolveSpaceModelPolicy(ctx, sp.ID)
 	}
-	var runtimes []conversations.RuntimeInfo
+	var runtimes []agent.RuntimeInfo
 	if d.RunnerRegistry != nil {
 		runtimes = d.RunnerRegistry.ListRuntimes(ctx, modelPolicy)
 	} else {
-		runtimes = []conversations.RuntimeInfo{}
+		runtimes = []agent.RuntimeInfo{}
 	}
 	return mcpToolJSON(map[string]any{
 		"model_policy": modelPolicy,
@@ -633,7 +633,7 @@ func (d MCPBuiltinDeps) handleListRuntimes(ctx context.Context, req extsdk.ToolI
 func (d MCPBuiltinDeps) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" {
-		return conversations.SpaceModelPolicyAny
+		return agent.SpaceModelPolicyAny
 	}
 	if d.Gateway != nil {
 		if p, ok := auth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Org.ID) != "" {
@@ -647,7 +647,7 @@ func (d MCPBuiltinDeps) resolveSpaceModelPolicy(ctx context.Context, spaceID str
 			return strings.TrimSpace(policy)
 		}
 	}
-	return conversations.SpaceModelPolicyAny
+	return agent.SpaceModelPolicyAny
 }
 
 func decodeJSONArgs(raw json.RawMessage, dst any) error {

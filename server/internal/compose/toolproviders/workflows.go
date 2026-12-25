@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
 
@@ -23,11 +23,11 @@ func (p *WorkflowsProvider) Name() string { return "workflows" }
 
 func (p *WorkflowsProvider) Handles(toolName string) bool { return toolName == "workflow_trigger" }
 
-func (p *WorkflowsProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *WorkflowsProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.GetService == nil || p.GetService() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "workflow_trigger",
 			Description: "手动触发指定自动化工作流（受防风暴深度/幂等/限流保护）。",
@@ -36,13 +36,13 @@ func (p *WorkflowsProvider) ListTools(_ context.Context, _ conversations.RunRequ
 	}
 }
 
-func (p *WorkflowsProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *WorkflowsProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var workflowsSvc *workflows.Service
 	if p.GetService != nil {
 		workflowsSvc = p.GetService()
 	}
 	if workflowsSvc == nil {
-		return conversations.ToolResult{IsError: true, Content: "workflows module not enabled"}, nil
+		return contracts.ToolResult{IsError: true, Content: "workflows module not enabled"}, nil
 	}
 	var args struct {
 		WorkflowID string         `json:"workflow_id"`
@@ -51,9 +51,9 @@ func (p *WorkflowsProvider) Execute(ctx context.Context, inv conversations.ToolI
 	_ = json.Unmarshal(inv.Arguments, &args)
 	wfID := strings.TrimSpace(args.WorkflowID)
 	if wfID == "" {
-		return conversations.ToolResult{IsError: true, Content: "workflow_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "workflow_id is required"}, nil
 	}
-	evRaw := conversations.FormatJSON(args.Payload)
+	evRaw := contracts.FormatJSON(args.Payload)
 	if len(evRaw) == 0 {
 		evRaw = json.RawMessage(`{}`)
 	}
@@ -62,13 +62,13 @@ func (p *WorkflowsProvider) Execute(ctx context.Context, inv conversations.ToolI
 		DedupeKey:    fmt.Sprintf("ai:%s:%s", inv.RunID, inv.ToolCallID),
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	uri := fmt.Sprintf("fdb://%s/workflows/workflow/%s", spaceSlug, wfID)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("已触发工作流 `%s`（run_id=`%s`，status=`%s`）。", uri, res.ID, res.Status),
-		Citations: []conversations.CitationRef{{URI: uri, Title: wfID, Kind: "workflow"}},
-		Data:      conversations.FormatJSON(res),
+		Citations: []contracts.CitationRef{{URI: uri, Title: wfID, Kind: "workflow"}},
+		Data:      contracts.FormatJSON(res),
 	}, nil
 }

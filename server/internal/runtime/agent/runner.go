@@ -1,4 +1,4 @@
-package conversations
+package agent
 
 import (
 	"bytes"
@@ -11,66 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
-// Execution locality and billing mode constants aligned with drivers.
-const (
-	LocalityServerProcess   = drivers.LocalityServerProcess
-	LocalityServerContainer = drivers.LocalityServerContainer
-	LocalityDesktopLocal    = drivers.LocalityDesktopLocal
-	LocalityRemoteNode      = drivers.LocalityRemoteNode
-
-	BillingModeBYOK      = drivers.BillingModeBYOK
-	BillingModeBYOS      = drivers.BillingModeBYOS
-	BillingModeLocalFree = drivers.BillingModeLocalFree
-
-	SpaceModelPolicyAny       = drivers.SpaceModelPolicyAny
-	SpaceModelPolicyLocalOnly = drivers.SpaceModelPolicyLocalOnly
-
-	// DefaultACPHITLTimeout is the hard upper bound for waiting on an interactive
-	// Tier A permission callback before automatically denying to prevent hung subprocesses.
-	DefaultACPHITLTimeout = drivers.DefaultACPHITLTimeout
-
-	defaultCLIProbeTimeout = 1500 * time.Millisecond
-)
-
-// RunnerCapabilities aliases drivers.RunnerCapabilities so api/fabric stays decoupled from modules/conversations.
-type RunnerCapabilities = drivers.RunnerCapabilities
-
-// ProbeResult carries the live availability and capability snapshot of a runner or CLI binary.
-type ProbeResult struct {
-	Available bool               `json:"available"`
-	AuthReady bool               `json:"auth_ready"`
-	Version   string             `json:"version,omitempty"`
-	Binary    string             `json:"binary,omitempty"`
-	NodeSlug  string             `json:"node_slug,omitempty"`
-	Error     string             `json:"error,omitempty"`
-	Caps      RunnerCapabilities `json:"capabilities"`
-}
-
-// HITLPermissionRequest represents an interactive Tier A tool/permission approval prompt
-// raised by an ACP subprocess or remote compute node during an active turn.
-type HITLPermissionRequest = drivers.HITLPermissionRequest
-
-// HITLPermissionDecision is the human/policy decision returned to an awaiting runner.
-type HITLPermissionDecision = drivers.HITLPermissionDecision
-
-// HITLApprovalFunc handles Tier A permission callbacks for ACP and remote-node runners.
-type HITLApprovalFunc = drivers.HITLApprovalFunc
-
-// AgentRunner embeds the existing Runner interface for zero breaking changes while
-// adding engine identity, capability introspection, and live availability probing.
-type AgentRunner interface {
-	Runner
-	Engine() string
-	Capabilities() RunnerCapabilities
-	Probe(ctx context.Context) ProbeResult
-}
-
-// RuntimeInfo aliases drivers.RuntimeInfo for zero breaking changes.
-type RuntimeInfo = drivers.RuntimeInfo
+const defaultCLIProbeTimeout = 1500 * time.Millisecond
 
 type spacePolicyCtxKey struct{}
 
@@ -88,14 +31,9 @@ func SpaceModelPolicyFromContext(ctx context.Context) string {
 	return normalizeSpaceModelPolicy(v)
 }
 
-// WithHITLApproval attaches a HITLApprovalFunc callback to ctx.
-func WithHITLApproval(ctx context.Context, fn HITLApprovalFunc) context.Context {
-	return drivers.WithHITLApproval(ctx, fn)
-}
-
-// HITLApprovalFromContext reads a HITLApprovalFunc attached to ctx, if any.
-func HITLApprovalFromContext(ctx context.Context) HITLApprovalFunc {
-	return drivers.HITLApprovalFromContext(ctx)
+// NormalizeSpaceModelPolicy normalizes a space model_policy string ("any" | "local_only").
+func NormalizeSpaceModelPolicy(policy string) string {
+	return normalizeSpaceModelPolicy(policy)
 }
 
 func normalizeSpaceModelPolicy(policy string) string {
@@ -542,6 +480,11 @@ func normalizeEngineName(engine string) string {
 	return strings.ToLower(strings.TrimSpace(engine))
 }
 
+// ResolveSpacePolicy looks up a space's normalized model_policy using the registry's resolver.
+func (reg *RunnerRegistry) ResolveSpacePolicy(ctx context.Context, spaceID string) string {
+	return reg.resolveSpacePolicy(ctx, spaceID)
+}
+
 func (reg *RunnerRegistry) resolveSpacePolicy(ctx context.Context, spaceID string) string {
 	if reg == nil || strings.TrimSpace(spaceID) == "" {
 		return ""
@@ -556,6 +499,11 @@ func (reg *RunnerRegistry) resolveSpacePolicy(ctx context.Context, spaceID strin
 		return normalizeSpaceModelPolicy(resolved)
 	}
 	return ""
+}
+
+// RemoteNodeSupportsLocalOnly reports whether the target compute node satisfies local_only policy.
+func (reg *RunnerRegistry) RemoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode string) bool {
+	return reg.remoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode)
 }
 
 func (reg *RunnerRegistry) remoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode string) bool {

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 )
 
@@ -26,7 +26,7 @@ func (p *ExternalMCPProvider) Handles(toolName string) bool {
 	return toolName == "mcp_discover" || strings.HasPrefix(toolName, "mcp__")
 }
 
-func (p *ExternalMCPProvider) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
+func (p *ExternalMCPProvider) ListTools(ctx context.Context, req contracts.RunRequest) []contracts.ToolDef {
 	if p.GetService == nil || strings.TrimSpace(req.OrgID) == "" {
 		return nil
 	}
@@ -52,7 +52,7 @@ func (p *ExternalMCPProvider) ListTools(ctx context.Context, req conversations.R
 		return nil
 	}
 
-	var defs []conversations.ToolDef
+	var defs []contracts.ToolDef
 	hasDeferred := false
 	for _, srv := range srvs {
 		if srv.Transport != devstudio.MCPTransportStreamableHTTP {
@@ -83,7 +83,7 @@ func (p *ExternalMCPProvider) ListTools(ctx context.Context, req conversations.R
 					params = encoded
 				}
 			}
-			defs = append(defs, conversations.ToolDef{
+			defs = append(defs, contracts.ToolDef{
 				Name:        fullName,
 				Description: desc,
 				Parameters:  params,
@@ -91,7 +91,7 @@ func (p *ExternalMCPProvider) ListTools(ctx context.Context, req conversations.R
 		}
 	}
 	if hasDeferred {
-		defs = append(defs, conversations.ToolDef{
+		defs = append(defs, contracts.ToolDef{
 			Name:        "mcp_discover",
 			Description: "列出当前空间/组织已注册的延迟加载（deferred）外部 MCP 服务器及其可用工具清单。",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"server_slug":{"type":"string","description":"可选指定 MCP 服务器 slug"}},"required":[]}`),
@@ -100,13 +100,13 @@ func (p *ExternalMCPProvider) ListTools(ctx context.Context, req conversations.R
 	return defs
 }
 
-func (p *ExternalMCPProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ExternalMCPProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var devStudioSvc *devstudio.Service
 	if p.GetService != nil {
 		devStudioSvc = p.GetService()
 	}
 	if devStudioSvc == nil {
-		return conversations.ToolResult{IsError: true, Content: "dev-studio module not enabled"}, nil
+		return contracts.ToolResult{IsError: true, Content: "dev-studio module not enabled"}, nil
 	}
 	if inv.ToolName == "mcp_discover" {
 		return p.execDiscover(ctx, devStudioSvc, inv)
@@ -114,7 +114,7 @@ func (p *ExternalMCPProvider) Execute(ctx context.Context, inv conversations.Too
 	return p.execExternalTool(ctx, devStudioSvc, inv)
 }
 
-func (p *ExternalMCPProvider) execDiscover(ctx context.Context, devStudioSvc *devstudio.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ExternalMCPProvider) execDiscover(ctx context.Context, devStudioSvc *devstudio.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		ServerSlug string `json:"server_slug"`
 	}
@@ -128,7 +128,7 @@ func (p *ExternalMCPProvider) execDiscover(ctx context.Context, devStudioSvc *de
 		Limit:       20,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	var sb strings.Builder
 	found := 0
@@ -150,15 +150,15 @@ func (p *ExternalMCPProvider) execDiscover(ctx context.Context, devStudioSvc *de
 		}
 	}
 	if found == 0 {
-		return conversations.ToolResult{Content: "当前未发现匹配的已启用外部 MCP 服务器。"}, nil
+		return contracts.ToolResult{Content: "当前未发现匹配的已启用外部 MCP 服务器。"}, nil
 	}
-	return conversations.ToolResult{Content: strings.TrimSpace(sb.String())}, nil
+	return contracts.ToolResult{Content: strings.TrimSpace(sb.String())}, nil
 }
 
-func (p *ExternalMCPProvider) execExternalTool(ctx context.Context, devStudioSvc *devstudio.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ExternalMCPProvider) execExternalTool(ctx context.Context, devStudioSvc *devstudio.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	parts := strings.SplitN(inv.ToolName, "__", 3)
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("invalid MCP tool name %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("invalid MCP tool name %q", inv.ToolName)}, nil
 	}
 	serverSlug, rawToolName := parts[1], parts[2]
 	srvs, err := devStudioSvc.ListMCPServers(ctx, devstudio.ListMCPServersFilter{
@@ -168,7 +168,7 @@ func (p *ExternalMCPProvider) execExternalTool(ctx context.Context, devStudioSvc
 		Limit:       50,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	var targetID string
 	for _, srv := range srvs {
@@ -178,7 +178,7 @@ func (p *ExternalMCPProvider) execExternalTool(ctx context.Context, devStudioSvc
 		}
 	}
 	if targetID == "" {
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("enabled MCP server %q not found", serverSlug)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("enabled MCP server %q not found", serverSlug)}, nil
 	}
 	var argsMap map[string]any
 	if len(inv.Arguments) > 0 {
@@ -186,11 +186,11 @@ func (p *ExternalMCPProvider) execExternalTool(ctx context.Context, devStudioSvc
 	}
 	res, err := devStudioSvc.CallMCPTool(ctx, inv.OrgID, targetID, rawToolName, argsMap)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: res.Content,
 		IsError: res.IsError,
-		Data:    conversations.FormatJSON(res.RawResult),
+		Data:    contracts.FormatJSON(res.RawResult),
 	}, nil
 }

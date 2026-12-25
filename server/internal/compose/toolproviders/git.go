@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 )
 
@@ -38,11 +38,11 @@ func (p *GitProvider) Handles(toolName string) bool {
 	}
 }
 
-func (p *GitProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *GitProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.service() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "git_list_repos",
 			Description: "列出当前空间绑定的原生 Git 知识仓库（ID、名称、分支、同步状态）。",
@@ -71,10 +71,10 @@ func (p *GitProvider) ListTools(_ context.Context, _ conversations.RunRequest) [
 	}
 }
 
-func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *GitProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	svc := p.service()
 	if svc == nil {
-		return conversations.ToolResult{IsError: true, Content: "git-kb service unavailable"}, nil
+		return contracts.ToolResult{IsError: true, Content: "git-kb service unavailable"}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 
@@ -82,16 +82,16 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 	case "git_list_repos":
 		repos, err := svc.ListRepositories(ctx, inv.SpaceID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if len(repos) == 0 {
-			return conversations.ToolResult{
+			return contracts.ToolResult{
 				Content: fmt.Sprintf("空间 `%s` 暂无绑定的 Git 仓库。", spaceSlug),
 				Data:    json.RawMessage(`{"items":[]}`),
 			}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(repos))
+		citations := make([]contracts.CitationRef, 0, len(repos))
 		for _, r := range repos {
 			uri := fmt.Sprintf("fdb://%s/git/repo/%s", spaceSlug, r.ID)
 			branch := "HEAD"
@@ -99,12 +99,12 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 				branch = r.TrackedRefs[0]
 			}
 			fmt.Fprintf(&sb, "- **%s** (`%s`, branch=`%s`, status=`%s`, head=`%s`)\n", r.Name, r.ID, branch, r.Status, r.LastSyncedCommit)
-			citations = append(citations, conversations.CitationRef{URI: uri, Title: r.Name, Kind: "git_repo"})
+			citations = append(citations, contracts.CitationRef{URI: uri, Title: r.Name, Kind: "git_repo"})
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"items": repos}),
+			Data:      contracts.FormatJSON(map[string]any{"items": repos}),
 		}, nil
 
 	case "git_tree":
@@ -116,11 +116,11 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 		_ = json.Unmarshal(inv.Arguments, &args)
 		repo, err := p.verifyRepoInSpace(ctx, svc, args.RepoID, inv.SpaceID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		tree, err := svc.ListRepoTree(ctx, repo.ID, strings.TrimSpace(args.Ref), strings.TrimSpace(args.Path))
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Git 目录 `%s` (`%s` @ `%s`):\n", tree.Path, repo.Name, tree.Ref)
@@ -131,9 +131,9 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 			}
 			fmt.Fprintf(&sb, "- [%s] %s (%d bytes)\n", e.Kind, e.Path, e.Size)
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content: strings.TrimSpace(sb.String()),
-			Data:    conversations.FormatJSON(tree),
+			Data:    contracts.FormatJSON(tree),
 		}, nil
 
 	case "git_read_file":
@@ -145,22 +145,22 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 		_ = json.Unmarshal(inv.Arguments, &args)
 		filePath := strings.TrimSpace(args.Path)
 		if filePath == "" {
-			return conversations.ToolResult{IsError: true, Content: "path is required"}, nil
+			return contracts.ToolResult{IsError: true, Content: "path is required"}, nil
 		}
 		repo, err := p.verifyRepoInSpace(ctx, svc, args.RepoID, inv.SpaceID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		blob, err := svc.ReadFileBlob(ctx, repo.ID, strings.TrimSpace(args.Ref), filePath)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		uri := fmt.Sprintf("fdb://%s/git/file/%s/%s", spaceSlug, repo.ID, strings.TrimPrefix(blob.Path, "/"))
 		content := ClipRunes(blob.Content, 8000)
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   fmt.Sprintf("Git 文件 `%s` (`%s` @ `%s`):\n\n%s", blob.Path, repo.Name, blob.Ref, content),
-			Citations: []conversations.CitationRef{{URI: uri, Title: blob.Path, Kind: "git_file"}},
-			Data:      conversations.FormatJSON(blob),
+			Citations: []contracts.CitationRef{{URI: uri, Title: blob.Path, Kind: "git_file"}},
+			Data:      contracts.FormatJSON(blob),
 		}, nil
 
 	case "git_grep":
@@ -173,7 +173,7 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 		_ = json.Unmarshal(inv.Arguments, &args)
 		pattern := strings.TrimSpace(args.Pattern)
 		if pattern == "" {
-			return conversations.ToolResult{IsError: true, Content: "pattern is required"}, nil
+			return contracts.ToolResult{IsError: true, Content: "pattern is required"}, nil
 		}
 		limit := args.Limit
 		if limit <= 0 {
@@ -184,29 +184,29 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 		}
 		repo, err := p.verifyRepoInSpace(ctx, svc, args.RepoID, inv.SpaceID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		matches, err := svc.RepoGrep(ctx, repo.ID, strings.TrimSpace(args.Ref), pattern, limit)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if len(matches) == 0 {
-			return conversations.ToolResult{
+			return contracts.ToolResult{
 				Content: fmt.Sprintf("仓库 `%s` 中未命中 `%s`。", repo.Name, pattern),
 				Data:    json.RawMessage(`{"matches":[]}`),
 			}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(matches))
+		citations := make([]contracts.CitationRef, 0, len(matches))
 		for i, m := range matches {
 			uri := fmt.Sprintf("fdb://%s/git/file/%s/%s#L%d", spaceSlug, repo.ID, strings.TrimPrefix(m.Path, "/"), m.LineNumber)
 			fmt.Fprintf(&sb, "%d. `%s:%d` — %s\n", i+1, m.Path, m.LineNumber, ClipRunes(strings.TrimSpace(m.Line), 180))
-			citations = append(citations, conversations.CitationRef{URI: uri, Title: fmt.Sprintf("%s:%d", m.Path, m.LineNumber), Kind: "git_file", Snippet: ClipRunes(m.Line, 140)})
+			citations = append(citations, contracts.CitationRef{URI: uri, Title: fmt.Sprintf("%s:%d", m.Path, m.LineNumber), Kind: "git_file", Snippet: ClipRunes(m.Line, 140)})
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"matches": matches}),
+			Data:      contracts.FormatJSON(map[string]any{"matches": matches}),
 		}, nil
 
 	case "git_log":
@@ -225,11 +225,11 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 		}
 		repo, err := p.verifyRepoInSpace(ctx, svc, args.RepoID, inv.SpaceID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		entries, err := svc.RepoLog(ctx, repo.ID, strings.TrimSpace(args.Ref), limit)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		var sb strings.Builder
 		for _, e := range entries {
@@ -239,13 +239,13 @@ func (p *GitProvider) Execute(ctx context.Context, inv conversations.ToolInvocat
 			}
 			fmt.Fprintf(&sb, "- `%s` %s (%s, %s)\n", sha, e.Subject, e.AuthorName, e.AuthoredAt.Format("2006-01-02"))
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content: strings.TrimSpace(sb.String()),
-			Data:    conversations.FormatJSON(map[string]any{"entries": entries}),
+			Data:    contracts.FormatJSON(map[string]any{"entries": entries}),
 		}, nil
 
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown git tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown git tool %q", inv.ToolName)}, nil
 	}
 }
 

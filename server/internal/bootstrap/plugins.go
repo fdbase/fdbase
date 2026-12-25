@@ -468,8 +468,8 @@ func resolveService[T any](st *BuiltinBootstrapState, tok extruntime.Token[T]) T
 	return zero
 }
 
-func resolveToolSpaceSlug(st *BuiltinBootstrapState) func(context.Context, conversations.ToolInvocation) string {
-	return func(rCtx context.Context, inv conversations.ToolInvocation) string {
+func resolveToolSpaceSlug(st *BuiltinBootstrapState) func(context.Context, contracts.ToolInvocation) string {
+	return func(rCtx context.Context, inv contracts.ToolInvocation) string {
 		if s := strings.TrimSpace(inv.SpaceSlug); s != "" {
 			return s
 		}

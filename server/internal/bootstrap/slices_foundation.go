@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -466,4 +467,95 @@ func buildExtChannelLister(chSvc *channels.Service) func(context.Context, string
 		}
 		return out, nil
 	}
+}
+
+// ChannelInboundAdapter persists inbound channel attachments to Space VFS and messages
+// to unified conversations.
+type ChannelInboundAdapter struct {
+	VFS      *kb.VFSService
+	Refinery contracts.RefineryTrigger
+	Convs    *conversations.Service
+	GetConvs func() *conversations.Service
+}
+
+func (s *ChannelInboundAdapter) resolveConvs() *conversations.Service {
+	if s.Convs != nil {
+		return s.Convs
+	}
+	if s.GetConvs != nil {
+		return s.GetConvs()
+	}
+	return nil
+}
+
+func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.InboundRecordInput) (channels.InboundRecordResult, error) {
+	spaceSlug := strings.TrimSpace(in.SpaceSlug)
+	if spaceSlug == "" {
+		spaceSlug = "org-all"
+	}
+
+	var attachmentURIs []string
+	if s.VFS != nil {
+		for _, att := range in.Attachments {
+			if len(att.Content) == 0 || strings.TrimSpace(att.FileName) == "" {
+				continue
+			}
+			relPath := filepath.ToSlash(filepath.Join("inbox", in.ChannelSlug, filepath.Base(att.FileName)))
+			if sf, err := s.VFS.WriteFile(ctx, spaceSlug, relPath, att.Content, att.MimeType, in.SenderHandle); err == nil {
+				attachmentURIs = append(attachmentURIs, kb.BuildFileSourceURI(spaceSlug, sf.ID))
+				if s.Refinery != nil {
+					_, _ = s.Refinery.TriggerRefine(ctx, spaceSlug, sf.RelPath, false)
+				}
+			}
+		}
+	}
+
+	res := channels.InboundRecordResult{
+		AttachmentURIs: attachmentURIs,
+	}
+	convs := s.resolveConvs()
+	if convs == nil {
+		return res, nil
+	}
+
+	title := in.SenderName
+	if title == "" {
+		title = in.ExternalThreadKey
+	}
+	if title == "" {
+		title = "Channel Thread"
+	}
+	conv, err := convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
+		OrgID:             in.OrgID,
+		SpaceSlug:         spaceSlug,
+		Origin:            conversations.OriginChannel,
+		SourceDriver:      in.SourceDriver,
+		ChannelID:         in.ChannelID,
+		ExternalThreadKey: in.ExternalThreadKey,
+		ContactKey:        in.SenderHandle,
+		Title:             title,
+		Kind:              conversations.KindChannel,
+		Mode:              conversations.ModeDirect,
+	})
+	if err != nil {
+		return res, err
+	}
+	res.ConversationID = conv.ID
+	if strings.TrimSpace(in.ContentMarkdown) != "" {
+		actorOrgID := strings.TrimSpace(in.OrgID)
+		if actorOrgID == "" {
+			actorOrgID = conv.OrgID
+		}
+		sendRes, sendErr := convs.SendUserMessage(ctx, conversations.Actor{
+			OrgID:             actorOrgID,
+			DisplayName:       in.SenderName,
+			ExternalMessageID: in.ExternalMessageID,
+		}, conv.ID, in.ContentMarkdown, conversations.RunModeExecute)
+		if sendErr != nil {
+			return res, sendErr
+		}
+		res.MessageSeq = sendRes.UserMessage.Seq
+		res.Deduplicated = sendRes.UserMessage.Deduplicated
+	}
+	return res, nil
 }

@@ -19,11 +19,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
-	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -85,7 +85,7 @@ type MCPService struct {
 	KBSearch         *kb.SearchService
 	Tables           *tables.Store
 	Approvals        *approvals.Service
-	RunnerRegistry   *conversations.RunnerRegistry
+	RunnerRegistry   *agent.RunnerRegistry
 	ToolRegistry     *extruntime.ToolRegistry
 	ResolverRegistry *extruntime.ResolverRegistry
 	Container        *extruntime.Container
