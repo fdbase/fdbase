@@ -783,10 +783,11 @@ func TestTemplateDB_ParallelBoots_Fallback_StaleReap_AndZeroLeaks(t *testing.T) 
 	}
 	defer checkPool.Close()
 	var tplRemaining int
-	if err := checkPool.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_database WHERE datname LIKE 'fdbase_tk_tpl_%'`).Scan(&tplRemaining); err != nil {
+	pidPrefix := fmt.Sprintf("fdbase_tk_tpl_%d_%%", os.Getpid())
+	if err := checkPool.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_database WHERE datname LIKE $1`, pidPrefix).Scan(&tplRemaining); err != nil {
 		t.Fatalf("count remaining template DBs: %v", err)
 	}
 	if tplRemaining != 0 {
-		t.Fatalf("expected 0 remaining fdbase_tk_tpl_* databases after CleanupTemplates, found %d", tplRemaining)
+		t.Fatalf("expected 0 remaining %s databases after CleanupTemplates, found %d", pidPrefix, tplRemaining)
 	}
 }

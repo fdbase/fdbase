@@ -52,10 +52,14 @@ func signTestManifest(t *testing.T, m updater.Manifest, now time.Time) ([]byte, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	notBefore := now.Add(-time.Hour)
+	if !m.PublishedAt.IsZero() && m.PublishedAt.Before(notBefore) {
+		notBefore = m.PublishedAt.Add(-time.Hour)
+	}
 	cert, err := updater.SignKeyCert("root-ops-1", rootPriv, updater.ReleaseKeyCert{
 		KeyID:     "rel-ops-2026",
 		PublicKey: hex.EncodeToString(relPub),
-		NotBefore: now.Add(-time.Hour),
+		NotBefore: notBefore,
 		NotAfter:  now.Add(90 * 24 * time.Hour),
 	})
 	if err != nil {

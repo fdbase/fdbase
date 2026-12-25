@@ -52,7 +52,7 @@ x-fdbase-env: &fdbase-env
   FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
   # Comma-separated trusted reverse-proxy IPs/CIDRs (prefer exact proxy IPs, e.g. "127.0.0.1/32,<proxy-ip>/32") for X-Forwarded-Proto/For
   FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
-  FDBASE_GATEWAY_URL: http://127.0.0.1:8080
+  FDBASE_GATEWAY_URL: http://fdbase:8080
   # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
   FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
   FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
@@ -341,6 +341,7 @@ services:
     environment:
       <<: *fdbase-env
       FDBASE_NODE_ID: fdbase-a
+      FDBASE_GATEWAY_URL: http://fdbase-a:8080
       FDBASE_NODE_PEER_URL: http://fdbase-a:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
       FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:?FDBASE_CLUSTER_SECRET must be set}
@@ -408,6 +409,7 @@ services:
     environment:
       <<: *fdbase-env
       FDBASE_NODE_ID: fdbase-b
+      FDBASE_GATEWAY_URL: http://fdbase-b:8080
       FDBASE_NODE_PEER_URL: http://fdbase-b:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
       FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:?FDBASE_CLUSTER_SECRET must be set}

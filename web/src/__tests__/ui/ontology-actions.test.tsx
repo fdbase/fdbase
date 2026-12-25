@@ -150,10 +150,10 @@ describe("OntologyActionsTab & OntologyObjectExplorerTab real DOM interactions",
 
     render(<StatefulActionsHarness onNavigateUri={onNavigateUri} />);
 
-    // Wait for async locale chunk to load so labels are rendered
-    const orderInput = await screen.findByLabelText(/Order ID/i);
+    // Wait for async locale chunk to load so i18n-backed labels (e.g. Change note) are rendered
+    const reasonInput = await screen.findByLabelText(/Change note/i);
+    const orderInput = screen.getByLabelText(/Order ID/i);
     const discountInput = screen.getByLabelText(/Discount/i);
-    const reasonInput = screen.getByLabelText(/Change note/i);
 
     fireEvent.change(orderInput, { target: { value: "SO-2026-88" } });
     fireEvent.change(discountInput, { target: { value: "22" } });

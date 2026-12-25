@@ -644,7 +644,8 @@ func waitForAgentPromptOutput(
 		}
 		if msgs, err := convSvc.ListMessages(waitCtx, convID, afterSeq, 20); err == nil {
 			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" {
+				if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
+					(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
 					output = msgs[i].ContentMD
 					if done {
 						return true
@@ -666,7 +667,8 @@ func waitForAgentPromptOutput(
 				finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Second)
 				if msgs, err := convSvc.ListMessages(finalCtx, convID, afterSeq, 20); err == nil {
 					for i := len(msgs) - 1; i >= 0; i-- {
-						if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" {
+						if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
+							(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
 							output = msgs[i].ContentMD
 							break
 						}
