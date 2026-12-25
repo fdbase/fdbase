@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -248,12 +250,20 @@ func NewWireApprovalCreator(
 			if orgID != "" && sp.OrgID != orgID {
 				return nil, errors.New("cross-organization approval creation forbidden: space belongs to another organization")
 			}
-			if spaceSlug != "" && sp.Slug != spaceSlug {
+			if spaceSlug != "" && spaceSlug != sp.Slug && spaceSlug != sp.ID {
 				return nil, fmt.Errorf("space_slug %q does not match space_id %q", spaceSlug, spaceID)
 			}
 			orgID = sp.OrgID
 			spaceID = sp.ID
 			spaceSlug = sp.Slug
+		} else if spaceID != "" {
+			if _, err := uuid.Parse(spaceID); err != nil {
+				if spaceSlug != "" && spaceSlug != spaceID {
+					return nil, fmt.Errorf("space_slug %q does not match space_id %q", spaceSlug, spaceID)
+				}
+				spaceSlug = spaceID
+				spaceID = ""
+			}
 		}
 
 		if authSvc != nil && haveUser {
@@ -301,23 +311,34 @@ type spaceByIDLookup interface {
 
 func resolveWireApprovalSpace(ctx context.Context, store storage.Store, orgID, spaceID, spaceSlug string) (storage.Space, error) {
 	if spaceID != "" {
-		if getter, ok := store.(spaceByIDLookup); ok {
-			sp, err := getter.GetSpaceByID(ctx, spaceID)
-			if err != nil {
-				return storage.Space{}, fmt.Errorf("resolve space %q: %w", spaceID, err)
-			}
-			return sp, nil
-		}
-		spaces, err := store.ListSpaces(ctx)
-		if err != nil {
-			return storage.Space{}, fmt.Errorf("list spaces for %q: %w", spaceID, err)
-		}
-		for _, sp := range spaces {
-			if sp.ID == spaceID {
+		if _, err := uuid.Parse(spaceID); err == nil {
+			if getter, ok := store.(spaceByIDLookup); ok {
+				sp, err := getter.GetSpaceByID(ctx, spaceID)
+				if err != nil {
+					return storage.Space{}, fmt.Errorf("resolve space %q: %w", spaceID, err)
+				}
 				return sp, nil
 			}
+			spaces, err := store.ListSpaces(ctx)
+			if err != nil {
+				return storage.Space{}, fmt.Errorf("list spaces for %q: %w", spaceID, err)
+			}
+			for _, sp := range spaces {
+				if sp.ID == spaceID {
+					return sp, nil
+				}
+			}
+			return storage.Space{}, fmt.Errorf("space %q not found", spaceID)
 		}
-		return storage.Space{}, fmt.Errorf("space %q not found", spaceID)
+		// Non-UUID opaque space identifier (e.g. plugin passing space slug in both space_id and space_slug).
+		if spaceSlug != "" && spaceSlug != spaceID {
+			return storage.Space{}, fmt.Errorf("space_slug %q does not match space_id %q", spaceSlug, spaceID)
+		}
+		sp, err := store.GetSpaceBySlug(ctx, orgID, spaceID)
+		if err != nil {
+			return storage.Space{}, fmt.Errorf("resolve space %q: %w", spaceID, err)
+		}
+		return sp, nil
 	}
 	if spaceSlug != "" {
 		sp, err := store.GetSpaceBySlug(ctx, orgID, spaceSlug)

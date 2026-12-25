@@ -219,6 +219,78 @@ func TestCordisWireApprovalLifecycle_EndToEnd_AsyncAndScopedPG17(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected public channel principal approval.create to be rejected")
 	}
+	// Mismatched space_id and space_slug MUST still be rejected (both UUID and slug forms).
+	if _, err := callApprovalCreate(peerAlpha, extsdk.ApprovalCreateRequest{
+		OrgID:     tk.Org.ID,
+		SpaceID:   teamSpace.ID,
+		SpaceSlug: "other-space",
+		Kind:      "ext.alpha:reschedule",
+		RiskLevel: extsdk.RiskL2,
+		Principal: ownerPrincipal,
+	}); err == nil {
+		t.Fatal("expected mismatched space_id + space_slug to be rejected")
+	}
+	if _, err := callApprovalCreate(peerAlpha, extsdk.ApprovalCreateRequest{
+		OrgID:     tk.Org.ID,
+		SpaceID:   teamSpace.Slug,
+		SpaceSlug: "other-space",
+		Kind:      "ext.alpha:reschedule",
+		RiskLevel: extsdk.RiskL2,
+		Principal: ownerPrincipal,
+	}); err == nil {
+		t.Fatal("expected mismatched non-UUID space_id + space_slug to be rejected")
+	}
+	// Non-existent / cross-org space slug passed in space_id MUST be rejected.
+	if _, err := callApprovalCreate(peerAlpha, extsdk.ApprovalCreateRequest{
+		OrgID:     tk.Org.ID,
+		SpaceID:   "nonexistent-foreign-space",
+		SpaceSlug: "nonexistent-foreign-space",
+		Kind:      "ext.alpha:reschedule",
+		RiskLevel: extsdk.RiskL2,
+		Principal: ownerPrincipal,
+	}); err == nil {
+		t.Fatal("expected non-existent space slug in space_id to be rejected")
+	}
+
+	// 1b. Opaque space identifier passed in BOTH SpaceID and SpaceSlug (Tier-2 sidecar pattern):
+	//     both slug-in-both and UUID-in-both MUST resolve canonically to real (SpaceID, SpaceSlug).
+	respOpaqueSlug, err := callApprovalCreate(peerAlpha, extsdk.ApprovalCreateRequest{
+		OrgID:     tk.Org.ID,
+		SpaceID:   teamSpace.Slug,
+		SpaceSlug: teamSpace.Slug,
+		Kind:      "ext.alpha:opaque_slug",
+		RiskLevel: extsdk.RiskL2,
+		Principal: ownerPrincipal,
+	})
+	if err != nil {
+		t.Fatalf("approval.create with SpaceID==SpaceSlug==slug failed: %v", err)
+	}
+	storedOpaqueSlug, err := approvalSvc.Get(ctx, respOpaqueSlug.ApprovalID)
+	if err != nil {
+		t.Fatalf("approvalSvc.Get(opaque_slug): %v", err)
+	}
+	if storedOpaqueSlug.SpaceID != teamSpace.ID || storedOpaqueSlug.SpaceSlug != teamSpace.Slug {
+		t.Fatalf("opaque slug not normalized: got (%s, %s), want (%s, %s)", storedOpaqueSlug.SpaceID, storedOpaqueSlug.SpaceSlug, teamSpace.ID, teamSpace.Slug)
+	}
+
+	respOpaqueUUID, err := callApprovalCreate(peerAlpha, extsdk.ApprovalCreateRequest{
+		OrgID:     tk.Org.ID,
+		SpaceID:   teamSpace.ID,
+		SpaceSlug: teamSpace.ID,
+		Kind:      "ext.alpha:opaque_uuid",
+		RiskLevel: extsdk.RiskL2,
+		Principal: ownerPrincipal,
+	})
+	if err != nil {
+		t.Fatalf("approval.create with SpaceID==SpaceSlug==UUID failed: %v", err)
+	}
+	storedOpaqueUUID, err := approvalSvc.Get(ctx, respOpaqueUUID.ApprovalID)
+	if err != nil {
+		t.Fatalf("approvalSvc.Get(opaque_uuid): %v", err)
+	}
+	if storedOpaqueUUID.SpaceID != teamSpace.ID || storedOpaqueUUID.SpaceSlug != teamSpace.Slug {
+		t.Fatalf("opaque UUID not normalized: got (%s, %s), want (%s, %s)", storedOpaqueUUID.SpaceID, storedOpaqueUUID.SpaceSlug, teamSpace.ID, teamSpace.Slug)
+	}
 
 	// 2. Valid L2 approval.create persists a real L1 approval_requests row and delivers approval.decided on approve.
 	subjectURI := "fdb://wire-hitl-space/ext.alpha/item/itm_01"
