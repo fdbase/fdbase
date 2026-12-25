@@ -5835,6 +5835,15 @@
             "readOnly": true,
             "type": "string"
           },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "config": {
             "additionalProperties": {},
             "type": "object"
@@ -5865,6 +5874,9 @@
             ]
           },
           "has_secrets": {
+            "type": "boolean"
+          },
+          "has_webhook_token": {
             "type": "boolean"
           },
           "id": {
@@ -5917,6 +5929,16 @@
           "sync_mode": {
             "type": "string"
           },
+          "sync_paused": {
+            "type": "boolean"
+          },
+          "sync_paused_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sync_paused_reason": {
+            "type": "string"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -5943,11 +5965,14 @@
           "sync_interval_sec",
           "supports_writeback",
           "writeback_operations",
+          "auto_approve_operations",
           "egress_domains",
           "config",
           "has_secrets",
           "secret_keys",
+          "has_webhook_token",
           "status",
+          "sync_paused",
           "created_at",
           "updated_at"
         ],
@@ -8086,6 +8111,15 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "config": {
             "additionalProperties": {},
@@ -10963,7 +10997,12 @@
             "type": "string"
           },
           "approval_id": {
-            "minLength": 1,
+            "type": "string"
+          },
+          "approval_policy": {
+            "type": "string"
+          },
+          "channel_visibility": {
             "type": "string"
           },
           "connector_id": {
@@ -10996,12 +11035,14 @@
           },
           "space_slug": {
             "type": "string"
+          },
+          "trigger_source": {
+            "type": "string"
           }
         },
         "required": [
           "idempotency_key",
-          "operation",
-          "approval_id"
+          "operation"
         ],
         "type": "object"
       },
@@ -11930,6 +11971,21 @@
           "sensitive",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "FieldConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {},
+          "field": {
+            "type": "string"
+          },
+          "local": {},
+          "remote": {}
+        },
+        "required": [
+          "field"
         ],
         "type": "object"
       },
@@ -16541,6 +16597,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/ComputeNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListConflictsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListConflictsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SyncConflict"
             },
             "type": [
               "array",
@@ -21994,6 +22077,9 @@
           "source_checksum": {
             "type": "string"
           },
+          "source_etag": {
+            "type": "string"
+          },
           "source_pk": {
             "type": "string"
           },
@@ -23286,6 +23372,9 @@
           "source_checksum": {
             "type": "string"
           },
+          "source_etag": {
+            "type": "string"
+          },
           "source_pk": {
             "type": "string"
           },
@@ -24251,6 +24340,32 @@
         ],
         "type": "object"
       },
+      "ResolveConflictInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ResolveConflictInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "merged_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "resolution": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "resolution"
+        ],
+        "type": "object"
+      },
       "ResolveResourceOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -25037,6 +25152,35 @@
           "signature_header",
           "timestamp_header",
           "delivery_id_header"
+        ],
+        "type": "object"
+      },
+      "RotateWebhookTokenResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotateWebhookTokenResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "webhook_path": {
+            "type": "string"
+          },
+          "webhook_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector_id",
+          "webhook_token",
+          "webhook_path"
         ],
         "type": "object"
       },
@@ -27895,6 +28039,99 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SyncConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncConflict.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "conflicting_fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldConflict"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "local_etag": {
+            "type": "string"
+          },
+          "local_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "remote_etag": {
+            "type": "string"
+          },
+          "remote_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resolved_by": {
+            "type": "string"
+          },
+          "source_pk": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "connector_id",
+          "source_table",
+          "source_pk",
+          "base_payload",
+          "local_payload",
+          "remote_payload",
+          "conflicting_fields",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
         "type": "object"
       },
       "SyncConnectorInputBody": {
@@ -30789,6 +31026,15 @@
             "readOnly": true,
             "type": "string"
           },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "clear_secrets": {
             "type": "boolean"
           },
@@ -30832,6 +31078,9 @@
           },
           "sync_mode": {
             "type": "string"
+          },
+          "sync_paused": {
+            "type": "boolean"
           },
           "writeback_operations": {
             "items": {
@@ -37097,6 +37346,57 @@
         ]
       }
     },
+    "/api/v1/connectors/conflicts/{id}/resolve": {
+      "post": {
+        "operationId": "resolve-connector-sync-conflict",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveConflictInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncConflict"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resolve a queued concurrent sync conflict",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
     "/api/v1/connectors/projections": {
       "get": {
         "operationId": "query-connector-projections",
@@ -37431,6 +37731,75 @@
         ]
       }
     },
+    "/api/v1/connectors/sources/{id}/conflicts": {
+      "get": {
+        "operationId": "list-connector-sync-conflicts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConflictsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List concurrent sync conflicts queued for human arbitration",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
     "/api/v1/connectors/sources/{id}/projections": {
       "get": {
         "operationId": "list-connector-source-projections",
@@ -37511,6 +37880,47 @@
           }
         },
         "summary": "List materialized projection rows with lineage for a specific connector source",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/sources/{id}/resume": {
+      "post": {
+        "operationId": "resume-connector-sync",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorSource"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resume synchronization for a connector paused by the loop circuit breaker",
         "tags": [
           "Connectors"
         ]
@@ -37613,6 +38023,47 @@
           }
         },
         "summary": "Trigger an immediate full or incremental cursor synchronization run",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/sources/{id}/webhook/rotate": {
+      "post": {
+        "operationId": "rotate-connector-webhook-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWebhookTokenResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate or rotate the inbound CDC webhook URL token for a connector source",
         "tags": [
           "Connectors"
         ]
