@@ -756,6 +756,7 @@ describe("Progressive Profile UI Navigation Gating (base / fde / workspace / min
         profile: "enterprise",
         capabilities: {},
         extensions: [
+          { slug: "ext-conversations", enabled: true },
           { slug: "mod-meetings", enabled: true },
           { slug: "mod-ontology", enabled: true },
         ],

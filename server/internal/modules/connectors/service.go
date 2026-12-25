@@ -31,17 +31,22 @@ var (
 	reForbiddenExtraWhereSQL = regexp.MustCompile(`(?i)\b(?:select|from|join|union|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|with|into|returning|call|set|lock|explain|pg_sleep)\b`)
 
 	forbiddenPlaintextConfigKeys = map[string]bool{
-		"password":      true,
-		"passwd":        true,
-		"api_key":       true,
-		"apikey":        true,
-		"bearer_token":  true,
-		"access_token":  true,
-		"refresh_token": true,
-		"client_secret": true,
-		"secret_key":    true,
-		"private_key":   true,
-		"dsn":           true,
+		"password":              true,
+		"passwd":                true,
+		"basic_password":        true,
+		"api_key":               true,
+		"apikey":                true,
+		"bearer_token":          true,
+		"access_token":          true,
+		"refresh_token":         true,
+		"client_secret":         true,
+		"secret_key":            true,
+		"secret_access_key":     true,
+		"aws_secret_access_key": true,
+		"session_token":         true,
+		"aws_session_token":     true,
+		"private_key":           true,
+		"dsn":                   true,
 	}
 )
 
@@ -66,6 +71,9 @@ type ServiceConfig struct {
 	NetsecPolicy netsec.Policy
 	RetryBase    time.Duration
 	RetryMax     time.Duration
+	// EnableMockERP explicitly registers the deterministic MockERPDriver for dev/test/demo environments.
+	// Defaults to false (fail-closed) so production instances reject mock_erp source creation.
+	EnableMockERP bool
 }
 
 // Service implements connector source management, materialized projection sync/query,
@@ -113,8 +121,8 @@ var (
 	_ extsdk.WritebackEnqueuer = (*Service)(nil)
 )
 
-// NewService constructs a Service wired with built-in Tier B drivers (postgres, rest_api, mock_erp)
-// and the Tier C ext/wire v2 sidecar driver.
+// NewService constructs a Service wired with built-in Tier B drivers (postgres, rest_api, s3, webdav)
+// and the Tier C ext/wire v2 sidecar driver. MockERPDriver is registered only when cfg.EnableMockERP is true.
 func NewService(cfg ServiceConfig) *Service {
 	retryBase := cfg.RetryBase
 	if retryBase <= 0 {
@@ -140,18 +148,22 @@ func NewService(cfg ServiceConfig) *Service {
 		retryMax:     retryMax,
 		approvals:    cfg.Approvals,
 		wire:         cfg.Wire,
-		drivers:      make(map[extsdk.ConnectorDriverKind]Driver, 4),
+		drivers:      make(map[extsdk.ConnectorDriverKind]Driver, 6),
 		syncActive:   make(map[string]struct{}),
 	}
 
-	s.drivers[extsdk.ConnectorDriverMockERP] = NewMockERPDriver()
 	s.drivers[extsdk.ConnectorDriverRestAPI] = NewRestAPIDriver(pol)
 	s.drivers[extsdk.ConnectorDriverPostgres] = NewPostgresDriver(pol)
+	s.drivers[extsdk.ConnectorDriverS3] = NewS3Driver(pol)
+	s.drivers[extsdk.ConnectorDriverWebDAV] = NewWebDAVDriver(pol)
 	s.drivers[extsdk.ConnectorDriverWireSidecar] = NewWireSidecarDriver(func() WireDispatcher {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return s.wire
 	})
+	if cfg.EnableMockERP {
+		s.drivers[extsdk.ConnectorDriverMockERP] = NewMockERPDriver()
+	}
 	return s
 }
 
@@ -244,7 +256,7 @@ func (s *Service) getDriver(kind extsdk.ConnectorDriverKind) (Driver, error) {
 }
 
 // getDriverForSource resolves a built-in/registered driver for src.Driver, or routes declared
-// non-built-in drivers (e.g. mysql, sqlserver, s3, webdav, local_fs) to wire_sidecar when
+// non-built-in drivers (e.g. mysql, sqlserver, local_fs) to wire_sidecar when
 // plugin_slug is explicitly configured.
 func (s *Service) getDriverForSource(src *ConnectorSource) (Driver, error) {
 	if src == nil {
@@ -257,11 +269,17 @@ func (s *Service) getDriverForSource(src *ConnectorSource) (Driver, error) {
 	if ok && d != nil {
 		return d, nil
 	}
+	if src.Driver == extsdk.ConnectorDriverMockERP {
+		return nil, fmt.Errorf(
+			"%w: driver %q is disabled in production; enable dev/test flag FDBASE_CONNECTORS_ENABLE_MOCK_ERP to allow",
+			ErrUnsupportedDriver, src.Driver,
+		)
+	}
 	if extsdk.IsValidConnectorDriver(src.Driver) && strings.TrimSpace(src.PluginSlug) != "" && sidecar != nil {
 		return sidecar, nil
 	}
 	return nil, fmt.Errorf(
-		"%w: driver %q is not built-in; configure plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, mock_erp, wire_sidecar)",
+		"%w: driver %q is not built-in; configure plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, s3, webdav, wire_sidecar)",
 		ErrUnsupportedDriver, src.Driver,
 	)
 }
@@ -290,12 +308,18 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 	if !extsdk.IsValidConnectorDriver(in.Driver) {
 		return nil, fmt.Errorf("%w: unsupported driver %q", ErrInvalidInput, in.Driver)
 	}
+	if in.Driver == extsdk.ConnectorDriverMockERP && !s.hasRegisteredDriver(extsdk.ConnectorDriverMockERP) {
+		return nil, fmt.Errorf(
+			"%w: driver %q is disabled in production; enable dev/test flag FDBASE_CONNECTORS_ENABLE_MOCK_ERP to allow",
+			ErrUnsupportedDriver, in.Driver,
+		)
+	}
 	if in.Driver == extsdk.ConnectorDriverWireSidecar && !reConnectorSlug.MatchString(pluginSlug) {
 		return nil, fmt.Errorf("%w: wire_sidecar driver requires valid plugin_slug", ErrInvalidInput)
 	}
 	if !s.hasRegisteredDriver(in.Driver) && !reConnectorSlug.MatchString(pluginSlug) {
 		return nil, fmt.Errorf(
-			"%w: driver %q is not built-in; provide a valid plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, mock_erp, wire_sidecar)",
+			"%w: driver %q is not built-in; provide a valid plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, s3, webdav, wire_sidecar)",
 			ErrUnsupportedDriver, in.Driver,
 		)
 	}
@@ -345,7 +369,7 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 			return nil, err
 		}
 	}
-	if err := s.validateSourceNetworkPolicy(in.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
+	if err := s.validateSourceNetworkPolicy(in.Driver, sourceTable, cfgMap, in.Secrets, egressDomains); err != nil {
 		return nil, err
 	}
 
@@ -634,7 +658,7 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 		}
 		effectiveSecrets = stored
 	}
-	if err := s.validateSourceNetworkPolicy(existing.Driver, cfgMap, effectiveSecrets, egressDomains); err != nil {
+	if err := s.validateSourceNetworkPolicy(existing.Driver, sourceTable, cfgMap, effectiveSecrets, egressDomains); err != nil {
 		return nil, err
 	}
 
@@ -1007,6 +1031,7 @@ func (s *Service) decryptSecrets(ctx context.Context, orgID, sourceID string) (m
 
 func (s *Service) validateSourceNetworkPolicy(
 	driver extsdk.ConnectorDriverKind,
+	sourceTable string,
 	cfg map[string]any,
 	secrets map[string]string,
 	egressDomains []string,
@@ -1047,6 +1072,31 @@ func (s *Service) validateSourceNetworkPolicy(
 					return err
 				}
 			}
+		}
+	case extsdk.ConnectorDriverS3:
+		if _, _, _, _, err := validateS3SourceConfig(cfg, sourceTable, s.netsecPolicy, egressDomains); err != nil {
+			return err
+		}
+	case extsdk.ConnectorDriverWebDAV:
+		endpoint := configString(cfg, "endpoint")
+		if endpoint == "" {
+			endpoint = configString(cfg, "base_url")
+		}
+		if endpoint == "" {
+			return fmt.Errorf("%w: webdav driver requires config.endpoint", ErrInvalidInput)
+		}
+		if _, err := ValidateEndpointURL(endpoint, s.netsecPolicy, egressDomains); err != nil {
+			return err
+		}
+		basePath := configString(cfg, "base_path")
+		if basePath == "" {
+			basePath = configString(cfg, "prefix")
+		}
+		if basePath == "" {
+			basePath = configString(cfg, "root_path")
+		}
+		if _, err := normalizeWebDAVBasePath(basePath); err != nil {
+			return err
 		}
 	}
 	return nil

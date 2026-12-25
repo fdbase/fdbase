@@ -202,9 +202,10 @@ func TestTriggerSync_ConcurrentMutexAndDBCAS_PreventsCursorOverwrite(t *testing.
 
 	// 2. Simulated second HA replica (fresh Service instance without in-memory lock) MUST be rejected by DB CAS!
 	replicaSvc := connectors.NewService(connectors.ServiceConfig{
-		Pool:       tk.Pool,
-		DirectPool: tk.Pool,
-		Vault:      tk.Vault,
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EnableMockERP: true,
 	})
 	if _, err := replicaSvc.TriggerSync(ctx, connectors.TriggerSyncInput{
 		OrgID:       tk.Org.ID,
@@ -356,13 +357,12 @@ func TestDeclaredNonBuiltinDrivers_ValidationAndSidecarRouting(t *testing.T) {
 		Wire:       spyWire,
 	})
 
-	// 1. Declared non-built-in drivers without plugin_slug MUST fail fast at CreateSource with ErrUnsupportedDriver.
+	// 1. Declared non-built-in drivers without plugin_slug (and gated mock_erp in production) MUST fail fast at CreateSource with ErrUnsupportedDriver.
 	for _, drv := range []extsdk.ConnectorDriverKind{
 		extsdk.ConnectorDriverMySQL,
 		extsdk.ConnectorDriverSQLServer,
-		extsdk.ConnectorDriverS3,
-		extsdk.ConnectorDriverWebDAV,
 		extsdk.ConnectorDriverLocalFS,
+		extsdk.ConnectorDriverMockERP,
 	} {
 		if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
 			OrgID:       tk.Org.ID,
@@ -373,6 +373,24 @@ func TestDeclaredNonBuiltinDrivers_ValidationAndSidecarRouting(t *testing.T) {
 			SourceTable: "tbl",
 		}); !errors.Is(err, connectors.ErrUnsupportedDriver) {
 			t.Fatalf("expected ErrUnsupportedDriver for %s without plugin_slug, got %v", drv, err)
+		}
+	}
+
+	// 1b. Native built-in s3 and webdav drivers MUST be registered without plugin_slug
+	//     (missing config.endpoint yields ErrInvalidInput rather than ErrUnsupportedDriver).
+	for _, drv := range []extsdk.ConnectorDriverKind{
+		extsdk.ConnectorDriverS3,
+		extsdk.ConnectorDriverWebDAV,
+	} {
+		if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+			OrgID:       tk.Org.ID,
+			SpaceID:     sp.ID,
+			Slug:        "native-missing-ep-" + string(drv),
+			Name:        "Native Missing Endpoint " + string(drv),
+			Driver:      drv,
+			SourceTable: "objects",
+		}); !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput (not ErrUnsupportedDriver) for built-in %s without endpoint, got %v", drv, err)
 		}
 	}
 

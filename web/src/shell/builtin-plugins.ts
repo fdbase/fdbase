@@ -97,7 +97,9 @@ function readCompileTimeProfile(): string | undefined {
 const COMPILE_TIME_FDBASE_PROFILE = (readCompileTimeProfile() ?? "").trim().toLowerCase();
 
 export const WORKSPACE_SUITE_COMPILED_IN: boolean =
-  COMPILE_TIME_FDBASE_PROFILE !== "base" && COMPILE_TIME_FDBASE_PROFILE !== "fde";
+  COMPILE_TIME_FDBASE_PROFILE !== "minimal" &&
+  COMPILE_TIME_FDBASE_PROFILE !== "base" &&
+  COMPILE_TIME_FDBASE_PROFILE !== "fde";
 
 export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
@@ -491,7 +493,7 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "外部云盘与同步冲突",
         icon: "cloud",
         extensionSlug: "mod-cloud-assets",
-        extensionAliases: ["ext-cloud-assets", "cloud-assets", "cloudassets"],
+        extensionAliases: ["ext-cloud-assets", "ext-cloudassets", "cloud-assets", "cloudassets"],
         renderTier: "builtin",
         lazyComponent: SpacesCloudTab,
         render: (payload) =>
@@ -510,7 +512,7 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "外部知识库连接器",
         icon: "plug-zap",
         extensionSlug: "kb-connectors",
-        extensionAliases: ["ext-kb-connectors", "kbconnectors"],
+        extensionAliases: ["ext-kb-connectors", "mod-kb-connectors", "kbconnectors"],
         renderTier: "builtin",
         lazyComponent: SpacesConnectorsTab,
         render: (payload) =>
@@ -713,7 +715,13 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         icon: "blocks",
         iconComponent: Blocks,
         extensionSlug: "mod-dev-studio",
-        extensionAliases: ["ext-dev-studio", "dev-studio", "dev_studio", "devstudio"],
+        extensionAliases: [
+          "ext-dev-studio",
+          "ext-devstudio",
+          "dev-studio",
+          "dev_studio",
+          "devstudio",
+        ],
         renderTier: "builtin",
       });
       ctx.registerSlot({
@@ -727,7 +735,13 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         uriKinds: ["app"],
         uriProviders: ["devstudio", "apps", "ext:dev-studio"],
         extensionSlug: "mod-dev-studio",
-        extensionAliases: ["ext-dev-studio", "dev-studio", "dev_studio", "devstudio"],
+        extensionAliases: [
+          "ext-dev-studio",
+          "ext-devstudio",
+          "dev-studio",
+          "dev_studio",
+          "devstudio",
+        ],
         showHeaderSpaceContext: true,
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",

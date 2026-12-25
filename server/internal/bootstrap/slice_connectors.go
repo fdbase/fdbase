@@ -43,7 +43,8 @@ func sliceConnectors() BuiltinSlice {
 				ServiceConfig: connectors.ServiceConfig{
 					Pool: pool, DirectPool: directPool, Vault: st.Vault, EventBus: st.EventBus,
 					Approvals: appVerifier, Wire: wireDisp, JobPool: st.JobPool,
-					NetsecPolicy: netsec.Policy{AllowPrivateLAN: st.Cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedPorts, DisableProxy: true},
+					NetsecPolicy:  netsec.Policy{AllowPrivateLAN: st.Cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedPorts, DisableProxy: true},
+					EnableMockERP: st.Cfg.ConnectorsEnableMockERP,
 				},
 				MountHTTP: func(s *extruntime.Scope, svc *connectors.Service) error {
 					RegisterSpaceInUseGuardInScope(s, st.Store, connectors.ModuleSlug, svc.HasSpaceConnectorSources)

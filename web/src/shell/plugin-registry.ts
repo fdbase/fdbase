@@ -366,6 +366,9 @@ const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>(STANDARD_UI_SLOTS);
  */
 const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   ...[
+    "conversations",
+    "channels",
+    "kb-connectors",
     "projects",
     "meetings",
     "calendar",
@@ -381,10 +384,15 @@ const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   "automations",
   "dev_studio",
   "devstudio",
+  "ext-devstudio",
   "agent_rooms",
+  "agentrooms",
+  "ext-agentrooms",
   "ext-git",
   "gitkb",
   "cloudassets",
+  "ext-cloudassets",
+  "kbconnectors",
   "rag_pgvector",
 ]);
 
@@ -1156,6 +1164,15 @@ export class ShellPluginRegistry {
       }
       if (hasExplicitTrueCap) return true;
       if (!this.manifestLoaded) return true;
+      const profileNavKey = inferProfileNavKeyFromExtension(slug, aliases);
+      const profileAllowed = isNavAllowedByDataProfile(
+        this.profile,
+        profileNavKey,
+        exts,
+        slug,
+        aliases,
+      );
+      if (profileAllowed === false) return false;
       const isOptional = matchesSet(OPTIONAL_BACKEND_MODULE_SLUGS, slug, aliases);
       if (this.manifestHasExtensionsList && (this.profile === "minimal" || isOptional)) {
         return matchesSet(exts, slug, aliases);

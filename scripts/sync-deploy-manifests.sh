@@ -345,7 +345,11 @@ if "runtime-slim" not in stages or "runtime-full" not in stages:
     errors.append(f"Dockerfile must define both runtime-slim and runtime-full stages (found: {stages})")
 elif stages[-1] != "runtime-full":
     errors.append(f"Dockerfile final (default) stage must be runtime-full (found: {stages[-1]})")
+if "web-builder-slim" not in stages:
+    errors.append(f"Dockerfile must define web-builder-slim stage for slim VITE_FDBASE_PROFILE=fde builds (found: {stages})")
 for tok in (
+    "ARG VITE_FDBASE_PROFILE=fde",
+    "COPY --from=web-builder-slim /app/web/dist /app/web/dist",
     "debian:bookworm-slim AS runtime-slim",
     "node:22-bookworm-slim AS runtime-full",
     "/usr/local/bin/fdbased --init-dirs",
