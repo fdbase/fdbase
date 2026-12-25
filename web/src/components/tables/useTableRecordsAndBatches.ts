@@ -16,6 +16,7 @@ import {
   type CommittedBatchInfo,
 } from "./table-diff-utils";
 import { coerceInputValue, isFormulaField } from "./table-format";
+import { useTableAiColumnFill } from "./useTableAiColumnFill";
 
 export interface PendingApprovalNotice {
   approvalId?: string;
@@ -45,25 +46,26 @@ interface UseTableRecordsAndBatchesArgs {
   t: ReturnType<typeof useI18n>["t"];
 }
 
-export function useTableRecordsAndBatches({
-  selectedTableId,
-  tableDetail,
-  fields,
-  visibleFields,
-  setRecords,
-  displayRecords,
-  setDeepLinkedRecord,
-  setDetailRecordId,
-  setDetailError,
-  setTotalRecords,
-  selectedRowIds,
-  setSelectedRowIds,
-  setLastCommittedBatch,
-  recordVersionsRef,
-  setError,
-  loadSelectedTableData,
-  t,
-}: UseTableRecordsAndBatchesArgs) {
+export function useTableRecordsAndBatches(args: UseTableRecordsAndBatchesArgs) {
+  const {
+    selectedTableId,
+    tableDetail,
+    fields,
+    visibleFields,
+    setRecords,
+    displayRecords,
+    setDeepLinkedRecord,
+    setDetailRecordId,
+    setDetailError,
+    setTotalRecords,
+    selectedRowIds,
+    setSelectedRowIds,
+    setLastCommittedBatch,
+    recordVersionsRef,
+    setError,
+    loadSelectedTableData,
+    t,
+  } = args;
   const recordPatchQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
@@ -83,12 +85,7 @@ export function useTableRecordsAndBatches({
     const approvalId = err instanceof ApprovalRequiredError ? err.approvalId : undefined;
     const batchId = err instanceof ApprovalRequiredError ? err.batchId : undefined;
     const lockedFields = err instanceof ApprovalRequiredError ? [...err.lockedFields] : [];
-    setPendingApprovalNotice({
-      approvalId,
-      batchId,
-      lockedFields,
-      message: err.message,
-    });
+    setPendingApprovalNotice({ approvalId, batchId, lockedFields, message: err.message });
     toneToast.info(
       approvalId
         ? t("tables.approval.queuedWithId", { id: approvalId })
@@ -220,11 +217,7 @@ export function useTableRecordsAndBatches({
     });
   }
 
-  async function commitInlineCellValue(
-    record: TableRecord,
-    field: TableField,
-    nextValue: unknown,
-  ): Promise<boolean> {
+  async function commitInlineCellValue(record: TableRecord, field: TableField, nextValue: unknown) {
     return commitCellPatch(record, field.field_key, nextValue, { silentToast: true });
   }
 
@@ -250,7 +243,7 @@ export function useTableRecordsAndBatches({
     record: TableRecord,
     field: TableField,
     nextValues: string[],
-  ): Promise<boolean> {
+  ) {
     return commitCellPatch(record, field.field_key, nextValues, { silentToast: true });
   }
 
@@ -459,14 +452,19 @@ export function useTableRecordsAndBatches({
   function handleExportSelectedCsv() {
     const selectedRecords = displayRecords.filter((r) => selectedRowIds.has(r.id));
     if (selectedRecords.length === 0) return;
-    const csv = buildCsvFromRecords(visibleFields, selectedRecords);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(
+      new Blob([buildCsvFromRecords(visibleFields, selectedRecords)], {
+        type: "text/csv;charset=utf-8;",
+      }),
+    );
     triggerUrlDownload(url, `${tableDetail?.slug || "table"}-selected.csv`);
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
+  const aiFill = useTableAiColumnFill({ ...args, handleApprovalRequired });
+
   return {
+    aiFill,
     savingCellKey,
     savingDetail,
     deletingDetail,
@@ -478,6 +476,7 @@ export function useTableRecordsAndBatches({
     bulkDeleting,
     pendingApprovalNotice,
     dismissPendingApprovalNotice: () => setPendingApprovalNotice(null),
+    handleApprovalRequired,
     handleQuickAddRow,
     commitInlineCell,
     commitInlineCellValue,

@@ -2,11 +2,14 @@ import {
   ArrowDownAZ,
   ArrowUpAZ,
   Copy,
+  Cpu,
   Eye,
   EyeOff,
   Link2,
   Pencil,
+  Play,
   Sigma,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -81,6 +84,7 @@ export interface TablesVTableOverlaysProps {
   onHideField?: (fieldKey: string) => void;
   onEditField: (field: TableField) => void;
   onDeleteField: (field: TableField) => void;
+  onRunAiColumn?: (field: TableField, mode: "all" | "empty_only") => Promise<void> | void;
   onCommitCell: (
     record: TableRecord,
     field: TableField,
@@ -118,6 +122,7 @@ export function TablesVTableOverlays({
   onHideField,
   onEditField,
   onDeleteField,
+  onRunAiColumn,
   onCommitCell,
   onCommitCellValue,
   onCommitMultiSelect,
@@ -313,6 +318,46 @@ export function TablesVTableOverlays({
                   />
                   {t("tables.ext.sortDesc")}
                 </ToneButton>
+                {contextMenu.field.type === "ai" && onRunAiColumn && (
+                  <div className="border-t border-[var(--tone-border-subtle)] pt-1">
+                    <div className="flex items-center gap-1 px-2 py-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-info-ink)]">
+                      <Cpu className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                      {t("tables.aiFill.sectionHeader")}
+                    </div>
+                    <ToneButton
+                      variant="ghost"
+                      size="xs"
+                      className="w-full justify-start gap-2"
+                      onClick={() => {
+                        void onRunAiColumn(contextMenu.field, "all");
+                        setContextMenu(null);
+                      }}
+                    >
+                      <Play
+                        className="h-3.5 w-3.5 text-[var(--tone-info-ink)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {t("tables.aiFill.runAllRows")}
+                    </ToneButton>
+                    <ToneButton
+                      variant="ghost"
+                      size="xs"
+                      className="w-full justify-start gap-2"
+                      onClick={() => {
+                        void onRunAiColumn(contextMenu.field, "empty_only");
+                        setContextMenu(null);
+                      }}
+                    >
+                      <Sparkles
+                        className="h-3.5 w-3.5 text-[var(--tone-info-ink)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                      {t("tables.aiFill.fillEmptyRows")}
+                    </ToneButton>
+                  </div>
+                )}
                 {onChangeColumnSummary && (
                   <div className="border-t border-[var(--tone-border-subtle)] pt-1">
                     <div className="flex items-center gap-1 px-2 py-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">

@@ -79,6 +79,8 @@ export interface TablesRecordDrawerProps {
   onDuplicateRecord?: (record: TableRecord) => void | Promise<void>;
   onUndoBatch?: (batchId: string) => Promise<boolean | void>;
   onAskAiRecord?: (record: TableRecord) => void;
+  onRunAiCell?: (record: TableRecord, field: TableField) => Promise<void>;
+  aiRunningCells?: ReadonlySet<string>;
   onOpenCollabRecord?: (record: TableRecord) => void;
   onNavigateUri?: FdbNavigateHandler;
   onOpenSourceInspector: (params: {
@@ -122,6 +124,8 @@ export function TablesRecordDrawer({
   onDuplicateRecord,
   onUndoBatch,
   onAskAiRecord,
+  onRunAiCell,
+  aiRunningCells,
   onOpenCollabRecord,
   onNavigateUri,
   onOpenSourceInspector,
@@ -152,6 +156,34 @@ export function TablesRecordDrawer({
   const [commentBody, setCommentBody] = useState("");
   const [postingComment, setPostingComment] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [provenanceByKey, setProvenanceByKey] = useState<{
+    key: string;
+    cells: Record<string, CellSource>;
+  }>({ key: "", cells: {} });
+
+  const hasAiFields = useMemo(() => fields.some((f) => f.type === "ai"), [fields]);
+  const provenanceCells = useMemo(
+    () => (provenanceByKey.key === recordKey ? provenanceByKey.cells : {}),
+    [provenanceByKey, recordKey],
+  );
+
+  useEffect(() => {
+    if (!open || !record || !tableId || !hasAiFields) return;
+    let active = true;
+    const controller = new AbortController();
+    apiData
+      .getTableRecordProvenance(tableId, record.id, { signal: controller.signal })
+      .then((res) => {
+        if (active && res?.cells) {
+          setProvenanceByKey({ key: recordKey, cells: res.cells });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [hasAiFields, open, record, recordKey, tableId]);
 
   const recordUri = useMemo(() => {
     if (!record || !spaceSlug || !tableId) return "";
@@ -757,6 +789,25 @@ export function TablesRecordDrawer({
                           size="sm"
                           onChange={(next) => updateFieldDraft(field.field_key, next)}
                           onEnterSubmit={handleSave}
+                          aiRunning={Boolean(
+                            aiRunningCells?.has(`${record.id}:${field.field_key}`),
+                          )}
+                          aiProvenance={provenanceCells[field.field_key]}
+                          onRunAiCell={
+                            field.type === "ai" && onRunAiCell
+                              ? () => onRunAiCell(record, field)
+                              : undefined
+                          }
+                          onInspectSource={(src) =>
+                            onOpenSourceInspector({
+                              rowLabel: `#${record.auto_number}`,
+                              fieldName: field.name,
+                              displayValue,
+                              source: src,
+                              anomalyLevel: anomaly.level,
+                              anomalyReason: anomaly.reason,
+                            })
+                          }
                           onNavigateRecord={
                             onNavigateUri && spaceSlug
                               ? (targetTblId, targetRecId) =>

@@ -42,6 +42,7 @@ type Handler struct {
 	KBVFS             contracts.KBVFSBridge
 	KBSearch          contracts.KBSearchBridge
 	PublicFormLimiter *publicFormRateLimiter
+	AIExecutor        coretables.AIFieldExecutor
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -49,6 +50,7 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerTableRoutes(api)
 	h.registerAIRoutes(api)
+	h.registerAIColumnRoutes(api)
 	h.registerRealtimeAndAdminRoutes(api)
 	h.registerPublicFormAdminRoutes(api)
 }

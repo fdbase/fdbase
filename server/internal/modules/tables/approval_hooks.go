@@ -701,7 +701,12 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 	approvedCtx := WithApprovedExecution(WithSystemGovernanceBypass(ctx), evt.ApprovalID)
 
 	enq := h.store.resolveWritebackEnqueuer()
-	needsWriteback := schema.Table.BackingMode == BackingModeExternalProjection && enq != nil
+	isExternalProjection := schema.Table.BackingMode == BackingModeExternalProjection
+	var spaceSlug, connectorSlug string
+	if isExternalProjection {
+		spaceSlug = h.store.resolveSpaceSlug(ctx, schema.Table.SpaceID, "")
+		connectorSlug = resolveExternalConnectorSlug(ctx, schema, p)
+	}
 
 	tx, err := h.store.pooled.Begin(approvedCtx)
 	if err != nil {
@@ -727,7 +732,16 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 		&rowsRaw, &propRaw, &createdBy, &staged.CreatedAt, &staged.ExpiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Idempotent no-op: already committed and consumed by another delivery.
+		_ = tx.Rollback(approvedCtx)
+		// Staged batch was already atomically committed and consumed. If an outbox writeback
+		// for this idempotency_key is still pending (e.g. retry after transient writeback error),
+		// eagerly dispatch ONLY the outbox item without re-applying any local mutation!
+		if isExternalProjection && enq != nil {
+			dispatcher := NewWritebackOutboxDispatcher(h.store, WritebackOutboxDispatcherOptions{})
+			if _, wbErr := dispatcher.DispatchByIdempotencyKey(ctx, batchID, true); wbErr != nil {
+				return wbErr
+			}
+		}
 		return nil
 	}
 	if err != nil {
@@ -738,17 +752,17 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 	_ = json.Unmarshal(propRaw, &staged.Proposal)
 
 	var (
-		recordIDs    []string
-		recalcIDs    []string
-		deletedRecs  []Record
-		notifyEnv    RealtimeEnvelope
-		didLocalMut  bool
-		wbOp         = "table_batch_upsert"
+		recordIDs   []string
+		recalcIDs   []string
+		deletedRecs []Record
+		notifyEnv   RealtimeEnvelope
+		didLocalMut bool
+		wbOp        = "table_batch_upsert"
 	)
 
 	if extractMode == extractModeApprovalCommittedWritebck {
-		// Previous attempt committed local DB data atomically, then failed before writeback cleanup.
-		// Reuse recorded IDs and retry ONLY writeback without duplicating local mutations.
+		// Backward-compatibility recovery for pre-Wave-2 marker rows: migrate into transactional
+		// outbox + delete staged marker atomically without duplicating local mutations.
 		for _, pr := range staged.Proposal.Rows {
 			if pr.RecordID != "" {
 				recordIDs = append(recordIDs, pr.RecordID)
@@ -759,7 +773,42 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 		} else if p.Operation == "undo" {
 			wbOp = "table_batch_undo"
 		}
-		_ = tx.Rollback(approvedCtx)
+		if isExternalProjection {
+			if _, oErr := enqueueWritebackOutboxTx(approvedCtx, tx, WritebackOutboxInsertInput{
+				TableID:        schema.Table.ID,
+				BatchID:        batchID,
+				ConnectorSlug:  connectorSlug,
+				IdempotencyKey: batchID,
+				Envelope: WritebackOutboxPayload{
+					OrgID:         schema.Table.OrgID,
+					SpaceID:       schema.Table.SpaceID,
+					SpaceSlug:     spaceSlug,
+					ConnectorSlug: connectorSlug,
+					Operation:     wbOp,
+					ApprovalID:    evt.ApprovalID,
+					ActionID:      ApprovalKindTableMutation,
+					ActorID:       commitActor.ID,
+					Payload: map[string]any{
+						"table_id":   schema.Table.ID,
+						"table_slug": schema.Table.Slug,
+						"batch_id":   batchID,
+						"record_ids": recordIDs,
+						"rows":       staged.Rows,
+					},
+				},
+			}); oErr != nil {
+				return oErr
+			}
+		}
+		if _, err := tx.Exec(approvedCtx, `
+			DELETE FROM table_staged_batches
+			WHERE id = $1::uuid AND table_id = $2::uuid
+		`, batchID, tableID); err != nil {
+			return mapPGError(err)
+		}
+		if err := tx.Commit(approvedCtx); err != nil {
+			return fmt.Errorf("commit legacy writeback outbox migration tx: %w", err)
+		}
 	} else {
 		switch strings.ToLower(strings.TrimSpace(p.Operation)) {
 		case "delete":
@@ -839,31 +888,40 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 			}
 		}
 
-		// Atomically mark consumed (or delete if no writeback needed) inside the SAME transaction!
-		if needsWriteback {
-			markerProp := BatchProposal{
-				ProposalID: batchID,
-				TableID:    schema.Table.ID,
-				Rows:       make([]ProposedRow, 0, len(recordIDs)),
+		// Atomic Transactional Outbox: persist local data + mark staged batch consumed + insert
+		// durable idempotent row into `table_writeback_outbox` inside the EXACT SAME PG transaction!
+		if isExternalProjection {
+			if _, oErr := enqueueWritebackOutboxTx(approvedCtx, tx, WritebackOutboxInsertInput{
+				TableID:        schema.Table.ID,
+				BatchID:        batchID,
+				ConnectorSlug:  connectorSlug,
+				IdempotencyKey: batchID,
+				Envelope: WritebackOutboxPayload{
+					OrgID:         schema.Table.OrgID,
+					SpaceID:       schema.Table.SpaceID,
+					SpaceSlug:     spaceSlug,
+					ConnectorSlug: connectorSlug,
+					Operation:     wbOp,
+					ApprovalID:    evt.ApprovalID,
+					ActionID:      ApprovalKindTableMutation,
+					ActorID:       commitActor.ID,
+					Payload: map[string]any{
+						"table_id":   schema.Table.ID,
+						"table_slug": schema.Table.Slug,
+						"batch_id":   batchID,
+						"record_ids": recordIDs,
+						"rows":       staged.Rows,
+					},
+				},
+			}); oErr != nil {
+				return oErr
 			}
-			for i, rid := range recordIDs {
-				markerProp.Rows = append(markerProp.Rows, ProposedRow{RowIndex: i, RecordID: rid})
-			}
-			markerJSON, _ := json.Marshal(markerProp)
-			if _, err := tx.Exec(approvedCtx, `
-				UPDATE table_staged_batches
-				SET extract_mode = $1, proposal_json = $2::jsonb
-				WHERE id = $3::uuid AND table_id = $4::uuid
-			`, extractModeApprovalCommittedWritebck, markerJSON, batchID, tableID); err != nil {
-				return mapPGError(err)
-			}
-		} else {
-			if _, err := tx.Exec(approvedCtx, `
-				DELETE FROM table_staged_batches
-				WHERE id = $1::uuid AND table_id = $2::uuid
-			`, batchID, tableID); err != nil {
-				return mapPGError(err)
-			}
+		}
+		if _, err := tx.Exec(approvedCtx, `
+			DELETE FROM table_staged_batches
+			WHERE id = $1::uuid AND table_id = $2::uuid
+		`, batchID, tableID); err != nil {
+			return mapPGError(err)
 		}
 
 		if err := tx.Commit(approvedCtx); err != nil {
@@ -889,31 +947,14 @@ func (h *TableApprovalHook) applyApprovedBatchAtomically(
 		}
 	}
 
-	if needsWriteback {
-		spaceSlug := h.store.resolveSpaceSlug(ctx, schema.Table.SpaceID, "")
-		connectorSlug := resolveExternalConnectorSlug(ctx, schema, p)
-		_, wbErr := enq.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
-			OrgID:          schema.Table.OrgID,
-			SpaceID:        schema.Table.SpaceID,
-			SpaceSlug:      spaceSlug,
-			ConnectorSlug:  connectorSlug,
-			IdempotencyKey: batchID,
-			Operation:      wbOp,
-			ApprovalID:     evt.ApprovalID,
-			ActionID:       ApprovalKindTableMutation,
-			ActorID:        commitActor.ID,
-			Payload: map[string]any{
-				"table_id":   schema.Table.ID,
-				"table_slug": schema.Table.Slug,
-				"batch_id":   batchID,
-				"record_ids": recordIDs,
-				"rows":       staged.Rows,
-			},
-		})
-		if wbErr != nil {
+	if isExternalProjection && enq != nil {
+		// Best-effort immediate dispatch of the durably committed outbox item; on transient failure
+		// the item stays safely persisted in `table_writeback_outbox` for WritebackOutboxDispatcher
+		// exponential-backoff retry (or explicit OnApprovalDecided retry) with zero duplicate writes.
+		dispatcher := NewWritebackOutboxDispatcher(h.store, WritebackOutboxDispatcherOptions{})
+		if _, wbErr := dispatcher.DispatchByIdempotencyKey(ctx, batchID, true); wbErr != nil {
 			return wbErr
 		}
-		_, _ = h.store.DeleteStagedBatch(ctx, tableID, batchID)
 	}
 	return nil
 }

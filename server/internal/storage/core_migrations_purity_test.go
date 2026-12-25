@@ -99,6 +99,8 @@ var forbiddenCoreL3Tables = []string{
 	"table_field_deps",
 	"table_calc_jobs",
 	"table_public_forms",
+	"table_search_index",
+	"table_writeback_outbox",
 	// ontology (4)
 	"ontology_schemas",
 	"ontology_deployments",

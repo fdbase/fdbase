@@ -175,6 +175,8 @@ var knownDomainTables = map[string]string{
 	"table_field_deps":       "internal/modules/tables",
 	"table_calc_jobs":        "internal/modules/tables",
 	"table_public_forms":     "internal/modules/tables",
+	"table_search_index":     "internal/modules/tables",
+	"table_writeback_outbox": "internal/modules/tables",
 
 	// Module: conversations (agent_runs is owned by core Agent Execution Kernel internal/runtime/agent)
 	"conversations":             "internal/modules/conversations",

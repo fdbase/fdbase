@@ -518,6 +518,9 @@ export const apiGovOps = {
       space_slug?: string;
       space_name?: string;
       route_hint?: string;
+      score?: number;
+      match_snippet?: string;
+      match_kind?: string;
       meta?: Record<string, unknown>;
     }>;
     counts: Record<string, number>;
@@ -533,6 +536,9 @@ export const apiGovOps = {
         space_slug?: string;
         space_name?: string;
         route_hint?: string;
+        score?: number;
+        match_snippet?: string;
+        match_kind?: string;
         meta?: Record<string, unknown>;
       }>;
       counts?: Record<string, number>;

@@ -4,7 +4,16 @@ import type {
   ListTableConstructorOptions,
   TYPES as VTableTypes,
 } from "@visactor/vtable";
-import { AlertTriangle, Eye, Layers, LocateFixed, Pencil, Plus, Table2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Eye,
+  Layers,
+  LocateFixed,
+  Pencil,
+  Plus,
+  Sparkles,
+  Table2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
@@ -29,6 +38,7 @@ import {
   serializeCellsToTsv,
 } from "@/lib/tables-ux";
 import type { CellSource, TableField, TableFieldType, TableRecord } from "@/types";
+import { formatHybridSearchScore, resolveAiSelectionTargets } from "./table-ai-fill-utils";
 import {
   formatCellValue,
   isRelationField,
@@ -44,7 +54,9 @@ import {
 } from "./table-grid-utils";
 import type { ActiveCellDraft, TableCollaboratorPresence } from "./table-realtime-utils";
 import { isAttachmentField, isUserField } from "./table-rich-fields";
+import { TablesAiSelectionBar } from "./TablesAiSelectionBar";
 import { TablesGrid } from "./TablesGrid";
+import { TablesPresenceOverlay, useVTablePresenceOverlay } from "./TablesPresenceOverlay";
 import {
   TablesVTableOverlays,
   clampFixedOverlayCoords,
@@ -149,6 +161,14 @@ export interface TablesVTableGridProps {
     cell: { recordId: string; fieldKey: string; editing?: boolean } | null,
   ) => void;
   onActiveDraftChange?: (draft: ActiveCellDraft | null) => void;
+  aiRunningCells?: ReadonlySet<string>;
+  onRunAiColumn?: (field: TableField, mode: "all" | "empty_only") => Promise<void>;
+  onRunAiSelection?: (
+    recordIds: string[],
+    fieldKeys: string[],
+    promptOverride?: string,
+  ) => Promise<void>;
+  onRunAiCell?: (record: TableRecord, field: TableField) => Promise<void>;
 }
 
 interface FocusedCanvasCell {
@@ -209,6 +229,10 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     onQuickAddRow,
     onFocusedCellChange,
     onActiveDraftChange,
+    aiRunningCells,
+    onRunAiColumn,
+    onRunAiSelection,
+    onRunAiCell,
   } = props;
 
   const { locale, t } = useI18n();
@@ -252,8 +276,9 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
   }, [canvasSupported, preferClassicGrid]);
 
   const flatRows = useMemo(
-    () => buildVTableFlatRows(records, fields, locale, groupByField, selectedRowIds),
-    [fields, groupByField, locale, records, selectedRowIds],
+    () =>
+      buildVTableFlatRows(records, fields, locale, groupByField, selectedRowIds, aiRunningCells),
+    [aiRunningCells, fields, groupByField, locale, records, selectedRowIds],
   );
 
   const summaryRow = useMemo(
@@ -382,6 +407,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     palette,
     locale,
     peers,
+    aiRunningCells,
     groupByField,
     hasMoreRecords,
     loadingMore,
@@ -407,6 +433,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
       palette,
       locale,
       peers,
+      aiRunningCells,
       groupByField,
       hasMoreRecords,
       loadingMore,
@@ -478,6 +505,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
             const rec = rawRec?.__recordId ? snap.recordById.get(rawRec.__recordId) : undefined;
             if (!rec) return {};
             const activePeer = resolvePeerForCell(snap.peers, rec.id, field.field_key);
+            const isAiRunning = Boolean(snap.aiRunningCells?.has(`${rec.id}:${field.field_key}`));
             return resolveVTableCellStyle({
               record: rec,
               field,
@@ -486,12 +514,26 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
               palette: snap.palette,
               locale: snap.locale === "zh-CN" ? "zh-CN" : "en",
               activePeer,
+              isAiRunning,
             });
           },
         };
       }),
     ];
   }, []);
+
+  const { boxes: presenceBoxes, schedule: schedulePresenceOverlayUpdate } =
+    useVTablePresenceOverlay({
+      vtableRef,
+      containerRef,
+      peers,
+      records,
+      fields,
+      columnWidths,
+      colOffset: DATA_COL_OFFSET,
+      headerHeight: 40,
+      fallbackHeight: computedCanvasHeight,
+    });
 
   const hasFields = fields.length > 0;
   const groupByKey = groupByField?.field_key ?? "";
@@ -555,6 +597,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         if (field && latestRef.current.onChangeColumnWidth) {
           latestRef.current.onChangeColumnWidth(field.field_key, Math.round(ev.width));
         }
+        schedulePresenceOverlayUpdate();
       });
 
       instance.on(
@@ -700,6 +743,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           scrollHeight?: number;
           scrollRatioY?: number;
         }) => {
+          schedulePresenceOverlayUpdate();
           if (ev.scrollDirection !== "vertical") return;
           const cur = latestRef.current;
           if (!cur.hasMoreRecords || cur.loadingMore || !cur.onLoadMore) return;
@@ -746,7 +790,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     }
   }, [resetScrollKey, rowsForTable, summaryRow]);
 
-  // Effect 3: Incremental columns / sort indicator / widths / frozen col sync
+  // Effect 3: Incremental columns / sort indicator / widths / frozen col sync (NEVER triggered by peer cursor moves!)
   useEffect(() => {
     const inst = vtableRef.current;
     if (!inst || fields.length === 0) return;
@@ -756,13 +800,13 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
       freezePrimary ? Math.min(DATA_COL_OFFSET + 1, cols.length) : DATA_COL_OFFSET,
     );
   }, [
+    aiRunningCells,
     buildColumns,
     columnWidths,
     conditionalRules,
     fields,
     freezePrimary,
     locale,
-    peers,
     sortState,
   ]);
 
@@ -874,6 +918,17 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     [floatingEditor, focusedCell, onPasteMatrix],
   );
 
+  const aiSelectionResolution = useMemo(
+    () =>
+      resolveAiSelectionTargets({
+        fields,
+        records,
+        selectionRange,
+        selectedRowIds,
+      }),
+    [fields, records, selectedRowIds, selectionRange],
+  );
+
   if (!canvasSupported || preferClassicGrid || records.length === 0) {
     return (
       <div className="min-w-0 max-w-full">
@@ -912,6 +967,12 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
   const focusedPeer = focusedCell
     ? resolvePeerForCell(peers, focusedCell.record.id, focusedCell.field.field_key)
     : null;
+  const focusedScoreLabel = focusedCell
+    ? formatHybridSearchScore(focusedCell.record.search_score)
+    : null;
+  const focusedAiRunning = focusedCell
+    ? Boolean(aiRunningCells?.has(`${focusedCell.record.id}:${focusedCell.field.field_key}`))
+    : false;
 
   return (
     <div
@@ -951,6 +1012,28 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
                 <ToneBadge tone="info" size="sm">
                   {t("tables.vtable.peerEditingBadge", { name: focusedPeer.display_name })}
                 </ToneBadge>
+              )}
+              {focusedScoreLabel && (
+                <ToneBadge tone="neutral" size="sm" className="tone-tabular">
+                  {t("tables.search.relevanceBadge", { score: focusedScoreLabel })}
+                </ToneBadge>
+              )}
+              {focusedCell.field.type === "ai" && onRunAiCell && !focusedCell.record.locked && (
+                <ToneButton
+                  variant="secondary"
+                  size="xs"
+                  loading={focusedAiRunning}
+                  disabled={focusedAiRunning}
+                  onClick={() => void onRunAiCell(focusedCell.record, focusedCell.field)}
+                  className="h-6 gap-1 px-1.5"
+                >
+                  <Sparkles
+                    className="h-3 w-3"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("tables.aiFill.recalcCell")}
+                </ToneButton>
               )}
               <ToneButton
                 variant="ghost"
@@ -1040,6 +1123,19 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         </div>
       </div>
 
+      {/* Selection-to-Compute AI Fill Floating Bar */}
+      {onRunAiSelection &&
+        (aiSelectionResolution.canRunAiFill || (aiRunningCells?.size ?? 0) > 0) && (
+          <div className="border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/60 px-3 py-1.5">
+            <TablesAiSelectionBar
+              resolution={aiSelectionResolution}
+              runningCount={aiRunningCells?.size ?? 0}
+              onRunSelection={onRunAiSelection}
+              onDismiss={() => setSelectionRange(null)}
+            />
+          </div>
+        )}
+
       {/* VisActor VTable 60fps Canvas Viewport */}
       <div className="relative w-full">
         <div
@@ -1048,6 +1144,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           style={{ height: `${computedCanvasHeight}px` }}
           className="w-full"
         />
+        <TablesPresenceOverlay boxes={presenceBoxes} />
       </div>
 
       <TablesVTableOverlays
@@ -1065,6 +1162,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         onHideField={onHideField}
         onEditField={onEditField}
         onDeleteField={onDeleteField}
+        onRunAiColumn={onRunAiColumn}
         onCommitCell={onCommitCell}
         onCommitCellValue={onCommitCellValue}
         onCommitMultiSelect={onCommitMultiSelect}

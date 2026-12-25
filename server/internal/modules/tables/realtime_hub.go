@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/pkg/extsdk/policy"
 )
 
@@ -64,6 +63,7 @@ type RealtimeEnvelope struct {
 	ActorID       string         `json:"actor_id,omitempty"`
 	ActorName     string         `json:"actor_name,omitempty"`
 	BatchID       string         `json:"batch_id,omitempty"`
+	PointerOnly   bool           `json:"pointer_only,omitempty"`
 	Presence      *PresenceState `json:"presence,omitempty"`
 }
 
@@ -124,47 +124,48 @@ func stripSensitiveFieldsFromNotifyEnvelope(fields []Field, env RealtimeEnvelope
 	return env
 }
 
-// BuildSafeNotifyPayload enforces the < 4 KB pg_notify discipline and > 20 rows batch_invalidation collapse.
+// BuildSafeNotifyPayload upgrades every cross-node PG17 pg_notify payload to a zero-plaintext
+// pointer envelope (`pointer_only: true`, zero ChangedFields/Computed) strictly < 4 KB, collapsing
+// > 20 affected rows into batch_invalidation.
 func BuildSafeNotifyPayload(env RealtimeEnvelope) ([]byte, RealtimeEnvelope) {
 	norm := env
+	if norm.Op == RealtimeOpPresence {
+		norm.ChangedFields = nil
+		norm.Computed = nil
+		raw, _ := json.Marshal(norm)
+		return raw, norm
+	}
 	if len(norm.ChangedKeys) == 0 && len(norm.ChangedFields) > 0 {
 		norm.ChangedKeys = collectSortedMapKeys(norm.ChangedFields)
 	}
+	// Hard zero-trust invariant: business field plaintext NEVER crosses PG17 pg_notify!
+	norm.ChangedFields = nil
+	norm.Computed = nil
+	norm.PointerOnly = true
+
 	if len(norm.RowIDs) > MaxNotifyRowIDs {
 		norm.Op = RealtimeOpBatchInvalidation
 		norm.RecordID = ""
 		norm.RowIDs = nil
 		norm.ChangedKeys = nil
-		norm.ChangedFields = nil
-		norm.Computed = nil
 	}
 	raw, _ := json.Marshal(norm)
 	if len(raw) <= MaxNotifyPayloadBytes {
 		return raw, norm
 	}
-
-	// Step 1: drop computed snapshot first while retaining changed_fields.
-	norm.Computed = nil
+	norm.ChangedKeys = nil
 	raw, _ = json.Marshal(norm)
 	if len(raw) <= MaxNotifyPayloadBytes {
 		return raw, norm
 	}
-
-	// Step 2: drop changed_fields payload (clients re-fetch affected row IDs via changed_keys pointer).
-	norm.ChangedFields = nil
-	raw, _ = json.Marshal(norm)
-	if len(raw) <= MaxNotifyPayloadBytes {
-		return raw, norm
-	}
-
-	// Step 3: collapse to minimal batch_invalidation envelope guaranteed < 4 KB.
 	norm = RealtimeEnvelope{
-		EventID: norm.EventID,
-		TableID: norm.TableID,
-		Rev:     norm.Rev,
-		Op:      RealtimeOpBatchInvalidation,
-		ActorID: norm.ActorID,
-		BatchID: norm.BatchID,
+		EventID:     norm.EventID,
+		TableID:     norm.TableID,
+		Rev:         norm.Rev,
+		Op:          RealtimeOpBatchInvalidation,
+		ActorID:     norm.ActorID,
+		BatchID:     norm.BatchID,
+		PointerOnly: true,
 	}
 	raw, _ = json.Marshal(norm)
 	return raw, norm
@@ -187,11 +188,18 @@ type RealtimeHub struct {
 	presenceTTL time.Duration
 	nowFn       func() time.Time
 
-	dedupMu   sync.Mutex
-	seenOrder []string
-	seenSet   map[string]struct{}
+	dedupMu    sync.Mutex
+	seenOrder  []string
+	seenSet    map[string]struct{}
+	localOrder []string
+	localHint  map[string]localNotifyHint
 
 	listening atomic.Bool
+}
+
+type localNotifyHint struct {
+	changedFields map[string]any
+	computed      map[string]any
 }
 
 // NewRealtimeHub creates an in-memory RealtimeHub with default 30s Presence TTL.
@@ -467,6 +475,40 @@ func (h *RealtimeHub) markSeenEventID(eventID string) bool {
 	return false
 }
 
+func (h *RealtimeHub) stashLocalHint(eventID string, changedFields, computed map[string]any) {
+	if h == nil || strings.TrimSpace(eventID) == "" || (len(changedFields) == 0 && len(computed) == 0) {
+		return
+	}
+	h.dedupMu.Lock()
+	defer h.dedupMu.Unlock()
+	if h.localHint == nil {
+		h.localHint = make(map[string]localNotifyHint, 64)
+	}
+	if len(h.localOrder) >= 256 {
+		evict := h.localOrder[0]
+		h.localOrder = h.localOrder[1:]
+		delete(h.localHint, evict)
+	}
+	h.localOrder = append(h.localOrder, eventID)
+	h.localHint[eventID] = localNotifyHint{
+		changedFields: cloneMap(changedFields),
+		computed:      cloneMap(computed),
+	}
+}
+
+func (h *RealtimeHub) popLocalHint(eventID string) (localNotifyHint, bool) {
+	if h == nil || strings.TrimSpace(eventID) == "" {
+		return localNotifyHint{}, false
+	}
+	h.dedupMu.Lock()
+	defer h.dedupMu.Unlock()
+	hint, ok := h.localHint[eventID]
+	if ok {
+		delete(h.localHint, eventID)
+	}
+	return hint, ok
+}
+
 // Publish dispatches an envelope to all local subscribers in env.TableID's room (with EventID deduplication).
 func (h *RealtimeHub) Publish(env RealtimeEnvelope) {
 	if h == nil || strings.TrimSpace(env.TableID) == "" {
@@ -476,6 +518,16 @@ func (h *RealtimeHub) Publish(env RealtimeEnvelope) {
 		return
 	}
 	_, env = BuildSafeNotifyPayload(env)
+	if env.EventID != "" {
+		if hint, ok := h.popLocalHint(env.EventID); ok {
+			if len(hint.changedFields) > 0 {
+				env.ChangedFields = hint.changedFields
+			}
+			if len(hint.computed) > 0 {
+				env.Computed = hint.computed
+			}
+		}
+	}
 
 	h.mu.Lock()
 	rm := h.getOrCreateRoomLocked(env.TableID)
@@ -640,6 +692,9 @@ func (s *Store) notifyTableChangeTx(ctx context.Context, tx pgx.Tx, env Realtime
 		}
 	}
 	raw, safeEnv := BuildSafeNotifyPayload(env)
+	if hub := s.RealtimeHub(); hub != nil && (len(env.ChangedFields) > 0 || len(env.Computed) > 0) {
+		hub.stashLocalHint(safeEnv.EventID, env.ChangedFields, env.Computed)
+	}
 	if tx != nil {
 		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, RealtimeNotifyChannel, string(raw)); err != nil {
 			return safeEnv, mapPGError(err)
@@ -652,303 +707,6 @@ func (s *Store) dispatchRealtimeAfterCommit(env RealtimeEnvelope) {
 	if hub := s.RealtimeHub(); hub != nil {
 		hub.Publish(env)
 	}
-}
-
-// FilterPresenceForSubscriber prevents leaking OSP-hidden record IDs through collaborator cursors.
-func (s *Store) FilterPresenceForSubscriber(ctx context.Context, tableID string, p PresenceState) PresenceState {
-	if s == nil || strings.TrimSpace(p.RecordID) == "" {
-		return p
-	}
-	schema, err := s.GetTableWithSchema(ctx, tableID)
-	if err != nil {
-		p.RecordID = ""
-		p.FieldKey = ""
-		return p
-	}
-	pol, _, govErr := s.resolveGovernance(ctx, schema)
-	if govErr != nil {
-		p.RecordID = ""
-		p.FieldKey = ""
-		return p
-	}
-	if pol != nil && strings.TrimSpace(pol.RowFilter) != "" {
-		res, qErr := s.QueryRecords(ctx, tableID, QueryRecordsInput{
-			RecordIDs:        []string{p.RecordID},
-			Limit:            1,
-			CanViewSensitive: false,
-			SkipTotal:        true,
-		})
-		if qErr != nil || len(res.Items) == 0 {
-			p.RecordID = ""
-			p.FieldKey = ""
-			p.Editing = false
-		}
-	}
-	return p
-}
-
-// FilterRealtimeEnvelopeForSubscriber enforces zero-trust OSP rowFilter, PSP propertyMasks, and
-// dynamic (live-schema) Sensitive column stripping per SSE subscriber before emitting any frame.
-// Returns (env, false) when the subscriber is not authorized to observe the mutated row(s).
-func (s *Store) FilterRealtimeEnvelopeForSubscriber(
-	ctx context.Context,
-	tableID string,
-	canViewSensitive bool,
-	env RealtimeEnvelope,
-) (RealtimeEnvelope, bool) {
-	if s == nil || env.Op == RealtimeOpPresence {
-		return env, true
-	}
-	if env.Op == RealtimeOpBatchInvalidation {
-		env.ChangedFields = nil
-		env.Computed = nil
-		env.ChangedKeys = nil
-		env.RecordID = ""
-		env.RowIDs = nil
-		return env, true
-	}
-
-	schema, err := s.GetTableWithSchema(ctx, tableID)
-	if err != nil {
-		return RealtimeEnvelope{}, false
-	}
-	pol, principal, govErr := s.resolveGovernance(ctx, schema)
-	if govErr != nil {
-		// Fail closed on governance policy resolution errors.
-		return RealtimeEnvelope{}, false
-	}
-
-	sensitiveKeys := make(map[string]struct{})
-	if !canViewSensitive {
-		for _, f := range schema.Fields {
-			if f.Sensitive {
-				sensitiveKeys[f.FieldKey] = struct{}{}
-			}
-		}
-	}
-
-	hasOSP := pol != nil && strings.TrimSpace(pol.RowFilter) != ""
-	hasPSP := pol != nil && len(pol.PropertyMasks) > 0
-
-	// 1. Record deletion: verify OSP visibility against the soft-deleted row(s) so hidden row IDs never leak.
-	if env.Op == RealtimeOpRecordDelete {
-		env.ChangedFields = nil
-		env.Computed = nil
-		env.ChangedKeys = nil
-		if !hasOSP {
-			return env, true
-		}
-		targetIDs := env.RowIDs
-		if len(targetIDs) == 0 && strings.TrimSpace(env.RecordID) != "" {
-			targetIDs = []string{strings.TrimSpace(env.RecordID)}
-		}
-		if len(targetIDs) == 0 {
-			return RealtimeEnvelope{}, false
-		}
-		res, qErr := s.QueryRecords(ctx, tableID, QueryRecordsInput{
-			RecordIDs:        targetIDs,
-			Limit:            len(targetIDs),
-			CanViewSensitive: canViewSensitive,
-			IncludeDeleted:   true,
-			SkipTotal:        true,
-		})
-		if qErr != nil || len(res.Items) == 0 {
-			return RealtimeEnvelope{}, false
-		}
-		visible := make([]string, 0, len(res.Items))
-		for _, it := range res.Items {
-			visible = append(visible, it.ID)
-		}
-		env.RowIDs = visible
-		if len(visible) == 1 {
-			env.RecordID = visible[0]
-		} else {
-			env.RecordID = ""
-		}
-		return env, true
-	}
-
-	// 2. Single-record cell_patch / record_upsert: when OSP or PSP is active (or sensitive keys changed for
-	//    an authorized viewer), authorize against live GetRecord(ctx) which enforces identical OSP + PSP + Sensitive.
-	if strings.TrimSpace(env.RecordID) != "" {
-		if hasOSP || hasPSP {
-			rec, gErr := s.GetRecord(ctx, tableID, env.RecordID, canViewSensitive)
-			if gErr != nil {
-				// Hidden by OSP or gone -> zero existence oracle.
-				return RealtimeEnvelope{}, false
-			}
-			// Re-project ONLY touched keys from the already OSP+PSP+Sensitive-authorized record.
-			touchedKeys := env.ChangedKeys
-			if len(touchedKeys) == 0 && len(env.ChangedFields) > 0 {
-				touchedKeys = collectSortedMapKeys(env.ChangedFields)
-			}
-			pspActions := map[string]policy.MaskAction{}
-			if hasPSP {
-				pspActions = policy.EvaluatePSPForObject(pol.PropertyMasks, principal, nil, rec.Data)
-			}
-			filteredKeys := make([]string, 0, len(touchedKeys))
-			filteredChanged := make(map[string]any, len(touchedKeys))
-			for _, k := range touchedKeys {
-				if _, blocked := sensitiveKeys[k]; blocked {
-					continue
-				}
-				if act, masked := pspActions[k]; masked && act.Strip {
-					continue
-				}
-				if val, exists := rec.Data[k]; exists {
-					filteredChanged[k] = val
-					filteredKeys = append(filteredKeys, k)
-				} else if act, masked := pspActions[k]; masked && !act.Strip {
-					filteredChanged[k] = act.MaskValue
-					filteredKeys = append(filteredKeys, k)
-				}
-			}
-			env.ChangedKeys = filteredKeys
-			if len(filteredChanged) > 0 {
-				env.ChangedFields = filteredChanged
-			} else {
-				env.ChangedFields = nil
-			}
-			if len(env.Computed) > 0 {
-				filteredComp := make(map[string]any, len(env.Computed))
-				for k := range env.Computed {
-					if _, blocked := sensitiveKeys[k]; blocked {
-						continue
-					}
-					if val, exists := rec.Computed[k]; exists {
-						filteredComp[k] = val
-					}
-				}
-				if len(filteredComp) > 0 {
-					env.Computed = filteredComp
-				} else {
-					env.Computed = nil
-				}
-			}
-			return env, true
-		}
-
-		// No OSP/PSP bound, only dynamic Sensitive stripping.
-		if len(sensitiveKeys) > 0 {
-			if len(env.ChangedFields) > 0 {
-				clean := make(map[string]any, len(env.ChangedFields))
-				for k, v := range env.ChangedFields {
-					if _, blocked := sensitiveKeys[k]; !blocked {
-						clean[k] = v
-					}
-				}
-				if len(clean) > 0 {
-					env.ChangedFields = clean
-				} else {
-					env.ChangedFields = nil
-				}
-			}
-			if len(env.Computed) > 0 {
-				clean := make(map[string]any, len(env.Computed))
-				for k, v := range env.Computed {
-					if _, blocked := sensitiveKeys[k]; !blocked {
-						clean[k] = v
-					}
-				}
-				if len(clean) > 0 {
-					env.Computed = clean
-				} else {
-					env.Computed = nil
-				}
-			}
-			if len(env.ChangedKeys) > 0 {
-				cleanKeys := make([]string, 0, len(env.ChangedKeys))
-				for _, k := range env.ChangedKeys {
-					if _, blocked := sensitiveKeys[k]; !blocked {
-						cleanKeys = append(cleanKeys, k)
-					}
-				}
-				env.ChangedKeys = cleanKeys
-			}
-		}
-		return env, true
-	}
-
-	// 3. Multi-row pointer envelope (RowIDs): filter visible RowIDs under OSP and never expose plaintext values.
-	env.ChangedFields = nil
-	env.Computed = nil
-	if hasOSP && len(env.RowIDs) > 0 {
-		res, qErr := s.QueryRecords(ctx, tableID, QueryRecordsInput{
-			RecordIDs:        env.RowIDs,
-			Limit:            len(env.RowIDs),
-			CanViewSensitive: canViewSensitive,
-			SkipTotal:        true,
-		})
-		if qErr != nil || len(res.Items) == 0 {
-			return RealtimeEnvelope{}, false
-		}
-		visible := make([]string, 0, len(res.Items))
-		for _, it := range res.Items {
-			visible = append(visible, it.ID)
-		}
-		env.RowIDs = visible
-	}
-	return env, true
-}
-
-// ensureRecordVisibleByOSP enforces OSP rowFilter on single-record write/delete paths.
-// Returns ErrNotFound (zero existence oracle) when the target record is outside caller's OSP scope.
-func (s *Store) ensureRecordVisibleByOSP(
-	ctx context.Context,
-	schema TableWithSchema,
-	pol *contracts.TableGovernancePolicy,
-	recordID string,
-) error {
-	if pol == nil || strings.TrimSpace(pol.RowFilter) == "" || strings.TrimSpace(recordID) == "" {
-		return nil
-	}
-	res, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
-		RecordIDs:        []string{recordID},
-		Limit:            1,
-		CanViewSensitive: true,
-		SkipTotal:        true,
-	})
-	if err != nil {
-		return err
-	}
-	if len(res.Items) == 0 {
-		return fmt.Errorf("%w: record %s", ErrNotFound, recordID)
-	}
-	return nil
-}
-
-// filterRecordIDsByOSP returns the subset of recordIDs visible under the caller's OSP rowFilter.
-func (s *Store) filterRecordIDsByOSP(
-	ctx context.Context,
-	schema TableWithSchema,
-	pol *contracts.TableGovernancePolicy,
-	recordIDs []string,
-) (map[string]struct{}, error) {
-	if pol == nil || strings.TrimSpace(pol.RowFilter) == "" || len(recordIDs) == 0 {
-		return nil, nil
-	}
-	allowed := make(map[string]struct{}, len(recordIDs))
-	const chunkSz = MaxQueryLimit
-	for start := 0; start < len(recordIDs); start += chunkSz {
-		end := start + chunkSz
-		if end > len(recordIDs) {
-			end = len(recordIDs)
-		}
-		chunk := recordIDs[start:end]
-		res, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
-			RecordIDs:        chunk,
-			Limit:            len(chunk),
-			CanViewSensitive: true,
-			SkipTotal:        true,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range res.Items {
-			allowed[item.ID] = struct{}{}
-		}
-	}
-	return allowed, nil
 }
 
 // --- Cell-Level Conflict-Free Patching ---
@@ -1066,6 +824,10 @@ func (s *Store) PatchRecordCells(
 		return Record{}, fmt.Errorf("begin patch record cells tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := ApplyRLSSessionTx(ctx, tx, schema.Table.SpaceID); err != nil {
+		return Record{}, err
+	}
 
 	driver := s.driverFor(schema.Table)
 	existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, recordID, false)
@@ -1246,6 +1008,10 @@ func (s *Store) PatchRecordCells(
 			)
 		`, schema.Table.ID, updated.ID, batchUUID, runUUID, updated.DataVersion, beforeJSON, afterJSON, revActorType, actor.ID); err != nil {
 			return Record{}, mapPGError(err)
+		}
+
+		if err := upsertRecordSearchIndexTx(ctx, tx, schema, pol, updated, nil); err != nil {
+			return Record{}, err
 		}
 
 		notifyEnv, err = s.notifyTableChangeTx(ctx, tx, stripSensitiveFieldsFromNotifyEnvelope(schema.Fields, RealtimeEnvelope{

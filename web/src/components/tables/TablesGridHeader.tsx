@@ -1,11 +1,14 @@
 import {
   ArrowDown,
   ArrowUp,
+  Cpu,
   EyeOff,
   FunctionSquare,
   Lock,
   MoreHorizontal,
   Pencil,
+  Play,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { Fragment, type PointerEvent as ReactPointerEvent } from "react";
@@ -42,6 +45,7 @@ export interface TablesGridHeaderProps {
   onEditField: (field: TableField) => void;
   onHideField?: (fieldKey: string) => void;
   onDeleteField: (field: TableField) => void;
+  onRunAiColumn?: (field: TableField, mode: "all" | "empty_only") => Promise<void> | void;
   onStartColumnResize: (e: ReactPointerEvent<HTMLDivElement>, field: TableField) => void;
   onAutoFitColumn: (field: TableField) => void;
   onQuickCreateField?: (payload: {
@@ -68,6 +72,7 @@ export function TablesGridHeader({
   onEditField,
   onHideField,
   onDeleteField,
+  onRunAiColumn,
   onStartColumnResize,
   onAutoFitColumn,
   onQuickCreateField,
@@ -131,6 +136,35 @@ export function TablesGridHeader({
                     id: "sort-clear",
                     label: t("tables.ext.clearSort"),
                     onSelect: () => onChangeSort(null),
+                  },
+                ]
+              : []),
+            ...(field.type === "ai" && onRunAiColumn
+              ? [
+                  { type: "separator" as const },
+                  {
+                    id: "ai-run-all",
+                    label: t("tables.aiFill.runAllRows"),
+                    icon: (
+                      <Play
+                        className="h-3.5 w-3.5 text-[var(--tone-info-ink)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ),
+                    onSelect: () => void onRunAiColumn(field, "all"),
+                  },
+                  {
+                    id: "ai-fill-empty",
+                    label: t("tables.aiFill.fillEmptyRows"),
+                    icon: (
+                      <Sparkles
+                        className="h-3.5 w-3.5 text-[var(--tone-info-ink)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ),
+                    onSelect: () => void onRunAiColumn(field, "empty_only"),
                   },
                 ]
               : []),
@@ -218,6 +252,17 @@ export function TablesGridHeader({
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
+                    )}
+                    {field.type === "ai" && (
+                      <ToneTooltip content={t("tables.aiFill.sectionHeader")}>
+                        <span className="inline-flex items-center text-[var(--tone-info-ink)]">
+                          <Cpu
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                        </span>
+                      </ToneTooltip>
                     )}
                     {isFx && (
                       <ToneTooltip content={expr ? `FX: ${expr}` : t("tables.formulaTooltip")}>

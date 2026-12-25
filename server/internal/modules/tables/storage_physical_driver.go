@@ -33,7 +33,10 @@ func physicalSelectList(fields []Field) (string, []Field) {
 	}
 	physFields := make([]Field, 0, len(fields))
 	for _, f := range fields {
-		if !isPhysicalDataField(f) || !isSafePhysicalColName(f.PhysicalCol) {
+		if !isSafePhysicalColName(f.PhysicalCol) {
+			continue
+		}
+		if !isPhysicalDataField(f) && !isPhysicalGeneratedFormulaField(f) {
 			continue
 		}
 		cols = append(cols, quotePhysicalIdent(f.PhysicalCol))
@@ -73,6 +76,14 @@ func scanPhysicalRecord(row pgx.Row, schema TableWithSchema, physFields []Field)
 		rec.UpdatedBy = *updatedBy
 	}
 	for i, f := range physFields {
+		if isPhysicalGeneratedFormulaField(f) {
+			if val, ok := decodeGeneratedFormulaColValue(dynVals[i]); ok {
+				rec.Computed[f.FieldKey] = val
+			} else {
+				rec.Computed[f.FieldKey] = nil
+			}
+			continue
+		}
 		if val, ok := decodePhysicalColValue(f.Type, dynVals[i]); ok {
 			rec.Data[f.FieldKey] = val
 		}
@@ -201,6 +212,9 @@ func (d *physicalStorageDriver) UpsertRecordTx(
 		}
 		args := []any{autoNum, []byte("{}"), extraJSON, RecalcStatusIdle, 1, locked, actorArg, actorArg, recActorType}
 		for _, f := range physFields {
+			if !isPhysicalDataField(f) || isPhysicalGeneratedFormulaField(f) {
+				continue
+			}
 			cols = append(cols, quotePhysicalIdent(f.PhysicalCol))
 			args = append(args, coerceValueForPhysicalCol(f.Type, data[f.FieldKey]))
 		}
@@ -304,6 +318,9 @@ func (d *physicalStorageDriver) UpsertRecordTx(
 	sets := []string{"_extra = $1", "data_version = $2", "locked = $3", "updated_by = $4", "updated_by_type = $5", "updated_at = now()"}
 	args := []any{extraJSON, newVersion, newLocked, actorArg, recActorType}
 	for _, f := range physFields {
+		if !isPhysicalDataField(f) || isPhysicalGeneratedFormulaField(f) {
+			continue
+		}
 		args = append(args, coerceValueForPhysicalCol(f.Type, merged[f.FieldKey]))
 		sets = append(sets, fmt.Sprintf("%s = $%d", quotePhysicalIdent(f.PhysicalCol), len(args)))
 	}
@@ -424,6 +441,9 @@ func (d *physicalStorageDriver) RestoreRecordTx(
 	sets := []string{"_extra = $1", "deleted_at = NULL", "data_version = $2", "updated_by = $3", "updated_by_type = $4", "updated_at = now()"}
 	args := []any{extraJSON, nextVer, actorArg, normalizeRecordActorType(actor.Type)}
 	for _, f := range physFields {
+		if !isPhysicalDataField(f) || isPhysicalGeneratedFormulaField(f) {
+			continue
+		}
 		args = append(args, coerceValueForPhysicalCol(f.Type, data[f.FieldKey]))
 		sets = append(sets, fmt.Sprintf("%s = $%d", quotePhysicalIdent(f.PhysicalCol), len(args)))
 	}
@@ -587,6 +607,9 @@ func physicalFieldExpr(f Field) (expr string, kind FieldSQLExprKind) {
 		return "auto_number", FieldSQLExprNumeric
 	}
 	if IsComputedFieldType(f.Type) {
+		if isPhysicalGeneratedFormulaField(f) {
+			return quotePhysicalIdent(f.PhysicalCol), physicalGeneratedFieldExprKind(f)
+		}
 		c := CompileFieldSQLExpr(f)
 		return c.QueryExpr(), c.Kind
 	}
@@ -713,31 +736,38 @@ func appendPhysicalFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[stri
 	}
 	expr, kind := physicalFieldExpr(f)
 	nt := NormalizeFieldType(f.Type)
-	hasNativeCol := isPhysicalDataField(f) && isSafePhysicalColName(f.PhysicalCol)
+	isGenFormula := isPhysicalGeneratedFormulaField(f)
+	hasNativeCol := (isPhysicalDataField(f) || isGenFormula) && isSafePhysicalColName(f.PhysicalCol)
 
 	// Index-preserving native DATE / TIMESTAMPTZ / BOOLEAN / JSONB-array predicates on Tier-2 columns.
 	if hasNativeCol {
 		qcol := quotePhysicalIdent(f.PhysicalCol)
-		switch nt {
-		case FieldTypeDate, FieldTypeDateTime:
-			return appendPhysicalTemporalFilterSQL(b, qcol, nt == FieldTypeDate, op, flt.Value)
-		case FieldTypeCheckbox:
-			return appendPhysicalBoolFilterSQL(b, qcol, op, flt.Value)
-		case FieldTypeMultiSelect, FieldTypeLink, FieldTypeAttachment:
-			return appendPhysicalJSONBArrayFilterSQL(b, qcol, op, flt.Value)
+		if isGenFormula {
+			if physicalGeneratedFieldPGType(f) == "BOOLEAN" {
+				return appendPhysicalBoolFilterSQL(b, qcol, op, flt.Value)
+			}
+		} else {
+			switch nt {
+			case FieldTypeDate, FieldTypeDateTime:
+				return appendPhysicalTemporalFilterSQL(b, qcol, nt == FieldTypeDate, op, flt.Value)
+			case FieldTypeCheckbox:
+				return appendPhysicalBoolFilterSQL(b, qcol, op, flt.Value)
+			case FieldTypeMultiSelect, FieldTypeLink, FieldTypeAttachment:
+				return appendPhysicalJSONBArrayFilterSQL(b, qcol, op, flt.Value)
+			}
 		}
 	}
 
 	switch op {
 	case "is_empty":
-		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent) {
+		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent || (isGenFormula && kind == FieldSQLExprNumeric)) {
 			b.WriteString(fmt.Sprintf(` (%s IS NULL) `, expr))
 		} else {
 			b.WriteString(fmt.Sprintf(` (%s IS NULL OR (%s)::text = '') `, expr, expr))
 		}
 		return nil
 	case "not_empty", "is_not_empty":
-		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent) {
+		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent || (isGenFormula && kind == FieldSQLExprNumeric)) {
 			b.WriteString(fmt.Sprintf(` (%s IS NOT NULL) `, expr))
 		} else {
 			b.WriteString(fmt.Sprintf(` (%s IS NOT NULL AND (%s)::text <> '') `, expr, expr))
@@ -853,6 +883,13 @@ func appendPhysicalKeysetCursor(b *db.Builder, p *keysetCursorPayload, fieldByKe
 			case FieldTypeCheckbox:
 				cast = "::boolean"
 			case FieldTypeNumber, FieldTypePercent, FieldTypeCurrency:
+				cast = "::double precision"
+			}
+		} else if isPhysicalGeneratedFormulaField(f) {
+			switch physicalGeneratedFieldPGType(f) {
+			case "BOOLEAN":
+				cast = "::boolean"
+			case "DOUBLE PRECISION":
 				cast = "::double precision"
 			}
 		} else if kind == FieldSQLExprNumeric {
