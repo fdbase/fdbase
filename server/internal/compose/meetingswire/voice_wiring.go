@@ -553,5 +553,6 @@ func BuildVoiceServiceOptions(deps VoiceServiceDeps) []meetings.ServiceOption {
 	if wireClient := BuildWireASRPluginClient(deps.Container, deps.WireHub); wireClient != nil {
 		opts = append(opts, meetings.WithASRPluginClient(wireClient))
 	}
+	opts = append(opts, meetings.WithPIIRedactor(BuildPIIRedactor()))
 	return opts
 }

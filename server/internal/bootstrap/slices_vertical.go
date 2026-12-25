@@ -33,6 +33,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -227,6 +228,8 @@ func sliceMeetings() BuiltinSlice {
 				extruntime.Provide(s, CapMeetingsASRClient, meetings.ASRClient(asrClient))
 				meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
 			}
+			actionBridge := meetingswire.NewActionApprovalBridge(st.ApprovalSvc, nil, st.AuthSvc)
+			meetingOpts = append(meetingOpts, meetings.WithActionApprovalBridge(actionBridge))
 			if st.Container != nil {
 				meetingOpts = append(meetingOpts, meetings.WithResolverRegistry(st.Container.Resolvers()))
 			}
@@ -237,6 +240,12 @@ func sliceMeetings() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.RegisterTranscriptionJobHandler(st.JobPool)
+			s.RegisterApprovalHook(svc)
+			extruntime.Inject(s, CapOntologyService, func(child *extruntime.Scope, ontSvc *ontology.Service) error {
+				actionBridge.SetOntology(ontSvc)
+				child.Defer(func(context.Context) error { actionBridge.SetOntology(nil); return nil })
+				return nil
+			})
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })

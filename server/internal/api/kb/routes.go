@@ -23,6 +23,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
@@ -82,19 +83,23 @@ type Handler struct {
 	Store           storage.Store
 	Audit           *coreops.AuditService
 	Vault           *platformcrypto.Vault
-	ExtRegistry     *registry.Registry
-	Container       *extruntime.Container
-	KBVFS           *modkb.VFSService
-	RefineryTrigger contracts.RefineryTrigger
-	KBSearch        *modkb.SearchService
-	KBEmbedder      contracts.QueryEmbedder
-	Jobs            *platformjobs.WorkerPool
-	TicketNow       func() time.Time
+	ExtRegistry             *registry.Registry
+	Container               *extruntime.Container
+	WireHub                 *extwire.Hub
+	KBVFS                   *modkb.VFSService
+	RefineryTrigger         contracts.RefineryTrigger
+	KBSearch                *modkb.SearchService
+	KBEmbedder              contracts.QueryEmbedder
+	Jobs                    *platformjobs.WorkerPool
+	TicketNow               func() time.Time
+	CollabRevalidateInterval time.Duration
+	CollabUpstreamResolver  func(ctx context.Context, claims CollabTicketClaims) (string, error)
 
 	mu                sync.RWMutex
 	ticketMu          sync.Mutex
 	fallbackTicketKey []byte
 	previewCache      *previewStreamCache
+	collabHub         *collabRoomHub
 }
 
 // SetRefineryTrigger safely attaches or detaches the optional ext-refinery trigger callback.
@@ -146,6 +151,7 @@ func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounte
 	r.Get("/api/v1/ext/vfs-stream/{ticket}", h.handleExtVFSStreamGet)
 	r.Put("/api/v1/ext/vfs-stream/{ticket}", h.handleExtVFSStreamPut)
 	r.Put("/api/v1/ext/preview-stream/{ticket}", h.handleExtPreviewStreamPut)
+	r.Get("/api/v1/ext/collab-channel/{ticket}", h.handleExtCollabChannelWS)
 }
 
 // --- KB / Space VFS Chunked Uploads, Preview & Search Schemas ---
@@ -470,6 +476,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerProposalRoutes(api)
 	h.registerWashRoutes(api)
 	h.registerScopedTicketRoutes(api)
+	h.registerCollabChannelRoutes(api)
 }
 
 func (h *Handler) registerKBRoutes(api huma.API) {
