@@ -122,7 +122,9 @@ export function useTablesSpaceAndViews({
         view.kind === "kanban" ||
         view.kind === "calendar" ||
         view.kind === "gallery" ||
-        view.kind === "form"
+        view.kind === "gantt" ||
+        view.kind === "form" ||
+        view.kind === "dashboard"
           ? view.kind
           : "grid";
       setViewMode(nextKind);

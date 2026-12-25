@@ -3,6 +3,7 @@ package tables
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -94,13 +95,13 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Verify table exists and lock existing fields for consistent cycle validation.
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tables WHERE id = $1::uuid)`, tableID).Scan(&exists); err != nil {
+	// Verify table exists and fetch storage_tier for Track A SQL pushdown compilation.
+	var storageTier string
+	if err := tx.QueryRow(ctx, `SELECT storage_tier FROM tables WHERE id = $1::uuid`, tableID).Scan(&storageTier); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Field{}, fmt.Errorf("%w: table %s", ErrNotFound, tableID)
+		}
 		return Field{}, mapPGError(err)
-	}
-	if !exists {
-		return Field{}, fmt.Errorf("%w: table %s", ErrNotFound, tableID)
 	}
 
 	existingFields, err := s.listFields(ctx, tx, tableID)
@@ -121,12 +122,33 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 	if _, _, err := s.formula.ValidateAndSortComputedFields(allFields); err != nil {
 		return Field{}, err
 	}
+	if newField.Type == FieldTypeFormula {
+		if compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(newField), allFields, storageTier); cErr == nil {
+			newField.SQLExpr = compiled.SQL
+			if _, uErr := tx.Exec(ctx, `UPDATE table_fields SET sql_expr = $1 WHERE id = $2::uuid`, compiled.SQL, newField.ID); uErr != nil {
+				return Field{}, mapPGError(uErr)
+			}
+		}
+	}
+	if err := s.SyncFieldDependenciesTx(ctx, tx, tableID, allFields); err != nil {
+		return Field{}, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit add field tx: %w", err)
 	}
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
+	if tblSchema, sErr := s.GetTableWithSchema(ctx, tableID); sErr == nil {
+		if tblSchema.Table.StorageTier == StorageTierPhysical && isPhysicalDataField(newField) {
+			if col, pErr := s.AddPhysicalColumn(ctx, tableID, newField); pErr == nil {
+				newField.PhysicalCol = col
+			}
+		}
+		if tblSchema.Table.ReadonlyViewEnabled {
+			_, _ = s.SyncReadonlyView(ctx, tableID)
+		}
+	}
 	if IsComputedFieldType(newField.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -374,6 +396,15 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		return Field{}, err
 	}
 
+	var storageTier string
+	_ = tx.QueryRow(ctx, `SELECT storage_tier FROM tables WHERE id = $1::uuid`, tableID).Scan(&storageTier)
+	compiledSQLExpr := ""
+	if updated.Type == FieldTypeFormula {
+		if compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(updated), fields, storageTier); cErr == nil {
+			compiledSQLExpr = compiled.SQL
+		}
+	}
+
 	optsJSON, err := json.Marshal(updated.Options)
 	if err != nil {
 		return Field{}, err
@@ -390,13 +421,13 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 	err = tx.QueryRow(ctx, `
 		UPDATE table_fields
 		SET name = $1, type = $2, ai_block_preset = $3, options = $4::jsonb,
-		    position = $5, sensitive = $6, updated_at = now()
-		WHERE id = $7::uuid AND table_id = $8::uuid
+		    position = $5, sensitive = $6, sql_expr = $7, updated_at = now()
+		WHERE id = $8::uuid AND table_id = $9::uuid
 		RETURNING id::text, table_id::text, field_key, name, type, ai_block_preset,
-		          options, position, indexed, sensitive, created_at, updated_at
-	`, updated.Name, updated.Type, aiPreset, optsJSON, updated.Position, updated.Sensitive, fieldID, tableID).Scan(
+		          options, position, indexed, sensitive, physical_col, sql_expr, created_at, updated_at
+	`, updated.Name, updated.Type, aiPreset, optsJSON, updated.Position, updated.Sensitive, compiledSQLExpr, fieldID, tableID).Scan(
 		&out.ID, &out.TableID, &out.FieldKey, &out.Name, &out.Type, &outPreset,
-		&outOptsRaw, &out.Position, &out.Indexed, &out.Sensitive, &out.CreatedAt, &out.UpdatedAt,
+		&outOptsRaw, &out.Position, &out.Indexed, &out.Sensitive, &out.PhysicalCol, &out.SQLExpr, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Field{}, mapPGError(err)
@@ -405,12 +436,19 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		out.AIBlockPreset = *outPreset
 	}
 	out.Options = decodeJSONMap(outOptsRaw)
+	fields[idx] = out
+	if err := s.SyncFieldDependenciesTx(ctx, tx, tableID, fields); err != nil {
+		return Field{}, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit update field tx: %w", err)
 	}
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
+	if tblSchema, sErr := s.GetTableWithSchema(ctx, tableID); sErr == nil && tblSchema.Table.ReadonlyViewEnabled {
+		_, _ = s.SyncReadonlyView(ctx, tableID)
+	}
 	if IsComputedFieldType(out.Type) || IsComputedFieldType(curr.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -462,6 +500,9 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 	}
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
+	if schema.Table.ReadonlyViewEnabled {
+		_, _ = s.SyncReadonlyView(ctx, tableID)
+	}
 	return nil
 }
 
@@ -503,10 +544,10 @@ func insertFieldTx(ctx context.Context, tx pgx.Tx, tableID string, in AddFieldIn
 		INSERT INTO table_fields (table_id, field_key, name, type, ai_block_preset, options, position, indexed, sensitive)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7, false, $8)
 		RETURNING id::text, table_id::text, field_key, name, type, ai_block_preset,
-		          options, position, indexed, sensitive, created_at, updated_at
+		          options, position, indexed, sensitive, physical_col, sql_expr, created_at, updated_at
 	`, tableID, fk, name, ft, aiPreset, optsJSON, pos, in.Sensitive).Scan(
 		&out.ID, &out.TableID, &out.FieldKey, &out.Name, &out.Type, &outPreset,
-		&outOptsRaw, &out.Position, &out.Indexed, &out.Sensitive, &out.CreatedAt, &out.UpdatedAt,
+		&outOptsRaw, &out.Position, &out.Indexed, &out.Sensitive, &out.PhysicalCol, &out.SQLExpr, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if err != nil {
 		return Field{}, mapPGError(err)
@@ -521,7 +562,7 @@ func insertFieldTx(ctx context.Context, tx pgx.Tx, tableID string, in AddFieldIn
 func (s *Store) listFields(ctx context.Context, q querier, tableID string) ([]Field, error) {
 	rows, err := q.Query(ctx, `
 		SELECT id::text, table_id::text, field_key, name, type, ai_block_preset,
-		       options, position, indexed, sensitive, created_at, updated_at
+		       options, position, indexed, sensitive, physical_col, sql_expr, created_at, updated_at
 		FROM table_fields
 		WHERE table_id = $1::uuid
 		ORDER BY position ASC, created_at ASC
@@ -542,7 +583,7 @@ func scanFieldRows(rows pgx.Rows) ([]Field, error) {
 		var rawOpts []byte
 		if err := rows.Scan(
 			&f.ID, &f.TableID, &f.FieldKey, &f.Name, &f.Type, &aiPreset,
-			&rawOpts, &f.Position, &f.Indexed, &f.Sensitive, &f.CreatedAt, &f.UpdatedAt,
+			&rawOpts, &f.Position, &f.Indexed, &f.Sensitive, &f.PhysicalCol, &f.SQLExpr, &f.CreatedAt, &f.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -577,86 +618,20 @@ func DynamicIndexName(tableID, fieldID string) (string, error) {
 	return name, nil
 }
 
-// ToggleFieldIndex creates or drops a dynamic CONCURRENTLY partial B-Tree expression index on table_records
+// ToggleFieldIndex creates or drops a dynamic CONCURRENTLY partial B-Tree expression index
 // using the Direct DSN pool (never inside a transaction, with SET lock_timeout = '5s').
-// Enforces a hard cap of MaxIndexedFieldsPerTable (6) indexed columns per table.
+// Enforces a hard cap of MaxIndexedFieldsPerTable (16) indexed columns per table.
 func (s *Store) ToggleFieldIndex(
 	ctx context.Context,
 	directPool *pgxpool.Pool,
 	tableID, fieldID string,
 	enable bool,
 ) (string, error) {
-	if s.pooled == nil {
-		return "", fmt.Errorf("%w: database pool is nil", ErrInvalid)
-	}
-	ddlPool := s.directPool(directPool)
-	if ddlPool == nil {
-		return "", fmt.Errorf("%w: direct pool is nil", ErrInvalid)
-	}
-
-	schema, err := s.GetTableWithSchema(ctx, tableID)
-	if err != nil {
-		return "", err
-	}
-
-	var target *Field
-	indexedCount := 0
-	for i := range schema.Fields {
-		if schema.Fields[i].Indexed {
-			indexedCount++
-		}
-		if schema.Fields[i].ID == fieldID {
-			target = &schema.Fields[i]
-		}
-	}
-	if target == nil {
-		return "", fmt.Errorf("%w: field %s", ErrNotFound, fieldID)
-	}
-	if !IsValidFieldKey(target.FieldKey) {
-		return "", fmt.Errorf("%w: invalid field_key %q", ErrInvalid, target.FieldKey)
-	}
-
-	idxName, err := DynamicIndexName(schema.Table.ID, target.ID)
-	if err != nil {
-		return "", err
-	}
-
+	advisor := NewAutoIndexAdvisor(s, MaxIndexedFieldsPerTable)
 	if enable {
-		if !target.Indexed && indexedCount >= MaxIndexedFieldsPerTable {
-			return "", fmt.Errorf("%w: table %s already has %d indexed fields", ErrIndexLimitExceeded, schema.Table.ID, indexedCount)
-		}
-		exprSQL := buildIndexExpression(*target)
-		ddl := fmt.Sprintf(
-			`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON table_records (%s) WHERE table_id = '%s'::uuid AND deleted_at IS NULL`,
-			idxName,
-			exprSQL,
-			schema.Table.ID,
-		)
-		if err := execConcurrentDDL(ctx, ddlPool, ddl); err != nil {
-			return "", fmt.Errorf("create concurrent index %s: %w", idxName, err)
-		}
-		if _, err := s.pooled.Exec(ctx, `
-			UPDATE table_fields SET indexed = true, updated_at = now()
-			WHERE id = $1::uuid AND table_id = $2::uuid
-		`, target.ID, schema.Table.ID); err != nil {
-			return "", mapPGError(err)
-		}
-		s.InvalidateTableSchema(schema.Table.ID)
-		return idxName, nil
+		return advisor.EnsureFieldIndex(ctx, directPool, tableID, fieldID)
 	}
-
-	ddl := fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, idxName)
-	if err := execConcurrentDDL(ctx, ddlPool, ddl); err != nil {
-		return "", fmt.Errorf("drop concurrent index %s: %w", idxName, err)
-	}
-	if _, err := s.pooled.Exec(ctx, `
-		UPDATE table_fields SET indexed = false, updated_at = now()
-		WHERE id = $1::uuid AND table_id = $2::uuid
-	`, target.ID, schema.Table.ID); err != nil {
-		return "", mapPGError(err)
-	}
-	s.InvalidateTableSchema(schema.Table.ID)
-	return idxName, nil
+	return advisor.DropFieldIndex(ctx, directPool, tableID, fieldID)
 }
 
 // CleanupInvalidIndexes scans pg_index for invalid (indisvalid = false) zombie dynamic indexes

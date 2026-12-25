@@ -53,10 +53,14 @@ func (s *Store) CreateTable(ctx context.Context, in CreateTableInput) (TableWith
 		INSERT INTO tables (org_id, space_id, slug, name, description, approval_lock_fields, created_by)
 		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NULLIF($7, '')::uuid)
 		RETURNING id::text, org_id::text, space_id::text, slug, name, description,
-		          primary_field_id::text, approval_lock_fields, created_by::text, created_at, updated_at
+		          primary_field_id::text, approval_lock_fields,
+		          storage_tier, backing_mode, readonly_view_enabled,
+		          created_by::text, created_at, updated_at
 	`, orgID, spaceID, slug, name, strings.TrimSpace(in.Description), lockFields, validUUIDOrEmpty(in.CreatedBy)).Scan(
 		&tbl.ID, &tbl.OrgID, &tbl.SpaceID, &tbl.Slug, &tbl.Name, &tbl.Description,
-		&primaryFieldID, &tbl.ApprovalLockFields, &createdBy, &tbl.CreatedAt, &tbl.UpdatedAt,
+		&primaryFieldID, &tbl.ApprovalLockFields,
+		&tbl.StorageTier, &tbl.BackingMode, &tbl.ReadonlyViewEnabled,
+		&createdBy, &tbl.CreatedAt, &tbl.UpdatedAt,
 	)
 	if err != nil {
 		return TableWithSchema{}, mapPGError(err)
@@ -104,9 +108,22 @@ func (s *Store) CreateTable(ctx context.Context, in CreateTableInput) (TableWith
 		fields = append(fields, f)
 	}
 
-	// Validate formula expressions and detect cycles across initial fields.
+	// Validate formula expressions, compile Track A SQL pushdown where eligible, and sync persistent DAG.
 	if len(fields) > 0 {
 		if _, _, err := s.formula.ValidateAndSortComputedFields(fields); err != nil {
+			return TableWithSchema{}, err
+		}
+		for i := range fields {
+			if fields[i].Type == FieldTypeFormula {
+				if compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(fields[i]), fields, tbl.StorageTier); cErr == nil {
+					fields[i].SQLExpr = compiled.SQL
+					if _, uErr := tx.Exec(ctx, `UPDATE table_fields SET sql_expr = $1 WHERE id = $2::uuid`, compiled.SQL, fields[i].ID); uErr != nil {
+						return TableWithSchema{}, mapPGError(uErr)
+					}
+				}
+			}
+		}
+		if err := s.SyncFieldDependenciesTx(ctx, tx, tbl.ID, fields); err != nil {
 			return TableWithSchema{}, err
 		}
 		// Set primary_field_id to the first field.
@@ -143,7 +160,9 @@ func (s *Store) ListTables(ctx context.Context, filter ListTablesFilter) ([]Tabl
 	b := db.NewBuilder()
 	b.WriteString(`
 		SELECT t.id::text, t.org_id::text, t.space_id::text, t.slug, t.name, t.description,
-		       t.primary_field_id::text, t.approval_lock_fields, t.created_by::text, t.created_at, t.updated_at
+		       t.primary_field_id::text, t.approval_lock_fields,
+		       t.storage_tier, t.backing_mode, t.readonly_view_enabled,
+		       t.created_by::text, t.created_at, t.updated_at
 		FROM tables t
 	`)
 	if strings.TrimSpace(filter.SpaceSlug) != "" {
@@ -246,13 +265,15 @@ func (s *Store) GetTableWithSchema(ctx context.Context, tableID string) (TableWi
 	var batch pgx.Batch
 	batch.Queue(`
 		SELECT id::text, org_id::text, space_id::text, slug, name, description,
-		       primary_field_id::text, approval_lock_fields, created_by::text, created_at, updated_at
+		       primary_field_id::text, approval_lock_fields,
+		       storage_tier, backing_mode, readonly_view_enabled,
+		       created_by::text, created_at, updated_at
 		FROM tables
 		WHERE id = $1::uuid
 	`, trimmedID)
 	batch.Queue(`
 		SELECT id::text, table_id::text, field_key, name, type, ai_block_preset,
-		       options, position, indexed, sensitive, created_at, updated_at
+		       options, position, indexed, sensitive, physical_col, sql_expr, created_at, updated_at
 		FROM table_fields
 		WHERE table_id = $1::uuid
 		ORDER BY position ASC, created_at ASC
@@ -376,19 +397,36 @@ func (s *Store) UpdateTable(ctx context.Context, tableID string, in UpdateTableI
 	if in.ApprovalLockFields != nil {
 		curr.ApprovalLockFields = in.ApprovalLockFields
 	}
+	if in.BackingMode != nil {
+		bm := strings.TrimSpace(*in.BackingMode)
+		if bm != BackingModeNativeTable && bm != BackingModeExternalProjection {
+			return Table{}, fmt.Errorf("%w: invalid backing_mode %q", ErrInvalid, bm)
+		}
+		curr.BackingMode = bm
+	}
+	readonlyChanged := false
+	if in.ReadonlyViewEnabled != nil && *in.ReadonlyViewEnabled != curr.ReadonlyViewEnabled {
+		curr.ReadonlyViewEnabled = *in.ReadonlyViewEnabled
+		readonlyChanged = true
+	}
 
 	tbl, err := scanTable(s.pooled.QueryRow(ctx, `
 		UPDATE tables
 		SET name = $1, description = $2, primary_field_id = NULLIF($3, '')::uuid,
-		    approval_lock_fields = $4, updated_at = now()
-		WHERE id = $5::uuid
+		    approval_lock_fields = $4, backing_mode = $5, readonly_view_enabled = $6, updated_at = now()
+		WHERE id = $7::uuid
 		RETURNING id::text, org_id::text, space_id::text, slug, name, description,
-		          primary_field_id::text, approval_lock_fields, created_by::text, created_at, updated_at
-	`, curr.Name, curr.Description, curr.PrimaryFieldID, curr.ApprovalLockFields, curr.ID))
+		          primary_field_id::text, approval_lock_fields,
+		          storage_tier, backing_mode, readonly_view_enabled,
+		          created_by::text, created_at, updated_at
+	`, curr.Name, curr.Description, curr.PrimaryFieldID, curr.ApprovalLockFields, curr.BackingMode, curr.ReadonlyViewEnabled, curr.ID))
 	if err != nil {
 		return Table{}, mapPGError(err)
 	}
 	s.InvalidateTableSchema(curr.ID)
+	if readonlyChanged {
+		_, _ = s.SyncReadonlyView(ctx, curr.ID)
+	}
 	return tbl, nil
 }
 
@@ -397,12 +435,24 @@ func (s *Store) DeleteTable(ctx context.Context, tableID string) error {
 	if s.pooled == nil {
 		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
 	}
+	schema, schemaErr := s.GetTableWithSchema(ctx, tableID)
 	tag, err := s.pooled.Exec(ctx, `DELETE FROM tables WHERE id = $1::uuid`, tableID)
 	if err != nil {
 		return mapPGError(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: table %s", ErrNotFound, tableID)
+	}
+	if s.seqAlloc != nil {
+		s.seqAlloc.Evict(tableID)
+	}
+	if schemaErr == nil {
+		if schema.Table.ReadonlyViewEnabled {
+			_ = s.dropReadonlyViewForTable(ctx, schema.Table)
+		}
+		if schema.Table.StorageTier == StorageTierPhysical {
+			_ = s.dropPhysicalTable(ctx, schema.Table.ID)
+		}
 	}
 	s.InvalidateTableSchema(tableID)
 	return nil

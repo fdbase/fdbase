@@ -82,11 +82,21 @@ func WithHABroadcaster(bus SchemaInvalidationBus) StoreOption {
 	}
 }
 
-// Store implements the 7-table PG17 multi-dimensional table engine with Pooled + Direct dual-pool support.
+// WithSequenceSegmentSize overrides the in-memory auto_number segment pre-allocation stride.
+// Pass <= 0 to use DefaultSequenceSegmentSize (1000).
+func WithSequenceSegmentSize(size int64) StoreOption {
+	return func(s *Store) {
+		s.seqSegmentSize = size
+	}
+}
+
+// Store implements the PG17 hybrid multi-dimensional table engine with Pooled + Direct dual-pool support.
 type Store struct {
 	pooled            *pgxpool.Pool
 	direct            *pgxpool.Pool
 	formula           *FormulaEngine
+	seqAlloc          *SequenceAllocator
+	seqSegmentSize    int64
 	bus               drivers.EventBus
 	schemaCache       *schemaCache
 	schemaCacheTTL    time.Duration
@@ -136,6 +146,9 @@ func NewStore(pooled *pgxpool.Pool, opts ...StoreOption) *Store {
 	}
 	if s.direct == nil {
 		s.direct = s.pooled
+	}
+	if s.pooled != nil {
+		s.seqAlloc = NewSequenceAllocator(s.pooled, s.seqSegmentSize)
 	}
 	if !s.schemaCacheTTLSet {
 		s.schemaCacheTTL = DefaultSchemaCacheTTL
@@ -262,7 +275,9 @@ func scanTable(row pgx.Row) (Table, error) {
 	var primaryFieldID, createdBy *string
 	err := row.Scan(
 		&tbl.ID, &tbl.OrgID, &tbl.SpaceID, &tbl.Slug, &tbl.Name, &tbl.Description,
-		&primaryFieldID, &tbl.ApprovalLockFields, &createdBy, &tbl.CreatedAt, &tbl.UpdatedAt,
+		&primaryFieldID, &tbl.ApprovalLockFields,
+		&tbl.StorageTier, &tbl.BackingMode, &tbl.ReadonlyViewEnabled,
+		&createdBy, &tbl.CreatedAt, &tbl.UpdatedAt,
 	)
 	if err != nil {
 		return Table{}, err
@@ -275,6 +290,12 @@ func scanTable(row pgx.Row) (Table, error) {
 	}
 	if tbl.ApprovalLockFields == nil {
 		tbl.ApprovalLockFields = []string{}
+	}
+	if tbl.StorageTier == "" {
+		tbl.StorageTier = StorageTierJSONB
+	}
+	if tbl.BackingMode == "" {
+		tbl.BackingMode = BackingModeNativeTable
 	}
 	return tbl, nil
 }

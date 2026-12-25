@@ -9,7 +9,7 @@ import { TonePagination } from "@/components/ui/pagination";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { type TableColumnSummary, type TableQueryFilter, useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri } from "@/lib/navigation";
 import type { NormalizedTableViewConfig } from "@/lib/tables-ux";
@@ -17,24 +17,21 @@ import type { TableField, TableRecord, TableSummary, TableView } from "@/types";
 
 import { TABLE_PAGE_SIZE } from "./table-diff-utils";
 import { TablesActionStrip } from "./TablesActionStrip";
-import { type TableSortState, TablesGrid } from "./TablesGrid";
+import type { TableSortState } from "./TablesGrid";
+import { TablesRealtimeBanner } from "./TablesRealtimeBanner";
+import { TablesSecondaryViews } from "./TablesSecondaryViews";
 import { type ActiveTableViewMode, TableViewBar } from "./TableViewBar";
 import type { TableAiDiffBatchesSlice } from "./useTableAiDiffBatches";
+import type { TableRealtimeSyncState } from "./useTableRealtimeSync";
 import type { TableRecordsAndBatchesSlice } from "./useTableRecordsAndBatches";
 import type { TableSchemaMutationsSlice } from "./useTableSchemaMutations";
 import type { TablesSpaceAndViewsSlice } from "./useTablesSpaceAndViews";
 
-const TablesKanban = lazy(() =>
-  import("./TablesKanban").then((m) => ({ default: m.TablesKanban })),
-);
-const TablesCalendarView = lazy(() =>
-  import("./TablesCalendarView").then((m) => ({ default: m.TablesCalendarView })),
+const TablesVTableGrid = lazy(() =>
+  import("./TablesVTableGrid").then((m) => ({ default: m.TablesVTableGrid })),
 );
 const TablesGalleryView = lazy(() =>
   import("./TablesGalleryView").then((m) => ({ default: m.TablesGalleryView })),
-);
-const TablesFormView = lazy(() =>
-  import("./TablesFormView").then((m) => ({ default: m.TablesFormView })),
 );
 
 export interface TablesWorkspaceBodyProps {
@@ -65,6 +62,7 @@ export interface TablesWorkspaceBodyProps {
   debouncedSearch: string;
   setDebouncedSearch: Dispatch<SetStateAction<string>>;
   hasActiveServerFilters: boolean;
+  serverFilters?: ReadonlyArray<TableQueryFilter>;
   filterKey: string;
   loadingData: boolean;
   calendarCursor: { year: number; month: number };
@@ -73,6 +71,7 @@ export interface TablesWorkspaceBodyProps {
   selectedRowIds: Set<string>;
   setSelectedRowIds: Dispatch<SetStateAction<Set<string>>>;
   serverColumnSummaries: Record<string, TableColumnSummary> | undefined;
+  realtimeSync?: TableRealtimeSyncState;
   sv: TablesSpaceAndViewsSlice;
   sm: TableSchemaMutationsSlice;
   rc: TableRecordsAndBatchesSlice;
@@ -108,6 +107,7 @@ export function TablesWorkspaceBody({
   debouncedSearch,
   setDebouncedSearch,
   hasActiveServerFilters,
+  serverFilters,
   filterKey,
   loadingData,
   calendarCursor,
@@ -116,13 +116,14 @@ export function TablesWorkspaceBody({
   selectedRowIds,
   setSelectedRowIds,
   serverColumnSummaries,
+  realtimeSync,
   sv,
   sm,
   rc,
   ai,
   onFormSubmitted,
 }: TablesWorkspaceBodyProps) {
-  const { toneLocale, t } = useI18n();
+  const { toneLocale } = useI18n();
   const td = useDataT();
 
   const openFieldEditor = (field: TableField | null) => {
@@ -215,6 +216,8 @@ export function TablesWorkspaceBody({
         onDeleteView={(view) => sv.setPendingDeleteView(view)}
       />
 
+      <TablesRealtimeBanner fields={fields} realtimeSync={realtimeSync} />
+
       <TablesActionStrip
         viewMode={viewMode}
         fields={fields}
@@ -235,6 +238,13 @@ export function TablesWorkspaceBody({
           setViewConfig((prev) => ({ ...prev, sorts: next }));
           setPage(1);
         }}
+        onChangeGroupBy={(fieldKey) => setViewConfig((prev) => ({ ...prev, group_by: fieldKey }))}
+        onChangeConditionalRules={(rules) =>
+          setViewConfig((prev) => ({ ...prev, conditional_rules: rules }))
+        }
+        onToggleShowSummaries={(next) =>
+          setViewConfig((prev) => ({ ...prev, show_summaries: next }))
+        }
         onChangeHiddenFields={(next) => setViewConfig((prev) => ({ ...prev, hidden_fields: next }))}
         onMoveField={sm.handleMoveField}
         onChangeFreezePrimary={(next) =>
@@ -242,10 +252,7 @@ export function TablesWorkspaceBody({
         }
         onChangeDensity={(next) => setViewConfig((prev) => ({ ...prev, row_density: next }))}
         onChangeKanbanConfig={(patch) =>
-          setViewConfig((prev) => ({
-            ...prev,
-            kanban: { ...prev.kanban, ...patch },
-          }))
+          setViewConfig((prev) => ({ ...prev, kanban: { ...prev.kanban, ...patch } }))
         }
         onChangeAnomalyFilter={(next) =>
           setViewConfig((prev) => ({ ...prev, anomaly_filter: next }))
@@ -276,163 +283,105 @@ export function TablesWorkspaceBody({
               }
             >
               <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
-                <TablesGrid
-                  fields={visibleFields}
-                  records={displayRecords}
-                  hasSearchQuery={Boolean(debouncedSearch)}
-                  hasActiveFilters={hasActiveServerFilters}
-                  resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
-                  anomalyFilter={viewConfig.anomaly_filter}
-                  sortState={primarySortState}
-                  selectedRowIds={selectedRowIds}
-                  savingCellKey={rc.savingCellKey}
-                  rowDensity={viewConfig.row_density}
-                  freezePrimary={viewConfig.freeze_primary}
-                  columnWidths={viewConfig.column_widths}
-                  summaries={viewConfig.summaries}
-                  serverColumnSummaries={serverColumnSummaries}
-                  totalRecords={totalRecords}
-                  onChangeSort={(next) => {
-                    setViewConfig((prev) => ({
-                      ...prev,
-                      sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
-                    }));
-                    setPage(1);
-                  }}
-                  onChangeColumnWidth={sm.handleChangeColumnWidth}
-                  onChangeColumnSummary={sm.handleChangeColumnSummary}
-                  onHideField={(fieldKey) =>
-                    setViewConfig((prev) => ({
-                      ...prev,
-                      hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
-                    }))
-                  }
-                  onToggleSelectRow={(id, checked) =>
-                    setSelectedRowIds((prev) => {
-                      const next = new Set(prev);
-                      if (checked) next.add(id);
-                      else next.delete(id);
-                      return next;
-                    })
-                  }
-                  onToggleSelectAll={(checked) =>
-                    setSelectedRowIds(
-                      checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
-                    )
-                  }
-                  onCommitCell={rc.commitInlineCell}
-                  onCommitMultiSelect={rc.commitInlineMultiSelect}
-                  onPasteMatrix={rc.handlePasteMatrix}
-                  onClearRange={rc.handleClearRange}
-                  onToggleCheckbox={rc.handleToggleCheckbox}
-                  onOpenRecordDetail={openRecordDetail}
-                  onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
-                  onCopyRecordRef={copyRecordRef}
-                  onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
-                  onOpenSourceInspector={ai.openSourceInspector}
-                  onOpenDiffSheetForException={() => {
-                    ai.setExceptionOnly(true);
-                    ai.setDiffSheetOpen(true);
-                  }}
-                  onEditField={(field) => openFieldEditor(field)}
-                  onDeleteField={(field) => sm.setPendingDeleteField(field)}
-                  onQuickCreateField={sm.handleCreateField}
-                  onOpenAdvancedAddField={() => openFieldEditor(null)}
-                  onResetAnomalyFilter={() =>
-                    setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
-                  }
-                  onClearSearch={() => {
-                    setRowSearch("");
-                    setDebouncedSearch("");
-                  }}
-                  onClearFilters={() => {
-                    setViewConfig((prev) => ({ ...prev, filters: [] }));
-                    setPage(1);
-                  }}
-                  onQuickAddRow={() => rc.handleQuickAddRow()}
-                />
+                <Suspense fallback={lazyViewFallback}>
+                  <TablesVTableGrid
+                    tableId={selectedTableId}
+                    spaceSlug={selectedSpaceSlug}
+                    fields={visibleFields}
+                    records={displayRecords}
+                    hasSearchQuery={Boolean(debouncedSearch)}
+                    hasActiveFilters={hasActiveServerFilters}
+                    resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
+                    anomalyFilter={viewConfig.anomaly_filter}
+                    sortState={primarySortState}
+                    groupBy={viewConfig.group_by}
+                    conditionalRules={viewConfig.conditional_rules}
+                    selectedRowIds={selectedRowIds}
+                    savingCellKey={rc.savingCellKey}
+                    rowDensity={viewConfig.row_density}
+                    freezePrimary={viewConfig.freeze_primary}
+                    columnWidths={viewConfig.column_widths}
+                    summaries={viewConfig.summaries}
+                    serverColumnSummaries={serverColumnSummaries}
+                    totalRecords={totalRecords}
+                    onChangeSort={(next) => {
+                      setViewConfig((prev) => ({
+                        ...prev,
+                        sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
+                      }));
+                      setPage(1);
+                    }}
+                    onChangeColumnWidth={sm.handleChangeColumnWidth}
+                    onChangeColumnSummary={sm.handleChangeColumnSummary}
+                    onHideField={(fieldKey) =>
+                      setViewConfig((prev) => ({
+                        ...prev,
+                        hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
+                      }))
+                    }
+                    onToggleSelectRow={(id, checked) =>
+                      setSelectedRowIds((prev) => {
+                        const next = new Set(prev);
+                        if (checked) next.add(id);
+                        else next.delete(id);
+                        return next;
+                      })
+                    }
+                    onToggleSelectAll={(checked) =>
+                      setSelectedRowIds(
+                        checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
+                      )
+                    }
+                    onCommitCell={rc.commitInlineCell}
+                    onCommitCellValue={rc.commitInlineCellValue}
+                    onCommitMultiSelect={rc.commitInlineMultiSelect}
+                    onPasteMatrix={rc.handlePasteMatrix}
+                    onClearRange={rc.handleClearRange}
+                    onToggleCheckbox={rc.handleToggleCheckbox}
+                    onOpenRecordDetail={openRecordDetail}
+                    onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
+                    onCopyRecordRef={copyRecordRef}
+                    onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
+                    onOpenSourceInspector={ai.openSourceInspector}
+                    onOpenDiffSheetForException={() => {
+                      ai.setExceptionOnly(true);
+                      ai.setDiffSheetOpen(true);
+                    }}
+                    onEditField={(field) => openFieldEditor(field)}
+                    onDeleteField={(field) => sm.setPendingDeleteField(field)}
+                    onQuickCreateField={sm.handleCreateField}
+                    onOpenAdvancedAddField={() => openFieldEditor(null)}
+                    onResetAnomalyFilter={() =>
+                      setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
+                    }
+                    onClearSearch={() => {
+                      setRowSearch("");
+                      setDebouncedSearch("");
+                    }}
+                    onClearFilters={() => {
+                      setViewConfig((prev) => ({ ...prev, filters: [] }));
+                      setPage(1);
+                    }}
+                    onQuickAddRow={() => rc.handleQuickAddRow()}
+                    onFocusedCellChange={realtimeSync?.reportFocusedCell}
+                  />
+                </Suspense>
               </ToneCard>
-
               {paginationFooter}
             </div>
-          ) : viewMode === "kanban" ? (
-            <Suspense fallback={lazyViewFallback}>
-              <TablesKanban
-                fields={orderedFields}
-                records={displayRecords}
-                totalRecords={totalRecords}
-                maxLimit={500}
-                hasActiveFilters={hasAnyActiveFilter}
-                preferredGroupFieldKey={viewConfig.kanban.group_field}
-                kanbanConfig={viewConfig.kanban}
-                onChangeKanbanConfig={(patch) =>
-                  setViewConfig((prev) => ({
-                    ...prev,
-                    kanban: { ...prev.kanban, ...patch },
-                  }))
-                }
-                onMoveCard={async (rec, groupField, nextLaneValue, nextLaneLabel) => {
-                  const ok = await rc.commitInlineCell(rec, groupField, nextLaneValue, {
-                    silentToast: true,
-                  });
-                  if (!ok) return false;
-                  if (nextLaneLabel) {
-                    toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
-                  } else {
-                    toneToast.success(t("tables.cellSavedToast"));
-                  }
-                  return true;
-                }}
-                onAddCardInLane={async (groupField, laneValue, titleField, titleText) => {
-                  const preset: Record<string, unknown> = { [groupField.field_key]: laneValue };
-                  if (titleField && titleText?.trim()) {
-                    preset[titleField.field_key] = titleText.trim();
-                  }
-                  await rc.handleQuickAddRow(preset);
-                }}
-                onOpenRecordDetail={openRecordDetail}
-                onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
-                onCopyRecordRef={copyRecordRef}
-                onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
-                onResetFilters={resetAllFilters}
-                onQuickAddRow={() => void rc.handleQuickAddRow()}
-              />
-            </Suspense>
-          ) : viewMode === "calendar" ? (
-            <Suspense fallback={lazyViewFallback}>
-              <TablesCalendarView
-                fields={orderedFields}
-                records={displayRecords}
-                totalRecords={totalRecords}
-                maxLimit={500}
-                hasActiveFilters={hasAnyActiveFilter}
-                loading={loadingData}
-                viewYear={calendarCursor.year}
-                viewMonth={calendarCursor.month}
-                onViewMonthChange={onChangeCalendarMonth}
-                calendarConfig={viewConfig.calendar}
-                onChangeCalendarConfig={(patch) =>
-                  setViewConfig((prev) => ({
-                    ...prev,
-                    calendar: { ...prev.calendar, ...patch },
-                  }))
-                }
-                onOpenRecordDetail={openRecordDetail}
-                onCreateRecordOnDate={async (dateField, dateValue) => {
-                  await rc.handleQuickAddRow({ [dateField.field_key]: dateValue });
-                }}
-                onAddDateField={() => openFieldEditor(null)}
-                onResetFilters={resetAllFilters}
-              />
-            </Suspense>
           ) : viewMode === "gallery" ? (
             <div className="min-w-0 max-w-full space-y-3">
               <Suspense fallback={lazyViewFallback}>
                 <TablesGalleryView
+                  spaceSlug={selectedSpaceSlug}
                   fields={orderedFields}
                   visibleFields={visibleFields}
                   records={displayRecords}
                   hasActiveFilters={hasAnyActiveFilter}
+                  galleryConfig={viewConfig.gallery}
+                  onChangeGalleryConfig={(patch) =>
+                    setViewConfig((prev) => ({ ...prev, gallery: { ...prev.gallery, ...patch } }))
+                  }
                   onOpenRecordDetail={openRecordDetail}
                   onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
                   onCopyRecordRef={copyRecordRef}
@@ -441,26 +390,36 @@ export function TablesWorkspaceBody({
                   onQuickAddRow={() => rc.handleQuickAddRow()}
                 />
               </Suspense>
-
               {paginationFooter}
             </div>
           ) : (
-            <Suspense fallback={lazyViewFallback}>
-              <TablesFormView
-                spaceSlug={selectedSpaceSlug}
-                tableId={selectedTableId}
-                tableName={tableDetail?.name || t("tables.title")}
-                tableDescription={tableDetail?.description}
-                fields={orderedFields}
-                activeView={activeSavedView}
-                onSubmitted={onFormSubmitted}
-                onOpenRecord={(rec) => {
-                  setViewMode("grid");
-                  openRecordDetail(rec);
-                }}
-                onSaveFormConfig={sv.handleSaveFormConfig}
-              />
-            </Suspense>
+            <TablesSecondaryViews
+              viewMode={viewMode}
+              selectedSpaceSlug={selectedSpaceSlug}
+              selectedTableId={selectedTableId}
+              tableDetail={tableDetail}
+              orderedFields={orderedFields}
+              activeSavedView={activeSavedView}
+              viewConfig={viewConfig}
+              setViewConfig={setViewConfig}
+              setViewMode={setViewMode}
+              setPage={setPage}
+              displayRecords={displayRecords}
+              totalRecords={totalRecords}
+              debouncedSearch={debouncedSearch}
+              serverFilters={serverFilters}
+              hasAnyActiveFilter={hasAnyActiveFilter}
+              loadingData={loadingData}
+              calendarCursor={calendarCursor}
+              onChangeCalendarMonth={onChangeCalendarMonth}
+              sv={sv}
+              rc={rc}
+              onOpenRecordDetail={openRecordDetail}
+              onCopyRecordRef={copyRecordRef}
+              onResetAllFilters={resetAllFilters}
+              onOpenAddField={() => openFieldEditor(null)}
+              onFormSubmitted={onFormSubmitted}
+            />
           )}
         </ToneTransitionPanel>
       )}

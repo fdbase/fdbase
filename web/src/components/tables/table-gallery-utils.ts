@@ -9,6 +9,7 @@ import {
   getRecordFieldValue,
   hasSourceAnchor,
   type AnomalyLevel,
+  type GalleryViewConfig,
 } from "../../lib/tables-ux.ts";
 import type { TableField, TableRecord } from "../../types.ts";
 import {
@@ -19,8 +20,15 @@ import {
   resolveSelectChoice,
   type SelectToneColor,
 } from "./table-format.ts";
+import {
+  isAttachmentField,
+  isImageAttachment,
+  normalizeAttachmentFieldValues,
+  resolveAttachmentDownloadUrl,
+} from "./table-rich-fields.ts";
 
 export interface ResolvedGalleryFields {
+  coverField: TableField | null;
   titleField: TableField | null;
   statusField: TableField | null;
   summaryFields: TableField[];
@@ -33,9 +41,17 @@ export interface GalleryCardFieldItem {
   isWarning: boolean;
 }
 
+export interface GalleryCardCover {
+  url: string | null;
+  name: string;
+  isImage: boolean;
+  totalCount: number;
+}
+
 export interface GalleryCardModel {
   record: TableRecord;
   title: string;
+  cover: GalleryCardCover | null;
   statusChoice: {
     value: string;
     label: string;
@@ -56,24 +72,37 @@ function isNonEmptyFieldValue(value: unknown): boolean {
 }
 
 /**
- * Selects canonical title, primary status badge, and key summary fields for gallery cards.
+ * Selects canonical cover, title, primary status badge, and key summary fields for gallery cards.
  */
 export function resolveGalleryFields(
   allFields: ReadonlyArray<TableField>,
   visibleFields?: ReadonlyArray<TableField>,
+  config?: GalleryViewConfig,
 ): ResolvedGalleryFields {
   const pool = visibleFields && visibleFields.length > 0 ? visibleFields : allFields;
   if (pool.length === 0) {
-    return { titleField: null, statusField: null, summaryFields: [] };
+    return { coverField: null, titleField: null, statusField: null, summaryFields: [] };
+  }
+
+  let coverField: TableField | null = null;
+  if (config?.cover_field === "__none__") {
+    coverField = null;
+  } else if (config?.cover_field) {
+    coverField = allFields.find((f) => f.field_key === config.cover_field) ?? null;
+  } else {
+    coverField = pool.find((f) => isAttachmentField(f)) ?? null;
   }
 
   const titleField =
+    (config?.title_field ? allFields.find((f) => f.field_key === config.title_field) : undefined) ??
     pool.find(
       (f) =>
+        f.id !== coverField?.id &&
         !isFormulaField(f) &&
         f.type !== "auto_number" &&
         f.type !== "checkbox" &&
-        !isSingleSelectField(f),
+        !isSingleSelectField(f) &&
+        !isAttachmentField(f),
     ) ??
     pool.find((f) => !isFormulaField(f) && f.type !== "auto_number") ??
     pool[0] ??
@@ -82,13 +111,20 @@ export function resolveGalleryFields(
   const statusField = pool.find((f) => f.id !== titleField?.id && isSingleSelectField(f)) ?? null;
 
   const excludedIds = new Set(
-    [titleField?.id, statusField?.id].filter((id): id is string => Boolean(id)),
+    [coverField?.id, titleField?.id, statusField?.id].filter((id): id is string => Boolean(id)),
   );
-  const summaryFields = pool
-    .filter((f) => !excludedIds.has(f.id) && f.type !== "auto_number")
-    .slice(0, MAX_GALLERY_SUMMARY_FIELDS);
 
-  return { titleField, statusField, summaryFields };
+  let summaryFields: TableField[];
+  if (config?.card_fields && config.card_fields.length > 0) {
+    const allowed = new Set(config.card_fields);
+    summaryFields = allFields.filter((f) => !excludedIds.has(f.id) && allowed.has(f.field_key));
+  } else {
+    summaryFields = pool
+      .filter((f) => !excludedIds.has(f.id) && f.type !== "auto_number")
+      .slice(0, MAX_GALLERY_SUMMARY_FIELDS);
+  }
+
+  return { coverField, titleField, statusField, summaryFields };
 }
 
 /**
@@ -99,6 +135,7 @@ export function buildGalleryCardModel(
   allFields: ReadonlyArray<TableField>,
   resolved: ResolvedGalleryFields,
   locale: "zh-CN" | "en",
+  spaceSlug?: string,
 ): GalleryCardModel {
   let title = "";
   if (resolved.titleField) {
@@ -109,6 +146,21 @@ export function buildGalleryCardModel(
   }
   if (!title || title === "—") {
     title = `#${record.auto_number}`;
+  }
+
+  let cover: GalleryCardCover | null = null;
+  if (resolved.coverField) {
+    const rawCover = getRecordFieldValue(record, resolved.coverField);
+    const attachments = normalizeAttachmentFieldValues(rawCover);
+    if (attachments.length > 0) {
+      const firstImage = attachments.find((a) => isImageAttachment(a)) ?? attachments[0]!;
+      cover = {
+        url: resolveAttachmentDownloadUrl(firstImage, spaceSlug),
+        name: firstImage.name,
+        isImage: isImageAttachment(firstImage),
+        totalCount: attachments.length,
+      };
+    }
   }
 
   let statusChoice: GalleryCardModel["statusChoice"] = null;
@@ -162,6 +214,7 @@ export function buildGalleryCardModel(
   return {
     record,
     title,
+    cover,
     statusChoice,
     anomalyLevel,
     anomalyCount,

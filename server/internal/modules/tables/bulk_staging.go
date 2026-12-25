@@ -139,9 +139,8 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 		if len(in.RecordIDs) == 0 {
 			return BulkRecordsResult{}, fmt.Errorf("%w: record_ids is required for bulk delete", ErrInvalid)
 		}
-		actorUUID := validUUIDOrEmpty(actor.ID)
+		driver := s.driverFor(schema.Table)
 		runUUID := validUUIDOrEmpty(actor.RunID)
-		recActorType := normalizeRecordActorType(actor.Type)
 		revActorType := normalizeRevisionActorType(actor.Type)
 
 		for _, rid := range in.RecordIDs {
@@ -149,33 +148,40 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			if rid == "" {
 				continue
 			}
-			existing, err := scanRecord(tx.QueryRow(ctx, `
-				SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
-				       cell_sources, recalc_status, data_version, locked,
-				       created_by::text, updated_by::text, updated_by_type,
-				       created_at, updated_at, deleted_at
-				FROM table_records
-				WHERE id = $1::uuid AND table_id = $2::uuid AND deleted_at IS NULL
-				FOR UPDATE
-			`, rid, schema.Table.ID))
-			if errors.Is(err, pgx.ErrNoRows) {
+			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
+			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			if err != nil {
-				return BulkRecordsResult{}, mapPGError(err)
+				return BulkRecordsResult{}, err
 			}
 			if existing.Locked {
 				return BulkRecordsResult{}, fmt.Errorf("%w: record %s", ErrRecordLocked, rid)
 			}
 
 			nextVer := existing.DataVersion + 1
-			if _, err := tx.Exec(ctx, `
-				UPDATE table_records
-				SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
-				    updated_by_type = $3, updated_at = now()
-				WHERE id = $4::uuid AND table_id = $5::uuid
-			`, nextVer, actorUUID, recActorType, existing.ID, schema.Table.ID); err != nil {
-				return BulkRecordsResult{}, mapPGError(err)
+			if schema.Table.StorageTier == StorageTierPhysical {
+				physName, pErr := PhysicalTableName(schema.Table.ID)
+				if pErr != nil {
+					return BulkRecordsResult{}, pErr
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`
+					UPDATE %s
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid
+				`, physName), nextVer, validUUIDOrEmpty(actor.ID), normalizeRecordActorType(actor.Type), existing.ID); err != nil {
+					return BulkRecordsResult{}, mapPGError(err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE table_records
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid AND table_id = $5::uuid
+				`, nextVer, validUUIDOrEmpty(actor.ID), normalizeRecordActorType(actor.Type), existing.ID, schema.Table.ID); err != nil {
+					return BulkRecordsResult{}, mapPGError(err)
+				}
 			}
 
 			beforeJSON, _ := json.Marshal(existing.Data)
@@ -199,24 +205,18 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 		if len(in.RecordIDs) == 0 {
 			return BulkRecordsResult{}, fmt.Errorf("%w: record_ids is required for bulk duplicate", ErrInvalid)
 		}
+		driver := s.driverFor(schema.Table)
 		for _, rid := range in.RecordIDs {
 			rid = strings.TrimSpace(rid)
 			if rid == "" {
 				continue
 			}
-			existing, err := scanRecord(tx.QueryRow(ctx, `
-				SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
-				       cell_sources, recalc_status, data_version, locked,
-				       created_by::text, updated_by::text, updated_by_type,
-				       created_at, updated_at, deleted_at
-				FROM table_records
-				WHERE id = $1::uuid AND table_id = $2::uuid AND deleted_at IS NULL
-			`, rid, schema.Table.ID))
-			if errors.Is(err, pgx.ErrNoRows) {
+			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
+			if errors.Is(err, ErrNotFound) {
 				continue
 			}
 			if err != nil {
-				return BulkRecordsResult{}, mapPGError(err)
+				return BulkRecordsResult{}, err
 			}
 			cloned := cloneMap(existing.Data)
 			for _, f := range schema.Fields {
@@ -274,37 +274,10 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 	return res, nil
 }
 
-// recalculateReverseLinkedTables finds any source tables that link to touchedRecordIDs in targetTableID
-// via table_record_links and recalculates their lookup/rollup/formula computed values.
+// recalculateReverseLinkedTables propagates upstream record changes across the persistent
+// dependency DAG (threshold-routed between sync <=200 rows/depth<=2 and async table_calc_jobs).
 func (s *Store) recalculateReverseLinkedTables(ctx context.Context, targetTableID string, touchedRecordIDs []string) {
-	if s.pooled == nil || len(touchedRecordIDs) == 0 {
-		return
-	}
-	rows, err := s.pooled.Query(ctx, `
-		SELECT DISTINCT from_table_id::text, from_record_id::text
-		FROM table_record_links
-		WHERE to_table_id = $1::uuid AND to_record_id = ANY($2::uuid[])
-	`, targetTableID, touchedRecordIDs)
-	if err != nil {
-		return
-	}
-	bySourceTable := make(map[string][]string)
-	for rows.Next() {
-		var fromTableID, fromRecordID string
-		if rows.Scan(&fromTableID, &fromRecordID) == nil {
-			if fromTableID == targetTableID {
-				continue // avoid infinite self-recalc recursion
-			}
-			bySourceTable[fromTableID] = append(bySourceTable[fromTableID], fromRecordID)
-		}
-	}
-	rows.Close()
-
-	for fromTableID, recIDs := range bySourceTable {
-		if len(recIDs) > 0 {
-			_, _ = s.RecalculateRecords(ctx, fromTableID, recIDs)
-		}
-	}
+	s.PropagateRecordChanges(ctx, targetTableID, touchedRecordIDs, 0)
 }
 
 // SearchLinkCandidates returns human-readable candidate target records for a link/relation column.

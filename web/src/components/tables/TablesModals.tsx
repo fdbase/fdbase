@@ -132,6 +132,16 @@ export function TableFieldModal({
         label: t("tables.fieldType.multiSelect"),
         group: t("tables.fieldGroup.choice"),
       },
+      {
+        value: "user",
+        label: t("tables.fieldType.user"),
+        group: t("tables.fieldGroup.choice"),
+      },
+      {
+        value: "attachment",
+        label: t("tables.fieldType.attachment"),
+        group: t("tables.fieldGroup.choice"),
+      },
       { value: "link", label: t("tables.fieldType.link"), group: t("tables.fieldGroup.relation") },
       {
         value: "lookup",
@@ -146,6 +156,11 @@ export function TableFieldModal({
       {
         value: "formula",
         label: t("tables.fieldType.formula"),
+        group: t("tables.fieldGroup.relation"),
+      },
+      {
+        value: "ai",
+        label: t("tables.fieldType.ai"),
         group: t("tables.fieldGroup.relation"),
       },
     ],

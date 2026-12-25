@@ -1,10 +1,12 @@
 import {
+  BarChart3,
   BookmarkPlus,
   CalendarDays,
   Check,
   Columns3,
   Copy,
   FileInput,
+  GanttChart,
   LayoutGrid,
   MoreHorizontal,
   Pencil,
@@ -30,7 +32,14 @@ import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableView } from "@/types";
 
-export type ActiveTableViewMode = "grid" | "kanban" | "calendar" | "gallery" | "form";
+export type ActiveTableViewMode =
+  | "grid"
+  | "kanban"
+  | "calendar"
+  | "gallery"
+  | "gantt"
+  | "form"
+  | "dashboard";
 
 interface TableViewBarProps {
   savedViews: ReadonlyArray<TableView>;
@@ -61,6 +70,12 @@ function ViewKindIcon({ kind, className }: { kind: string; className?: string })
   }
   if (kind === "gallery") {
     return <LayoutGrid className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
+  }
+  if (kind === "gantt") {
+    return <GanttChart className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
+  }
+  if (kind === "dashboard") {
+    return <BarChart3 className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
   }
   return <Table2 className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
 }
@@ -97,7 +112,9 @@ export function TableViewBar({
   const hasSavedKanban = savedViews.some((v) => v.kind === "kanban");
   const hasSavedCalendar = savedViews.some((v) => v.kind === "calendar");
   const hasSavedGallery = savedViews.some((v) => v.kind === "gallery");
+  const hasSavedGantt = savedViews.some((v) => v.kind === "gantt");
   const hasSavedForm = savedViews.some((v) => v.kind === "form");
+  const hasSavedDashboard = savedViews.some((v) => v.kind === "dashboard");
 
   async function submitCreate() {
     const trimmed = newName.trim();
@@ -124,7 +141,9 @@ export function TableViewBar({
     { kind: "kanban", label: t("tables.view.kanban") },
     { kind: "calendar", label: t("tables.view.calendar") },
     { kind: "gallery", label: t("tables.view.gallery") },
+    { kind: "gantt", label: t("tables.view.gantt") },
     { kind: "form", label: t("tables.view.form") },
+    { kind: "dashboard", label: t("tables.view.dashboard") },
   ];
 
   const builtInFallbacks: Array<{ mode: ActiveTableViewMode; label: string }> = [
@@ -132,7 +151,11 @@ export function TableViewBar({
     ...(!hasSavedKanban ? [{ mode: "kanban" as const, label: t("tables.view.kanban") }] : []),
     ...(!hasSavedCalendar ? [{ mode: "calendar" as const, label: t("tables.view.calendar") }] : []),
     ...(!hasSavedGallery ? [{ mode: "gallery" as const, label: t("tables.view.gallery") }] : []),
+    ...(!hasSavedGantt ? [{ mode: "gantt" as const, label: t("tables.view.gantt") }] : []),
     ...(!hasSavedForm ? [{ mode: "form" as const, label: t("tables.view.form") }] : []),
+    ...(!hasSavedDashboard
+      ? [{ mode: "dashboard" as const, label: t("tables.view.dashboard") }]
+      : []),
   ];
 
   const activeSavedView = savedViews.find((v) => v.id === activeSavedViewId) ?? null;

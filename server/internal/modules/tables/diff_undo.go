@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 // ProposeUpsertBatch stages a batch of AI or bulk record upserts without writing to the database.
@@ -403,33 +402,41 @@ func (s *Store) UndoBatch(
 	var recalcIDs []string
 
 	for _, rev := range revs {
-		curr, err := scanRecord(tx.QueryRow(ctx, `
-			SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
-			       cell_sources, recalc_status, data_version, locked,
-			       created_by::text, updated_by::text, updated_by_type,
-			       created_at, updated_at, deleted_at
-			FROM table_records
-			WHERE id = $1::uuid AND table_id = $2::uuid
-			FOR UPDATE
-		`, rev.recordID, schema.Table.ID))
-		if errors.Is(err, pgx.ErrNoRows) {
+		driver := s.driverFor(schema.Table)
+		curr, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rev.recordID, true)
+		if errors.Is(err, ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return BatchUndoResult{}, mapPGError(err)
+			return BatchUndoResult{}, err
 		}
 
 		isOriginalInsert := rev.dataVersion == 1 && len(rev.beforeDiff) == 0
 		nextVer := curr.DataVersion + 1
 
 		if isOriginalInsert {
-			if _, err := tx.Exec(ctx, `
-				UPDATE table_records
-				SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
-				    updated_by_type = $3, updated_at = now()
-				WHERE id = $4::uuid AND table_id = $5::uuid
-			`, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
-				return BatchUndoResult{}, mapPGError(err)
+			if schema.Table.StorageTier == StorageTierPhysical {
+				physName, pErr := PhysicalTableName(schema.Table.ID)
+				if pErr != nil {
+					return BatchUndoResult{}, pErr
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`
+					UPDATE %s
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid
+				`, physName), nextVer, actorUUID, recActorType, curr.ID); err != nil {
+					return BatchUndoResult{}, mapPGError(err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE table_records
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid AND table_id = $5::uuid
+				`, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
+					return BatchUndoResult{}, mapPGError(err)
+				}
 			}
 
 			beforeJSON, _ := json.Marshal(curr.Data)
@@ -464,10 +471,6 @@ func (s *Store) UndoBatch(
 		}
 
 		undoBeforeDiff, undoAfterDiff := computeMapDiff(curr.Data, restored)
-		restoredJSON, err := json.Marshal(restored)
-		if err != nil {
-			return BatchUndoResult{}, err
-		}
 		undoBeforeJSON, err := json.Marshal(undoBeforeDiff)
 		if err != nil {
 			return BatchUndoResult{}, err
@@ -477,13 +480,8 @@ func (s *Store) UndoBatch(
 			return BatchUndoResult{}, err
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE table_records
-			SET data = $1::jsonb, deleted_at = NULL, data_version = $2,
-			    updated_by = NULLIF($3, '')::uuid, updated_by_type = $4, updated_at = now()
-			WHERE id = $5::uuid AND table_id = $6::uuid
-		`, restoredJSON, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
-			return BatchUndoResult{}, mapPGError(err)
+		if err := driver.RestoreRecordTx(ctx, tx, schema, curr.ID, restored, nextVer, actor); err != nil {
+			return BatchUndoResult{}, err
 		}
 
 		if err := syncRecordLinksTx(ctx, tx, schema, curr.ID, restored); err != nil {

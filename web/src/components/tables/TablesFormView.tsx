@@ -1,4 +1,15 @@
-import { CheckCircle2, ExternalLink, Plus, Save, Settings2, ShieldAlert } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -13,6 +24,8 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneCollapse } from "@/components/ui/presence";
+import { ToneSelect } from "@/components/ui/select";
+import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { formatHumanError } from "@/lib/human-error";
@@ -20,6 +33,13 @@ import { useI18n } from "@/lib/i18n";
 import type { TableField, TableRecord, TableView } from "@/types";
 import { isEmailField, isFormulaField, isUrlField, sanitizeExternalUrl } from "./table-format";
 import { TableFieldEditor } from "./TableFieldEditor";
+
+export interface FormConditionalVisibilityRule {
+  id: string;
+  target_field: string;
+  when_field: string;
+  equals_value: string;
+}
 
 export interface TableFormConfig {
   title?: string;
@@ -29,6 +49,9 @@ export interface TableFormConfig {
   visible_fields?: string[];
   hidden_fields?: string[];
   required_fields?: string[];
+  public_enabled?: boolean;
+  public_token?: string;
+  conditional_rules?: FormConditionalVisibilityRule[];
 }
 
 export interface TablesFormViewProps {
@@ -59,6 +82,13 @@ function isEmptyFieldValue(value: unknown): boolean {
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "string") return value.trim() === "";
   return false;
+}
+
+function generatePublicFormToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replace(/-/g, "");
+  }
+  return `pf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export function TablesFormView({
@@ -111,6 +141,9 @@ export function TablesFormView({
     successMessage: string;
     visibleKeys: string[];
     requiredKeys: string[];
+    publicEnabled: boolean;
+    publicToken: string;
+    conditionalRules: FormConditionalVisibilityRule[];
   }>({
     key: "",
     title: "",
@@ -119,6 +152,9 @@ export function TablesFormView({
     successMessage: "",
     visibleKeys: [],
     requiredKeys: [],
+    publicEnabled: false,
+    publicToken: "",
+    conditionalRules: [],
   });
 
   const activeConfig =
@@ -132,6 +168,11 @@ export function TablesFormView({
           successMessage: savedConfig.success_message ?? "",
           visibleKeys: defaultVisibleKeys,
           requiredKeys: defaultRequiredKeys,
+          publicEnabled: Boolean(savedConfig.public_enabled),
+          publicToken: savedConfig.public_token ?? "",
+          conditionalRules: Array.isArray(savedConfig.conditional_rules)
+            ? savedConfig.conditional_rules
+            : [],
         };
 
   const patchConfig = (patch: Partial<typeof activeConfig>) => {
@@ -147,16 +188,33 @@ export function TablesFormView({
     [activeConfig.requiredKeys],
   );
 
-  const visibleFields = useMemo(
-    () => writableFields.filter((f) => visibleKeySet.has(f.field_key)),
-    [visibleKeySet, writableFields],
-  );
-
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<TableRecord | null>(null);
+
+  const visibleFields = useMemo(() => {
+    return writableFields.filter((f) => {
+      if (!visibleKeySet.has(f.field_key)) return false;
+      const rules = activeConfig.conditionalRules.filter((r) => r.target_field === f.field_key);
+      if (rules.length === 0) return true;
+      return rules.every((rule) => {
+        const cur = values[rule.when_field];
+        const curStr = cur === null || cur === undefined ? "" : String(cur).trim().toLowerCase();
+        return curStr === rule.equals_value.trim().toLowerCase();
+      });
+    });
+  }, [activeConfig.conditionalRules, values, visibleKeySet, writableFields]);
+
+  const publicApiShareUrl = useMemo(() => {
+    if (!activeConfig.publicEnabled || !activeConfig.publicToken) return "";
+    const path = `/api/v1/public/forms/${encodeURIComponent(activeConfig.publicToken)}`;
+    if (typeof window !== "undefined" && window.location?.origin) {
+      return `${window.location.origin}${path}`;
+    }
+    return path;
+  }, [activeConfig.publicEnabled, activeConfig.publicToken]);
 
   const formShareUrl = useMemo(() => {
     const hashPath = `#/tables/${encodeURIComponent(spaceSlug)}/${encodeURIComponent(tableId)}?view=form`;
@@ -250,6 +308,12 @@ export function TablesFormView({
         visible_fields: activeConfig.visibleKeys,
         hidden_fields: hiddenKeys,
         required_fields: activeConfig.requiredKeys,
+        public_enabled: activeConfig.publicEnabled,
+        public_token: activeConfig.publicEnabled
+          ? activeConfig.publicToken || generatePublicFormToken()
+          : undefined,
+        conditional_rules:
+          activeConfig.conditionalRules.length > 0 ? activeConfig.conditionalRules : undefined,
       });
       toneToast.success(t("tables.form.configSaved"));
       setConfigOpen(false);
@@ -400,6 +464,177 @@ export function TablesFormView({
             </div>
           </div>
 
+          <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Globe
+                  className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <ToneLabel>{t("tables.form.publicShareTitle")}</ToneLabel>
+              </div>
+              <ToneSwitch
+                checked={activeConfig.publicEnabled}
+                onCheckedChange={(checked) =>
+                  patchConfig({
+                    publicEnabled: checked,
+                    publicToken:
+                      checked && !activeConfig.publicToken
+                        ? generatePublicFormToken()
+                        : activeConfig.publicToken,
+                  })
+                }
+                label={t("tables.form.publicShareToggle")}
+              />
+            </div>
+
+            {activeConfig.publicEnabled && (
+              <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ToneInput
+                    size="sm"
+                    readOnly
+                    value={publicApiShareUrl}
+                    aria-label={t("tables.form.publicLinkLabel")}
+                    className="min-w-0 flex-1 font-mono text-[length:var(--tone-text-xs)]"
+                  />
+                  <ToneCopyButton
+                    value={publicApiShareUrl}
+                    label={t("tables.form.copyPublicLink")}
+                    copiedLabel={t("tables.form.copiedLink")}
+                    variant="secondary"
+                    size="xs"
+                    locale={toneLocale}
+                  />
+                  <ToneButton
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => patchConfig({ publicToken: generatePublicFormToken() })}
+                    aria-label={t("tables.form.rotateToken")}
+                  >
+                    <RefreshCw
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("tables.form.rotateToken")}
+                  </ToneButton>
+                </div>
+                <ToneAlert
+                  tone="info"
+                  locale={toneLocale}
+                  title={t("tables.form.publicSecurityTitle")}
+                >
+                  <span className="inline-flex items-start gap-1.5">
+                    <ShieldCheck
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span>{t("tables.form.publicSecurityDesc")}</span>
+                  </span>
+                </ToneAlert>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <ToneLabel>{t("tables.form.condRulesTitle")}</ToneLabel>
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                disabled={writableFields.length < 2}
+                onClick={() => {
+                  const f0 = writableFields[0]!;
+                  const f1 = writableFields[1]!;
+                  patchConfig({
+                    conditionalRules: [
+                      ...activeConfig.conditionalRules,
+                      {
+                        id: `fcond-${Date.now()}`,
+                        target_field: f1.field_key,
+                        when_field: f0.field_key,
+                        equals_value: "",
+                      },
+                    ],
+                  });
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("tables.form.addCondRule")}
+              </ToneButton>
+            </div>
+            {activeConfig.conditionalRules.length > 0 && (
+              <div className="space-y-1.5">
+                {activeConfig.conditionalRules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="grid grid-cols-1 items-center gap-1.5 sm:grid-cols-[1fr_1fr_1fr_auto]"
+                  >
+                    <ToneSelect
+                      size="sm"
+                      locale={toneLocale}
+                      value={rule.target_field}
+                      options={writableFields.map((f) => ({ value: f.field_key, label: f.name }))}
+                      onValueChange={(val) =>
+                        patchConfig({
+                          conditionalRules: activeConfig.conditionalRules.map((r) =>
+                            r.id === rule.id ? { ...r, target_field: val } : r,
+                          ),
+                        })
+                      }
+                    />
+                    <ToneSelect
+                      size="sm"
+                      locale={toneLocale}
+                      value={rule.when_field}
+                      options={writableFields.map((f) => ({ value: f.field_key, label: f.name }))}
+                      onValueChange={(val) =>
+                        patchConfig({
+                          conditionalRules: activeConfig.conditionalRules.map((r) =>
+                            r.id === rule.id ? { ...r, when_field: val } : r,
+                          ),
+                        })
+                      }
+                    />
+                    <ToneInput
+                      size="sm"
+                      value={rule.equals_value}
+                      placeholder={t("tables.form.condEqualsPlaceholder")}
+                      onChange={(e) =>
+                        patchConfig({
+                          conditionalRules: activeConfig.conditionalRules.map((r) =>
+                            r.id === rule.id ? { ...r, equals_value: e.target.value } : r,
+                          ),
+                        })
+                      }
+                    />
+                    <ToneButton
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("common.delete")}
+                      onClick={() =>
+                        patchConfig({
+                          conditionalRules: activeConfig.conditionalRules.filter(
+                            (r) => r.id !== rule.id,
+                          ),
+                        })
+                      }
+                    >
+                      <Trash2
+                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    </ToneButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {onSaveFormConfig && (
             <div className="flex justify-end">
               <ToneButton
@@ -528,6 +763,7 @@ export function TablesFormView({
                       <TableFieldEditor
                         id={`collect-form-${field.field_key}`}
                         tableId={tableId}
+                        spaceSlug={spaceSlug}
                         field={field}
                         value={values[field.field_key]}
                         size="md"

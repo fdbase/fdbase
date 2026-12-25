@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	maxCSVImportBytes    = 10 << 20 // 10 MiB
-	maxCSVImportRows     = 5000
+	maxCSVImportBytes    = 128 << 20 // 128 MiB
+	maxCSVImportRows     = 1_000_000
 	xlsxUnzipSizeLimit   = 256 << 20 // 256 MiB ZIP bomb guard
 	xlsxUnzipXMLMaxBytes = 16 << 20  // 16 MiB XML bomb guard
 )
@@ -203,7 +203,7 @@ func (s *Store) PreviewImport(
 		return ImportPreviewResult{}, fmt.Errorf("%w: empty import payload", ErrInvalid)
 	}
 	if len(rawBytes) > maxCSVImportBytes {
-		return ImportPreviewResult{}, fmt.Errorf("%w: import file exceeds 10 MiB limit", ErrInvalid)
+		return ImportPreviewResult{}, fmt.Errorf("%w: import file exceeds %d bytes limit", ErrInvalid, maxCSVImportBytes)
 	}
 
 	schema, err := s.GetTableWithSchema(ctx, tableID)
@@ -304,7 +304,7 @@ func (s *Store) CommitImport(
 		return ImportCSVResult{}, fmt.Errorf("%w: empty import payload", ErrInvalid)
 	}
 	if len(in.RawBytes) > maxCSVImportBytes {
-		return ImportCSVResult{}, fmt.Errorf("%w: import file exceeds 10 MiB limit", ErrInvalid)
+		return ImportCSVResult{}, fmt.Errorf("%w: import file exceeds %d bytes limit", ErrInvalid, maxCSVImportBytes)
 	}
 
 	schema, err := s.GetTableWithSchema(ctx, tableID)
@@ -375,29 +375,10 @@ func (s *Store) CommitImport(
 		return ImportCSVResult{}, fmt.Errorf("%w: no headers matched any writable field on table %q", ErrInvalid, schema.Table.Slug)
 	}
 
-	// Optional upsert key index: preload existing value -> record_id map when UpsertKeyField is set.
-	existingByUpsertKey := make(map[string]string)
 	upsertKey := strings.TrimSpace(in.UpsertKeyField)
 	if upsertKey != "" {
 		if _, ok := writableByKey[upsertKey]; !ok {
 			return ImportCSVResult{}, fmt.Errorf("%w: unknown upsert_key_field %q", ErrInvalid, upsertKey)
-		}
-		qRows, qErr := s.pooled.Query(ctx, `
-			SELECT id::text, fdbase_jsonb_text(data -> $2)
-			FROM table_records
-			WHERE table_id = $1::uuid AND deleted_at IS NULL
-		`, schema.Table.ID, upsertKey)
-		if qErr == nil {
-			for qRows.Next() {
-				var rid string
-				var keyVal *string
-				if qRows.Scan(&rid, &keyVal) == nil && keyVal != nil {
-					if norm := strings.ToLower(strings.TrimSpace(*keyVal)); norm != "" {
-						existingByUpsertKey[norm] = rid
-					}
-				}
-			}
-			qRows.Close()
 		}
 	}
 
@@ -447,19 +428,41 @@ func (s *Store) CommitImport(
 			skipped++
 			continue
 		}
-		if recID == "" && upsertKey != "" {
-			if rawVal, exists := data[upsertKey]; exists {
-				if norm := strings.ToLower(strings.TrimSpace(toStringVal(rawVal))); norm != "" {
-					if matchedID, found := existingByUpsertKey[norm]; found {
-						recID = matchedID
-					}
-				}
-			}
-		}
 		rows = append(rows, BatchRowInput{
 			RecordID: recID,
 			Data:     data,
 		})
+	}
+
+	// Push down UpsertKeyField lookups in bounded 1,000-key SQL ANY($2) batches (never preload full table).
+	if upsertKey != "" && len(rows) > 0 {
+		rawKeys := make([]string, 0, len(rows))
+		for _, r := range rows {
+			if r.RecordID != "" {
+				continue
+			}
+			if rawVal, exists := r.Data[upsertKey]; exists {
+				if k := strings.TrimSpace(toStringVal(rawVal)); k != "" {
+					rawKeys = append(rawKeys, k)
+				}
+			}
+		}
+		matchedByKey, err := s.resolveUpsertKeyMatches(ctx, schema, upsertKey, rawKeys)
+		if err != nil {
+			return ImportCSVResult{}, err
+		}
+		for i := range rows {
+			if rows[i].RecordID != "" {
+				continue
+			}
+			if rawVal, exists := rows[i].Data[upsertKey]; exists {
+				if norm := strings.ToLower(strings.TrimSpace(toStringVal(rawVal))); norm != "" {
+					if matchedID, found := matchedByKey[norm]; found {
+						rows[i].RecordID = matchedID
+					}
+				}
+			}
+		}
 	}
 
 	if len(rows) == 0 {
@@ -496,7 +499,7 @@ func (s *Store) CommitImport(
 		}, nil
 	}
 
-	commitRes, err := s.CommitBatch(ctx, schema.Table.ID, actor, "", rows)
+	commitRes, err := s.commitImportCopyFrom(ctx, schema, actor, rows)
 	if err != nil {
 		return ImportCSVResult{}, err
 	}

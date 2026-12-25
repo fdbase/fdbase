@@ -34,6 +34,7 @@ import { TablesTopHeaderAndBanners } from "./tables/TablesTopHeaderAndBanners";
 import { TablesWorkspaceBody } from "./tables/TablesWorkspaceBody";
 import type { ActiveTableViewMode } from "./tables/TableViewBar";
 import { useTableAiDiffBatches } from "./tables/useTableAiDiffBatches";
+import { useTableRealtimeSync } from "./tables/useTableRealtimeSync";
 import { useTableRecordsAndBatches } from "./tables/useTableRecordsAndBatches";
 import { useTableSchemaMutations } from "./tables/useTableSchemaMutations";
 import { useTablesSpaceAndViews } from "./tables/useTablesSpaceAndViews";
@@ -178,9 +179,14 @@ export function TablesView({
   );
   const sortKey = useMemo(() => JSON.stringify(serverQuerySorts), [serverQuerySorts]);
 
-  const effectiveLimit = viewMode === "kanban" || viewMode === "calendar" ? 500 : TABLE_PAGE_SIZE;
+  const effectiveLimit =
+    viewMode === "kanban" || viewMode === "calendar" || viewMode === "gantt"
+      ? 500
+      : TABLE_PAGE_SIZE;
   const effectiveOffset =
-    viewMode === "kanban" || viewMode === "calendar" ? 0 : (page - 1) * TABLE_PAGE_SIZE;
+    viewMode === "kanban" || viewMode === "calendar" || viewMode === "gantt"
+      ? 0
+      : (page - 1) * TABLE_PAGE_SIZE;
   const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${debouncedSearch}\0${filterKey}\0${sortKey}\0${tableRefreshTick}`;
   const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
 
@@ -226,6 +232,7 @@ export function TablesView({
     setPendingBatches,
     selectedBatchId,
     setSelectedBatchId,
+    lastBatchesFetchedRef,
     lastCommittedBatch,
     setLastCommittedBatch,
     setError,
@@ -307,8 +314,19 @@ export function TablesView({
     td,
   });
 
+  const refreshRecordsOnly = useCallback(() => {
+    if (selectedTableIdRef.current)
+      loadSelectedTableData(selectedTableIdRef.current, { recordsOnly: true });
+  }, [loadSelectedTableData]);
+  const realtimeSync = useTableRealtimeSync({
+    tableId: selectedTableId,
+    currentUserId,
+    enabled: Boolean(selectedTableId && schemaReadyTableId === selectedTableId),
+    setRecords,
+    onNeedsViewportRefresh: refreshRecordsOnly,
+  });
+
   const { applySavedView } = sv;
-  const { diffSheetOpen } = ai;
 
   // Effect A: Table schema, views & pending AI batches
   useEffect(() => {
@@ -421,70 +439,57 @@ export function TablesView({
     tableLoadKey,
   ]);
 
-  // Effect C: Full-table column summaries for sticky footer (waits for schemaReadyTableId to avoid aborted double-fire;
-  // depends strictly on primitive filterKey to prevent fields-driven abort storms)
+  // Effect C: On-demand 500ms-debounced column summaries (only runs when summaries are enabled)
+  const hasEnabledSummaries = Boolean(
+    viewConfig.show_summaries ||
+    Object.values(viewConfig.summaries).some((fn) => fn && fn !== "none"),
+  );
   useEffect(() => {
-    if (!selectedTableId || schemaReadyTableId !== selectedTableId || viewMode !== "grid") return;
-    let active = true;
-    const controller = new AbortController();
-    const { conjunction, filters } = parseStableFilterKey(filterKey);
-    apiData
-      .aggregateTableAdvanced(
-        selectedTableId,
-        {
-          ...(debouncedSearch ? { search: debouncedSearch } : {}),
-          ...(filters.length > 0
-            ? {
-                filters,
-                filter_conjunction: conjunction,
-              }
-            : {}),
-          include_column_summaries: true,
-        },
-        { signal: controller.signal },
-      )
-      .then((res) => {
-        if (active && res?.column_summaries) {
-          setServerColumnSummaries(res.column_summaries);
-        }
-      })
-      .catch(() => {
-        if (active) setServerColumnSummaries(undefined);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [debouncedSearch, filterKey, schemaReadyTableId, selectedTableId, tableRefreshTick, viewMode]);
-
-  // Refresh pending AI proposals when opening Diff drawer
-  useEffect(() => {
-    if (!diffSheetOpen || !selectedTableId) return;
-    const recent = lastBatchesFetchedRef.current;
-    if (recent && recent.tableId === selectedTableId && Date.now() - recent.ts < 3000) {
+    if (
+      !selectedTableId ||
+      schemaReadyTableId !== selectedTableId ||
+      viewMode !== "grid" ||
+      !hasEnabledSummaries
+    ) {
       return;
     }
     let active = true;
     const controller = new AbortController();
-    apiData
-      .listTableBatches(selectedTableId, { signal: controller.signal })
-      .then((batchList) => {
-        if (!active) return;
-        lastBatchesFetchedRef.current = { tableId: selectedTableId, ts: Date.now() };
-        setPendingBatches(batchList);
-        setSelectedBatchId((prev) =>
-          prev && batchList.some((b) => b.batch_id === prev)
-            ? prev
-            : (batchList[0]?.batch_id ?? null),
-        );
-      })
-      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      const { conjunction, filters } = parseStableFilterKey(filterKey);
+      apiData
+        .aggregateTableAdvanced(
+          selectedTableId,
+          {
+            ...(debouncedSearch ? { search: debouncedSearch } : {}),
+            ...(filters.length > 0 ? { filters, filter_conjunction: conjunction } : {}),
+            include_column_summaries: true,
+          },
+          { signal: controller.signal },
+        )
+        .then((res) => {
+          if (active && res?.column_summaries) setServerColumnSummaries(res.column_summaries);
+        })
+        .catch(() => {
+          if (active) setServerColumnSummaries(undefined);
+        });
+    }, 500);
     return () => {
       active = false;
+      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [diffSheetOpen, selectedTableId]);
+  }, [
+    debouncedSearch,
+    filterKey,
+    hasEnabledSummaries,
+    schemaReadyTableId,
+    selectedTableId,
+    tableRefreshTick,
+    viewMode,
+  ]);
 
+  // Refresh pending AI proposals (managed inside useTableAiDiffBatches)
   return (
     <div className="min-w-0 max-w-full space-y-3">
       <TablesTopHeaderAndBanners
@@ -536,6 +541,7 @@ export function TablesView({
           debouncedSearch={debouncedSearch}
           setDebouncedSearch={setDebouncedSearch}
           hasActiveServerFilters={serverQueryFilters.length > 0}
+          serverFilters={serverQueryFilters}
           filterKey={filterKey}
           loadingData={loadingData}
           calendarCursor={calendarCursor}
@@ -544,6 +550,7 @@ export function TablesView({
           selectedRowIds={selectedRowIds}
           setSelectedRowIds={setSelectedRowIds}
           serverColumnSummaries={serverColumnSummaries}
+          realtimeSync={realtimeSync}
           sv={sv}
           sm={sm}
           rc={rc}

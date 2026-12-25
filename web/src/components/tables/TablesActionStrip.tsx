@@ -1,4 +1,4 @@
-import { AlertTriangle, Plus, Search, X } from "lucide-react";
+import { AlertTriangle, Plus, Search, Sigma, X } from "lucide-react";
 import { useMemo } from "react";
 
 import { ToneButton } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type {
+  ConditionalFormatRule,
   KanbanViewConfig,
   NormalizedTableViewConfig,
   TableFilterRule,
@@ -20,6 +21,7 @@ import { toneCn } from "@/lib/tone-cn";
 import type { TableField } from "@/types";
 
 import { isFormulaField, isSingleSelectField } from "./table-format";
+import { ConditionalFormatPopover, GroupByPopover } from "./TableGridRulesPopovers";
 import {
   DensityPopover,
   FieldsVisibilityPopover,
@@ -44,6 +46,9 @@ export interface TablesActionStripProps {
   onChangeFilters: (next: TableFilterRule[]) => void;
   onChangeConjunction: (next: "and" | "or") => void;
   onChangeSorts: (next: TableSortRule[]) => void;
+  onChangeGroupBy?: (fieldKey: string | undefined) => void;
+  onChangeConditionalRules?: (rules: ConditionalFormatRule[]) => void;
+  onToggleShowSummaries?: (next: boolean) => void;
   onChangeHiddenFields: (next: string[]) => void;
   onMoveField: (fieldKey: string, delta: -1 | 1) => void;
   onChangeFreezePrimary: (next: boolean) => void;
@@ -65,6 +70,9 @@ export function TablesActionStrip({
   onChangeFilters,
   onChangeConjunction,
   onChangeSorts,
+  onChangeGroupBy,
+  onChangeConditionalRules,
+  onToggleShowSummaries,
   onChangeHiddenFields,
   onMoveField,
   onChangeFreezePrimary,
@@ -142,6 +150,20 @@ export function TablesActionStrip({
 
         {viewMode === "grid" && (
           <>
+            {onChangeGroupBy && (
+              <GroupByPopover
+                fields={fields}
+                groupBy={viewConfig.group_by}
+                onChangeGroupBy={onChangeGroupBy}
+              />
+            )}
+            {onChangeConditionalRules && (
+              <ConditionalFormatPopover
+                fields={fields}
+                rules={viewConfig.conditional_rules ?? []}
+                onChangeRules={onChangeConditionalRules}
+              />
+            )}
             <FieldsVisibilityPopover
               orderedFields={orderedFields}
               hiddenFields={viewConfig.hidden_fields}
@@ -151,6 +173,22 @@ export function TablesActionStrip({
               onChangeFreezePrimary={onChangeFreezePrimary}
             />
             <DensityPopover density={viewConfig.row_density} onChangeDensity={onChangeDensity} />
+            {onToggleShowSummaries && (
+              <ToneButton
+                variant={viewConfig.show_summaries ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={Boolean(viewConfig.show_summaries)}
+                onClick={() => onToggleShowSummaries(!viewConfig.show_summaries)}
+                className={toneCn(
+                  "tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+                  viewConfig.show_summaries &&
+                    "border-[var(--tone-border-strong)] text-[var(--tone-ink)]",
+                )}
+              >
+                <Sigma className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                <span>{t("tables.summaryToggle")}</span>
+              </ToneButton>
+            )}
           </>
         )}
 

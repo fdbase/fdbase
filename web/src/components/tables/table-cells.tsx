@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Link2, Mail, Search, X } from "lucide-react";
+import { Check, Cpu, ExternalLink, FileText, Link2, Mail, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
@@ -36,6 +36,16 @@ import {
   sanitizeExternalUrl,
   type SelectToneColor,
 } from "./table-format";
+import {
+  getUserInitials,
+  isAiField,
+  isAttachmentField,
+  isImageAttachment,
+  isUserField,
+  normalizeAttachmentFieldValues,
+  normalizeUserFieldValues,
+  resolveAttachmentDownloadUrl,
+} from "./table-rich-fields";
 
 interface SelectChoicePillProps {
   label: string;
@@ -99,6 +109,7 @@ interface TableCellDisplayProps {
   value: unknown;
   record: TableRecord;
   locale: string;
+  spaceSlug?: string;
   isCritical?: boolean;
   isWarning?: boolean;
   compact?: boolean;
@@ -111,6 +122,7 @@ export function TableCellDisplay({
   value,
   record,
   locale,
+  spaceSlug,
   isCritical = false,
   isWarning = false,
   compact = false,
@@ -470,6 +482,140 @@ export function TableCellDisplay({
         )}
       >
         {formatted}
+      </span>
+    );
+  }
+
+  // User (member avatar pills)
+  if (isUserField(field)) {
+    const users = normalizeUserFieldValues(value);
+    if (users.length === 0) return <span className="text-[var(--tone-ink-faint)]">—</span>;
+    const maxShown = compact ? 2 : 3;
+    const shown = users.slice(0, maxShown);
+    const extraCount = users.length - shown.length;
+    return (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        {shown.map((u) => {
+          const label = u.display_name || u.username || u.id;
+          return (
+            <span
+              key={u.id}
+              className="inline-flex max-w-[144px] items-center gap-1 rounded-[var(--tone-radius-pill)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] py-0 pr-2 pl-0.5 text-[length:var(--tone-text-xs)] leading-5 text-[var(--tone-ink)]"
+            >
+              <span
+                aria-hidden="true"
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--tone-accent-soft)] text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-accent)]"
+              >
+                {getUserInitials(label).charAt(0)}
+              </span>
+              <span className="truncate">{label}</span>
+            </span>
+          );
+        })}
+        {extraCount > 0 && (
+          <span className="tone-tabular inline-flex items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 text-[length:var(--tone-text-xs)] leading-5 text-[var(--tone-ink-muted)]">
+            +{extraCount}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  // Attachment (VFS image thumbnail or file-type badge chip)
+  if (isAttachmentField(field)) {
+    const attachments = normalizeAttachmentFieldValues(value);
+    if (attachments.length === 0) return <span className="text-[var(--tone-ink-faint)]">—</span>;
+    const maxShown = compact ? 1 : 2;
+    const shown = attachments.slice(0, maxShown);
+    const restCount = attachments.length - shown.length;
+    return (
+      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+        {shown.map((att) => {
+          const href = resolveAttachmentDownloadUrl(att, spaceSlug);
+          const isImg = isImageAttachment(att);
+          const content = (
+            <span className="inline-flex max-w-[152px] items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] leading-4 text-[var(--tone-ink)]">
+              {isImg && href ? (
+                <img
+                  src={href}
+                  alt={att.name}
+                  loading="lazy"
+                  className="h-4 w-4 shrink-0 rounded-[var(--tone-radius-sm)] object-cover"
+                />
+              ) : (
+                <FileText
+                  className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              )}
+              <span className="truncate">{att.name}</span>
+            </span>
+          );
+          if (href) {
+            return (
+              <a
+                key={`${att.id}-${att.uri}`}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex min-w-0 hover:opacity-85"
+              >
+                {content}
+              </a>
+            );
+          }
+          return <span key={`${att.id}-${att.uri}`}>{content}</span>;
+        })}
+        {restCount > 0 && (
+          <span className="tone-tabular inline-flex items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-1.5 text-[length:var(--tone-text-xs)] leading-5 text-[var(--tone-ink-muted)]">
+            +{restCount}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  // AI Autofill column -> AI sparkle badge + confidence indicator
+  if (isAiField(field)) {
+    const aiText = formatCellValue(field, value, record, locale);
+    const confidence = record.cell_sources?.[field.field_key]?.confidence;
+    return (
+      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+        <Cpu
+          aria-hidden="true"
+          className="h-3 w-3 shrink-0 text-[var(--tone-info-solid)]"
+          strokeWidth={TONE_ICON_STROKE}
+          absoluteStrokeWidth
+        />
+        <span
+          className={toneCn(
+            "min-w-0 flex-1",
+            wrapLines ? "line-clamp-3 whitespace-normal break-words" : "truncate",
+            isCritical
+              ? "font-semibold text-[var(--tone-danger-ink)]"
+              : isWarning
+                ? "font-semibold text-[var(--tone-warning-ink)]"
+                : "text-[var(--tone-ink)]",
+          )}
+        >
+          {aiText}
+        </span>
+        {typeof confidence === "number" && Number.isFinite(confidence) && (
+          <span
+            className={toneCn(
+              "tone-tabular shrink-0 rounded-[var(--tone-radius-sm)] px-1 text-[length:var(--tone-text-xs)] font-medium",
+              confidence < 0.75
+                ? "bg-[var(--tone-danger-soft)] text-[var(--tone-danger-ink)]"
+                : confidence < 0.85
+                  ? "bg-[var(--tone-warning-soft)] text-[var(--tone-warning-ink)]"
+                  : "bg-[var(--tone-info-soft)] text-[var(--tone-info-ink)]",
+            )}
+          >
+            {Math.round(confidence * 100)}%
+          </span>
+        )}
       </span>
     );
   }

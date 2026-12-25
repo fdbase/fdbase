@@ -115,63 +115,38 @@ func searchTableRecordsPG(
 		}
 	}
 
-	// Phase 1: Fast GIN FTS lookup over JSONB string/numeric/boolean values (hits idx_tr_search_tsv_gin).
-	if tsQuery := BuildTableRecordFTSPrefixQuery(trimmed); tsQuery != "" {
-		rows, err := pool.Query(ctx, `
-			SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-			FROM table_records r
-			JOIN tables t ON t.id = r.table_id
-			WHERE r.space_id = ANY($1::uuid[])
-			  AND r.deleted_at IS NULL
-			  AND (
-			      jsonb_to_tsvector('simple', r.data, '["string", "numeric", "boolean"]') ||
-			      jsonb_to_tsvector('simple', r.computed, '["string", "numeric", "boolean"]')
-			  ) @@ to_tsquery('simple', $2)
-			ORDER BY r.updated_at DESC
-			LIMIT $3
-		`, allowedSpaceIDs, tsQuery, limit)
-		if err == nil {
-			appendRows(rows)
-		}
+	// Bounded recent-window substring search (hits idx_tr_space_updated_active).
+	// idx_tr_search_tsv_gin was removed in 0003 to eliminate dual-GIN write amplification on CJK workloads.
+	recentWindow := limit * 40
+	if recentWindow < 500 {
+		recentWindow = 500
 	}
-
-	// Phase 2: Bounded recent-window substring fallback (hits idx_tr_space_updated_active) for CJK
-	// mid-word or suffix substrings that prefix FTS cannot match, without full-table LZ4 scans.
-	if remaining := limit - len(raws); remaining > 0 {
-		recentWindow := limit * 40
-		if recentWindow < 500 {
-			recentWindow = 500
-		}
-		if recentWindow > 4000 {
-			recentWindow = 4000
-		}
-		likePattern := "%" + trimmed + "%"
-		rows, err := pool.Query(ctx, `
-			WITH recent AS (
-				SELECT id, table_id, space_id, auto_number, data, computed, updated_at
-				FROM table_records
-				WHERE space_id = ANY($1::uuid[])
-				  AND deleted_at IS NULL
-				ORDER BY updated_at DESC
-				LIMIT $4
-			)
-			SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-			FROM recent r
-			JOIN tables t ON t.id = r.table_id
-			WHERE (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
-			ORDER BY r.updated_at DESC
-			LIMIT $3
-		`, allowedSpaceIDs, likePattern, limit, recentWindow)
-		if err != nil {
-			if len(raws) == 0 {
-				return nil, err
-			}
-		} else {
-			appendRows(rows)
-			if len(raws) > limit {
-				raws = raws[:limit]
-			}
-		}
+	if recentWindow > 4000 {
+		recentWindow = 4000
+	}
+	likePattern := "%" + trimmed + "%"
+	rows, err := pool.Query(ctx, `
+		WITH recent AS (
+			SELECT id, table_id, space_id, auto_number, data, computed, updated_at
+			FROM table_records
+			WHERE space_id = ANY($1::uuid[])
+			  AND deleted_at IS NULL
+			ORDER BY updated_at DESC
+			LIMIT $4
+		)
+		SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
+		FROM recent r
+		JOIN tables t ON t.id = r.table_id
+		WHERE (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
+		ORDER BY r.updated_at DESC
+		LIMIT $3
+	`, allowedSpaceIDs, likePattern, limit, recentWindow)
+	if err != nil {
+		return nil, err
+	}
+	appendRows(rows)
+	if len(raws) > limit {
+		raws = raws[:limit]
 	}
 
 	sensitiveByTable := make(map[string]map[string]bool, len(tableIDSet))
