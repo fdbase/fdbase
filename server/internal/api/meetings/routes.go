@@ -48,6 +48,12 @@ func init() {
 			return http.StatusBadRequest, "INVALID_INPUT"
 		case errors.Is(err, modmeetings.ErrRawPurged):
 			return http.StatusGone, "MEETINGS_RAW_PURGED"
+		case errors.Is(err, modmeetings.ErrEvidenceRawBurned):
+			return http.StatusGone, "MEETINGS_EVIDENCE_RAW_BURNED"
+		case errors.Is(err, modmeetings.ErrEvidenceQuoteMismatch):
+			return http.StatusUnprocessableEntity, "MEETINGS_EVIDENCE_MISMATCH"
+		case errors.Is(err, modmeetings.ErrApprovalBridgeUnavailable):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		case errors.Is(err, modmeetings.ErrASRFailed):
 			return http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"
 		case errors.Is(err, modmeetings.ErrDatabaseRequired):
@@ -628,6 +634,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	h.registerMeetingV2Routes(api)
+	h.registerHonestEvidenceRoutes(api)
 }
 
 type transcribeMeetingJSONPayload struct {

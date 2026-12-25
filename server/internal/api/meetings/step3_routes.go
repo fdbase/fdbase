@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -22,9 +23,11 @@ type HonestSearchMeetingsBodyInput struct {
 		SpaceIDs               []string `json:"space_ids,omitempty"`
 		Query                  string   `json:"query,omitempty"`
 		Speaker                string   `json:"speaker,omitempty"`
-		FromUTCMS              *int64   `json:"from_utc_ms,omitempty" minimum:"0"`
-		ToUTCMS                *int64   `json:"to_utc_ms,omitempty" minimum:"0"`
-		Limit                  int      `json:"limit,omitempty" minimum:"1" maximum:"50"`
+		FromUTCMS              *int64     `json:"from_utc_ms,omitempty" minimum:"0"`
+		ToUTCMS                *int64     `json:"to_utc_ms,omitempty" minimum:"0"`
+		From                   *time.Time `json:"from,omitempty"`
+		To                     *time.Time `json:"to,omitempty"`
+		Limit                  int        `json:"limit,omitempty" minimum:"1" maximum:"50"`
 		IncludePrivatePersonal bool     `json:"include_private_personal,omitempty"`
 	}
 }
@@ -91,6 +94,7 @@ func (h *Handler) registerStep3Routes(api huma.API) {
 		userID := httpx.CurrentUserID(ctx)
 
 		var targetSpaceIDs []string
+		var restrictedSpaceIDs []string
 		var primarySpaceID, primarySpaceSlug string
 
 		if strings.TrimSpace(in.Body.SpaceID) != "" || strings.TrimSpace(in.Body.SpaceSlug) != "" {
@@ -128,9 +132,11 @@ func (h *Handler) registerStep3Routes(api huma.API) {
 			for _, sid := range in.Body.SpaceIDs {
 				sp, err := h.resolveOrgSpace(ctx, sid, "")
 				if err != nil {
+					restrictedSpaceIDs = append(restrictedSpaceIDs, sid)
 					continue
 				}
 				if permErr := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); permErr != nil {
+					restrictedSpaceIDs = append(restrictedSpaceIDs, sid)
 					continue
 				}
 				if !in.Body.IncludePrivatePersonal && strings.HasPrefix(strings.ToLower(sp.Slug), "personal-") {
@@ -188,11 +194,14 @@ func (h *Handler) registerStep3Routes(api huma.API) {
 			SpaceID:                primarySpaceID,
 			SpaceSlug:              primarySpaceSlug,
 			AllowedSpaceIDs:        targetSpaceIDs,
+			RestrictedSpaceIDs:     restrictedSpaceIDs,
 			ActorUserID:            userID,
 			Query:                  q,
 			Speaker:                in.Body.Speaker,
 			FromUTCMS:              in.Body.FromUTCMS,
 			ToUTCMS:                in.Body.ToUTCMS,
+			From:                   in.Body.From,
+			To:                     in.Body.To,
 			Limit:                  in.Body.Limit,
 			IncludePrivatePersonal: in.Body.IncludePrivatePersonal,
 		})

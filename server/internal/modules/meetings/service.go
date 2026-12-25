@@ -109,6 +109,16 @@ func WithActionApprovalBridge(b contracts.MeetingActionApprovalBridge) ServiceOp
 	return func(s *Service) { s.actionApprovalBridge = b }
 }
 
+// WithOntologyActionBridge attaches the thin L2 Ontology action bridge.
+func WithOntologyActionBridge(b contracts.MeetingOntologyActionBridge) ServiceOption {
+	return func(s *Service) { s.ontologyActionBridge = b }
+}
+
+// WithHITLApprovalBridge attaches the thin L2 L1 HITL approval bridge.
+func WithHITLApprovalBridge(b contracts.MeetingHITLApprovalBridge) ServiceOption {
+	return func(s *Service) { s.hitlApprovalBridge = b }
+}
+
 const (
 	defaultPurgeRawBatchLimit = 100
 	maxPurgeRawBatchLimit     = 500
@@ -134,6 +144,8 @@ type Service struct {
 	auditRecorder        contracts.AuditRecorder
 	piiRedactor          contracts.PIIRedactor
 	actionApprovalBridge contracts.MeetingActionApprovalBridge
+	ontologyActionBridge contracts.MeetingOntologyActionBridge
+	hitlApprovalBridge   contracts.MeetingHITLApprovalBridge
 	jobPool              *platformjobs.WorkerPool
 	chunkIndex      contracts.ChunkIndexStore
 	chunkIndexSet   bool

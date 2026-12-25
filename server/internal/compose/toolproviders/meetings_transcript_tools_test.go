@@ -105,4 +105,72 @@ func TestMeetingsProvider_TranscriptQueryAndSeek(t *testing.T) {
 	if !strings.Contains(sRes.Content, "毫秒证据锚点") || !strings.Contains(sRes.Content, "#t=") || !strings.Contains(sRes.Content, "<untrusted_meeting_transcript") {
 		t.Fatalf("expected seek window content with anchor & untrusted data block, got: %s", sRes.Content)
 	}
+
+	// Verify canonical 7-state RetrievalState & Anchors on transcript_query results.
+	if qData.RetrievalState != meetings.RetrievalStateAnsweredExact || len(qData.Anchors) == 0 {
+		t.Fatalf("expected retrieval_state=answered_exact with anchors, got state=%q anchors=%d", qData.RetrievalState, len(qData.Anchors))
+	}
+	if noCovData.RetrievalState != meetings.RetrievalStateNoCoverage {
+		t.Fatalf("expected retrieval_state=no_coverage, got %q", noCovData.RetrievalState)
+	}
+
+	// Verify meetings.propose_ontology_action forces L1 HITL approval card and rejects fabricated quotes.
+	if !prov.Handles("meetings.propose_ontology_action") {
+		t.Fatal("expected MeetingsProvider to handle meetings.propose_ontology_action")
+	}
+	svc.SetHITLApprovalBridge(&stubMeetingHITLBridge{approvalID: "appr-tool-001"})
+	badPropArgs, _ := json.Marshal(map[string]any{
+		"meeting_id":  mtg.ID,
+		"start_ms":    80000,
+		"end_ms":      85000,
+		"quote":       "虚构的不存在原话",
+		"target_type": "ProposeDecisionFromTranscript",
+	})
+	badPropRes, err := prov.Execute(ctx, contracts.ToolInvocation{
+		ToolName:  "meetings.propose_ontology_action",
+		OrgID:     k.Org.ID,
+		SpaceID:   sp.ID,
+		SpaceSlug: sp.Slug,
+		UserID:    k.Owner.User.ID,
+		Arguments: badPropArgs,
+	})
+	if err != nil || !badPropRes.IsError {
+		t.Fatalf("expected anti-hallucination error for fabricated quote, got %+v err=%v", badPropRes, err)
+	}
+
+	goodPropArgs, _ := json.Marshal(map[string]any{
+		"meeting_id":  mtg.ID,
+		"segment_idx": 1,
+		"start_ms":    80000,
+		"end_ms":      85000,
+		"quote":       "补充毫秒证据锚点",
+		"target_kind": "ontology_action",
+		"target_type": "ProposeDecisionFromTranscript",
+		"parameters":  map[string]any{"summary": "Add millisecond anchors"},
+	})
+	goodPropRes, err := prov.Execute(ctx, contracts.ToolInvocation{
+		ToolName:  "meetings.propose_ontology_action",
+		OrgID:     k.Org.ID,
+		SpaceID:   sp.ID,
+		SpaceSlug: sp.Slug,
+		UserID:    k.Owner.User.ID,
+		Arguments: goodPropArgs,
+	})
+	if err != nil || goodPropRes.IsError {
+		t.Fatalf("propose_ontology_action failed: %+v err=%v", goodPropRes, err)
+	}
+	if !strings.Contains(goodPropRes.Content, "appr-tool-001") || !strings.Contains(goodPropRes.Content, "pending_approval") {
+		t.Fatalf("expected HITL approval card in tool result, got: %s", goodPropRes.Content)
+	}
+}
+
+type stubMeetingHITLBridge struct {
+	approvalID string
+}
+
+func (s *stubMeetingHITLBridge) CreateMeetingHITLApproval(_ context.Context, _ contracts.MeetingHITLApprovalRequest) (*contracts.MeetingHITLApprovalResult, error) {
+	return &contracts.MeetingHITLApprovalResult{
+		ApprovalID: s.approvalID,
+		Status:     "pending",
+	}, nil
 }
