@@ -209,6 +209,90 @@ func TestS3Driver_SSRF_Egress_AndPlaintextSecretProtection(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for traversal prefix, got %v", err)
 	}
 
+	// Invalid S3 bucket names (path injection, URL delimiters, whitespace, control chars) MUST fail.
+	invalidBuckets := []string{
+		"foo/../admin",
+		"foo/bar",
+		"foo\\bar",
+		"foo@evil.com",
+		"foo?bar=1",
+		"foo#frag",
+		"bad bucket",
+		".leadingdot",
+		"trailingdot.",
+		"ab",
+	}
+	for i, badBucket := range invalidBuckets {
+		_, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+			OrgID:       tk.Org.ID,
+			SpaceID:     sp.ID,
+			Slug:        fmt.Sprintf("s3-bad-bucket-%d", i),
+			Name:        "S3 Bad Bucket",
+			Driver:      extsdk.ConnectorDriverS3,
+			SourceTable: "objects",
+			Config: map[string]any{
+				"endpoint": "https://s3.example.com",
+				"bucket":   badBucket,
+			},
+		})
+		if !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for invalid S3 bucket %q, got %v", badBucket, err)
+		}
+	}
+
+	// Virtual-hosted-style addressing dials <bucket>.<endpoint-host>: egress_domains MUST validate the virtual host!
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID:         tk.Org.ID,
+		SpaceID:       sp.ID,
+		Slug:          "s3-vhost-egress-deny",
+		Name:          "S3 VHost Egress Deny",
+		Driver:        extsdk.ConnectorDriverS3,
+		SourceTable:   "objects",
+		EgressDomains: []string{"s3.example.com"},
+		Config: map[string]any{
+			"endpoint":       "https://s3.example.com",
+			"bucket":         "tenant-bucket",
+			"use_path_style": false,
+		},
+	}); !errors.Is(err, connectors.ErrEgressDenied) {
+		t.Fatalf("expected ErrEgressDenied for virtual-hosted S3 bucket outside egress_domains, got %v", err)
+	}
+
+	// Implicit virtual-hosted addressing on non-"s3." *.amazonaws.com endpoint MUST also validate virtual host!
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID:         tk.Org.ID,
+		SpaceID:       sp.ID,
+		Slug:          "s3-aws-vhost-deny",
+		Name:          "S3 AWS VHost Deny",
+		Driver:        extsdk.ConnectorDriverS3,
+		SourceTable:   "objects",
+		EgressDomains: []string{"custom.amazonaws.com"},
+		Config: map[string]any{
+			"endpoint": "https://custom.amazonaws.com",
+			"bucket":   "tenant-bucket",
+		},
+	}); !errors.Is(err, connectors.ErrEgressDenied) {
+		t.Fatalf("expected ErrEgressDenied for implicit virtual-hosted AWS S3 endpoint, got %v", err)
+	}
+
+	// Virtual-hosted S3 succeeds when wildcard egress_domains allows <bucket>.s3.example.com.
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID:         tk.Org.ID,
+		SpaceID:       sp.ID,
+		Slug:          "s3-vhost-egress-allow",
+		Name:          "S3 VHost Egress Allow",
+		Driver:        extsdk.ConnectorDriverS3,
+		SourceTable:   "objects",
+		EgressDomains: []string{"s3.example.com", "*.s3.example.com"},
+		Config: map[string]any{
+			"endpoint":       "https://s3.example.com",
+			"bucket":         "tenant-bucket",
+			"use_path_style": false,
+		},
+	}); err != nil {
+		t.Fatalf("expected virtual-hosted S3 source with matching wildcard egress_domains to succeed, got %v", err)
+	}
+
 	// Direct runtime driver SSRF check against IMDS.
 	drv := connectors.NewS3Driver(netsec.Policy{})
 	if _, err := drv.SyncBatch(ctx, &connectors.ConnectorSource{
@@ -601,8 +685,8 @@ func TestWebDAVDriver_SSRF_CrossOriginRedirect_AndPlaintextSecretProtection(t *t
 		t.Fatalf("expected ErrEgressDenied for WebDAV endpoint outside egress_domains, got %v", err)
 	}
 
-	// Plaintext password/bearer_token in config MUST be rejected.
-	for _, secretKey := range []string{"password", "bearer_token"} {
+	// Plaintext password/basic_password/bearer_token in config MUST be rejected.
+	for _, secretKey := range []string{"password", "basic_password", "bearer_token"} {
 		_, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
 			OrgID:       tk.Org.ID,
 			SpaceID:     sp.ID,
@@ -962,5 +1046,84 @@ func TestWebDAVDriver_CreateSyncRecursiveIncrementalAndWriteback_PG17(t *testing
 		Payload:     map[string]any{"path": "notes.md"},
 	}); !errors.Is(err, connectors.ErrWritebackUnsupported) {
 		t.Fatalf("expected ErrWritebackUnsupported for unknown WebDAV op, got %v", err)
+	}
+}
+
+func TestS3Driver_SubsecondIncrementalWatermark_NotSkipped(t *testing.T) {
+	ctx := context.Background()
+
+	// Serve one object at 10:00:00.000Z and one at 10:00:00.500Z in the same second.
+	// With naive RFC3339Nano lexical comparison, "...10:00:00.5Z" <= "...10:00:00Z" ('.' < 'Z')
+	// would wrongly drop the sub-second update!
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>subsec-bucket</Name>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>a-zero.txt</Key>
+    <LastModified>2026-03-01T10:00:00Z</LastModified>
+    <ETag>"etag-0"</ETag>
+    <Size>5</Size>
+    <StorageClass>STANDARD</StorageClass>
+  </Contents>
+  <Contents>
+    <Key>b-half.txt</Key>
+    <LastModified>2026-03-01T10:00:00.5Z</LastModified>
+    <ETag>"etag-5"</ETag>
+    <Size>6</Size>
+    <StorageClass>STANDARD</StorageClass>
+  </Contents>
+</ListBucketResult>`))
+	}))
+	defer srv.Close()
+
+	drv := connectors.NewS3Driver(netsec.Policy{AllowLoopback: true})
+	src := &connectors.ConnectorSource{
+		Slug:         "subsec-s3",
+		SourceTable:  "objects",
+		CursorColumn: "last_modified",
+		Config: map[string]any{
+			"endpoint":       srv.URL,
+			"bucket":         "subsec-bucket",
+			"use_path_style": true,
+		},
+	}
+
+	// Cursor watermark is the whole-second RFC3339 string without fractional digits.
+	resp, err := drv.SyncBatch(ctx, src, nil, extsdk.Principal{}, extsdk.SyncBatchRequest{
+		ConnectorID: "conn-subsec",
+		SpaceSlug:   "sp-subsec",
+		SourceTable: "objects",
+		SyncMode:    extsdk.SyncModeIncrementalCursor,
+		Cursor: &extsdk.SyncCursor{
+			Column: "last_modified",
+			Value:  "2026-03-01T10:00:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SyncBatch subsec S3: %v", err)
+	}
+	if len(resp.Records) != 1 || resp.Records[0].SourcePK != "b-half.txt" {
+		t.Fatalf("expected only b-half.txt (.5Z > .0Z), got %+v", resp.Records)
+	}
+	if resp.NextCursor == nil || resp.NextCursor.Value != "2026-03-01T10:00:00.500000000Z" {
+		t.Fatalf("expected NextCursor fixed-width 2026-03-01T10:00:00.500000000Z, got %+v", resp.NextCursor)
+	}
+
+	// Second incremental pass with the returned watermark MUST skip both objects (0 records).
+	resp2, err := drv.SyncBatch(ctx, src, nil, extsdk.Principal{}, extsdk.SyncBatchRequest{
+		ConnectorID: "conn-subsec",
+		SpaceSlug:   "sp-subsec",
+		SourceTable: "objects",
+		SyncMode:    extsdk.SyncModeIncrementalCursor,
+		Cursor:      resp.NextCursor,
+	})
+	if err != nil {
+		t.Fatalf("SyncBatch subsec S3 pass 2: %v", err)
+	}
+	if len(resp2.Records) != 0 {
+		t.Fatalf("expected 0 records on second incremental pass, got %+v", resp2.Records)
 	}
 }

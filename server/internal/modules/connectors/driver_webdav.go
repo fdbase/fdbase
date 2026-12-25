@@ -266,8 +266,8 @@ func (d *WebDAVDriver) SyncBatch(
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].modStr != entries[j].modStr {
-			return entries[i].modStr < entries[j].modStr
+		if cmp := compareConnectorTimestamps(entries[i].modStr, entries[j].modStr); cmp != 0 {
+			return cmp < 0
 		}
 		return entries[i].relPath < entries[j].relPath
 	})
@@ -296,7 +296,7 @@ func (d *WebDAVDriver) SyncBatch(
 
 	filtered := make([]webdavEntry, 0, len(entries))
 	for _, e := range entries {
-		if req.SyncMode == extsdk.SyncModeIncrementalCursor && sinceWatermark != "" && e.modStr != "" && e.modStr <= sinceWatermark {
+		if req.SyncMode == extsdk.SyncModeIncrementalCursor && sinceWatermark != "" && e.modStr != "" && compareConnectorTimestamps(e.modStr, sinceWatermark) <= 0 {
 			continue
 		}
 		filtered = append(filtered, e)
@@ -359,7 +359,7 @@ func (d *WebDAVDriver) SyncBatch(
 				SourceETag:     e.etag,
 			},
 		})
-		if e.modStr != "" && e.modStr > runningMaxMod {
+		if e.modStr != "" && (runningMaxMod == "" || compareConnectorTimestamps(e.modStr, runningMaxMod) > 0) {
 			runningMaxMod = e.modStr
 		}
 	}
@@ -430,7 +430,7 @@ func collectWebDAVEntries(client *gowebdav.Client, rc *webdavResolvedConfig) ([]
 			modTime := fi.ModTime()
 			var modStr string
 			if !modTime.IsZero() {
-				modStr = modTime.UTC().Format(time.RFC3339Nano)
+				modStr = formatConnectorTimestamp(modTime)
 			}
 			etag, mimeType := extractDAVFileMeta(fi)
 			if etag == "" && !modTime.IsZero() {

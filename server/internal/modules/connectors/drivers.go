@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -242,4 +243,59 @@ func configBool(cfg map[string]any, key string) bool {
 	}
 	b, ok := v.(bool)
 	return ok && b
+}
+
+const fixedWidthRFC3339NanoUTC = "2006-01-02T15:04:05.000000000Z"
+
+// formatConnectorTimestamp formats t in fixed-width 9-digit fractional UTC RFC3339Nano
+// so timestamps are both valid RFC3339Nano and strictly monotonic when compared.
+func formatConnectorTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(fixedWidthRFC3339NanoUTC)
+}
+
+func parseConnectorTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// compareConnectorTimestamps compares two RFC3339/RFC3339Nano timestamps chronologically
+// (avoiding the lexical bug where "10:00:00.5Z" < "10:00:00Z" because '.' < 'Z').
+// Empty strings sort before non-empty timestamps; unparseable strings fall back to lexical order.
+func compareConnectorTimestamps(a, b string) int {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	ta, okA := parseConnectorTimestamp(a)
+	tb, okB := parseConnectorTimestamp(b)
+	if okA && okB {
+		switch {
+		case ta.Before(tb):
+			return -1
+		case ta.After(tb):
+			return 1
+		default:
+			return 0
+		}
+	}
+	return strings.Compare(a, b)
 }

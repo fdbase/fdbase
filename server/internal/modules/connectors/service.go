@@ -33,6 +33,7 @@ var (
 	forbiddenPlaintextConfigKeys = map[string]bool{
 		"password":          true,
 		"passwd":            true,
+		"basic_password":    true,
 		"api_key":           true,
 		"apikey":            true,
 		"bearer_token":      true,

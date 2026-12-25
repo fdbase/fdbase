@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +21,11 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
+)
+
+var (
+	reSafeS3BucketName  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,61}[a-zA-Z0-9]$`)
+	reDNSSafeS3Bucket   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 )
 
 const (
@@ -84,12 +91,15 @@ func validateS3SourceConfig(
 		return nil, err
 	}
 
-	bucket := strings.Trim(configString(cfg, "bucket"), "/")
+	bucket := configString(cfg, "bucket")
 	if bucket == "" {
-		bucket = strings.Trim(strings.TrimSpace(sourceTable), "/")
+		bucket = strings.TrimSpace(sourceTable)
 	}
 	if bucket == "" {
 		return nil, fmt.Errorf("%w: s3 driver requires config.bucket or source_table", ErrInvalidInput)
+	}
+	if err := validateS3BucketName(bucket); err != nil {
+		return nil, err
 	}
 
 	region := configString(cfg, "region")
@@ -115,6 +125,25 @@ func validateS3SourceConfig(
 		hostLower := strings.ToLower(parsedURL.Hostname())
 		if strings.HasSuffix(hostLower, ".amazonaws.com") && !strings.HasPrefix(hostLower, "s3.") {
 			usePathStyle = false
+		}
+	}
+
+	// When virtual-hosted-style addressing is active, AWS SDK v2 dials <bucket>.<host>,
+	// so validate both DNS-safe bucket syntax and the resulting virtual-hosted URL against
+	// netsec SSRF and egress_domains policies.
+	if !usePathStyle {
+		if len(bucket) < 3 || len(bucket) > 63 || !reDNSSafeS3Bucket.MatchString(bucket) {
+			return nil, fmt.Errorf("%w: virtual-hosted s3 bucket %q must be a valid lowercase DNS name (3-63 chars)", ErrInvalidInput, bucket)
+		}
+		vhostURL := *parsedURL
+		vhostHost := bucket + "." + parsedURL.Hostname()
+		if p := parsedURL.Port(); p != "" {
+			vhostURL.Host = net.JoinHostPort(vhostHost, p)
+		} else {
+			vhostURL.Host = vhostHost
+		}
+		if _, err := ValidateEndpointURL(vhostURL.String(), policy, egressDomains); err != nil {
+			return nil, err
 		}
 	}
 
@@ -251,12 +280,12 @@ func (d *S3Driver) SyncBatch(
 
 		var modStr string
 		if obj.LastModified != nil {
-			modStr = obj.LastModified.UTC().Format(time.RFC3339Nano)
+			modStr = formatConnectorTimestamp(*obj.LastModified)
 		}
-		if req.SyncMode == extsdk.SyncModeIncrementalCursor && sinceWatermark != "" && modStr != "" && modStr <= sinceWatermark {
+		if req.SyncMode == extsdk.SyncModeIncrementalCursor && sinceWatermark != "" && modStr != "" && compareConnectorTimestamps(modStr, sinceWatermark) <= 0 {
 			continue
 		}
-		if modStr != "" && modStr > runningMaxMod {
+		if modStr != "" && (runningMaxMod == "" || compareConnectorTimestamps(modStr, runningMaxMod) > 0) {
 			runningMaxMod = modStr
 		}
 
@@ -451,6 +480,24 @@ func mapS3DriverError(op, bucket string, err error, secrets map[string]string) e
 		Message:   fmt.Sprintf("%s failed: %s", op, scrubSecrets(err.Error(), secrets)),
 		Err:       err,
 	}
+}
+
+func validateS3BucketName(bucket string) error {
+	if len(bucket) < 3 || len(bucket) > 63 {
+		return fmt.Errorf("%w: invalid s3 bucket name %q (must be 3-63 characters)", ErrInvalidInput, bucket)
+	}
+	if strings.Contains(bucket, "..") || strings.ContainsAny(bucket, `/\?#@: `) {
+		return fmt.Errorf("%w: invalid s3 bucket name %q (forbidden path/URL characters)", ErrInvalidInput, bucket)
+	}
+	for i := 0; i < len(bucket); i++ {
+		if bucket[i] <= 0x20 || bucket[i] >= 0x7f {
+			return fmt.Errorf("%w: invalid s3 bucket name %q (contains control/whitespace characters)", ErrInvalidInput, bucket)
+		}
+	}
+	if !reSafeS3BucketName.MatchString(bucket) {
+		return fmt.Errorf("%w: invalid s3 bucket name %q", ErrInvalidInput, bucket)
+	}
+	return nil
 }
 
 func resolveSafeObjectKey(prefix, rawKey string) (string, error) {
