@@ -8,13 +8,11 @@ import (
 )
 
 func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) {
-	// 1. BuiltinProfiles() keeps 3 legacy keys for backward compatibility.
-	legacy := extsdk.BuiltinProfiles()
-	if len(legacy) != 3 {
-		t.Fatalf("BuiltinProfiles() len = %d, want 3", len(legacy))
+	// 1. BuiltinProfiles() and AllBuiltinProfiles() share a single 5-profile SSOT.
+	builtin := extsdk.BuiltinProfiles()
+	if len(builtin) != 5 {
+		t.Fatalf("BuiltinProfiles() len = %d, want 5", len(builtin))
 	}
-
-	// 2. AllBuiltinProfiles() exposes all 5 profiles.
 	all := extsdk.AllBuiltinProfiles()
 	if len(all) != 5 {
 		t.Fatalf("AllBuiltinProfiles() len = %d, want 5", len(all))
@@ -26,12 +24,32 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 		extsdk.ProfileWorkspace,
 		extsdk.ProfileEnterprise,
 	} {
-		if _, ok := all[name]; !ok {
-			t.Errorf("AllBuiltinProfiles() missing %q", name)
+		bCfg, okB := builtin[name]
+		aCfg, okA := all[name]
+		dCfg, okD := extsdk.DefaultProfile(name)
+		if !okB || !okA || !okD {
+			t.Errorf("profile %q missing across SSOT entry points: builtin=%v all=%v default=%v", name, okB, okA, okD)
+			continue
 		}
-		if _, ok := extsdk.DefaultProfile(name); !ok {
-			t.Errorf("DefaultProfile(%q) returned ok=false", name)
+		if !slices.Equal(bCfg.EnabledPlugins, dCfg.EnabledPlugins) ||
+			!slices.Equal(bCfg.OptionalPlugins, dCfg.OptionalPlugins) ||
+			!slices.Equal(aCfg.EnabledPlugins, dCfg.EnabledPlugins) ||
+			!slices.Equal(aCfg.OptionalPlugins, dCfg.OptionalPlugins) {
+			t.Errorf("profile %q drifted across BuiltinProfiles/AllBuiltinProfiles/DefaultProfile", name)
 		}
+	}
+
+	// 2. Empty PatchConfig.Profile falls back cleanly to DefaultFallbackProfile (workspace).
+	fallbackPlugins, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{})
+	if err != nil {
+		t.Fatalf("ResolveEffectivePlugins(empty): %v", err)
+	}
+	wsPlugins, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{Profile: extsdk.DefaultFallbackProfile})
+	if err != nil {
+		t.Fatalf("ResolveEffectivePlugins(DefaultFallbackProfile): %v", err)
+	}
+	if !slices.Equal(fallbackPlugins, wsPlugins) {
+		t.Fatalf("empty profile fallback = %v, want %v", fallbackPlugins, wsPlugins)
 	}
 
 	// 3. Base profile: core data foundation + studio, zero heavy office suite clutter.
@@ -43,20 +61,25 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 	if !slices.Equal(basePlugins, wantBase) {
 		t.Fatalf("base plugins = %v, want %v", basePlugins, wantBase)
 	}
-	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-agentrooms", "ext-workflows"} {
+	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-agentrooms", "ext-workflows", "ext-kb-connectors", "ext-channels", "ext-cloudassets"} {
 		if slices.Contains(basePlugins, forbidden) {
 			t.Errorf("base profile must not include %q", forbidden)
 		}
 	}
 
-	// 4. FDE profile: base + workflows + gitkb (plus optional refinery/ragpgvector), zero office suite.
+	// 4. FDE profile: base + workflows + gitkb + kb-connectors (plus optional refinery/ragpgvector), zero office suite.
 	fdePlugins, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{Profile: extsdk.ProfileFDE})
 	if err != nil {
 		t.Fatalf("ResolveEffectivePlugins(fde): %v", err)
 	}
-	wantFDE := []string{"ext-collab", "ext-connectors", "ext-devstudio", "ext-git", "ext-ontology", "ext-tables", "ext-vfs", "ext-workflows"}
+	wantFDE := []string{"ext-collab", "ext-connectors", "ext-devstudio", "ext-git", "ext-kb-connectors", "ext-ontology", "ext-tables", "ext-vfs", "ext-workflows"}
 	if !slices.Equal(fdePlugins, wantFDE) {
 		t.Fatalf("fde plugins = %v, want %v", fdePlugins, wantFDE)
+	}
+	for _, forbidden := range []string{"ext-conversations", "ext-meetings", "ext-projects", "ext-agentrooms", "ext-channels", "ext-cloudassets"} {
+		if slices.Contains(fdePlugins, forbidden) {
+			t.Errorf("fde profile must not include %q", forbidden)
+		}
 	}
 	fdeCfg, _ := extsdk.DefaultProfile(extsdk.ProfileFDE)
 	if !slices.Contains(fdeCfg.OptionalPlugins, "ext-refinery") || !slices.Contains(fdeCfg.OptionalPlugins, "ext-rag-pgvector") {

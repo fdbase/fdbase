@@ -18,6 +18,7 @@ import { formatMsToTimecode as meetingFormatMsToTimecode } from "../components/m
 import { formatMsToTimecode } from "../lib/human-format.ts";
 import {
   BUILTIN_SHELL_PLUGINS,
+  isWorkspaceSuiteCompiledForProfile,
   registerBuiltinShellPlugins,
   WORKSPACE_SUITE_COMPILED_IN,
 } from "../shell/builtin-plugins.ts";
@@ -152,6 +153,21 @@ describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries &
 
     assert.match(viteConfigSrc, /VITE_FDBASE_PROFILE/);
     assert.match(viteConfigSrc, /builtin-plugins-workspace/);
+
+    // Dockerfile runtime-slim must build Web assets with VITE_FDBASE_PROFILE=fde
+    const dockerfileSrc = fs.readFileSync(path.resolve(WEB_ROOT, "../Dockerfile"), "utf8");
+    assert.match(dockerfileSrc, /AS web-builder-slim/);
+    assert.match(dockerfileSrc, /ARG VITE_FDBASE_PROFILE=fde/);
+    assert.match(dockerfileSrc, /COPY --from=web-builder-slim \/app\/web\/dist \/app\/web\/dist/);
+
+    // Pure compile-time profile classifier matches minimal/base/fde vs workspace/enterprise/unset
+    assert.equal(isWorkspaceSuiteCompiledForProfile("minimal"), false);
+    assert.equal(isWorkspaceSuiteCompiledForProfile("base"), false);
+    assert.equal(isWorkspaceSuiteCompiledForProfile(" FDE "), false);
+    assert.equal(isWorkspaceSuiteCompiledForProfile("workspace"), true);
+    assert.equal(isWorkspaceSuiteCompiledForProfile("enterprise"), true);
+    assert.equal(isWorkspaceSuiteCompiledForProfile(undefined), true);
+    assert.equal(isWorkspaceSuiteCompiledForProfile(""), true);
   });
 
   it("verifies modular API extraction for agentrooms, channels, and cloudassets with full re-export compatibility", () => {

@@ -42,15 +42,10 @@ func IsHeadlessDataProfile(name ProfileName) bool {
 	}
 }
 
-// AllBuiltinProfiles returns all 5 supported profiles (`minimal`, `base`, `fde`, `workspace`, `enterprise`),
-// sourced directly from DefaultProfile SSOT.
+// AllBuiltinProfiles returns all 5 supported profiles (`minimal`, `base`, `fde`, `workspace`, `enterprise`).
+// Delegates directly to BuiltinProfiles() so both entry points share a single SSOT.
 func AllBuiltinProfiles() map[ProfileName]ProfileConfig {
-	out := BuiltinProfiles()
-	pBase, _ := DefaultProfile(ProfileBase)
-	pFDE, _ := DefaultProfile(ProfileFDE)
-	out[ProfileBase] = pBase
-	out[ProfileFDE] = pFDE
-	return out
+	return BuiltinProfiles()
 }
 
 // DataFoundationProfiles returns the 3 progressive Data Foundation tier definitions (`base`, `fde`, `workspace`),

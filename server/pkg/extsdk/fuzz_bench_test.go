@@ -324,8 +324,8 @@ func TestResourceURIRoundtripAndSecurityProperties(t *testing.T) {
 
 	// BuiltinProfiles & Principal mixed-case/whitespace roleRank.
 	profs := extsdk.BuiltinProfiles()
-	if len(profs) != 3 {
-		t.Fatalf("expected 3 builtin profiles, got %d", len(profs))
+	if len(profs) != 5 {
+		t.Fatalf("expected 5 builtin profiles, got %d", len(profs))
 	}
 	pUpper := extsdk.Principal{Role: "  ADMIN "}
 	if !pUpper.HasMinRole("member") || pUpper.HasMinRole("owner") {

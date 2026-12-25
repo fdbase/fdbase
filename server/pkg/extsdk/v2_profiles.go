@@ -143,22 +143,35 @@ func (p PatchConfig) Validate() error {
 	return nil
 }
 
-// BuiltinProfiles returns the canonical minimal, workspace, and enterprise profiles.
+// BuiltinProfiles returns all 5 canonical FDBase assembly profiles
+// (`minimal`, `base`, `fde`, `workspace`, `enterprise`), sourced directly from DefaultProfile SSOT.
 func BuiltinProfiles() map[ProfileName]ProfileConfig {
-	pMin, _ := DefaultProfile(ProfileMinimal)
-	pWS, _ := DefaultProfile(ProfileWorkspace)
-	pEnt, _ := DefaultProfile(ProfileEnterprise)
-	return map[ProfileName]ProfileConfig{
-		ProfileMinimal:    pMin,
-		ProfileWorkspace:  pWS,
-		ProfileEnterprise: pEnt,
+	names := []ProfileName{
+		ProfileMinimal,
+		ProfileBase,
+		ProfileFDE,
+		ProfileWorkspace,
+		ProfileEnterprise,
 	}
+	out := make(map[ProfileName]ProfileConfig, len(names))
+	for _, name := range names {
+		if cfg, ok := DefaultProfile(name); ok {
+			out[name] = cfg
+		}
+	}
+	return out
 }
+
+// DefaultFallbackProfile is the fallback profile used by ResolveEffectivePlugins when
+// PatchConfig.Profile is empty. Host runtime config (config.NormalizeProfile) resolves unset
+// FDBASE_PROFILE explicitly before invoking ResolveEffectivePlugins; this constant preserves
+// standalone SDK backward compatibility for zero-value PatchConfig callers.
+const DefaultFallbackProfile = ProfileWorkspace
 
 // DefaultProfile is the single source of truth for all 5 FDBase assembly profiles:
 //   - minimal:    Layer 1+2 security microkernel only (0 Layer 3 plugins)
 //   - base:       Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio)
-//   - fde:        Base + Workflows + GitKB + optional Refinery/RAG (Fit-Out ready, zero office UI)
+//   - fde:        Base + Workflows + GitKB + KB Connectors + optional Refinery/RAG (Fit-Out ready, zero office UI)
 //   - workspace:  Polymorphic knowledge & collaboration suite (VFS, Tables, Conversations, Projects,
 //                 Collab, Channels, Samples, Ontology + optional Git/Meetings/Calendar/Refinery/RAG)
 //   - enterprise: Full built-in platform (all 17 built-in modules + optional Refinery/RAG)
@@ -190,7 +203,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	case ProfileFDE:
 		return ProfileConfig{
 			Name:        ProfileFDE,
-			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, Fit-Out runtime, and optional Refinery/RAG.",
+			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, KB Connectors, Fit-Out runtime, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-ontology",
 				"ext-connectors",
@@ -200,6 +213,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-devstudio",
 				"ext-workflows",
 				"ext-git",
+				"ext-kb-connectors",
 			},
 			OptionalPlugins: []string{
 				"ext-refinery",
@@ -266,6 +280,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 
 // ResolveEffectivePlugins computes the deterministic sorted list of enabled plugin slugs
 // by applying patch.Enable and patch.Disable on top of the selected profile.
+// When patch.Profile is empty, DefaultFallbackProfile (`workspace`) is used.
 // Disable takes precedence over Enable when a slug appears in both lists.
 func ResolveEffectivePlugins(patch PatchConfig) ([]string, error) {
 	if err := patch.Validate(); err != nil {
@@ -273,7 +288,7 @@ func ResolveEffectivePlugins(patch PatchConfig) ([]string, error) {
 	}
 	profileName := patch.Profile
 	if profileName == "" {
-		profileName = ProfileWorkspace
+		profileName = DefaultFallbackProfile
 	}
 	prof, ok := DefaultProfile(profileName)
 	if !ok {

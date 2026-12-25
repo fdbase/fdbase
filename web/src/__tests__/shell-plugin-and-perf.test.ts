@@ -172,11 +172,12 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
       );
     }
 
-    // 2. Workspace profile (only mod-projects + mod-collab active in extensions list)
+    // 2. Workspace profile (only ext-conversations + mod-projects + mod-collab active in extensions list)
     registry.applyUIManifest({
       profile: "workspace",
       capabilities: { fts: true, refinery: false, rag_pgvector: false },
       extensions: [
+        { slug: "ext-conversations", enabled: true },
         { slug: "mod-projects", enabled: true },
         { slug: "mod-collab", enabled: true },
       ],
@@ -196,6 +197,17 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
     assert.equal(wsSnap.isExtensionEnabled("mod-agent-rooms"), false);
     assert.equal(wsSnap.isExtensionEnabled("mod-git-kb"), false);
     assert.equal(wsSnap.isExtensionEnabled("mod-cloud-assets"), false);
+    assert.equal(wsSnap.isExtensionEnabled("ext-channels"), false);
+    assert.equal(wsSnap.isExtensionEnabled("kb-connectors"), false);
+
+    // 2b. Workspace profile with ext-conversations disabled/omitted hides builtin:hub (zero 404 leak)
+    registry.applyUIManifest({
+      profile: "workspace",
+      capabilities: { fts: true, refinery: false, rag_pgvector: false },
+      extensions: [{ slug: "mod-projects", enabled: true }],
+      slots: [],
+    });
+    assert.equal(registry.getCapabilitiesSnapshot().isNavEnabled("hub"), false);
 
     // 3. Enterprise profile with all 8 modules + refinery + rag-pgvector
     registry.applyUIManifest({

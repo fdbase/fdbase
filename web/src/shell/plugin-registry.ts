@@ -362,10 +362,13 @@ const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>(STANDARD_UI_SLOTS);
  * Optional first-party Cordis modules whose backend HTTP routes are ONLY mounted
  * when active in the current Profile / Patch (returning 404 otherwise).
  * Whenever `/api/v1/extensions/ui-manifest` provides an `extensions` inventory,
- * these slugs are strictly gated across every profile (`minimal`, `workspace`, `enterprise`).
+ * these slugs are strictly gated across every profile (`minimal`, `base`, `fde`, `workspace`, `enterprise`).
  */
 const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   ...[
+    "conversations",
+    "channels",
+    "kb-connectors",
     "projects",
     "meetings",
     "calendar",
@@ -382,9 +385,13 @@ const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   "dev_studio",
   "devstudio",
   "agent_rooms",
+  "agentrooms",
+  "ext-agentrooms",
   "ext-git",
   "gitkb",
   "cloudassets",
+  "ext-cloudassets",
+  "kbconnectors",
   "rag_pgvector",
 ]);
 

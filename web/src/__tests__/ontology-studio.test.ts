@@ -730,6 +730,39 @@ describe("Progressive Profile UI Navigation Gating (base / fde / workspace / min
         false,
       );
 
+      // Non-route slots for disabled optional modules must also be gated in `base` (SettingsChannelsTab, SpacesCloudTab, SpacesConnectorsTab)
+      assert.equal(
+        registry.getVisibleSlots("settings.tab").some((s) => s.id === "settings.tab.channels"),
+        false,
+        "SettingsChannelsTab must be hidden in base profile",
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
+        false,
+        "SpacesCloudTab must be hidden in base profile",
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
+        false,
+        "SpacesConnectorsTab must be hidden in base profile",
+      );
+
+      // 1b. `base` profile WITHOUT extensions array still hides channels/cloud/kb-connectors via profile-gating
+      registry.applyUIManifest({ profile: "base", capabilities: {}, slots: [] });
+      assert.equal(
+        registry.getVisibleSlots("settings.tab").some((s) => s.id === "settings.tab.channels"),
+        false,
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
+        false,
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
+        false,
+      );
+      assert.equal(registry.getCapabilitiesSnapshot().isNavEnabled("hub"), false);
+
       // 2. `base` profile with empty extensions must NOT bypass strictGate for optional modules like dev_studio
       registry.applyUIManifest({ profile: "base", capabilities: {}, extensions: [], slots: [] });
       const baseStrictCaps = registry.getCapabilitiesSnapshot();
@@ -737,25 +770,57 @@ describe("Progressive Profile UI Navigation Gating (base / fde / workspace / min
       assert.equal(baseStrictCaps.isNavEnabled("ontology"), true);
       assert.equal(baseStrictCaps.isNavEnabled("dev_studio"), false);
 
-      // 3. `fde` profile gates workflows on strictGate when absent, enables when mounted
+      // 3. `fde` profile gates workflows & kb-connectors on strictGate when absent, enables when mounted, and always hides channels/cloud/hub
       registry.applyUIManifest({ profile: "fde", capabilities: {}, extensions: [], slots: [] });
       assert.equal(registry.getCapabilitiesSnapshot().isNavEnabled("workflows"), false);
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
+        false,
+      );
+      assert.equal(
+        registry.getVisibleSlots("settings.tab").some((s) => s.id === "settings.tab.channels"),
+        false,
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
+        false,
+      );
 
       registry.applyUIManifest({
         profile: "fde",
         capabilities: {},
-        extensions: [{ slug: "mod-workflows", enabled: true }],
+        extensions: [
+          { slug: "mod-workflows", enabled: true },
+          { slug: "kb-connectors", enabled: true },
+        ],
         slots: [],
       });
       const fdeCaps = registry.getCapabilitiesSnapshot();
       assert.equal(fdeCaps.defaultNav, "ontology");
       assert.equal(fdeCaps.isNavEnabled("workflows"), true);
       assert.equal(fdeCaps.isNavEnabled("meetings"), false);
+      assert.equal(fdeCaps.isNavEnabled("hub"), false);
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
+        true,
+        "FDE profile with kb-connectors mounted must expose SpacesConnectorsTab",
+      );
+      assert.equal(
+        registry.getVisibleSlots("settings.tab").some((s) => s.id === "settings.tab.channels"),
+        false,
+        "FDE profile without channels must hide SettingsChannelsTab",
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
+        false,
+        "FDE profile without cloud-assets must hide SpacesCloudTab",
+      );
 
       registry.applyUIManifest({
         profile: "enterprise",
         capabilities: {},
         extensions: [
+          { slug: "ext-conversations", enabled: true },
           { slug: "mod-meetings", enabled: true },
           { slug: "mod-ontology", enabled: true },
         ],
@@ -765,6 +830,25 @@ describe("Progressive Profile UI Navigation Gating (base / fde / workspace / min
       assert.equal(entCaps.defaultNav, "hub");
       assert.equal(entCaps.isNavEnabled("meetings"), true);
       assert.equal(entCaps.isNavEnabled("ontology"), true);
+
+      // 4. `enterprise` profile with ext-conversations omitted hides hub and falls back defaultNav to ontology
+      registry.applyUIManifest({
+        profile: "enterprise",
+        capabilities: {},
+        extensions: [{ slug: "mod-ontology", enabled: true }],
+        slots: [],
+      });
+      const entNoHubCaps = registry.getCapabilitiesSnapshot();
+      assert.equal(entNoHubCaps.isNavEnabled("hub"), false);
+      assert.equal(entNoHubCaps.defaultNav, "ontology");
+      assert.equal(
+        registry.getVisibleSlots("settings.tab").some((s) => s.id === "settings.tab.channels"),
+        false,
+      );
+      assert.equal(
+        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
+        false,
+      );
     } finally {
       dispose();
     }

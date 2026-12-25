@@ -13,6 +13,8 @@ const BASE_PROFILE_ALLOWED_NAVS: ReadonlySet<string> = new Set([
 const FDE_PROFILE_ALLOWED_NAVS: ReadonlySet<string> = new Set([
   ...BASE_PROFILE_ALLOWED_NAVS,
   "workflows",
+  "git_kb",
+  "kb_connectors",
 ]);
 
 const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.freeze({
@@ -21,6 +23,23 @@ const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.free
   "mod-conversations": "hub",
   conversations: "hub",
   hub: "hub",
+  "mod-channels": "channels",
+  "ext-channels": "channels",
+  channels: "channels",
+  "mod-cloud-assets": "cloud_assets",
+  "ext-cloud-assets": "cloud_assets",
+  "cloud-assets": "cloud_assets",
+  cloudassets: "cloud_assets",
+  "ext-cloudassets": "cloud_assets",
+  "mod-kb-connectors": "kb_connectors",
+  "ext-kb-connectors": "kb_connectors",
+  "kb-connectors": "kb_connectors",
+  kbconnectors: "kb_connectors",
+  "mod-git-kb": "git_kb",
+  "ext-git-kb": "git_kb",
+  "git-kb": "git_kb",
+  "ext-git": "git_kb",
+  gitkb: "git_kb",
   "builtin:spaces": "spaces",
   "ext-vfs": "spaces",
   "mod-vfs": "spaces",
@@ -67,6 +86,8 @@ const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.free
   "ext-agent-rooms": "agent_rooms",
   "agent-rooms": "agent_rooms",
   agent_rooms: "agent_rooms",
+  agentrooms: "agent_rooms",
+  "ext-agentrooms": "agent_rooms",
 });
 
 /**

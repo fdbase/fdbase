@@ -81,23 +81,37 @@ const SettingsChannelsTab = lazy(() =>
 );
 
 /**
- * Compile-time Vite profile gate (`VITE_FDBASE_PROFILE=base|fde|workspace`).
- * When set to `"base"` or `"fde"`, Vite replaces `import.meta.env.VITE_FDBASE_PROFILE` at build
- * time and Rollup dead-code-eliminates `builtin-plugins-workspace.ts` plus every lazy office-suite
- * view chunk. Defaults to `true` (full workspace suite included) when unset or `"workspace"`.
+ * Pure helper evaluating whether the optional Workspace Suite should be compiled into
+ * the bundle for a given `VITE_FDBASE_PROFILE` value (`minimal`, `base`, `fde` prune it;
+ * `workspace`, `enterprise`, or unset include it).
+ */
+export function isWorkspaceSuiteCompiledForProfile(rawProfile?: string): boolean {
+  const normalized = (rawProfile ?? "").trim().toLowerCase();
+  return normalized !== "minimal" && normalized !== "base" && normalized !== "fde";
+}
+
+/**
+ * Compile-time Vite profile gate (`VITE_FDBASE_PROFILE=minimal|base|fde|workspace|enterprise`).
+ * When set to `"minimal"`, `"base"`, or `"fde"`, Vite replaces `import.meta.env.VITE_FDBASE_PROFILE`
+ * at build time and Rollup dead-code-eliminates `builtin-plugins-workspace.ts` plus every lazy
+ * office-suite view chunk. Defaults to `true` (full workspace suite included) when unset or `"workspace"`/`"enterprise"`.
  */
 function readCompileTimeProfile(): string | undefined {
   try {
-    return import.meta.env.VITE_FDBASE_PROFILE;
+    const viteProfile = import.meta.env.VITE_FDBASE_PROFILE;
+    if (typeof viteProfile === "string" && viteProfile.trim() !== "") {
+      return viteProfile;
+    }
   } catch {
-    return undefined;
+    // Non-Vite runtime (e.g. Node unit tests where import.meta.env is undefined)
   }
+  const maybeProc = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process;
+  return maybeProc?.env?.VITE_FDBASE_PROFILE;
 }
 
-const COMPILE_TIME_FDBASE_PROFILE = (readCompileTimeProfile() ?? "").trim().toLowerCase();
-
 export const WORKSPACE_SUITE_COMPILED_IN: boolean =
-  COMPILE_TIME_FDBASE_PROFILE !== "base" && COMPILE_TIME_FDBASE_PROFILE !== "fde";
+  isWorkspaceSuiteCompiledForProfile(readCompileTimeProfile());
 
 export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
@@ -491,7 +505,7 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "外部云盘与同步冲突",
         icon: "cloud",
         extensionSlug: "mod-cloud-assets",
-        extensionAliases: ["ext-cloud-assets", "cloud-assets", "cloudassets"],
+        extensionAliases: ["ext-cloud-assets", "cloud-assets", "cloudassets", "ext-cloudassets"],
         renderTier: "builtin",
         lazyComponent: SpacesCloudTab,
         render: (payload) =>
