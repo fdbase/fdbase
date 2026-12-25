@@ -30,18 +30,13 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -61,40 +56,32 @@ import (
 // Typed Cordis capability tokens decoupling first-party plugins from centralized bootstrap fields.
 // Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
-	CapRouteRegistrar            = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
-	CapChunkIndex                = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
-	CapCloudFileWriter           = kb.CapCloudFileWriter
-	CapConversationRoomBridge    = conversations.CapConversationRoomBridge
-	CapProjectVFSBridge          = kb.CapProjectVFSBridge
-	CapProjectConversationBridge = conversations.CapProjectConversationBridge
-	CapKBVFS                     = kb.CapVFSService
-	CapKBSearch                  = kb.CapSearchService
-	CapKBEmbedder                = extruntime.NewToken[*refinery.GatewayEmbedder]("mod.svc.kb_embedder", "v2")
-	CapRefineryService           = refinery.CapRefineryService
-	CapRefineryTrigger           = refinery.CapRefineryTrigger
-	CapQueryEmbedder             = refinery.CapQueryEmbedder
-	CapTablesStore               = extruntime.NewToken[*tables.Store]("mod.svc.tables", "v2")
-	CapConversationsService      = conversations.CapService
-	CapConversationsHub          = conversations.CapHub
-	CapRunnerRegistry            = conversations.CapRunnerRegistry
-	CapRuntimeLister             = conversations.CapRuntimeLister
-	CapAgentService              = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
-	CapAgentRunStore             = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
-	CapChannelsService           = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
-	CapDevLogHub                 = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
-	CapAgentRoomsService         = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
-	CapWorkflowsService          = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
-	CapProjectsService           = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
-	CapGitKBService              = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
-	CapMeetingsService           = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
-	CapCalendarService           = extruntime.NewToken[*calendar.Service]("mod.svc.calendar", "v2")
-	CapMeetingsASRClient         = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
-	CapCollabService             = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
-	CapCloudAssetsService        = extruntime.NewToken[*cloudassets.Service]("mod.svc.cloudassets", "v2")
-	CapKBConnectorsService       = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
-	CapWireHub                   = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
-	CapBlobStore                 = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
-	CapDevStudioService          = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
+	CapRouteRegistrar      = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
+	CapChunkIndex          = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapCloudFileWriter     = kb.CapCloudFileWriter
+	CapProjectVFSBridge    = kb.CapProjectVFSBridge
+	CapKBVFS               = kb.CapVFSService
+	CapKBSearch            = kb.CapSearchService
+	CapKBEmbedder          = extruntime.NewToken[*refinery.GatewayEmbedder]("mod.svc.kb_embedder", "v2")
+	CapRefineryService     = refinery.CapRefineryService
+	CapRefineryTrigger     = refinery.CapRefineryTrigger
+	CapQueryEmbedder       = refinery.CapQueryEmbedder
+	CapTablesStore         = extruntime.NewToken[*tables.Store]("mod.svc.tables", "v2")
+	CapRunnerRegistry      = extruntime.NewToken[*agent.RunnerRegistry]("core.svc.runner_registry", "v2")
+	CapRuntimeLister       = extruntime.NewToken[drivers.RuntimeLister]("core.svc.runtime_lister", "v2")
+	CapAgentService        = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
+	CapAgentRunStore       = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
+	CapChannelsService     = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
+	CapDevLogHub           = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
+	CapWorkflowsService    = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
+	CapGitKBService        = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
+	CapMeetingsService     = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
+	CapMeetingsASRClient   = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
+	CapCollabService       = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
+	CapKBConnectorsService = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
+	CapWireHub             = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
+	CapBlobStore           = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
+	CapDevStudioService    = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
 
 	// Narrow cross-layer adapter tokens provided exclusively by enabled Layer 3 module Scopes
 	// and consumed dynamically by BuildControlPlaneRouter without concrete L3 struct fields.
@@ -322,6 +309,7 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 			}
 		})
 	}
+	activateHeadlessAgentKernel(coreScope, st)
 }
 
 func RegisterDashboardCollectorInScope(
@@ -519,17 +507,12 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceKB(),
 		sliceTables(),
 		sliceChannels(),
-		sliceConversations(),
 		sliceSamples(),
-		sliceAgentRooms(),
-		sliceProjects(),
 		sliceDevStudio(),
 		sliceWorkflows(),
 		sliceGitKB(),
 		sliceMeetings(),
-		sliceCalendar(),
 		sliceCollab(),
-		sliceCloudAssets(),
 		sliceKBConnectors(),
 		sliceOntology(),
 		sliceConnectors(),

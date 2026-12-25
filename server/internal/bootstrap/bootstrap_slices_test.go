@@ -23,8 +23,6 @@ import (
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -33,21 +31,20 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
-	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // TestCoreAuthUserRevoked_EventFanout_ActiveAndAbsent verifies that `core.auth.user_revoked`:
-//  1. Disconnects active conversation SSE streams when the conversations plugin is active.
-//  2. Leaves other users' SSE streams untouched.
-//  3. Auto-unsubscribes cleanly when conversations deactivates.
-//  4. Works cleanly with zero error/panic when conversations is absent (minimal / bare kernel).
+//  1. Fans out to active plugin subscribers inside their Cordis Scope.
+//  2. Auto-unsubscribes cleanly when the plugin deactivates.
+//  3. Works cleanly with zero error/panic when no subscribers exist (minimal / bare kernel).
 func TestCoreAuthUserRevoked_EventFanout_ActiveAndAbsent(t *testing.T) {
 	ctx := context.Background()
 
-	// Part A: Bare kernel / minimal profile (conversations NOT registered or active).
+	// Part A: Bare kernel / minimal profile (no plugin subscribers).
 	minContainer := extruntime.NewContainer()
 	minBus := drivers.NewMemoryEventBus()
 	t.Cleanup(func() { _ = minBus.Close() })
@@ -58,7 +55,7 @@ func TestCoreAuthUserRevoked_EventFanout_ActiveAndAbsent(t *testing.T) {
 		}
 	})
 	if err := PublishCoreUserRevoked(ctx, minContainer, minBus, "org-min", "user-absent", "user_disabled"); err != nil {
-		t.Fatalf("PublishCoreUserRevoked without conversations failed: %v", err)
+		t.Fatalf("PublishCoreUserRevoked without subscribers failed: %v", err)
 	}
 	if err := PublishCoreUserRevoked(ctx, nil, nil, "org-min", "   ", "blank"); err != nil {
 		t.Fatalf("PublishCoreUserRevoked blank user failed: %v", err)
@@ -67,67 +64,79 @@ func TestCoreAuthUserRevoked_EventFanout_ActiveAndAbsent(t *testing.T) {
 		t.Fatalf("expected drivers.EventBus to receive 1 core.auth.user_revoked event, got %d", busSeen.Load())
 	}
 
-	// Part B: Active conversations plugin subscribes to `core.auth.user_revoked` inside its Scope.
+	// Part B: Active plugin subscribes to `core.auth.user_revoked` inside its Scope.
 	c := extruntime.NewContainer()
-	convHub := conversations.NewHub(0)
-	convSvc := conversations.NewService(conversations.NewPGStore(nil), convHub, platformmem.NewAdmission(platformmem.Config{}), nil)
-	bag := NewServiceBag()
-	SetService(bag, CapConversationsService, convSvc)
-	SetService(bag, CapConversationsHub, convHub)
-
-	st := &BuiltinBootstrapState{
-		Container: c,
-		Services:  bag,
+	aliceCh := make(chan string, 4)
+	reg := NewModuleRegistrar(BuiltinSlice{
+		Slug: "ext-revoked-listener",
+		Manifest: func() extsdk.ManifestV2 {
+			return extsdk.ManifestV2{
+				SchemaVersion: extsdk.SchemaVersionV2,
+				ID:            "fdbase.ext-revoked-listener",
+				Slug:          "ext-revoked-listener",
+				Version:       "1.0.0",
+				Name:          map[string]string{"en": "Revoked Listener"},
+				License:       "Apache-2.0",
+				Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportBuiltin},
+				Events:        &extsdk.EventHooks{Subscribes: []string{extsdk.EventCoreAuthUserRevoked}},
+			}
+		},
+		EventSubscribers: []SliceEventSubscriber{
+			{
+				Pattern: extsdk.EventCoreAuthUserRevoked,
+				Handler: func(_ context.Context, ev *extsdk.DomainEvent) error {
+					p, err := extsdk.DecodeEventData[extsdk.AuthUserRevokedPayload](ev)
+					if err == nil && p.UserID == "user-alice" {
+						aliceCh <- p.Reason
+					}
+					return nil
+				},
+			},
+		},
+	})
+	if err := reg.BootEnabled(ctx, &BuiltinBootstrapState{Container: c}, map[string]bool{"ext-revoked-listener": true}); err != nil {
+		t.Fatalf("activate listener plugin: %v", err)
 	}
-	if err := RegisterAndBootBuiltinModules(ctx, st, map[string]bool{conversations.ModuleSlug: true}); err != nil {
-		t.Fatalf("activate conversations plugin: %v", err)
-	}
-
-	// Attach two live SSE subscribers: alice (target) and bob (bystander).
-	_, aliceCh, aliceCancel := convHub.Subscribe("conv-1", 0, conversations.WithUserID("user-alice"))
-	defer aliceCancel()
-	_, bobCh, bobCancel := convHub.Subscribe("conv-1", 0, conversations.WithUserID("user-bob"))
-	defer bobCancel()
 
 	if err := PublishCoreUserRevoked(ctx, c, nil, "org-1", "user-alice", "user_disabled"); err != nil {
 		t.Fatalf("PublishCoreUserRevoked(active): %v", err)
 	}
-
 	select {
-	case ev, ok := <-aliceCh:
-		if !ok || ev.Type != conversations.EventAuthRevoked {
-			t.Fatalf("expected alice to receive %q event, got ok=%v ev=%+v", conversations.EventAuthRevoked, ok, ev)
+	case reason := <-aliceCh:
+		if reason != "user_disabled" {
+			t.Fatalf("expected reason user_disabled, got %q", reason)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for alice auth_revoked SSE event")
+		t.Fatalf("timed out waiting for alice auth_revoked event")
 	}
 
-	// Verify bob was NOT disconnected.
+	// Bystander user does not match alice filter.
+	if err := PublishCoreUserRevoked(ctx, c, nil, "org-1", "user-bob", "user_disabled"); err != nil {
+		t.Fatalf("PublishCoreUserRevoked(bob): %v", err)
+	}
 	select {
-	case ev := <-bobCh:
-		t.Fatalf("bystander bob should not receive auth_revoked, got %+v", ev)
+	case r := <-aliceCh:
+		t.Fatalf("bystander bob should not trigger alice notification, got %q", r)
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// Deactivate conversations plugin -> subscriber must be atomically disposed.
-	if err := c.DeactivatePlugin(ctx, conversations.ModuleSlug); err != nil {
-		t.Fatalf("DeactivatePlugin(conversations): %v", err)
+	// Deactivate plugin -> subscriber must be atomically disposed.
+	if err := c.DeactivatePlugin(ctx, "ext-revoked-listener"); err != nil {
+		t.Fatalf("DeactivatePlugin: %v", err)
 	}
-	_, aliceCh2, aliceCancel2 := convHub.Subscribe("conv-2", 0, conversations.WithUserID("user-alice"))
-	defer aliceCancel2()
 	if err := PublishCoreUserRevoked(ctx, c, nil, "org-1", "user-alice", "after_deactivate"); err != nil {
 		t.Fatalf("PublishCoreUserRevoked after deactivate: %v", err)
 	}
 	select {
-	case ev := <-aliceCh2:
-		t.Fatalf("expected no delivery after conversations plugin deactivation, got %+v", ev)
+	case r := <-aliceCh:
+		t.Fatalf("expected no delivery after plugin deactivation, got %q", r)
 	case <-time.After(50 * time.Millisecond):
 	}
 }
 
 // TestActivateCoreCapabilities_BareKernelPurity verifies ActivateCoreCapabilities mounts ONLY
-// the 3 Layer 1 core MCP tools and zero Layer 3 services/tools, while enabling kb/tables/conversations
-// dynamically mounts and cleanly unmounts their 5 Layer 3 MCP tools.
+// the Layer 1/2 core MCP tools (including core headless runtime lister) and zero Layer 3 services/tools,
+// while enabling kb/tables dynamically mounts and cleanly unmounts their Layer 3 MCP tools.
 func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 	ctx := context.Background()
 	c := extruntime.NewContainer()
@@ -139,7 +148,7 @@ func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 	})
 
 	coreTools := []string{"fdbase_list_spaces", "fdbase_read_resource", "fdbase_get_approval"}
-	l3Tools := []string{"fdbase_search", "fdbase_list_tables", "fdbase_query_table", "fdbase_propose_table_upsert", "fdbase_list_runtimes"}
+	l3Tools := []string{"fdbase_search", "fdbase_list_tables", "fdbase_query_table", "fdbase_propose_table_upsert"}
 
 	for _, name := range coreTools {
 		if _, ok := c.Tools().Lookup(name); !ok {
@@ -157,11 +166,25 @@ func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 	if _, ok := extruntime.LookupOne(c, CapTablesStore); ok {
 		t.Errorf("bare kernel leaked CapTablesStore")
 	}
-	if _, ok := extruntime.LookupOne(c, CapRunnerRegistry); ok {
-		t.Errorf("bare kernel leaked CapRunnerRegistry")
+
+	// Core Agent Execution Kernel in Layer 1/2 provides CapRunnerRegistry, CapAgentService, and fdbase_list_runtimes.
+	c2 := extruntime.NewContainer()
+	coreBag := NewServiceBag()
+	SetService(coreBag, CapRunnerRegistry, agent.NewRunnerRegistry())
+	SetService(coreBag, CapAgentService, agent.NewService(nil, nil, nil))
+	ActivateCoreCapabilities(&BuiltinBootstrapState{
+		Store:     pgStore,
+		Container: c2,
+		Services:  coreBag,
+	})
+	if _, ok := c2.Tools().Lookup("fdbase_list_runtimes"); !ok {
+		t.Errorf("core agent kernel missing fdbase_list_runtimes MCP tool")
+	}
+	if _, ok := extruntime.LookupOne(c2, CapAgentService); !ok {
+		t.Errorf("core agent kernel missing CapAgentService")
 	}
 
-	// Activate kb + tables + conversations -> all 5 L3 MCP tools appear in c.Tools().
+	// Activate kb + tables -> all 4 L3 MCP tools appear in c.Tools().
 	vfs, err := kb.NewVFSService(kb.VFSConfig{DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("kb.NewVFSService: %v", err)
@@ -171,8 +194,6 @@ func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 	SetService(bag, CapKBVFS, vfs)
 	SetService(bag, CapKBSearch, kb.NewSearchService(nil))
 	SetService(bag, CapTablesStore, tables.NewStore(nil))
-	SetService(bag, CapConversationsService, conversations.NewService(conversations.NewPGStore(nil), conversations.NewHub(0), nil, nil))
-	SetService(bag, CapRunnerRegistry, agent.NewRunnerRegistry())
 
 	if err := RegisterAndBootBuiltinModules(ctx, &BuiltinBootstrapState{
 		Cfg:       config.Config{DataDir: t.TempDir()},
@@ -180,20 +201,19 @@ func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 		Container: c,
 		Services:  bag,
 	}, map[string]bool{
-		kb.ModuleSlug:            true,
-		tables.ModuleSlug:        true,
-		conversations.ModuleSlug: true,
+		kb.ModuleSlug:     true,
+		tables.ModuleSlug: true,
 	}); err != nil {
 		t.Fatalf("RegisterAndBootBuiltinModules: %v", err)
 	}
 
 	for _, name := range l3Tools {
 		if _, ok := c.Tools().Lookup(name); !ok {
-			t.Errorf("expected Layer 3 MCP tool %q after activating kb/tables/conversations", name)
+			t.Errorf("expected Layer 3 MCP tool %q after activating kb/tables", name)
 		}
 	}
 
-	// Deactivate tables -> its 3 MCP tools vanish while kb/conversations/core tools stay active.
+	// Deactivate tables -> its 3 MCP tools vanish while kb/core tools stay active.
 	if err := c.DeactivatePlugin(ctx, tables.ModuleSlug); err != nil {
 		t.Fatalf("DeactivatePlugin(tables): %v", err)
 	}
@@ -217,7 +237,7 @@ func (d dummySearchProvider) Search(_ context.Context, _ extsdk.Principal, _ ext
 type dummyToolProvider struct{}
 
 func (dummyToolProvider) Name() string { return "dummy-tp" }
-func (dummyToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
+func (dummyToolProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	return nil
 }
 func (dummyToolProvider) Handles(_ string) bool { return false }
@@ -287,8 +307,8 @@ func TestServiceBagAndModuleRegistrar_DeclarativeSliceHooks(t *testing.T) {
 	if len(reg.Slices()) != 1 {
 		t.Fatalf("expected 1 slice, got %d", len(reg.Slices()))
 	}
-	if len(OpenAPIRouteRegistrars()) < 14 {
-		t.Fatalf("expected >= 14 OpenAPIRouteRegistrars, got %d", len(OpenAPIRouteRegistrars()))
+	if len(OpenAPIRouteRegistrars()) < 9 {
+		t.Fatalf("expected >= 9 OpenAPIRouteRegistrars, got %d", len(OpenAPIRouteRegistrars()))
 	}
 
 	if err := reg.BootEnabled(ctx, &BuiltinBootstrapState{
@@ -395,7 +415,7 @@ func TestBootDaemon_MinimalAndEnterprise_PG17(t *testing.T) {
 		})
 	})
 
-	// 2. Enterprise profile live BootDaemon + end-to-end auth.revoked -> core.auth.user_revoked -> conversations SSE disconnect.
+	// 2. Enterprise profile (legacy compatibility) live BootDaemon + end-to-end auth.revoked -> core.auth.user_revoked fanout.
 	t.Run("enterprise", func(t *testing.T) {
 		tk := testkernel.NewTestKernel(t)
 		d, err := BootDaemon(ctx, config.Config{
@@ -417,17 +437,26 @@ func TestBootDaemon_MinimalAndEnterprise_PG17(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/health: want 200, got %d", rec.Code)
 		}
-		if !d.Container().IsActive(conversations.ModuleSlug) || !d.Container().IsActive(workflows.ModuleSlug) {
-			t.Fatalf("expected enterprise plugins active, got %v", d.Container().ActivePlugins())
+		if !d.Container().IsActive(workflows.ModuleSlug) || !d.Container().IsActive(kb.ModuleSlug) {
+			t.Fatalf("expected enterprise retained plugins active, got %v", d.Container().ActivePlugins())
+		}
+		if _, ok := extruntime.LookupOne(d.Container(), CapAgentService); !ok {
+			t.Fatalf("expected core CapAgentService active in enterprise daemon")
 		}
 
-		// Subscribe to live conversation SSE hub and fire auth.EventTypeAuthRevoked -> must fan out via core.auth.user_revoked!
-		hub, ok := extruntime.LookupOne(d.Container(), CapConversationsHub)
-		if !ok || hub == nil {
-			t.Fatalf("expected CapConversationsHub active in enterprise daemon")
+		// Subscribe to Cordis core.auth.user_revoked and fire auth.EventTypeAuthRevoked -> must fan out!
+		revCh := make(chan string, 2)
+		disp, err := d.Container().RootScope().OnEventE(extsdk.EventCoreAuthUserRevoked, func(_ context.Context, ev *extsdk.DomainEvent) error {
+			p, err := extsdk.DecodeEventData[extsdk.AuthUserRevokedPayload](ev)
+			if err == nil {
+				revCh <- p.UserID
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("OnEventE(core.auth.user_revoked): %v", err)
 		}
-		_, sseCh, sseCancel := hub.Subscribe("conv-ent-1", 0, conversations.WithUserID(tk.Owner.User.ID))
-		defer sseCancel()
+		defer disp()
 
 		raw, _ := json.Marshal(auth.AuthRevokedPayload{OrgID: tk.Org.ID, UserID: tk.Owner.User.ID, Reason: "user_disabled"})
 		_ = d.EventBus().Publish(ctx, drivers.Event{
@@ -439,12 +468,12 @@ func TestBootDaemon_MinimalAndEnterprise_PG17(t *testing.T) {
 			Data:        raw,
 		})
 		select {
-		case ev, ok := <-sseCh:
-			if !ok || ev.Type != conversations.EventAuthRevoked {
-				t.Fatalf("expected conversations SSE auth_revoked via EventBus->core.auth.user_revoked, got ok=%v ev=%+v", ok, ev)
+		case gotUID := <-revCh:
+			if gotUID != tk.Owner.User.ID {
+				t.Fatalf("expected user_id=%q via EventBus->core.auth.user_revoked, got %q", tk.Owner.User.ID, gotUID)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for auth_revoked SSE event on enterprise daemon")
+			t.Fatalf("timed out waiting for core.auth.user_revoked event on enterprise daemon")
 		}
 
 		// Exercise impact audit event handlers on EventBus.
@@ -599,9 +628,6 @@ func TestRouterAndDaemonHelpers_Coverage(t *testing.T) {
 	if err := devstudio.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("devstudio.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 
 	// Exercise buildChannelReverseWSHub & buildComputeNodeHub helpers directly.
 	reg := registry.New()
@@ -646,17 +672,18 @@ func TestRouterAndDaemonHelpers_Coverage(t *testing.T) {
 
 	// Exercise buildHACallbacks (OnAuthRevoked -> core.auth.user_revoked, OnNodeRevoked, OnRunRevoked, OnRunCancel, OnKillSwitch).
 	c := extruntime.NewContainer()
-	convHub := conversations.NewHub(0)
-	convSvc := conversations.NewService(conversations.NewPGStore(tk.Pool), convHub, nil, nil)
-	bag := NewServiceBag()
-	SetService(bag, CapConversationsService, convSvc)
-	SetService(bag, CapConversationsHub, convHub)
-	if err := RegisterAndBootBuiltinModules(ctx, &BuiltinBootstrapState{Container: c, Services: bag}, map[string]bool{conversations.ModuleSlug: true}); err != nil {
-		t.Fatalf("activate conversations: %v", err)
+	haRevCh := make(chan string, 4)
+	dispHA, err := c.RootScope().OnEventE(extsdk.EventCoreAuthUserRevoked, func(_ context.Context, ev *extsdk.DomainEvent) error {
+		p, err := extsdk.DecodeEventData[extsdk.AuthUserRevokedPayload](ev)
+		if err == nil {
+			haRevCh <- p.UserID
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("OnEventE: %v", err)
 	}
-
-	_, sseCh, sseCancel := convHub.Subscribe("conv-ha", 0, conversations.WithUserID("ha-user"))
-	defer sseCancel()
+	defer dispHA()
 
 	authEvents := auth.NewEventHub()
 	cbs := buildHACallbacks(ControlPlaneRuntime{
@@ -669,9 +696,9 @@ func TestRouterAndDaemonHelpers_Coverage(t *testing.T) {
 	cbs.OnAuthRevoked(platformha.ControlSignal{OrgID: tk.Org.ID, UserID: "ha-user", Reason: "role_updated"})
 	cbs.OnAuthRevoked(platformha.ControlSignal{OrgID: tk.Org.ID, UserID: "ha-user", Reason: "user_disabled"})
 	select {
-	case ev := <-sseCh:
-		if ev.Type != conversations.EventAuthRevoked {
-			t.Fatalf("expected auth_revoked via HA callback, got %+v", ev)
+	case uid := <-haRevCh:
+		if uid != "ha-user" {
+			t.Fatalf("expected ha-user via HA callback, got %q", uid)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for HA OnAuthRevoked -> core.auth.user_revoked fanout")

@@ -21,7 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	_ "github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -86,9 +85,8 @@ type SearchService struct {
 	ResolverRegistry *extruntime.ResolverRegistry
 
 	// Optional enrichment collaborators (nil-safe when disabled).
-	Collab        *collab.Service
-	Meetings      *meetings.Service
-	Conversations contracts.ConversationReadStore
+	Collab   *collab.Service
+	Meetings *meetings.Service
 
 	// Legacy fields preserved solely for zero-breakage compatibility with existing test wiring.
 	KBVFS      *kb.VFSService
@@ -96,7 +94,6 @@ type SearchService struct {
 	KBEmbedder contracts.QueryEmbedder
 	Tables     *tables.Store
 	Approvals  *approvals.Service
-	Projects   *projects.Service
 	Workflows  *workflows.Service
 	DevStudio  *devstudio.Service
 
@@ -126,16 +123,14 @@ func (s *SearchService) ensureRegistries() (*extruntime.SearchRegistry, *extrunt
 		if s.hasLegacyFields() {
 			providers.RegisterMissingIntoRegistries(sr, rr, providers.LegacyDeps{
 				CoreDeps: providers.CoreDeps{
-					Auth:          s.Auth,
-					Store:         s.Store,
-					KBVFS:         s.KBVFS,
-					KBSearch:      s.KBSearch,
-					KBEmbedder:    s.KBEmbedder,
-					Tables:        s.Tables,
-					Approvals:     s.Approvals,
-					Conversations: s.Conversations,
+					Auth:       s.Auth,
+					Store:      s.Store,
+					KBVFS:      s.KBVFS,
+					KBSearch:   s.KBSearch,
+					KBEmbedder: s.KBEmbedder,
+					Tables:     s.Tables,
+					Approvals:  s.Approvals,
 				},
-				Projects:  s.Projects,
 				Meetings:  s.Meetings,
 				Workflows: s.Workflows,
 				DevStudio: s.DevStudio,
@@ -154,7 +149,7 @@ func (s *SearchService) ensureRegistries() (*extruntime.SearchRegistry, *extrunt
 
 func (s *SearchService) hasLegacyFields() bool {
 	return s.KBVFS != nil || s.KBSearch != nil || s.Tables != nil || s.Approvals != nil ||
-		s.Conversations != nil || s.Projects != nil || s.Meetings != nil || s.Workflows != nil ||
+		s.Meetings != nil || s.Workflows != nil ||
 		s.DevStudio != nil || s.Collab != nil
 }
 
@@ -724,12 +719,6 @@ func (s *SearchService) resolveChunkTitleAndRoute(
 		routeHint = fmt.Sprintf("/chat/%s", convID)
 		if title, ok := convCache[convID]; ok && title != "" {
 			return title, routeHint
-		}
-		if s.Conversations != nil && convID != "" {
-			if c, err := s.Conversations.GetConversation(ctx, convID); err == nil && strings.TrimSpace(c.Title) != "" {
-				convCache[convID] = strings.TrimSpace(c.Title)
-				return convCache[convID], routeHint
-			}
 		}
 	}
 

@@ -221,233 +221,6 @@ func TestPGStore_CRUD_RowAADEncryption_Masking_AndRiskAckEnforcement(t *testing.
 	}
 }
 
-// --- Builtin Driver Tests (Feishu / WeCom Single-Active Lock / Email / Panic Recovery) ---
-
-type mockFeishuTransport struct {
-	mu           sync.Mutex
-	sentCards    []json.RawMessage
-	patchedCards []json.RawMessage
-}
-
-func (m *mockFeishuTransport) SendInteractiveCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sentCards = append(m.sentCards, cardJSON)
-	return "om_feishu_001", nil
-}
-
-func (m *mockFeishuTransport) PatchInteractiveCard(_ context.Context, _ string, cardJSON json.RawMessage) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.patchedCards = append(m.patchedCards, cardJSON)
-	return nil
-}
-
-type mockWeComTransport struct {
-	mu           sync.Mutex
-	sentCards    []json.RawMessage
-	updatedCards []json.RawMessage
-}
-
-func (m *mockWeComTransport) SendTemplateCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sentCards = append(m.sentCards, cardJSON)
-	return "wc_msg_001", nil
-}
-
-func (m *mockWeComTransport) UpdateTemplateCard(_ context.Context, _ string, cardJSON json.RawMessage) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.updatedCards = append(m.updatedCards, cardJSON)
-	return nil
-}
-
-type mockEmailTransport struct {
-	mu       sync.Mutex
-	sentTo   []string
-	sentSubj []string
-	sentText []string
-	sentHTML []string
-}
-
-func (m *mockEmailTransport) SendMail(_ context.Context, to, subject, plainBody, htmlBody string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sentTo = append(m.sentTo, to)
-	m.sentSubj = append(m.sentSubj, subject)
-	m.sentText = append(m.sentText, plainBody)
-	m.sentHTML = append(m.sentHTML, htmlBody)
-	return "<mail-001@fdbase.local>", nil
-}
-
-type panickingDriver struct{}
-
-func (p panickingDriver) DriverName() string              { return "panicking_test" }
-func (p panickingDriver) Capability() bridge.CardCapability { return bridge.CardCapability{} }
-func (p panickingDriver) Start(_ context.Context, _ func(context.Context, DriverEvent)) error {
-	panic("simulated channel transport crash")
-}
-func (p panickingDriver) Stop(_ context.Context) error { return nil }
-func (p panickingDriver) SendCard(_ context.Context, _ string, _ *extsdk.AbstractCardIR) (string, error) {
-	return "", nil
-}
-func (p panickingDriver) UpdateCard(_ context.Context, _, _ string, _ *extsdk.AbstractCardIR) error {
-	return nil
-}
-func (p panickingDriver) Health() DriverHealth { return DriverHealth{Driver: "panicking_test", State: "stopped"} }
-
-func TestBuiltinDrivers_Feishu_WeComLeaderLock_Email_AndPanicRecovery(t *testing.T) {
-	ctx := context.Background()
-
-	// 1. Feishu card rendering & event parsing.
-	feishuRaw := []byte(`{
-		"header": {"event_id": "evt_fs_1", "event_type": "card.action.trigger"},
-		"event": {
-			"operator": {"open_id": "ou_alice"},
-			"action": {"value": {"card_id": "apv_112233445566", "action_id": "approve", "callback_token": "apv:ok:112233445566"}},
-			"context": {"open_message_id": "om_99", "open_chat_id": "oc_chat_1"}
-		}
-	}`)
-	fsEv, err := ParseFeishuEvent(feishuRaw)
-	if err != nil {
-		t.Fatalf("ParseFeishuEvent failed: %v", err)
-	}
-	if fsEv.Type != EventTypeCardAction || fsEv.CallbackToken != "apv:ok:112233445566" || fsEv.SenderHandle != "ou_alice" {
-		t.Fatalf("unexpected feishu parsed event: %+v", fsEv)
-	}
-
-	// 2. WeCom OpenWS single-active leader election (uses PGAdvisoryLocker when DATABASE_URL is set, else MemoryLocker).
-	var locker drivers.Locker = drivers.NewMemoryLocker()
-	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
-	if dsn == "" {
-		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	}
-	if dsn != "" {
-		pool, err := pgxpool.New(ctx, dsn)
-		if err == nil {
-			t.Cleanup(pool.Close)
-			if pgLocker, err := drivers.NewPGAdvisoryLocker(pool); err == nil {
-				locker = pgLocker
-			}
-		}
-	}
-	lockKey := "im:wecom:openws:test-" + uuid.NewString()[:8]
-	wcCfg := WeComConfig{CorpID: "ww_corp_1", Secret: "wc_secret", LockKey: lockKey, DefaultTarget: "boss_1"}
-	wc1, err := NewWeComOpenWSDriver(wcCfg, locker, &mockWeComTransport{})
-	if err != nil {
-		t.Fatalf("NewWeComOpenWSDriver #1 failed: %v", err)
-	}
-	wc2, err := NewWeComOpenWSDriver(wcCfg, locker, &mockWeComTransport{})
-	if err != nil {
-		t.Fatalf("NewWeComOpenWSDriver #2 failed: %v", err)
-	}
-
-	wc1Ctx, wc1Cancel := context.WithCancel(ctx)
-	wc1Done := make(chan error, 1)
-	go func() { wc1Done <- wc1.Start(wc1Ctx, nil) }()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for !wc1.IsLeader() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !wc1.IsLeader() {
-		t.Fatal("expected wc1 to acquire WeCom single-active leader lock")
-	}
-
-	// Second instance MUST fail fast with ErrDriverLeaderLost (standby) while wc1 holds the lock.
-	if err := wc2.Start(ctx, nil); !errors.Is(err, ErrDriverLeaderLost) {
-		t.Fatalf("expected wc2 to receive ErrDriverLeaderLost, got %v", err)
-	}
-	if wc2.Health().State != "standby" {
-		t.Fatalf("expected wc2 state=standby, got %s", wc2.Health().State)
-	}
-
-	// Stopping wc1 releases the advisory lock so wc2 can become leader.
-	wc1Cancel()
-	<-wc1Done
-	wc2Ctx, wc2Cancel := context.WithCancel(ctx)
-	wc2Done := make(chan error, 1)
-	go func() { wc2Done <- wc2.Start(wc2Ctx, nil) }()
-	deadline = time.Now().Add(2 * time.Second)
-	for !wc2.IsLeader() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !wc2.IsLeader() {
-		t.Fatal("expected wc2 to take over leader lock after wc1 stopped")
-	}
-	wc2Cancel()
-	<-wc2Done
-
-	// WeCom template_card_event parser check.
-	wcEv, err := ParseWeComEvent([]byte(`{"msgid":"m1","msgtype":"event","event":"template_card_event","event_key":"apv:no:112233445566","task_id":"apv_112233445566","from_user":"zhangsan"}`))
-	if err != nil || wcEv.Type != EventTypeCardAction || wcEv.CallbackToken != "apv:no:112233445566" {
-		t.Fatalf("unexpected ParseWeComEvent result: ev=%+v err=%v", wcEv, err)
-	}
-
-	// 3. Enterprise Email (Gmail XOAUTH2 validation + MIME multipart parsing + approval rendering).
-	gmailCfg := EmailConfig{
-		ProviderPreset:    "gmail",
-		Username:          "ops@company.com",
-		OAuthClientID:     "google-client-id",
-		OAuthRefreshToken: "refresh-token-xyz",
-	}
-	if err := gmailCfg.Validate(); err != nil {
-		t.Fatalf("expected valid Gmail XOAUTH2 config, got %v", err)
-	}
-	badOAuth := EmailConfig{ProviderPreset: "microsoft365", Username: "ops@company.com"}
-	if err := badOAuth.Validate(); !errors.Is(err, ErrDriverConfigInvalid) {
-		t.Fatalf("expected ErrDriverConfigInvalid for missing M365 OAuth tokens, got %v", err)
-	}
-	xoauth := BuildXOAUTH2String("ops@company.com", "ya29.token")
-	decodedXOAuth, _ := base64.StdEncoding.DecodeString(xoauth)
-	if string(decodedXOAuth) != "user=ops@company.com\x01auth=Bearer ya29.token\x01\x01" {
-		t.Fatalf("unexpected XOAUTH2 SASL string: %q", string(decodedXOAuth))
-	}
-
-	rawMIME := strings.Join([]string{
-		"From: Alice <alice@supplier.com>",
-		"To: inbox@company.com",
-		"Subject: Quote PO-2026-019",
-		"Message-ID: <msg-99@supplier.com>",
-		"MIME-Version: 1.0",
-		`Content-Type: multipart/mixed; boundary="BOUNDARY123"`,
-		"",
-		"--BOUNDARY123",
-		"Content-Type: text/plain; charset=utf-8",
-		"",
-		"Please see attached invoice PDF.",
-		"--BOUNDARY123",
-		`Content-Type: application/pdf; name="invoice.pdf"`,
-		`Content-Disposition: attachment; filename="invoice.pdf"`,
-		"Content-Transfer-Encoding: base64",
-		"",
-		base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 mock invoice")),
-		"--BOUNDARY123--",
-	}, "\r\n")
-	parsedMail, err := ParseRawEmail([]byte(rawMIME))
-	if err != nil {
-		t.Fatalf("ParseRawEmail failed: %v", err)
-	}
-	if parsedMail.FromAddress != "alice@supplier.com" || len(parsedMail.Attachments) != 1 || parsedMail.Attachments[0].FileName != "invoice.pdf" {
-		t.Fatalf("unexpected parsed email: %+v", parsedMail)
-	}
-
-	// 4. SupervisedDriver recover() circuit-breaker isolates panicking drivers.
-	sup := NewSupervisedDriver("faulty", panickingDriver{})
-	if err := sup.Start(ctx, nil); err != nil {
-		t.Fatalf("SupervisedDriver.Start failed: %v", err)
-	}
-	deadline = time.Now().Add(time.Second)
-	for sup.Health().PanicCount == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	h := sup.Health()
-	if h.PanicCount != 1 || h.State != "tripped" {
-		t.Fatalf("expected tripped circuit breaker with panic_count=1, got %+v", h)
-	}
-}
-
 // --- Unified Service End-to-End Tests (Reverse WS + HMAC Webhook + Broadcast + Decider + InboundSink) ---
 
 type stubDecider struct {
@@ -553,28 +326,9 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	})
 	defer func() { _ = svc.Hub().Close() }()
 
-	// Register 2 builtin drivers (Feishu Native + Email PlaintextCommand) alongside the Reverse WS plugin.
-	fsTransport := &mockFeishuTransport{}
-	fsDrv, err := NewFeishuLarkWSDriver(FeishuConfig{AppID: "cli_a", AppSecret: "sec_a", DefaultReceiveID: "oc_sales"}, fsTransport)
-	if err != nil {
-		t.Fatalf("NewFeishuLarkWSDriver: %v", err)
-	}
-	mailTransport := &mockEmailTransport{}
-	mailDrv, err := NewEmailDriver(EmailConfig{
-		ProviderPreset:   "generic",
-		IMAPHost:         "imap.corp.local",
-		SMTPHost:         "smtp.corp.local",
-		Username:         "bot@corp.local",
-		Password:         "mail-pass",
-		DefaultRecipient: "ceo@corp.local",
-		PWABaseURL:       "https://fdbase.local",
-		PWASignSecret:    "pwa-secret-key-001",
-	}, mailTransport)
-	if err != nil {
-		t.Fatalf("NewEmailDriver: %v", err)
-	}
-	svc.RegisterBuiltin("feishu", fsDrv, "oc_sales")
-	svc.RegisterBuiltin("email", mailDrv, "ceo@corp.local")
+	// Connect 2 additional Reverse WS plugins (feishu NativeCard + email PlaintextCommand) alongside telegram-bot.
+	_ = startMockReverseWSPlugin(t, svc, "channel-feishu", "oc_sales", []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"}, "")
+	emailPlug := startMockReverseWSPlugin(t, svc, "channel-email", "ceo@corp.local", []string{"reverse_ws", "jsonrpc_2_0"}, "")
 
 	// Start real HTTP server hosting Service.AcceptPluginWS on unified /api/v1/ext/channels/{slug}/ws.
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -670,7 +424,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	}
 	results := <-bcastResCh
 	if len(results) != 3 {
-		t.Fatalf("expected 3 broadcast targets (email, feishu, telegram-bot), got %+v", results)
+		t.Fatalf("expected 3 broadcast targets (channel-email, channel-feishu, telegram-bot), got %+v", results)
 	}
 	tiers := map[string]bridge.CardTier{}
 	for _, r := range results {
@@ -679,13 +433,14 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 		}
 		tiers[r.Slug] = r.Tier
 	}
-	if tiers["feishu"] != bridge.TierNativeCard || tiers["telegram-bot"] != bridge.TierInlineButtons || tiers["email"] != bridge.TierPlaintextCommand {
+	if tiers["channel-feishu"] != bridge.TierNativeCard || tiers["telegram-bot"] != bridge.TierInlineButtons || tiers["channel-email"] != bridge.TierPlaintextCommand {
 		t.Fatalf("unexpected 3-tier degradation mapping: %+v", tiers)
 	}
 
-	// Email must have received plaintext "/批准" command + signed PWA URL.
-	if len(mailTransport.sentText) != 1 || !strings.Contains(mailTransport.sentText[0], "/批准 "+shortID) || !strings.Contains(mailTransport.sentText[0], "sig=") {
-		t.Fatalf("expected email approval with /批准 and signed PWA URL, got %+v", mailTransport.sentText)
+	// Email Reverse WS plugin must have received plaintext "/批准" command + signed PWA URL.
+	emailSent := emailPlug.snapshot()
+	if len(emailSent) != 1 || !strings.Contains(emailSent[0].Text, "/批准 "+shortID) || !strings.Contains(emailSent[0].Text, "sig=") {
+		t.Fatalf("expected email approval with /批准 and signed PWA URL, got %+v", emailSent)
 	}
 
 	// Reverse WS plugin sends channel.inbound (button click) -> MUST get JSON-RPC result < 500ms AND receive terminal channel.outbound!

@@ -329,7 +329,7 @@ func TestPeerStaticAssets_ReadOnlySecurityAndLifecycleUnmount(t *testing.T) {
 	if gotCSP != PluginStaticAssetsCSP {
 		t.Fatalf("CSP = %q, want %q", gotCSP, PluginStaticAssetsCSP)
 	}
-	for _, required := range []string{"sandbox allow-scripts allow-forms", "form-action 'none'", "connect-src 'none'"} {
+	for _, required := range []string{"sandbox allow-scripts allow-forms", "form-action 'none'", "connect-src 'none'", "media-src 'self' blob:"} {
 		if !strings.Contains(gotCSP, required) {
 			t.Fatalf("PluginStaticAssetsCSP missing required directive %q: %q", required, gotCSP)
 		}

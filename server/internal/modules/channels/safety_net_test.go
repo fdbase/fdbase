@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -40,104 +38,6 @@ type safetyApprovalDecider struct{}
 
 func (safetyApprovalDecider) DecideByShortID(_ context.Context, shortID, actor, decision, note string) (ApprovalDecisionResult, error) {
 	return ApprovalDecisionResult{ApprovalID: shortID, Status: decision, DecidedBy: actor, DecisionNote: note}, nil
-}
-
-type stubFeishuTransport struct {
-	mu      sync.Mutex
-	sent    []string
-	patched []string
-	sendErr error
-}
-
-func (s *stubFeishuTransport) SendInteractiveCard(_ context.Context, receiveID string, _ json.RawMessage) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sendErr != nil {
-		return "", s.sendErr
-	}
-	s.sent = append(s.sent, receiveID)
-	return "om_stub_123", nil
-}
-
-func (s *stubFeishuTransport) PatchInteractiveCard(_ context.Context, messageID string, _ json.RawMessage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.patched = append(s.patched, messageID)
-	return nil
-}
-
-type stubEmailTransport struct {
-	mu      sync.Mutex
-	sentTo  []string
-	sendErr error
-}
-
-func (s *stubEmailTransport) SendMail(_ context.Context, to, _, _, _ string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sendErr != nil {
-		return "", s.sendErr
-	}
-	s.sentTo = append(s.sentTo, to)
-	return "<msg-stub@example.com>", nil
-}
-
-type stubWeComTransport struct {
-	mu      sync.Mutex
-	sent    []string
-	updated []string
-	sendErr error
-}
-
-func (s *stubWeComTransport) SendTemplateCard(_ context.Context, target string, _ json.RawMessage) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sendErr != nil {
-		return "", s.sendErr
-	}
-	s.sent = append(s.sent, target)
-	return "wc_stub_1", nil
-}
-
-func (s *stubWeComTransport) UpdateTemplateCard(_ context.Context, responseCode string, _ json.RawMessage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.updated = append(s.updated, responseCode)
-	return nil
-}
-
-type stubFailingBuiltinDriver struct {
-	slug    string
-	sendErr error
-	onStart func(ctx context.Context, emit func(context.Context, DriverEvent)) error
-}
-
-func (d *stubFailingBuiltinDriver) DriverName() string { return d.slug }
-func (d *stubFailingBuiltinDriver) Capability() bridge.CardCapability {
-	return bridge.CardCapability{
-		Tier:             bridge.TierPlaintextCommand,
-		MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
-	}
-}
-func (d *stubFailingBuiltinDriver) Start(ctx context.Context, emit func(context.Context, DriverEvent)) error {
-	if d.onStart != nil {
-		return d.onStart(ctx, emit)
-	}
-	<-ctx.Done()
-	return ctx.Err()
-}
-func (d *stubFailingBuiltinDriver) Stop(_ context.Context) error { return nil }
-func (d *stubFailingBuiltinDriver) SendCard(_ context.Context, _ string, _ *extsdk.AbstractCardIR) (string, error) {
-	if d.sendErr != nil {
-		return "", d.sendErr
-	}
-	return "stub-msg-1", nil
-}
-func (d *stubFailingBuiltinDriver) UpdateCard(_ context.Context, _, _ string, _ *extsdk.AbstractCardIR) error {
-	return nil
-}
-func (d *stubFailingBuiltinDriver) Health() DriverHealth {
-	return DriverHealth{Driver: d.slug, State: "running"}
 }
 
 func TestTestKernelIsolated_Migrate_StoreCRUD_AndSupportBundle(t *testing.T) {
@@ -471,7 +371,7 @@ func TestStoreHelperFunctions(t *testing.T) {
 	}
 }
 
-func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T) {
+func TestService_Gateway_TestChannel_AndSendCardToChannel(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 	if err := Migrate(ctx, tk.Pool); err != nil {
@@ -483,6 +383,7 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 		EventBus:          tk.EventBus,
 		OutboundNetPolicy: &netsec.Policy{AllowLoopback: true, DisableProxy: true},
 	})
+	t.Cleanup(func() { _ = svc.Hub().Close() })
 
 	if svc.Store() != store {
 		t.Fatalf("Store() mismatch")
@@ -494,54 +395,7 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 	svc.SetDefaultThread("custom-drv", "chat-default")
 	svc.SetDefaultThread("", "ignored")
 
-	// Start/Stop builtin supervised driver and emit a DriverEvent to exercise driverEventToPluginEvent
-	emitted := make(chan struct{}, 1)
-	drv := &stubFailingBuiltinDriver{
-		slug: "custom-drv",
-		onStart: func(dctx context.Context, emit func(context.Context, DriverEvent)) error {
-			emit(dctx, DriverEvent{
-				Driver:            "feishu",
-				DeliveryID:        "drv-ev-1",
-				Type:              EventTypeInboundMessage,
-				ExternalThreadKey: "oc_123",
-				SenderHandle:      "ou_1",
-				ContentMarkdown:   "hello from supervised driver",
-			})
-			select {
-			case emitted <- struct{}{}:
-			default:
-			}
-			<-dctx.Done()
-			return dctx.Err()
-		},
-	}
-	svc.RegisterBuiltin("custom-drv", drv, "chat-default")
-	runCtx, runCancel := context.WithCancel(ctx)
-	if err := svc.StartBuiltins(runCtx); err != nil {
-		t.Fatalf("StartBuiltins: %v", err)
-	}
-	select {
-	case <-emitted:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for driver emit")
-	}
-	health := svc.BuiltinHealth()
-	if len(health) != 1 || health["custom-drv"].State != "running" {
-		t.Fatalf("unexpected BuiltinHealth: %+v", health)
-	}
-	runCancel()
-	if err := svc.StopBuiltins(ctx); err != nil {
-		t.Fatalf("StopBuiltins: %v", err)
-	}
-
-	sink.mu.Lock()
-	gotCount := len(sink.events)
-	sink.mu.Unlock()
-	if gotCount != 1 {
-		t.Fatalf("expected 1 inbound event from supervised driver, got %d", gotCount)
-	}
-
-	// Helper coverage: parseActionCallbackToken, extractBearerOrPluginToken, transportLabel
+	// Helper coverage: parseActionCallbackToken, extractBearerOrPluginToken
 	if dec, id, ok := parseActionCallbackToken("apv:ok:123"); !ok || dec != "approved" || id != "123" {
 		t.Fatalf("parseActionCallbackToken apv:ok failed")
 	}
@@ -564,11 +418,8 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 	if got := extractBearerOrPluginToken(qReq); got != "qtok123" {
 		t.Fatalf("expected query token qtok123, got %q", got)
 	}
-	if transportLabel(true) != TransportBuiltin || transportLabel(false) != TransportReverseWS {
-		t.Fatalf("unexpected transportLabel values")
-	}
 
-	// TestChannel matrix across transports and drivers
+	// TestChannel matrix across transports
 	orgID := tk.Org.ID
 	var nilSvc *Service
 	if _, err := nilSvc.TestChannel(ctx, orgID, uuid.NewString()); !errors.Is(err, ErrInvalidInput) {
@@ -632,61 +483,18 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 		t.Fatalf("TestChannel webhook ready: %+v err=%v", tr, err)
 	}
 
-	// 4) Builtin channels: missing credentials, Feishu valid/invalid, WeCom legacy app_id/app_secret, Email valid/invalid
-	chNoCred, _ := store.Create(ctx, CreateChannelInput{
+	// 4) Legacy builtin row in PG reports migrated_to_plugin cleanly without crashing
+	chLegacyBuiltin, _ := store.Create(ctx, CreateChannelInput{
 		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverFeishuLarkWS, Transport: TransportBuiltin,
-		Slug: "ch-feishu-nocred", Name: "NoCred", Enabled: true,
-	})
-	tr, _ = svc.TestChannel(ctx, orgID, chNoCred.ID)
-	if tr.OK || tr.Status != "missing_credentials" {
-		t.Fatalf("expected missing_credentials, got %+v", tr)
-	}
-
-	chFeishuOK, _ := store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverFeishuLarkWS, Transport: TransportBuiltin,
-		Slug: "ch-feishu-ok", Name: "Feishu OK", Enabled: true,
+		Slug: "ch-feishu-legacy", Name: "Feishu Legacy", Enabled: true,
 		Credentials: map[string]any{"app_id": "cli_1", "app_secret": "sec_1"},
 	})
-	tr, _ = svc.TestChannel(ctx, orgID, chFeishuOK.ID)
-	if !tr.OK || tr.Status != "ready" {
-		t.Fatalf("expected feishu ready, got %+v", tr)
+	tr, err = svc.TestChannel(ctx, orgID, chLegacyBuiltin.ID)
+	if err != nil || tr.OK || tr.Status != "migrated_to_plugin" {
+		t.Fatalf("expected migrated_to_plugin for legacy builtin row, got %+v err=%v", tr, err)
 	}
 
-	chWeComLegacy, _ := store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverWeComOpenWS, Transport: TransportBuiltin,
-		Slug: "ch-wecom-legacy", Name: "WeCom Legacy", Enabled: true,
-		Credentials: map[string]any{"app_id": "ww_corp", "app_secret": "ww_sec"},
-	})
-	tr, _ = svc.TestChannel(ctx, orgID, chWeComLegacy.ID)
-	if !tr.OK || tr.Status != "ready" {
-		t.Fatalf("expected wecom legacy ready, got %+v", tr)
-	}
-
-	chEmailLegacy, _ := store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverEmailIMAPSMTP, Transport: TransportBuiltin,
-		Slug: "ch-email-ok", Name: "Email OK", Enabled: true,
-		Credentials: map[string]any{
-			"app_id": "bot@example.com", "app_secret": "pass123",
-			"imap_host": "imap.example.com", "imap_port": 993,
-			"smtp_host": "smtp.example.com", "smtp_port": 587,
-		},
-	})
-	tr, _ = svc.TestChannel(ctx, orgID, chEmailLegacy.ID)
-	if !tr.OK || tr.Status != "ready" {
-		t.Fatalf("expected email ready, got %+v", tr)
-	}
-
-	chEmailBad, _ := store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverEmailOAuth2, Transport: TransportBuiltin,
-		Slug: "ch-email-bad", Name: "Email Bad", Enabled: true,
-		Credentials: map[string]any{"username": "u@example.com"},
-	})
-	tr, _ = svc.TestChannel(ctx, orgID, chEmailBad.ID)
-	if tr.OK || tr.Status != "invalid_config" {
-		t.Fatalf("expected email invalid_config, got %+v", tr)
-	}
-
-	// SendCardToChannel paths: nil card, empty slug, DB webhook 200 & 500, disabled, offline WS, missing endpoint, unsupported driver
+	// SendCardToChannel paths: nil card, empty slug, DB webhook 200 & 500, disabled, offline WS, missing, legacy builtin
 	card := &extsdk.AbstractCardIR{
 		CardID:       "apv_test1",
 		Title:        "Approve Deploy",
@@ -722,53 +530,15 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 	if resMiss.OK || !strings.Contains(resMiss.Error, "not found") {
 		t.Fatalf("expected not found error, got %+v", resMiss)
 	}
-	resEmailUnsup, _ := svc.SendCardToChannel(ctx, orgID, "ch-email-ok", "", card)
-	if resEmailUnsup.OK || !strings.Contains(resEmailUnsup.Error, "not configured") {
-		t.Fatalf("expected unsupported direct dispatch for email, got %+v", resEmailUnsup)
+	resLegacy, _ := svc.SendCardToChannel(ctx, orgID, "ch-feishu-legacy", "", card)
+	if resLegacy.OK || !strings.Contains(resLegacy.Error, "fdbase/plugins/channel-*") {
+		t.Fatalf("expected external plugin migration hint for legacy builtin row, got %+v", resLegacy)
 	}
 
-	// SendCardToChannel via DB fallback for Feishu & WeCom hitting local httptest servers
-	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "tenant_access_token") {
-			_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-tok","expire":7200}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_live_1"}}`))
-	}))
-	t.Cleanup(feishuSrv.Close)
-	_, _ = store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverFeishuLarkWS, Transport: TransportBuiltin,
-		Slug: "ch-feishu-live", Name: "Feishu Live", Enabled: true,
-		Credentials: map[string]any{"app_id": "cli_x", "app_secret": "sec_x", "api_base_url": feishuSrv.URL, "default_receive_id": "oc_chat1"},
-	})
-	resFLive, err := svc.SendCardToChannel(ctx, "", "ch-feishu-live", "", card)
-	if err != nil || !resFLive.OK || resFLive.ExternalMsgID != "om_live_1" {
-		t.Fatalf("SendCardToChannel feishu DB fallback failed: %+v err=%v", resFLive, err)
-	}
-
-	wecomSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "gettoken") {
-			_, _ = w.Write([]byte(`{"errcode":0,"access_token":"wc-tok","expires_in":7200}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"errcode":0,"msgid":"wc_msg_99"}`))
-	}))
-	t.Cleanup(wecomSrv.Close)
-	_, _ = store.Create(ctx, CreateChannelInput{
-		OrgID: orgID, Kind: KindOfficialBuiltin, Driver: DriverWeComApp, Transport: TransportBuiltin,
-		Slug: "ch-wecom-live", Name: "WeCom Live", Enabled: true,
-		Credentials: map[string]any{"app_id": "ww_x", "app_secret": "ww_sec", "agent_id": "10001", "api_base_url": wecomSrv.URL, "default_target": "@all"},
-	})
-	resWLive, err := svc.SendCardToChannel(ctx, orgID, "ch-wecom-live", "", card)
-	if err != nil || !resWLive.OK || resWLive.ExternalMsgID != "wc_msg_99" {
-		t.Fatalf("SendCardToChannel wecom DB fallback failed: %+v err=%v", resWLive, err)
-	}
-
-	// System notice dedupe & failure-release behavior
+	// System notice dedupe & failure-release behavior over Reverse WS
 	failSvc := NewService(ServiceConfig{})
-	failSvc.RegisterBuiltin("broken", &stubFailingBuiltinDriver{slug: "broken", sendErr: errors.New("boom")}, "t1")
+	t.Cleanup(func() { _ = failSvc.Hub().Close() })
+	_ = startMockReverseWSPlugin(t, failSvc, "broken", "t1", nil, "boom")
 	notice := SystemNotice{
 		Kind:      "update_available",
 		Severity:  "info",
@@ -785,7 +555,8 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 	}
 
 	okSvc := NewService(ServiceConfig{})
-	okSvc.RegisterBuiltin("ok", &stubFailingBuiltinDriver{slug: "ok"}, "t1")
+	t.Cleanup(func() { _ = okSvc.Hub().Close() })
+	_ = startMockReverseWSPlugin(t, okSvc, "ok", "t1", nil, "")
 	_, dedup, err = okSvc.BroadcastSystemNoticeCard(ctx, notice)
 	if err != nil || dedup || !okSvc.HasSentSystemNotice("upd-v2") {
 		t.Fatalf("expected HasSentSystemNotice=true after successful broadcast")
@@ -798,201 +569,5 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 	okSvc.ResetSystemNoticeDedupe("")
 	if okSvc.HasSentSystemNotice("upd-v2") {
 		t.Fatalf("expected ResetSystemNoticeDedupe('') to clear all keys")
-	}
-}
-
-func TestBuiltinDrivers_Feishu_WeCom_Email_AndTransports(t *testing.T) {
-	ctx := context.Background()
-	card := &extsdk.AbstractCardIR{
-		CardID:       "apv_drv1",
-		Title:        "Card Title",
-		Summary:      "Card Summary",
-		FallbackText: "Fallback",
-	}
-
-	// 1. Feishu driver lifecycle + ParseFeishuEvent
-	if _, err := NewFeishuLarkWSDriver(FeishuConfig{}, nil); !errors.Is(err, ErrDriverConfigInvalid) {
-		t.Fatalf("expected ErrDriverConfigInvalid for empty FeishuConfig")
-	}
-	ft := &stubFeishuTransport{}
-	fd, err := NewFeishuLarkWSDriver(FeishuConfig{AppID: "cli_1", AppSecret: "sec_1"}, ft)
-	if err != nil {
-		t.Fatalf("NewFeishuLarkWSDriver: %v", err)
-	}
-	if fd.DriverName() != DriverFeishuLarkWS || fd.Health().State != "stopped" {
-		t.Fatalf("unexpected Feishu driver metadata/health: %+v", fd.Health())
-	}
-	fctx, fcancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- fd.Start(fctx, nil) }()
-	time.Sleep(20 * time.Millisecond)
-	fcancel()
-	<-done
-	_ = fd.Stop(ctx)
-
-	if _, err := fd.SendCard(ctx, "", card); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput when feishu target is empty, got %v", err)
-	}
-	if msgID, err := fd.SendCard(ctx, "oc_chat1", card); err != nil || msgID != "om_stub_123" {
-		t.Fatalf("Feishu SendCard failed: %q err=%v", msgID, err)
-	}
-	if err := fd.UpdateCard(ctx, "oc_chat1", "om_stub_123", card); err != nil {
-		t.Fatalf("Feishu UpdateCard failed: %v", err)
-	}
-
-	// ParseFeishuEvent: card.action.trigger, im.message.receive_v1, unsupported, malformed
-	evCard, err := ParseFeishuEvent([]byte(`{"header":{"event_id":"ev1","event_type":"card.action.trigger"},"event":{"operator":{"open_id":"ou_1"},"action":{"value":{"card_id":"c1","action_id":"approve","callback_token":"apv:ok:1"}},"context":{"open_message_id":"om_1","open_chat_id":"oc_1"}}}`))
-	if err != nil || evCard.Type != EventTypeCardAction || evCard.CallbackToken != "apv:ok:1" {
-		t.Fatalf("ParseFeishuEvent card.action.trigger failed: %+v err=%v", evCard, err)
-	}
-	evMsg, err := ParseFeishuEvent([]byte(`{"header":{"event_id":"ev2","event_type":"im.message.receive_v1"},"event":{"sender":{"sender_id":{"open_id":"ou_2"}},"message":{"message_id":"om_2","chat_id":"oc_2","chat_type":"group","message_type":"text","content":"{\"text\":\"hello feishu\"}"}}}`))
-	if err != nil || evMsg.Type != EventTypeInboundMessage || !evMsg.IsGroup || evMsg.ContentMarkdown != "hello feishu" {
-		t.Fatalf("ParseFeishuEvent im.message.receive_v1 failed: %+v err=%v", evMsg, err)
-	}
-	if _, err := ParseFeishuEvent([]byte(`{"header":{"event_type":"unknown"}}`)); err == nil {
-		t.Fatalf("expected error for unsupported feishu event_type")
-	}
-	if _, err := ParseFeishuEvent([]byte(`not-json`)); err == nil {
-		t.Fatalf("expected error for malformed feishu JSON")
-	}
-
-	// 2. WeCom driver lifecycle + EffectiveLockKey + UpdateCard
-	if _, err := NewWeComOpenWSDriver(WeComConfig{}, nil, nil); !errors.Is(err, ErrDriverConfigInvalid) {
-		t.Fatalf("expected ErrDriverConfigInvalid for empty WeComConfig")
-	}
-	wcfg := WeComConfig{CorpID: "ww1", Secret: "s1"}
-	if wcfg.EffectiveLockKey() != "im:wecom:openws:ww1" {
-		t.Fatalf("unexpected default WeCom lock key: %q", wcfg.EffectiveLockKey())
-	}
-	wcfg.LockKey = "custom-lock"
-	if wcfg.EffectiveLockKey() != "custom-lock" {
-		t.Fatalf("unexpected custom WeCom lock key: %q", wcfg.EffectiveLockKey())
-	}
-	wt := &stubWeComTransport{}
-	wd, err := NewWeComOpenWSDriver(wcfg, nil, wt)
-	if err != nil {
-		t.Fatalf("NewWeComOpenWSDriver: %v", err)
-	}
-	if err := wd.UpdateCard(ctx, "", "resp-code-1", card); err != nil {
-		t.Fatalf("WeCom UpdateCard failed: %v", err)
-	}
-	_ = wd.Stop(ctx)
-
-	// 3. EmailDriver + EmailConfig.Validate + ParseRawEmail multipart/attachments
-	for _, bad := range []EmailConfig{
-		{},
-		{Username: "u@e.com"},
-		{Username: "u@e.com", IMAPHost: "i", SMTPHost: "s", IMAPPort: -1, SMTPPort: 587},
-		{Username: "u@e.com", IMAPHost: "i", SMTPHost: "s", IMAPPort: 993, SMTPPort: 587, Driver: DriverEmailIMAPSMTP},
-		{Username: "u@e.com", IMAPHost: "i", SMTPHost: "s", IMAPPort: 993, SMTPPort: 587, Driver: DriverEmailOAuth2},
-		{Username: "u@e.com", IMAPHost: "i", SMTPHost: "s", IMAPPort: 993, SMTPPort: 587, Driver: "unknown"},
-	} {
-		if err := bad.Validate(); !errors.Is(err, ErrDriverConfigInvalid) {
-			t.Fatalf("expected ErrDriverConfigInvalid for %+v, got %v", bad, err)
-		}
-	}
-
-	et := &stubEmailTransport{}
-	ed, err := NewEmailDriver(EmailConfig{
-		Driver: DriverEmailIMAPSMTP, Username: "bot@example.com", Password: "pw",
-		IMAPHost: "imap.example.com", IMAPPort: 993, SMTPHost: "smtp.example.com", SMTPPort: 587,
-		PWABaseURL: "https://app.example.com", PWASignSecret: "sign-sec",
-	}, et)
-	if err != nil {
-		t.Fatalf("NewEmailDriver: %v", err)
-	}
-	if ed.DriverName() != DriverEmailIMAPSMTP || ed.Health().State != "stopped" {
-		t.Fatalf("unexpected EmailDriver metadata/health")
-	}
-	ectx, ecancel := context.WithCancel(ctx)
-	edone := make(chan error, 1)
-	go func() { edone <- ed.Start(ectx, nil) }()
-	time.Sleep(20 * time.Millisecond)
-	ecancel()
-	<-edone
-	_ = ed.Stop(ctx)
-
-	if _, err := ed.SendCard(ctx, "", card); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput for empty recipient, got %v", err)
-	}
-	if err := ed.UpdateCard(ctx, "alice@example.com", "m1", card); err != nil {
-		t.Fatalf("EmailDriver UpdateCard: %v", err)
-	}
-	if err := ed.UpdateCard(ctx, "", "m1", card); err != nil {
-		t.Fatalf("EmailDriver UpdateCard empty threadKey should be nil: %v", err)
-	}
-
-	edNoTx, _ := NewEmailDriver(EmailConfig{
-		Driver: DriverEmailOAuth2, Username: "bot@example.com", OAuthAccessToken: "tok",
-		IMAPHost: "imap.example.com", IMAPPort: 993, SMTPHost: "smtp.example.com", SMTPPort: 587,
-	}, nil)
-	if _, err := edNoTx.SendCard(ctx, "a@b.com", card); !errors.Is(err, ErrDriverNotStarted) {
-		t.Fatalf("expected ErrDriverNotStarted when transport is nil, got %v", err)
-	}
-
-	// ParseRawEmail with multipart/mixed containing text/plain, text/html, base64 attachment, and References
-	attB64 := base64.StdEncoding.EncodeToString([]byte("hello attachment"))
-	rawMail := strings.Join([]string{
-		"From: Alice <alice@example.com>",
-		"To: bot@example.com",
-		"Subject: =?UTF-8?B?VGVzdCBTdWJqZWN0?=",
-		"Message-ID: <msg-2@example.com>",
-		"References: <root-1@example.com> <msg-1@example.com>",
-		"Date: Mon, 02 Jan 2026 15:04:05 +0000",
-		"Content-Type: multipart/mixed; boundary=\"bnd123\"",
-		"",
-		"--bnd123",
-		"Content-Type: text/plain; charset=utf-8",
-		"",
-		"Plain body text",
-		"--bnd123",
-		"Content-Type: text/html; charset=utf-8",
-		"",
-		"<p>HTML body</p>",
-		"--bnd123",
-		"Content-Type: application/pdf; name=\"report.pdf\"",
-		"Content-Disposition: attachment; filename=\"report.pdf\"",
-		"Content-Transfer-Encoding: base64",
-		"",
-		attB64,
-		"--bnd123--",
-		"",
-	}, "\r\n")
-	parsed, err := ParseRawEmail([]byte(rawMail))
-	if err != nil {
-		t.Fatalf("ParseRawEmail multipart: %v", err)
-	}
-	if parsed.ThreadKey != "root-1@example.com" || parsed.Subject != "Test Subject" || parsed.TextBody != "Plain body text" || parsed.HTMLBody != "<p>HTML body</p>" || len(parsed.Attachments) != 1 || parsed.Attachments[0].FileName != "report.pdf" {
-		t.Fatalf("unexpected ParsedEmail: %+v", parsed)
-	}
-
-	// Transport helpers: FeishuAPITransport SetClock, SendTextMessage, inferFeishuReceiveIDType, WeCom SetClock, OAuth2 Invalidate
-	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "tenant_access_token") {
-			_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t1","expire":7200}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_txt_1"}}`))
-	}))
-	t.Cleanup(feishuSrv.Close)
-	fapi := NewFeishuAPITransport(FeishuConfig{AppID: "a", AppSecret: "b", APIBaseURL: feishuSrv.URL}, feishuSrv.Client())
-	fapi.SetClock(func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) })
-	if mid, err := fapi.SendTextMessage(ctx, "ou_user1", "hi"); err != nil || mid != "om_txt_1" {
-		t.Fatalf("SendTextMessage failed: %q err=%v", mid, err)
-	}
-	if inferFeishuReceiveIDType("oc_1") != "chat_id" || inferFeishuReceiveIDType("ou_1") != "open_id" || inferFeishuReceiveIDType("on_1") != "union_id" || inferFeishuReceiveIDType("a@b.com") != "email" {
-		t.Fatalf("unexpected inferFeishuReceiveIDType results")
-	}
-	wapi := NewHTTPWeComTransport(WeComConfig{CorpID: "c", Secret: "s"}, nil)
-	wapi.SetClock(func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) })
-
-	oauthTS, err := NewOAuth2TokenSource(XOAUTH2TokenConfig{ProviderPreset: "microsoft365", StaticAccessToken: "static-tok"})
-	if err != nil {
-		t.Fatalf("NewOAuth2TokenSource: %v", err)
-	}
-	oauthTS.Invalidate()
-	if _, err := NewOAuth2TokenSource(XOAUTH2TokenConfig{}); !errors.Is(err, ErrXOAUTH2AuthFailed) {
-		t.Fatalf("expected ErrXOAUTH2AuthFailed for empty XOAUTH2TokenConfig")
 	}
 }

@@ -7,9 +7,8 @@ import (
 	"testing"
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -82,7 +81,7 @@ func TestBuildToolRegistry_PublicChannelDowngradesPrincipalAndStripsPrivateAttrs
 		OrgID:                  "org-1",
 		SpaceID:                "sp-eng-1",
 		SpaceSlug:              "eng",
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		UserID:                 "user-admin-1",
 		UserRole:               auth.RoleAdmin,
 		CallerIdentity: contracts.CallerIdentity{
@@ -192,7 +191,7 @@ func TestBuildToolRegistry_PublicChannelDowngradesPrincipalAndStripsPrivateAttrs
 		OrgID:                  "org-1",
 		SpaceID:                "sp-eng-1",
 		SpaceSlug:              "eng",
-		ConversationVisibility: conversations.VisibilityPrivate,
+		ConversationVisibility: "private",
 		UserID:                 "user-admin-1",
 		UserRole:               auth.RoleAdmin,
 		CallerIdentity: contracts.CallerIdentity{
@@ -238,7 +237,7 @@ func TestDerivePublicChannelContext_Behavior(t *testing.T) {
 	ctx := auth.WithPrincipal(context.Background(), baseAuth)
 
 	// Non-public visibility leaves context and principal untouched.
-	outCtx, outSDK, downgraded := DerivePublicChannelContext(ctx, conversations.VisibilityPrivate, "sp-1", "eng", baseSDK, nil)
+	outCtx, outSDK, downgraded := DerivePublicChannelContext(ctx, "private", "sp-1", "eng", baseSDK, nil)
 	if downgraded || outSDK.Role != extsdk.RoleOwner {
 		t.Fatalf("private visibility must not downgrade: downgraded=%v sdk=%+v", downgraded, outSDK)
 	}
@@ -247,7 +246,7 @@ func TestDerivePublicChannelContext_Behavior(t *testing.T) {
 	}
 
 	// Public visibility downgrades both auth and extsdk principals in context.
-	outCtx, outSDK, downgraded = DerivePublicChannelContext(ctx, conversations.VisibilitySpace, "sp-1", "eng", baseSDK, map[string]any{"public_ids": []string{"a"}})
+	outCtx, outSDK, downgraded = DerivePublicChannelContext(ctx, "space", "sp-1", "eng", baseSDK, map[string]any{"public_ids": []string{"a"}})
 	if !downgraded || outSDK.Role != extsdk.RoleChannelPublic || outSDK.UserID != "space:sp-1" {
 		t.Fatalf("public visibility must downgrade sdk principal: downgraded=%v sdk=%+v", downgraded, outSDK)
 	}

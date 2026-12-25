@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -101,49 +99,9 @@ func TestScopedFileTicketIssuer_LiveSpaceACLReverifyAndStreamEndToEnd(t *testing
 	}
 }
 
-func TestCalendarPriorProviderAndWireASRPluginClient(t *testing.T) {
+func TestWireASRPluginClient(t *testing.T) {
 	k := testkernel.NewTestKernel(t)
 	ctx := context.Background()
-
-	if err := calendar.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("calendar.Migrate: %v", err)
-	}
-	calSvc := calendar.NewService(k.Pool, k.EventBus)
-	space := k.CreateSpace(t, "cal-voice-prior", "Cal Voice Prior")
-
-	cal, err := calSvc.CreateCalendar(ctx, calendar.CreateCalendarInput{
-		OrgID:    k.Org.ID,
-		SpaceID:  space.ID,
-		OwnerID:  k.Owner.User.ID,
-		Name:     "Team Syncs",
-		Timezone: "UTC",
-	})
-	if err != nil {
-		t.Fatalf("CreateCalendar: %v", err)
-	}
-	now := time.Now().UTC().Truncate(time.Minute)
-	if _, err := calSvc.CreateEvent(ctx, calendar.CreateEventInput{
-		OrgID:      k.Org.ID,
-		SpaceID:    space.ID,
-		CalendarID: cal.ID,
-		Title:      "Architecture Review",
-		Start:      now.Add(-5 * time.Minute).Format(time.RFC3339),
-		End:        now.Add(55 * time.Minute).Format(time.RFC3339),
-		StartTZ:    "UTC",
-		EndTZ:      "UTC",
-		Attendees: []calendar.Attendee{
-			{Name: "Alice Zhang", Email: "alice@example.com", Role: "required"},
-		},
-		CreatedBy: k.Owner.User.ID,
-	}); err != nil {
-		t.Fatalf("CreateEvent: %v", err)
-	}
-
-	priorProv := BuildCalendarPriorProvider(calSvc)
-	prior, err := priorProv.FindMeetingPrior(ctx, k.Org.ID, space.ID, now, 30*time.Minute)
-	if err != nil || prior == nil || prior.Title != "Architecture Review" || len(prior.Attendees) != 1 || prior.Attendees[0].DisplayName != "Alice Zhang" {
-		t.Fatalf("unexpected calendar prior: %+v err=%v", prior, err)
-	}
 
 	// Register mock ext-local-asr tools on Cordis Container ToolRegistry and invoke via BuildWireASRPluginClient.
 	for _, toolName := range []string{meetings.ASRToolTranscribe, meetings.ASRToolReprocess, meetings.ASRToolExtractVoiceprint, meetings.ASRToolEvolveDiff} {

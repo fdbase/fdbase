@@ -6,16 +6,13 @@ import (
 	"testing"
 
 	"github.com/fdbase/fdbase/server/internal/config"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
@@ -105,10 +102,10 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 		workflows.ModuleSlug,
 		gitkb.ModuleSlug,
 		kbconnectors.ModuleSlug,
-		conversations.ModuleSlug,
+		"conversations",
 		meetings.ModuleSlug,
-		projects.ModuleSlug,
-		agentrooms.ModuleSlug,
+		"projects",
+		"agent-rooms",
 		channels.ModuleSlug,
 		"samples",
 	} {
@@ -137,10 +134,10 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{
-		conversations.ModuleSlug,
+		"conversations",
 		meetings.ModuleSlug,
-		projects.ModuleSlug,
-		agentrooms.ModuleSlug,
+		"projects",
+		"agent-rooms",
 		channels.ModuleSlug,
 		"samples",
 	} {
@@ -175,9 +172,9 @@ func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
 		{"minimal", config.ProfileMinimal, 0},
 		{"  BASE ", config.ProfileBase, 6},
 		{"FDE", config.ProfileFDE, 9},
-		{"workspace", config.ProfileWorkspace, 8},
-		{"enterprise", config.ProfileEnterprise, 17},
-		{"unknown-legacy", config.ProfileEnterprise, 17},
+		{"workspace", config.ProfileWorkspace, 6},
+		{"enterprise", config.ProfileEnterprise, 12},
+		{"unknown-legacy", config.ProfileFDE, 9},
 	}
 	for _, tc := range cases {
 		if got := config.NormalizeProfile(tc.raw); got != tc.canonical {

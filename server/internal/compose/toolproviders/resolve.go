@@ -12,7 +12,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -25,7 +24,6 @@ type ResourceResolveProvider struct {
 	Approvals   *approvals.Service
 	ConvStore   contracts.ConversationReadStore
 	ExtRegistry *registry.Registry
-	GetProjects func() *projects.Service
 	GetMeetings func() *meetings.Service
 	GetWorkflow func() *workflows.Service
 }
@@ -92,10 +90,6 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv contracts.Too
 		"target":     target,
 	}
 
-	var projectsSvc *projects.Service
-	if p.GetProjects != nil {
-		projectsSvc = p.GetProjects()
-	}
 	var meetingsSvc *meetings.Service
 	if p.GetMeetings != nil {
 		meetingsSvc = p.GetMeetings()
@@ -140,29 +134,6 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv contracts.Too
 						meta["table"] = tbl.Table
 						meta["record"] = rec
 					}
-				}
-			}
-		}
-	case "project":
-		if projectsSvc != nil {
-			if proj, err := projectsSvc.GetProject(ctx, target); err == nil && proj != nil {
-				if permErr := CheckToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
-					return contracts.ToolResult{IsError: true, Content: permErr.Error()}, nil
-				}
-				summary = fmt.Sprintf("项目 **%s** (状态=%s)", proj.Name, proj.Status)
-				meta["project"] = proj
-			}
-		}
-	case "memory":
-		if projectsSvc != nil {
-			if mem, err := projectsSvc.GetMemoryByID(ctx, target); err == nil && mem != nil {
-				if proj, pErr := projectsSvc.GetProject(ctx, mem.ProjectID); pErr == nil && proj != nil {
-					if permErr := CheckToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
-						return contracts.ToolResult{IsError: true, Content: permErr.Error()}, nil
-					}
-					summary = fmt.Sprintf("项目记忆 **%s** (kind=%s, status=%s, v%d)", mem.Title, mem.Kind, mem.Status, mem.Version)
-					meta["memory"] = mem
-					meta["project_id"] = proj.ID
 				}
 			}
 		}

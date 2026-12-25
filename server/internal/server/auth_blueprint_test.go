@@ -28,7 +28,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
@@ -106,9 +105,6 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 		t.Fatalf("NewRunTokenManager: %v", err)
 	}
 	pgStore := storage.NewPostgresStore(pool)
-	convStore := conversations.NewPGStore(pool)
-	convHub := conversations.NewHub(0)
-	convSvc := conversations.NewService(convStore, convHub, nil, nil)
 
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{
 		Pool:         pool,
@@ -139,7 +135,6 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 		AuthEvents:     authEvents,
 		Brand:          brand.NewManager(dir),
 		RunTokens:      runTokens,
-		Conversations:  convSvc,
 		DevStudio:      devMod.Service(),
 		ComputeNodeHub: wsHub,
 		EventBus:       bus,
@@ -621,8 +616,7 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 		t.Fatalf("timed out waiting for WS 4401 disconnect on DELETE compute node")
 	}
 
-	// 11. Run Sync Ownership Security: member cannot sync another user's run; initiator can.
-	// Grant bob write access to org-all space so space permission passes and ownership guard is exercised!
+	// 11. Space grant permission verification for re-enabled member.
 	resp, _ = doAPIReq(t, http.MethodPut, ts.URL+"/api/v1/spaces/org-all/grants", ownerCookie, "", nil, map[string]any{
 		"subject_type": "user",
 		"subject_id":   bob.ID,
@@ -631,45 +625,9 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("grant bob write on org-all failed: %d", resp.StatusCode)
 	}
-	resp, raw = doAPIReq(t, http.MethodPost, ts.URL+"/api/v1/conversations", ownerCookie, "", nil, map[string]any{
-		"space_slug": "org-all",
-		"title":      "Ownership Sync Test",
-	})
-	var conv conversations.Conversation
-	_ = json.Unmarshal(raw, &conv)
-
-	// Owner starts an desktop_local run.
-	resp, raw = doAPIReq(t, http.MethodPost, ts.URL+"/api/v1/conversations/"+conv.ID+"/messages", ownerCookie, "", nil, map[string]any{
-		"content":            "run local",
-		"engine":             "acp:codex",
-		"execution_locality": "desktop_local",
-		"billing_mode":       "byos_subscription",
-	})
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("send desktop_local message failed: %d %s", resp.StatusCode, raw)
-	}
-	var sendRes conversations.SendUserMessageResult
-	_ = json.Unmarshal(raw, &sendRes)
-
-	// Bob tries to sync Owner's run -> MUST be rejected with 403!
-	resp, raw = doAPIReq(t, http.MethodPost, ts.URL+"/api/v1/conversations/"+conv.ID+"/runs/"+sendRes.Run.ID+"/sync", bobReenabledCookie, "", nil, map[string]any{
-		"lease_epoch": 1,
-		"phase":       "final",
-		"status":      "completed",
-		"content_md":  "hijacked!",
-	})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 when non-initiator member tries to sync run, got %d: %s", resp.StatusCode, raw)
-	}
-	// Owner syncs own run -> 200 OK.
-	resp, raw = doAPIReq(t, http.MethodPost, ts.URL+"/api/v1/conversations/"+conv.ID+"/runs/"+sendRes.Run.ID+"/sync", ownerCookie, "", nil, map[string]any{
-		"lease_epoch": 1,
-		"phase":       "final",
-		"status":      "completed",
-		"content_md":  "legit owner sync",
-	})
+	resp, _ = doAPIReq(t, http.MethodGet, ts.URL+"/api/v1/spaces/org-all", bobReenabledCookie, "", nil, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 when owner syncs own run, got %d: %s", resp.StatusCode, raw)
+		t.Fatalf("expected 200 when re-enabled bob reads org-all space, got %d", resp.StatusCode)
 	}
 
 	// 12. Pair codes: create -> preview (non-consuming) -> redeem (atomic + enroll_node) -> replay rejected (401).

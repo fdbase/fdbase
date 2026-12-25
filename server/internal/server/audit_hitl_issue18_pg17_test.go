@@ -23,12 +23,10 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
-	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -140,7 +138,6 @@ func TestIssue18_L1AuditCoverage_And_HITLGovernance_PG17(t *testing.T) {
 	}
 	approvalsSvc := approvals.NewService(pool, bus)
 	computeSvc := compute.NewService(compute.Config{Pool: pool, EventBus: bus})
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memory.NewAdmission(memory.Config{TotalBudgetMB: 1024}), nil)
 	gdprSvc := coreops.NewGDPRService(pool, bus)
 
 	router, _ := NewTestRouter(TestDeps{
@@ -150,16 +147,15 @@ func TestIssue18_L1AuditCoverage_And_HITLGovernance_PG17(t *testing.T) {
 			DatabaseURL:            dsn,
 			GatewayAllowPrivateLAN: true,
 		},
-		DBPool:        pool,
-		Store:         pgStore,
-		Auth:          authSvc,
-		EventBus:      bus,
-		Gateway:       gwStore,
-		RunTokens:     runTokens,
-		Approvals:     approvalsSvc,
-		Compute:       computeSvc,
-		Conversations: convSvc,
-		GDPR:          gdprSvc,
+		DBPool:    pool,
+		Store:     pgStore,
+		Auth:      authSvc,
+		EventBus:  bus,
+		Gateway:   gwStore,
+		RunTokens: runTokens,
+		Approvals: approvalsSvc,
+		Compute:   computeSvc,
+		GDPR:      gdprSvc,
 		SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
 			_, uErr := pgStore.UpdateSpace(pCtx, spaceID, storage.UpdateSpaceInput{
 				ModelPolicy: &policy,
@@ -376,13 +372,7 @@ func TestIssue18_L1AuditCoverage_And_HITLGovernance_PG17(t *testing.T) {
 	}
 	_ = json.Unmarshal(raw, &rtResp)
 
-	// 1g. Kill-Switch
-	resp, raw = doJSON(http.MethodPost, "/api/v1/conversations/kill-switch", ownerCookie, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("kill-switch failed: %d %s", resp.StatusCode, raw)
-	}
-
-	// 1h. GDPR DSAR Export
+	// 1g. GDPR DSAR Export
 	resp, raw = doJSON(http.MethodPost, "/api/v1/gdpr/dsar/export", ownerCookie, map[string]any{
 		"user_id": memberID,
 	})
@@ -424,7 +414,6 @@ func TestIssue18_L1AuditCoverage_And_HITLGovernance_PG17(t *testing.T) {
 		"compute_node.token_rotated",
 		"compute_node.revoked",
 		"gateway.runtoken_issued",
-		"kill_switch.triggered",
 		"gdpr.dsar.export",
 	}
 	for _, act := range requiredActions {

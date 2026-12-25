@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/config"
@@ -16,28 +21,29 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// TestP4_CloudAssetFetcher_ReactiveInjectionAndLIFOClearPG17 verifies that sliceCloudAssets
-// injects CloudAssetFetcher into kb.VFSService exclusively via Cordis CapCloudAssetFetcher
-// and clears it back to nil in LIFO order when cloudassets deactivates.
+type stubCloudAssetFetcher struct{}
+
+func (stubCloudAssetFetcher) FetchAsset(context.Context, string, string) ([]byte, error) {
+	return []byte("ok"), nil
+}
+
+// TestP4_CloudAssetFetcher_ReactiveInjectionAndLIFOClearPG17 verifies that any external plugin
+// providing Cordis CapCloudAssetFetcher injects into kb.VFSService reactively and clears back
+// to nil in LIFO order when the providing plugin deactivates.
 func TestP4_CloudAssetFetcher_ReactiveInjectionAndLIFOClearPG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
 	if err := kb.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("kb.Migrate: %v", err)
-	}
-	if err := cloudassets.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("cloudassets.Migrate: %v", err)
 	}
 
 	dbMgr, err := platformdb.NewManager(ctx, platformdb.Config{PooledURL: tk.DSN})
@@ -74,54 +80,124 @@ func TestP4_CloudAssetFetcher_ReactiveInjectionAndLIFOClearPG17(t *testing.T) {
 	}
 
 	if err := RegisterAndBootBuiltinModules(ctx, st, map[string]bool{
-		kb.ModuleSlug:          true,
-		cloudassets.ModuleSlug: true,
+		kb.ModuleSlug: true,
 	}); err != nil {
-		t.Fatalf("RegisterAndBootBuiltinModules(kb+cloudassets): %v", err)
+		t.Fatalf("RegisterAndBootBuiltinModules(kb): %v", err)
 	}
+
+	// External plugin (e.g. workspace-suite) provides CapCloudAssetFetcher dynamically.
+	extScope := tk.Container.RootScope().ForkPlugin("plugin:ext-cloud-assets", "ext-cloud-assets", extsdk.ScopeLevelHost, nil)
+	extruntime.Provide(extScope, extruntime.CapCloudAssetFetcher, contracts.CloudAssetFetcher(stubCloudAssetFetcher{}))
 
 	if _, ok := extruntime.LookupOne(tk.Container, extruntime.CapCloudAssetFetcher); !ok {
-		t.Fatalf("expected CapCloudAssetFetcher provided while cloudassets is active")
+		t.Fatalf("expected CapCloudAssetFetcher provided while ext-cloud-assets scope is active")
 	}
 
-	// Deactivate cloudassets -> Cordis must dispose CapCloudAssetFetcher and LIFO-zero VFSService's fetcher.
-	if err := tk.Container.DeactivatePlugin(ctx, cloudassets.ModuleSlug); err != nil {
-		t.Fatalf("DeactivatePlugin(cloudassets): %v", err)
+	if err := extScope.Dispose(ctx); err != nil {
+		t.Fatalf("extScope.Dispose: %v", err)
 	}
 	if _, ok := extruntime.LookupOne(tk.Container, extruntime.CapCloudAssetFetcher); ok {
-		t.Fatalf("expected CapCloudAssetFetcher removed after DeactivatePlugin(cloudassets)")
+		t.Fatalf("expected CapCloudAssetFetcher removed after ext-cloud-assets Dispose")
 	}
 	if !tk.Container.IsActive(kb.ModuleSlug) {
-		t.Fatalf("expected kb plugin to remain active after cloudassets unload")
+		t.Fatalf("expected kb plugin to remain active after external plugin unload")
 	}
 }
 
-type stubChannelDriver struct {
-	delivered atomic.Int32
+type bootstrapTestRPCFrame struct {
+	JSONRPC string                 `json:"jsonrpc"`
+	ID      json.RawMessage        `json:"id,omitempty"`
+	Method  string                 `json:"method,omitempty"`
+	Params  json.RawMessage        `json:"params,omitempty"`
+	Result  json.RawMessage        `json:"result,omitempty"`
+	Error   *bridge.PluginRPCError `json:"error,omitempty"`
 }
 
-func (d *stubChannelDriver) DriverName() string { return "stub" }
-func (d *stubChannelDriver) Capability() bridge.CardCapability {
-	return bridge.CardCapability{SupportsNativeCard: true}
-}
-func (d *stubChannelDriver) Start(context.Context, func(context.Context, channels.DriverEvent)) error {
-	return nil
-}
-func (d *stubChannelDriver) Stop(context.Context) error { return nil }
-func (d *stubChannelDriver) UpdateCard(context.Context, string, string, *extsdk.AbstractCardIR) error {
-	return nil
-}
-func (d *stubChannelDriver) Health() channels.DriverHealth { return channels.DriverHealth{} }
+func startBootstrapMockReverseWSChannel(t *testing.T, svc *channels.Service, slug, defaultThread string) *atomic.Int32 {
+	t.Helper()
+	svc.SetDefaultThread(slug, defaultThread)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = svc.AcceptPluginWS(w, r, slug)
+	}))
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://")
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		cancel()
+		srv.Close()
+		t.Fatalf("dial mock channel ws: %v", err)
+	}
 
-func (d *stubChannelDriver) SendCard(_ context.Context, _ string, _ *extsdk.AbstractCardIR) (string, error) {
-	d.delivered.Add(1)
-	return "ok-msg", nil
+	regParams, _ := json.Marshal(bridge.ChannelRegisterParams{
+		Slug:         slug,
+		Version:      "1.0.0",
+		Capabilities: []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"},
+		Adapters:     []string{slug},
+	})
+	regFrame, _ := json.Marshal(bootstrapTestRPCFrame{
+		JSONRPC: bridge.JSONRPCVersion,
+		ID:      json.RawMessage(`"reg-1"`),
+		Method:  bridge.MethodChannelRegister,
+		Params:  regParams,
+	})
+	if err := conn.Write(ctx, websocket.MessageText, regFrame); err != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+		cancel()
+		srv.Close()
+		t.Fatalf("send register: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+		cancel()
+		srv.Close()
+		t.Fatalf("read register ack: %v", err)
+	}
+
+	delivered := &atomic.Int32{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var frame bootstrapTestRPCFrame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				continue
+			}
+			if frame.Method == bridge.MethodChannelOutbound {
+				n := delivered.Add(1)
+				resRaw, _ := json.Marshal(bridge.ChannelOutboundResult{
+					OK:                true,
+					ExternalMessageID: "ext-msg-" + string(rune('0'+n)),
+				})
+				respRaw, _ := json.Marshal(bootstrapTestRPCFrame{
+					JSONRPC: bridge.JSONRPCVersion,
+					ID:      frame.ID,
+					Result:  resRaw,
+				})
+				_ = conn.Write(ctx, websocket.MessageText, respRaw)
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		srv.Close()
+	})
+	return delivered
 }
 
 // TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17 verifies that:
 //   - daemon.go emits standard CloudEvents (`system.update.notice` & `approval.card.requested`)
 //     with zero direct reference to channelsSvc;
-//   - activating sliceChannels subscribes and delivers both notices and approval cards;
+//   - activating sliceChannels subscribes and delivers both notices and approval cards over Reverse WS;
 //   - deactivating sliceChannels strictly unsubscribes LIFO so subsequent events do not deliver.
 func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
@@ -134,8 +210,8 @@ func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *tes
 	subscribeApprovalCardRequests(tk.EventBus, c, tk.Approvals, "https://workspace.example.com")
 
 	chSvc := channels.NewService(channels.ServiceConfig{PublicBaseURL: "https://workspace.example.com"})
-	drv := &stubChannelDriver{}
-	chSvc.RegisterBuiltin("feishu", drv, "oc_ops")
+	t.Cleanup(func() { _ = chSvc.Hub().Close() })
+	delivered := startBootstrapMockReverseWSChannel(t, chSvc, "channel-feishu", "oc_ops")
 
 	bag := NewServiceBag()
 	SetService(bag, CapChannelsService, chSvc)
@@ -152,7 +228,7 @@ func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *tes
 		t.Fatalf("activate channels slice: %v", err)
 	}
 
-	// 1. UpdateService notice -> CloudEvent `system.update.notice` -> channels delivery.
+	// 1. UpdateService notice -> CloudEvent `system.update.notice` -> channels Reverse WS delivery.
 	if err := publishSystemUpdateNoticeEvent(ctx, c, tk.EventBus, coreops.SystemUpdateNotice{
 		NoticeKey:      "update:1.0.0:info",
 		Kind:           "update_available",
@@ -165,7 +241,7 @@ func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *tes
 		t.Fatalf("publishSystemUpdateNoticeEvent: %v", err)
 	}
 
-	// 2. Core approval created -> CloudEvent `approval.card.requested` -> channels delivery.
+	// 2. Core approval created -> CloudEvent `approval.card.requested` -> channels Reverse WS delivery.
 	sp, err := tk.Store.GetSpaceBySlug(ctx, tk.Org.ID, "org-all")
 	if err != nil {
 		t.Fatalf("GetSpaceBySlug: %v", err)
@@ -182,10 +258,10 @@ func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *tes
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
-	for drv.delivered.Load() < 2 && time.Now().Before(deadline) {
+	for delivered.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if got := drv.delivered.Load(); got != 2 {
+	if got := delivered.Load(); got != 2 {
 		t.Fatalf("expected 2 deliveries (update notice + approval card), got %d", got)
 	}
 
@@ -202,23 +278,20 @@ func TestP4_DaemonCloudEvents_ChannelsLazySubscribeAndLIFOUnsubscribePG17(t *tes
 		t.Fatalf("publishSystemUpdateNoticeEvent after deactivate: %v", err)
 	}
 	time.Sleep(30 * time.Millisecond)
-	if got := drv.delivered.Load(); got != 2 {
+	if got := delivered.Load(); got != 2 {
 		t.Fatalf("expected 0 deliveries after channels deactivation, got total %d", got)
 	}
 }
 
 // TestP4_CollabSlice_GenericResolversAndSpaceAccessResolverPG17 verifies that sliceCollab
 // resolves URI titles via Cordis ResolverRegistry and enforces resource access via
-// Cordis CapSpaceAccessResolver without directly referencing projects/meetings/conversations.
+// Cordis CapSpaceAccessResolver without directly referencing excised office modules.
 func TestP4_CollabSlice_GenericResolversAndSpaceAccessResolverPG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
 	if err := collab.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("collab.Migrate: %v", err)
-	}
-	if err := projects.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("projects.Migrate: %v", err)
 	}
 
 	dbMgr, err := platformdb.NewManager(ctx, platformdb.Config{PooledURL: tk.DSN})
@@ -239,18 +312,12 @@ func TestP4_CollabSlice_GenericResolversAndSpaceAccessResolverPG17(t *testing.T)
 	}
 
 	if err := RegisterAndBootBuiltinModules(ctx, st, map[string]bool{
-		collab.ModuleSlug:   true,
-		projects.ModuleSlug: true,
+		collab.ModuleSlug: true,
 	}); err != nil {
-		t.Fatalf("RegisterAndBootBuiltinModules(collab+projects): %v", err)
+		t.Fatalf("RegisterAndBootBuiltinModules(collab): %v", err)
 	}
 
-	resolvers := extruntime.Lookup(tk.Container, extruntime.CapSpaceAccessResolver)
-	if len(resolvers) != 1 {
-		t.Fatalf("expected 1 CapSpaceAccessResolver from projects slice, got %d", len(resolvers))
-	}
-
-	// Custom resolver check: verify access error propagation through httpx.MapErr.
+	// External plugin provides CapSpaceAccessResolver dynamically.
 	extruntime.Provide(tk.Container.RootScope(), extruntime.CapSpaceAccessResolver, contracts.SpaceAccessResolver(contracts.SpaceAccessResolverFunc(
 		func(_ context.Context, rawURI string, write bool) error {
 			if write && rawURI == "fdb://org-all/custom/secret/1" {
@@ -259,13 +326,13 @@ func TestP4_CollabSlice_GenericResolversAndSpaceAccessResolverPG17(t *testing.T)
 			return nil
 		},
 	)))
-	if len(extruntime.Lookup(tk.Container, extruntime.CapSpaceAccessResolver)) != 2 {
-		t.Fatalf("expected 2 CapSpaceAccessResolvers")
+	if len(extruntime.Lookup(tk.Container, extruntime.CapSpaceAccessResolver)) != 1 {
+		t.Fatalf("expected 1 CapSpaceAccessResolver")
 	}
 
 	// Ensure route registrar for collab was provided and clean shutdown succeeds.
-	if len(extruntime.Lookup(tk.Container, CapRouteRegistrar)) < 2 {
-		t.Fatalf("expected route registrars for collab and projects")
+	if len(extruntime.Lookup(tk.Container, CapRouteRegistrar)) < 1 {
+		t.Fatalf("expected route registrar for collab")
 	}
 	var _ httpx.RouteRegistrar
 	if err := tk.Container.Shutdown(ctx); err != nil {

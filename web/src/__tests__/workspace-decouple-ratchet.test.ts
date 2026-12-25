@@ -251,10 +251,12 @@ describe("ADR-0006 Stage 3A: Permanent physical-excision anti-regression ratchet
     const sandboxIframeSrc = readSrc("shell/SandboxedSlotIframe.tsx");
     const iframeSecSrc = readSrc("shell/iframe-security.ts");
     const viewHostSrc = readSrc("shell/ShellViewHost.tsx");
+    const registrySrc = readSrc("shell/plugin-registry.ts");
     assert.match(iframeSecSrc, /pathname\.startsWith\("\/apps\/"\)/);
     assert.match(iframeSecSrc, /IFRAME_RPC_INIT_TYPE\s*=\s*"fdbase:rpc-init"/);
     assert.match(sandboxIframeSrc, /NEVER `allow-same-origin`/);
-    assert.match(viewHostSrc, /l2_iframe/);
+    assert.match(viewHostSrc, /isRemoteIframeView/);
+    assert.match(registrySrc, /l2_iframe/);
 
     // 5. space.previewTab Office preview host intact
     const filePreviewSrc = readSrc("components/spaces/SpacesFilePreview.tsx");

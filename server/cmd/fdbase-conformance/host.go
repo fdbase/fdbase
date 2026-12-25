@@ -45,7 +45,6 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/auth/me",
 	"/api/v1/system/info",
 	"/api/v1/spaces",
-	"/api/v1/conversations",
 	"/api/v1/approvals",
 	"/api/v1/extensions/ui-manifest",
 	"/api/v1/shell/bootstrap",

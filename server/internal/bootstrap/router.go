@@ -261,7 +261,6 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
-	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken:           rt.Cfg.SetupToken,
@@ -475,11 +474,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
-					if err := ctrl.AbortConversation(cCtx, sig.ConvID); err != nil {
-						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", sig.ConvID, "error", err)
-					}
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
 					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
 				}
@@ -489,11 +483,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
-					if err := ctrl.KillSwitchAll(ksCtx, sig.OrgID); err != nil {
-						slog.Warn("ha remote kill_switch local execution failed", "org_id", sig.OrgID, "error", err)
-					}
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
 					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)
 				}

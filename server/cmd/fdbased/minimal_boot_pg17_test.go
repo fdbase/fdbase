@@ -28,7 +28,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -88,7 +87,7 @@ func createIsolatedDaemonTestDB(t *testing.T, prefix string) (*pgxpool.Pool, str
 	return pool, dsn
 }
 
-var all18L3Tables = []string{
+var all17L3Tables = []string{
 	"space_folders",
 	"space_files",
 	"space_file_versions",
@@ -220,7 +219,7 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 		}
 	}
 
-	for _, tbl := range all18L3Tables {
+	for _, tbl := range all17L3Tables {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = $1)`, tbl).Scan(&exists); err != nil {
 			t.Fatalf("check table %s: %v", tbl, err)
@@ -228,6 +227,11 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 		if exists {
 			t.Fatalf("minimal boot created forbidden L3 table %q", tbl)
 		}
+	}
+	// Core Agent Execution Kernel table `agent_runs` (0013_kernel_agent_runs.sql) MUST exist in minimal boot.
+	var hasAgentRuns bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'agent_runs')`).Scan(&hasAgentRuns); err != nil || !hasAgentRuns {
+		t.Fatalf("minimal boot expected core kernel table agent_runs to exist (exists=%v err=%v)", hasAgentRuns, err)
 	}
 
 	var hasVector bool
@@ -454,10 +458,10 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	if err != nil {
 		t.Fatalf("bootstrap.ResolveEnabledBuiltinModules(enterprise): %v", err)
 	}
-	// Include optional rag-pgvector alongside enterprise modules to verify all 17 L3 module migrations.
+	// Include optional rag-pgvector alongside enterprise modules to verify all 11 retained L3 module migrations.
 	enabledModules[ragpgvector.ModuleSlug] = true
 
-	// Run full migrations twice to verify 100% idempotency across core + all 17 L3 modules.
+	// Run full migrations twice to verify 100% idempotency across core + all 11 retained L3 modules.
 	if err := bootstrap.RunAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
 		t.Fatalf("first bootstrap.RunAllMigrationsLocked(enterprise) failed: %v", err)
 	}
@@ -469,8 +473,8 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	if err := pool.QueryRow(ctx, `SELECT COUNT(DISTINCT module_slug) FROM module_schema_migrations`).Scan(&distinctMods); err != nil {
 		t.Fatalf("count module_schema_migrations: %v", err)
 	}
-	if distinctMods != 17 {
-		t.Fatalf("enterprise profile expected 17 distinct migrated modules, got %d", distinctMods)
+	if distinctMods != 11 {
+		t.Fatalf("enterprise profile expected 11 distinct retained migrated modules, got %d", distinctMods)
 	}
 
 	var orgID, spaceID string
@@ -498,41 +502,7 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 		t.Fatalf("CreateUser subject: %v", err)
 	}
 
-	// Seed conversation + message owned by targetUser.
-	convStore := conversations.NewPGStore(pool)
-	conv, err := convStore.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID:   orgID,
-		SpaceID: spaceID,
-		OwnerID: targetUser.ID,
-		Title:   "Hooked DSAR Conversation",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation: %v", err)
-	}
-	parts, err := convStore.ListParticipants(ctx, conv.ID)
-	if err != nil || len(parts) == 0 {
-		t.Fatalf("ListParticipants: len=%d err=%v", len(parts), err)
-	}
-	var userPartID string
-	for _, p := range parts {
-		if p.SubjectType == conversations.SubjectUser && p.SubjectID == targetUser.ID {
-			userPartID = p.ID
-			break
-		}
-	}
-	if userPartID == "" {
-		t.Fatalf("expected user participant for %s, got %+v", targetUser.ID, parts)
-	}
-	if _, err := convStore.AppendMessage(ctx, conversations.AppendMessageInput{
-		ConversationID:      conv.ID,
-		SenderType:          conversations.SenderUser,
-		SenderParticipantID: userPartID,
-		ContentMD:           "Sensitive PII message to erase",
-	}); err != nil {
-		t.Fatalf("AppendMessage: %v", err)
-	}
-
-	// Seed IM channel with secret credential.
+	// Seed IM channel with secret credential (pure protocol gateway via Reverse WS).
 	vault, err := crypto.NewVault(crypto.VaultConfig{DataDir: t.TempDir(), DisableEnv: true})
 	if err != nil {
 		t.Fatalf("NewVault: %v", err)
@@ -540,11 +510,11 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	chStore := channels.NewStore(pool, vault)
 	if _, err := chStore.Create(ctx, channels.CreateChannelInput{
 		OrgID:       orgID,
-		Kind:        channels.KindOfficialBuiltin,
+		Kind:        channels.KindExternalPlugin,
 		Slug:        "hook-feishu-" + uuid.NewString()[:6],
 		Name:        "Hooked Feishu Channel",
 		Driver:      channels.DriverFeishuLarkWS,
-		Transport:   channels.TransportBuiltin,
+		Transport:   channels.TransportReverseWS,
 		Credentials: map[string]any{"app_secret": "SUPER_SECRET_CHANNEL_KEY_999"},
 		RiskAck:     true,
 		Enabled:     true,
@@ -552,26 +522,24 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 		t.Fatalf("channels.Create: %v", err)
 	}
 
-	// Wire Cordis-style DSAR hook & SupportBundle section provider and verify end-to-end.
+	// Verify GDPR export/erase & SupportBundle channels section provider end-to-end.
 	gdprSvc := coreops.NewGDPRService(pool, bus)
-	unsubDSAR := gdprSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
-	defer unsubDSAR()
-
 	exp, err := gdprSvc.ExportSubject(ctx, orgID, targetUser.ID)
 	if err != nil {
-		t.Fatalf("GDPR.ExportSubject with hook: %v", err)
+		t.Fatalf("GDPR.ExportSubject: %v", err)
 	}
-	if len(exp.Conversations) != 1 || len(exp.Messages) != 1 {
-		t.Fatalf("expected hooked DSAR export to include 1 conversation and 1 message, got convs=%d msgs=%d", len(exp.Conversations), len(exp.Messages))
+	if exp == nil || exp.SubjectID != targetUser.ID {
+		t.Fatalf("unexpected DSAR export: %+v", exp)
 	}
 
 	cert, err := gdprSvc.EraseSubject(ctx, orgID, adminUser.ID, targetUser.ID)
 	if err != nil {
-		t.Fatalf("GDPR.EraseSubject with hook: %v", err)
+		t.Fatalf("GDPR.EraseSubject: %v", err)
 	}
-	if cert.Counts.MessagesRedacted != 1 {
-		t.Fatalf("expected hooked DSAR erase to redact 1 message, got %+v", cert.Counts)
+	if cert == nil || cert.TargetUserID != targetUser.ID {
+		t.Fatalf("unexpected DSAR erase certificate: %+v", cert)
 	}
+	_ = spaceID
 
 	sbSvc := coreops.NewSupportBundleService(coreops.SupportBundleConfig{
 		Pool:      pool,

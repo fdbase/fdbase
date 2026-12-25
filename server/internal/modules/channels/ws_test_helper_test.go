@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -100,4 +104,127 @@ func (c *channelTestWSClient) Close() error {
 		return nil
 	}
 	return c.conn.Close(websocket.StatusNormalClosure, "client closing")
+}
+
+// mockReverseWSPlugin connects a real Reverse WS test client to svc.Hub() and records
+// every channel.outbound frame (both initial cards and terminal updates).
+type mockReverseWSPlugin struct {
+	slug    string
+	client  *channelTestWSClient
+	server  *httptest.Server
+	cancel  context.CancelFunc
+	done    chan struct{}
+
+	mu      sync.Mutex
+	sent    []bridge.ChannelOutboundParams
+	sendErr string
+}
+
+func startMockReverseWSPlugin(t *testing.T, svc *Service, slug, defaultThread string, caps []string, sendErr string) *mockReverseWSPlugin {
+	t.Helper()
+	if len(caps) == 0 {
+		caps = []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"}
+	}
+	if defaultThread != "" {
+		svc.SetDefaultThread(slug, defaultThread)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = svc.AcceptPluginWS(w, r, slug)
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	client, err := dialChannelTestWSClient(ctx, srv.URL, nil)
+	if err != nil {
+		cancel()
+		srv.Close()
+		t.Fatalf("startMockReverseWSPlugin(%s) dial: %v", slug, err)
+	}
+	regResp, err := client.CallRPC(ctx, "reg-"+slug, bridge.MethodChannelRegister, bridge.ChannelRegisterParams{
+		Slug:         slug,
+		Version:      "1.0.0",
+		Capabilities: caps,
+		Adapters:     []string{slug},
+	})
+	if err != nil || regResp.Error != nil {
+		_ = client.Close()
+		cancel()
+		srv.Close()
+		t.Fatalf("startMockReverseWSPlugin(%s) register: resp=%+v err=%v", slug, regResp, err)
+	}
+
+	mp := &mockReverseWSPlugin{
+		slug:    slug,
+		client:  client,
+		server:  srv,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		sendErr: sendErr,
+	}
+
+	go func() {
+		defer close(mp.done)
+		seq := 0
+		for {
+			frame, err := client.ReadRPC(ctx)
+			if err != nil {
+				return
+			}
+			switch frame.Method {
+			case bridge.MethodChannelOutbound:
+				var p bridge.ChannelOutboundParams
+				_ = json.Unmarshal(frame.Params, &p)
+				mp.mu.Lock()
+				mp.sent = append(mp.sent, p)
+				errMsg := mp.sendErr
+				seq++
+				msgID := fmt.Sprintf("ext-%s-%d", slug, seq)
+				mp.mu.Unlock()
+				if errMsg != "" {
+					_ = client.sendRPC(ctx, channelTestRPCFrame{
+						ID:    frame.ID,
+						Error: &bridge.PluginRPCError{Code: -32000, Message: errMsg},
+					})
+				} else {
+					_ = client.RespondResult(ctx, frame.ID, bridge.ChannelOutboundResult{
+						OK:                true,
+						ExternalMessageID: msgID,
+					})
+				}
+			case bridge.MethodChannelHealth:
+				_ = client.RespondResult(ctx, frame.ID, bridge.ChannelHealthResult{
+					OK:      true,
+					Slug:    slug,
+					Version: "1.0.0",
+				})
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		_ = client.Close()
+		select {
+		case <-mp.done:
+		case <-time.After(2 * time.Second):
+		}
+		srv.Close()
+	})
+	return mp
+}
+
+func (m *mockReverseWSPlugin) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sent)
+}
+
+func (m *mockReverseWSPlugin) snapshot() []bridge.ChannelOutboundParams {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]bridge.ChannelOutboundParams(nil), m.sent...)
+}
+
+func (m *mockReverseWSPlugin) reset() {
+	m.mu.Lock()
+	m.sent = nil
+	m.mu.Unlock()
 }

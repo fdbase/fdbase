@@ -872,15 +872,14 @@ var allowedLayer1CoreTables = map[string]bool{
 	"fitout_bundles":           true,
 	"fitout_tenant_overlays":   true,
 	"fitout_releases":          true,
-	"agent_runs":               true,
+	"agent_runs":               true, // Layer 1/2 core agent execution ledger (0013_agent_runs_core.sql, DECISIONS #29)
 }
 
 func isAllowedLayer1Table(name string) bool {
 	return allowedLayer1CoreTables[name] || strings.HasPrefix(name, "audit_logs_") || strings.HasPrefix(name, "llm_usage_logs_")
 }
 
-// AssertZeroL3Tables verifies that the TestKernel PostgreSQL database contains ONLY Layer 1
-// core tables (zero Layer 3 module tables) and has NOT installed the pgvector extension.
+// AssertZeroL3Tables verifies the TestKernel DB contains only Layer 1/2 core tables (zero L3, zero pgvector).
 func (k *TestKernel) AssertZeroL3Tables(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()

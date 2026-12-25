@@ -20,9 +20,9 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// BroadcastApprovalCard fans out an AbstractCardIR concurrently across all registered builtin drivers
-// and all currently connected Mode A Reverse WS plugins, automatically applying 3-tier degradation
-// according to each target channel's CardCapability.
+// BroadcastApprovalCard fans out an AbstractCardIR concurrently across all currently connected
+// Mode A Reverse WS channel plugins, automatically applying 3-tier degradation according to each
+// target channel's CardCapability.
 func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.AbstractCardIR) ([]BroadcastResult, error) {
 	if card == nil {
 		return nil, bridge.ErrNilCard
@@ -39,26 +39,11 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 		slug       string
 		resultSlug string
 		channelID  string
-		isBuiltin  bool
-		driver     BuiltinDriver
 		threadKey  string
 		cap        bridge.CardCapability
 	}
 
 	s.mu.RLock()
-	targets := make([]target, 0, len(s.builtins))
-	for slug, sd := range s.builtins {
-		cap := s.enrichCapability(sd.Driver().Capability())
-		targets = append(targets, target{
-			slug:       slug,
-			resultSlug: slug,
-			channelID:  slug,
-			isBuiltin:  true,
-			driver:     sd.Driver(),
-			threadKey:  s.defaultThreads[slug],
-			cap:        cap,
-		})
-	}
 	defaultThreadsSnap := make(map[string]string, len(s.defaultThreads))
 	for k, v := range s.defaultThreads {
 		defaultThreadsSnap[k] = v
@@ -66,6 +51,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	s.mu.RUnlock()
 
 	connectedSlugs := s.hub.ConnectedSlugs()
+	targets := make([]target, 0, len(connectedSlugs))
 	dedicatedAdapters := make(map[string]bool, len(connectedSlugs))
 	for _, slug := range connectedSlugs {
 		info, ok := s.hub.PluginInfo(slug)
@@ -95,7 +81,6 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 					slug:       slug,
 					resultSlug: adpSlug,
 					channelID:  adp,
-					isBuiltin:  false,
 					threadKey:  firstNonEmpty(defaultThreadsSnap[adpSlug], defaultThreadsSnap[norm], defaultThreadsSnap[adp], defaultThreadsSnap[slug]),
 					cap:        adpCap,
 				})
@@ -108,7 +93,6 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			slug:       slug,
 			resultSlug: slug,
 			channelID:  slug,
-			isBuiltin:  false,
 			threadKey:  defaultThreadsSnap[slug],
 			cap:        cap,
 		})
@@ -130,7 +114,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				if r := recover(); r != nil {
 					results[idx] = BroadcastResult{
 						Slug:      t.resultSlug,
-						Transport: transportLabel(t.isBuiltin),
+						Transport: TransportReverseWS,
 						Tier:      t.cap.ResolveTier(),
 						OK:        false,
 						Error:     fmt.Sprintf("panic: %v", r),
@@ -142,39 +126,10 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			if err != nil {
 				results[idx] = BroadcastResult{
 					Slug:      t.resultSlug,
-					Transport: transportLabel(t.isBuiltin),
+					Transport: TransportReverseWS,
 					Tier:      t.cap.ResolveTier(),
 					OK:        false,
 					Error:     err.Error(),
-				}
-				return
-			}
-
-			if t.isBuiltin {
-				extMsgID, err := t.driver.SendCard(ctx, t.threadKey, card)
-				if err != nil {
-					results[idx] = BroadcastResult{
-						Slug:      t.resultSlug,
-						Transport: TransportBuiltin,
-						Tier:      rendered.Tier,
-						OK:        false,
-						Error:     err.Error(),
-					}
-					return
-				}
-				s.recordCardDelivery(shortID, CardDeliveryRef{
-					Slug:          t.slug,
-					ChannelID:     t.channelID,
-					IsBuiltin:     true,
-					ThreadKey:     t.threadKey,
-					ExternalMsgID: extMsgID,
-				})
-				results[idx] = BroadcastResult{
-					Slug:          t.resultSlug,
-					Transport:     TransportBuiltin,
-					Tier:          rendered.Tier,
-					ExternalMsgID: extMsgID,
-					OK:            true,
 				}
 				return
 			}
@@ -201,7 +156,6 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			s.recordCardDelivery(shortID, CardDeliveryRef{
 				Slug:          t.slug,
 				ChannelID:     t.channelID,
-				IsBuiltin:     false,
 				ThreadKey:     t.threadKey,
 				ExternalMsgID: extMsgID,
 			})
@@ -226,9 +180,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 }
 
 // SendCardToChannel delivers an AbstractCardIR to one specific configured channel identified by slug.
-// It checks in-process registered builtin drivers first, then live Mode A Reverse WS plugins, and finally
-// falls back to stored PG17 channel credentials (Feishu OpenAPI, WeCom OpenAPI, or Mode B HTTP Webhook)
-// so scheduled workflows and targeted notifications work reliably even when builtin drivers are not pre-registered.
+// It dispatches via live Mode A Reverse WS plugins first, then falls back to Mode B HMAC HTTP Webhooks.
 func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, threadKey string, card *extsdk.AbstractCardIR) (BroadcastResult, error) {
 	if card == nil {
 		return BroadcastResult{}, bridge.ErrNilCard
@@ -244,38 +196,11 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 	threadKey = strings.TrimSpace(threadKey)
 	shortID := extractShortIDFromCard(card)
 
-	// 1. Registered in-memory builtin driver.
 	s.mu.RLock()
-	sd, hasBuiltin := s.builtins[slug]
 	defaultThread := s.defaultThreads[slug]
 	s.mu.RUnlock()
-	if hasBuiltin && sd != nil {
-		cap := s.enrichCapability(sd.Driver().Capability())
-		rendered, err := bridge.RenderCard(card, cap)
-		if err != nil {
-			return BroadcastResult{Slug: slug, Transport: TransportBuiltin, Tier: cap.ResolveTier(), OK: false, Error: err.Error()}, nil
-		}
-		effThread := firstNonEmpty(threadKey, defaultThread)
-		extMsgID, err := sd.Driver().SendCard(ctx, effThread, card)
-		if err != nil {
-			return BroadcastResult{Slug: slug, Transport: TransportBuiltin, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
-		}
-		s.recordCardDelivery(shortID, CardDeliveryRef{
-			Slug:          slug,
-			IsBuiltin:     true,
-			ThreadKey:     effThread,
-			ExternalMsgID: extMsgID,
-		})
-		return BroadcastResult{
-			Slug:          slug,
-			Transport:     TransportBuiltin,
-			Tier:          rendered.Tier,
-			ExternalMsgID: extMsgID,
-			OK:            true,
-		}, nil
-	}
 
-	// 2. Live Mode A Reverse WebSocket plugin.
+	// 1. Live Mode A Reverse WebSocket plugin.
 	if s.hub != nil && s.hub.IsConnected(slug) {
 		cap, _ := s.hub.PluginCapability(slug)
 		cap = s.enrichCapability(cap)
@@ -299,7 +224,6 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		s.recordCardDelivery(shortID, CardDeliveryRef{
 			Slug:          slug,
 			ChannelID:     slug,
-			IsBuiltin:     false,
 			ThreadKey:     effThread,
 			ExternalMsgID: extMsgID,
 		})
@@ -312,7 +236,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		}, nil
 	}
 
-	// 3. Stored DB channel fallback (direct Feishu/WeCom OpenAPI or Mode B HTTP Webhook).
+	// 2. Stored DB channel fallback (Mode B HTTP Webhook).
 	if s.store == nil {
 		return BroadcastResult{
 			Slug:      slug,
@@ -418,58 +342,12 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		}, nil
 
 	default:
-		// Builtin drivers backed by encrypted DB credentials.
-		switch ch.Driver {
-		case DriverFeishuLarkWS:
-			var cfg FeishuConfig
-			if len(sec.CredentialsRaw) > 0 {
-				_ = json.Unmarshal(sec.CredentialsRaw, &cfg)
-			}
-			drv, drvErr := NewFeishuLarkWSDriver(cfg, newFeishuAPITransportWithPolicy(cfg, s.currentOutboundPolicy()))
-			if drvErr != nil {
-				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
-			}
-			effThread := firstNonEmpty(threadKey, defaultThread, cfg.DefaultReceiveID)
-			extMsgID, sendErr := drv.SendCard(ctx, effThread, card)
-			if sendErr != nil {
-				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, OK: false, Error: sendErr.Error()}, nil
-			}
-			return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, ExternalMsgID: extMsgID, OK: true}, nil
-
-		case DriverWeComOpenWS, DriverWeComApp:
-			var cfg WeComConfig
-			if len(sec.CredentialsRaw) > 0 {
-				_ = json.Unmarshal(sec.CredentialsRaw, &cfg)
-			}
-			if strings.TrimSpace(cfg.CorpID) == "" {
-				if v, ok := sec.Credentials["app_id"].(string); ok {
-					cfg.CorpID = strings.TrimSpace(v)
-				}
-			}
-			if strings.TrimSpace(cfg.Secret) == "" {
-				if v, ok := sec.Credentials["app_secret"].(string); ok {
-					cfg.Secret = strings.TrimSpace(v)
-				}
-			}
-			drv, drvErr := NewWeComOpenWSDriver(cfg, s.locker, newHTTPWeComTransportWithPolicy(cfg, s.currentOutboundPolicy()))
-			if drvErr != nil {
-				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
-			}
-			effThread := firstNonEmpty(threadKey, defaultThread, cfg.DefaultTarget)
-			extMsgID, sendErr := drv.SendCard(ctx, effThread, card)
-			if sendErr != nil {
-				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, OK: false, Error: sendErr.Error()}, nil
-			}
-			return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, Tier: bridge.TierNativeCard, ExternalMsgID: extMsgID, OK: true}, nil
-
-		default:
-			return BroadcastResult{
-				Slug:      ch.Slug,
-				Transport: ch.Transport,
-				OK:        false,
-				Error:     fmt.Sprintf("direct outbound dispatch is not configured for driver %q", ch.Driver),
-			}, nil
-		}
+		return BroadcastResult{
+			Slug:      ch.Slug,
+			Transport: ch.Transport,
+			OK:        false,
+			Error:     fmt.Sprintf("in-process builtin driver %q has moved to external fdbase/plugins/channel-* (connect via reverse_ws or webhook)", ch.Driver),
+		}, nil
 	}
 }
 
@@ -487,15 +365,11 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 		}
 		s.sendSingleCardUpdate(ctx, ref, card)
 	}
-	// Always ensure the originating plugin/driver receives update_card even if the card was sent before tracking.
+	// Always ensure the originating plugin receives update_card even if the card was sent before tracking.
 	if !seenOrigin && originSlug != "" {
-		s.mu.RLock()
-		_, isBuiltin := s.builtins[originSlug]
-		s.mu.RUnlock()
 		s.sendSingleCardUpdate(ctx, CardDeliveryRef{
 			Slug:          originSlug,
 			ChannelID:     firstNonEmpty(originChannelHint, originSlug),
-			IsBuiltin:     isBuiltin,
 			ThreadKey:     threadKey,
 			ExternalMsgID: externalMsgID,
 		}, card)
@@ -522,15 +396,6 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 }
 
 func (s *Service) sendSingleCardUpdate(ctx context.Context, ref CardDeliveryRef, card *extsdk.AbstractCardIR) {
-	if ref.IsBuiltin {
-		s.mu.RLock()
-		sd := s.builtins[ref.Slug]
-		s.mu.RUnlock()
-		if sd != nil {
-			_ = sd.Driver().UpdateCard(ctx, ref.ThreadKey, ref.ExternalMsgID, card)
-		}
-		return
-	}
 	if !s.hub.IsConnected(ref.Slug) {
 		return
 	}
