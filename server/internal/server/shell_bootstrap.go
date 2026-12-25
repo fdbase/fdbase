@@ -194,6 +194,9 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 
 			_ = g.Wait()
 			if spaces != nil {
+				if authed {
+					spaces = httpx.NewDefaultSpaceResolver().ConvergeList(p.Org.Mode, p.User.Username, spaces, false)
+				}
 				resp.Spaces = spaces
 			}
 			resp.PendingApprovalsCount = pendingCount

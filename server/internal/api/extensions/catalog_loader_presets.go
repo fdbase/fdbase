@@ -45,6 +45,9 @@ type rawRegistryPreset struct {
 
 // BuiltinDefaultPresets returns the 4 official ADR-0014 declarative presets used as an
 // offline/air-gapped fallback when the signed registry index is unavailable or does not list presets.
+// Built-in module slugs strictly match the 12 compiled L3 modules post Stage 3A (#230) & Stage 3B (#268);
+// collaboration office modules (hub-chat, calendar, meetings, projects) are referenced as external
+// workspace-suite plugins.
 func BuiltinDefaultPresets() []RegistryPreset {
 	return []RegistryPreset{
 		{
@@ -62,7 +65,7 @@ func BuiltinDefaultPresets() []RegistryPreset {
 			},
 			BuiltinModules: RegistryPresetBuiltinModules{
 				Enable:  []string{"kb", "tables", "dev-studio"},
-				Disable: []string{"conversations", "meetings", "mod-calendar", "projects", "collab", "channels", "agent-rooms"},
+				Disable: []string{"collab", "channels"},
 			},
 			Plugins:   []string{},
 			Templates: []string{},
@@ -79,11 +82,11 @@ func BuiltinDefaultPresets() []RegistryPreset {
 				"zh-CN": "个人全能工作台",
 			},
 			Description: map[string]string{
-				"en":    "Full-featured solo AI workspace combining Knowledge Base, Tables, Workflows, Personal Projects, AI Assistant, Git KB, and Office Tools.",
-				"zh-CN": "面向个人创作者与独立开发者的全能 AI 工作台：知识馆、多维表、工作流、个人项目管理、AI 助手与办公文档工具。",
+				"en":    "Full-featured solo AI workspace combining Knowledge Base, Tables, Workflows, Developer Studio, Git KB, and Office Tools.",
+				"zh-CN": "面向个人创作者与独立开发者的全能 AI 工作台：知识馆、多维表、工作流、开发工作台、Git 知识库与办公文档工具。",
 			},
 			BuiltinModules: RegistryPresetBuiltinModules{
-				Enable:  []string{"kb", "tables", "workflows", "projects", "conversations", "dev-studio", "git-kb"},
+				Enable:  []string{"kb", "tables", "workflows", "dev-studio", "git-kb"},
 				Disable: []string{"channels", "collab"},
 			},
 			Plugins:   []string{"ext-office-tools"},
@@ -101,14 +104,14 @@ func BuiltinDefaultPresets() []RegistryPreset {
 				"zh-CN": "企业团队协作台",
 			},
 			Description: map[string]string{
-				"en":    "Team-ready enterprise workspace with Knowledge Base, Tables, Collaboration, Meetings, Calendar, Projects, Approval Flow, and Project Delivery template.",
-				"zh-CN": "面向团队协作的企业级工作台：知识馆、多维表、协同评论、会议纪要、日历、项目协作、审批流插件与项目交付起步模板。",
+				"en":    "Team-ready enterprise workspace with Knowledge Base, Tables, Collaboration, Workflows, Channels, Workspace Suite plugins (Hub Chat, Calendar, Meetings, Projects), Approval Flow, and Project Delivery template.",
+				"zh-CN": "面向团队协作的企业级工作台：知识馆、多维表、协同评论、工作流、外置协作套件（对话/日历/会议/项目）、审批流插件与项目交付起步模板。",
 			},
 			BuiltinModules: RegistryPresetBuiltinModules{
-				Enable:  []string{"kb", "tables", "collab", "conversations", "meetings", "mod-calendar", "projects", "workflows", "channels", "dev-studio"},
+				Enable:  []string{"kb", "tables", "collab", "workflows", "channels", "dev-studio"},
 				Disable: []string{},
 			},
-			Plugins:   []string{"ext-approval-flow", "ext-pm"},
+			Plugins:   []string{"workspace-hub-chat", "workspace-calendar", "workspace-meetings", "workspace-projects", "ext-approval-flow", "ext-pm"},
 			Templates: []string{"project-delivery-starter"},
 			Theme:     "enterprise-slate",
 			Source:    "builtin_fallback",
@@ -128,7 +131,7 @@ func BuiltinDefaultPresets() []RegistryPreset {
 			},
 			BuiltinModules: RegistryPresetBuiltinModules{
 				Enable:  []string{"ontology", "connectors", "workflows", "kb", "tables", "collab", "dev-studio", "git-kb", "kb-connectors"},
-				Disable: []string{"conversations", "meetings", "mod-calendar", "projects"},
+				Disable: []string{"channels"},
 			},
 			Plugins:   []string{"ext-erp-sync"},
 			Templates: []string{"ontology-trade-starter"},

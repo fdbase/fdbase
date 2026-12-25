@@ -469,8 +469,8 @@ func (s *Service) Bootstrap(ctx context.Context, in BootstrapInput) (BootstrapRe
 		return BootstrapResult{}, mapPGError("upsert owner user", err)
 	}
 
-	// Localize default seeded space names to match the workspace default_locale.
-	if err := localizeDefaultSpacesTx(ctx, tx, org.ID, defaultLocale, now); err != nil {
+	// Localize default seeded space names to match the workspace org.Mode and default_locale.
+	if err := localizeDefaultSpacesTx(ctx, tx, org.ID, org.Mode, defaultLocale, now); err != nil {
 		return BootstrapResult{}, err
 	}
 
@@ -595,8 +595,8 @@ func (s *Service) UpdateOrganization(ctx context.Context, in UpdateOrganizationI
 		}
 		return Organization{}, mapPGError("update organization", err)
 	}
-	if localePtr != nil {
-		_ = localizeDefaultSpaces(ctx, s.pool, org.ID, org.DefaultLocale, s.now())
+	if localePtr != nil || modePtr != nil {
+		_ = localizeDefaultSpaces(ctx, s.pool, org.ID, org.Mode, org.DefaultLocale, s.now())
 	}
 	s.InvalidateAllCaches()
 	return org, nil
@@ -1315,18 +1315,33 @@ func normalizeUsername(raw string) (string, error) {
 	return u, nil
 }
 
-func localizeDefaultSpacesTx(ctx context.Context, tx pgx.Tx, orgID, locale string, now time.Time) error {
-	orgSpaceName := "Company Space"
+// DefaultOrgSpaceName returns the localized default display name for the seeded `org-all` space
+// according to the organization mode (`opc` -> "默认空间" / "Workspace"; `enterprise` -> "全员空间" / "Company Space").
+func DefaultOrgSpaceName(mode, locale string) string {
+	isZH := strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
+	if NormalizeMode(mode) == ModeOPC {
+		if isZH {
+			return "默认空间"
+		}
+		return "Workspace"
+	}
+	if isZH {
+		return "全员空间"
+	}
+	return "Company Space"
+}
+
+func localizeDefaultSpacesTx(ctx context.Context, tx pgx.Tx, orgID, mode, locale string, now time.Time) error {
+	orgSpaceName := DefaultOrgSpaceName(mode, locale)
 	personalSpaceName := "Personal Space"
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh") {
-		orgSpaceName = "全员空间"
 		personalSpaceName = "个人空间"
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE spaces
 		SET name = $2, updated_at = $3
 		WHERE org_id = $1::uuid AND slug = 'org-all'
-		  AND name IN ('全员空间', 'Company Space', 'Org All')
+		  AND name IN ('全员空间', 'Company Space', 'Org All', '默认空间', 'Workspace')
 	`, orgID, orgSpaceName, now); err != nil {
 		return fmt.Errorf("auth: localize org-all space: %w", err)
 	}
@@ -1341,18 +1356,17 @@ func localizeDefaultSpacesTx(ctx context.Context, tx pgx.Tx, orgID, locale strin
 	return nil
 }
 
-func localizeDefaultSpaces(ctx context.Context, pool *pgxpool.Pool, orgID, locale string, now time.Time) error {
-	orgSpaceName := "Company Space"
+func localizeDefaultSpaces(ctx context.Context, pool *pgxpool.Pool, orgID, mode, locale string, now time.Time) error {
+	orgSpaceName := DefaultOrgSpaceName(mode, locale)
 	personalSpaceName := "Personal Space"
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh") {
-		orgSpaceName = "全员空间"
 		personalSpaceName = "个人空间"
 	}
 	_, _ = pool.Exec(ctx, `
 		UPDATE spaces
 		SET name = $2, updated_at = $3
 		WHERE org_id = $1::uuid AND slug = 'org-all'
-		  AND name IN ('全员空间', 'Company Space', 'Org All')
+		  AND name IN ('全员空间', 'Company Space', 'Org All', '默认空间', 'Workspace')
 	`, orgID, orgSpaceName, now)
 	_, _ = pool.Exec(ctx, `
 		UPDATE spaces

@@ -967,12 +967,41 @@ func (h *Handler) buildPresetApplyPlan(ctx context.Context, preset RegistryPrese
 		templateSet[t] = true
 	}
 
+	filteredOrder := make([]string, 0, len(installOrder))
 	for _, slug := range installOrder {
 		if installedSlugs[slug] {
 			plan.AlreadyInstalled = append(plan.AlreadyInstalled, slug)
+			filteredOrder = append(filteredOrder, slug)
 			continue
 		}
 		rec, ok := catalog[slug]
+		if ok {
+			if strings.EqualFold(strings.TrimSpace(rec.Status), "upcoming") {
+				kind := "plugin"
+				if rec.isTier1() || templateSet[slug] {
+					kind = "template"
+				}
+				plan.SkippedItems = append(plan.SkippedItems, PresetSkippedItem{
+					Kind:   kind,
+					Slug:   slug,
+					Reason: "upcoming in signed registry catalog (no released artifact yet)",
+				})
+				continue
+			}
+			if _, _, artErr := resolveEntryDownloadArtifact(rec, runtime.GOOS, runtime.GOARCH); artErr != nil {
+				kind := "plugin"
+				if rec.isTier1() || templateSet[slug] {
+					kind = "template"
+				}
+				plan.SkippedItems = append(plan.SkippedItems, PresetSkippedItem{
+					Kind:   kind,
+					Slug:   slug,
+					Reason: artErr.Error(),
+				})
+				continue
+			}
+		}
+		filteredOrder = append(filteredOrder, slug)
 		if ok && rec.isTier1() {
 			plan.InstallTemplates = append(plan.InstallTemplates, slug)
 		} else if templateSet[slug] {
@@ -981,6 +1010,7 @@ func (h *Handler) buildPresetApplyPlan(ctx context.Context, preset RegistryPrese
 			plan.InstallPlugins = append(plan.InstallPlugins, slug)
 		}
 	}
+	plan.InstallOrder = filteredOrder
 
 	for _, m := range missing {
 		kind := "plugin"

@@ -455,3 +455,212 @@ func TestSpacesHandler_PG17_CRUDAndRBAC(t *testing.T) {
 		t.Fatalf("expected 404 after delete, got %d", rec.Code)
 	}
 }
+
+func TestDefaultSpaceResolver_AndModeOPCConvergence(t *testing.T) {
+	resolver := NewDefaultSpaceResolver()
+	allSpaces := []storage.Space{
+		{ID: "sp-org", Slug: "org-all", Name: "Workspace", Kind: "enterprise"},
+		{ID: "sp-alice", Slug: "personal-alice", Name: "Alice Personal Space", Kind: "personal"},
+		{ID: "sp-notes", Slug: "notes", Name: "Notes", Kind: "personal"},
+	}
+
+	// ModeOPC: prefers personal-alice and omits redundant enterprise org-all unless include_all=true.
+	opcDefault, ok := resolver.ResolveDefault(auth.ModeOPC, "alice", allSpaces)
+	if !ok || opcDefault.Slug != "personal-alice" {
+		t.Fatalf("ModeOPC ResolveDefault = (%+v, %v), want personal-alice", opcDefault, ok)
+	}
+	opcList := resolver.ConvergeList(auth.ModeOPC, "alice", allSpaces, false)
+	if len(opcList) != 2 || opcList[0].Slug != "personal-alice" {
+		t.Fatalf("ModeOPC ConvergeList = %+v, want [personal-alice, notes]", opcList)
+	}
+	for _, sp := range opcList {
+		if sp.Slug == "org-all" {
+			t.Fatalf("ModeOPC default list must not expose redundant enterprise org-all: %+v", opcList)
+		}
+	}
+	opcIncludeAll := resolver.ConvergeList(auth.ModeOPC, "alice", allSpaces, true)
+	if len(opcIncludeAll) != 3 {
+		t.Fatalf("ModeOPC ConvergeList(includeAll=true) = %d, want 3", len(opcIncludeAll))
+	}
+
+	// ModeOPC fallback when no personal space exists: keeps org-all intact.
+	onlyOrgAll := []storage.Space{allSpaces[0]}
+	if fb := resolver.ConvergeList(auth.ModeOPC, "alice", onlyOrgAll, false); len(fb) != 1 || fb[0].Slug != "org-all" {
+		t.Fatalf("ModeOPC fallback without personal space = %+v, want [org-all]", fb)
+	}
+
+	// ModeEnterprise: preserves org-all as default and lists all spaces.
+	entDefault, ok := resolver.ResolveDefault(auth.ModeEnterprise, "alice", allSpaces)
+	if !ok || entDefault.Slug != "org-all" {
+		t.Fatalf("ModeEnterprise ResolveDefault = (%+v, %v), want org-all", entDefault, ok)
+	}
+	entList := resolver.ConvergeList(auth.ModeEnterprise, "alice", allSpaces, false)
+	if len(entList) != 3 {
+		t.Fatalf("ModeEnterprise ConvergeList = %d, want 3", len(entList))
+	}
+
+	// HTTP handler verification: ModeOPC hides redundant org-all from GET /api/v1/spaces while
+	// preserving GET /api/v1/spaces?include_all=true and direct GET /api/v1/spaces/org-all!
+	store := newFakeBasicSpaceStore()
+	store.spaces["personal-alice"] = storage.Space{
+		ID:        "sp-personal-alice",
+		OrgID:     httpx.DefaultOrgID,
+		Slug:      "personal-alice",
+		Name:      "Alice Personal Space",
+		Kind:      "personal",
+		MountPath: "spaces/personal-alice",
+		CreatedAt: time.Now().UTC(),
+	}
+	opcPrincipal := auth.Principal{
+		Org:        auth.Organization{ID: httpx.DefaultOrgID, Mode: auth.ModeOPC},
+		User:       auth.User{ID: "u-alice", Username: "alice", Role: auth.RoleOwner, Status: auth.StatusActive},
+		AuthMethod: auth.AuthMethodCookie,
+	}
+	entPrincipal := opcPrincipal
+	entPrincipal.Org.Mode = auth.ModeEnterprise
+
+	opcRouter := mountSpacesRouter(&Handler{Store: store}, &opcPrincipal)
+	entRouter := mountSpacesRouter(&Handler{Store: store}, &entPrincipal)
+
+	rec := httptest.NewRecorder()
+	opcRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("OPC GET /spaces status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var opcResp struct {
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &opcResp); err != nil {
+		t.Fatalf("decode OPC list: %v", err)
+	}
+	if len(opcResp.Items) != 1 || opcResp.Items[0].Slug != "personal-alice" || opcResp.DefaultSpaceSlug != "personal-alice" {
+		t.Fatalf("expected converged single personal space in ModeOPC, got %+v", opcResp)
+	}
+
+	// ?include_all=true returns org-all as well.
+	rec = httptest.NewRecorder()
+	opcRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces?include_all=true", nil))
+	var opcAllResp struct {
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &opcAllResp)
+	if len(opcAllResp.Items) != 2 || opcAllResp.DefaultSpaceSlug != "personal-alice" {
+		t.Fatalf("expected 2 spaces with include_all=true, got %+v", opcAllResp)
+	}
+
+	// Direct /api/v1/spaces/org-all remains 100% accessible in ModeOPC.
+	rec = httptest.NewRecorder()
+	opcRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces/org-all", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on direct GET /spaces/org-all in ModeOPC, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Enterprise mode returns both spaces and default_space_slug == "org-all".
+	rec = httptest.NewRecorder()
+	entRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces", nil))
+	var entResp struct {
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &entResp)
+	if len(entResp.Items) != 2 || entResp.DefaultSpaceSlug != "org-all" {
+		t.Fatalf("expected 2 spaces with default org-all in ModeEnterprise, got %+v", entResp)
+	}
+}
+
+func TestSpacesHandler_PG17_ModeOPCDefaultLocalizationAndUpgrade(t *testing.T) {
+	authSvc, pgStore, auditSvc := openIsolatedSpacesPG(t)
+	ctx := context.Background()
+
+	// 1. Bootstrap in personal mode (ModeOPC) with zh-CN locale.
+	boot, err := authSvc.Bootstrap(ctx, auth.BootstrapInput{
+		OrgName:       "Solo Studio",
+		Mode:          auth.ModeOPC,
+		DefaultLocale: "zh-CN",
+		Username:      "solo",
+		DisplayName:   "Solo",
+		Password:      "StrongPass!1234",
+	})
+	if err != nil {
+		t.Fatalf("Bootstrap(ModeOPC): %v", err)
+	}
+	orgAllOPC, err := pgStore.GetSpaceBySlug(ctx, boot.Org.ID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug(org-all): %v", err)
+	}
+	if orgAllOPC.Name != "默认空间" {
+		t.Fatalf("expected ModeOPC zh-CN org-all localized to '默认空间', got %q", orgAllOPC.Name)
+	}
+
+	h := &Handler{Auth: authSvc, Store: pgStore, Audit: auditSvc}
+	opcPrincipal := auth.Principal{Org: boot.Org, User: boot.User, AuthMethod: auth.AuthMethodCookie}
+	opcRouter := mountSpacesRouter(h, &opcPrincipal)
+
+	// Default list converges to personal-solo (and placeholder personal if not reconciled yet), omitting redundant org-all.
+	rec := httptest.NewRecorder()
+	opcRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /spaces (ModeOPC) = %d %s", rec.Code, rec.Body.String())
+	}
+	var opcList struct {
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &opcList)
+	if opcList.DefaultSpaceSlug != "personal-solo" {
+		t.Fatalf("ModeOPC default_space_slug = %q, want personal-solo", opcList.DefaultSpaceSlug)
+	}
+	for _, sp := range opcList.Items {
+		if sp.Slug == "org-all" {
+			t.Fatalf("ModeOPC GET /spaces must omit redundant org-all, got %+v", opcList.Items)
+		}
+	}
+
+	// Direct /api/v1/spaces/org-all still succeeds in ModeOPC.
+	rec = httptest.NewRecorder()
+	opcRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces/org-all", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("direct GET /spaces/org-all in ModeOPC = %d", rec.Code)
+	}
+
+	// 2. Upgrade org to ModeEnterprise -> org-all re-localizes to "全员空间" and appears in default list.
+	modeEnt := auth.ModeEnterprise
+	upgradedOrg, err := authSvc.UpdateOrganization(ctx, auth.UpdateOrganizationInput{
+		OrgID: boot.Org.ID,
+		Mode:  &modeEnt,
+	})
+	if err != nil {
+		t.Fatalf("UpdateOrganization(enterprise): %v", err)
+	}
+	orgAllEnt, err := pgStore.GetSpaceBySlug(ctx, boot.Org.ID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug(org-all after upgrade): %v", err)
+	}
+	if orgAllEnt.Name != "全员空间" {
+		t.Fatalf("expected upgraded ModeEnterprise zh-CN org-all name '全员空间', got %q", orgAllEnt.Name)
+	}
+
+	entPrincipal := auth.Principal{Org: upgradedOrg, User: boot.User, AuthMethod: auth.AuthMethodCookie}
+	entRouter := mountSpacesRouter(h, &entPrincipal)
+	rec = httptest.NewRecorder()
+	entRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces", nil))
+	var entList struct {
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &entList)
+	if entList.DefaultSpaceSlug != "org-all" {
+		t.Fatalf("ModeEnterprise default_space_slug = %q, want org-all", entList.DefaultSpaceSlug)
+	}
+	sawOrgAll := false
+	for _, sp := range entList.Items {
+		if sp.Slug == "org-all" {
+			sawOrgAll = true
+		}
+	}
+	if !sawOrgAll {
+		t.Fatalf("ModeEnterprise GET /spaces must include org-all, got %+v", entList.Items)
+	}
+}

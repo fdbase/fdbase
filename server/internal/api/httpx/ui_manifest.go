@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"sort"
@@ -60,11 +61,12 @@ type UIManifestSlotContribution struct {
 	Path       string         `json:"path,omitempty"`
 	URIPattern string         `json:"uri_pattern,omitempty"`
 	NavKey     string         `json:"nav_key,omitempty"`
-	Order      int            `json:"order,omitempty"`
-	Capability string         `json:"capability,omitempty"`
-	RenderTier string         `json:"render_tier,omitempty"`
-	EntryURL   string         `json:"entry_url,omitempty"`
-	Meta       map[string]any `json:"meta,omitempty"`
+	Order          int            `json:"order,omitempty"`
+	Capability     string         `json:"capability,omitempty"`
+	RenderTier     string         `json:"render_tier,omitempty"`
+	EntryURL       string         `json:"entry_url,omitempty"`
+	ToneIREndpoint string         `json:"tone_ir_endpoint,omitempty"`
+	Meta           map[string]any `json:"meta,omitempty"`
 }
 
 // UIManifestExtension reports an extension's activation state and advertised capabilities.
@@ -146,6 +148,22 @@ type UIManifestOptions struct {
 // ValidateUIEntryURL delegates to extsdk.ValidateUIEntryURL (SSOT with Web Shell & conformance).
 func ValidateUIEntryURL(raw string, allowedOrigins ...string) (string, bool) {
 	return extsdk.ValidateUIEntryURL(raw, allowedOrigins...)
+}
+
+// ValidateToneIREndpoint delegates to extsdk.ValidateToneIREndpoint (SSOT with Mobile & conformance).
+func ValidateToneIREndpoint(raw, pluginSlug string) (string, bool) {
+	return extsdk.ValidateToneIREndpoint(raw, pluginSlug)
+}
+
+func cloneSlotMeta(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return map[string]any{}
+	}
+	cp := make(map[string]any, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
 }
 
 var etagBufPool = sync.Pool{
@@ -344,29 +362,111 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 				if title == "" {
 					title = titleZH
 				}
-				item := UIManifestSlotContribution{
-					ID:         c.ID,
-					Slot:       canonicalSlot,
-					Extension:  c.PluginSlug,
-					Title:      title,
-					TitleZH:    titleZH,
-					Icon:       c.Icon,
-					Path:       c.Path,
-					URIPattern: c.URIPattern,
-					Order:      c.Order,
-					EntryURL:   entryURL,
-					Meta:       c.Props,
+
+				meta := c.Props
+				metaCloned := false
+				ensureMetaCopy := func() {
+					if !metaCloned {
+						meta = cloneSlotMeta(meta)
+						metaCloned = true
+					}
 				}
-				if c.Props != nil {
-					if nk, ok := c.Props["nav_key"].(string); ok {
-						item.NavKey = nk
+
+				var (
+					navKey          string
+					capability      string
+					explicitTier    string
+					propsRenderMode string
+					toneIREndpoint  string
+				)
+				if meta != nil {
+					if nk, ok := meta["nav_key"].(string); ok {
+						navKey = nk
 					}
-					if capName, ok := c.Props["capability"].(string); ok {
-						item.Capability = capName
+					if capName, ok := meta["capability"].(string); ok {
+						capability = capName
 					}
-					if rt, ok := c.Props["render_tier"].(string); ok {
-						item.RenderTier = rt
+					if rt, ok := meta["render_tier"].(string); ok {
+						explicitTier = strings.TrimSpace(rt)
 					}
+					if rm, ok := meta["render_mode"].(string); ok {
+						propsRenderMode = strings.TrimSpace(rm)
+					}
+					if rawEP, exists := meta["tone_ir_endpoint"]; exists {
+						if rawEP == nil {
+							ensureMetaCopy()
+							delete(meta, "tone_ir_endpoint")
+						} else if epStr, ok := rawEP.(string); ok {
+							if safeEP, valid := extsdk.ValidateToneIREndpoint(epStr, c.PluginSlug); valid {
+								toneIREndpoint = safeEP
+								if safeEP != epStr {
+									ensureMetaCopy()
+									meta["tone_ir_endpoint"] = safeEP
+								}
+							} else {
+								// Fail-closed: strip unsafe or cross-plugin tone_ir_endpoint and log warning.
+								ensureMetaCopy()
+								delete(meta, "tone_ir_endpoint")
+								slog.Warn("ui_manifest: stripped unsafe tone_ir_endpoint",
+									"plugin", c.PluginSlug, "slot_id", c.ID)
+							}
+						} else {
+							ensureMetaCopy()
+							delete(meta, "tone_ir_endpoint")
+							slog.Warn("ui_manifest: stripped non-string tone_ir_endpoint",
+								"plugin", c.PluginSlug, "slot_id", c.ID)
+						}
+					}
+					if rawMF, exists := meta["mobile_fallback"]; exists {
+						if rawMF == nil {
+							ensureMetaCopy()
+							delete(meta, "mobile_fallback")
+						} else if normMF, valid := extsdk.ValidateMobileFallback(rawMF); valid {
+							ensureMetaCopy()
+							meta["mobile_fallback"] = normMF
+						} else {
+							// Fail-closed: strip non-allowlisted mobile_fallback and log warning.
+							ensureMetaCopy()
+							delete(meta, "mobile_fallback")
+							slog.Warn("ui_manifest: stripped invalid mobile_fallback",
+								"plugin", c.PluginSlug, "slot_id", c.ID)
+						}
+					}
+				}
+
+				// Bidirectional render_tier <-> render_mode derivation:
+				// - iframe render_mode or /apps/... entry without explicit render_tier -> l2_iframe
+				// - tone_ir payload or tone_ir_endpoint without explicit render_tier -> l1_block
+				// - l2_iframe / l3_iframe without props.render_mode -> render_mode="iframe"
+				renderTier := extsdk.DeriveSlotRenderTier(explicitTier, propsRenderMode, c.RenderMode, entryURL)
+				if renderTier == "" && (hasToneIRPayload(meta) || toneIREndpoint != "") {
+					renderTier = extsdk.RenderTierL1Block
+				}
+				if renderTier != "" && explicitTier == "" {
+					ensureMetaCopy()
+					meta["render_tier"] = renderTier
+				}
+				if (renderTier == extsdk.RenderTierL2Iframe || renderTier == extsdk.RenderTierL3Iframe) && propsRenderMode == "" {
+					ensureMetaCopy()
+					meta["render_mode"] = extsdk.PreviewRenderModeIframe
+				}
+
+				item := UIManifestSlotContribution{
+					ID:             c.ID,
+					Slot:           canonicalSlot,
+					Extension:      c.PluginSlug,
+					Title:          title,
+					TitleZH:        titleZH,
+					Icon:           c.Icon,
+					Path:           c.Path,
+					URIPattern:     c.URIPattern,
+					NavKey:         navKey,
+					Order:          c.Order,
+					Capability:     capability,
+					RenderTier:     renderTier,
+					EntryURL:       entryURL,
+					ToneIREndpoint: toneIREndpoint,
+					Meta:           meta,
 				}
 				slots = append(slots, item)
 			}
@@ -476,6 +576,7 @@ func computeUIManifestETag(
 		writeETagString(buf, s.Capability)
 		writeETagString(buf, s.RenderTier)
 		writeETagString(buf, s.EntryURL)
+		writeETagString(buf, s.ToneIREndpoint)
 		if len(s.Meta) > 0 {
 			writeETagAnyDeterministic(buf, s.Meta)
 		} else {

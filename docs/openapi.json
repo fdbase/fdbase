@@ -7092,8 +7092,8 @@
             "type": "string"
           },
           "kind": {
-            "default": "department",
             "enum": [
+              "",
               "personal",
               "department",
               "enterprise",
@@ -16760,6 +16760,9 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "default_space_slug": {
             "type": "string"
           },
           "items": {
@@ -44505,6 +44508,18 @@
     "/api/v1/spaces": {
       "get": {
         "operationId": "list-spaces",
+        "parameters": [
+          {
+            "description": "When true, include the legacy org-all space in personal (opc) mode listings",
+            "explode": false,
+            "in": "query",
+            "name": "include_all",
+            "schema": {
+              "description": "When true, include the legacy org-all space in personal (opc) mode listings",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

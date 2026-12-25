@@ -33,9 +33,14 @@ type SpaceSlugPathInput struct {
 	Slug string `path:"slug"`
 }
 
+type ListSpacesInput struct {
+	IncludeAll bool `query:"include_all" doc:"When true, include the legacy org-all space in personal (opc) mode listings"`
+}
+
 type ListSpacesOutput struct {
 	Body struct {
-		Items []storage.Space `json:"items"`
+		Items            []storage.Space `json:"items"`
+		DefaultSpaceSlug string          `json:"default_space_slug,omitempty"`
 	}
 }
 
@@ -43,7 +48,7 @@ type CreateSpaceInput struct {
 	Body struct {
 		Slug        string `json:"slug" minLength:"2" maxLength:"49" doc:"URL and directory slug"`
 		Name        string `json:"name" minLength:"1" maxLength:"100"`
-		Kind        string `json:"kind,omitempty" default:"department" enum:"personal,department,enterprise,project"`
+		Kind        string `json:"kind,omitempty" enum:",personal,department,enterprise,project"`
 		Description string `json:"description,omitempty"`
 		ModelPolicy string `json:"model_policy,omitempty" enum:",any,local_only"`
 	}
@@ -86,7 +91,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Path:        "/api/v1/spaces",
 		Summary:     "List workspace spaces",
 		Tags:        []string{"Spaces"},
-	}, func(ctx context.Context, _ *struct{}) (*ListSpacesOutput, error) {
+	}, func(ctx context.Context, in *ListSpacesInput) (*ListSpacesOutput, error) {
 		items, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
 		if err != nil {
 			return nil, err
@@ -94,8 +99,18 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if items == nil {
 			items = []storage.Space{}
 		}
+		resolver := NewDefaultSpaceResolver()
+		orgMode := auth.ModeEnterprise
+		username := ""
+		if p, ok := auth.PrincipalFromContext(ctx); ok {
+			orgMode = auth.NormalizeMode(p.Org.Mode)
+			username = p.User.Username
+		}
+		includeAll := in != nil && in.IncludeAll
+		items = resolver.ConvergeList(orgMode, username, items, includeAll)
 		out := &ListSpacesOutput{}
 		out.Body.Items = items
+		out.Body.DefaultSpaceSlug = resolver.DefaultSpaceSlug(orgMode, username, items)
 		return out, nil
 	})
 
@@ -113,7 +128,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		kind := strings.TrimSpace(in.Body.Kind)
 		if kind == "" {
-			kind = "department"
+			if h.Auth != nil && auth.NormalizeMode(p.Org.Mode) == auth.ModeOPC {
+				kind = "personal"
+			} else {
+				kind = "department"
+			}
 		}
 		sp, err := h.Store.CreateSpace(ctx, storage.CreateSpaceInput{
 			OrgID:       p.Org.ID,
