@@ -1767,7 +1767,7 @@ export const en: TranslationDict = {
   "errorBoundary.desc":
     "Something interrupted this page, but your saved work is safe. Try reloading or returning home.",
   "errorBoundary.retry": "Reload view",
-  "errorBoundary.goHome": "Back to AI Assistant",
+  "errorBoundary.goHome": "Back to home",
   "palette.placeholder": "Search files, tables, projects, or paste fdb:// URI…",
   "palette.empty": "No matching items",
   "palette.emptyHint": "Try a shorter keyword, or paste an fdb:// URI to jump directly.",

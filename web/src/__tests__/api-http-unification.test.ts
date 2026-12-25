@@ -89,6 +89,27 @@ describe("Wave 0C (#86): unify lib/api-*.ts onto http.ts:requestJSON", () => {
     }
   });
 
+  it("static guard: zero raw fetch() calls bypass http.ts across all src/api/*.ts modules", () => {
+    const apiFiles = fs
+      .readdirSync(API_DIR, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".ts"))
+      .map((d) => d.name);
+
+    const offenders: string[] = [];
+    for (const fileName of apiFiles) {
+      const src = fs.readFileSync(path.join(API_DIR, fileName), "utf8");
+      if (/\bfetch\s*\(/.test(src)) {
+        offenders.push(`src/api/${fileName}`);
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `src/api/*.ts must delegate all HTTP calls to lib/http.ts (requestJSON/requestBlob/requestFormData/requestResponse), found raw fetch() in: ${offenders.join(", ")}`,
+    );
+  });
+
   it("Issue #135 static guard: zero duplicated /api/v1/* (METHOD + PATH) endpoints between src/api/*.ts and src/lib/api-*.ts (or across src/lib/api-*.ts)", () => {
     function extractEndpoints(files: string[]) {
       const entries: Array<{ file: string; line: number; key: string }> = [];

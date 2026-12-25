@@ -1,9 +1,9 @@
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import {
-  BarChart3,
   Blocks,
   Bot,
   Briefcase,
+  CalendarDays,
   CheckSquare,
   Clock,
   Cpu,
@@ -15,8 +15,8 @@ import {
   Link2,
   MessageSquare,
   Mic,
+  Network,
   Plus,
-  Settings,
   SunMoon,
   Table2,
   Terminal,
@@ -54,7 +54,12 @@ import { toneCn } from "@/lib/tone-cn";
 import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import { ToneGlassSurfaceProvider, isImeComposing } from "@/lib/tone-runtime";
 import { useToneVisualViewport } from "@/lib/tone-visual-viewport";
-import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
+import { resolveSlotLabel } from "@/shell/builtin-plugins";
+import {
+  type ShellIconComponent,
+  useShellCapabilities,
+  useVisibleShellSlots,
+} from "@/shell/plugin-registry";
 import { resolveCommandProviderEntries } from "@/shell/slot-helpers";
 import type { ResolvedResource, SpaceSummary } from "@/types";
 
@@ -92,11 +97,26 @@ interface PaletteEntry {
   badge?: string;
   spaceTag?: string;
   shortcut?: string;
-  icon: LucideIcon;
+  icon: ShellIconComponent;
   ecosystemTool?: string;
   uri?: string;
   onSelect: () => void;
 }
+
+const NAV_SEARCH_KEYWORDS: Readonly<Record<string, string>> = Object.freeze({
+  hub: "hub ai chat agent 指挥中心 对话",
+  spaces: "spaces vault files 空间 资料 文件",
+  projects: "projects memory 项目",
+  tables: "tables base grid kanban 业务表 多维表",
+  ontology: "ontology data foundation objects actions connectors 本体 数据底座 对象 动作 连接器",
+  meetings: "meetings notes audio 会议 纪要",
+  calendar: "calendar schedule events 日历 日程",
+  approvals: "approvals hitl 审批 拍板",
+  workflows: "workflows automations cron 流程 自动化",
+  dev_studio: "dev studio apps skills mcp 开发 生态 插件",
+  dashboard: "dashboard cost impact roi 老板 看板 概览",
+  settings: "settings models channels ops 设置",
+});
 
 interface RecentVisitItem {
   id: string;
@@ -170,6 +190,12 @@ function iconForHitType(type: string): LucideIcon {
       return MessageSquare;
     case "space":
       return FolderKanban;
+    case "ontology":
+    case "connector":
+      return Network;
+    case "calendar":
+    case "event":
+      return CalendarDays;
     default:
       return FileText;
   }
@@ -179,6 +205,13 @@ function labelForHitType(type: string, isZh: boolean): string {
   switch (type.toLowerCase()) {
     case "meeting":
       return isZh ? "会议" : "Meeting";
+    case "calendar":
+    case "event":
+      return isZh ? "日程" : "Event";
+    case "ontology":
+      return isZh ? "本体" : "Ontology";
+    case "connector":
+      return isZh ? "连接器" : "Connector";
     case "table":
       return isZh ? "业务表" : "Table";
     case "record":
@@ -240,6 +273,8 @@ export function CommandPalette({
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const shellCaps = useShellCapabilities();
+  const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
+  const opsNavSlots = useVisibleShellSlots("nav.operations");
   const commandProviderSlots = useVisibleShellSlots("command.provider");
   const portal = useToneBasePortal();
   const { isTop, zIndex } = useModalStack(open, onClose, "modal");
@@ -447,6 +482,7 @@ export function CommandPalette({
     // 3. Recent Items (when query is empty and bucket === all)
     if (!lower && bucket === "all" && recentItems.length > 0) {
       for (const r of recentItems) {
+        if (r.nav && !shellCaps.isNavEnabled(r.nav)) continue;
         out.push({
           id: `recent-row:${r.id}`,
           group: isZh ? "最近访问" : "Recent",
@@ -476,7 +512,7 @@ export function CommandPalette({
         shortcut?: string;
         run: () => void;
       }> = [
-        ...(onNewChat
+        ...(onNewChat && shellCaps.isNavEnabled("hub")
           ? [
               {
                 id: "act:new-chat",
@@ -488,14 +524,20 @@ export function CommandPalette({
               },
             ]
           : []),
-        {
-          id: "act:new-space",
-          label: isZh ? "新建工作空间" : "Create New Space",
-          subtitle: isZh ? "创建独立资料库与权限空间" : "Create a dedicated workspace & vault",
-          icon: Plus,
-          keywords: "create new space vault 新建 空间 资料库",
-          run: onCreateSpace,
-        },
+        ...(shellCaps.isNavEnabled("spaces")
+          ? [
+              {
+                id: "act:new-space",
+                label: isZh ? "新建工作空间" : "Create New Space",
+                subtitle: isZh
+                  ? "创建独立资料库与权限空间"
+                  : "Create a dedicated workspace & vault",
+                icon: Plus,
+                keywords: "create new space vault 新建 空间 资料库",
+                run: onCreateSpace,
+              },
+            ]
+          : []),
         ...(shellCaps.isNavEnabled("tables")
           ? [
               {
@@ -610,7 +652,7 @@ export function CommandPalette({
           navigateUri: onNavigateUri,
         },
         isZh,
-        { hasBuiltinNewChat: Boolean(onNewChat) },
+        { hasBuiltinNewChat: Boolean(onNewChat) && shellCaps.isNavEnabled("hub") },
       );
       for (const cmd of pluginCommands) {
         out.push({
@@ -627,114 +669,58 @@ export function CommandPalette({
       }
     }
 
-    // 5. Primary Navigation
+    // 5. Primary Navigation (driven by visible shell slots as single source of truth)
     if (bucket === "all") {
-      const navEntries: Array<{ key: NavKey; label: string; icon: LucideIcon; keywords: string }> =
-        [
-          {
-            key: "hub",
-            label: t("nav.hub"),
-            icon: Bot,
-            keywords: "hub ai chat agent 指挥中心 对话",
-          },
-          {
-            key: "spaces",
-            label: t("nav.vault"),
-            icon: FolderKanban,
-            keywords: "spaces vault files 空间 文件",
-          },
-          {
-            key: "projects",
-            label: t("nav.projects"),
-            icon: Briefcase,
-            keywords: "projects memory 项目",
-          },
-          {
-            key: "tables",
-            label: t("nav.tables"),
-            icon: Table2,
-            keywords: "tables base grid kanban 业务表 多维表",
-          },
-          {
-            key: "meetings",
-            label: t("nav.meetings"),
-            icon: Mic,
-            keywords: "meetings notes audio 会议",
-          },
-          {
-            key: "approvals",
-            label: t("nav.approvals"),
-            icon: CheckSquare,
-            keywords: "approvals hitl 审批 拍板",
-          },
-          {
-            key: "workflows",
-            label: t("nav.automations"),
-            icon: Workflow,
-            keywords: "workflows automations cron 流程",
-          },
-          {
-            key: "dev_studio",
-            label: t("nav.devStudio"),
-            icon: Blocks,
-            keywords: "dev studio apps skills mcp 开发 生态",
-          },
-          {
-            key: "dashboard",
-            label: t("nav.dashboard"),
-            icon: BarChart3,
-            keywords: "dashboard cost impact roi 老板 看板",
-          },
-          {
-            key: "settings",
-            label: t("nav.settings"),
-            icon: Settings,
-            keywords: "settings models channels ops 设置",
-          },
-        ];
-      for (const nv of navEntries) {
-        if (!shellCaps.isNavEnabled(nv.key)) continue;
-        if (
-          !lower ||
-          nv.label.toLowerCase().includes(lower) ||
-          nv.keywords.toLowerCase().includes(lower)
-        ) {
+      const visibleNavSlots = [...workspaceNavSlots, ...opsNavSlots];
+      const seenNavKeys = new Set<string>();
+      for (const slot of visibleNavSlots) {
+        const key = (slot.navKey ?? slot.id) as NavKey;
+        if (!key || seenNavKeys.has(key)) continue;
+        seenNavKeys.add(key);
+        const label = resolveSlotLabel(slot, locale, t);
+        const keywords = [NAV_SEARCH_KEYWORDS[key] ?? "", key, slot.title ?? "", slot.titleZh ?? ""]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!lower || label.toLowerCase().includes(lower) || keywords.includes(lower)) {
           out.push({
-            id: `nav:${nv.key}`,
+            id: `nav:${key}`,
             group: isZh ? "导航视图" : "Navigate",
-            label: nv.label,
-            icon: nv.icon,
+            label,
+            icon: slot.iconComponent ?? Blocks,
             onSelect: () =>
-              runAndClose(() => onNavigateNav(nv.key), {
-                id: `nav:${nv.key}`,
-                label: nv.label,
-                nav: nv.key,
-                type: nv.key,
+              runAndClose(() => onNavigateNav(key), {
+                id: `nav:${key}`,
+                label,
+                nav: key,
+                type: key,
               }),
           });
         }
       }
 
       // Spaces
-      for (const sp of spaces) {
-        if (
-          !lower ||
-          sp.name.toLowerCase().includes(lower) ||
-          sp.slug.toLowerCase().includes(lower)
-        ) {
-          out.push({
-            id: `space:${sp.id}`,
-            group: isZh ? "切换工作空间" : "Spaces",
-            label: sp.name,
-            icon: FolderKanban,
-            onSelect: () => runAndClose(() => onSelectSpace(sp.slug)),
-          });
+      if (shellCaps.isNavEnabled("spaces")) {
+        for (const sp of spaces) {
+          if (
+            !lower ||
+            sp.name.toLowerCase().includes(lower) ||
+            sp.slug.toLowerCase().includes(lower)
+          ) {
+            out.push({
+              id: `space:${sp.id}`,
+              group: isZh ? "切换工作空间" : "Spaces",
+              label: sp.name,
+              icon: FolderKanban,
+              onSelect: () => runAndClose(() => onSelectSpace(sp.slug)),
+            });
+          }
         }
       }
     }
 
-    // 6. Ask AI fallback whenever user typed a query
-    if (trimmedQuery.length >= 2 && !isFdbUriQuery) {
+    // 6. Ask AI fallback whenever user typed a query (only when Hub is enabled)
+    if (trimmedQuery.length >= 2 && !isFdbUriQuery && shellCaps.isNavEnabled("hub")) {
       out.push({
         id: `ask-ai:${trimmedQuery}`,
         group: isZh ? "AI 助手" : "Ask AI",
@@ -755,6 +741,7 @@ export function CommandPalette({
     commandProviderSlots,
     isFdbUriQuery,
     isZh,
+    locale,
     onCreateSpace,
     onCycleTheme,
     onNavigateNav,
@@ -763,6 +750,7 @@ export function CommandPalette({
     onOpenShortcuts,
     onSelectSpace,
     onToggleLocale,
+    opsNavSlots,
     recentItems,
     resolveState.resource,
     resolveState.uri,
@@ -775,6 +763,7 @@ export function CommandPalette({
     spaces,
     t,
     trimmedQuery,
+    workspaceNavSlots,
   ]);
 
   const grouped = useMemo(() => {
@@ -886,6 +875,27 @@ export function CommandPalette({
     return tabs;
   }, [isZh, shellCaps]);
 
+  const searchPlaceholder = useMemo(() => {
+    const domains: string[] = [];
+    for (const slot of workspaceNavSlots) {
+      if (slot.navKey === "hub") continue;
+      const label = resolveSlotLabel(slot, locale, t);
+      if (label && !domains.includes(label)) {
+        domains.push(label);
+      }
+      if (domains.length >= 4) break;
+    }
+    if (domains.length < 4 && shellCaps.isNavEnabled("approvals")) {
+      domains.push(t("nav.approvals"));
+    }
+    if (domains.length === 0) {
+      return isZh ? "搜索命令、页面或资源…" : "Search commands, views, or resources…";
+    }
+    return isZh
+      ? `搜索${domains.join("、")}或快捷命令…`
+      : `Search ${domains.join(", ").toLowerCase()}, or commands…`;
+  }, [isZh, locale, shellCaps, t, workspaceNavSlots]);
+
   const flatIndexMap = new Map<string, number>();
   entries.forEach((e, idx) => flatIndexMap.set(e.id, idx));
 
@@ -949,11 +959,7 @@ export function CommandPalette({
                       wrapperClassName="min-w-0 flex-1"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder={
-                        isZh
-                          ? "搜索会议、业务表、项目、文档、技能或审批…"
-                          : "Search meetings, tables, projects, docs, skills, or approvals…"
-                      }
+                      placeholder={searchPlaceholder}
                       aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
                       className="h-auto px-0 py-0 text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
                     />

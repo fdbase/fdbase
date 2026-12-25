@@ -479,15 +479,26 @@ export function buildCompatViewRenderContext(
 
 export function ShellCompatContextBridge({
   context,
+  registry,
   children,
 }: {
   context: ShellViewRenderContext;
+  registry?: ShellPluginRegistry;
   children: ReactNode;
 }) {
+  const outerRegistry = useContext(ShellRegistryContext);
+  const resolvedRegistry =
+    registry ??
+    (outerRegistry !== null &&
+    typeof outerRegistry === "object" &&
+    typeof (outerRegistry as ShellPluginRegistry).getCapabilitiesSnapshot === "function"
+      ? (outerRegistry as ShellPluginRegistry)
+      : undefined);
   const slices = splitRenderContextToSlices(context);
   return createElement(
     ShellContextProvider,
     {
+      registry: resolvedRegistry,
       auth: slices.auth,
       space: slices.space,
       navigation: slices.navigation,

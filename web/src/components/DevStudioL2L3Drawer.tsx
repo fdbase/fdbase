@@ -31,6 +31,7 @@ import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflow
 import { requestResponse } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { openLeaderEventStream } from "@/lib/sse-leader";
 import type { DeployLogEntry, DevAppItem, L2BuildResult, L3DeployResult } from "@/types";
 
 export type { WorkbenchMode };
@@ -275,8 +276,7 @@ function DevStudioL2L3WorkbenchBody({
     const url = api.getAppLogsStreamUrl(appId);
     let closed = false;
     let retryCount = 0;
-    let retryTimer: number | null = null;
-    let currentEs: EventSource | null = null;
+    let stopStream: (() => void) | null = null;
 
     const handleLogPayload = (rawData: string) => {
       const entries = parseDeployLogEventPayload(rawData, appId);
@@ -285,56 +285,43 @@ function DevStudioL2L3WorkbenchBody({
       }
     };
 
-    const connect = () => {
-      if (closed) return;
-      const es = new EventSource(url, { withCredentials: true });
-      currentEs = es;
-
-      es.onopen = () => {
-        retryCount = 0;
+    stopStream = openLeaderEventStream({
+      channelKey: `devstudio-app-logs:${appId}`,
+      url,
+      events: ["message", "log"],
+      onEvent: (_eventType, data) => {
         if (!closed) {
+          handleLogPayload(data);
+        }
+      },
+      onStateChange: (state) => {
+        if (closed) return;
+        if (state === "open") {
+          retryCount = 0;
           setStreamConnected(true);
           setStreamDisconnected(false);
+        } else if (state === "reconnecting" || state === "closed") {
+          setStreamConnected(false);
         }
-      };
-
-      es.onmessage = (event) => {
-        handleLogPayload(typeof event.data === "string" ? event.data : "");
-      };
-      es.addEventListener("log", (event) => {
-        const msg = event as MessageEvent<string>;
-        handleLogPayload(typeof msg.data === "string" ? msg.data : "");
-      });
-      es.onerror = () => {
-        es.close();
-        if (currentEs === es) currentEs = null;
+      },
+      onError: () => {
         if (closed) return;
         setStreamConnected(false);
         retryCount += 1;
         if (retryCount > MAX_SSE_RETRIES) {
           setStreamDisconnected(true);
-          return;
+          stopStream?.();
+          stopStream = null;
         }
-        const delayMs = Math.min(1000 * 2 ** (retryCount - 1), 16000);
-        retryTimer = window.setTimeout(() => {
-          retryTimer = null;
-          connect();
-        }, delayMs);
-      };
-    };
-
-    connect();
+      },
+    });
 
     return () => {
       closed = true;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
+      stopStream?.();
+      stopStream = null;
       setStreamConnected(false);
       setStreamDisconnected(false);
-      currentEs?.close();
-      currentEs = null;
     };
   }, [appId, shouldStream, streamReconnectTick]);
 

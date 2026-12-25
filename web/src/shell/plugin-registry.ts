@@ -25,7 +25,11 @@ import type {
   SystemInfo,
   SystemUpdateStatus,
 } from "../types.ts";
-import { isNavAllowedByDataProfile, resolveProfilePreferredNav } from "./profile-gating.ts";
+import {
+  inferProfileNavKeyFromExtension,
+  isNavAllowedByDataProfile,
+  resolveProfilePreferredNav,
+} from "./profile-gating.ts";
 
 export const STANDARD_UI_SLOTS = Object.freeze([
   "nav.workspace",
@@ -718,16 +722,27 @@ export class ShellPluginRegistry {
       return this.manifestNavKeys.has(navKey!);
     }
 
-    if (this.manifestLoaded && isNavOrView && entry.pluginId !== "manifest:remote") {
+    // Narrowing profile gate for `base` / `fde` across BOTH route/nav slots and non-route slots
+    // (`command.provider`, `resource.drawer`, `hub.contextProvider`, etc.).
+    // Returning `false` blocks disallowed modules; `true` continues into backend `strictGate` below
+    // so disabled/unmounted optional modules cannot bypass `manifest.extensions`.
+    if (this.manifestLoaded && entry.pluginId !== "manifest:remote") {
+      const profileNavKey =
+        navKey ||
+        inferProfileNavKeyFromExtension(
+          entry.extensionSlug,
+          entry.extensionAliases,
+          entry.pluginId,
+        );
       const profileAllowed = isNavAllowedByDataProfile(
         this.profile,
-        navKey,
+        profileNavKey,
         this.enabledExtensions,
         entry.extensionSlug,
         entry.extensionAliases,
       );
-      if (profileAllowed !== null) {
-        return profileAllowed;
+      if (profileAllowed === false) {
+        return false;
       }
     }
 

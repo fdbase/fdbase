@@ -1,8 +1,6 @@
 import {
-  BarChart3,
-  Bot,
+  Blocks,
   Camera,
-  CheckSquare,
   FolderKanban,
   Globe,
   Keyboard,
@@ -26,7 +24,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import type { AppLocale } from "@/lib/brand";
 import type { DesktopAppInfo, DesktopServerSummary } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
-import type { FdbNavigateHandler, NavKey } from "@/lib/navigation";
+import type { NavKey } from "@/lib/navigation";
 import type { ColorModePreference } from "@/lib/theme";
 import { toneCn } from "@/lib/tone-cn";
 import { ensureBuiltinShellPlugins, resolveSlotLabel } from "@/shell/builtin-plugins";
@@ -48,7 +46,7 @@ import {
   useShellSpace,
   useVisibleShellSlots,
 } from "@/shell/shell-hooks";
-import type { AuthMeResponse, SpaceSummary, SystemInfo, SystemUpdateStatus } from "@/types";
+import type { SpaceSummary } from "@/types";
 
 // Register all first-party modules via the exact same ShellPluginRegistry API as third-party plugins
 ensureBuiltinShellPlugins(shellPluginRegistry);
@@ -102,43 +100,8 @@ export interface ShellWorkspaceProps {
   onOpenDesktopPreferences: () => void;
   onSignOut: () => Promise<void>;
   onNewChat: () => void;
-  // Optional overrides kept strictly for legacy standalone test harnesses
-  effectiveNav?: NavKey;
-  selectedSpaceSlug?: string;
-  routeTargetId?: string | null;
-  spaces?: SpaceSummary[];
-  currentSpace?: SpaceSummary | undefined;
-  workspaceLoaded?: boolean;
-  apiError?: string | null;
-  auth?: AuthMeResponse | null;
-  authDisabled?: boolean;
-  sysInfo?: SystemInfo | null;
-  canReadSystemInfo?: boolean;
-  updateStatus?: SystemUpdateStatus | null;
-  demoMode?: boolean;
-  mobileNavOpen?: boolean;
-  mobileCaptureOpen?: boolean;
-  paletteOpen?: boolean;
-  shortcutsOpen?: boolean;
-  createOpen?: boolean;
+  /** Optional standalone bridge context kept for isolated SSR/unit test harnesses. */
   viewRenderContext?: ShellViewRenderContext;
-  onSetMobileNavOpen?: (open: boolean) => void;
-  onOpenMobileCapture?: () => void;
-  onOpenPalette?: () => void;
-  onOpenShortcuts?: () => void;
-  onOpenCreateDialog?: () => void;
-  onRetryWorkspace?: () => void;
-  onSelectSpaceSlug?: (slug: string) => void;
-  onNavigateTo?: (
-    nav: NavKey,
-    opts?: {
-      spaceSlug?: string;
-      target?: string | null;
-      subTarget?: string | null;
-      query?: Record<string, string> | null;
-    },
-  ) => void;
-  onNavigateUri?: FdbNavigateHandler;
 }
 
 const NOOP = () => {};
@@ -183,45 +146,36 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
   const spaceSlice = useShellSpace();
   const navSlice = useShellNavigation();
 
-  const auth = props.auth !== undefined ? props.auth : authSlice.auth;
-  const authDisabled = props.authDisabled ?? authSlice.authDisabled;
-  const sysInfo = props.sysInfo !== undefined ? props.sysInfo : authSlice.sysInfo;
-  const canReadSystemInfo = props.canReadSystemInfo ?? authSlice.canReadSystemInfo;
-  const updateStatus =
-    props.updateStatus !== undefined ? props.updateStatus : authSlice.updateStatus;
-  const demoMode = props.demoMode ?? authSlice.demoMode;
-
-  const spaces = props.spaces ?? spaceSlice.spaces;
-  const currentSpace = "currentSpace" in props ? props.currentSpace : spaceSlice.currentSpace;
-  const selectedSpaceSlug = props.selectedSpaceSlug ?? spaceSlice.selectedSpaceSlug;
-  const workspaceLoaded = props.workspaceLoaded ?? spaceSlice.workspaceLoaded;
-  const apiError = props.apiError !== undefined ? props.apiError : spaceSlice.apiError;
-  const onSelectSpaceSlug = props.onSelectSpaceSlug ?? spaceSlice.setSelectedSpaceSlug;
-  const onOpenCreateDialog = props.onOpenCreateDialog ?? spaceSlice.onOpenCreateSpace;
-  const propRetryWorkspace = props.onRetryWorkspace;
-  const refreshWorkspace = spaceSlice.onRefreshWorkspace;
+  const { auth, authDisabled, sysInfo, canReadSystemInfo, updateStatus, demoMode } = authSlice;
+  const {
+    spaces,
+    currentSpace,
+    selectedSpaceSlug,
+    workspaceLoaded,
+    apiError,
+    setSelectedSpaceSlug: onSelectSpaceSlug,
+    onOpenCreateSpace: onOpenCreateDialog,
+    onRefreshWorkspace: refreshWorkspace,
+  } = spaceSlice;
   const handleRetryWorkspace = useCallback(() => {
-    if (propRetryWorkspace) {
-      propRetryWorkspace();
-      return;
-    }
     void refreshWorkspace();
-  }, [propRetryWorkspace, refreshWorkspace]);
+  }, [refreshWorkspace]);
 
-  const effectiveNav = props.effectiveNav ?? navSlice.activeNav;
-  const routeTargetId =
-    props.routeTargetId !== undefined ? props.routeTargetId : navSlice.routeTargetId;
-  const mobileNavOpen = props.mobileNavOpen ?? navSlice.mobileNavOpen;
-  const mobileCaptureOpen = props.mobileCaptureOpen ?? navSlice.mobileCaptureOpen;
-  const paletteOpen = props.paletteOpen ?? navSlice.paletteOpen;
-  const shortcutsOpen = props.shortcutsOpen ?? navSlice.shortcutsOpen;
-  const createOpen = props.createOpen ?? navSlice.createSpaceOpen;
-  const onNavigateTo = props.onNavigateTo ?? navSlice.navigateTo;
-  const onNavigateUri = props.onNavigateUri ?? navSlice.onNavigateUri;
-  const onSetMobileNavOpen = props.onSetMobileNavOpen ?? navSlice.onSetMobileNavOpen ?? NOOP;
-  const onOpenMobileCapture = props.onOpenMobileCapture ?? navSlice.onOpenMobileCapture ?? NOOP;
-  const onOpenPalette = props.onOpenPalette ?? navSlice.onOpenPalette ?? NOOP;
-  const onOpenShortcuts = props.onOpenShortcuts ?? navSlice.onOpenShortcuts ?? NOOP;
+  const effectiveNav = navSlice.activeNav;
+  const {
+    routeTargetId,
+    mobileNavOpen,
+    mobileCaptureOpen,
+    paletteOpen,
+    shortcutsOpen,
+    createSpaceOpen: createOpen,
+    navigateTo: onNavigateTo,
+    onNavigateUri,
+  } = navSlice;
+  const onSetMobileNavOpen = navSlice.onSetMobileNavOpen ?? NOOP;
+  const onOpenMobileCapture = navSlice.onOpenMobileCapture ?? NOOP;
+  const onOpenPalette = navSlice.onOpenPalette ?? NOOP;
+  const onOpenShortcuts = navSlice.onOpenShortcuts ?? NOOP;
 
   const { locale, toneLocale, setLocale, toggleLocale, brandName, t } = useI18n();
   const shellCapabilities = useShellCapabilities();
@@ -231,60 +185,73 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
 
   const mobileBottomTabItems = useMemo<ReadonlyArray<ToneBottomTabItem>>(() => {
     const items: ToneBottomTabItem[] = [];
-    if (shellCapabilities.isNavEnabled("hub")) {
+    const seen = new Set<string>();
+    const allSlots = [...workspaceSlots, ...opsSlots];
+    const findSlot = (navKey: string) => allSlots.find((s) => s.navKey === navKey);
+    const pushSlotTab = (navKey: string, badge?: number) => {
+      if (seen.has(navKey) || items.length >= 5) return;
+      const slot = findSlot(navKey);
+      if (!slot) return;
+      const Icon = slot.iconComponent ?? Blocks;
+      const label = slot.mobileLabelKey
+        ? t(slot.mobileLabelKey)
+        : resolveSlotLabel(slot, locale, t);
+      seen.add(navKey);
       items.push({
-        id: "hub",
-        label: t("nav.hub"),
-        icon: <Bot className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        id: navKey,
+        label,
+        icon: <Icon className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        ...(badge !== undefined ? { badge } : {}),
       });
+    };
+
+    if (shellCapabilities.isNavEnabled("hub")) {
+      pushSlotTab("hub");
+    }
+    if (shellCapabilities.isNavEnabled("ontology")) {
+      pushSlotTab("ontology");
+    }
+    if (shellCapabilities.isNavEnabled("calendar")) {
+      pushSlotTab("calendar");
     }
     if (shellCapabilities.isNavEnabled("approvals")) {
+      pushSlotTab(
+        "approvals",
+        badgeContext.pendingApprovalsCount > 0 ? badgeContext.pendingApprovalsCount : undefined,
+      );
+    }
+    if (
+      items.length < 5 &&
+      (shellCapabilities.isNavEnabled("spaces") || shellCapabilities.isNavEnabled("tables"))
+    ) {
+      const vaultSlot = findSlot("spaces") ?? findSlot("tables");
+      const VaultIcon = vaultSlot?.iconComponent ?? FolderKanban;
+      seen.add("vault");
       items.push({
-        id: "approvals",
-        label: t("nav.mobile.approvals"),
-        icon: (
-          <CheckSquare className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        ),
-        badge:
-          badgeContext.pendingApprovalsCount > 0 ? badgeContext.pendingApprovalsCount : undefined,
+        id: "vault",
+        label: t("nav.mobile.vaultAndTables"),
+        icon: <VaultIcon className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
     if (
-      shellCapabilities.isNavEnabled("spaces") ||
-      shellCapabilities.isNavEnabled("hub") ||
-      shellCapabilities.isNavEnabled("meetings")
+      items.length < 5 &&
+      (shellCapabilities.isNavEnabled("hub") || shellCapabilities.isNavEnabled("meetings"))
     ) {
+      seen.add("capture");
       items.push({
         id: "capture",
         label: t("nav.mobile.capture"),
         icon: <Camera className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
-    if (shellCapabilities.isNavEnabled("spaces") || shellCapabilities.isNavEnabled("tables")) {
-      items.push({
-        id: "vault",
-        label: t("nav.mobile.vaultAndTables"),
-        icon: (
-          <FolderKanban className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-        ),
-      });
-    }
     if (shellCapabilities.isNavEnabled("dashboard")) {
-      items.push({
-        id: "dashboard",
-        label: t("nav.mobile.dashboard"),
-        icon: <BarChart3 className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      });
+      pushSlotTab("dashboard");
     }
     if (!shellCapabilities.isNavEnabled("hub") && shellCapabilities.isNavEnabled("settings")) {
-      items.push({
-        id: "settings",
-        label: t("nav.settings"),
-        icon: <Settings className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      });
+      pushSlotTab("settings");
     }
     return items;
-  }, [badgeContext.pendingApprovalsCount, shellCapabilities, t]);
+  }, [badgeContext.pendingApprovalsCount, locale, opsSlots, shellCapabilities, t, workspaceSlots]);
 
   const mobileVaultTableOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"spaces" | "tables">>>(
     () =>
@@ -302,7 +269,7 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
     const hubGroup = t("nav.hub");
     const approvalsGroup = t("nav.approvals");
     const editorGroup = t("shortcuts.group.editing");
-    return [
+    const items = [
       {
         id: "global-command-palette",
         keys: "mod+k",
@@ -322,43 +289,65 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
         group: generalGroup,
       },
       { id: "global-escape", keys: "esc", label: t("shortcuts.closeDialog"), group: generalGroup },
-      { id: "hub-send", keys: "enter", label: t("shortcuts.hubSend"), group: hubGroup },
-      { id: "hub-newline", keys: "shift+enter", label: t("shortcuts.hubNewline"), group: hubGroup },
-      { id: "hub-slash-mode", keys: "/", label: t("shortcuts.hubSlash"), group: hubGroup },
-      { id: "hub-at-file", keys: "@", label: t("shortcuts.hubAt"), group: hubGroup },
-      {
-        id: "approvals-next",
-        keys: "j",
-        label: t("shortcuts.approvalsNext"),
-        group: approvalsGroup,
-      },
-      {
-        id: "approvals-prev",
-        keys: "k",
-        label: t("shortcuts.approvalsPrev"),
-        group: approvalsGroup,
-      },
-      {
-        id: "approvals-approve",
-        keys: "a",
-        label: t("shortcuts.approvalsApprove"),
-        group: approvalsGroup,
-      },
-      {
-        id: "approvals-reject",
-        keys: "r",
-        label: t("shortcuts.approvalsReject"),
-        group: approvalsGroup,
-      },
-      {
-        id: "editor-submit",
-        keys: "mod+enter",
-        label: t("shortcuts.editorSubmit"),
-        group: editorGroup,
-      },
-      { id: "editor-save", keys: "mod+s", label: t("shortcuts.editorSave"), group: editorGroup },
     ];
-  }, [t]);
+    if (shellCapabilities.isNavEnabled("hub")) {
+      items.push(
+        { id: "hub-send", keys: "enter", label: t("shortcuts.hubSend"), group: hubGroup },
+        {
+          id: "hub-newline",
+          keys: "shift+enter",
+          label: t("shortcuts.hubNewline"),
+          group: hubGroup,
+        },
+        { id: "hub-slash-mode", keys: "/", label: t("shortcuts.hubSlash"), group: hubGroup },
+        { id: "hub-at-file", keys: "@", label: t("shortcuts.hubAt"), group: hubGroup },
+      );
+    }
+    if (shellCapabilities.isNavEnabled("approvals")) {
+      items.push(
+        {
+          id: "approvals-next",
+          keys: "j",
+          label: t("shortcuts.approvalsNext"),
+          group: approvalsGroup,
+        },
+        {
+          id: "approvals-prev",
+          keys: "k",
+          label: t("shortcuts.approvalsPrev"),
+          group: approvalsGroup,
+        },
+        {
+          id: "approvals-approve",
+          keys: "a",
+          label: t("shortcuts.approvalsApprove"),
+          group: approvalsGroup,
+        },
+        {
+          id: "approvals-reject",
+          keys: "r",
+          label: t("shortcuts.approvalsReject"),
+          group: approvalsGroup,
+        },
+      );
+    }
+    if (
+      shellCapabilities.isNavEnabled("spaces") ||
+      shellCapabilities.isNavEnabled("tables") ||
+      shellCapabilities.isNavEnabled("ontology")
+    ) {
+      items.push(
+        {
+          id: "editor-submit",
+          keys: "mod+enter",
+          label: t("shortcuts.editorSubmit"),
+          group: editorGroup,
+        },
+        { id: "editor-save", keys: "mod+s", label: t("shortcuts.editorSave"), group: editorGroup },
+      );
+    }
+    return items;
+  }, [shellCapabilities, t]);
 
   const spaceSwitchMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
@@ -820,7 +809,10 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
               onNavigateTo("spaces", { spaceSlug: slug });
             }}
             onOpenHub={(slug) => {
-              onNavigateTo("hub", { spaceSlug: slug });
+              onNavigateTo(
+                shellCapabilities.isNavEnabled("hub") ? "hub" : shellCapabilities.defaultNav,
+                { spaceSlug: slug },
+              );
             }}
             onOpenMeeting={(slug, meetingId) => {
               onNavigateTo("meetings", { spaceSlug: slug, target: meetingId });

@@ -1,5 +1,5 @@
 import { ArrowRight, Database, FileText, GitBranch, Play, Search, Shield } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ontologyApi,
@@ -14,6 +14,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneInput } from "@/components/ui/input";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
+import { createAbortRegistry, isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
@@ -58,7 +59,15 @@ export function OntologyObjectExplorerTab({
     result: OntologyQueryResponse | null;
     error: { message: string; diagnostic?: string } | null;
   }>({ scopeKey: "", search: "", result: null, error: null });
-  const [querying, setQuerying] = useState(false);
+  const [queryingScopeKey, setQueryingScopeKey] = useState<string | null>(null);
+  const abortRef = useRef(createAbortRegistry());
+
+  useEffect(() => {
+    const reg = abortRef.current;
+    return () => {
+      reg.abortAll();
+    };
+  }, []);
 
   const filteredObjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -76,9 +85,14 @@ export function OntologyObjectExplorerTab({
   );
 
   const scopeKey = `${spaceSlug}:${namespace}:${activeObject?.id ?? ""}`;
+  const querying = queryingScopeKey === scopeKey;
   const previewSearch = previewState.scopeKey === scopeKey ? previewState.search : "";
   const previewResult = previewState.scopeKey === scopeKey ? previewState.result : null;
   const previewError = previewState.scopeKey === scopeKey ? previewState.error : null;
+
+  useEffect(() => {
+    abortRef.current.abort("query");
+  }, [scopeKey]);
 
   const relatedLinks = useMemo(() => {
     if (!activeObject) return [];
@@ -95,7 +109,8 @@ export function OntologyObjectExplorerTab({
 
   const handleRunPreview = useCallback(async () => {
     if (!activeObject || !spaceSlug.trim()) return;
-    setQuerying(true);
+    const signal = abortRef.current.next("query");
+    setQueryingScopeKey(scopeKey);
     setPreviewState((prev) => ({
       scopeKey,
       search: prev.scopeKey === scopeKey ? prev.search : "",
@@ -109,15 +124,19 @@ export function OntologyObjectExplorerTab({
         activeObject.properties.find((p) => p.type === "text")?.key ||
         activeObject.primaryKey ||
         activeObject.properties[0]?.key;
-      const res = await ontologyApi.queryObjects({
-        space_slug: spaceSlug,
-        namespace,
-        object_type: activeObject.id,
-        ...(trimmedSearch && filterProp
-          ? { filters: [{ property: filterProp, op: "contains", value: trimmedSearch }] }
-          : {}),
-        limit: 12,
-      });
+      const res = await ontologyApi.queryObjects(
+        {
+          space_slug: spaceSlug,
+          namespace,
+          object_type: activeObject.id,
+          ...(trimmedSearch && filterProp
+            ? { filters: [{ property: filterProp, op: "contains", value: trimmedSearch }] }
+            : {}),
+          limit: 12,
+        },
+        { signal },
+      );
+      if (signal.aborted) return;
       setPreviewState((prev) => ({
         scopeKey,
         search: prev.scopeKey === scopeKey ? prev.search : previewSearch,
@@ -125,6 +144,7 @@ export function OntologyObjectExplorerTab({
         error: null,
       }));
     } catch (err) {
+      if (signal.aborted || isAbortError(err)) return;
       const presented = formatHumanError(err, t);
       setPreviewState((prev) => ({
         scopeKey,
@@ -136,7 +156,9 @@ export function OntologyObjectExplorerTab({
         },
       }));
     } finally {
-      setQuerying(false);
+      if (!signal.aborted) {
+        setQueryingScopeKey((prev) => (prev === scopeKey ? null : prev));
+      }
     }
   }, [activeObject, namespace, previewSearch, scopeKey, spaceSlug, t]);
 

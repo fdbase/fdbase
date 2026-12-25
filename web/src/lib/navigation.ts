@@ -60,6 +60,7 @@ export interface NavigationRegistryResolver {
   getSlugForNav: (nav: NavKey) => string;
   getHashFormatForNav: (nav: NavKey) => "standard" | "spaces" | "tables";
   resolveRouteForFdbUri: (parsed: ParsedFdbUri, fallbackSpaceSlug?: string) => HashRoute | null;
+  getDefaultNav?: () => NavKey;
 }
 
 let activeNavigationResolver: NavigationRegistryResolver | null = null;
@@ -388,6 +389,10 @@ export function buildFdbUri({
   return `fdb://${safeSpace}/${resolvedProvider}/${kind}/${encodeURIComponent(cleanTarget)}${cleanFragment}`;
 }
 
+function resolveDefaultNav(): NavKey {
+  return activeNavigationResolver?.getDefaultNav?.() ?? "hub";
+}
+
 function resolveHashFormat(nav: NavKey): "standard" | "spaces" | "tables" {
   return (
     activeNavigationResolver?.getHashFormatForNav(nav) ??
@@ -397,7 +402,7 @@ function resolveHashFormat(nav: NavKey): "standard" | "spaces" | "tables" {
 
 export function parseHashRoute(hash: string): HashRoute {
   const cleaned = hash.replace(/^#\/?/, "").trim();
-  if (!cleaned) return { nav: "hub" };
+  if (!cleaned) return { nav: resolveDefaultNav() };
 
   let pathPart = cleaned;
   let query: Record<string, string> | undefined;
@@ -416,12 +421,12 @@ export function parseHashRoute(hash: string): HashRoute {
     .filter((s) => s.length > 0)
     .map(safeDecode);
 
-  if (segments.length === 0) return { nav: "hub", query };
+  if (segments.length === 0) return { nav: resolveDefaultNav(), query };
 
   const rawSlug = segments[0].toLowerCase();
   const nav =
     activeNavigationResolver?.resolveNavFromSlug(rawSlug) ?? FALLBACK_NAV_SLUGS[rawSlug] ?? null;
-  if (!nav) return { nav: "hub", query };
+  if (!nav) return { nav: resolveDefaultNav(), query };
 
   const format = resolveHashFormat(nav);
 
@@ -460,7 +465,7 @@ export function parseHashRoute(hash: string): HashRoute {
 export function serializeHashRoute(route: HashRoute): string {
   const baseSlug =
     activeNavigationResolver?.getSlugForNav(route.nav) ??
-    (route.nav === "dev_studio" ? "dev-studio" : route.nav || "hub");
+    (route.nav === "dev_studio" ? "dev-studio" : route.nav || resolveDefaultNav());
   const format = resolveHashFormat(route.nav);
   const parts: string[] = [baseSlug];
 

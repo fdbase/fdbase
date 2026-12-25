@@ -1,9 +1,11 @@
 import {
-  ApiError,
-  extractErrorMessage,
   isAbortError,
+  requestBlob,
+  requestFormData,
   requestJSON,
+  requestResponse,
   signalInit,
+  throwResponseError,
   unwrapItems,
   type ApiRequestOptions,
 } from "../lib/http.ts";
@@ -404,22 +406,19 @@ export const settingsApi = {
     };
   },
 
-  async downloadSupportBundle(): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch("/api/v1/ops/support-bundle", {
-      method: "GET",
-      credentials: "include",
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
-    const disposition = res.headers.get("Content-Disposition") ?? "";
-    const match = disposition.match(/filename="?([^";]+)"?/i);
+  async downloadSupportBundle(
+    options?: ApiRequestOptions,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const { blob, filename } = await requestBlob(
+      "/api/v1/ops/support-bundle",
+      { method: "GET" },
+      options,
+    );
     const stamp = new Date().toISOString().slice(0, 10);
-    const filename = match?.[1] || `fdbase-support-bundle-${stamp}.zip`;
-    const blob = await res.blob();
-    return { blob, filename };
+    return {
+      blob,
+      filename: filename || `fdbase-support-bundle-${stamp}.zip`,
+    };
   },
 
   exportGdprDsar(userId: string): Promise<DSARExportResponse> {
@@ -701,20 +700,13 @@ export const settingsApi = {
   ): Promise<OfflineBundleImportResult> {
     const formData = new FormData();
     formData.append("bundle", file, file.name);
-    const res = await fetch("/api/v1/system/update/import", {
-      method: "POST",
-      credentials: "include",
-      body: formData,
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail, code, params } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail, code, params);
-    }
-    const text = await res.text();
-    if (!text.trim()) return {};
-    return JSON.parse(text) as OfflineBundleImportResult;
+    const parsed = await requestFormData<OfflineBundleImportResult | undefined>(
+      "/api/v1/system/update/import",
+      formData,
+      undefined,
+      options,
+    );
+    return parsed ?? {};
   },
 
   applySystemUpdate(input: SystemUpgradeApplyRequest): Promise<SystemUpgradeJobResponse> {
@@ -737,12 +729,18 @@ export const settingsApi = {
     options?: ApiRequestOptions,
   ): Promise<{ ok: boolean; bootId: string | null; version: string | null }> {
     try {
-      const res = await fetch("/api/v1/health", {
-        method: "GET",
-        credentials: "include",
-        cache: "no-store",
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
+      const res = await requestResponse(
+        "/api/v1/health",
+        {
+          method: "GET",
+          cache: "no-store",
+        },
+        {
+          signal: options?.signal,
+          broadcastUnauthorized: false,
+          throwOnError: false,
+        },
+      );
       const bootId = res.headers.get("X-FDBase-Boot-Id") || res.headers.get("x-fdbase-boot-id");
       if (!res.ok) {
         return { ok: false, bootId, version: null };
@@ -844,20 +842,25 @@ export const settingsApi = {
             headers["Last-Event-ID"] = lastEventId;
           }
 
-          const res = await fetch(url, {
-            method: "GET",
-            credentials: "include",
-            cache: "no-store",
-            headers,
-            signal: controller.signal,
-          });
+          const res = await requestResponse(
+            url,
+            {
+              method: "GET",
+              cache: "no-store",
+              headers,
+            },
+            {
+              signal: controller.signal,
+              throwOnError: false,
+            },
+          );
 
           const headerBootId =
             res.headers.get("X-FDBase-Boot-Id") || res.headers.get("x-fdbase-boot-id");
           notifyBootIfChanged(headerBootId);
 
           if (!res.ok) {
-            throw new ApiError(res.status, `HTTP ${res.status}`);
+            await throwResponseError(url, res);
           }
 
           attempt = 0;

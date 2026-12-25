@@ -3,7 +3,7 @@ import { useCallback } from "react";
 import { api } from "@/api";
 import { settingsApi } from "../api/settings.ts";
 import { useI18n } from "@/lib/i18n";
-import { type ExtraOpsKey, formatOpsText } from "@/lib/locales/extra-ops";
+import type { ExtraOpsKey } from "@/lib/locales/extra-ops";
 import type {
   AdminResetPasswordRequest,
   AdminResetPasswordResponse,
@@ -566,10 +566,9 @@ export const apiOps = {
 };
 
 export function useOpsT() {
-  const { locale } = useI18n();
+  const { t } = useI18n();
   return useCallback(
-    (key: ExtraOpsKey, vars?: Record<string, string | number>): string =>
-      formatOpsText(locale, key, vars),
-    [locale],
+    (key: ExtraOpsKey, vars?: Record<string, string | number>): string => t(key, vars),
+    [t],
   );
 }

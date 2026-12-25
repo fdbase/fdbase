@@ -1703,7 +1703,7 @@ export const zhCN = {
   "errorBoundary.title": "页面暂时无法显示",
   "errorBoundary.desc": "页面遇到意外中断，已保存的数据不会受影响。请尝试重新加载或返回首页。",
   "errorBoundary.retry": "重新加载",
-  "errorBoundary.goHome": "返回 AI 员工",
+  "errorBoundary.goHome": "返回首页",
   "palette.placeholder": "搜索文件、业务表、项目，或粘贴 fdb:// 链接…",
   "palette.empty": "未找到匹配项",
   "palette.emptyHint": "试试更短的关键词，或粘贴 fdb:// 链接直达资源。",
