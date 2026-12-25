@@ -415,6 +415,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("initialize system update service: %w", err)
 	}
 	updateSvc.Start(bgCtx)
+	diagnosticsSvc := coreops.StartDiagnosticsServiceBestEffort(bgCtx, cfg, supportBundleSvc)
 	metricsCfg.UpdateMetrics = updateSvc
 	subscribeAuthRevokedFanout(eventBus, cordisContainer, runTokens, authEvents, computeSvc, computeNodeHub, haBus)
 	router, _ := BuildControlPlaneRouter(ControlPlaneRuntime{
@@ -423,7 +424,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		GWStore: gwStore, RunTokens: runTokens, GWProxy: gwProxy, ComputeSvc: computeSvc, ComputeNodeHub: computeNodeHub,
 		ApprovalSvc: approvalSvc, ExtRegistry: extRegistry, CordisContainer: cordisContainer, WireHub: wireHub,
 		HasPGVector: pgCaps.PGVector, RefineryEnabled: refineryActive, Metrics: coreops.NewMetricsCollector(metricsCfg), DualLedger: dualLedgerSvc,
-		SupportBundle: supportBundleSvc, GDPRSvc: gdprSvc, BackupMgr: backupMgr, UpdateSvc: updateSvc, HABus: haBus,
+		SupportBundle: supportBundleSvc, GDPRSvc: gdprSvc, BackupMgr: backupMgr, UpdateSvc: updateSvc, Diagnostics: diagnosticsSvc, HABus: haBus,
 		JobPool: jobPool, EventBus: eventBus,
 		SetSpacePolicy: func(pCtx context.Context, spaceID, policy string) error {
 			return storage.SetSpaceModelPolicyPG(pCtx, dbMgr.Pooled(), spaceID, policy)
@@ -446,8 +447,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	addCleanup(func(context.Context) { _ = computeNodeHub.Close() })
 	addCleanup(warnClose("cordis container shutdown returned error", cordisContainer.Shutdown))
-	addCleanup(func(context.Context) { _ = wireHub.Close() })
-	addCleanup(func(context.Context) { updateSvc.Stop() })
+	addCleanup(func(context.Context) { diagnosticsSvc.Stop(); updateSvc.Stop(); _ = wireHub.Close() })
 	_, convEnabled := extruntime.LookupOne(cordisContainer, CapConversationsService)
 	slog.Info("starting fdbased control plane",
 		"version", config.Version, "port", cfg.Port, "data_dir", cfg.DataDir, "storage_backend", store.BackendName(),

@@ -3,7 +3,9 @@ import { generateDesktopNodeSlug } from "../lib/desktop-bridge.ts";
 import {
   type HashRoute,
   type NavKey,
+  extractHashRouteSlug,
   fdbUriToHashRoute,
+  isKnownHashRouteSlug,
   parseHashRoute,
 } from "../lib/navigation.ts";
 import type { ColorModePreference } from "../lib/theme.ts";
@@ -102,6 +104,25 @@ export function computeRouteStateFromHash(parsed: HashRoute): RouteStateSlice {
     routeQuery: parsed.query ?? null,
     lastVaultNav,
   };
+}
+
+export function hasUnresolvedHashRoute(rawHash: string): boolean {
+  const slug = extractHashRouteSlug(rawHash);
+  return slug !== null && !isKnownHashRouteSlug(slug);
+}
+
+export function reparseHashAfterManifestLoad(
+  pendingHash: string,
+  resolveSlug?: (slug: string) => NavKey | null,
+): RouteStateSlice | null {
+  const slug = extractHashRouteSlug(pendingHash);
+  if (!slug) return null;
+  if (resolveSlug) {
+    if (!resolveSlug(slug) && !isKnownHashRouteSlug(slug)) return null;
+  } else if (!isKnownHashRouteSlug(slug)) {
+    return null;
+  }
+  return computeRouteStateFromHash(parseHashRoute(pendingHash));
 }
 
 export function resolveEffectiveNav(

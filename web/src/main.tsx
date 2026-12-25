@@ -5,11 +5,14 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToneMotionRoot } from "@/components/ui/motion-root";
 import { ToneToaster } from "@/components/ui/toaster";
 import { ToneTooltipProvider } from "@/components/ui/tooltip";
+import { installGlobalCrashCapture } from "@/lib/crash-capture";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { ToneLocaleProvider } from "@/lib/tone-portal";
 
 import { App } from "./App";
 import "./index.css";
+
+installGlobalCrashCapture();
 
 function LocalizedToneRoot() {
   const { toneLocale, t } = useI18n();

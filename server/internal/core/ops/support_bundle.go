@@ -50,6 +50,8 @@ var (
 	reJSONSecretField = regexp.MustCompile(`(?i)("(?:[^"]*(?:password|passwd|secret|api_?key|credentials?|private_?key|master_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?token|run_?token|api_?token|webhook_?secret|hmac_?secret|dsn|authorization|cookie|token_?hash)[^"]*|token)"\s*:\s*)"(?:\\.|[^"\\])*"`)
 	reJSONSecretObj   = regexp.MustCompile(`(?i)("(?:credentials?|secrets?)"\s*:\s*)\{[^{}]*\}`)
 	reEscJSONSecret   = regexp.MustCompile(`(?i)(\\"(?:[^\\"]*(?:password|passwd|secret|api_?key|credentials?|private_?key|master_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?token|run_?token|api_?token|webhook_?secret|hmac_?secret|dsn|authorization|cookie|token_?hash)[^\\"]*|token)\\"\s*:\s*)\\"(?:\\\\.|[^"\\])*\\"`)
+	reUnixHomePath    = regexp.MustCompile(`/(?:Users|home)/[^/\s"'` + "`" + `<>\)\}\]]+/`)
+	reWindowsHomePath = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\\\s"'` + "`" + `<>\)\}\]]+\\`)
 )
 
 // RedactSensitiveText strips secrets, credentials, DSNs, ciphertexts, private keys, tokens,
@@ -114,6 +116,12 @@ func RedactSensitiveText(s string) string {
 		if strings.Contains(out, `\"`) {
 			out = reEscJSONSecret.ReplaceAllString(out, `${1}\"[REDACTED]\"`)
 		}
+	}
+	if strings.Contains(out, "/Users/") || strings.Contains(out, "/home/") {
+		out = reUnixHomePath.ReplaceAllString(out, "<HOME>/")
+	}
+	if strings.Contains(out, `:\Users\`) {
+		out = reWindowsHomePath.ReplaceAllString(out, `<HOME>\`)
 	}
 	return out
 }

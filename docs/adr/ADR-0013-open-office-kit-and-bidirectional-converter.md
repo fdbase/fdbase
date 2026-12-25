@@ -1,8 +1,8 @@
-# ADR-0012: 双栖开源办公引擎仓（`open-office-kit`）、双向转换器与 70/20/10 合规分流架构
+# ADR-0013: 双栖开源办公引擎仓（`open-office-kit`）、双向转换器与 70/20/10 合规分流架构
 
 - **状态**：`Accepted`
 - **日期**：2026-12-25
-- **决策索引**：[docs/DECISIONS.md](../DECISIONS.md) #35
+- **决策索引**：[docs/DECISIONS.md](../DECISIONS.md) #36
 - **演进关系**：重申 [ADR-0005](ADR-0005-four-species-extensibility-and-repo-topology.md) §2.5 与 [ADR-0007](ADR-0007-living-enterprise-kb.md) §2.5 主仓零办公/协同引擎反目标永久不变；严格对齐 [DECISIONS.md](../DECISIONS.md) `#24`（一物一插件）、`#25`（分层开源许可与版权归属）、`#26`（Office 多插件生态与 L2 流式数据面）及 [ADR-0008](ADR-0008-pure-plugin-project-management.md)（`L2-01`–`L2-10` 通用重型应用插件底座）
 - **影响范围**：`docs/` · `web/src/components/spaces/WikiEditorShell.tsx` · `github.com/fdbase/open-office-kit` · `github.com/fdbase/plugins`（`ext-office-tools`、`ext-doc`、`ext-sheet`、`ext-slides`、`ext-whiteboard`）
 
@@ -161,7 +161,7 @@ flowchart TB
 ## 5. 分阶段落地与迁移路径
 
 1. **Phase 0（立宪、合规基线与主仓零依赖性能修复）**：
-   - 落地 `DECISIONS.md` #35 与本 ADR；
+   - 落地 `DECISIONS.md` #36 与本 ADR；
    - 建立 `open-office-kit` 仓库、4 步 Clean-Room SOP、`go-licenses` + `pnpm licenses` CI 硬拦截门禁，冻结 `fdb.docir/v2` Schema 与自建黄金样本集；
    - 完成主仓 [WikiEditorShell.tsx](../../web/src/components/spaces/WikiEditorShell.tsx) 零新依赖性能优化（防抖序列化与 TOC 扫描 + 模式切换/保存/失焦/卸载同步 flush + 回归单测）。
 2. **Phase 1 / MVP（高 ROI 闭环，主仓 0 改动）**：
