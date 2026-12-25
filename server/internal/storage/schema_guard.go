@@ -34,6 +34,7 @@ type SchemaCompatibilityReport struct {
 	LastMigratedServerVersion  string              `json:"last_migrated_server_version,omitempty"`
 	CoreHead                   string              `json:"core_head,omitempty"`
 	ModuleHeads                map[string]string   `json:"module_heads,omitempty"`
+	ExternalOwnedModules       []string            `json:"external_owned_modules,omitempty"`
 	BlockingMigrations         []BlockingMigration `json:"blocking_migrations,omitempty"`
 	Reason                     string              `json:"reason,omitempty"`
 	Remediation                string              `json:"remediation,omitempty"`
@@ -169,8 +170,20 @@ func EvaluateSchemaCompatibility(
 
 	for _, slug := range slugs {
 		records := appliedModules[slug]
-		if len(records) > 0 {
-			report.ModuleHeads[slug] = records[len(records)-1].Version
+		externalOwned := false
+		for _, rec := range records {
+			if rec.Version != ExternalOwnedSentinelVersion || report.ModuleHeads[slug] == "" {
+				report.ModuleHeads[slug] = rec.Version
+			}
+			if strings.EqualFold(strings.TrimSpace(rec.Ownership), MigrationOwnershipExternalOwned) {
+				externalOwned = true
+			}
+		}
+		// Modules handed off to external plugins (ADR-0006 Option B) are marked external_owned:
+		// core startup guard skips built-in version conflict checks and preserves all tables intact.
+		if externalOwned {
+			report.ExternalOwnedModules = append(report.ExternalOwnedModules, slug)
+			continue
 		}
 		var knownSet map[string]struct{}
 		if knownModules != nil {

@@ -1069,6 +1069,162 @@
         ],
         "type": "object"
       },
+      "AdoptExternalMigrationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AdoptExternalMigrationInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "dry_run": {
+            "description": "Inspect table existence, row counts, and cross-schema FKs without modifying PostgreSQL",
+            "type": "boolean"
+          },
+          "plugin_slug": {
+            "description": "Allowlisted extracted workspace plugin slug (workspace-calendar, workspace-meetings, workspace-projects, workspace-hub-chat)",
+            "type": "string"
+          },
+          "rollback": {
+            "description": "Move tables back from app_\u003cslug\u003e to public and clear the external_owned marker",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plugin_slug"
+        ],
+        "type": "object"
+      },
+      "AdoptExternalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AdoptExternalResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "executed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_owned_marked": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "module_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "planned_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/AdoptTableReport"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_slug",
+          "module_slugs",
+          "target_schema",
+          "role_name",
+          "mode",
+          "dry_run",
+          "applied",
+          "external_owned_marked",
+          "tables",
+          "executed_at"
+        ],
+        "type": "object"
+      },
+      "AdoptTableReport": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cross_schema_fks": {
+            "items": {
+              "$ref": "#/components/schemas/CrossSchemaFKInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "final_location": {
+            "type": "string"
+          },
+          "initial_location": {
+            "type": "string"
+          },
+          "preserved_indexes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_name",
+          "initial_location",
+          "final_location",
+          "row_count",
+          "action"
+        ],
+        "type": "object"
+      },
       "AgentOutput": {
         "additionalProperties": false,
         "properties": {
@@ -8386,6 +8542,47 @@
           "enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "CrossSchemaFKInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "constraint_name": {
+            "type": "string"
+          },
+          "created_index": {
+            "type": "string"
+          },
+          "dropped": {
+            "type": "boolean"
+          },
+          "has_index": {
+            "type": "boolean"
+          },
+          "ref_schema": {
+            "type": "string"
+          },
+          "ref_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "constraint_name",
+          "columns",
+          "ref_schema",
+          "ref_table",
+          "has_index",
+          "dropped"
         ],
         "type": "object"
       },
@@ -44383,6 +44580,47 @@
           }
         },
         "summary": "Retry a discarded dead-letter job and wake workers immediately (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/migrations/adopt-external": {
+      "post": {
+        "operationId": "adopt-external-plugin-tables",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptExternalMigrationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptExternalResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Adopt or roll back allowlisted legacy public tables into isolated app_\u003cslug\u003e PG17 schema via zero-copy SET SCHEMA (owner/admin cookie-only)",
         "tags": [
           "Ops"
         ]

@@ -22,10 +22,12 @@ const (
 // AppliedMigrationRecord captures one applied migration row from schema_migrations or
 // module_schema_migrations.
 type AppliedMigrationRecord struct {
-	Version          string    `json:"version"`
-	AppliedAt        time.Time `json:"applied_at"`
-	Risk             string    `json:"risk,omitempty"`
-	MinServerVersion string    `json:"min_server_version,omitempty"`
+	Version             string    `json:"version"`
+	AppliedAt           time.Time `json:"applied_at"`
+	Risk                string    `json:"risk,omitempty"`
+	MinServerVersion    string    `json:"min_server_version,omitempty"`
+	Ownership           string    `json:"ownership,omitempty"`
+	ExternalOwnerSchema string    `json:"external_owner_schema,omitempty"`
 }
 
 // SchemaStatusReport is a structured, JSON-serializable read-only snapshot of FDBase's
@@ -42,6 +44,7 @@ type SchemaStatusReport struct {
 	CorePending                []string                            `json:"core_pending"`
 	ModuleHeads                map[string]string                   `json:"module_heads"`
 	Modules                    map[string][]AppliedMigrationRecord `json:"modules"`
+	ExternalOwnedModules       map[string]string                   `json:"external_owned_modules,omitempty"`
 	CheckedAt                  time.Time                           `json:"checked_at"`
 }
 
@@ -246,11 +249,28 @@ func SchemaStatus(ctx context.Context, directPool *pgxpool.Pool) (SchemaStatusRe
 	if tableExists(ctx, directPool, "module_schema_migrations") {
 		hasMetaCols := tableHasColumn(ctx, directPool, "module_schema_migrations", "risk") &&
 			tableHasColumn(ctx, directPool, "module_schema_migrations", "min_server_version")
+		hasOwnershipCol := tableHasColumn(ctx, directPool, "module_schema_migrations", "ownership")
+		hasOwnerSchemaCol := tableHasColumn(ctx, directPool, "module_schema_migrations", "external_owner_schema")
 
-		query := `SELECT module_slug, version, applied_at, 'safe', '' FROM module_schema_migrations ORDER BY module_slug ASC, version ASC`
+		riskExpr := `'safe'`
+		minVerExpr := `''`
 		if hasMetaCols {
-			query = `SELECT module_slug, version, applied_at, COALESCE(risk, 'safe'), COALESCE(min_server_version, '') FROM module_schema_migrations ORDER BY module_slug ASC, version ASC`
+			riskExpr = `COALESCE(risk, 'safe')`
+			minVerExpr = `COALESCE(min_server_version, '')`
 		}
+		ownershipExpr := `'builtin'`
+		if hasOwnershipCol {
+			ownershipExpr = `COALESCE(NULLIF(ownership, ''), 'builtin')`
+		}
+		ownerSchemaExpr := `''`
+		if hasOwnerSchemaCol {
+			ownerSchemaExpr = `COALESCE(external_owner_schema, '')`
+		}
+
+		query := fmt.Sprintf(
+			`SELECT module_slug, version, applied_at, %s, %s, %s, %s FROM module_schema_migrations ORDER BY module_slug ASC, version ASC`,
+			riskExpr, minVerExpr, ownershipExpr, ownerSchemaExpr,
+		)
 		rows, err := directPool.Query(ctx, query)
 		if err != nil {
 			return report, fmt.Errorf("storage: query module_schema_migrations: %w", err)
@@ -258,12 +278,20 @@ func SchemaStatus(ctx context.Context, directPool *pgxpool.Pool) (SchemaStatusRe
 		for rows.Next() {
 			var slug string
 			var rec AppliedMigrationRecord
-			if err := rows.Scan(&slug, &rec.Version, &rec.AppliedAt, &rec.Risk, &rec.MinServerVersion); err != nil {
+			if err := rows.Scan(&slug, &rec.Version, &rec.AppliedAt, &rec.Risk, &rec.MinServerVersion, &rec.Ownership, &rec.ExternalOwnerSchema); err != nil {
 				rows.Close()
 				return report, fmt.Errorf("storage: scan module_schema_migrations: %w", err)
 			}
 			report.Modules[slug] = append(report.Modules[slug], rec)
-			report.ModuleHeads[slug] = rec.Version
+			if rec.Version != ExternalOwnedSentinelVersion || report.ModuleHeads[slug] == "" {
+				report.ModuleHeads[slug] = rec.Version
+			}
+			if strings.EqualFold(strings.TrimSpace(rec.Ownership), MigrationOwnershipExternalOwned) {
+				if report.ExternalOwnedModules == nil {
+					report.ExternalOwnedModules = make(map[string]string)
+				}
+				report.ExternalOwnedModules[slug] = strings.TrimSpace(rec.ExternalOwnerSchema)
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {

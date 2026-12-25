@@ -11,10 +11,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
+	// MigrationOwnershipBuiltin indicates a module's migrations are owned by the core binary.
+	MigrationOwnershipBuiltin = "builtin"
+
+	// MigrationOwnershipExternalOwned indicates a module's schema ownership has been handed off
+	// to an external plugin (ADR-0006 Option B). Core startup guards skip built-in version conflicts
+	// for external_owned modules and NEVER execute DROP TABLE on their historical tables.
+	MigrationOwnershipExternalOwned = "external_owned"
+
+	// ExternalOwnedSentinelVersion is recorded in module_schema_migrations when an adopted module
+	// had no prior rows in module_schema_migrations (e.g. legacy tables created in core migrations).
+	ExternalOwnedSentinelVersion = "__external_owned__"
+
 	// GlobalMigrateLockKey is the PostgreSQL session advisory lock key used to serialize
 	// full startup migrations (core + auth/jobs + all 8 built-in modules) across HA nodes.
 	GlobalMigrateLockKey = "fdbase_global_migrate_v1"
@@ -249,6 +263,16 @@ func ApplyModuleMigrations(ctx context.Context, directPool *pgxpool.Pool, module
 		return err
 	}
 
+	// If this module has been handed off to an external plugin (ownership='external_owned'),
+	// skip built-in migrations cleanly without touching or dropping any historical tables.
+	extOwned, _, err := IsModuleExternalOwned(ctx, directPool, slug)
+	if err != nil {
+		return fmt.Errorf("%s: check external ownership: %w", slug, err)
+	}
+	if extOwned {
+		return nil
+	}
+
 	files, err := ListEmbeddedSQLFiles(modFS, dir)
 	if err != nil {
 		return fmt.Errorf("%s: read embedded migrations: %w", slug, err)
@@ -311,27 +335,199 @@ func ensureCoreMigrationTables(ctx context.Context, pool *pgxpool.Pool) error {
 	return ensureSchemaMetadataTable(ctx, pool)
 }
 
+type pgExecQueryer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 func ensureModuleMigrationTables(ctx context.Context, pool *pgxpool.Pool, slug string) error {
-	if _, err := pool.Exec(ctx, `
+	if err := ensureModuleMigrationTablesExec(ctx, pool, slug); err != nil {
+		return err
+	}
+	return ensureSchemaMetadataTable(ctx, pool)
+}
+
+func ensureModuleMigrationTablesExec(ctx context.Context, db pgExecQueryer, slug string) error {
+	if _, err := db.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS module_schema_migrations (
-			module_slug        TEXT NOT NULL,
-			version            TEXT NOT NULL,
-			applied_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-			risk               TEXT NOT NULL DEFAULT 'safe',
-			min_server_version TEXT NOT NULL DEFAULT '',
+			module_slug           TEXT NOT NULL,
+			version               TEXT NOT NULL,
+			applied_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+			risk                  TEXT NOT NULL DEFAULT 'safe',
+			min_server_version    TEXT NOT NULL DEFAULT '',
+			ownership             TEXT NOT NULL DEFAULT 'builtin',
+			external_owner_schema TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (module_slug, version)
 		)
 	`); err != nil {
 		return fmt.Errorf("%s: create module_schema_migrations: %w", slug, err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := db.Exec(ctx, `
 		ALTER TABLE module_schema_migrations
 			ADD COLUMN IF NOT EXISTS risk TEXT NOT NULL DEFAULT 'safe',
-			ADD COLUMN IF NOT EXISTS min_server_version TEXT NOT NULL DEFAULT ''
+			ADD COLUMN IF NOT EXISTS min_server_version TEXT NOT NULL DEFAULT '',
+			ADD COLUMN IF NOT EXISTS ownership TEXT NOT NULL DEFAULT 'builtin',
+			ADD COLUMN IF NOT EXISTS external_owner_schema TEXT NOT NULL DEFAULT ''
 	`); err != nil {
 		return fmt.Errorf("%s: upgrade module_schema_migrations columns: %w", slug, err)
 	}
-	return ensureSchemaMetadataTable(ctx, pool)
+	return nil
+}
+
+// MarkModuleExternalOwnedTx marks all migration records for moduleSlug as `external_owned`
+// inside an active PostgreSQL transaction, recording targetSchema (e.g. `app_workspace_calendar`).
+// If moduleSlug has no existing rows in module_schema_migrations, an idempotent sentinel row
+// (`__external_owned__`) is inserted so the startup schema guard and ApplyModuleMigrations both
+// recognize the handoff without ever dropping historical tables.
+func MarkModuleExternalOwnedTx(ctx context.Context, tx pgx.Tx, moduleSlug, targetSchema string) error {
+	if tx == nil {
+		return errors.New("storage: transaction is required to mark module external_owned")
+	}
+	slug := strings.TrimSpace(moduleSlug)
+	if slug == "" {
+		return errors.New("storage: module slug is required")
+	}
+	target := strings.TrimSpace(targetSchema)
+
+	if err := ensureModuleMigrationTablesExec(ctx, tx, slug); err != nil {
+		return err
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE module_schema_migrations
+		SET ownership = $2,
+		    external_owner_schema = $3
+		WHERE module_slug = $1
+	`, slug, MigrationOwnershipExternalOwned, target)
+	if err != nil {
+		return fmt.Errorf("storage: mark module %q external_owned: %w", slug, err)
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO module_schema_migrations (module_slug, version, risk, min_server_version, ownership, external_owner_schema)
+			VALUES ($1, $2, 'safe', '', $3, $4)
+			ON CONFLICT (module_slug, version) DO UPDATE
+			SET ownership = EXCLUDED.ownership,
+			    external_owner_schema = EXCLUDED.external_owner_schema
+		`, slug, ExternalOwnedSentinelVersion, MigrationOwnershipExternalOwned, target); err != nil {
+			return fmt.Errorf("storage: insert external_owned sentinel for module %q: %w", slug, err)
+		}
+	}
+	return nil
+}
+
+// MarkModuleExternalOwned marks moduleSlug as external_owned in a dedicated transaction.
+func MarkModuleExternalOwned(ctx context.Context, pool *pgxpool.Pool, moduleSlug, targetSchema string) error {
+	if pool == nil {
+		return errors.New("storage: pool is required to mark module external_owned")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: begin mark external_owned tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := MarkModuleExternalOwnedTx(ctx, tx, moduleSlug, targetSchema); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ClearModuleExternalOwnedTx restores a previously externalized module back to `builtin`
+// ownership inside an active PostgreSQL transaction (used on rollback). It removes any
+// synthetic `__external_owned__` sentinel row while preserving all real historical migration rows.
+func ClearModuleExternalOwnedTx(ctx context.Context, tx pgx.Tx, moduleSlug string) error {
+	if tx == nil {
+		return errors.New("storage: transaction is required to clear module external_owned")
+	}
+	slug := strings.TrimSpace(moduleSlug)
+	if slug == "" {
+		return errors.New("storage: module slug is required")
+	}
+
+	var reg *string
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('public.module_schema_migrations')::text`).Scan(&reg); err != nil {
+		return fmt.Errorf("storage: check module_schema_migrations existence: %w", err)
+	}
+	if reg == nil || *reg == "" {
+		return nil
+	}
+
+	if err := ensureModuleMigrationTablesExec(ctx, tx, slug); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM module_schema_migrations
+		WHERE module_slug = $1 AND version = $2
+	`, slug, ExternalOwnedSentinelVersion); err != nil {
+		return fmt.Errorf("storage: delete external_owned sentinel for module %q: %w", slug, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE module_schema_migrations
+		SET ownership = $2,
+		    external_owner_schema = ''
+		WHERE module_slug = $1
+	`, slug, MigrationOwnershipBuiltin); err != nil {
+		return fmt.Errorf("storage: restore module %q builtin ownership: %w", slug, err)
+	}
+	return nil
+}
+
+// ClearModuleExternalOwned restores moduleSlug back to builtin ownership in a dedicated transaction.
+func ClearModuleExternalOwned(ctx context.Context, pool *pgxpool.Pool, moduleSlug string) error {
+	if pool == nil {
+		return errors.New("storage: pool is required to clear module external_owned")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: begin clear external_owned tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := ClearModuleExternalOwnedTx(ctx, tx, moduleSlug); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// IsModuleExternalOwned reports whether moduleSlug is currently marked `external_owned`
+// in module_schema_migrations, returning its recorded target schema if set.
+func IsModuleExternalOwned(ctx context.Context, pool *pgxpool.Pool, moduleSlug string) (bool, string, error) {
+	if pool == nil {
+		return false, "", errors.New("storage: pool is required to check module ownership")
+	}
+	slug := strings.TrimSpace(moduleSlug)
+	if slug == "" {
+		return false, "", nil
+	}
+	if !tableExists(ctx, pool, "module_schema_migrations") || !tableHasColumn(ctx, pool, "module_schema_migrations", "ownership") {
+		return false, "", nil
+	}
+	hasTargetCol := tableHasColumn(ctx, pool, "module_schema_migrations", "external_owner_schema")
+	var targetSchema string
+	var err error
+	if hasTargetCol {
+		err = pool.QueryRow(ctx, `
+			SELECT COALESCE(external_owner_schema, '')
+			FROM module_schema_migrations
+			WHERE module_slug = $1 AND lower(ownership) = $2
+			ORDER BY version ASC
+			LIMIT 1
+		`, slug, MigrationOwnershipExternalOwned).Scan(&targetSchema)
+	} else {
+		var dummy int
+		err = pool.QueryRow(ctx, `
+			SELECT 1
+			FROM module_schema_migrations
+			WHERE module_slug = $1 AND lower(ownership) = $2
+			LIMIT 1
+		`, slug, MigrationOwnershipExternalOwned).Scan(&dummy)
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	return true, strings.TrimSpace(targetSchema), nil
 }
 
 func ensureSchemaMetadataTable(ctx context.Context, pool *pgxpool.Pool) error {

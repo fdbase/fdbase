@@ -1,6 +1,6 @@
 # ADR-0006: 战略冻结办公套件与外部通道模块抽离独立扩展仓架构评估
 
-- **状态**：`Proposed`（等待 Maintainer 在方案 A / B / C 间拍板；**尚未写入 `DECISIONS.md`**）
+- **状态**：`Accepted`（已拍板执行方案 B；待合入 `main` 时由 integrator 追加至 `docs/DECISIONS.md` `#27`，见 §7 标准条目）
 - **日期**：2026-12-25
 - **测绘基线**：`main` commit `a4d6c8a`（全部代码行数、路由数、表清单、耦合点与前端 Chunk 体积均由脚本实测，可 100% 复现核查）
 - **关联立宪**：[ARCHITECTURE.md](../ARCHITECTURE.md) · [DECISIONS.md](../DECISIONS.md)（`#19`、`#21`、`#22`、`#24`）· [ADR-0004](ADR-0004-open-enterprise-ontology.md) · [ADR-0005](ADR-0005-four-species-extensibility-and-repo-topology.md) · [EXTENSION_STANDARD.md](../EXTENSION_STANDARD.md)
@@ -239,7 +239,7 @@ flowchart LR
 | :---: | :--- | :--- | :--- |
 | **P1** | **剥离 `conversations` 内核协议类型与 Agent Execution Kernel** | 33 个外部生产 Go 文件导入 `internal/modules/conversations`（含 13 个 `toolproviders/*.go`、`compose/tools.go`、`compose/mcp.go`、`clusterbridge/bridge.go`、`bootstrap/daemon.go` & `runtime_helpers.go`） | 将 `ToolDef`/`ToolInvocation`/`ToolResult`/`CitationRef`/`OnlineComputeNode` 迁入 `internal/ext/contracts`；将 `runner*.go`/`pi_runner.go`/`acp_runner.go`/`remote_runner.go`/`compaction.go`（~5,082 LOC）独立为底座 `internal/runtime/agent`；外部生产导入 `modules/conversations` 的文件数从 **33 降至 ≤ 4**（仅剩 `bootstrap` 注册与 `agentrooms`/`workflowexec` 适配）。 |
 | **P2** | **拆解 `aiwiring.Deps` 26 字段 God Struct** | `server/internal/compose/aiwiring/ai_wiring.go:33-64`（26 字段含 `mu` / 25 导出字段，直接硬绑 `ConvStore`/`ConvHub`/`PiRunner`/`RunnerRegistry`/`ProjectsSvc`/`MeetingsSvc` 与 `AttachModules`） | 将可选模块服务指针从 `aiwiring.Deps` 彻底移除，改为运行时从 Cordis `Container` 动态按需 `Lookup`（`ToolRegistry`、`ResolverRegistry`、`ContextPackProvider` 扩展点），`aiwiring.Deps` 仅保留 L1/L2 核心依赖（≤ 10 字段），消除 `aiwiring -> modules/{projects,meetings,agentrooms}` 编译期依赖。 |
-| **P3** | **清零 6 条涉及 8 模块的 L3 API Allowlist 边** | `server/internal/arch_boundary_test.go:424-437`（12 条中占 6 条：`agentrooms<->conversations`、`meetings->{kb,projects,tables}`、`projects->kb`） | 将 `meetings`/`projects` 对 `kb`/`tables`/`projects` 的跨模块调用全部改走 `internal/ext/contracts` 窄接口或 Cordis `Token[T]`；`l3APICrossModuleImportAllowlist` 中该 6 条记录永久删除（总 Allowlist 从 12 降至 ≤ 6）。 |
+| **P3** | **清零 6 条涉及 8 模块的 L3 API Allowlist 边（✅ 已清零）** | `server/internal/arch_boundary_test.go:425`（全仓 12 条 L3 Allowlist 含 8 模块涉及的 6 条均已清零：`l3APICrossModuleImportAllowlist = map[string]bool{}`） | ✅ 已达成：全仓 `l3APICrossModuleImportAllowlist` 已永久归零（12 → 0），所有跨模块调用改走 `internal/ext/contracts` 与 `internal/compose/apibridge`。 |
 | **P4** | **解除 `workflowexec`、`collab`、`daemon.go` 与 `kb.VFSService` 的 4 处反向钩子** | ① `compose/workflowexec/executor.go` 直引 `conversations`/`agentrooms`/`channels`；<br>② `slices_vertical.go:467-503` `sliceCollab` 直调 `apiprojects` 及 3 办公服务；<br>③ `daemon.go:361-450` 硬绑 `channelsSvc` 审批卡与升级通知；<br>④ `slices_vertical.go:552` `vfsSvc.SetCloudAssetFetcher(svc)` | ① `workflowexec` 改调 `internal/runtime/agent` 与 `contracts.ChannelCardPoster`/`AgentProfileProvisioner`；<br>② `sliceCollab` 改调 Cordis `ResolverRegistry` 通用标题与权限接口；<br>③ `UpdateService` 与审批卡改为发射 `CloudEvents`，由 `channels` 订阅解耦；<br>④ `cloudassets` 改为实现 `contracts.CloudAssetFetcher` Token 注入。 |
 | **P5** | **切断前端 3 处跨视图静态/直连耦合** | ① `MobileCaptureSheet.tsx:16` 静态导入 `components/meetings/meeting-utils.ts`；<br>② `SettingsView.tsx` / `SpacesRightCanvas.tsx` 直接写死 `SettingsChannelsTab`/`SpacesCloudTab`/`SpacesConnectorsTab`；<br>③ 确认 `lib/calendar-grid.ts`（771 LOC）归位共享 `lib/` 供 `TablesCalendarView` 独立使用 | ① 将 `formatMsToTimecode` 下沉至 `web/src/lib/human-format.ts`；<br>② 将 Settings/Spaces 子标签页全部统一注册进 `ShellPluginRegistry` 槽位（`settings.tab` / `space.rightPanel`），零硬编码 `import`；<br>③ `web/src/api/{hub,settings}.ts` 与 `lib/api-data.ts` 按模块拆分出独立客户端文件。 |
 | **P6** | **按 DECISIONS #24 迁出 3 路内置通道与 `cloudassets` OAuth 适配器** | `modules/channels/{drivers_builtin,transport_feishu,transport_wecom,transport_email_xoauth2}.go`（2,332 LOC）；`modules/cloudassets/adapter_*.go`（3,295 LOC） | 3 路 IM 通道与云盘 OAuth 驱动迁入 `fdbase/plugins/`，通过 `fdbase-conformance manifest` + `validate_manifests.py` 达标上架 `fdbase/registry`，主仓移除对应内置代码。 |
@@ -282,4 +282,22 @@ sed -n '33,64p' server/internal/compose/aiwiring/ai_wiring.go
 # 3. 复核 docs/openapi.json 各 Tag 路由数与文档合规门禁
 python3 -c 'import json,collections; d=json.load(open("docs/openapi.json")); c=collections.Counter(t for p in d["paths"].values() for m,o in p.items() if m in ("get","post","put","patch","delete") for t in o.get("tags",[])); print({k:c[k] for k in ["Conversations","Meetings","Calendar","Projects","AgentRooms","Channels","CloudAssets","KBConnectors"]})'
 make check-docs
+```
+
+---
+
+## 7. 拍板结论与待追加 `docs/DECISIONS.md` `#27` 标准条目
+
+- **Maintainer 拍板决定（2026-12-25）**：**批准执行方案 B（彻底物理拆仓 · 极净微核）**——主仓收敛为开源企业数据本体与行动基座（保留 `conversations` Agent Execution Kernel 与 `kbconnectors` ACL 镜像协调器），办公套件 4 款插件（`workspace-calendar`、`workspace-meetings`、`workspace-projects`、`workspace-hub-chat`）迁出为独立扩展插件，通道/云盘冗余驱动按 `DECISIONS #24` 迁入 `fdbase/plugins`。
+- **已清偿里程碑与方案 B 地基落地进展**：
+  1. **P3 已全量清零**：全仓 12 条 L3 API 跨模块 Allowlist（含 8 模块涉及的 6 条）已全部归零（`l3APICrossModuleImportAllowlist = map[string]bool{}`，见 [arch_boundary_test.go](../../server/internal/arch_boundary_test.go#L421-L425)）。
+  2. **PG 迁移守卫 `external_owned` 落地**：[schema_guard.go](../../server/internal/storage/schema_guard.go) 与 [migrate.go](../../server/internal/storage/migrate.go) 支持在 `module_schema_migrations` 中以 `ownership='external_owned'` 与 `external_owner_schema` 标记已外迁模块；主仓启动守卫自动跳过已外迁模块的内置版本冲突并跳过其内置迁移，**100% 保留历史业务表，绝不执行 `DROP TABLE`**。
+  3. **零停机存量表接管引擎、管理 API 与 CLI 落地**：[adopt_external.go](../../server/internal/ext/overlay/adopt_external.go) 实现白名单受控、事务锁保护的 `AdoptExternalPluginTables` / `RollbackExternalPluginTables`（支持 `DryRun`、跨 Schema 物理 FK 软化与索引保留、零拷贝 `ALTER TABLE ... SET SCHEMA app_<slug>`、`role_app_<slug>` 最小权限隔离及秒级原路回退），经由 [adopt_external_routes.go](../../server/internal/api/ops/adopt_external_routes.go)（`POST /api/v1/ops/migrations/adopt-external`，要求 `owner`/`admin` + `RequireSessionCookie` + `audit_logs`）与纯 HTTP CLI `fdbase migrate-adopt-external --plugin <slug> [--dry-run] [--rollback]` 统一交付。
+
+### 待合入 `main` 时追加至 `docs/DECISIONS.md` 的 `#27` 标准行
+
+> 为避免并行分支与 `main` 外部 `#26` 条目产生 Append-Only 编号冲突，本分支暂不修改 [DECISIONS.md](../DECISIONS.md)；最终合入 `main` 时由 integrator 直接将下行追加至 `#26` 之后：
+
+```markdown
+| **27** | 2026-12-25 | `Accepted` | **批准 ADR-0006 方案 B（彻底物理拆仓 · 极净微核），建立零停机 PG `SET SCHEMA` 存量表接管地基与 `external_owned` 迁移守卫**：① 拍板将 4 款垂直办公应用套件（`workspace-calendar`、`workspace-meetings`、`workspace-projects`、`workspace-hub-chat` 含 `agentrooms`）物理迁出至独立扩展仓 `github.com/fdbase/workspace-suite`（按 #24 单插件目录组织），将 3 路遗留内置通道驱动与 `cloudassets` OAuth 云盘迁入 `fdbase/plugins`，主仓永久保留 `conversations` Agent Execution Kernel（`agent_runs`）与 `kbconnectors` ACL 镜像协调器；② 全仓 12 条 L3 API 跨模块 Allowlist（P3）已永久归零；③ 在 `storage/schema_guard.go` 与 `migrate.go` 新增 `module_schema_migrations.ownership='external_owned'` 守卫，主仓跳过已外迁模块版本冲突且绝不执行 `DROP TABLE`；④ 落地白名单受控的零停机 PG17 接管引擎（`overlay.AdoptExternalPluginTables` / `RollbackExternalPluginTables`）、审计保护管理端点 `POST /api/v1/ops/migrations/adopt-external` 与纯 HTTP CLI `fdbase migrate-adopt-external`，支持 `DryRun`、跨 Schema FK 软化保索引、秒级 `SET SCHEMA app_<slug>` 迁移、`role_app_<slug>` 最小权限隔离与秒级原路回退。 | 一步到位彻底消除主仓 ~59k Go / ~35k Web 办公全家桶体量与 #24 不对称债务，同时以事务级 `SET SCHEMA` 零拷贝接管与 `external_owned` 守卫彻底消除存量升级丢表风险并保留秒级回退能力。 | [ADR-0006](adr/ADR-0006-workspace-suite-extraction-assessment.md) |
 ```
