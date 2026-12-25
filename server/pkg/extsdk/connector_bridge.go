@@ -30,6 +30,8 @@ type ProjectionQueryFilter struct {
 	ConnectorSlug  string           `json:"connector_slug,omitempty"`
 	SourceTable    string           `json:"source_table,omitempty"`
 	SourcePK       string           `json:"source_pk,omitempty"`
+	AfterSourcePK  string           `json:"after_source_pk,omitempty"` // optional keyset cursor (source_pk > after_source_pk)
+	SkipTotal      bool             `json:"skip_total,omitempty"`      // skip SELECT COUNT(*) for fast keyset pagination
 	IncludeDeleted bool             `json:"include_deleted,omitempty"`
 	Filters        map[string]any   `json:"filters,omitempty"`
 	Limit          int              `json:"limit,omitempty"`

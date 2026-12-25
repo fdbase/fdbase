@@ -165,19 +165,28 @@ func TestAuthCache_InvalidationAndEdgeCases(t *testing.T) {
 	p2.SessionID = "sess-2"
 	c.PutSession(kSess2, p2, now.Add(time.Hour), now, now)
 
-	// Verify deep clone prevents mutating cached principal.
-	gotP, _, _, ok := c.GetSession(kSess1, now)
+	// Verify FreezePrincipal on PutSession isolates cached entry from caller mutations,
+	// and FrozenPrincipal.Clone() yields an isolated mutable copy while GetSession is zero-alloc read-only.
+	inputCopy := clonePrincipal(orig)
+	c.PutSession(kSess1, inputCopy, now.Add(time.Hour), now, now)
+	inputCopy.Scopes[0] = "mutated-input"
+	*inputCopy.User.DepartmentID = "mutated-input-dept"
+	*inputCopy.User.MonthlyBudgetCents = 111
+	inputCopy.Org.Settings[0] = 'Z'
+
+	gotFrozen, _, _, ok := c.GetSessionFrozen(kSess1, now)
 	if !ok {
 		t.Fatalf("expected cache hit for kSess1")
 	}
-	gotP.Scopes[0] = "mutated"
-	*gotP.User.DepartmentID = "mutated-dept"
-	*gotP.User.MonthlyBudgetCents = 999
-	gotP.Org.Settings[0] = 'X'
+	clonedP := gotFrozen.Clone()
+	clonedP.Scopes[0] = "mutated"
+	*clonedP.User.DepartmentID = "mutated-dept"
+	*clonedP.User.MonthlyBudgetCents = 999
+	clonedP.Org.Settings[0] = 'X'
 
 	gotAgain, _, _, ok := c.GetSession(kSess1, now)
 	if !ok || gotAgain.Scopes[0] != "read" || *gotAgain.User.DepartmentID != "dept-1" || *gotAgain.User.MonthlyBudgetCents != 5000 || gotAgain.Org.Settings[0] != '{' {
-		t.Fatalf("clonePrincipal did not isolate cached entry: %+v", gotAgain)
+		t.Fatalf("FrozenPrincipal did not isolate cached entry: %+v", gotAgain)
 	}
 
 	// InvalidateSessionID evicts only sess-1.

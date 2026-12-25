@@ -15,8 +15,13 @@ import (
 )
 
 const (
-	// DefaultMinMaxConns ensures enough connections for River queues + HTTP control plane.
-	DefaultMinMaxConns = 20
+	// DefaultMinMaxConns sizes the primary/pooled pgxpool for 512 MB RAM density while
+	// preserving concurrency for River queues + HTTP control plane.
+	DefaultMinMaxConns = 12
+	// DefaultDirectMaxConns sizes the dedicated session-capable Direct pool (migrations,
+	// CONCURRENTLY indexes, LISTEN/NOTIFY, advisory locks) so split deployments do not
+	// double-allocate full pools (12 + 4 = 16 total vs 20 + 20 = 40).
+	DefaultDirectMaxConns = 4
 	// DefaultPingTimeout bounds health/readiness probes against PostgreSQL.
 	DefaultPingTimeout = 5 * time.Second
 )
@@ -34,9 +39,13 @@ type Config struct {
 	PooledURL string
 	DirectURL string
 
-	// MinMaxConns sets a floor on pgxpool.Config.MaxConns when not explicitly
-	// raised by the DSN's pool_max_conns parameter. Defaults to DefaultMinMaxConns.
+	// MinMaxConns configures pgxpool.Config.MaxConns for PooledURL when the DSN does
+	// not explicitly specify pool_max_conns. Defaults to DefaultMinMaxConns (12).
 	MinMaxConns int32
+
+	// DirectMinMaxConns configures pgxpool.Config.MaxConns for DirectURL (when split)
+	// when the DSN does not explicitly specify pool_max_conns. Defaults to DefaultDirectMaxConns (4).
+	DirectMinMaxConns int32
 }
 
 // ConfigFromEnv loads dual-DSN configuration from standard FDBASE_* variables
@@ -51,9 +60,10 @@ func ConfigFromEnv() Config {
 		os.Getenv("DATABASE_DIRECT_URL"),
 	)
 	return Config{
-		PooledURL:   pooled,
-		DirectURL:   direct,
-		MinMaxConns: DefaultMinMaxConns,
+		PooledURL:         pooled,
+		DirectURL:         direct,
+		MinMaxConns:       DefaultMinMaxConns,
+		DirectMinMaxConns: DefaultDirectMaxConns,
 	}
 }
 
@@ -74,15 +84,19 @@ func NewManager(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, ErrEmptyDSN
 	}
 
-	minMax := cfg.MinMaxConns
-	if minMax <= 0 {
-		minMax = DefaultMinMaxConns
+	pooledMax := cfg.MinMaxConns
+	if pooledMax <= 0 {
+		pooledMax = DefaultMinMaxConns
+	}
+	directMax := cfg.DirectMinMaxConns
+	if directMax <= 0 {
+		directMax = DefaultDirectMaxConns
 	}
 
 	directDSN := strings.TrimSpace(cfg.DirectURL)
 	split := directDSN != "" && directDSN != pooledDSN
 
-	pooledCfg, err := parsePoolConfig(pooledDSN, minMax, split)
+	pooledCfg, err := parsePoolConfig(pooledDSN, pooledMax, split)
 	if err != nil {
 		return nil, fmt.Errorf("db: parse pooled dsn: %w", err)
 	}
@@ -99,7 +113,7 @@ func NewManager(ctx context.Context, cfg Config) (*Manager, error) {
 		}, nil
 	}
 
-	directCfg, err := parsePoolConfig(directDSN, minMax, false)
+	directCfg, err := parsePoolConfig(directDSN, directMax, false)
 	if err != nil {
 		pooled.Close()
 		return nil, fmt.Errorf("db: parse direct dsn: %w", err)
@@ -197,7 +211,7 @@ func (m *Manager) Close() {
 	})
 }
 
-func parsePoolConfig(dsn string, minMaxConns int32, pgbouncerSafe bool) (*pgxpool.Config, error) {
+func parsePoolConfig(dsn string, defaultMaxConns int32, pgbouncerSafe bool) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
@@ -208,8 +222,10 @@ func parsePoolConfig(dsn string, minMaxConns int32, pgbouncerSafe bool) (*pgxpoo
 		// (unnamed prepared statements with client-side describe cache) by default.
 		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
 	}
-	if cfg.MaxConns < minMaxConns {
-		cfg.MaxConns = minMaxConns
+	if !hasExplicitPoolMaxConns(dsn) && defaultMaxConns > 0 {
+		// Override pgxpool's NumCPU-derived default so 512 MB containers on high-core
+		// hosts stay strictly bounded (pooled=12, direct=4) unless pool_max_conns is set.
+		cfg.MaxConns = defaultMaxConns
 	}
 	if cfg.HealthCheckPeriod == 0 {
 		cfg.HealthCheckPeriod = 30 * time.Second
@@ -217,21 +233,30 @@ func parsePoolConfig(dsn string, minMaxConns int32, pgbouncerSafe bool) (*pgxpoo
 	return cfg, nil
 }
 
+func hasExplicitPoolMaxConns(dsn string) bool {
+	return hasDSNParam(dsn, "pool_max_conns")
+}
+
 func hasExplicitQueryExecMode(dsn string) bool {
+	return hasDSNParam(dsn, "default_query_exec_mode")
+}
+
+func hasDSNParam(dsn, param string) bool {
 	trimmed := strings.TrimSpace(dsn)
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
 		if u, err := url.Parse(trimmed); err == nil {
 			for k := range u.Query() {
-				if strings.EqualFold(strings.TrimSpace(k), "default_query_exec_mode") {
+				if strings.EqualFold(strings.TrimSpace(k), param) {
 					return true
 				}
 			}
 		}
 		return false
 	}
+	prefix := strings.ToLower(param) + "="
 	for _, field := range strings.Fields(lower) {
-		if strings.HasPrefix(field, "default_query_exec_mode=") {
+		if strings.HasPrefix(field, prefix) {
 			return true
 		}
 	}

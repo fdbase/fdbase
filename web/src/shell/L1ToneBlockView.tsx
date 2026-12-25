@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 
 import { ToneChartBlock } from "@/shell/tone-blocks-charts";
 import {
@@ -428,6 +428,24 @@ function renderToneNode(
   }
 }
 
+const EMPTY_NODES: ReadonlyArray<ToneIRNode> = Object.freeze([]);
+
+const boundPropertiesCache = new WeakMap<
+  ReadonlyArray<{ readonly properties: Record<string, unknown> }>,
+  ReadonlyArray<Record<string, unknown>>
+>();
+
+function getBoundItemProperties(
+  items: ReadonlyArray<{ readonly properties: Record<string, unknown> }>,
+): ReadonlyArray<Record<string, unknown>> {
+  let cached = boundPropertiesCache.get(items);
+  if (!cached) {
+    cached = items.map((item) => item.properties);
+    boundPropertiesCache.set(items, cached);
+  }
+  return cached;
+}
+
 /**
  * Interactive declarative L1 Tone Blocks IR renderer for `render_tier: "l1_block"` slots.
  * Lazy-loaded by Shell hosts so it adds zero bytes to the Web Shell main bundle.
@@ -444,29 +462,36 @@ export function L1ToneBlockView({
   onApprovalDecision,
   onAction,
 }: L1ToneBlockViewProps) {
-  const nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
+  const nodes = Array.isArray(doc?.nodes) ? doc.nodes : EMPTY_NODES;
   const ontologyRuntime = useToneIROntologyRuntime(nodes, { spaceSlug, locale, onNavigateUri });
+  const bindingsByUri = ontologyRuntime.bindingsByUri;
+  const combinedResolveDataset = useCallback<ToneBlockDatasetResolver>(
+    (source) => {
+      const custom = resolveDataset?.(source);
+      if (Array.isArray(custom)) return custom;
+      const bound = bindingsByUri[source];
+      if (bound?.status === "ready") {
+        return getBoundItemProperties(bound.items);
+      }
+      return undefined;
+    },
+    [bindingsByUri, resolveDataset],
+  );
+  const runtime = useMemo<ToneBlockRuntime>(
+    () => ({
+      locale,
+      isZh: locale.toLowerCase().startsWith("zh"),
+      datasets,
+      resolveDataset: combinedResolveDataset,
+      onSubmitForm,
+      onApprovalDecision,
+      onAction,
+    }),
+    [combinedResolveDataset, datasets, locale, onAction, onApprovalDecision, onSubmitForm],
+  );
   if (!doc || !Array.isArray(doc.nodes)) return null;
   const pageTitle = doc.title || title || "";
   const budget = { count: 0 };
-  const combinedResolveDataset: ToneBlockDatasetResolver = (source) => {
-    const custom = resolveDataset?.(source);
-    if (Array.isArray(custom)) return custom;
-    const bound = ontologyRuntime.bindingsByUri[source];
-    if (bound?.status === "ready") {
-      return bound.items.map((item) => item.properties);
-    }
-    return undefined;
-  };
-  const runtime: ToneBlockRuntime = {
-    locale,
-    isZh: locale.toLowerCase().startsWith("zh"),
-    datasets,
-    resolveDataset: combinedResolveDataset,
-    onSubmitForm,
-    onApprovalDecision,
-    onAction,
-  };
   return (
     <div data-testid="l1-tone-block-view" className={TONE_STYLES.root}>
       {pageTitle ? (

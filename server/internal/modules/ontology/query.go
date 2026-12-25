@@ -2,18 +2,13 @@ package ontology
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
-	"github.com/expr-lang/expr/parser"
-	"github.com/expr-lang/expr/vm"
 
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 	"github.com/fdbase/fdbase/server/pkg/extsdk/policy"
@@ -41,38 +36,38 @@ func (s *Service) QueryObjects(
 	principal extsdk.Principal,
 	in QueryObjectsInput,
 ) (*QueryObjectsResult, error) {
-	rec, err := s.GetSchema(ctx, spaceID, in.Namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, in.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	objDef, ok := findObjectType(&rec.Effective, in.ObjectType)
+	cot, ok := compiled.Objects[in.ObjectType]
 	if !ok {
 		return nil, fmt.Errorf("%w: objectType %q not found in namespace %q", ErrNotFound, in.ObjectType, in.Namespace)
 	}
+	objDef := cot.Def
 
-	if len(in.Aggregates) > 0 {
-		for _, agg := range in.Aggregates {
-			if agg.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, agg.Property) {
-				return nil, fmt.Errorf("%w: cannot aggregate restricted property %q", ErrForbidden, agg.Property)
-			}
+	// Reject aggregations, filters, and sort specs targeting PSP-restricted properties BEFORE touching backing data.
+	for _, agg := range in.Aggregates {
+		if agg.Property != "" && !isPropertyAllowedCompiled(cot, principal, agg.Property) {
+			return nil, fmt.Errorf("%w: cannot aggregate restricted property %q", ErrForbidden, agg.Property)
 		}
 	}
 	for _, flt := range in.Filters {
-		if flt.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, flt.Property) {
+		if flt.Property != "" && !isPropertyAllowedCompiled(cot, principal, flt.Property) {
 			return nil, fmt.Errorf("%w: cannot filter on restricted property %q", ErrForbidden, flt.Property)
 		}
 	}
 	for _, sp := range in.Sort {
-		if sp.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, sp.Property) {
+		if sp.Property != "" && !isPropertyAllowedCompiled(cot, principal, sp.Property) {
 			return nil, fmt.Errorf("%w: cannot sort on restricted property %q", ErrForbidden, sp.Property)
 		}
 	}
 
 	limit, offset := clampQueryPage(in.Limit, in.Offset)
 
-	// Compile OSP + pushable Filters to SQL so DB engines filter/sort/paginate without scanning 50,000 rows into memory.
+	// Compile OSP + pushable Filters to SQL using pre-parsed ASTs, O(1) property maps, and physical table storage awareness.
 	storageInfo := s.inspectNativeTableStorage(ctx, spaceID, objDef)
-	compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, alwaysEmpty, err := compileQueryPushdownWithStorage(objDef, principal, in.Filters, storageInfo)
+	compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, alwaysEmpty, err := compileQueryPushdownCompiled(cot, principal, in.Filters, storageInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -93,25 +88,35 @@ func (s *Service) QueryObjects(
 		}, nil
 	}
 
+	// Pre-compile per-request principal-folded OSP predicate and static PSP plan ONCE.
+	ospPred := compileOSPForRequest(cot, principal)
+	if ospPred.err != nil {
+		return nil, ospPred.err
+	}
+	pspPlan := compilePSPPlan(cot, principal)
+
 	// Fast-path: single-query SQL pushdown of Filter + Sort + Limit + Offset when no aggregations
 	// or unpushable formula/default filters/sorts require full materialization.
-	if len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecs(objDef, in.Sort) {
-		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, principal, in.Namespace, objDef, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset); pErr != nil {
+	if len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) {
+		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset); pErr != nil {
 			return nil, pErr
 		} else if handled {
 			return res, nil
 		}
 	}
 
-	rawRows, err := s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, &rec.Effective, objDef, compiledOSP, pushedFilters, filterSQL, filterArgs)
+	rawRows, err := s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, in.Namespace, cot, ospPred, compiledOSP, pushedFilters, filterSQL, filterArgs)
 	if err != nil {
 		return nil, err
 	}
 
-	filtered := make([]authorizedRow, 0, len(rawRows))
-	for _, row := range rawRows {
-		if matchesAllFilters(row.props, in.Filters) {
-			filtered = append(filtered, row)
+	filtered := rawRows
+	if len(in.Filters) > 0 {
+		filtered = make([]authorizedRow, 0, len(rawRows))
+		for _, row := range rawRows {
+			if matchesAllFilters(row.props, in.Filters) {
+				filtered = append(filtered, row)
+			}
 		}
 	}
 
@@ -135,7 +140,7 @@ func (s *Service) QueryObjects(
 
 	items := make([]ObjectInstance, 0, len(page))
 	for _, row := range page {
-		items = append(items, buildObjectInstance(spaceSlug, in.Namespace, objDef, principal, row))
+		items = append(items, buildObjectInstanceWithPlan(spaceSlug, in.Namespace, objDef, &pspPlan, row, true))
 	}
 
 	return &QueryObjectsResult{
@@ -158,358 +163,21 @@ func (s *Service) GetObject(
 	principal extsdk.Principal,
 	namespace, objectType, objectID string,
 ) (*ObjectInstance, error) {
-	rec, err := s.GetSchema(ctx, spaceID, namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, namespace)
 	if err != nil {
 		return nil, err
 	}
-	objDef, ok := findObjectType(&rec.Effective, objectType)
+	cot, ok := compiled.Objects[objectType]
 	if !ok {
 		return nil, fmt.Errorf("%w: objectType %q not found in namespace %q", ErrNotFound, objectType, namespace)
 	}
-	row, err := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, namespace, objDef, objectID)
+	row, err := s.fetchSingleAuthorizedRowCompiled(ctx, spaceID, spaceSlug, principal, namespace, cot, objectID)
 	if err != nil {
 		return nil, err
 	}
-	inst := buildObjectInstance(spaceSlug, namespace, objDef, principal, *row)
+	pspPlan := compilePSPPlan(cot, principal)
+	inst := buildObjectInstanceWithPlan(spaceSlug, namespace, cot.Def, &pspPlan, *row, true)
 	return &inst, nil
-}
-
-// QueryInterface executes a polymorphic semantic query fanned out concurrently across every
-// ObjectType implementing in.Interface (covering native_table, vfs_asset, external_projection,
-// and wire_provider backing sources). Each source independently enforces OSP row filtering and
-// PSP property masking BEFORE projecting properties onto the Interface contract and applying
-// unified sorting, aggregations, and pagination.
-func (s *Service) QueryInterface(
-	ctx context.Context,
-	spaceID, spaceSlug string,
-	principal extsdk.Principal,
-	in QueryInterfaceInput,
-) (*QueryInterfaceResult, error) {
-	ifaceID := strings.TrimSpace(in.Interface)
-	if ifaceID == "" {
-		return nil, fmt.Errorf("%w: interface is required", ErrInvalidInput)
-	}
-
-	type fanoutTarget struct {
-		schema   *extsdk.OntologySchema
-		ifaceDef extsdk.InterfaceDef
-		objDef   extsdk.ObjectTypeDef
-	}
-
-	var targets []fanoutTarget
-	allowedIfaceProps := make(map[string]struct{})
-	ns := strings.TrimSpace(in.Namespace)
-	if ns != "" {
-		rec, err := s.GetSchema(ctx, spaceID, ns)
-		if err != nil {
-			return nil, err
-		}
-		ifaceDef, ok := findInterface(&rec.Effective, ifaceID)
-		if !ok {
-			return nil, fmt.Errorf("%w: interface %q not found in namespace %q", ErrNotFound, ifaceID, ns)
-		}
-		for _, p := range ifaceDef.Properties {
-			allowedIfaceProps[p] = struct{}{}
-		}
-		for _, objDef := range rec.Effective.ObjectTypes {
-			if objectImplementsInterface(objDef, ifaceDef.ID) {
-				targets = append(targets, fanoutTarget{
-					schema:   &rec.Effective,
-					ifaceDef: ifaceDef,
-					objDef:   objDef,
-				})
-			}
-		}
-	} else {
-		schemas, err := s.ListSchemas(ctx, spaceID)
-		if err != nil {
-			return nil, err
-		}
-		for i := range schemas {
-			eff := schemas[i].Effective
-			ifaceDef, ok := findInterface(&eff, ifaceID)
-			if !ok {
-				continue
-			}
-			for _, p := range ifaceDef.Properties {
-				allowedIfaceProps[p] = struct{}{}
-			}
-			for _, objDef := range eff.ObjectTypes {
-				if objectImplementsInterface(objDef, ifaceDef.ID) {
-					schemaCopy := eff
-					targets = append(targets, fanoutTarget{
-						schema:   &schemaCopy,
-						ifaceDef: ifaceDef,
-						objDef:   objDef,
-					})
-				}
-			}
-		}
-		if len(allowedIfaceProps) == 0 {
-			return &QueryInterfaceResult{
-				Namespace:   ns,
-				Interface:   ifaceID,
-				ObjectTypes: []string{},
-				Items:       []ObjectInstance{},
-				Total:       0,
-				HasMore:     false,
-			}, nil
-		}
-	}
-
-	// Validate query predicates/sorts/aggregates against declared Interface properties.
-	for _, flt := range in.Filters {
-		if flt.Property != "" {
-			if _, ok := allowedIfaceProps[flt.Property]; !ok {
-				return nil, fmt.Errorf("%w: filter property %q is not declared on interface %q", ErrInvalidInput, flt.Property, ifaceID)
-			}
-		}
-	}
-	for _, sp := range in.Sort {
-		if sp.Property != "" {
-			if _, ok := allowedIfaceProps[sp.Property]; !ok {
-				return nil, fmt.Errorf("%w: sort property %q is not declared on interface %q", ErrInvalidInput, sp.Property, ifaceID)
-			}
-		}
-	}
-	for _, agg := range in.Aggregates {
-		if agg.Property != "" {
-			if _, ok := allowedIfaceProps[agg.Property]; !ok {
-				return nil, fmt.Errorf("%w: aggregate property %q is not declared on interface %q", ErrInvalidInput, agg.Property, ifaceID)
-			}
-		}
-	}
-
-	limit, offset := clampQueryPage(in.Limit, in.Offset)
-
-	objTypeIDs := make([]string, 0, len(targets))
-	for _, t := range targets {
-		objTypeIDs = append(objTypeIDs, t.objDef.ID)
-	}
-	sort.Strings(objTypeIDs)
-
-	if len(targets) == 0 {
-		var aggs map[string]any
-		if len(in.Aggregates) > 0 {
-			aggs = computeAggregations(nil, in.Aggregates)
-		}
-		return &QueryInterfaceResult{
-			Namespace:    ns,
-			Interface:    ifaceID,
-			ObjectTypes:  objTypeIDs,
-			Items:        []ObjectInstance{},
-			Total:        0,
-			HasMore:      false,
-			Aggregations: aggs,
-		}, nil
-	}
-
-	type projectedEntry struct {
-		inst ObjectInstance
-		row  authorizedRow
-	}
-	type sourceResult struct {
-		objID   string
-		entries []projectedEntry
-		err     error
-	}
-
-	runSource := func(t fanoutTarget) sourceResult {
-		// Pre-query PSP check: reject filtering, sorting, or aggregating on any PSP-restricted mapped property.
-		for _, agg := range in.Aggregates {
-			if agg.Property != "" {
-				mapped := resolveInterfacePropKey(t.objDef, t.ifaceDef.ID, agg.Property)
-				if !IsPropertyAllowedForPrincipal(t.objDef, principal, nil, mapped) {
-					return sourceResult{objID: t.objDef.ID, err: fmt.Errorf("%w: cannot aggregate restricted property %q on %q", ErrForbidden, agg.Property, t.objDef.ID)}
-				}
-			}
-		}
-		translatedFilters := make([]FilterClause, 0, len(in.Filters))
-		for _, flt := range in.Filters {
-			mapped := resolveInterfacePropKey(t.objDef, t.ifaceDef.ID, flt.Property)
-			if flt.Property != "" && !IsPropertyAllowedForPrincipal(t.objDef, principal, nil, mapped) {
-				return sourceResult{objID: t.objDef.ID, err: fmt.Errorf("%w: cannot filter on restricted property %q on %q", ErrForbidden, flt.Property, t.objDef.ID)}
-			}
-			translatedFilters = append(translatedFilters, FilterClause{
-				Property: mapped,
-				Op:       flt.Op,
-				Value:    flt.Value,
-			})
-		}
-		for _, sp := range in.Sort {
-			if sp.Property != "" {
-				mapped := resolveInterfacePropKey(t.objDef, t.ifaceDef.ID, sp.Property)
-				if !IsPropertyAllowedForPrincipal(t.objDef, principal, nil, mapped) {
-					return sourceResult{objID: t.objDef.ID, err: fmt.Errorf("%w: cannot sort on restricted property %q on %q", ErrForbidden, sp.Property, t.objDef.ID)}
-				}
-			}
-		}
-
-		storageInfo := s.inspectNativeTableStorage(ctx, spaceID, t.objDef)
-		compiledOSP, filterSQL, filterArgs, pushedFilters, _, alwaysEmpty, err := compileQueryPushdownWithStorage(t.objDef, principal, translatedFilters, storageInfo)
-		if err != nil {
-			return sourceResult{objID: t.objDef.ID, err: err}
-		}
-		if alwaysEmpty {
-			return sourceResult{objID: t.objDef.ID}
-		}
-		rawRows, err := s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, t.schema, t.objDef, compiledOSP, pushedFilters, filterSQL, filterArgs)
-		if err != nil {
-			return sourceResult{objID: t.objDef.ID, err: err}
-		}
-
-		entries := make([]projectedEntry, 0, len(rawRows))
-		for _, row := range rawRows {
-			if !matchesAllFilters(row.props, translatedFilters) {
-				continue
-			}
-			// Build full ObjectInstance (applies deterministic PSP masking per source ObjectType).
-			inst := buildObjectInstance(spaceSlug, t.schema.Namespace, t.objDef, principal, row)
-			// Project strictly onto the Interface's declared property contract using masked values.
-			ifaceProps := make(map[string]any, len(t.ifaceDef.Properties))
-			for _, ifaceProp := range t.ifaceDef.Properties {
-				mapped := resolveInterfacePropKey(t.objDef, t.ifaceDef.ID, ifaceProp)
-				if val, exists := inst.Properties[mapped]; exists {
-					ifaceProps[ifaceProp] = val
-				}
-			}
-			inst.Properties = ifaceProps
-			entries = append(entries, projectedEntry{
-				inst: inst,
-				row: authorizedRow{
-					id:         inst.Namespace + ":" + inst.ObjectType + ":" + inst.ID,
-					backingURI: inst.BackingURI,
-					props:      ifaceProps,
-					lineage:    inst.Lineage,
-					updatedAt:  inst.UpdatedAt,
-				},
-			})
-		}
-		return sourceResult{objID: t.objDef.ID, entries: entries}
-	}
-
-	results := make([]sourceResult, len(targets))
-	if len(targets) == 1 {
-		results[0] = runSource(targets[0])
-	} else {
-		var wg sync.WaitGroup
-		for i, t := range targets {
-			wg.Add(1)
-			go func(idx int, tgt fanoutTarget) {
-				defer wg.Done()
-				results[idx] = runSource(tgt)
-			}(i, t)
-		}
-		wg.Wait()
-	}
-
-	var (
-		merged        []projectedEntry
-		partialErrors map[string]string
-		firstErr      error
-		successCount  int
-	)
-	for _, r := range results {
-		if r.err != nil {
-			// Security/policy violations are always fail-closed across the entire fan-out.
-			if errors.Is(r.err, ErrForbidden) || errors.Is(r.err, ErrPolicyViolation) {
-				return nil, r.err
-			}
-			if firstErr == nil {
-				firstErr = r.err
-			}
-			if partialErrors == nil {
-				partialErrors = make(map[string]string)
-			}
-			partialErrors[r.objID] = r.err.Error()
-			continue
-		}
-		successCount++
-		merged = append(merged, r.entries...)
-	}
-	if successCount == 0 && firstErr != nil {
-		return nil, firstErr
-	}
-
-	var aggs map[string]any
-	if len(in.Aggregates) > 0 {
-		aggRows := make([]authorizedRow, len(merged))
-		for i, m := range merged {
-			aggRows[i] = m.row
-		}
-		aggs = computeAggregations(aggRows, in.Aggregates)
-	}
-
-	// Unified deterministic sort across all fan-out sources.
-	sort.SliceStable(merged, func(i, j int) bool {
-		for _, sp := range in.Sort {
-			cmp, ok := policyCompareOrdered(merged[i].inst.Properties[sp.Property], merged[j].inst.Properties[sp.Property])
-			if !ok || cmp == 0 {
-				continue
-			}
-			if sp.Desc {
-				return cmp > 0
-			}
-			return cmp < 0
-		}
-		if merged[i].inst.Namespace != merged[j].inst.Namespace {
-			return merged[i].inst.Namespace < merged[j].inst.Namespace
-		}
-		if merged[i].inst.ObjectType != merged[j].inst.ObjectType {
-			return merged[i].inst.ObjectType < merged[j].inst.ObjectType
-		}
-		return merged[i].inst.ID < merged[j].inst.ID
-	})
-
-	total, end := sliceBounds(len(merged), &offset, limit)
-	page := merged[offset:end]
-	items := make([]ObjectInstance, 0, len(page))
-	for _, p := range page {
-		items = append(items, p.inst)
-	}
-
-	return &QueryInterfaceResult{
-		Namespace:     ns,
-		Interface:     ifaceID,
-		ObjectTypes:   objTypeIDs,
-		Items:         items,
-		Total:         total,
-		HasMore:       end < total,
-		Aggregations:  aggs,
-		PartialErrors: partialErrors,
-	}, nil
-}
-
-func findInterface(schema *extsdk.OntologySchema, id string) (extsdk.InterfaceDef, bool) {
-	if schema == nil {
-		return extsdk.InterfaceDef{}, false
-	}
-	for _, iface := range schema.Interfaces {
-		if iface.ID == id {
-			return iface, true
-		}
-	}
-	return extsdk.InterfaceDef{}, false
-}
-
-func objectImplementsInterface(obj extsdk.ObjectTypeDef, ifaceID string) bool {
-	for _, impl := range obj.Implements {
-		if impl == ifaceID {
-			return true
-		}
-	}
-	return false
-}
-
-func resolveInterfacePropKey(obj extsdk.ObjectTypeDef, ifaceID, ifaceProp string) string {
-	if obj.InterfaceMappings != nil {
-		if m, ok := obj.InterfaceMappings[ifaceID]; ok {
-			if mapped, exists := m[ifaceProp]; exists && strings.TrimSpace(mapped) != "" {
-				return mapped
-			}
-		}
-	}
-	return ifaceProp
 }
 
 // TraverseLinks executes 1-hop or multi-hop typed LinkType traversal across backing sources
@@ -520,7 +188,7 @@ func (s *Service) TraverseLinks(
 	principal extsdk.Principal,
 	in TraverseLinksInput,
 ) (*TraverseLinksResult, error) {
-	rec, err := s.GetSchema(ctx, spaceID, in.Namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, in.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -535,10 +203,11 @@ func (s *Service) TraverseLinks(
 		return nil, fmt.Errorf("%w: link_path depth %d exceeds max %d", ErrInvalidInput, len(linkPath), maxTraverseDepth)
 	}
 
-	// Validate the entire hop chain against schema before touching any backing data.
+	// Validate the entire hop chain against compiled schema before touching any backing data.
 	hops := make([]extsdk.LinkTypeDef, 0, len(linkPath))
+	hopTargets := make([]*CompiledObjectType, 0, len(linkPath))
 	for i, ltID := range linkPath {
-		lt, ok := findLinkType(&rec.Effective, ltID)
+		lt, ok := compiled.Links[ltID]
 		if !ok {
 			return nil, fmt.Errorf("%w: linkType %q not found in namespace %q", ErrNotFound, ltID, in.Namespace)
 		}
@@ -546,16 +215,29 @@ func (s *Service) TraverseLinks(
 			return nil, fmt.Errorf("%w: discontinuous link_path: %q ends at %q but %q starts at %q",
 				ErrInvalidInput, hops[i-1].ID, hops[i-1].To, lt.ID, lt.From)
 		}
+		toObj, ok := compiled.Objects[lt.To]
+		if !ok {
+			return nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, lt.To)
+		}
+		storageKind := lt.Storage
+		if storageKind == "" {
+			storageKind = extsdk.LinkStorageJoin
+		}
+		if storageKind == extsdk.LinkStorageJoin && lt.Join == nil {
+			return nil, fmt.Errorf("%w: join linkType %q missing join predicate", ErrInvalidInput, lt.ID)
+		}
 		hops = append(hops, lt)
+		hopTargets = append(hopTargets, toObj)
 	}
 
-	firstObj, ok := findObjectType(&rec.Effective, hops[0].From)
+	firstObj, ok := compiled.Objects[hops[0].From]
 	if !ok {
 		return nil, fmt.Errorf("%w: source objectType %q not found", ErrNotFound, hops[0].From)
 	}
+	finalObj := hopTargets[len(hopTargets)-1]
 
 	// Load & OSP-filter starting objects.
-	allStart, err := s.fetchAuthorizedRows(ctx, spaceID, spaceSlug, principal, &rec.Effective, firstObj)
+	allStart, err := s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, in.Namespace, firstObj)
 	if err != nil {
 		return nil, err
 	}
@@ -565,6 +247,7 @@ func (s *Service) TraverseLinks(
 		for _, id := range in.FromIDs {
 			wantIDs[id] = struct{}{}
 		}
+		currentRows = make([]authorizedRow, 0, len(in.FromIDs))
 		for _, r := range allStart {
 			if _, ok := wantIDs[r.id]; ok {
 				currentRows = append(currentRows, r)
@@ -575,18 +258,14 @@ func (s *Service) TraverseLinks(
 	}
 
 	var allEdges []LinkEdge
-	curObjDef := firstObj
+	curObj := firstObj
 
-	for _, hop := range hops {
-		toObj, ok := findObjectType(&rec.Effective, hop.To)
-		if !ok {
-			return nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, hop.To)
+	for hopIdx, hop := range hops {
+		// Short-circuit immediately when frontier is empty: zero unnecessary DB scans or map builds.
+		if len(currentRows) == 0 {
+			break
 		}
-		targetRows, err := s.fetchAuthorizedRows(ctx, spaceID, spaceSlug, principal, &rec.Effective, toObj)
-		if err != nil {
-			return nil, err
-		}
-
+		toObj := hopTargets[hopIdx]
 		nextMap := make(map[string]authorizedRow)
 		var nextOrder []string
 
@@ -598,7 +277,7 @@ func (s *Service) TraverseLinks(
 		appendEdge := func(fromID, fromURI string, tr authorizedRow) {
 			allEdges = append(allEdges, LinkEdge{
 				LinkType: hop.ID, FromID: fromID, FromURI: fromURI,
-				ToID: tr.id, ToURI: FormatObjectURI(spaceSlug, in.Namespace, toObj.ID, tr.id),
+				ToID: tr.id, ToURI: FormatObjectURI(spaceSlug, in.Namespace, toObj.Def.ID, tr.id),
 			})
 			if _, seen := nextMap[tr.id]; !seen {
 				nextMap[tr.id] = tr
@@ -608,14 +287,41 @@ func (s *Service) TraverseLinks(
 
 		switch storageKind {
 		case extsdk.LinkStorageJoin:
-			if hop.Join == nil {
-				return nil, fmt.Errorf("%w: join linkType %q missing join predicate", ErrInvalidInput, hop.ID)
+			// Collect only the join key values present on the active frontier BEFORE touching target backing.
+			wantKeys := make(map[string]struct{}, len(currentRows))
+			var wantKeyList []string
+			for _, fr := range currentRows {
+				if fv, exists := fr.props[hop.Join.FromProperty]; exists && fv != nil {
+					k := fastStringVal(fv)
+					if _, dup := wantKeys[k]; !dup {
+						wantKeys[k] = struct{}{}
+						wantKeyList = append(wantKeyList, k)
+					}
+				}
 			}
-			targetByJoinVal := make(map[string][]authorizedRow, len(targetRows))
+			if len(wantKeys) == 0 {
+				currentRows = nil
+				curObj = toObj
+				break
+			}
+
+			var joinFilters []FilterClause
+			if len(wantKeyList) <= 500 && canPushJoinInFilter(toObj, hop.Join.ToProperty) {
+				joinFilters = []FilterClause{{Property: hop.Join.ToProperty, Op: "in", Value: wantKeyList}}
+			}
+			targetRows, err := s.fetchAuthorizedRowsWithOptionalFilters(ctx, spaceID, spaceSlug, principal, in.Namespace, toObj, joinFilters)
+			if err != nil {
+				return nil, err
+			}
+
+			// Index ONLY target rows whose join key is actually needed by currentRows.
+			targetByJoinVal := make(map[string][]authorizedRow, len(wantKeys))
 			for _, tr := range targetRows {
 				if v, exists := tr.props[hop.Join.ToProperty]; exists && v != nil {
-					key := fmt.Sprint(v)
-					targetByJoinVal[key] = append(targetByJoinVal[key], tr)
+					key := fastStringVal(v)
+					if _, needed := wantKeys[key]; needed {
+						targetByJoinVal[key] = append(targetByJoinVal[key], tr)
+					}
 				}
 			}
 			for _, fr := range currentRows {
@@ -623,8 +329,12 @@ func (s *Service) TraverseLinks(
 				if !exists || fv == nil {
 					continue
 				}
-				fromURI := FormatObjectURI(spaceSlug, in.Namespace, curObjDef.ID, fr.id)
-				for _, tr := range targetByJoinVal[fmt.Sprint(fv)] {
+				matches := targetByJoinVal[fastStringVal(fv)]
+				if len(matches) == 0 {
+					continue
+				}
+				fromURI := FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, fr.id)
+				for _, tr := range matches {
 					appendEdge(fr.id, fromURI, tr)
 				}
 			}
@@ -634,34 +344,24 @@ func (s *Service) TraverseLinks(
 			for _, fr := range currentRows {
 				fromIDs = append(fromIDs, fr.id)
 			}
-			links, err := s.listLinkTableTargets(ctx, spaceID, in.Namespace, hop.ID, fromIDs)
+			// Query covering index on ontology_links + optional collab links BEFORE scanning target backing.
+			pairs, err := s.listLinkTableTargetPairs(ctx, spaceID, in.Namespace, hop.ID, fromIDs)
 			if err != nil {
 				return nil, err
 			}
+			wantTargetIDs := make(map[string]struct{}, len(pairs))
+			for _, p := range pairs {
+				wantTargetIDs[p.toID] = struct{}{}
+			}
+
 			_, _, _, collabLinks, _ := s.getBackends()
-			targetByID := make(map[string]authorizedRow, len(targetRows))
-			for _, tr := range targetRows {
-				targetByID[tr.id] = tr
-			}
-			seenEdge := make(map[string]struct{})
-			for _, l := range links {
-				tr, ok := targetByID[l.ToObjectID]
-				if !ok {
-					continue
-				}
-				ek := l.FromObjectID + "->" + l.ToObjectID
-				if _, dup := seenEdge[ek]; dup {
-					continue
-				}
-				seenEdge[ek] = struct{}{}
-				appendEdge(l.FromObjectID, FormatObjectURI(spaceSlug, in.Namespace, curObjDef.ID, l.FromObjectID), tr)
-			}
-			if collabLinks != nil && len(currentRows) > 0 {
-				fromURIs := make([]string, len(currentRows))
+			var fromURIs []string
+			var linkedByFrom map[string][]string
+			if collabLinks != nil {
+				fromURIs = make([]string, len(currentRows))
 				for i, fr := range currentRows {
-					fromURIs[i] = FormatObjectURI(spaceSlug, in.Namespace, curObjDef.ID, fr.id)
+					fromURIs[i] = FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, fr.id)
 				}
-				var linkedByFrom map[string][]string
 				if batchCollab, ok := collabLinks.(BatchCollabLinkBackend); ok {
 					linkedByFrom, err = batchCollab.ListLinkedURIsBatch(ctx, spaceID, fromURIs, hop.ID)
 					if err != nil {
@@ -677,11 +377,67 @@ func (s *Service) TraverseLinks(
 						linkedByFrom[fromURI] = uris
 					}
 				}
+				for _, uris := range linkedByFrom {
+					for _, rawTo := range uris {
+						parsed, pErr := extsdk.ParseURI(rawTo)
+						if pErr != nil || parsed.Provider != ModuleSlug || parsed.Kind != toObj.Def.ID {
+							continue
+						}
+						if _, toID, pErr := ParseObjectResourceID(parsed.ResourceID); pErr == nil {
+							wantTargetIDs[toID] = struct{}{}
+						}
+					}
+				}
+			}
+
+			// Zero links out of frontier -> skip fetching target backing completely!
+			if len(wantTargetIDs) == 0 {
+				currentRows = nil
+				curObj = toObj
+				break
+			}
+
+			targetRows, err := s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, in.Namespace, toObj)
+			if err != nil {
+				return nil, err
+			}
+
+			// Index ONLY target rows referenced by discovered links.
+			targetByID := make(map[string]authorizedRow, len(wantTargetIDs))
+			for _, tr := range targetRows {
+				if _, needed := wantTargetIDs[tr.id]; needed {
+					targetByID[tr.id] = tr
+				}
+			}
+			seenEdge := make(map[string]struct{}, len(pairs))
+			for _, l := range pairs {
+				tr, ok := targetByID[l.toID]
+				if !ok {
+					continue // Target filtered out by OSP or missing.
+				}
+				ek := l.fromID + "->" + l.toID
+				if _, dup := seenEdge[ek]; dup {
+					continue
+				}
+				seenEdge[ek] = struct{}{}
+				allEdges = append(allEdges, LinkEdge{
+					LinkType: hop.ID,
+					FromID:   l.fromID,
+					FromURI:  FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, l.fromID),
+					ToID:     tr.id,
+					ToURI:    FormatObjectURI(spaceSlug, in.Namespace, toObj.Def.ID, tr.id),
+				})
+				if _, seen := nextMap[tr.id]; !seen {
+					nextMap[tr.id] = tr
+					nextOrder = append(nextOrder, tr.id)
+				}
+			}
+			if len(linkedByFrom) > 0 {
 				for i, fr := range currentRows {
 					fromURI := fromURIs[i]
 					for _, rawTo := range linkedByFrom[fromURI] {
 						parsed, pErr := extsdk.ParseURI(rawTo)
-						if pErr != nil || parsed.Provider != ModuleSlug || parsed.Kind != toObj.ID {
+						if pErr != nil || parsed.Provider != ModuleSlug || parsed.Kind != toObj.Def.ID {
 							continue
 						}
 						_, toID, pErr := ParseObjectResourceID(parsed.ResourceID)
@@ -708,7 +464,7 @@ func (s *Service) TraverseLinks(
 			nextRows = append(nextRows, nextMap[id])
 		}
 		currentRows = nextRows
-		curObjDef = toObj
+		curObj = toObj
 	}
 
 	limit, _ := clampQueryPage(in.Limit, 0)
@@ -716,9 +472,10 @@ func (s *Service) TraverseLinks(
 		currentRows = currentRows[:limit]
 	}
 
+	pspPlan := compilePSPPlan(finalObj, principal)
 	items := make([]ObjectInstance, 0, len(currentRows))
 	for _, r := range currentRows {
-		items = append(items, buildObjectInstance(spaceSlug, in.Namespace, curObjDef, principal, r))
+		items = append(items, buildObjectInstanceWithPlan(spaceSlug, in.Namespace, finalObj.Def, &pspPlan, r, true))
 	}
 	if allEdges == nil {
 		allEdges = []LinkEdge{}
@@ -727,8 +484,8 @@ func (s *Service) TraverseLinks(
 	return &TraverseLinksResult{
 		Namespace:      in.Namespace,
 		LinkPath:       linkPath,
-		FromObjectType: firstObj.ID,
-		ToObjectType:   curObjDef.ID,
+		FromObjectType: firstObj.Def.ID,
+		ToObjectType:   finalObj.Def.ID,
 		Items:          items,
 		Edges:          allEdges,
 	}, nil
@@ -808,29 +565,29 @@ func (s *Service) inspectNativeTableStorage(ctx context.Context, spaceID string,
 	return nil
 }
 
-func compileQueryPushdown(
-	objDef extsdk.ObjectTypeDef,
-	principal extsdk.Principal,
-	filters []FilterClause,
-) (compiledOSP CompiledOSPSQL, filterSQL string, filterArgs []any, pushedFilters []FilterClause, remainingFilters []FilterClause, alwaysEmpty bool, err error) {
-	return compileQueryPushdownWithStorage(objDef, principal, filters, nil)
-}
-
 func compileQueryPushdownWithStorage(
 	objDef extsdk.ObjectTypeDef,
 	principal extsdk.Principal,
 	filters []FilterClause,
 	storageInfo *TableStorageInfo,
 ) (compiledOSP CompiledOSPSQL, filterSQL string, filterArgs []any, pushedFilters []FilterClause, remainingFilters []FilterClause, alwaysEmpty bool, err error) {
-	allowedProps := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
-	fieldTypes := make(map[string]string, len(objDef.Properties))
-	for _, p := range objDef.Properties {
-		allowedProps[p.Key] = p
-		fieldTypes[p.Key] = string(p.Type)
-	}
+	return compileQueryPushdownCompiled(compileObjectType(objDef), principal, filters, storageInfo)
+}
+
+func compileQueryPushdownCompiled(
+	cot *CompiledObjectType,
+	principal extsdk.Principal,
+	filters []FilterClause,
+	storageInfo *TableStorageInfo,
+) (compiledOSP CompiledOSPSQL, filterSQL string, filterArgs []any, pushedFilters []FilterClause, remainingFilters []FilterClause, alwaysEmpty bool, err error) {
+	objDef := cot.Def
 	isPhysical := objDef.Backing.Kind == extsdk.BackingKindNativeTable &&
 		storageInfo != nil && strings.EqualFold(strings.TrimSpace(storageInfo.StorageTier), "physical")
 	if isPhysical {
+		fieldTypes := make(map[string]string, len(objDef.Properties)+len(storageInfo.FieldTypes))
+		for _, p := range objDef.Properties {
+			fieldTypes[p.Key] = string(p.Type)
+		}
 		for k, ft := range storageInfo.FieldTypes {
 			if ft != "" {
 				fieldTypes[k] = ft
@@ -865,13 +622,15 @@ func compileQueryPushdownWithStorage(
 		}
 		return compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, false, nil
 	}
-
 	col := "data"
 	if objDef.Backing.Kind == extsdk.BackingKindExternalProjection {
 		col = "payload_jsonb"
 	}
-	if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-		compiledOSP, err = CompileOSPSQL(objDef.Policies.RowFilter, principal, allowedProps, col, 1)
+	if cot.HasOSP {
+		if cot.RowFilterErr != nil {
+			return CompiledOSPSQL{}, "", nil, nil, nil, false, cot.RowFilterErr
+		}
+		compiledOSP, err = compileOSPSQLFromAST(cot.RowFilterAST, principal, cot.PropsByKey, col, 1)
 		if err != nil {
 			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
 		}
@@ -881,7 +640,7 @@ func compileQueryPushdownWithStorage(
 	}
 	if len(filters) > 0 && (objDef.Backing.Kind == extsdk.BackingKindNativeTable || objDef.Backing.Kind == extsdk.BackingKindExternalProjection) {
 		var filterAlwaysFalse bool
-		filterSQL, filterArgs, pushedFilters, remainingFilters, filterAlwaysFalse, err = CompileFiltersSQL(filters, objDef, col, 1)
+		filterSQL, filterArgs, pushedFilters, remainingFilters, filterAlwaysFalse, err = compileFiltersSQLWithProps(filters, cot.PropsByKey, col, 1)
 		if err != nil {
 			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
 		}
@@ -965,16 +724,12 @@ func compilePhysicalFiltersSQL(
 	return "(" + strings.Join(clauses, " AND ") + ")", argsOut, pushed, remaining, false, nil
 }
 
-func canPushdownSortSpecs(objDef extsdk.ObjectTypeDef, sorts []SortSpec) bool {
+func canPushdownSortSpecsCompiled(cot *CompiledObjectType, sorts []SortSpec) bool {
 	if len(sorts) == 0 {
 		return true
 	}
-	propByKey := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
-	for _, pd := range objDef.Properties {
-		propByKey[pd.Key] = pd
-	}
 	for _, sp := range sorts {
-		pd, ok := propByKey[sp.Property]
+		pd, ok := cot.PropsByKey[sp.Property]
 		if !ok || pd.Type == extsdk.PropTypeFormula || pd.Default != nil || !extsdk.IsValidOntologyIdent(sp.Property) {
 			return false
 		}
@@ -985,23 +740,45 @@ func canPushdownSortSpecs(objDef extsdk.ObjectTypeDef, sorts []SortSpec) bool {
 	return true
 }
 
-func numericPropertyMap(objDef extsdk.ObjectTypeDef) map[string]bool {
-	out := make(map[string]bool)
-	for _, pd := range objDef.Properties {
-		switch pd.Type {
-		case extsdk.PropTypeNumber, extsdk.PropTypeInteger, extsdk.PropTypeCurrency, extsdk.PropTypePercent:
-			out[pd.Key] = true
-		}
+func canPushJoinInFilter(cot *CompiledObjectType, prop string) bool {
+	if cot == nil {
+		return false
 	}
-	return out
+	if cot.Def.Backing.Kind != extsdk.BackingKindNativeTable && cot.Def.Backing.Kind != extsdk.BackingKindExternalProjection {
+		return false
+	}
+	if cot.Def.PrimaryKey != "" && prop == cot.Def.PrimaryKey &&
+		!(prop == "source_pk" && cot.Def.Backing.Kind == extsdk.BackingKindExternalProjection) {
+		// PrimaryKey may live only in BackingRecord.ID (table_records.id / source_pk) and be
+		// backfilled in normalizeObjectPropertiesCompiled, not inside JSONB data/payload_jsonb.
+		return false
+	}
+	pd, ok := cot.PropsByKey[prop]
+	if !ok || pd.Default != nil || prop == "_record_id" || !extsdk.IsValidOntologyIdent(prop) {
+		return false
+	}
+	switch pd.Type {
+	case extsdk.PropTypeText, extsdk.PropTypeSingleSelect, extsdk.PropTypeObjectRef, extsdk.PropTypeURI:
+		return true
+	default:
+		return false
+	}
+}
+
+func fastStringVal(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
 }
 
 func (s *Service) tryPagedSQLPushdown(
 	ctx context.Context,
 	spaceID, spaceSlug string,
-	principal extsdk.Principal,
 	namespace string,
-	objDef extsdk.ObjectTypeDef,
+	cot *CompiledObjectType,
+	ospPred compiledPolicyPred,
+	pspPlan *compiledPSPPlan,
 	compiledOSP CompiledOSPSQL,
 	pushedFilters []FilterClause,
 	filterSQL string,
@@ -1010,6 +787,7 @@ func (s *Service) tryPagedSQLPushdown(
 	sorts []SortSpec,
 	limit, offset int,
 ) (*QueryObjectsResult, bool, error) {
+	objDef := cot.Def
 	nativeTbl, _, extProj, _, _ := s.getBackends()
 	var (
 		page *BackingQueryPage
@@ -1032,9 +810,15 @@ func (s *Service) tryPagedSQLPushdown(
 			return nil, false, nil
 		}
 		page, err = pagedProj.QueryProjectionsPage(ctx, spaceID, objDef.Backing.Connector, objDef.Backing.SourceTable, ProjectionQueryRequest{
-			OSPWhereSQL: compiledOSP.SQL, OSPWhereArgs: compiledOSP.Args,
-			Filters: pushedFilters, FilterWhereSQL: filterSQL, FilterWhereArgs: filterArgs,
-			Sort: sorts, NumericProps: numericPropertyMap(objDef), Limit: limit, Offset: offset,
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			Sort:            sorts,
+			NumericProps:    cot.NumericProps,
+			Limit:           limit,
+			Offset:          offset,
 		})
 	default:
 		return nil, false, nil
@@ -1046,22 +830,32 @@ func (s *Service) tryPagedSQLPushdown(
 		return nil, false, nil
 	}
 
+	needOSP := !(ospPred.isConst && ospPred.constVal)
+	hasFilters := len(allFilters) > 0
 	items := make([]ObjectInstance, 0, len(page.Records))
 	dropped := 0
 	for _, br := range page.Records {
-		props := normalizeObjectProperties(objDef, br)
-		if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-			if allowed, pErr := EvalPolicyExpr(objDef.Policies.RowFilter, principal, props); pErr != nil || !allowed {
+		props := normalizeObjectPropertiesCompiled(cot, br)
+		// Defense-in-depth: ALWAYS re-evaluate principal-folded OSP and filters in memory even after SQL pushdown.
+		if needOSP {
+			allowed, pErr := ospPred.Eval(props)
+			if pErr != nil || !allowed {
 				dropped++
 				continue
 			}
 		}
-		if !matchesAllFilters(props, allFilters) {
+		if hasFilters && !matchesAllFilters(props, allFilters) {
 			dropped++
 			continue
 		}
-		row := authorizedRow{id: extractObjectID(objDef, br, props), backingURI: br.BackingURI, props: props, lineage: br.Lineage, updatedAt: br.UpdatedAt}
-		items = append(items, buildObjectInstance(spaceSlug, namespace, objDef, principal, row))
+		row := authorizedRow{
+			id:         extractObjectID(objDef, br, props),
+			backingURI: br.BackingURI,
+			props:      props,
+			lineage:    br.Lineage,
+			updatedAt:  br.UpdatedAt,
+		}
+		items = append(items, buildObjectInstanceWithPlan(spaceSlug, namespace, objDef, pspPlan, row, true))
 	}
 	total := max(page.Total-dropped, len(items))
 	return &QueryObjectsResult{
@@ -1071,35 +865,55 @@ func (s *Service) tryPagedSQLPushdown(
 	}, true, nil
 }
 
-func (s *Service) fetchAuthorizedRows(
+func (s *Service) fetchAuthorizedRowsCompiled(
 	ctx context.Context,
 	spaceID, spaceSlug string,
 	principal extsdk.Principal,
-	schema *extsdk.OntologySchema,
-	objDef extsdk.ObjectTypeDef,
+	namespace string,
+	cot *CompiledObjectType,
 ) ([]authorizedRow, error) {
-	storageInfo := s.inspectNativeTableStorage(ctx, spaceID, objDef)
-	compiledOSP, _, _, _, _, alwaysEmpty, err := compileQueryPushdownWithStorage(objDef, principal, nil, storageInfo)
+	return s.fetchAuthorizedRowsWithOptionalFilters(ctx, spaceID, spaceSlug, principal, namespace, cot, nil)
+}
+
+func (s *Service) fetchAuthorizedRowsWithOptionalFilters(
+	ctx context.Context,
+	spaceID, spaceSlug string,
+	principal extsdk.Principal,
+	namespace string,
+	cot *CompiledObjectType,
+	filters []FilterClause,
+) ([]authorizedRow, error) {
+	storageInfo := s.inspectNativeTableStorage(ctx, spaceID, cot.Def)
+	compiledOSP, filterSQL, filterArgs, pushedFilters, _, alwaysEmpty, err := compileQueryPushdownCompiled(cot, principal, filters, storageInfo)
 	if err != nil {
 		return nil, err
 	}
 	if alwaysEmpty {
 		return []authorizedRow{}, nil
 	}
-	return s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, schema, objDef, compiledOSP, nil, "", nil)
+	ospPred := compileOSPForRequest(cot, principal)
+	if ospPred.err != nil {
+		return nil, ospPred.err
+	}
+	if ospPred.isConst && !ospPred.constVal {
+		return []authorizedRow{}, nil
+	}
+	return s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, namespace, cot, ospPred, compiledOSP, pushedFilters, filterSQL, filterArgs)
 }
 
 func (s *Service) fetchAuthorizedRowsWithPushdown(
 	ctx context.Context,
 	spaceID, spaceSlug string,
 	principal extsdk.Principal,
-	schema *extsdk.OntologySchema,
-	objDef extsdk.ObjectTypeDef,
+	namespace string,
+	cot *CompiledObjectType,
+	ospPred compiledPolicyPred,
 	compiledOSP CompiledOSPSQL,
 	pushedFilters []FilterClause,
 	filterSQL string,
 	filterArgs []any,
 ) ([]authorizedRow, error) {
+	objDef := cot.Def
 	nativeTbl, vfsAssets, extProj, _, _ := s.getBackends()
 
 	var backingRows []BackingRecord
@@ -1123,16 +937,15 @@ func (s *Service) fetchAuthorizedRowsWithPushdown(
 			return nil, fmt.Errorf("%w: external_projection backend is not connected", ErrBackingUnavailable)
 		}
 		backingRows, err = extProj.QueryProjections(ctx, spaceID, objDef.Backing.Connector, objDef.Backing.SourceTable, ProjectionQueryRequest{
-			OSPWhereSQL: compiledOSP.SQL, OSPWhereArgs: compiledOSP.Args,
-			Filters: pushedFilters, FilterWhereSQL: filterSQL, FilterWhereArgs: filterArgs,
-			NumericProps: numericPropertyMap(objDef),
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			NumericProps:    cot.NumericProps,
 		})
 	case extsdk.BackingKindWireProvider:
-		ns := ""
-		if schema != nil {
-			ns = schema.Namespace
-		}
-		backingRows, err = s.queryWireProviderRecords(ctx, spaceID, spaceSlug, principal, ns, objDef, pushedFilters, nil)
+		backingRows, err = s.queryWireProviderRecords(ctx, spaceID, spaceSlug, principal, namespace, objDef, pushedFilters, nil)
 	default:
 		return nil, fmt.Errorf("%w: unsupported backing kind %q", ErrInvalidInput, objDef.Backing.Kind)
 	}
@@ -1140,11 +953,14 @@ func (s *Service) fetchAuthorizedRowsWithPushdown(
 		return nil, err
 	}
 
+	needOSP := !(ospPred.isConst && ospPred.constVal)
 	out := make([]authorizedRow, 0, len(backingRows))
 	for _, br := range backingRows {
-		props := normalizeObjectProperties(objDef, br)
-		if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-			if allowed, pErr := EvalPolicyExpr(objDef.Policies.RowFilter, principal, props); pErr != nil || !allowed {
+		props := normalizeObjectPropertiesCompiled(cot, br)
+		// Defense-in-depth: ALWAYS evaluate principal-folded OSP in memory even when SQL pushdown ran.
+		if needOSP {
+			allowed, pErr := ospPred.Eval(props)
+			if pErr != nil || !allowed {
 				continue
 			}
 		}
@@ -1156,14 +972,15 @@ func (s *Service) fetchAuthorizedRowsWithPushdown(
 	return out, nil
 }
 
-func (s *Service) fetchSingleAuthorizedRow(
+func (s *Service) fetchSingleAuthorizedRowCompiled(
 	ctx context.Context,
 	spaceID, spaceSlug string,
 	principal extsdk.Principal,
 	namespace string,
-	objDef extsdk.ObjectTypeDef,
+	cot *CompiledObjectType,
 	objectID string,
 ) (*authorizedRow, error) {
+	objDef := cot.Def
 	nativeTbl, vfsAssets, extProj, _, _ := s.getBackends()
 	var br *BackingRecord
 	var err error
@@ -1216,10 +1033,11 @@ func (s *Service) fetchSingleAuthorizedRow(
 		return nil, fmt.Errorf("%w: object %q not found", ErrNotFound, objectID)
 	}
 
-	props := normalizeObjectProperties(objDef, *br)
+	props := normalizeObjectPropertiesCompiled(cot, *br)
 	// Enforce OSP rowFilter fail-closed: unauthorized rows must not be revealed.
-	if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-		allowed, pErr := EvalPolicyExpr(objDef.Policies.RowFilter, principal, props)
+	if cot.HasOSP {
+		ospPred := compileOSPForRequest(cot, principal)
+		allowed, pErr := ospPred.Eval(props)
 		if pErr != nil || !allowed {
 			return nil, fmt.Errorf("%w: object %q blocked by object security policy", ErrForbidden, objectID)
 		}
@@ -1233,24 +1051,26 @@ func (s *Service) fetchSingleAuthorizedRow(
 	}, nil
 }
 
-func normalizeObjectProperties(objDef extsdk.ObjectTypeDef, br BackingRecord) map[string]any {
+func normalizeObjectPropertiesCompiled(cot *CompiledObjectType, br BackingRecord) map[string]any {
+	objDef := cot.Def
 	props := cloneMapShallow(br.Properties)
 	if objDef.PrimaryKey != "" {
 		if _, exists := props[objDef.PrimaryKey]; !exists && br.ID != "" {
 			props[objDef.PrimaryKey] = br.ID
 		}
 	}
-	for _, pd := range objDef.Properties {
-		if _, exists := props[pd.Key]; !exists && pd.Default != nil {
+	for _, pd := range cot.DefaultProps {
+		if _, exists := props[pd.Key]; !exists {
 			props[pd.Key] = pd.Default
 		}
 	}
-	// Evaluate computed formula properties in a bounded sandbox.
-	for _, pd := range objDef.Properties {
-		if pd.Type == extsdk.PropTypeFormula && strings.TrimSpace(pd.Expr) != "" {
-			if val, err := evalSandboxedFormulaExpr(pd.Expr, props); err == nil {
-				props[pd.Key] = val
-			}
+	// Evaluate AOT-compiled formula properties using pooled VM.
+	for _, cf := range cot.Formulas {
+		if cf.Err != nil || cf.Prog == nil {
+			continue
+		}
+		if val, err := runCompiledExpr(cf.Prog, props); err == nil {
+			props[cf.Key] = val
 		}
 	}
 	return props
@@ -1262,18 +1082,18 @@ func extractObjectID(objDef extsdk.ObjectTypeDef, br BackingRecord, props map[st
 	}
 	if objDef.PrimaryKey != "" {
 		if v, ok := props[objDef.PrimaryKey]; ok && v != nil {
-			return fmt.Sprint(v)
+			return fastStringVal(v)
 		}
 	}
 	return ""
 }
 
-func buildObjectInstance(spaceSlug, namespace string, objDef extsdk.ObjectTypeDef, principal extsdk.Principal, row authorizedRow) ObjectInstance {
-	maskedProps, maskedKeys := ApplyPSP(objDef, principal, row.props)
+func buildObjectInstanceWithPlan(spaceSlug, namespace string, objDef extsdk.ObjectTypeDef, pspPlan *compiledPSPPlan, row authorizedRow, ownProps bool) ObjectInstance {
+	maskedProps, maskedKeys := pspPlan.Apply(row.props, ownProps)
 	title := ""
 	if objDef.TitleProperty != "" {
 		if v, ok := maskedProps[objDef.TitleProperty]; ok && v != nil {
-			title = fmt.Sprint(v)
+			title = fastStringVal(v)
 		}
 	}
 	if title == "" {
@@ -1460,31 +1280,9 @@ func (v *strictSandboxASTVisitor) Visit(node *ast.Node) {
 }
 
 func evalSandboxedFormulaExpr(expression string, env map[string]any) (any, error) {
-	trimmed := strings.TrimSpace(expression)
-	if trimmed == "" || len(trimmed) > extsdk.MaxOntologyExprLength {
-		return nil, fmt.Errorf("%w: invalid formula expression length", ErrInvalidInput)
-	}
-	tree, err := parser.Parse(trimmed)
+	prog, err := compileSandboxedFormulaExpr(expression)
 	if err != nil {
 		return nil, err
 	}
-	vis := &strictSandboxASTVisitor{}
-	ast.Walk(&tree.Node, vis)
-	if vis.forbidden != "" {
-		return nil, fmt.Errorf("%w: %s forbidden in sandbox", ErrPolicyViolation, vis.forbidden)
-	}
-	if vis.nodes > maxActionExprAST {
-		return nil, fmt.Errorf("%w: expression exceeds max AST nodes", ErrPolicyViolation)
-	}
-	prog, err := expr.Compile(
-		trimmed,
-		expr.DisableAllBuiltins(),
-		expr.MaxNodes(maxActionExprAST),
-		expr.AllowUndefinedVariables(),
-	)
-	if err != nil {
-		return nil, err
-	}
-	machine := vm.VM{MemoryBudget: maxActionVMBudget}
-	return machine.Run(prog, env)
+	return runCompiledExpr(prog, env)
 }

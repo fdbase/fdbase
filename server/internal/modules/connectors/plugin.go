@@ -136,16 +136,19 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		if wbInterval <= 0 {
 			wbInterval = 10 * time.Second
 		}
-		s.RegisterScheduler(extruntime.ScheduledJobSpec{
-			Name:        "connectors.writeback_outbox",
-			Interval:    wbInterval,
-			TickTimeout: 30 * time.Second,
-		}, func(tCtx context.Context) {
-			if n, err := svc.ProcessDueWritebacks(tCtx, 20); err != nil {
-				slog.Warn("connectors writeback outbox sweep failed", "error", err)
-			} else if n > 0 {
-				slog.Info("connectors writeback outbox processed", "count", n)
+		wbCtx, cancelWB := context.WithCancel(context.Background())
+		wbDone := make(chan struct{})
+		go func() {
+			defer close(wbDone)
+			svc.RunWritebackWorker(wbCtx, wbInterval, 20)
+		}()
+		s.Defer(func(dCtx context.Context) error {
+			cancelWB()
+			select {
+			case <-wbDone:
+			case <-dCtx.Done():
 			}
+			return nil
 		})
 	}
 

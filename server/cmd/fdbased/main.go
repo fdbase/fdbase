@@ -16,6 +16,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/memory"
 )
 
 func main() {
@@ -104,6 +105,10 @@ func main() {
 		}
 		fmt.Println(string(b))
 		return
+	}
+
+	if limitBytes, applied := memory.ApplyProcessMemoryLimit(); applied {
+		slog.Info("configured process memory limit", "gomemlimit_bytes", limitBytes, "gomemlimit_mib", limitBytes/(1024*1024))
 	}
 
 	bootstrap.RunDaemon(cfg)

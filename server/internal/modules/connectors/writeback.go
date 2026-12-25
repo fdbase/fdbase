@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -192,6 +194,10 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	}
 	item.ConnectorSlug = src.Slug
 
+	// Wake event-driven writeback workers immediately via PostgreSQL NOTIFY (best-effort;
+	// durable outbox row is already committed and fallback polling handles missed signals).
+	s.notifyWriteback(ctx, item.ID)
+
 	auditDetail := map[string]any{
 		"connector_id":    src.ID,
 		"connector_slug":  src.Slug,
@@ -357,6 +363,193 @@ func (s *Service) ProcessDueWritebacks(ctx context.Context, limit int) (int, err
 	return processed, nil
 }
 
+// notifyWriteback emits a PostgreSQL NOTIFY on WritebackNotifyChannel to wake listening workers.
+func (s *Service) notifyWriteback(ctx context.Context, payload string) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `SELECT pg_notify($1, $2)`, WritebackNotifyChannel, payload)
+}
+
+// RunWritebackListener listens on PostgreSQL channel WritebackNotifyChannel (using DirectPool
+// when configured, falling back to Pool) and invokes onWake on each notification and reconnect.
+// Always executes UNLISTEN * before releasing connections back to the pool. Blocks until ctx is canceled.
+func (s *Service) RunWritebackListener(ctx context.Context, onWake func()) {
+	s.runWritebackListener(ctx, nil, onWake)
+}
+
+func (s *Service) runWritebackListener(ctx context.Context, onReady func(), onWake func()) {
+	if s == nil {
+		return
+	}
+	listenPool := s.directPool
+	if listenPool == nil {
+		listenPool = s.pool
+	}
+	if listenPool == nil {
+		return
+	}
+
+	backoff := 100 * time.Millisecond
+	const maxBackoff = 5 * time.Second
+	var readyOnce sync.Once
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		connectedOnce, err := s.listenWritebackOnce(ctx, func() {
+			if onReady != nil {
+				readyOnce.Do(onReady)
+			}
+		}, onWake)
+		if ctx.Err() != nil {
+			return
+		}
+		if connectedOnce {
+			backoff = 100 * time.Millisecond
+		}
+		if err != nil {
+			slog.Warn("connectors writeback LISTEN connection interrupted; reconnecting",
+				"channel", WritebackNotifyChannel,
+				"backoff", backoff.String(),
+				"error", err,
+			)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
+func (s *Service) listenWritebackOnce(ctx context.Context, onReady func(), onWake func()) (connectedOnce bool, retErr error) {
+	listenPool := s.directPool
+	if listenPool == nil {
+		listenPool = s.pool
+	}
+	conn, err := listenPool.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	listened := false
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		needClose := conn.Conn().IsClosed() ||
+			(retErr != nil && !errors.Is(retErr, context.Canceled) && !errors.Is(retErr, context.DeadlineExceeded))
+		if listened && !needClose {
+			if _, unlistenErr := conn.Exec(cleanupCtx, "UNLISTEN *"); unlistenErr != nil {
+				needClose = true
+			}
+		}
+		if needClose {
+			_ = conn.Conn().Close(cleanupCtx)
+		}
+		conn.Release()
+	}()
+
+	if _, err := conn.Exec(ctx, "LISTEN "+WritebackNotifyChannel); err != nil {
+		return false, err
+	}
+	listened = true
+	if onReady != nil {
+		onReady()
+	}
+	// Trigger an immediate catch-up sweep after (re)connect so nothing enqueued before LISTEN is missed.
+	if onWake != nil {
+		onWake()
+	}
+
+	for {
+		notif, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return true, err
+		}
+		if notif != nil && onWake != nil {
+			onWake()
+		}
+	}
+}
+
+// RunWritebackWorker runs an event-driven writeback outbox dispatcher backed by PG LISTEN/NOTIFY
+// with fallbackInterval polling for retry backoffs and disconnect resilience. Blocks until ctx is canceled.
+func (s *Service) RunWritebackWorker(ctx context.Context, fallbackInterval time.Duration, batchLimit int) {
+	s.runWritebackWorkerWithReady(ctx, fallbackInterval, batchLimit, nil)
+}
+
+func (s *Service) runWritebackWorkerWithReady(ctx context.Context, fallbackInterval time.Duration, batchLimit int, onReady func()) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	if fallbackInterval <= 0 {
+		fallbackInterval = 10 * time.Second
+	}
+	if batchLimit <= 0 {
+		batchLimit = 20
+	}
+
+	wakeCh := make(chan struct{}, 1)
+	signalWake := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	var listenerWG sync.WaitGroup
+	listenerWG.Add(1)
+	go func() {
+		defer listenerWG.Done()
+		s.runWritebackListener(ctx, onReady, signalWake)
+	}()
+	defer listenerWG.Wait()
+
+	drain := func() {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			tickCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			n, err := s.ProcessDueWritebacks(tickCtx, batchLimit)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("connectors writeback outbox sweep failed", "error", err)
+				}
+				return
+			}
+			if n > 0 {
+				slog.Info("connectors writeback outbox processed", "count", n)
+			}
+			if n < batchLimit {
+				return
+			}
+		}
+	}
+
+	ticker := time.NewTicker(fallbackInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wakeCh:
+			drain()
+		case <-ticker.C:
+			drain()
+		}
+	}
+}
+
 // DispatchWriteback immediately claims and executes one specific pending outbox item.
 func (s *Service) DispatchWriteback(ctx context.Context, orgID, spaceID, outboxID string) (*extsdk.WritebackOutboxItem, error) {
 	if s == nil || s.pool == nil {
@@ -440,6 +633,7 @@ func (s *Service) RetryWriteback(ctx context.Context, orgID, spaceID, outboxID s
 	if dispatchNow {
 		return s.DispatchWriteback(ctx, existing.OrgID, existing.SpaceID, existing.ID)
 	}
+	s.notifyWriteback(ctx, existing.ID)
 	return s.GetWriteback(ctx, existing.OrgID, existing.ID)
 }
 

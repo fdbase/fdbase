@@ -7,9 +7,13 @@ package wireclient
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -270,4 +274,620 @@ type ConnectorWritebackParams struct {
 // ActionExecuteParams is the wire v2 RPC payload for `action.execute`.
 type ActionExecuteParams struct {
 	Request extsdk.ActionExecuteRequest `json:"request"`
+}
+
+const (
+	framePoolSmallMax  = 4 << 10
+	framePoolMediumMax = 16 << 10
+	framePoolLargeMax  = (64 << 10) + 512
+	framePoolXLMax     = 256 << 10
+)
+
+var framePoolMaxCaps = [4]int{
+	framePoolSmallMax,
+	framePoolMediumMax,
+	framePoolLargeMax,
+	framePoolXLMax,
+}
+
+var frameBufPools = [4]sync.Pool{
+	{New: func() any { b := make([]byte, 0, framePoolSmallMax); return &b }},
+	{New: func() any { b := make([]byte, 0, framePoolMediumMax); return &b }},
+	{New: func() any { b := make([]byte, 0, framePoolLargeMax); return &b }},
+	{New: func() any { b := make([]byte, 0, framePoolXLMax); return &b }},
+}
+
+type outboundFrame struct {
+	data    []byte
+	poolPtr *[]byte
+	poolIdx int
+}
+
+func acquireFrameBuf(est int) ([]byte, *[]byte, int) {
+	var idx int
+	switch {
+	case est <= framePoolSmallMax:
+		idx = 0
+	case est <= framePoolMediumMax:
+		idx = 1
+	case est <= framePoolLargeMax:
+		idx = 2
+	case est <= framePoolXLMax:
+		idx = 3
+	default:
+		return make([]byte, 0, est), nil, -1
+	}
+	bp := frameBufPools[idx].Get().(*[]byte)
+	return (*bp)[:0], bp, idx
+}
+
+func releaseFrameBuf(item outboundFrame) {
+	if item.poolIdx < 0 || item.poolIdx >= len(frameBufPools) || item.poolPtr == nil {
+		return
+	}
+	if cap(item.data) > framePoolMaxCaps[item.poolIdx] {
+		return
+	}
+	*item.poolPtr = item.data[:0]
+	frameBufPools[item.poolIdx].Put(item.poolPtr)
+}
+
+func isSimpleASCIIJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+func canMarshalFrameFast(f Frame) bool {
+	if f.Error != nil || len(f.Attachments) > 0 || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) {
+		return false
+	}
+	if len(f.Params) > 0 && !validateJSONFast(f.Params) {
+		return false
+	}
+	if len(f.Result) > 0 && !validateJSONFast(f.Result) {
+		return false
+	}
+	return true
+}
+
+func frameFastEstimate(f Frame) int {
+	est := 24 + len(f.Method) + len(f.Params) + len(f.Result)
+	if f.ID != 0 {
+		est += 26
+	}
+	if len(f.Method) > 0 {
+		est += 12
+	}
+	if len(f.Params) > 0 {
+		est += 10
+	}
+	if len(f.Result) > 0 {
+		est += 10
+	}
+	return est
+}
+
+func appendFrameFast(buf []byte, f Frame) []byte {
+	buf = append(buf, `{"jsonrpc":"2.0"`...)
+	if f.ID != 0 {
+		buf = append(buf, `,"id":`...)
+		buf = strconv.AppendUint(buf, f.ID, 10)
+	}
+	if f.Method != "" {
+		buf = append(buf, `,"method":"`...)
+		buf = append(buf, f.Method...)
+		buf = append(buf, '"')
+	}
+	if len(f.Params) > 0 {
+		buf = append(buf, `,"params":`...)
+		buf = append(buf, f.Params...)
+	}
+	if len(f.Result) > 0 {
+		buf = append(buf, `,"result":`...)
+		buf = append(buf, f.Result...)
+	}
+	buf = append(buf, '}')
+	return buf
+}
+
+func marshalFrame(f Frame) ([]byte, error) {
+	if !canMarshalFrameFast(f) {
+		return json.Marshal(f)
+	}
+	buf := make([]byte, 0, frameFastEstimate(f))
+	return appendFrameFast(buf, f), nil
+}
+
+func marshalFramePooled(f Frame) (outboundFrame, error) {
+	if !canMarshalFrameFast(f) {
+		raw, err := json.Marshal(f)
+		if err != nil {
+			return outboundFrame{poolIdx: -1}, err
+		}
+		return outboundFrame{data: raw, poolIdx: -1}, nil
+	}
+	buf, bp, idx := acquireFrameBuf(frameFastEstimate(f))
+	buf = appendFrameFast(buf, f)
+	return outboundFrame{data: buf, poolPtr: bp, poolIdx: idx}, nil
+}
+
+func unmarshalFrame(raw []byte, dst *Frame) error {
+	if dst == nil {
+		return json.Unmarshal(raw, dst)
+	}
+	if unmarshalFrameFast(raw, dst) {
+		return nil
+	}
+	*dst = Frame{}
+	return json.Unmarshal(raw, dst)
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanSimpleJSONStringBytes(b []byte, i int) ([]byte, int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return nil, 0, false
+	}
+	i++
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, true
+		}
+		if c < 0x20 || c == '\\' || c >= 0x80 {
+			return nil, 0, false
+		}
+		i++
+	}
+	return nil, 0, false
+}
+
+func internWireString(b []byte) string {
+	switch string(b) {
+	case JSONRPCVersion:
+		return JSONRPCVersion
+	case MethodPluginRegister:
+		return MethodPluginRegister
+	case MethodPluginHealth:
+		return MethodPluginHealth
+	case MethodToolList:
+		return MethodToolList
+	case MethodToolInvoke:
+		return MethodToolInvoke
+	case MethodToolCall:
+		return MethodToolCall
+	case MethodResourceResolve:
+		return MethodResourceResolve
+	case MethodSearchQuery:
+		return MethodSearchQuery
+	case MethodEventDeliver:
+		return MethodEventDeliver
+	case MethodHTTPInvoke:
+		return MethodHTTPInvoke
+	case MethodCommandInvoke:
+		return MethodCommandInvoke
+	case MethodConnectorSyncBatch:
+		return MethodConnectorSyncBatch
+	case MethodConnectorWriteback:
+		return MethodConnectorWriteback
+	case MethodActionExecute:
+		return MethodActionExecute
+	case MethodRPCCancel:
+		return MethodRPCCancel
+	default:
+		return string(b)
+	}
+}
+
+func scanJSONUint64(b []byte, i int) (uint64, int, bool) {
+	if i >= len(b) {
+		return 0, 0, false
+	}
+	c := b[i]
+	if c < '0' || c > '9' {
+		return 0, 0, false
+	}
+	if c == '0' {
+		i++
+		if i < len(b) && ((b[i] >= '0' && b[i] <= '9') || b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+			return 0, 0, false
+		}
+		return 0, i, true
+	}
+	var n uint64
+	for i < len(b) {
+		c = b[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		d := uint64(c - '0')
+		if n > (^uint64(0)-d)/10 {
+			return 0, 0, false
+		}
+		n = n*10 + d
+		i++
+	}
+	if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+		return 0, 0, false
+	}
+	return n, i, true
+}
+
+func validateJSONFast(b []byte) bool {
+	i := skipJSONWS(b, 0)
+	if i >= len(b) {
+		return false
+	}
+	end, ok := scanJSONValueFast(b, i)
+	if !ok {
+		return false
+	}
+	return skipJSONWS(b, end) == len(b)
+}
+
+func scanJSONStringFast(b []byte, i int) (int, bool) {
+	n := len(b)
+	if i >= n || b[i] != '"' {
+		return 0, false
+	}
+	i++
+	for i < n {
+		for i+8 <= n {
+			v := binary.LittleEndian.Uint64(b[i:])
+			if (v & 0x8080808080808080) != 0 {
+				break
+			}
+			hasCtrl := (v - 0x2020202020202020) & ^v & 0x8080808080808080
+			xq := v ^ 0x2222222222222222
+			hasQuote := (xq - 0x0101010101010101) & ^xq & 0x8080808080808080
+			xb := v ^ 0x5c5c5c5c5c5c5c5c
+			hasSlash := (xb - 0x0101010101010101) & ^xb & 0x8080808080808080
+			if (hasCtrl | hasQuote | hasSlash) != 0 {
+				break
+			}
+			i += 8
+		}
+		if i >= n {
+			return 0, false
+		}
+		c := b[i]
+		if c == '"' {
+			return i + 1, true
+		}
+		if c < 0x20 {
+			return 0, false
+		}
+		if c == '\\' {
+			i++
+			if i >= n {
+				return 0, false
+			}
+			switch b[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				i++
+			case 'u':
+				if i+4 >= n {
+					return 0, false
+				}
+				for j := 1; j <= 4; j++ {
+					hc := b[i+j]
+					if !((hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F')) {
+						return 0, false
+					}
+				}
+				i += 5
+			default:
+				return 0, false
+			}
+			continue
+		}
+		if c >= 0x80 {
+			r, sz := utf8.DecodeRune(b[i:])
+			if r == utf8.RuneError && sz == 1 {
+				return 0, false
+			}
+			i += sz
+			continue
+		}
+		i++
+	}
+	return 0, false
+}
+
+func scanJSONNumberFast(b []byte, i int) (int, bool) {
+	n := len(b)
+	if i < n && b[i] == '-' {
+		i++
+	}
+	if i >= n {
+		return 0, false
+	}
+	if b[i] == '0' {
+		i++
+		if i < n && b[i] >= '0' && b[i] <= '9' {
+			return 0, false
+		}
+	} else if b[i] >= '1' && b[i] <= '9' {
+		i++
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	} else {
+		return 0, false
+	}
+	if i < n && b[i] == '.' {
+		i++
+		if i >= n || b[i] < '0' || b[i] > '9' {
+			return 0, false
+		}
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (b[i] == 'e' || b[i] == 'E') {
+		i++
+		if i < n && (b[i] == '+' || b[i] == '-') {
+			i++
+		}
+		if i >= n || b[i] < '0' || b[i] > '9' {
+			return 0, false
+		}
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	return i, true
+}
+
+func scanJSONValueFast(b []byte, i int) (int, bool) {
+	const (
+		kindObj byte = 1
+		kindArr byte = 2
+	)
+	var stack [64]byte
+	depth := 0
+	n := len(b)
+
+	for {
+		if i >= n {
+			return 0, false
+		}
+		switch b[i] {
+		case '{':
+			if depth >= len(stack) {
+				return 0, false
+			}
+			i = skipJSONWS(b, i+1)
+			if i >= n {
+				return 0, false
+			}
+			if b[i] == '}' {
+				i++
+			} else {
+				stack[depth] = kindObj
+				depth++
+				next, ok := scanJSONStringFast(b, i)
+				if !ok {
+					return 0, false
+				}
+				i = skipJSONWS(b, next)
+				if i >= n || b[i] != ':' {
+					return 0, false
+				}
+				i = skipJSONWS(b, i+1)
+				continue
+			}
+		case '[':
+			if depth >= len(stack) {
+				return 0, false
+			}
+			i = skipJSONWS(b, i+1)
+			if i >= n {
+				return 0, false
+			}
+			if b[i] == ']' {
+				i++
+			} else {
+				stack[depth] = kindArr
+				depth++
+				continue
+			}
+		case '"':
+			next, ok := scanJSONStringFast(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = next
+		case 't':
+			if i+4 > n || b[i+1] != 'r' || b[i+2] != 'u' || b[i+3] != 'e' {
+				return 0, false
+			}
+			i += 4
+		case 'f':
+			if i+5 > n || b[i+1] != 'a' || b[i+2] != 'l' || b[i+3] != 's' || b[i+4] != 'e' {
+				return 0, false
+			}
+			i += 5
+		case 'n':
+			if i+4 > n || b[i+1] != 'u' || b[i+2] != 'l' || b[i+3] != 'l' {
+				return 0, false
+			}
+			i += 4
+		default:
+			next, ok := scanJSONNumberFast(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = next
+		}
+
+		for {
+			if depth == 0 {
+				return i, true
+			}
+			i = skipJSONWS(b, i)
+			if i >= n {
+				return 0, false
+			}
+			if stack[depth-1] == kindObj {
+				if b[i] == ',' {
+					i = skipJSONWS(b, i+1)
+					next, ok := scanJSONStringFast(b, i)
+					if !ok {
+						return 0, false
+					}
+					i = skipJSONWS(b, next)
+					if i >= n || b[i] != ':' {
+						return 0, false
+					}
+					i = skipJSONWS(b, i+1)
+					break
+				}
+				if b[i] == '}' {
+					depth--
+					i++
+					continue
+				}
+				return 0, false
+			}
+			if b[i] == ',' {
+				i = skipJSONWS(b, i+1)
+				break
+			}
+			if b[i] == ']' {
+				depth--
+				i++
+				continue
+			}
+			return 0, false
+		}
+	}
+}
+
+func unmarshalFrameFast(raw []byte, dst *Frame) bool {
+	n := len(raw)
+	i := skipJSONWS(raw, 0)
+	if i >= n || raw[i] != '{' {
+		return false
+	}
+	i = skipJSONWS(raw, i+1)
+	var out Frame
+	if i < n && raw[i] == '}' {
+		i = skipJSONWS(raw, i+1)
+		if i != n {
+			return false
+		}
+		*dst = out
+		return true
+	}
+
+	var seenMask uint8
+	for {
+		key, next, ok := scanSimpleJSONStringBytes(raw, i)
+		if !ok {
+			return false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= n || raw[i] != ':' {
+			return false
+		}
+		i = skipJSONWS(raw, i+1)
+		if i >= n {
+			return false
+		}
+
+		switch string(key) {
+		case "jsonrpc":
+			if seenMask&1 != 0 {
+				return false
+			}
+			seenMask |= 1
+			v, nextPos, ok := scanSimpleJSONStringBytes(raw, i)
+			if !ok {
+				return false
+			}
+			out.JSONRPC = internWireString(v)
+			i = nextPos
+		case "id":
+			if seenMask&2 != 0 {
+				return false
+			}
+			seenMask |= 2
+			v, nextPos, ok := scanJSONUint64(raw, i)
+			if !ok {
+				return false
+			}
+			out.ID = v
+			i = nextPos
+		case "method":
+			if seenMask&4 != 0 {
+				return false
+			}
+			seenMask |= 4
+			v, nextPos, ok := scanSimpleJSONStringBytes(raw, i)
+			if !ok {
+				return false
+			}
+			out.Method = internWireString(v)
+			i = nextPos
+		case "params":
+			if seenMask&8 != 0 {
+				return false
+			}
+			seenMask |= 8
+			e, ok := scanJSONValueFast(raw, i)
+			if !ok {
+				return false
+			}
+			out.Params = raw[i:e]
+			i = e
+		case "result":
+			if seenMask&16 != 0 {
+				return false
+			}
+			seenMask |= 16
+			e, ok := scanJSONValueFast(raw, i)
+			if !ok {
+				return false
+			}
+			out.Result = raw[i:e]
+			i = e
+		default:
+			return false
+		}
+
+		i = skipJSONWS(raw, i)
+		if i >= n {
+			return false
+		}
+		if raw[i] == ',' {
+			i = skipJSONWS(raw, i+1)
+			continue
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			if i != n {
+				return false
+			}
+			*dst = out
+			return true
+		}
+		return false
+	}
 }

@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"runtime/debug"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,8 +26,22 @@ const (
 
 	// FallbackHostMemoryMB is used when host RAM cannot be detected on an unsupported platform.
 	FallbackHostMemoryMB = 4096
-	// MinTotalBudgetMB ensures at least one standard heavy task can be admitted.
+	// MinTotalBudgetMB is the default floor for heavy-task admission on >=1 GiB hosts.
 	MinTotalBudgetMB = 512
+	// MinLowMemBudgetMB is the floor for heavy-task admission on constrained (<1 GiB, e.g. 512 MiB) containers.
+	MinLowMemBudgetMB = 128
+	// ControlPlaneReserveMB reserves steady-state RSS for fdbased control plane, Go runtime, caches, and DB pools.
+	ControlPlaneReserveMB = 160
+	// LowMemoryThresholdMB marks hosts/containers where heavy-task admission derives headroom from cgroup minus reserve.
+	LowMemoryThresholdMB = 1024
+
+	// DefaultGoMemLimitBytes is the default Go GC soft memory limit (400 MiB) for 512 MB container density
+	// when neither GOMEMLIMIT nor a container cgroup memory limit is present.
+	DefaultGoMemLimitBytes int64 = 400 << 20
+	// MinGoMemLimitBytes floors computed GOMEMLIMIT values against tiny/corrupt cgroup readings.
+	MinGoMemLimitBytes int64 = 64 << 20
+
+	cgroupUnlimitedSentinel = uint64(1) << 50 // 1 PiB sentinel for "unlimited" cgroup v1
 )
 
 var (
@@ -130,8 +148,12 @@ func NewAdmission(cfg Config) *Admission {
 	if budgetMB <= 0 {
 		budgetMB = ComputeDefaultBudgetMB(hostMB)
 	}
-	if budgetMB < MinTotalBudgetMB {
-		budgetMB = MinTotalBudgetMB
+	minFloor := MinTotalBudgetMB
+	if hostMB < LowMemoryThresholdMB {
+		minFloor = MinLowMemBudgetMB
+	}
+	if budgetMB < minFloor {
+		budgetMB = minFloor
 	}
 
 	weights := map[TaskKind]int{
@@ -140,6 +162,11 @@ func NewAdmission(cfg Config) *Admission {
 		KindExcelize: 256,
 		KindRefinery: 512,
 		KindHNSW:     maintMB,
+	}
+	for k, w := range weights {
+		if w > budgetMB {
+			weights[k] = budgetMB
+		}
 	}
 	for k, w := range cfg.DefaultWeights {
 		if w > 0 {
@@ -160,11 +187,14 @@ func NewAdmission(cfg Config) *Admission {
 
 // ComputeMaintenanceWorkMemMB calculates PostgreSQL HNSW maintenance_work_mem (in MB)
 // from available host/cgroup memory per ARCHITECTURE.md §4.3 & TECH_STACK.md §2.2A:
-//   - < 4 GB hosts:   128 MB
+//   - < 1 GB hosts:    64 MB (512 MB low-memory container guardrail)
+//   - 1 GB..3.9 GB:   128 MB
 //   - 4 GB..7.9 GB:   256 MB (within 128–256 MB tier)
 //   - >= 8 GB hosts:  512 MB
 func ComputeMaintenanceWorkMemMB(hostMemoryMB int) int {
 	switch {
+	case hostMemoryMB < LowMemoryThresholdMB:
+		return 64
 	case hostMemoryMB < 4096:
 		return 128
 	case hostMemoryMB < 8192:
@@ -174,14 +204,97 @@ func ComputeMaintenanceWorkMemMB(hostMemoryMB int) int {
 	}
 }
 
-// ComputeDefaultBudgetMB allocates ~50% of host RAM for heavy workloads (leaving room
-// for OS page cache, PostgreSQL shared_buffers, and fdbased control plane), floored at 512 MB.
+// ComputeDefaultBudgetMB allocates heavy-task admission budget from host/cgroup RAM:
+//   - >= 1 GiB hosts: ~50% of host RAM (leaving room for OS page cache, PG, control plane), floored at 512 MB.
+//   - < 1 GiB containers (e.g. 512 MB): cgroup/host limit minus ControlPlaneReserveMB (160 MB),
+//     clamped to [MinLowMemBudgetMB (128 MB), MinTotalBudgetMB (512 MB)] so heavy Refinery/sync
+//     jobs cannot blindside the 400 MiB Go soft memory limit.
 func ComputeDefaultBudgetMB(hostMemoryMB int) int {
+	if hostMemoryMB <= 0 {
+		return MinTotalBudgetMB
+	}
+	if hostMemoryMB < LowMemoryThresholdMB {
+		headroom := hostMemoryMB - ControlPlaneReserveMB
+		if headroom < MinLowMemBudgetMB {
+			return MinLowMemBudgetMB
+		}
+		if headroom > MinTotalBudgetMB {
+			return MinTotalBudgetMB
+		}
+		return headroom
+	}
 	budget := hostMemoryMB / 2
 	if budget < MinTotalBudgetMB {
 		return MinTotalBudgetMB
 	}
 	return budget
+}
+
+// DetectCgroupMemoryLimitBytes reads Linux cgroup v2/v1 container memory limits in bytes.
+// Returns 0 when running outside a memory-limited cgroup (e.g. macOS or unlimited host).
+func DetectCgroupMemoryLimitBytes() uint64 {
+	return detectCgroupMemoryLimitBytesFromPaths(
+		"/sys/fs/cgroup/memory.max",
+		"/sys/fs/cgroup/memory/memory.limit_in_bytes",
+	)
+}
+
+func detectCgroupMemoryLimitBytesFromPaths(v2Path, v1Path string) uint64 {
+	if data, err := os.ReadFile(v2Path); err == nil {
+		s := strings.TrimSpace(string(data))
+		if s != "" && s != "max" {
+			if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 0 && v < cgroupUnlimitedSentinel {
+				return v
+			}
+		}
+	}
+	if data, err := os.ReadFile(v1Path); err == nil {
+		s := strings.TrimSpace(string(data))
+		if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 0 && v < cgroupUnlimitedSentinel {
+			return v
+		}
+	}
+	return 0
+}
+
+// ComputeProcessMemoryLimitBytes computes the cgroup-aware Go soft memory limit (GOMEMLIMIT):
+//   - If a cgroup memory limit is active: 80% of the cgroup limit (e.g. ~409 MiB on 512 MiB cgroup).
+//   - Else if hostMemoryMB is tiny (< 500 MiB): 80% of hostMemoryMB.
+//   - Else: DefaultGoMemLimitBytes (400 MiB).
+//
+// All results are floored at MinGoMemLimitBytes (64 MiB).
+func ComputeProcessMemoryLimitBytes(cgroupLimitBytes uint64, hostMemoryMB int) int64 {
+	if cgroupLimitBytes > 0 {
+		// Compute 80% safely without uint64 overflow.
+		limit := (cgroupLimitBytes / 5) * 4
+		if int64(limit) < MinGoMemLimitBytes {
+			return MinGoMemLimitBytes
+		}
+		return int64(limit)
+	}
+	if hostMemoryMB > 0 {
+		hostBytes := int64(hostMemoryMB) * (1 << 20)
+		eightyPct := (hostBytes / 5) * 4
+		if eightyPct < DefaultGoMemLimitBytes {
+			if eightyPct < MinGoMemLimitBytes {
+				return MinGoMemLimitBytes
+			}
+			return eightyPct
+		}
+	}
+	return DefaultGoMemLimitBytes
+}
+
+// ApplyProcessMemoryLimit configures debug.SetMemoryLimit on process boot unless the operator
+// explicitly set the GOMEMLIMIT environment variable. Returns the active limit and whether
+// this call applied a new default limit.
+func ApplyProcessMemoryLimit() (int64, bool) {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return debug.SetMemoryLimit(-1), false
+	}
+	limit := ComputeProcessMemoryLimitBytes(DetectCgroupMemoryLimitBytes(), DetectHostMemoryMB())
+	debug.SetMemoryLimit(limit)
+	return limit, true
 }
 
 // HostMemoryMB returns the configured or detected host/cgroup memory in MB.

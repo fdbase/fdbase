@@ -28,6 +28,51 @@ type RestAPIDriver struct {
 	timeout time.Duration
 }
 
+var _ SessionDriver = (*RestAPIDriver)(nil)
+
+type restAPISyncSession struct {
+	driver  *RestAPIDriver
+	src     *ConnectorSource
+	secrets map[string]string
+	client  *http.Client
+}
+
+// OpenSyncSession opens a run-scoped keep-alive HTTP client reused across paginated REST batches.
+func (d *RestAPIDriver) OpenSyncSession(
+	_ context.Context,
+	src *ConnectorSource,
+	secrets map[string]string,
+	_ extsdk.Principal,
+) (SyncSession, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+	}
+	endpoint := configString(src.Config, "endpoint")
+	if endpoint == "" {
+		endpoint = configString(src.Config, "base_url")
+	}
+	if _, err := ValidateEndpointURL(endpoint, d.policy, src.EgressDomains); err != nil {
+		return nil, err
+	}
+	return &restAPISyncSession{
+		driver:  d,
+		src:     src,
+		secrets: secrets,
+		client:  netsec.NewSafeHTTPClient(d.policy, d.timeout),
+	}, nil
+}
+
+func (s *restAPISyncSession) SyncBatch(ctx context.Context, req extsdk.SyncBatchRequest) (*extsdk.SyncBatchResponse, error) {
+	return s.driver.syncBatchWithClient(ctx, s.client, s.src, s.secrets, req)
+}
+
+func (s *restAPISyncSession) Close(_ context.Context) error {
+	if s != nil && s.client != nil {
+		s.client.CloseIdleConnections()
+	}
+	return nil
+}
+
 // NewRestAPIDriver creates an SSRF-protected REST API connector driver.
 func NewRestAPIDriver(policy netsec.Policy) *RestAPIDriver {
 	return &RestAPIDriver{
@@ -45,6 +90,18 @@ func (d *RestAPIDriver) SyncBatch(
 	src *ConnectorSource,
 	secrets map[string]string,
 	_ extsdk.Principal,
+	req extsdk.SyncBatchRequest,
+) (*extsdk.SyncBatchResponse, error) {
+	client := netsec.NewSafeHTTPClient(d.policy, d.timeout)
+	defer client.CloseIdleConnections()
+	return d.syncBatchWithClient(ctx, client, src, secrets, req)
+}
+
+func (d *RestAPIDriver) syncBatchWithClient(
+	ctx context.Context,
+	client *http.Client,
+	src *ConnectorSource,
+	secrets map[string]string,
 	req extsdk.SyncBatchRequest,
 ) (*extsdk.SyncBatchResponse, error) {
 	if src == nil {
@@ -90,7 +147,6 @@ func (d *RestAPIDriver) SyncBatch(
 	httpReq.Header.Set("Accept", "application/json")
 	applyRESTSecrets(httpReq, src.Config, secrets)
 
-	client := netsec.NewSafeHTTPClient(d.policy, d.timeout)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if netsec.IsSSRFBlocked(err) {
@@ -274,39 +330,40 @@ func parseRESTSyncPayload(body []byte, src *ConnectorSource, req extsdk.SyncBatc
 		deletedField = "deleted"
 	}
 
-	var rawItems []map[string]any
-	var nextCursorVal string
-	var hasMore bool
+	var (
+		rawItems      []json.RawMessage
+		fromEnvelope  bool
+		nextCursorVal string
+		hasMore       bool
+	)
 
 	if trimmed[0] == '[' {
 		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
 			return nil, &DriverError{Retryable: false, Message: fmt.Sprintf("invalid rest_api JSON array: %v", err), Err: err}
 		}
 	} else {
-		var envelope map[string]any
+		fromEnvelope = true
+		var envelope map[string]json.RawMessage
 		if err := json.Unmarshal(trimmed, &envelope); err != nil {
 			return nil, &DriverError{Retryable: false, Message: fmt.Sprintf("invalid rest_api JSON object: %v", err), Err: err}
 		}
 		rawList := envelope[itemsField]
-		if rawList == nil {
+		if len(rawList) == 0 || bytes.Equal(bytes.TrimSpace(rawList), []byte("null")) {
 			rawList = envelope["data"]
 		}
-		if rawList == nil {
+		if len(rawList) == 0 || bytes.Equal(bytes.TrimSpace(rawList), []byte("null")) {
 			rawList = envelope["records"]
 		}
-		if arr, ok := rawList.([]any); ok {
-			rawItems = make([]map[string]any, 0, len(arr))
-			for _, el := range arr {
-				if m, ok := el.(map[string]any); ok {
-					rawItems = append(rawItems, m)
-				}
+		if len(rawList) > 0 && bytes.TrimSpace(rawList)[0] == '[' {
+			_ = json.Unmarshal(rawList, &rawItems)
+		}
+		if ncRaw, ok := envelope[nextCursorField]; ok {
+			if s, ok := jsonScalarToString(ncRaw); ok {
+				nextCursorVal = s
 			}
 		}
-		if nc, ok := envelope[nextCursorField]; ok && nc != nil {
-			nextCursorVal = strings.TrimSpace(fmt.Sprintf("%v", nc))
-		}
-		if hm, ok := envelope["has_more"].(bool); ok {
-			hasMore = hm
+		if hmRaw, ok := envelope["has_more"]; ok {
+			_ = json.Unmarshal(hmRaw, &hasMore)
 		}
 	}
 
@@ -316,37 +373,71 @@ func parseRESTSyncPayload(body []byte, src *ConnectorSource, req extsdk.SyncBatc
 	deletedCount := 0
 	maxCursor := ""
 
-	for i, item := range rawItems {
-		pkVal := ""
-		if v, ok := item[pkField]; ok && v != nil {
-			pkVal = strings.TrimSpace(fmt.Sprintf("%v", v))
+	for i, rawItem := range rawItems {
+		itemBytes := bytes.TrimSpace(rawItem)
+		if len(itemBytes) == 0 || itemBytes[0] != '{' {
+			if fromEnvelope {
+				// Preserve legacy envelope behavior: ignore non-object entries.
+				continue
+			}
+			if bytes.Equal(itemBytes, []byte("null")) {
+				return nil, &DriverError{
+					Retryable: false,
+					Message:   fmt.Sprintf("rest_api item[%d] missing primary key field %q", i, pkField),
+				}
+			}
+			return nil, &DriverError{
+				Retryable: false,
+				Message:   fmt.Sprintf("invalid rest_api JSON array: item[%d] is not a JSON object", i),
+			}
 		}
+
+		var (
+			pkVal   string
+			curVal  string
+			deleted bool
+		)
+		if scanErr := scanTopLevelJSONObject(itemBytes, func(keyRaw []byte, hasEscape bool, val []byte) bool {
+			if matchJSONKey(keyRaw, hasEscape, pkField) {
+				if s, ok := jsonScalarToString(val); ok {
+					pkVal = s
+				}
+			}
+			if matchJSONKey(keyRaw, hasEscape, cursorField) {
+				if s, ok := jsonScalarToString(val); ok {
+					curVal = s
+				}
+			}
+			if matchJSONKey(keyRaw, hasEscape, deletedField) {
+				deleted = bytes.Equal(bytes.TrimSpace(val), []byte("true"))
+			}
+			return true
+		}); scanErr != nil {
+			return nil, &DriverError{Retryable: false, Message: fmt.Sprintf("invalid rest_api item[%d]: %v", i, scanErr), Err: scanErr}
+		}
+
 		if pkVal == "" {
 			return nil, &DriverError{
 				Retryable: false,
 				Message:   fmt.Sprintf("rest_api item[%d] missing primary key field %q", i, pkField),
 			}
 		}
-		deleted, _ := item[deletedField].(bool)
 		if deleted {
 			deletedCount++
 		}
-		if cv, ok := item[cursorField]; ok && cv != nil {
-			cs := strings.TrimSpace(fmt.Sprintf("%v", cv))
-			if cs > maxCursor {
-				maxCursor = cs
-			}
+		if curVal > maxCursor {
+			maxCursor = curVal
 		}
 		records = append(records, extsdk.ProjectedRecord{
 			SourcePK: pkVal,
-			Data:     item,
+			RawJSON:  itemBytes,
 			Deleted:  deleted,
 			Lineage: extsdk.RecordLineage{
 				SourceSystem:   sourceSystem,
 				SourceTable:    req.SourceTable,
 				SourcePK:       pkVal,
 				SyncedAt:       now,
-				SourceChecksum: ComputeRecordChecksum(item, deleted),
+				SourceChecksum: ComputeRecordChecksumRaw(itemBytes, deleted),
 			},
 		})
 	}

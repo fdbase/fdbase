@@ -3,6 +3,7 @@ package ontology
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -92,6 +93,8 @@ func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.O
 	defaultSpaceID := spaceID
 	defaultSpaceSlug := spaceSlug
 
+	batch := make([]extruntime.ToolRegistration, 0, len(schema.ObjectTypes)+len(schema.LinkTypes)+len(schema.ActionTypes))
+
 	// 1. Register `ontology_query_<ns>_<type>` for each ObjectType.
 	for _, objDef := range schema.ObjectTypes {
 		ot := objDef
@@ -109,8 +112,11 @@ func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.O
 			ReadOnly:    true,
 			InputSchema: buildQueryToolInputSchema(ot),
 		}
-		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
-			return s.invokeQueryTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, ot.ID, req)
+		batch = append(batch, extruntime.ToolRegistration{
+			Spec: spec,
+			Handler: func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return s.invokeQueryTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, ot.ID, req)
+			},
 		})
 	}
 
@@ -164,8 +170,11 @@ func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.O
 				},
 			},
 		}
-		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
-			return s.invokeTraverseTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, lt.ID, req)
+		batch = append(batch, extruntime.ToolRegistration{
+			Spec: spec,
+			Handler: func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return s.invokeTraverseTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, lt.ID, req)
+			},
 		})
 	}
 
@@ -186,9 +195,19 @@ func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.O
 			ReadOnly:    false,
 			InputSchema: buildActionToolInputSchema(act),
 		}
-		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
-			return s.invokeActionTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, act.ID, req)
+		batch = append(batch, extruntime.ToolRegistration{
+			Spec: spec,
+			Handler: func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return s.invokeActionTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, act.ID, req)
+			},
 		})
+	}
+
+	if _, err := child.RegisterToolBatchE(batch); errors.Is(err, extruntime.ErrToolConflict) {
+		// Preserve partial registration behavior if a single tool name collides across spaces.
+		for _, item := range batch {
+			_, _ = child.RegisterToolE(item.Spec, item.Handler)
+		}
 	}
 }
 

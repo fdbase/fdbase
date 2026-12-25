@@ -1,8 +1,8 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -19,16 +21,24 @@ import (
 
 var (
 	rePGSQLIdent        = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+	rePGNumericValue    = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 	rePGAllowedDMLStart = regexp.MustCompile(`(?i)^\s*(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+`)
-	rePGForbiddenSQL = regexp.MustCompile(`(?i)\b(DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|DO|CALL|RESET|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|LOCK|LISTEN|NOTIFY|LOAD|DISCARD|DBLINK|LO_IMPORT|LO_EXPORT|PG_[A-Z0-9_]+|SET\s+(?:ROLE|SESSION|LOCAL|TRANSACTION|CONSTRAINTS|SEARCH_PATH|TIME))\b`)
+	rePGForbiddenSQL    = regexp.MustCompile(`(?i)\b(DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|DO|CALL|RESET|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|LOCK|LISTEN|NOTIFY|LOAD|DISCARD|DBLINK|LO_IMPORT|LO_EXPORT|PG_[A-Z0-9_]+|SET\s+(?:ROLE|SESSION|LOCAL|TRANSACTION|CONSTRAINTS|SEARCH_PATH|TIME))\b`)
 )
 
 // PostgresDriver connects to an external PostgreSQL database using pgx with netsec.SafeDialContext
 // SSRF protection, executes READ ONLY incremental cursor SELECTs, and supports optional
 // pre-configured parameterized DML writeback templates.
 type PostgresDriver struct {
-	policy netsec.Policy
+	policy              netsec.Policy
+	introspectQueryOverride string // test-only hook to simulate catalog introspection PG errors
 }
+
+type pgQueryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+var _ SessionDriver = (*PostgresDriver)(nil)
 
 // NewPostgresDriver creates an SSRF-protected external PostgreSQL connector driver.
 func NewPostgresDriver(policy netsec.Policy) *PostgresDriver {
@@ -180,6 +190,362 @@ func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secr
 	return conn, nil
 }
 
+type pgColumnTypeMeta struct {
+	oid       uint32
+	sqlType   string
+	supported bool
+	notNull   bool
+}
+
+type postgresSyncSession struct {
+	driver   *PostgresDriver
+	src      *ConnectorSource
+	secrets  map[string]string
+	conn     *pgx.Conn
+	colTypes map[string]pgColumnTypeMeta
+}
+
+// OpenSyncSession dials a single reusable external PostgreSQL connection and caches
+// introspected cursor/PK column types across all batches in a TriggerSync run.
+func (d *PostgresDriver) OpenSyncSession(
+	ctx context.Context,
+	src *ConnectorSource,
+	secrets map[string]string,
+	_ extsdk.Principal,
+) (SyncSession, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+	}
+	if _, _, _, err := resolvePGDriverColumns(src); err != nil {
+		return nil, err
+	}
+	conn, err := d.connect(ctx, src, secrets)
+	if err != nil {
+		return nil, err
+	}
+	return &postgresSyncSession{
+		driver:   d,
+		src:      src,
+		secrets:  secrets,
+		conn:     conn,
+		colTypes: make(map[string]pgColumnTypeMeta, 4),
+	}, nil
+}
+
+func (s *postgresSyncSession) SyncBatch(ctx context.Context, req extsdk.SyncBatchRequest) (*extsdk.SyncBatchResponse, error) {
+	if s.conn == nil || s.conn.IsClosed() {
+		conn, err := s.driver.connect(ctx, s.src, s.secrets)
+		if err != nil {
+			return nil, err
+		}
+		s.conn = conn
+	}
+	return s.driver.syncBatchWithConn(ctx, s.conn, s.colTypes, s.src, req)
+}
+
+func (s *postgresSyncSession) Close(ctx context.Context) error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	conn := s.conn
+	s.conn = nil
+	return conn.Close(ctx)
+}
+
+func resolvePGDriverColumns(src *ConnectorSource) (pkCol, cursorCol, deletedCol string, err error) {
+	pkCol = configString(src.Config, "pk_column")
+	if pkCol == "" {
+		pkCol = "id"
+	}
+	if !rePGSQLIdent.MatchString(pkCol) {
+		return "", "", "", fmt.Errorf("%w: invalid pk_column %q", ErrInvalidInput, pkCol)
+	}
+	cursorCol = src.CursorColumn
+	if cursorCol == "" {
+		cursorCol = configString(src.Config, "cursor_column")
+	}
+	if cursorCol != "" && !rePGSQLIdent.MatchString(cursorCol) {
+		return "", "", "", fmt.Errorf("%w: invalid cursor_column %q", ErrInvalidInput, cursorCol)
+	}
+	deletedCol = configString(src.Config, "deleted_column")
+	if deletedCol != "" && !rePGSQLIdent.MatchString(deletedCol) {
+		return "", "", "", fmt.Errorf("%w: invalid deleted_column %q", ErrInvalidInput, deletedCol)
+	}
+	return pkCol, cursorCol, deletedCol, nil
+}
+
+func pgOIDToNativeSQLType(oid uint32) (string, bool) {
+	switch oid {
+	case pgtype.Int2OID:
+		return "int2", true
+	case pgtype.Int4OID:
+		return "int4", true
+	case pgtype.Int8OID:
+		return "int8", true
+	case pgtype.NumericOID:
+		return "numeric", true
+	case pgtype.TextOID, pgtype.VarcharOID:
+		return "text", true
+	case pgtype.UUIDOID:
+		return "uuid", true
+	case pgtype.DateOID:
+		return "date", true
+	case pgtype.TimestampOID:
+		return "timestamp", true
+	case pgtype.TimestamptzOID:
+		return "timestamptz", true
+	default:
+		return "", false
+	}
+}
+
+func isValidPGCursorValueForType(val, sqlType string) bool {
+	if val == "" {
+		return false
+	}
+	switch sqlType {
+	case "int2":
+		_, err := strconv.ParseInt(val, 10, 16)
+		return err == nil
+	case "int4":
+		_, err := strconv.ParseInt(val, 10, 32)
+		return err == nil
+	case "int8":
+		_, err := strconv.ParseInt(val, 10, 64)
+		return err == nil
+	case "uuid":
+		_, err := uuid.Parse(val)
+		return err == nil
+	case "numeric":
+		return rePGNumericValue.MatchString(val)
+	case "date":
+		_, err := time.Parse("2006-01-02", val)
+		return err == nil
+	case "timestamp", "timestamptz":
+		return isValidPGTimestampString(val)
+	case "text":
+		return true
+	default:
+		return false
+	}
+}
+
+var pgTimestampLayouts = []string{
+	time.RFC3339Nano,
+	"2006-01-02 15:04:05.999999999-07:00",
+	"2006-01-02 15:04:05.999999999-07",
+	"2006-01-02 15:04:05.999999999-07:00:00",
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02",
+}
+
+func isValidPGTimestampString(val string) bool {
+	for _, layout := range pgTimestampLayouts {
+		if _, err := time.Parse(layout, val); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// introspectPGColumnTypes resolves PG column OIDs once per (table, column) using pg_catalog.pg_attribute
+// so keyset cursors can use native B-Tree index scans instead of ::text casts.
+// MUST be called on conn outside of any open transaction so a catalog permission/SQL error
+// never leaves a read-only sync transaction in SQLSTATE 25P02 (aborted) state.
+func introspectPGColumnTypes(
+	ctx context.Context,
+	q pgQueryer,
+	querySQL string,
+	tableIdent string,
+	cols []string,
+	cache map[string]pgColumnTypeMeta,
+) map[string]pgColumnTypeMeta {
+	result := make(map[string]pgColumnTypeMeta, len(cols))
+	missing := make([]string, 0, len(cols))
+	for _, col := range cols {
+		if col == "" {
+			continue
+		}
+		cacheKey := tableIdent + "|" + col
+		if cache != nil {
+			if meta, ok := cache[cacheKey]; ok {
+				result[col] = meta
+				continue
+			}
+		}
+		missing = append(missing, col)
+	}
+	if len(missing) == 0 {
+		return result
+	}
+
+	if querySQL == "" {
+		querySQL = `
+			SELECT a.attname, a.atttypid::oid, a.attnotnull
+			FROM pg_catalog.pg_attribute a
+			WHERE a.attrelid = to_regclass($1)
+			  AND a.attnum > 0
+			  AND NOT a.attisdropped
+			  AND a.attname = ANY($2::text[])
+		`
+	}
+	rows, err := q.Query(ctx, querySQL, tableIdent, missing)
+	if err != nil {
+		// Safe fallback to legacy ::text comparison if catalog introspection fails.
+		// Cache unsupported fallback within the session (unless ctx canceled) to avoid repeated failing probes.
+		if ctx.Err() == nil && cache != nil {
+			for _, col := range missing {
+				cache[tableIdent+"|"+col] = pgColumnTypeMeta{}
+			}
+		}
+		return result
+	}
+	defer rows.Close()
+
+	found := make(map[string]pgColumnTypeMeta, len(missing))
+	for rows.Next() {
+		var (
+			attname string
+			typOID  uint32
+			notNull bool
+		)
+		if scanErr := rows.Scan(&attname, &typOID, &notNull); scanErr != nil {
+			return result
+		}
+		sqlType, ok := pgOIDToNativeSQLType(typOID)
+		found[attname] = pgColumnTypeMeta{
+			oid:       typOID,
+			sqlType:   sqlType,
+			supported: ok,
+			notNull:   notNull,
+		}
+	}
+	if rows.Err() != nil {
+		return result
+	}
+
+	for _, col := range missing {
+		meta := found[col]
+		result[col] = meta
+		if cache != nil {
+			cache[tableIdent+"|"+col] = meta
+		}
+	}
+	return result
+}
+
+func buildPGSyncQuery(
+	tableIdent string,
+	pkCol string,
+	cursorCol string,
+	deletedCol string,
+	colTypes map[string]pgColumnTypeMeta,
+	req extsdk.SyncBatchRequest,
+	batchSize int,
+) (query string, args []any, usedTypedCursor bool) {
+	qPK := pgx.Identifier{pkCol}.Sanitize()
+	pkTextExpr := fmt.Sprintf("(t.%s)::text", qPK)
+	pkNativeExpr := fmt.Sprintf("t.%s", qPK)
+	pkMeta := colTypes[pkCol]
+
+	cursorSelectExpr := `''::text`
+	var qCur, curTextExpr, curNativeExpr string
+	var curMeta pgColumnTypeMeta
+	if cursorCol != "" {
+		qCur = pgx.Identifier{cursorCol}.Sanitize()
+		curTextExpr = fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
+		curNativeExpr = fmt.Sprintf("t.%s", qCur)
+		cursorSelectExpr = curTextExpr
+		curMeta = colTypes[cursorCol]
+	}
+
+	deletedSelectExpr := "FALSE"
+	if deletedCol != "" {
+		qDel := pgx.Identifier{deletedCol}.Sanitize()
+		deletedSelectExpr = fmt.Sprintf("(t.%s IS NOT NULL)", qDel)
+	}
+
+	hasCursor := req.SyncMode == extsdk.SyncModeIncrementalCursor &&
+		cursorCol != "" &&
+		req.Cursor != nil &&
+		strings.TrimSpace(req.Cursor.Value) != ""
+
+	// Prefer native typed keyset comparison & ORDER BY so upstream PG B-Tree indexes are used.
+	// Fall back safely to legacy ::text comparison if column type is unsupported or cursor value is incompatible.
+	if cursorCol != "" {
+		if curMeta.supported && pkMeta.supported {
+			typedOrderExpr := fmt.Sprintf("%s ASC, %s ASC", curNativeExpr, pkNativeExpr)
+			if !hasCursor {
+				query = fmt.Sprintf(
+					"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t ORDER BY %s LIMIT $1",
+					pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, typedOrderExpr,
+				)
+				return query, []any{batchSize + 1}, true
+			}
+			curVal := strings.TrimSpace(req.Cursor.Value)
+			lastPK := strings.TrimSpace(req.Cursor.OpaqueToken)
+			if isValidPGCursorValueForType(curVal, curMeta.sqlType) {
+				if lastPK != "" && isValidPGCursorValueForType(lastPK, pkMeta.sqlType) {
+					query = fmt.Sprintf(
+						"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t WHERE (%s, %s) > ($1::%s, $2::%s) ORDER BY %s LIMIT $3",
+						pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent,
+						curNativeExpr, pkNativeExpr, curMeta.sqlType, pkMeta.sqlType, typedOrderExpr,
+					)
+					return query, []any{curVal, lastPK, batchSize + 1}, true
+				}
+				if lastPK == "" {
+					query = fmt.Sprintf(
+						"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t WHERE %s > $1::%s ORDER BY %s LIMIT $2",
+						pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent,
+						curNativeExpr, curMeta.sqlType, typedOrderExpr,
+					)
+					return query, []any{curVal, batchSize + 1}, true
+				}
+			}
+		}
+
+		// Legacy text-cast fallback for unsupported/ambiguous types or legacy cursor values.
+		orderExpr := fmt.Sprintf("%s ASC, %s ASC", curTextExpr, pkTextExpr)
+		if hasCursor {
+			curVal := strings.TrimSpace(req.Cursor.Value)
+			lastPK := strings.TrimSpace(req.Cursor.OpaqueToken)
+			if lastPK != "" {
+				query = fmt.Sprintf(
+					"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t WHERE (%s, %s) > ($1, $2) ORDER BY %s LIMIT $3",
+					pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, pkTextExpr, orderExpr,
+				)
+				return query, []any{curVal, lastPK, batchSize + 1}, false
+			}
+			query = fmt.Sprintf(
+				"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t WHERE %s > $1 ORDER BY %s LIMIT $2",
+				pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, orderExpr,
+			)
+			return query, []any{curVal, batchSize + 1}, false
+		}
+		query = fmt.Sprintf(
+			"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t ORDER BY %s LIMIT $1",
+			pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, orderExpr,
+		)
+		return query, []any{batchSize + 1}, false
+	}
+
+	// No cursor column configured: order by native PK when supported to leverage PK B-Tree.
+	if pkMeta.supported {
+		query = fmt.Sprintf(
+			"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t ORDER BY %s ASC LIMIT $1",
+			pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, pkNativeExpr,
+		)
+		return query, []any{batchSize + 1}, true
+	}
+	query = fmt.Sprintf(
+		"SELECT %s, %s, %s, row_to_json(t) FROM %s AS t ORDER BY %s ASC LIMIT $1",
+		pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, pkTextExpr,
+	)
+	return query, []any{batchSize + 1}, false
+}
+
 func (d *PostgresDriver) SyncBatch(
 	ctx context.Context,
 	src *ConnectorSource,
@@ -190,27 +556,34 @@ func (d *PostgresDriver) SyncBatch(
 	if src == nil {
 		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
 	}
+	if _, _, _, err := resolvePGDriverColumns(src); err != nil {
+		return nil, err
+	}
+	conn, err := d.connect(ctx, src, secrets)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return d.syncBatchWithConn(ctx, conn, nil, src, req)
+}
+
+func (d *PostgresDriver) syncBatchWithConn(
+	ctx context.Context,
+	conn *pgx.Conn,
+	colTypeCache map[string]pgColumnTypeMeta,
+	src *ConnectorSource,
+	req extsdk.SyncBatchRequest,
+) (*extsdk.SyncBatchResponse, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+	}
 	tableIdent, err := sanitizePGTableIdent(req.SourceTable)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	pkCol := configString(src.Config, "pk_column")
-	if pkCol == "" {
-		pkCol = "id"
-	}
-	if !rePGSQLIdent.MatchString(pkCol) {
-		return nil, fmt.Errorf("%w: invalid pk_column %q", ErrInvalidInput, pkCol)
-	}
-	cursorCol := src.CursorColumn
-	if cursorCol == "" {
-		cursorCol = configString(src.Config, "cursor_column")
-	}
-	if cursorCol != "" && !rePGSQLIdent.MatchString(cursorCol) {
-		return nil, fmt.Errorf("%w: invalid cursor_column %q", ErrInvalidInput, cursorCol)
-	}
-	deletedCol := configString(src.Config, "deleted_column")
-	if deletedCol != "" && !rePGSQLIdent.MatchString(deletedCol) {
-		return nil, fmt.Errorf("%w: invalid deleted_column %q", ErrInvalidInput, deletedCol)
+	pkCol, cursorCol, deletedCol, err := resolvePGDriverColumns(src)
+	if err != nil {
+		return nil, err
 	}
 
 	batchSize := req.BatchSize
@@ -218,67 +591,20 @@ func (d *PostgresDriver) SyncBatch(
 		batchSize = 500
 	}
 
-	conn, err := d.connect(ctx, src, secrets)
-	if err != nil {
-		return nil, err
+	// Introspect column OIDs on conn BEFORE opening the read-only transaction so any
+	// catalog permission/SQL error cannot leave tx in SQLSTATE 25P02 (aborted) state.
+	colsToInspect := []string{pkCol}
+	if cursorCol != "" && cursorCol != pkCol {
+		colsToInspect = append(colsToInspect, cursorCol)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	colTypes := introspectPGColumnTypes(ctx, conn, d.introspectQueryOverride, tableIdent, colsToInspect, colTypeCache)
+	query, args, _ := buildPGSyncQuery(tableIdent, pkCol, cursorCol, deletedCol, colTypes, req, batchSize)
 
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("begin read-only tx: %v", err), Err: err}
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	qPK := pgx.Identifier{pkCol}.Sanitize()
-	pkTextExpr := fmt.Sprintf("(t.%s)::text", qPK)
-
-	var (
-		query string
-		args  []any
-	)
-
-	cursorSelectExpr := `''::text`
-	orderExpr := pkTextExpr + " ASC"
-	if cursorCol != "" {
-		qCur := pgx.Identifier{cursorCol}.Sanitize()
-		curTextExpr := fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
-		cursorSelectExpr = curTextExpr
-		// Consistent text-cast composite keyset ordering prevents both numeric-vs-text loop drift
-		// and dropped rows when multiple rows share identical cursor timestamps across batches.
-		orderExpr = fmt.Sprintf("%s ASC, %s ASC", curTextExpr, pkTextExpr)
-	}
-	deletedSelectExpr := "FALSE"
-	if deletedCol != "" {
-		qDel := pgx.Identifier{deletedCol}.Sanitize()
-		deletedSelectExpr = fmt.Sprintf("(t.%s IS NOT NULL)", qDel)
-	}
-
-	if req.SyncMode == extsdk.SyncModeIncrementalCursor && cursorCol != "" && req.Cursor != nil && strings.TrimSpace(req.Cursor.Value) != "" {
-		qCur := pgx.Identifier{cursorCol}.Sanitize()
-		curTextExpr := fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
-		curVal := strings.TrimSpace(req.Cursor.Value)
-		lastPK := strings.TrimSpace(req.Cursor.OpaqueToken)
-		if lastPK != "" {
-			query = fmt.Sprintf(
-				"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t WHERE (%s, %s) > ($1, $2) ORDER BY %s LIMIT $3",
-				pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, pkTextExpr, orderExpr,
-			)
-			args = []any{curVal, lastPK, batchSize + 1}
-		} else {
-			query = fmt.Sprintf(
-				"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t WHERE %s > $1 ORDER BY %s LIMIT $2",
-				pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, orderExpr,
-			)
-			args = []any{curVal, batchSize + 1}
-		}
-	} else {
-		query = fmt.Sprintf(
-			"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t ORDER BY %s LIMIT $1",
-			pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, orderExpr,
-		)
-		args = []any{batchSize + 1}
-	}
 
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -308,28 +634,26 @@ func (d *PostgresDriver) SyncBatch(
 			hasMore = true
 			break
 		}
-		var data map[string]any
-		if len(rawPayload) > 0 {
-			if err := json.Unmarshal(rawPayload, &data); err != nil {
-				return nil, &DriverError{Retryable: false, Err: err}
-			}
-		}
-		if data == nil {
-			data = map[string]any{}
+		trimmed := bytes.TrimSpace(rawPayload)
+		var rawJSON []byte
+		if len(trimmed) == 0 {
+			rawJSON = []byte(`{}`)
+		} else {
+			rawJSON = bytes.Clone(trimmed)
 		}
 		if deleted {
 			deletedCount++
 		}
 		records = append(records, extsdk.ProjectedRecord{
 			SourcePK: pkVal,
-			Data:     data,
+			RawJSON:  rawJSON,
 			Deleted:  deleted,
 			Lineage: extsdk.RecordLineage{
 				SourceSystem:   sourceSystem,
 				SourceTable:    req.SourceTable,
 				SourcePK:       pkVal,
 				SyncedAt:       now,
-				SourceChecksum: ComputeRecordChecksum(data, deleted),
+				SourceChecksum: ComputeRecordChecksumRaw(rawJSON, deleted),
 			},
 		})
 		if curVal != "" {

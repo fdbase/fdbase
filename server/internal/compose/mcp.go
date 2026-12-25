@@ -435,11 +435,15 @@ func (s *MCPService) dispatchRegisteredTool(ctx context.Context, name string, ra
 		}
 	}
 	if len(res.Data) > 0 {
-		var structured any
-		if json.Unmarshal(res.Data, &structured) == nil {
+		trimmed := bytes.TrimSpace(res.Data)
+		if len(trimmed) > 0 && json.Valid(trimmed) {
 			text := res.Content
 			if text == "" {
-				text = string(res.Data)
+				text = string(trimmed)
+			}
+			var structured any
+			if !bytes.Equal(trimmed, []byte("null")) {
+				structured = json.RawMessage(trimmed)
 			}
 			return &mcp.CallToolResult{
 				Content:           []mcp.Content{&mcp.TextContent{Text: text}},
@@ -718,9 +722,13 @@ func mcpSDKJSONResult(v any) *mcp.CallToolResult {
 	if err != nil {
 		return mcpSDKErrorResult(err)
 	}
+	var structured any
+	if !bytes.Equal(encoded, []byte("null")) {
+		structured = json.RawMessage(encoded)
+	}
 	return &mcp.CallToolResult{
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(encoded)}},
-		StructuredContent: v,
+		StructuredContent: structured,
 	}
 }
 

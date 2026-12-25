@@ -127,6 +127,7 @@ type rpcOutcome struct {
 // backpressure (never silently dropping frames), and end-to-end rpc.cancel propagation.
 type Peer struct {
 	transport      Transport
+	poolSafe       bool
 	writeTimeout   time.Duration
 	defaultTimeout time.Duration
 	inboundTimeout time.Duration
@@ -152,7 +153,7 @@ type Peer struct {
 	inFlightSeq uint64
 
 	reqSem      chan struct{}
-	sendCh      chan []byte
+	sendCh      chan outboundFrame
 	closed      chan struct{}
 	closeOnce   sync.Once
 	onCloseOnce sync.Once
@@ -195,10 +196,17 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		pinned = opts.PluginSlug
 	}
 
+	poolSafe := false
+	switch transport.(type) {
+	case *udsTransport, *wsTransport, *httpStreamServerTransport, *httpStreamClientTransport:
+		poolSafe = true
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	nowNS := time.Now().UTC().UnixNano()
 	p := &Peer{
 		transport:      transport,
+		poolSafe:       poolSafe,
 		writeTimeout:   wTimeout,
 		defaultTimeout: rpcTimeout,
 		inboundTimeout: inboundTimeout,
@@ -211,7 +219,7 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		pending:        make(map[uint64]chan rpcOutcome),
 		inFlight:       make(map[uint64]inFlightEntry),
 		reqSem:         make(chan struct{}, maxConc),
-		sendCh:         make(chan []byte, qSize),
+		sendCh:         make(chan outboundFrame, qSize),
 		closed:         make(chan struct{}),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -394,7 +402,7 @@ func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, 
 	}
 	p.pendingMu.Unlock()
 
-	raw, err := marshalFrame(Frame{
+	item, err := p.encodeFrame(Frame{
 		JSONRPC:     JSONRPCVersion,
 		ID:          id,
 		Method:      method,
@@ -406,7 +414,8 @@ func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, 
 		return nil, nil, fmt.Errorf("wire: marshal request %q: %w", method, err)
 	}
 
-	if err := p.enqueue(ctx, raw); err != nil {
+	if err := p.enqueue(ctx, item); err != nil {
+		releaseFrameBuf(item)
 		p.deletePending(id)
 		return nil, nil, err
 	}
@@ -439,7 +448,7 @@ func (p *Peer) Notify(ctx context.Context, method string, params json.RawMessage
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := marshalFrame(Frame{
+	item, err := p.encodeFrame(Frame{
 		JSONRPC:     JSONRPCVersion,
 		Method:      method,
 		Params:      params,
@@ -448,12 +457,27 @@ func (p *Peer) Notify(ctx context.Context, method string, params json.RawMessage
 	if err != nil {
 		return fmt.Errorf("wire: marshal notification %q: %w", method, err)
 	}
-	return p.enqueue(ctx, raw)
+	if err := p.enqueue(ctx, item); err != nil {
+		releaseFrameBuf(item)
+		return err
+	}
+	return nil
+}
+
+func (p *Peer) encodeFrame(f Frame) (outboundFrame, error) {
+	if p.poolSafe {
+		return marshalFramePooled(f)
+	}
+	raw, err := marshalFrame(f)
+	if err != nil {
+		return outboundFrame{poolIdx: -1}, err
+	}
+	return outboundFrame{data: raw, poolIdx: -1}, nil
 }
 
 // enqueue pushes a serialized frame onto sendCh with ctx-aware blocking backpressure,
 // guaranteeing frames are never silently dropped when the queue is full.
-func (p *Peer) enqueue(ctx context.Context, payload []byte) error {
+func (p *Peer) enqueue(ctx context.Context, payload outboundFrame) error {
 	select {
 	case <-p.closed:
 		return ErrPeerClosed
@@ -472,13 +496,14 @@ func (p *Peer) enqueue(ctx context.Context, payload []byte) error {
 
 // tryEnqueue attempts a non-blocking send onto sendCh (used inside readerLoop to avoid deadlock).
 func (p *Peer) tryEnqueue(payload []byte) bool {
+	item := outboundFrame{data: payload, poolIdx: -1}
 	select {
 	case <-p.closed:
 		return false
 	default:
 	}
 	select {
-	case p.sendCh <- payload:
+	case p.sendCh <- item:
 		return true
 	default:
 		return false
@@ -541,25 +566,26 @@ func (p *Peer) writerLoop() {
 		select {
 		case <-p.closed:
 			return
-		case payload := <-p.sendCh:
+		case item := <-p.sendCh:
 			var err error
 			if hasDW {
 				var dl time.Time
 				if p.writeTimeout > 0 {
 					dl = time.Now().Add(p.writeTimeout)
 				}
-				err = dw.WriteFrameDeadline(dl, payload)
+				err = dw.WriteFrameDeadline(dl, item.data)
 			} else {
 				writeCtx := p.ctx
 				var cancel context.CancelFunc
 				if p.writeTimeout > 0 {
 					writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
 				}
-				err = p.transport.WriteFrame(writeCtx, payload)
+				err = p.transport.WriteFrame(writeCtx, item.data)
 				if cancel != nil {
 					cancel()
 				}
 			}
+			releaseFrameBuf(item)
 			if err != nil {
 				p.closeAsync()
 				return
@@ -764,9 +790,9 @@ func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel cont
 		Error:       rpcErr,
 		Attachments: attach,
 	}
-	raw, err := marshalFrame(resp)
+	item, err := p.encodeFrame(resp)
 	if err != nil {
-		raw, err = json.Marshal(Frame{
+		raw, err := json.Marshal(Frame{
 			JSONRPC: JSONRPCVersion,
 			ID:      frame.ID,
 			Error:   &RPCError{Code: CodeInternalError, Message: fmt.Sprintf("marshal response failed: %v", err)},
@@ -774,6 +800,9 @@ func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel cont
 		if err != nil {
 			return
 		}
+		item = outboundFrame{data: raw, poolIdx: -1}
 	}
-	_ = p.enqueue(p.ctx, raw)
+	if err := p.enqueue(p.ctx, item); err != nil {
+		releaseFrameBuf(item)
+	}
 }

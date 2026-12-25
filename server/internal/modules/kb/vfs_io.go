@@ -409,6 +409,14 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 	if err != nil {
 		return err
 	}
+	baseName := path.Base(cleanPath)
+	mimeType := ""
+	if meta != nil && strings.TrimSpace(meta.MimeType) != "" {
+		mimeType = meta.MimeType
+	} else {
+		mimeType = detectMimeType(cleanPath)
+	}
+
 	var (
 		contentReader io.ReadSeeker
 		modTime       time.Time
@@ -418,17 +426,16 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) && meta != nil && meta.BlobKey != "" && s.blobStore != nil {
-			bf, bfInfo, memData, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
-			if bErr != nil {
-				return bErr
-			}
-			if bf != nil {
+			// Fast path 1: local O(1) AssetCache disk hit -> zero-copy http.ServeContent with Range support.
+			cacheKey := s.assetCache.CacheKey("blobstore", meta.BlobKey, "")
+			if bf, bfInfo, ok, openErr := s.assetCache.Open(cacheKey); openErr == nil && ok {
 				contentReader = bf
 				modTime = bfInfo.ModTime()
 				closeFn = func() { _ = bf.Close() }
 			} else {
-				contentReader = bytes.NewReader(memData)
-				modTime = meta.UpdatedAt
+				// Fast path 2: stream directly from BlobStore (GetRange / Get + io.CopyBuffer,
+				// or optional <=60s PresignGet for safe non-inline files) — NEVER io.ReadAll into RAM!
+				return s.serveBlobStoreStreaming(w, r, cleanPath, baseName, mimeType, meta)
 			}
 		} else if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
 			cf, cfInfo, memData, cErr := s.openCloudAsset(ctx, meta)
@@ -467,29 +474,7 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 		defer closeFn()
 	}
 
-	baseName := path.Base(cleanPath)
-	mimeType := ""
-	if meta != nil && strings.TrimSpace(meta.MimeType) != "" {
-		mimeType = meta.MimeType
-	} else {
-		mimeType = detectMimeType(cleanPath)
-	}
-
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", mimeType)
-
-	if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
-		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
-		w.Header().Set("Content-Security-Policy", "sandbox")
-		w.Header().Set("X-Frame-Options", "DENY")
-	} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
-		w.Header().Set("X-Frame-Options", "DENY")
-	} else {
-		// Safe inline previews (e.g. PDFs rendered in same-origin Spaces / Tables / Hub iframes).
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	}
-
+	writeDownloadSecurityHeaders(w, r, cleanPath, baseName, mimeType)
 	http.ServeContent(w, r, baseName, modTime, contentReader)
 	return nil
 }
@@ -807,7 +792,7 @@ func (s *VFSService) fetchBlobStoreBytes(ctx context.Context, blobKey string) ([
 	if data, ok, err := s.assetCache.Get(cacheKey); err == nil && ok {
 		return data, nil
 	}
-	rc, _, err := s.blobStore.Get(ctx, blobKey)
+	rc, info, err := s.blobStore.Get(ctx, blobKey)
 	if err != nil {
 		if errors.Is(err, drivers.ErrBlobNotFound) {
 			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, blobKey)
@@ -815,30 +800,91 @@ func (s *VFSService) fetchBlobStoreBytes(ctx context.Context, blobKey string) ([
 		return nil, fmt.Errorf("kb: read blob %s: %w", blobKey, err)
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return nil, fmt.Errorf("kb: stream blob %s: %w", blobKey, err)
+
+	// Stream into bounded AssetCache first when size fits, then read once, avoiding double growth;
+	// for blobs exceeding AssetCache maxBytes, read directly using pre-sized buffer.
+	var buf bytes.Buffer
+	if info.SizeBytes > 0 && info.SizeBytes <= 64<<20 {
+		buf.Grow(int(info.SizeBytes))
 	}
+	copyBufPtr := vfsCopyBufPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(&buf, rc, *copyBufPtr)
+	vfsCopyBufPool.Put(copyBufPtr)
+	if copyErr != nil {
+		return nil, fmt.Errorf("kb: stream blob %s: %w", blobKey, copyErr)
+	}
+	data := buf.Bytes()
 	_, _, _ = s.assetCache.Put(cacheKey, data)
 	return data, nil
 }
 
-func (s *VFSService) openBlobStoreAsset(ctx context.Context, blobKey string) (*os.File, os.FileInfo, []byte, error) {
+// openBlobStoreAsset hydrates a BlobStore object to a seekable local *os.File strictly via
+// streaming io.CopyBuffer (never io.ReadAll into Go heap). When the blob fits inside AssetCache,
+// it streams into the O(1) LRU cache; otherwise it streams into a self-cleaning temp file.
+func (s *VFSService) openBlobStoreAsset(ctx context.Context, blobKey string) (*os.File, os.FileInfo, func(), error) {
 	if s == nil || s.blobStore == nil || strings.TrimSpace(blobKey) == "" {
 		return nil, nil, nil, ErrFileNotFound
 	}
 	cacheKey := s.assetCache.CacheKey("blobstore", blobKey, "")
 	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
-		return f, info, nil, nil
+		return f, info, func() { _ = f.Close() }, nil
 	}
-	data, err := s.fetchBlobStoreBytes(ctx, blobKey)
+	rc, info, err := s.blobStore.Get(ctx, blobKey)
 	if err != nil {
-		return nil, nil, nil, err
+		if errors.Is(err, drivers.ErrBlobNotFound) {
+			return nil, nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, blobKey)
+		}
+		return nil, nil, nil, fmt.Errorf("kb: open blob %s: %w", blobKey, err)
 	}
-	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
-		return f, info, nil, nil
+
+	if s.assetCache != nil && (info.SizeBytes <= 0 || info.SizeBytes <= s.assetCache.MaxBytes()) {
+		stored, _, _, putErr := s.assetCache.PutStream(cacheKey, rc, info.SizeBytes)
+		_ = rc.Close()
+		if putErr != nil {
+			return nil, nil, nil, putErr
+		}
+		if stored {
+			if f, fi, ok, openErr := s.assetCache.Open(cacheKey); openErr == nil && ok {
+				return f, fi, func() { _ = f.Close() }, nil
+			}
+		}
+		// Blob exceeded cache maxBytes during streaming; reopen stream to a self-cleaning temp file.
+		rc, _, err = s.blobStore.Get(ctx, blobKey)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("kb: reopen oversized blob %s: %w", blobKey, err)
+		}
 	}
-	return nil, nil, data, nil
+	defer rc.Close()
+
+	tmpFile, err := os.CreateTemp("", "fdbase-blob-*")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("kb: create streaming blob temp: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	copyBufPtr := vfsCopyBufPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(tmpFile, rc, *copyBufPtr)
+	vfsCopyBufPool.Put(copyBufPtr)
+	if copyErr != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, nil, nil, fmt.Errorf("kb: stream oversized blob %s: %w", blobKey, copyErr)
+	}
+	if _, seekErr := tmpFile.Seek(0, io.SeekStart); seekErr != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, nil, nil, seekErr
+	}
+	fi, statErr := tmpFile.Stat()
+	if statErr != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, nil, nil, statErr
+	}
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+	return tmpFile, fi, cleanup, nil
 }
 
 func (s *VFSService) fetchCloudAssetBytes(ctx context.Context, meta *SpaceFile) ([]byte, error) {

@@ -1,4 +1,12 @@
-import { type FormEvent, type KeyboardEvent, type ReactNode, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { ToneIRNode } from "@/shell/tone-ir";
 import {
@@ -25,16 +33,12 @@ interface NormalizedFormField {
 }
 
 function normalizeFieldKind(raw: unknown): FormFieldKind {
-  const kind = asText(raw).trim().toLowerCase();
-  if (kind === "number" || kind === "integer" || kind === "float" || kind === "currency") {
-    return "number";
-  }
-  if (kind === "select" || kind === "enum" || kind === "choice") return "select";
-  if (kind === "textarea" || kind === "multiline" || kind === "long_text") return "textarea";
-  if (kind === "checkbox" || kind === "boolean" || kind === "bool" || kind === "toggle") {
-    return "checkbox";
-  }
-  if (kind === "date" || kind === "datetime") return "date";
+  const k = asText(raw).trim().toLowerCase();
+  if (/^(?:number|integer|float|currency)$/.test(k)) return "number";
+  if (/^(?:select|enum|choice)$/.test(k)) return "select";
+  if (/^(?:textarea|multiline|long_text)$/.test(k)) return "textarea";
+  if (/^(?:checkbox|boolean|bool|toggle)$/.test(k)) return "checkbox";
+  if (/^(?:date|datetime)$/.test(k)) return "date";
   return "text";
 }
 
@@ -55,25 +59,25 @@ function parseFieldOptions(raw: unknown): ReadonlyArray<{ value: string; label: 
 }
 
 function normalizeFormFields(node: ToneIRNode): ReadonlyArray<NormalizedFormField> {
-  const rawFields = asRecordList(
+  const raw = asRecordList(
     node.binding?.form_fields ?? node.items ?? node.parameters ?? node.props?.fields,
   );
-  return rawFields.map((field, idx) => {
-    const key = asText(field.field_key ?? field.name ?? field.id) || `field_${idx}`;
-    const label = asText(field.label ?? field.title ?? field.field_key ?? field.name) || key;
-    const options = parseFieldOptions(field.options ?? field.choices ?? field.enum);
+  return raw.map((f, idx) => {
+    const key = asText(f.field_key ?? f.name ?? f.id) || `field_${idx}`;
+    const label = asText(f.label ?? f.title ?? f.field_key ?? f.name) || key;
+    const options = parseFieldOptions(f.options ?? f.choices ?? f.enum);
     const kind =
-      options.length > 0 && !field.type
+      options.length > 0 && !f.type
         ? "select"
-        : normalizeFieldKind(field.type ?? field.input_type ?? field.kind);
+        : normalizeFieldKind(f.type ?? f.input_type ?? f.kind);
     const defaultValue =
-      field.value ?? field.defaultValue ?? field.default ?? (kind === "checkbox" ? false : "");
+      f.value ?? f.defaultValue ?? f.default ?? (kind === "checkbox" ? false : "");
     return {
       key,
       label,
       kind,
-      required: Boolean(field.required),
-      placeholder: asText(field.placeholder),
+      required: Boolean(f.required),
+      placeholder: asText(f.placeholder),
       options,
       defaultValue,
     };
@@ -94,34 +98,30 @@ export function ToneTabsContainer({
   renderChild: (child: ToneIRNode, childKey: string, nextDepth: number) => ReactNode;
 }) {
   const tabChildren = Array.isArray(node.children) ? node.children : [];
-  const rawInitial = asFiniteNumber(node.props?.defaultActiveTab ?? node.props?.activeTab);
-  const initialIndex =
-    rawInitial !== null &&
-    Number.isInteger(rawInitial) &&
-    rawInitial >= 0 &&
-    rawInitial < tabChildren.length
-      ? rawInitial
+  const rawInit = asFiniteNumber(node.props?.defaultActiveTab ?? node.props?.activeTab);
+  const initIdx =
+    rawInit !== null && Number.isInteger(rawInit) && rawInit >= 0 && rawInit < tabChildren.length
+      ? rawInit
       : 0;
-  const [activeIndex, setActiveIndex] = useState(initialIndex);
+  const [activeIndex, setActiveIndex] = useState(initIdx);
   const safeIndex =
     tabChildren.length > 0 ? Math.min(Math.max(activeIndex, 0), tabChildren.length - 1) : 0;
   const activeChild = tabChildren[safeIndex];
   const baseId = `tone-tabs-${nodeKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    if (tabChildren.length <= 1) return;
-    if (event.key === "ArrowRight") {
+    const len = tabChildren.length;
+    if (len <= 1) return;
+    const keyMap: Record<string, number> = {
+      ArrowRight: (idx + 1) % len,
+      ArrowLeft: (idx - 1 + len) % len,
+      Home: 0,
+      End: len - 1,
+    };
+    const next = keyMap[event.key];
+    if (next !== undefined) {
       event.preventDefault();
-      setActiveIndex((idx + 1) % tabChildren.length);
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      setActiveIndex((idx - 1 + tabChildren.length) % tabChildren.length);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      setActiveIndex(0);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      setActiveIndex(tabChildren.length - 1);
+      setActiveIndex(next);
     }
   };
 
@@ -133,22 +133,18 @@ export function ToneTabsContainer({
           <div className={TONE_STYLES.chipRow} role="tablist" aria-label={heading}>
             {tabChildren.map((ch, idx) => {
               const isSelected = idx === safeIndex;
-              const tabId = `${baseId}-tab-${idx}`;
-              const panelId = `${baseId}-panel-${idx}`;
               return (
                 <button
                   key={`${nodeKey}.tab.${ch.id ?? idx}`}
                   type="button"
                   role="tab"
-                  id={tabId}
+                  id={`${baseId}-tab-${idx}`}
                   aria-selected={isSelected}
-                  aria-controls={panelId}
+                  aria-controls={`${baseId}-panel-${idx}`}
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => setActiveIndex(idx)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  className={`${TONE_STYLES.tabButton} ${
-                    isSelected ? TONE_STYLES.tabActive : TONE_STYLES.tabInactive
-                  }`}
+                  className={`${TONE_STYLES.tabButton} ${isSelected ? TONE_STYLES.tabActive : TONE_STYLES.tabInactive}`}
                 >
                   {ch.title || ch.label || ch.id || ch.type}
                 </button>
@@ -171,22 +167,39 @@ export function ToneTabsContainer({
   );
 }
 
-export function ToneFormBlock({
-  node,
-  nodeKey,
-  heading,
-  runtime,
-}: {
+interface BaseBlockProps {
   node: ToneIRNode;
   nodeKey: string;
   heading: string;
   runtime: ToneBlockRuntime;
-}) {
+}
+
+interface NodeRuntimeProps {
+  node: ToneIRNode;
+  nodeKey: string;
+  runtime: ToneBlockRuntime;
+}
+
+function StatusFeedback({ isError, text }: { isError: boolean; text: string | null }) {
+  if (!text) return null;
+  return (
+    <span
+      role={isError ? "alert" : "status"}
+      className={
+        isError ? "text-xs text-[var(--tone-danger-ink)]" : "text-xs text-[var(--tone-success-ink)]"
+      }
+    >
+      {text}
+    </span>
+  );
+}
+
+export function ToneFormBlock({ node, nodeKey, heading, runtime }: BaseBlockProps) {
+  const msg = (zh: string, en: string) => (runtime.isZh ? zh : en);
   const fields = useMemo(() => normalizeFormFields(node), [node]);
   const formId = node.id || asText(node.props?.form_id ?? node.props?.formId) || heading;
   const submitLabel =
-    asText(node.action?.submit_label ?? node.props?.submitLabel) ||
-    (runtime.isZh ? "提交表单" : "Submit Form");
+    asText(node.action?.submit_label ?? node.props?.submitLabel) || msg("提交表单", "Submit Form");
 
   const [values, setValues] = useState<Record<string, unknown>>(() => {
     const initial: Record<string, unknown> = {};
@@ -225,9 +238,7 @@ export function ToneFormBlock({
       if (field.kind === "checkbox") {
         const checked = Boolean(rawVal);
         if (field.required && !checked) {
-          nextErrors[field.key] = runtime.isZh
-            ? `请勾选「${field.label}」`
-            : `${field.label} is required`;
+          nextErrors[field.key] = msg(`请勾选「${field.label}」`, `${field.label} is required`);
         }
         normalizedValues[field.key] = checked;
         continue;
@@ -235,24 +246,19 @@ export function ToneFormBlock({
 
       const strVal = asText(rawVal).trim();
       if (field.required && !strVal) {
-        nextErrors[field.key] = runtime.isZh
-          ? `请填写「${field.label}」`
-          : `${field.label} is required`;
+        nextErrors[field.key] = msg(`请填写「${field.label}」`, `${field.label} is required`);
         continue;
       }
 
       if (field.kind === "number") {
-        if (strVal === "") {
-          normalizedValues[field.key] = null;
+        const parsed = strVal === "" ? null : Number(strVal);
+        if (parsed !== null && !Number.isFinite(parsed)) {
+          nextErrors[field.key] = msg(
+            `「${field.label}」须为有效数字`,
+            `${field.label} must be a valid number`,
+          );
         } else {
-          const parsed = Number(strVal);
-          if (!Number.isFinite(parsed)) {
-            nextErrors[field.key] = runtime.isZh
-              ? `「${field.label}」须为有效数字`
-              : `${field.label} must be a valid number`;
-          } else {
-            normalizedValues[field.key] = parsed;
-          }
+          normalizedValues[field.key] = parsed;
         }
       } else {
         normalizedValues[field.key] = strVal;
@@ -262,18 +268,17 @@ export function ToneFormBlock({
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
       setStatus("error");
-      setFeedback(
-        runtime.isZh ? "请先完善必填或格式有误的字段。" : "Please fix the highlighted fields.",
-      );
+      setFeedback(msg("请先完善必填或格式有误的字段。", "Please fix the highlighted fields."));
       return;
     }
 
     if (!runtime.onSubmitForm) {
       setStatus("error");
       setFeedback(
-        runtime.isZh
-          ? "当前预览未绑定表单提交处理程序。"
-          : "Form submission handler is unavailable in preview.",
+        msg(
+          "当前预览未绑定表单提交处理程序。",
+          "Form submission handler is unavailable in preview.",
+        ),
       );
       return;
     }
@@ -284,7 +289,7 @@ export function ToneFormBlock({
     try {
       await runtime.onSubmitForm(formId, normalizedValues, node);
       setStatus("success");
-      setFeedback(runtime.isZh ? "提交成功。" : "Submitted successfully.");
+      setFeedback(msg("提交成功。", "Submitted successfully."));
     } catch (err) {
       setStatus("error");
       setFeedback(humanizeToneBlockError(err, runtime.isZh));
@@ -306,6 +311,12 @@ export function ToneFormBlock({
               const inputId = `${nodeKey}-fld-${idx}`.replace(/[^a-zA-Z0-9_-]/g, "-");
               const errMsg = fieldErrors[field.key];
               const currentValue = values[field.key];
+
+              const errEl = errMsg ? (
+                <span role="alert" className="block text-xs text-[var(--tone-danger-ink)]">
+                  {errMsg}
+                </span>
+              ) : null;
 
               if (field.kind === "checkbox") {
                 return (
@@ -332,15 +343,19 @@ export function ToneFormBlock({
                         {field.required ? " *" : ""}
                       </span>
                     </label>
-                    {errMsg ? (
-                      <span role="alert" className="text-xs text-[var(--tone-danger-ink)]">
-                        {errMsg}
-                      </span>
-                    ) : null}
+                    {errEl}
                   </div>
                 );
               }
 
+              const commonInputProps = {
+                id: inputId,
+                name: field.key,
+                required: field.required,
+                "aria-invalid": Boolean(errMsg),
+                value: asText(currentValue),
+                className: TONE_STYLES.input,
+              };
               return (
                 <div
                   key={`${nodeKey}.fld.${field.key}`}
@@ -359,28 +374,18 @@ export function ToneFormBlock({
                   </label>
                   {field.kind === "textarea" ? (
                     <textarea
-                      id={inputId}
-                      name={field.key}
+                      {...commonInputProps}
                       rows={3}
-                      required={field.required}
-                      aria-invalid={Boolean(errMsg)}
                       placeholder={field.placeholder}
-                      value={asText(currentValue)}
                       onChange={(e) => updateField(field.key, e.target.value)}
-                      className={TONE_STYLES.input}
                     />
                   ) : field.kind === "select" ? (
                     <select
-                      id={inputId}
-                      name={field.key}
-                      required={field.required}
-                      aria-invalid={Boolean(errMsg)}
-                      value={asText(currentValue)}
+                      {...commonInputProps}
                       onChange={(e) => updateField(field.key, e.target.value)}
-                      className={TONE_STYLES.input}
                     >
                       <option value="">
-                        {field.placeholder || (runtime.isZh ? "请选择" : "Select an option")}
+                        {field.placeholder || msg("请选择", "Select an option")}
                       </option>
                       {field.options.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -390,22 +395,13 @@ export function ToneFormBlock({
                     </select>
                   ) : (
                     <input
-                      id={inputId}
-                      name={field.key}
+                      {...commonInputProps}
                       type={field.kind}
-                      required={field.required}
-                      aria-invalid={Boolean(errMsg)}
                       placeholder={field.placeholder}
-                      value={asText(currentValue)}
                       onChange={(e) => updateField(field.key, e.target.value)}
-                      className={TONE_STYLES.input}
                     />
                   )}
-                  {errMsg ? (
-                    <span role="alert" className="block text-xs text-[var(--tone-danger-ink)]">
-                      {errMsg}
-                    </span>
-                  ) : null}
+                  {errEl}
                 </div>
               );
             })}
@@ -421,57 +417,27 @@ export function ToneFormBlock({
           >
             {status === "submitting" ? (runtime.isZh ? "提交中…" : "Submitting…") : submitLabel}
           </button>
-          {feedback ? (
-            <span
-              role={status === "error" ? "alert" : "status"}
-              className={
-                status === "error"
-                  ? "text-xs text-[var(--tone-danger-ink)]"
-                  : "text-xs text-[var(--tone-success-ink)]"
-              }
-            >
-              {feedback}
-            </span>
-          ) : null}
+          <StatusFeedback isError={status === "error"} text={feedback} />
         </div>
       </form>
     </section>
   );
 }
 
-export function ToneApprovalActionCard({
-  node,
-  nodeKey,
-  heading,
-  runtime,
-}: {
-  node: ToneIRNode;
-  nodeKey: string;
-  heading: string;
-  runtime: ToneBlockRuntime;
-}) {
+export function ToneApprovalActionCard({ node, nodeKey, heading, runtime }: BaseBlockProps) {
   const scopeList = asStringList(node.scope);
   const params = asRecordList(node.parameters);
-  const rawInitialStatus = asText(node.props?.status).trim().toLowerCase();
-  const initialDecision: "pending" | "approved" | "rejected" =
-    rawInitialStatus === "approved"
-      ? "approved"
-      : rawInitialStatus === "rejected"
-        ? "rejected"
-        : "pending";
-  const allowNote = node.props?.allow_note !== false && node.props?.allowNote !== false;
-
+  const rawStatus = asText(node.props?.status).trim().toLowerCase();
   const [decisionState, setDecisionState] = useState<"pending" | "approved" | "rejected">(
-    initialDecision,
+    rawStatus === "approved" || rawStatus === "rejected" ? rawStatus : "pending",
   );
+  const allowNote = node.props?.allow_note !== false && node.props?.allowNote !== false;
   const [note, setNote] = useState("");
   const [busyAction, setBusyAction] = useState<"approve" | "reject" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
   const canDecide = Boolean(runtime.onApprovalDecision);
-  const disabledReason = runtime.isZh
-    ? "当前预览未绑定审批回调"
-    : "Approval handler is not bound in preview";
+  const msg = (zh: string, en: string) => (runtime.isZh ? zh : en);
+  const disabledReason = msg("当前预览未绑定审批回调", "Approval handler is not bound in preview");
   const noteInputId = `${nodeKey}-note`.replace(/[^a-zA-Z0-9_-]/g, "-");
 
   const handleDecision = async (decision: "approve" | "reject") => {
@@ -488,25 +454,22 @@ export function ToneApprovalActionCard({
     }
   };
 
-  const statusBadgeClass =
-    decisionState === "approved"
-      ? "rounded-[var(--tone-radius-sm)] border border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]"
-      : decisionState === "rejected"
-        ? "rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-2 py-0.5 text-xs font-medium text-[var(--tone-danger-ink)]"
-        : TONE_STYLES.pill;
+  const statusMeta = {
+    approved: {
+      label: msg("已批准", "Approved"),
+      cls: "rounded-[var(--tone-radius-sm)] border border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] px-2 py-0.5 text-xs font-medium text-[var(--tone-success-ink)]",
+    },
+    rejected: {
+      label: msg("已拒绝", "Rejected"),
+      cls: "rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-2 py-0.5 text-xs font-medium text-[var(--tone-danger-ink)]",
+    },
+    pending: { label: msg("待审批", "Pending"), cls: TONE_STYLES.pill },
+  }[decisionState];
 
-  const statusLabel =
-    decisionState === "approved"
-      ? runtime.isZh
-        ? "已批准"
-        : "Approved"
-      : decisionState === "rejected"
-        ? runtime.isZh
-          ? "已拒绝"
-          : "Rejected"
-        : runtime.isZh
-          ? "待审批"
-          : "Pending";
+  const decisionButtons = [
+    ["approve", TONE_STYLES.primaryButton, msg("批准", "Approve"), msg("处理中…", "Approving…")],
+    ["reject", TONE_STYLES.dangerButton, msg("拒绝", "Reject"), msg("处理中…", "Rejecting…")],
+  ] as const;
 
   return (
     <section
@@ -518,7 +481,7 @@ export function ToneApprovalActionCard({
         <span className={TONE_STYLES.heading}>{heading}</span>
         <div className={TONE_STYLES.chipRow}>
           {node.riskLevel ? <span className={TONE_STYLES.pill}>{node.riskLevel}</span> : null}
-          <span className={statusBadgeClass}>{statusLabel}</span>
+          <span className={statusMeta.cls}>{statusMeta.label}</span>
         </div>
       </div>
       {scopeList.length > 0 ? (
@@ -543,7 +506,7 @@ export function ToneApprovalActionCard({
       {decisionState === "pending" && allowNote ? (
         <div className="space-y-1 pt-1">
           <label htmlFor={noteInputId} className="sr-only">
-            {runtime.isZh ? "审批备注" : "Approval note"}
+            {msg("审批备注", "Approval note")}
           </label>
           <input
             id={noteInputId}
@@ -551,46 +514,26 @@ export function ToneApprovalActionCard({
             value={note}
             disabled={Boolean(busyAction)}
             onChange={(e) => setNote(e.target.value)}
-            placeholder={runtime.isZh ? "审批备注（可选）" : "Optional decision note"}
+            placeholder={msg("审批备注（可选）", "Optional decision note")}
             className={TONE_STYLES.input}
           />
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button
-          type="button"
-          data-approval-action="approve"
-          disabled={!canDecide || decisionState !== "pending" || Boolean(busyAction)}
-          aria-disabled={!canDecide || decisionState !== "pending"}
-          title={!canDecide ? disabledReason : undefined}
-          onClick={() => void handleDecision("approve")}
-          className={TONE_STYLES.primaryButton}
-        >
-          {busyAction === "approve"
-            ? runtime.isZh
-              ? "处理中…"
-              : "Approving…"
-            : runtime.isZh
-              ? "批准"
-              : "Approve"}
-        </button>
-        <button
-          type="button"
-          data-approval-action="reject"
-          disabled={!canDecide || decisionState !== "pending" || Boolean(busyAction)}
-          aria-disabled={!canDecide || decisionState !== "pending"}
-          title={!canDecide ? disabledReason : undefined}
-          onClick={() => void handleDecision("reject")}
-          className={TONE_STYLES.dangerButton}
-        >
-          {busyAction === "reject"
-            ? runtime.isZh
-              ? "处理中…"
-              : "Rejecting…"
-            : runtime.isZh
-              ? "拒绝"
-              : "Reject"}
-        </button>
+        {decisionButtons.map(([action, cls, idle, busy]) => (
+          <button
+            key={action}
+            type="button"
+            data-approval-action={action}
+            disabled={!canDecide || decisionState !== "pending" || Boolean(busyAction)}
+            aria-disabled={!canDecide || decisionState !== "pending"}
+            title={!canDecide ? disabledReason : undefined}
+            onClick={() => void handleDecision(action)}
+            className={cls}
+          >
+            {busyAction === action ? busy : idle}
+          </button>
+        ))}
         {!canDecide && decisionState === "pending" ? (
           <span className={TONE_STYLES.mutedText}>{disabledReason}</span>
         ) : null}
@@ -613,16 +556,9 @@ export function ToneActionButtonBlock({
   heading,
   actionType,
   runtime,
-}: {
-  node: ToneIRNode;
-  nodeKey: string;
-  heading: string;
-  actionType: "export_doc" | "run_agent";
-  runtime: ToneBlockRuntime;
-}) {
+}: BaseBlockProps & { actionType: "export_doc" | "run_agent" }) {
   const [status, setStatus] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [feedback, setFeedback] = useState<string | null>(null);
-
   const canRun = Boolean(runtime.onAction);
   const disabledReason = runtime.isZh
     ? "预览模式暂未绑定执行动作"
@@ -665,18 +601,7 @@ export function ToneActionButtonBlock({
             {status === "busy" ? (runtime.isZh ? "执行中…" : "Running…") : heading}
           </button>
           {!canRun ? <span className={TONE_STYLES.mutedText}>{disabledReason}</span> : null}
-          {feedback ? (
-            <span
-              role={status === "error" ? "alert" : "status"}
-              className={
-                status === "error"
-                  ? "text-xs text-[var(--tone-danger-ink)]"
-                  : "text-xs text-[var(--tone-success-ink)]"
-              }
-            >
-              {feedback}
-            </span>
-          ) : null}
+          <StatusFeedback isError={status === "error"} text={feedback} />
         </div>
         {actionType === "export_doc" ? (
           <div className={TONE_STYLES.chipRow}>
@@ -758,53 +683,83 @@ export function resolveDataGridModel(
   return { columns, rows: tupleRows };
 }
 
-export function ToneDataGridBlock({
+const VIRTUAL_ROW_THRESHOLD = 50;
+const VIRTUAL_ROW_HEIGHT = 36;
+const VIRTUAL_VIEWPORT_HEIGHT = 432;
+const VIRTUAL_OVERSCAN = 6;
+const VISIBLE_ROW_COUNT = Math.ceil(VIRTUAL_VIEWPORT_HEIGHT / VIRTUAL_ROW_HEIGHT);
+
+function renderVirtualSpacer(pos: "top" | "bottom", colSpan: number, height: number) {
+  if (height <= 0) return null;
+  return (
+    <tr aria-hidden="true" role="presentation" data-virtual-spacer={pos}>
+      <td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} />
+    </tr>
+  );
+}
+
+export const ToneDataGridBlock = memo(function ToneDataGridBlock({
   node,
   nodeKey,
   runtime,
-}: {
-  node: ToneIRNode;
-  nodeKey: string;
-  runtime: ToneBlockRuntime;
-}) {
-  const { columns, rows } = useMemo(() => resolveDataGridModel(node, runtime), [node, runtime]);
+}: NodeRuntimeProps) {
+  const { datasets, resolveDataset } = runtime;
+  const { columns, rows } = useMemo(
+    () => resolveDataGridModel(node, { datasets, resolveDataset }),
+    [datasets, node, resolveDataset],
+  );
   const [filterText, setFilterText] = useState("");
   const [sortState, setSortState] = useState<{ colIndex: number; dir: "asc" | "desc" } | null>(
     null,
   );
+  const [scrollTop, setScrollTop] = useState(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const visibleRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     const filtered = q
       ? rows.filter((row) => row.some((cell) => asText(cell).toLowerCase().includes(q)))
       : rows;
-
     if (!sortState) return filtered;
     const { colIndex, dir } = sortState;
-    const copy = [...filtered];
-    copy.sort((a, b) => {
-      const av = a[colIndex];
-      const bv = b[colIndex];
-      const an = asFiniteNumber(av);
-      const bn = asFiniteNumber(bv);
-      let cmp = 0;
-      if (an !== null && bn !== null) {
-        cmp = an - bn;
-      } else {
-        cmp = asText(av).localeCompare(asText(bv), undefined, { numeric: true });
-      }
+    return [...filtered].sort((a, b) => {
+      const an = asFiniteNumber(a[colIndex]);
+      const bn = asFiniteNumber(b[colIndex]);
+      const cmp =
+        an !== null && bn !== null
+          ? an - bn
+          : asText(a[colIndex]).localeCompare(asText(b[colIndex]), undefined, { numeric: true });
       return dir === "asc" ? cmp : -cmp;
     });
-    return copy;
   }, [filterText, rows, sortState]);
 
-  const toggleSort = (colIndex: number) => {
-    setSortState((prev) => {
-      if (!prev || prev.colIndex !== colIndex) return { colIndex, dir: "asc" };
-      if (prev.dir === "asc") return { colIndex, dir: "desc" };
-      return null;
-    });
+  const resetScroll = () => {
+    setScrollTop(0);
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   };
+  const toggleSort = (colIndex: number) => {
+    resetScroll();
+    setSortState((prev) =>
+      !prev || prev.colIndex !== colIndex
+        ? { colIndex, dir: "asc" }
+        : prev.dir === "asc"
+          ? { colIndex, dir: "desc" }
+          : null,
+    );
+  };
+
+  const totalRows = visibleRows.length;
+  const isVirtualized = totalRows > VIRTUAL_ROW_THRESHOLD;
+  const maxScroll = Math.max(0, totalRows * VIRTUAL_ROW_HEIGHT - VIRTUAL_VIEWPORT_HEIGHT);
+  const firstVisible = isVirtualized
+    ? Math.floor(Math.min(Math.max(0, scrollTop), maxScroll) / VIRTUAL_ROW_HEIGHT)
+    : 0;
+  const startIndex = isVirtualized ? Math.max(0, firstVisible - VIRTUAL_OVERSCAN) : 0;
+  const endIndex = isVirtualized
+    ? Math.min(totalRows, firstVisible + VISIBLE_ROW_COUNT + VIRTUAL_OVERSCAN)
+    : totalRows;
+  const renderedRows = isVirtualized ? visibleRows.slice(startIndex, endIndex) : visibleRows;
+  const spacerColSpan = Math.max(columns.length, renderedRows[0]?.length ?? 1, 1);
 
   return (
     <section data-tone-block={node.type || "DataGridBlock"} className={TONE_STYLES.tableShell}>
@@ -815,7 +770,10 @@ export function ToneDataGridBlock({
             <input
               type="search"
               value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
+              onChange={(e) => {
+                setFilterText(e.target.value);
+                resetScroll();
+              }}
               placeholder={runtime.isZh ? "筛选行…" : "Filter rows…"}
               aria-label={runtime.isZh ? "筛选表格行" : "Filter table rows"}
               className="tone-focus w-44 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-input)] px-2 py-1 text-base font-normal text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)] sm:text-xs"
@@ -823,11 +781,24 @@ export function ToneDataGridBlock({
           ) : null}
         </div>
       ) : null}
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
+      <div
+        ref={scrollContainerRef}
+        data-virtual-scroll-container={isVirtualized ? "true" : undefined}
+        onScroll={isVirtualized ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+        style={isVirtualized ? { maxHeight: VIRTUAL_VIEWPORT_HEIGHT } : undefined}
+        className={isVirtualized ? "overflow-x-auto overflow-y-auto" : "overflow-x-auto"}
+      >
+        <table
+          data-virtualized={isVirtualized ? "true" : undefined}
+          aria-rowcount={isVirtualized ? totalRows + (columns.length > 0 ? 1 : 0) : undefined}
+          className="w-full border-collapse text-left text-xs"
+        >
           {columns.length > 0 ? (
-            <thead>
-              <tr className="border-b border-[var(--tone-border)] bg-[var(--tone-bg-elevated)]">
+            <thead className={isVirtualized ? "sticky top-0 z-10" : undefined}>
+              <tr
+                aria-rowindex={isVirtualized ? 1 : undefined}
+                className="border-b border-[var(--tone-border)] bg-[var(--tone-bg-elevated)]"
+              >
                 {columns.map((col, idx) => {
                   const isSorted = sortState?.colIndex === idx;
                   const ariaSort = isSorted
@@ -858,27 +829,42 @@ export function ToneDataGridBlock({
             </thead>
           ) : null}
           <tbody>
-            {visibleRows.map((row, rIdx) => (
-              <tr
-                key={`${nodeKey}.row.${rIdx}`}
-                className="border-b border-[var(--tone-border)] last:border-b-0"
-              >
-                {row.map((cell, cIdx) => (
-                  <td
-                    key={`${nodeKey}.cell.${rIdx}.${cIdx}`}
-                    className="tone-tabular px-3 py-2 text-[var(--tone-ink)]"
-                  >
-                    {asText(cell)}
-                  </td>
-                ))}
-              </tr>
-            ))}
+            {renderVirtualSpacer(
+              "top",
+              spacerColSpan,
+              isVirtualized ? startIndex * VIRTUAL_ROW_HEIGHT : 0,
+            )}
+            {renderedRows.map((row, idx) => {
+              const rIdx = startIndex + idx;
+              return (
+                <tr
+                  key={`${nodeKey}.row.${rIdx}`}
+                  aria-rowindex={isVirtualized ? rIdx + (columns.length > 0 ? 2 : 1) : undefined}
+                  style={isVirtualized ? { height: VIRTUAL_ROW_HEIGHT } : undefined}
+                  className="border-b border-[var(--tone-border)] last:border-b-0"
+                >
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={`${nodeKey}.cell.${rIdx}.${cIdx}`}
+                      className="tone-tabular px-3 py-2 text-[var(--tone-ink)]"
+                    >
+                      {asText(cell)}
+                    </td>
+                  ))}
+                </tr>
+              );
+            })}
+            {renderVirtualSpacer(
+              "bottom",
+              spacerColSpan,
+              isVirtualized ? (totalRows - endIndex) * VIRTUAL_ROW_HEIGHT : 0,
+            )}
           </tbody>
         </table>
       </div>
     </section>
   );
-}
+});
 
 function computeDatasetAggregate(
   rows: ReadonlyArray<Record<string, unknown>>,
@@ -887,81 +873,86 @@ function computeDatasetAggregate(
 ): string | null {
   const agg = aggregate.trim().toLowerCase();
   if (agg === "count") return String(rows.length);
-  const nums: number[] = [];
+  let count = 0;
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
   for (const row of rows) {
     const val = asFiniteNumber(row[fieldKey]);
-    if (val !== null) nums.push(val);
+    if (val === null) continue;
+    count += 1;
+    sum += val;
+    if (val < min) min = val;
+    if (val > max) max = val;
   }
-  if (nums.length === 0) return null;
-  if (agg === "sum") {
-    const total = nums.reduce((a, b) => a + b, 0);
-    return Number.isInteger(total) ? String(total) : total.toFixed(2);
-  }
-  if (agg === "avg" || agg === "mean") {
-    const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-    return avg.toFixed(1);
-  }
-  if (agg === "min") return String(Math.min(...nums));
-  if (agg === "max") return String(Math.max(...nums));
+  if (count === 0) return null;
+  if (agg === "sum") return Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+  if (agg === "avg" || agg === "mean") return (sum / count).toFixed(1);
+  if (agg === "min") return String(min);
+  if (agg === "max") return String(max);
   return null;
 }
 
-export function ToneMetricStrip({
+export const ToneMetricStrip = memo(function ToneMetricStrip({
   node,
   nodeKey,
   runtime,
-}: {
-  node: ToneIRNode;
-  nodeKey: string;
-  runtime: ToneBlockRuntime;
-}) {
-  const liveRows = resolveNodeDataset(node, runtime);
-  const rawNode = node as unknown as Record<string, unknown>;
-  const declaredItems = asRecordList(
-    node.items ?? node.binding?.metrics ?? node.props?.metrics ?? node.props?.data ?? rawNode.data,
-  );
-
-  const cards: Array<{ label: string; value: string; delta: string }> = [];
-  if (declaredItems.length > 0) {
-    for (const item of declaredItems) {
-      const fieldKey = asText(item.field_key ?? item.fieldKey);
-      const aggregate = asText(item.aggregate);
-      const computed =
-        liveRows && fieldKey && aggregate
-          ? computeDatasetAggregate(liveRows, fieldKey, aggregate)
-          : null;
-      cards.push({
-        label: asText(item.label ?? item.title ?? fieldKey),
-        value: computed ?? (asText(item.value ?? item.aggregate) || "—"),
-        delta: asText(item.delta),
+}: NodeRuntimeProps) {
+  const { datasets, resolveDataset } = runtime;
+  const cards = useMemo(() => {
+    const liveRows = resolveNodeDataset(node, { datasets, resolveDataset });
+    const rawNode = node as unknown as Record<string, unknown>;
+    const declared = asRecordList(
+      node.items ??
+        node.binding?.metrics ??
+        node.props?.metrics ??
+        node.props?.data ??
+        rawNode.data,
+    );
+    if (declared.length > 0) {
+      return declared.map((item) => {
+        const fieldKey = asText(item.field_key ?? item.fieldKey);
+        const aggregate = asText(item.aggregate);
+        const computed =
+          liveRows && fieldKey && aggregate
+            ? computeDatasetAggregate(liveRows, fieldKey, aggregate)
+            : null;
+        return {
+          label: asText(item.label ?? item.title ?? fieldKey),
+          value: computed ?? (asText(item.value ?? item.aggregate) || "—"),
+          delta: asText(item.delta),
+        };
       });
     }
-  } else if (liveRows && liveRows.length > 0) {
-    const singleField = asText(node.binding?.value_field_key ?? node.props?.value_field_key);
-    const singleAgg = asText(node.binding?.aggregate ?? node.props?.aggregate);
-    if (singleField && singleAgg) {
-      const computed = computeDatasetAggregate(liveRows, singleField, singleAgg);
-      cards.push({
-        label: node.title || node.label || singleField,
-        value: computed ?? "—",
-        delta: asText(node.props?.delta),
-      });
-    } else {
-      for (const row of liveRows) {
-        cards.push({
-          label: asText(row.label ?? row.title ?? row.name),
-          value: asText(row.value) || "—",
-          delta: asText(row.delta),
-        });
+    if (liveRows && liveRows.length > 0) {
+      const singleField = asText(node.binding?.value_field_key ?? node.props?.value_field_key);
+      const singleAgg = asText(node.binding?.aggregate ?? node.props?.aggregate);
+      if (singleField && singleAgg) {
+        return [
+          {
+            label: node.title || node.label || singleField,
+            value: computeDatasetAggregate(liveRows, singleField, singleAgg) ?? "—",
+            delta: asText(node.props?.delta),
+          },
+        ];
       }
+      return liveRows.map((row) => ({
+        label: asText(row.label ?? row.title ?? row.name),
+        value: asText(row.value) || "—",
+        delta: asText(row.delta),
+      }));
     }
-  } else if (node.props && ("value" in node.props || "metric" in node.props)) {
-    cards.push({
-      label: node.title || node.label || node.id || "",
-      value: asText(node.props.value ?? node.props.metric) || "—",
-      delta: asText(node.props.delta),
-    });
-  }
+    if (node.props && ("value" in node.props || "metric" in node.props)) {
+      return [
+        {
+          label: node.title || node.label || node.id || "",
+          value: asText(node.props.value ?? node.props.metric) || "—",
+          delta: asText(node.props.delta),
+        },
+      ];
+    }
+    return [];
+  }, [datasets, node, resolveDataset]);
 
   return (
     <div data-tone-block={node.type || "MetricStrip"} className="space-y-2">
@@ -981,4 +972,4 @@ export function ToneMetricStrip({
       </div>
     </div>
   );
-}
+});

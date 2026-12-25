@@ -808,15 +808,28 @@ func CompileOSPSQL(
 	if strings.TrimSpace(rowFilter) == "" {
 		return CompiledOSPSQL{SQL: "TRUE", AlwaysTrue: true}, nil
 	}
+	node, err := parsePolicyAST(rowFilter)
+	if err != nil {
+		return CompiledOSPSQL{}, err
+	}
+	return compileOSPSQLFromAST(node, principal, allowedProps, jsonbCol, startArgIdx)
+}
+
+func compileOSPSQLFromAST(
+	node polNode,
+	principal extsdk.Principal,
+	allowedProps map[string]extsdk.PropertyDef,
+	jsonbCol string,
+	startArgIdx int,
+) (CompiledOSPSQL, error) {
+	if node == nil {
+		return CompiledOSPSQL{SQL: "TRUE", AlwaysTrue: true}, nil
+	}
 	if !isSafeJSONBColIdent(jsonbCol) {
 		return CompiledOSPSQL{}, fmt.Errorf("%w: unsafe jsonb column identifier %q", ErrPolicyViolation, jsonbCol)
 	}
 	if startArgIdx < 1 {
 		startArgIdx = 1
-	}
-	node, err := parsePolicyAST(rowFilter)
-	if err != nil {
-		return CompiledOSPSQL{}, err
 	}
 	c := &sqlCompiler{
 		principal:    principal,
@@ -829,11 +842,14 @@ func CompileOSPSQL(
 	if err != nil {
 		return CompiledOSPSQL{}, err
 	}
-	refs := make([]string, 0, len(c.refProps))
-	for k := range c.refProps {
-		refs = append(refs, k)
+	var refs []string
+	if len(c.refProps) > 0 {
+		refs = make([]string, 0, len(c.refProps))
+		for k := range c.refProps {
+			refs = append(refs, k)
+		}
+		sort.Strings(refs)
 	}
-	sort.Strings(refs)
 	return CompiledOSPSQL{
 		SQL:             frag.sql,
 		Args:            c.args,
@@ -883,23 +899,23 @@ func (c *sqlCompiler) propSQLText(n *polPathNode) (string, error) {
 	return fmt.Sprintf("(%s->>'%s')", c.jsonbCol, prop), nil
 }
 
-func (c *sqlCompiler) nodeReferencesObject(node polNode) bool {
+func nodeReferencesObject(node polNode) bool {
 	switch n := node.(type) {
 	case *polPathNode:
 		return n.root == "object"
 	case *polListNode:
 		for _, item := range n.items {
-			if c.nodeReferencesObject(item) {
+			if nodeReferencesObject(item) {
 				return true
 			}
 		}
 		return false
 	case *polNotNode:
-		return c.nodeReferencesObject(n.inner)
+		return nodeReferencesObject(n.inner)
 	case *polLogicNode:
-		return c.nodeReferencesObject(n.left) || c.nodeReferencesObject(n.right)
+		return nodeReferencesObject(n.left) || nodeReferencesObject(n.right)
 	case *polCmpNode:
-		return c.nodeReferencesObject(n.left) || c.nodeReferencesObject(n.right)
+		return nodeReferencesObject(n.left) || nodeReferencesObject(n.right)
 	default:
 		return false
 	}
@@ -907,7 +923,7 @@ func (c *sqlCompiler) nodeReferencesObject(node polNode) bool {
 
 func (c *sqlCompiler) compileBool(node polNode) (sqlBoolFrag, error) {
 	// Constant-fold any subtree that only depends on principal.* and literals.
-	if !c.nodeReferencesObject(node) {
+	if !nodeReferencesObject(node) {
 		v, err := evalPolicyNode(node, c.principal, nil)
 		if err != nil {
 			return sqlBoolFrag{}, err
@@ -1129,16 +1145,27 @@ func CompileFiltersSQL(
 	if len(filters) == 0 {
 		return "", nil, nil, nil, false, nil
 	}
+	propByKey := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
+	for _, pd := range objDef.Properties {
+		propByKey[pd.Key] = pd
+	}
+	return compileFiltersSQLWithProps(filters, propByKey, jsonbCol, startArgIdx)
+}
+
+func compileFiltersSQLWithProps(
+	filters []FilterClause,
+	propByKey map[string]extsdk.PropertyDef,
+	jsonbCol string,
+	startArgIdx int,
+) (sqlOut string, argsOut []any, pushed []FilterClause, remaining []FilterClause, alwaysFalse bool, err error) {
+	if len(filters) == 0 {
+		return "", nil, nil, nil, false, nil
+	}
 	if !isSafeJSONBColIdent(jsonbCol) {
 		return "", nil, nil, nil, false, fmt.Errorf("%w: unsafe jsonb column identifier %q", ErrPolicyViolation, jsonbCol)
 	}
 	if startArgIdx < 1 {
 		startArgIdx = 1
-	}
-
-	propByKey := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
-	for _, pd := range objDef.Properties {
-		propByKey[pd.Key] = pd
 	}
 
 	c := &sqlCompiler{

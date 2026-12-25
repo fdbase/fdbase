@@ -31,6 +31,7 @@ type PluginConfig struct {
 	Approvals          ApprovalBridge
 	Audit              AuditBridge
 	Spaces             SpaceResolver
+	HABus              SchemaInvalidationBus
 
 	// MountHTTP optionally binds HTTP route registrars onto the plugin Scope without
 	// causing internal/modules/ontology to import huma/chi or internal/api/*.
@@ -160,6 +161,13 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		Spaces:             p.cfg.Spaces,
 		Resolvers:          resolvers,
 	})
+	if p.cfg.HABus != nil {
+		unsubHA := svc.AttachHABroadcaster(p.cfg.HABus)
+		s.Defer(func(context.Context) error {
+			unsubHA()
+			return nil
+		})
+	}
 	svc.AttachPluginScope(s)
 
 	p.mu.Lock()

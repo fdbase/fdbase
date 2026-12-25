@@ -600,6 +600,64 @@ func TestConnectorProtocolValidation(t *testing.T) {
 		t.Fatalf("expected error on source_pk mismatch")
 	}
 
+	// ProjectedRecord RawJSON zero-decode validation & JSON round-trip.
+	rawRec := extsdk.ProjectedRecord{
+		SourcePK: "CUST-200",
+		RawJSON:  json.RawMessage(`{"fld_company_name":"Beta Corp","amount":42}`),
+		Lineage: extsdk.RecordLineage{
+			SourceSystem: "postgres:erp",
+			SourceTable:  "crm_customers",
+			SourcePK:     "CUST-200",
+			SyncedAt:     now,
+		},
+	}
+	if err := rawRec.Validate(); err != nil {
+		t.Fatalf("valid ProjectedRecord with RawJSON failed: %v", err)
+	}
+	marshaledRawRec, err := json.Marshal(rawRec)
+	if err != nil {
+		t.Fatalf("marshal RawJSON ProjectedRecord: %v", err)
+	}
+	var decodedRawRec extsdk.ProjectedRecord
+	if err := json.Unmarshal(marshaledRawRec, &decodedRawRec); err != nil {
+		t.Fatalf("unmarshal RawJSON ProjectedRecord: %v", err)
+	}
+	if err := decodedRawRec.Validate(); err != nil || string(decodedRawRec.RawJSON) != string(rawRec.RawJSON) {
+		t.Fatalf("RawJSON round-trip mismatch: got %q err=%v", string(decodedRawRec.RawJSON), err)
+	}
+	for _, badRaw := range []json.RawMessage{
+		json.RawMessage(`   `),
+		json.RawMessage(`[1,2,3]`),
+		json.RawMessage(`"just-a-string"`),
+		json.RawMessage(`{"unterminated":`),
+	} {
+		invalid := rawRec
+		invalid.RawJSON = badRaw
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("expected error for invalid RawJSON %q, got nil", string(badRaw))
+		}
+	}
+
+	// ProjectionQueryFilter backward-compatible optional SkipTotal & AfterSourcePK JSON round-trip.
+	qf := extsdk.ProjectionQueryFilter{
+		SpaceID:       "sp-1",
+		ConnectorSlug: "erp",
+		AfterSourcePK: "CUST-100",
+		SkipTotal:     true,
+		Limit:         100,
+	}
+	qfBytes, err := json.Marshal(qf)
+	if err != nil {
+		t.Fatalf("marshal ProjectionQueryFilter: %v", err)
+	}
+	var qfDec extsdk.ProjectionQueryFilter
+	if err := json.Unmarshal(qfBytes, &qfDec); err != nil {
+		t.Fatalf("unmarshal ProjectionQueryFilter: %v", err)
+	}
+	if !qfDec.SkipTotal || qfDec.AfterSourcePK != "CUST-100" || qfDec.Limit != 100 {
+		t.Fatalf("ProjectionQueryFilter round-trip mismatch: %+v", qfDec)
+	}
+
 	// WritebackRequest & ActionExecuteRequest validation.
 	wreq := extsdk.WritebackRequest{
 		RequestID:   "wb-001",

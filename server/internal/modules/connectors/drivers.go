@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,20 @@ type Driver interface {
 // WebhookDriver is optionally implemented by drivers that verify inbound webhooks and normalize CDC records.
 type WebhookDriver interface {
 	IngestWebhook(ctx context.Context, src *ConnectorSource, secrets map[string]string, principal extsdk.Principal, req extsdk.IngestWebhookRequest) (*extsdk.IngestWebhookResponse, error)
+}
+
+// SyncSession represents a run-scoped reusable upstream connection or HTTP keep-alive client.
+// Drivers implementing SessionDriver avoid dialing fresh TCP/TLS/PG connections on every batch.
+type SyncSession interface {
+	SyncBatch(ctx context.Context, req extsdk.SyncBatchRequest) (*extsdk.SyncBatchResponse, error)
+	Close(ctx context.Context) error
+}
+
+// SessionDriver is an optional interface implemented by Drivers that support run-scoped
+// session reuse across multiple SyncBatch calls within a single TriggerSync run.
+type SessionDriver interface {
+	Driver
+	OpenSyncSession(ctx context.Context, src *ConnectorSource, secrets map[string]string, principal extsdk.Principal) (SyncSession, error)
 }
 
 // DriverError wraps an upstream driver error with explicit retryability metadata.
@@ -126,6 +141,13 @@ var volatileChecksumKeys = map[string]bool{
 	"source_etag":     true,
 }
 
+var (
+	checksumPrefixFalse = []byte(`{"deleted":false,"payload":`)
+	checksumPrefixTrue  = []byte(`{"deleted":true,"payload":`)
+	checksumEmptyObj    = []byte(`{}`)
+	checksumSuffix      = []byte(`}`)
+)
+
 // ComputeRecordChecksum computes a deterministic, normalized SHA-256 hex digest over a record
 // payload after stripping volatile sync metadata keys so identical logical states short-circuit cleanly.
 func ComputeRecordChecksum(payload map[string]any, deleted bool) string {
@@ -197,6 +219,220 @@ func scrubSecrets(msg string, secrets map[string]string) string {
 	return extsdk.ScrubSecrets(msg, secrets)
 }
 
+// ComputeRecordChecksumRaw computes a deterministic SHA-256 hex digest directly over raw JSON
+// payload bytes without Unmarshal->Marshal overhead. Matches ComputeRecordChecksum output
+// when rawJSON is canonical JSON marshaled from a map.
+func ComputeRecordChecksumRaw(rawJSON []byte, deleted bool) string {
+	prefix := checksumPrefixFalse
+	if deleted {
+		prefix = checksumPrefixTrue
+	}
+	trimmed := bytes.TrimSpace(rawJSON)
+	if len(trimmed) == 0 {
+		trimmed = checksumEmptyObj
+	}
+	totalLen := len(prefix) + len(trimmed) + len(checksumSuffix)
+	var sum [sha256.Size]byte
+	if totalLen <= 4096 {
+		var stackBuf [4096]byte
+		n := copy(stackBuf[:], prefix)
+		n += copy(stackBuf[n:], trimmed)
+		n += copy(stackBuf[n:], checksumSuffix)
+		sum = sha256.Sum256(stackBuf[:n])
+	} else {
+		h := sha256.New()
+		h.Write(prefix)
+		h.Write(trimmed)
+		h.Write(checksumSuffix)
+		h.Sum(sum[:0])
+	}
+	return hex.EncodeToString(sum[:])
+}
+
+// scanTopLevelJSONObject scans top-level key/value pairs of a JSON object without
+// allocating map[string]any or decoding nested values. keyRaw includes surrounding quotes;
+// val is the raw JSON token slice for that key. Returning false stops scanning early.
+func scanTopLevelJSONObject(raw []byte, visit func(keyRaw []byte, hasEscape bool, val []byte) bool) error {
+	n := len(raw)
+	i := skipJSONSpace(raw, 0)
+	if i >= n || raw[i] != '{' {
+		return errors.New("not a JSON object")
+	}
+	i = skipJSONSpace(raw, i+1)
+	if i < n && raw[i] == '}' {
+		return nil
+	}
+	for i < n {
+		if raw[i] != '"' {
+			return errors.New("expected JSON string key")
+		}
+		keyStart := i
+		keyEnd, hasEscape, err := scanJSONString(raw, i)
+		if err != nil {
+			return err
+		}
+		i = skipJSONSpace(raw, keyEnd)
+		if i >= n || raw[i] != ':' {
+			return errors.New("expected ':' after JSON key")
+		}
+		i = skipJSONSpace(raw, i+1)
+		if i >= n {
+			return errors.New("unexpected end of JSON value")
+		}
+		valStart := i
+		valEnd, err := scanJSONValue(raw, i)
+		if err != nil {
+			return err
+		}
+		if !visit(raw[keyStart:keyEnd], hasEscape, raw[valStart:valEnd]) {
+			return nil
+		}
+		i = skipJSONSpace(raw, valEnd)
+		if i >= n {
+			return errors.New("unexpected end of JSON object")
+		}
+		if raw[i] == '}' {
+			return nil
+		}
+		if raw[i] != ',' {
+			return errors.New("expected ',' or '}' in JSON object")
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+	return errors.New("unterminated JSON object")
+}
+
+func matchJSONKey(keyRaw []byte, hasEscape bool, target string) bool {
+	if !hasEscape {
+		inner := keyRaw[1 : len(keyRaw)-1]
+		return len(inner) == len(target) && string(inner) == target
+	}
+	var unescaped string
+	if err := json.Unmarshal(keyRaw, &unescaped); err != nil {
+		return false
+	}
+	return unescaped == target
+}
+
+func extractTopLevelJSONString(raw []byte, targetKey string) string {
+	if len(raw) == 0 || targetKey == "" {
+		return ""
+	}
+	var out string
+	_ = scanTopLevelJSONObject(raw, func(keyRaw []byte, hasEscape bool, val []byte) bool {
+		if matchJSONKey(keyRaw, hasEscape, targetKey) {
+			if s, ok := jsonScalarToString(val); ok {
+				out = s
+			}
+			return false
+		}
+		return true
+	})
+	return out
+}
+
+func jsonScalarToString(val []byte) (string, bool) {
+	v := bytes.TrimSpace(val)
+	if len(v) == 0 || bytes.Equal(v, []byte("null")) {
+		return "", false
+	}
+	if v[0] == '"' {
+		if len(v) < 2 || v[len(v)-1] != '"' {
+			return "", false
+		}
+		if bytes.IndexByte(v, '\\') < 0 {
+			return strings.TrimSpace(string(v[1 : len(v)-1])), true
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return "", false
+		}
+		return strings.TrimSpace(s), true
+	}
+	return strings.TrimSpace(string(v)), true
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanJSONString(b []byte, start int) (end int, hasEscape bool, err error) {
+	n := len(b)
+	if start >= n || b[start] != '"' {
+		return 0, false, errors.New("expected '\"'")
+	}
+	for i := start + 1; i < n; i++ {
+		switch b[i] {
+		case '\\':
+			hasEscape = true
+			i++
+			if i >= n {
+				return 0, true, errors.New("unterminated JSON escape")
+			}
+		case '"':
+			return i + 1, hasEscape, nil
+		}
+	}
+	return 0, hasEscape, errors.New("unterminated JSON string")
+}
+
+func scanJSONValue(b []byte, start int) (int, error) {
+	n := len(b)
+	if start >= n {
+		return 0, errors.New("unexpected end of JSON")
+	}
+	switch b[start] {
+	case '"':
+		end, _, err := scanJSONString(b, start)
+		return end, err
+	case '{', '[':
+		depth := 1
+		for i := start + 1; i < n; {
+			switch b[i] {
+			case '"':
+				end, _, err := scanJSONString(b, i)
+				if err != nil {
+					return 0, err
+				}
+				i = end
+			case '{', '[':
+				depth++
+				i++
+			case '}', ']':
+				depth--
+				i++
+				if depth == 0 {
+					return i, nil
+				}
+			default:
+				i++
+			}
+		}
+		return 0, errors.New("unterminated JSON container")
+	default:
+		i := start
+		for i < n {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				if i == start {
+					return 0, errors.New("empty JSON value")
+				}
+				return i, nil
+			default:
+				i++
+			}
+		}
+		return i, nil
+	}
+}
 func configString(cfg map[string]any, key string) string {
 	if cfg == nil {
 		return ""

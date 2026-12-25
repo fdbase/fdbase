@@ -87,6 +87,70 @@ func TestAssetCache_LRUEvictionAndRevisionBusting(t *testing.T) {
 	if err != nil || stats.Entries != 2 || stats.TotalBytes != 60 {
 		t.Fatalf("unexpected cache stats: %+v err=%v", stats, err)
 	}
+
+	// PutStream streams into cache without full-file buffering and evicts in O(1).
+	now = now.Add(1 * time.Second)
+	keyD := cache.CacheKey("store-1", "bucket/d.txt", "rev-1")
+	dataD := bytes.Repeat([]byte("D"), 30)
+	stored, evicted, written, err := cache.PutStream(keyD, bytes.NewReader(dataD), int64(len(dataD)))
+	if err != nil || !stored || evicted != 1 || written != 30 {
+		t.Fatalf("PutStream D failed: stored=%v evicted=%d written=%d err=%v", stored, evicted, written, err)
+	}
+	// Oversized PutStream aborts cleanly without thrashing existing entries.
+	stored, evicted, _, err = cache.PutStream(cache.CacheKey("store-1", "huge-stream.bin", "rev-1"), bytes.NewReader(bytes.Repeat([]byte("Z"), 100)), -1)
+	if err != nil || stored || evicted != 0 {
+		t.Fatalf("expected oversized PutStream skipped cleanly: stored=%v evicted=%d err=%v", stored, evicted, err)
+	}
+
+	// Reopening AssetCache on the same directory populates O(1) index once from disk.
+	cacheDir := cache.dir
+	if err := cache.Close(); err != nil {
+		t.Fatalf("cache.Close: %v", err)
+	}
+	reopened, err := NewAssetCache(cacheDir, 64, clock)
+	if err != nil {
+		t.Fatalf("reopen NewAssetCache: %v", err)
+	}
+	defer reopened.Close()
+	rStats, err := reopened.Stats()
+	if err != nil || rStats.Entries != 2 || rStats.TotalBytes != 60 {
+		t.Fatalf("reopened stats = %+v err=%v, want entries=2 total=60", rStats, err)
+	}
+	if err := reopened.Delete(keyD); err != nil {
+		t.Fatalf("Delete D: %v", err)
+	}
+	rStats2, err := reopened.Stats()
+	if err != nil || rStats2.Entries != 1 || rStats2.TotalBytes != 30 {
+		t.Fatalf("stats after Delete = %+v err=%v, want entries=1 total=30", rStats2, err)
+	}
+}
+
+func BenchmarkAssetCache_Put_O1LRU_1000Files(b *testing.B) {
+	dir := b.TempDir()
+	// Cap at 1000 * 4KB so every Put after pre-fill triggers O(1) eviction.
+	const numFiles = 1000
+	payload := bytes.Repeat([]byte("a"), 4096)
+	cache, err := NewAssetCache(dir, numFiles*4096, nil)
+	if err != nil {
+		b.Fatalf("NewAssetCache: %v", err)
+	}
+	defer cache.Close()
+
+	for i := 0; i < numFiles; i++ {
+		k := cache.CacheKey("bench", fmt.Sprintf("init-%d", i), "v1")
+		if _, _, err := cache.Put(k, payload); err != nil {
+			b.Fatalf("prefill Put: %v", err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		k := cache.CacheKey("bench", fmt.Sprintf("hot-%d", i), "v1")
+		if stored, _, err := cache.Put(k, payload); err != nil || !stored {
+			b.Fatalf("Put failed: stored=%v err=%v", stored, err)
+		}
+	}
 }
 
 func TestVFSService_CleanupExpiredUploads(t *testing.T) {

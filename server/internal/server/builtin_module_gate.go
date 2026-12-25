@@ -40,9 +40,9 @@ var dynamicModuleCompressibleMIME = []string{
 	"image/svg+xml",
 }
 
-func attachBuiltinModuleGate(r chi.Router, cfg ShellConfig) {
+func attachBuiltinModuleGate(r chi.Router, cfg ShellConfig) *dynamicBuiltinModuleGate {
 	if cfg.BuiltinModules == nil {
-		return
+		return nil
 	}
 	gate := newDynamicBuiltinModuleGate(cfg)
 	r.Use(gate.Middleware)
@@ -53,6 +53,7 @@ func attachBuiltinModuleGate(r chi.Router, cfg ShellConfig) {
 			return nil
 		})
 	}
+	return gate
 }
 
 type dynamicBuiltinModuleGate struct {
@@ -61,6 +62,10 @@ type dynamicBuiltinModuleGate struct {
 	orderedSlugs  []string
 	knownMatchers map[string]chi.Router
 	activeRouter  atomic.Pointer[chi.Router]
+	baseOpenAPI   atomic.Pointer[huma.OpenAPI]
+	moduleOpenAPI atomic.Pointer[huma.OpenAPI]
+	openAPIJSON   atomic.Pointer[[]byte]
+	openAPIYAML   atomic.Pointer[[]byte]
 }
 
 func newDynamicBuiltinModuleGate(cfg ShellConfig) *dynamicBuiltinModuleGate {
@@ -117,19 +122,73 @@ func newDynamicBuiltinModuleGate(cfg ShellConfig) *dynamicBuiltinModuleGate {
 	return g
 }
 
+func (g *dynamicBuiltinModuleGate) AttachOpenAPI(baseAPI huma.API) {
+	if g == nil || baseAPI == nil {
+		return
+	}
+	g.baseOpenAPI.Store(baseAPI.OpenAPI())
+	g.rebuildOpenAPISnapshot()
+}
+
 func (g *dynamicBuiltinModuleGate) RebuildActiveRouter() {
 	if g == nil || g.cfg.ActiveModuleRegistrars == nil {
 		return
 	}
 	registrars := g.cfg.ActiveModuleRegistrars()
-	sub := buildDynamicModuleSubRouter(g.cfg, registrars)
+	sub, modSpec := buildDynamicModuleSubRouter(g.cfg, registrars)
 	g.activeRouter.Store(&sub)
+	g.moduleOpenAPI.Store(modSpec)
+	g.rebuildOpenAPISnapshot()
 }
 
-func buildDynamicModuleSubRouter(cfg ShellConfig, registrars []httpx.RouteRegistrar) chi.Router {
+func (g *dynamicBuiltinModuleGate) rebuildOpenAPISnapshot() {
+	base := g.baseOpenAPI.Load()
+	if base == nil {
+		return
+	}
+	merged := *base
+	merged.Paths = make(map[string]*huma.PathItem, len(base.Paths))
+	for k, v := range base.Paths {
+		merged.Paths[k] = v
+	}
+	var mergedComp huma.Components
+	if base.Components != nil {
+		mergedComp = *base.Components
+	}
+	schemas := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	if base.Components != nil && base.Components.Schemas != nil {
+		for name, s := range base.Components.Schemas.Map() {
+			schemas.Map()[name] = s
+		}
+	}
+	if mod := g.moduleOpenAPI.Load(); mod != nil {
+		for k, v := range mod.Paths {
+			if _, exists := merged.Paths[k]; !exists {
+				merged.Paths[k] = v
+			}
+		}
+		if mod.Components != nil && mod.Components.Schemas != nil {
+			for name, s := range mod.Components.Schemas.Map() {
+				if _, exists := schemas.Map()[name]; !exists {
+					schemas.Map()[name] = s
+				}
+			}
+		}
+	}
+	mergedComp.Schemas = schemas
+	merged.Components = &mergedComp
+	if rawJSON, err := merged.MarshalJSON(); err == nil && len(rawJSON) > 0 {
+		g.openAPIJSON.Store(&rawJSON)
+	}
+	if rawYAML, err := merged.YAML(); err == nil && len(rawYAML) > 0 {
+		g.openAPIYAML.Store(&rawYAML)
+	}
+}
+
+func buildDynamicModuleSubRouter(cfg ShellConfig, registrars []httpx.RouteRegistrar) (chi.Router, *huma.OpenAPI) {
 	sub := chi.NewRouter()
 	if len(registrars) == 0 {
-		return sub
+		return sub, nil
 	}
 	var pluginPublicRoutes []httpx.PublicRoute
 	for _, reg := range registrars {
@@ -137,6 +196,7 @@ func buildDynamicModuleSubRouter(cfg ShellConfig, registrars []httpx.RouteRegist
 			pluginPublicRoutes = append(pluginPublicRoutes, decl.PublicRoutes()...)
 		}
 	}
+	var modOpenAPI *huma.OpenAPI
 	sub.Group(func(apiRouter chi.Router) {
 		apiRouter.Use(middleware.Timeout(60 * time.Second))
 		apiRouter.Use(middleware.Compress(5, dynamicModuleCompressibleMIME...))
@@ -154,6 +214,7 @@ func buildDynamicModuleSubRouter(cfg ShellConfig, registrars []httpx.RouteRegist
 				reg.RegisterHuma(api)
 			}
 		}
+		modOpenAPI = api.OpenAPI()
 	})
 	mountStreaming := func(method, pattern string, handler http.HandlerFunc) {
 		if cfg.Auth != nil {
@@ -167,12 +228,27 @@ func buildDynamicModuleSubRouter(cfg ShellConfig, registrars []httpx.RouteRegist
 			reg.RegisterRaw(sub, mountStreaming)
 		}
 	}
-	return sub
+	return sub, modOpenAPI
 }
 
 func (g *dynamicBuiltinModuleGate) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		if r.Method == http.MethodGet {
+			if path == "/openapi.json" {
+				if raw := g.openAPIJSON.Load(); raw != nil && len(*raw) > 0 {
+					w.Header().Set("Content-Type", "application/openapi+json")
+					_, _ = w.Write(*raw)
+					return
+				}
+			} else if path == "/openapi.yaml" {
+				if raw := g.openAPIYAML.Load(); raw != nil && len(*raw) > 0 {
+					w.Header().Set("Content-Type", "application/openapi+yaml")
+					_, _ = w.Write(*raw)
+					return
+				}
+			}
+		}
 		if activePtr := g.activeRouter.Load(); activePtr != nil && *activePtr != nil {
 			active := *activePtr
 			tctx := chi.NewRouteContext()
