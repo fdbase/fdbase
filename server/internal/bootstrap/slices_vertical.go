@@ -29,6 +29,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/compose/workflowexec"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -56,8 +57,8 @@ func sliceAgentRooms() BuiltinSlice {
 			mod := agentrooms.NewModule(
 				st.DBMgr.Pooled(),
 				agentrooms.WithEventBus(st.EventBus),
-				agentrooms.WithTurnExecutor(aiwiring.BuildAgentRoomsTurnExecutor(st.AIDeps)),
-				agentrooms.WithMessageObserver(aiwiring.BuildAgentRoomsSSEObserver(resolveService(st, CapConversationsHub))),
+				agentrooms.WithTurnExecutor(apibridge.NewAgentRoomTurnExecutor(aiwiring.BuildAgentRoomRunnerBridge(st.AIDeps))),
+				agentrooms.WithMessageObserver(apibridge.NewAgentRoomMessageObserver(aiwiring.BuildAgentRoomMessagePublisher(resolveService(st, CapConversationsHub)))),
 			)
 			mod.SetMigrationPool(st.DBMgr.Direct())
 			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
@@ -75,6 +76,7 @@ func sliceAgentRooms() BuiltinSlice {
 				return nil
 			})
 			extruntime.Provide(s, CapAgentRoomsService, svc)
+			extruntime.Provide(s, extruntime.CapAgentProfileReader, contracts.AgentProfileReader(apibridge.NewAgentProfiles(svc)))
 			s.RegisterResolver([]string{"agentrooms", "ext:agentrooms"}, &providers.AgentProfileResolver{Store: st.Store, Auth: st.AuthSvc, AgentRooms: svc})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiagentrooms.Handler{
 				Auth:          st.AuthSvc,
@@ -93,15 +95,13 @@ func sliceWorkflows() BuiltinSlice {
 		Manifest:         workflows.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiworkflows.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			arSvc, _ := extruntime.LookupOne(st.Container, CapAgentRoomsService)
 			wfExecutor := workflowexec.BuildHardenedExecutor(workflowexec.Deps{
 				Approvals:     st.ApprovalSvc,
 				Tables:        resolveService(st, CapTablesStore),
 				Conversations: resolveService(st, CapConversationsService),
-				AgentRooms:    arSvc,
+				Container:     st.Container,
 				KBSearch:      resolveService(st, CapKBSearch),
 				EventBus:      st.EventBus,
-				Channels:      resolveService(st, CapChannelsService),
 				PublicURL:     st.Cfg.PublicURL,
 			})
 			mod := workflows.NewModule(st.DBMgr.Pooled(), wfExecutor, st.EventBus)
@@ -221,14 +221,18 @@ func sliceProjects() BuiltinSlice {
 				return nil
 			})
 			extruntime.Provide(s, CapProjectsService, svc)
+			extruntime.Provide(s, extruntime.CapContextPackContributor, apibridge.NewProjectContextPackContributor(svc, aiwiring.RenderContextPackMarkdown))
+			extruntime.Provide(s, extruntime.CapSpaceAccessResolver, contracts.SpaceAccessResolver(contracts.SpaceAccessResolverFunc(func(cCtx context.Context, rawURI string, write bool) error {
+				return providers.CheckCollabURIProjectAccess(cCtx, st.AuthSvc, svc, rawURI, write)
+			})))
 			RegisterSpaceInUseGuardInScope(s, st.Store, "projects", svc.HasSpaceProjects)
 			s.RegisterSearchProvider(&providers.ProjectsSearchProvider{Auth: st.AuthSvc, Projects: svc}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
 			s.RegisterResolver([]string{"projects", "ext:projects"}, &providers.ProjectsResolver{Store: st.Store, Auth: st.AuthSvc, Projects: svc})
 			if st.ToolRegistry != nil {
 				st.ToolRegistry.RegisterInScope(s, &toolproviders.ProjectsProvider{
 					GetService:       func() *projects.Service { return svc },
-					EvidenceFetcher:  st.AIDeps.BuildProjectEvidenceFetcher,
-					RenderPack:       aiwiring.RenderContextPackMarkdown,
+					EvidenceFetcher:  apibridge.AdaptProjectEvidenceFetcher(st.AIDeps.BuildContextEvidenceFetcher),
+					RenderPack:       apibridge.AdaptProjectContextPackRenderer(aiwiring.RenderContextPackMarkdown),
 					ResolveSpaceSlug: resolveToolSpaceSlug(st),
 				})
 			}
@@ -443,12 +447,19 @@ func sliceCollab() BuiltinSlice {
 			svc := mod.Service()
 			extruntime.Provide(s, CapCollabService, svc)
 			extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Collab = svc }))
+			checkURIAccess := func(cCtx context.Context, rawURI string, write bool) error {
+				for _, r := range extruntime.Lookup(st.Container, extruntime.CapSpaceAccessResolver) {
+					if r != nil {
+						if err := r.CheckURIAccess(cCtx, rawURI, write); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
 			s.RegisterSearchProvider(&providers.CollabCommentsSearchProvider{
-				Collab: svc,
-				CheckURIProjectAccess: func(cCtx context.Context, rawURI string, write bool) error {
-					projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-					return providers.CheckCollabURIProjectAccess(cCtx, st.AuthSvc, projSvc, rawURI, write)
-				},
+				Collab:                svc,
+				CheckURIProjectAccess: checkURIAccess,
 			}, extruntime.WithSearchKinds("comments"), extruntime.WithSearchPriority(50))
 			if st.ToolRegistry != nil {
 				st.ToolRegistry.RegisterInScope(s, &toolproviders.CollabProvider{
@@ -462,39 +473,21 @@ func sliceCollab() BuiltinSlice {
 				Collab:    svc,
 				Approvals: st.ApprovalSvc,
 				CheckURIProjectAccess: func(cCtx context.Context, rawURI string, write bool) error {
-					projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-					return apiprojects.CheckCollabURIProjectAccess(cCtx, st.AuthSvc, projSvc, rawURI, write)
+					if err := checkURIAccess(cCtx, rawURI, write); err != nil {
+						return httpx.MapErr(err)
+					}
+					return nil
 				},
 				ResolveURITitle: func(rCtx context.Context, parsed extsdk.ResourceURI) string {
-					switch parsed.Kind {
-					case "table":
-						if tbl := resolveService(st, CapTablesStore); tbl != nil {
-							if tws, err := tbl.GetTableWithSchema(rCtx, parsed.ResourceID); err == nil {
-								return tws.Table.Name
-							}
-						}
-					case "conversation":
-						if conv := resolveService(st, CapConversationsService); conv != nil {
-							if cv, err := conv.GetConversation(rCtx, parsed.ResourceID); err == nil {
-								return cv.Title
-							}
-						}
-					case "project":
-						if parsed.Provider == "projects" || parsed.Provider == "ext:projects" {
-							if ps, ok := extruntime.LookupOne(st.Container, CapProjectsService); ok && ps != nil {
-								if proj, err := ps.GetProject(rCtx, parsed.ResourceID); err == nil {
-									return proj.Name
-								}
-							}
-						}
-					case "meeting":
-						if parsed.Provider == "meetings" || parsed.Provider == "ext:meetings" {
-							if ms, ok := extruntime.LookupOne(st.Container, CapMeetingsService); ok && ms != nil {
-								if m, err := ms.GetMeeting(rCtx, parsed.ResourceID); err == nil {
-									return m.Title
-								}
-							}
-						}
+					if st.Container == nil {
+						return ""
+					}
+					var principal extsdk.Principal
+					if p, ok := auth.PrincipalFromContext(rCtx); ok {
+						principal = extsdk.Principal{UserID: p.User.ID, OrgID: p.Org.ID, Role: p.User.Role}
+					}
+					if res, err := st.Container.Resolvers().Resolve(rCtx, principal, parsed); err == nil && res != nil {
+						return res.Title
 					}
 					return ""
 				},
@@ -545,10 +538,7 @@ func sliceCloudAssets() BuiltinSlice {
 				return nil
 			})
 			RegisterSpaceInUseGuardInScope(s, st.Store, "cloudassets", svc.HasSpaceAssetStores)
-			if vfsSvc := resolveService(st, CapKBVFS); vfsSvc != nil {
-				vfsSvc.SetCloudAssetFetcher(svc)
-				s.Defer(func(context.Context) error { vfsSvc.SetCloudAssetFetcher(nil); return nil })
-			}
+			extruntime.Provide(s, extruntime.CapCloudAssetFetcher, contracts.CloudAssetFetcher(svc))
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicloudassets.Handler{
 				Auth:        st.AuthSvc,
 				Store:       st.Store,
@@ -610,6 +600,7 @@ func sliceDevStudio() BuiltinSlice {
 			}
 			svc := mod.Service()
 			extruntime.Provide(s, CapDevStudioService, svc)
+			extruntime.Provide(s, extruntime.CapSkillCatalogReader, apibridge.NewSkillCatalog(svc))
 			extruntime.Provide(s, CapDevStudioComputeSource, svc.Compute)
 			extruntime.Provide(s, CapExtDevStudioLister, buildExtDevStudioLister(svc))
 			s.RegisterSearchProvider(&providers.DevStudioSearchProvider{DevStudio: svc}, extruntime.WithSearchKinds("apps", "skills", "mcp_servers"), extruntime.WithSearchPriority(55))

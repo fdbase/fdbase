@@ -2,6 +2,8 @@ package aiwiring
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,22 +16,19 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
-	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
-	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// Deps groups all microkernel and optional module dependencies needed to construct
-// FDBase's native Go AI runtime, tool registry, Agent Rooms turn executor, and KB embedder.
-// Any optional module field may be nil or attached after initialization via AttachModules.
+// Deps groups microkernel and core runtime dependencies needed to construct FDBase's native Go
+// AI runtime, composite tool registry, Agent Room runner bridge, and KB embedder.
+// Optional workspace modules (projects, meetings, agentrooms, workflows, devstudio, gitkb, collab)
+// are never hard-wired here; they are discovered dynamically at runtime via Cordis Container tokens,
+// ToolRegistry, and ResolverRegistry.
 type Deps struct {
 	mu sync.RWMutex
 
@@ -53,65 +52,6 @@ type Deps struct {
 	ToolRegistry   *extruntime.ToolRegistry
 	CompositeTools *compose.CompositeToolRegistry
 	EventBus       drivers.EventBus
-
-	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules / AttachNativeModules).
-	ProjectsSvc  *projects.Service
-	MeetingsSvc  *meetings.Service
-	WorkflowsSvc *workflows.Service
-	DevStudioSvc *devstudio.Service
-	GitKBSvc     *gitkb.Service
-	CollabSvc    *collab.Service
-}
-
-// AttachModules safely binds optional Tier-B module services after microkernel bootstrap
-// (useful when conversations.Service is initialized before optional modules finish Start).
-func (d *Deps) AttachModules(
-	projectsSvc *projects.Service,
-	meetingsSvc *meetings.Service,
-	workflowsSvc *workflows.Service,
-	devStudioSvc *devstudio.Service,
-) {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	if projectsSvc != nil {
-		d.ProjectsSvc = projectsSvc
-	}
-	if meetingsSvc != nil {
-		d.MeetingsSvc = meetingsSvc
-	}
-	if workflowsSvc != nil {
-		d.WorkflowsSvc = workflowsSvc
-	}
-	if devStudioSvc != nil {
-		d.DevStudioSvc = devStudioSvc
-	}
-	d.mu.Unlock()
-}
-
-// AttachNativeModules binds native Git and Collab services for zero-vector native tool access.
-func (d *Deps) AttachNativeModules(gitKBSvc *gitkb.Service, collabSvc *collab.Service) {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	if gitKBSvc != nil {
-		d.GitKBSvc = gitKBSvc
-	}
-	if collabSvc != nil {
-		d.CollabSvc = collabSvc
-	}
-	d.mu.Unlock()
-}
-
-func (d *Deps) snapshotNativeModules() (*gitkb.Service, *collab.Service) {
-	if d == nil {
-		return nil, nil
-	}
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.GitKBSvc, d.CollabSvc
 }
 
 func (d *Deps) runtimeToolRegistry() *extruntime.ToolRegistry {
@@ -138,6 +78,16 @@ func (d *Deps) SetKBEmbedder(emb *refinery.GatewayEmbedder) {
 	d.mu.Unlock()
 }
 
+func (d *Deps) kbEmbedder() *refinery.GatewayEmbedder {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	emb := d.KBEmbedder
+	d.mu.RUnlock()
+	return emb
+}
+
 func (d *Deps) gatewayClient() *gateway.Client {
 	if d == nil {
 		return nil
@@ -148,15 +98,6 @@ func (d *Deps) gatewayClient() *gateway.Client {
 		d.GatewayClient = gateway.NewClient(d.GatewayStore)
 	}
 	return d.GatewayClient
-}
-
-func (d *Deps) snapshotModules() (*projects.Service, *meetings.Service, *workflows.Service, *devstudio.Service, *refinery.GatewayEmbedder) {
-	if d == nil {
-		return nil, nil, nil, nil, nil
-	}
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.ProjectsSvc, d.MeetingsSvc, d.WorkflowsSvc, d.DevStudioSvc, d.KBEmbedder
 }
 
 // BuildKBEmbedder creates an optional OpenAI-compatible GatewayEmbedder for refinery.RefineryService
@@ -182,9 +123,9 @@ func BuildKBEmbedder(deps *Deps) *refinery.GatewayEmbedder {
 }
 
 // BuildSmartConversationRunner constructs FDBase's universal native Go GatewayRunner wired with
-// the full 9-tool FDBase Tool Registry, multi-turn ContextProvider (history + Project Context Pack
-// + enabled Skills + workspace summary), grounded zero-key local fallback, auto-summary persistence,
-// and optional PiRPCRunner delegation for explicit engine="pi_rpc".
+// the CompositeToolRegistry, multi-turn ContextProvider (history + dynamic ContextPackContributor
+// + dynamic SkillCatalogReader + workspace summary), grounded zero-key local fallback, auto-summary
+// persistence, and optional PiRPCRunner delegation for explicit engine="pi_rpc".
 func BuildSmartConversationRunner(deps *Deps) conversations.Runner {
 	if deps == nil {
 		return conversations.NewGatewayRunner(conversations.GatewayRunnerConfig{})
@@ -206,7 +147,7 @@ func BuildSmartConversationRunner(deps *Deps) conversations.Runner {
 // BuildUnifiedConversationRunner wraps BuildSmartConversationRunner with RunnerRegistry dispatch
 // so requests targeting a remote compute node or an explicit ACP/CLI engine route through
 // RunnerRegistry (with space local_only enforcement), while default/native turns keep the full
-// Go GatewayRunner + 9-tool registry + zero-key local fallback behavior.
+// Go GatewayRunner + CompositeToolRegistry + zero-key local fallback behavior.
 func BuildUnifiedConversationRunner(deps *Deps) conversations.Runner {
 	smart := BuildSmartConversationRunner(deps)
 	if deps == nil || deps.RunnerRegistry == nil {
@@ -237,8 +178,9 @@ func BuildUnifiedConversationRunner(deps *Deps) conversations.Runner {
 }
 
 // BuildToolRegistry assembles FDBase's O(1) CompositeToolRegistry backed by Cordis ToolRegistry.
-// Core microkernel tools are registered immediately; optional module tools are registered ONLY when
-// their module plugin activates (either via Cordis plugin Scopes or when already present on deps).
+// Core microkernel/foundation tools are registered immediately; optional workspace module tools
+// (projects, meetings, workflows, gitkb, collab, devstudio, calendar) register themselves inside
+// their own Cordis plugin Scopes when activated.
 func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 	if deps != nil && deps.CompositeTools != nil {
 		return deps.CompositeTools
@@ -266,7 +208,7 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 		Search: deps.KBSearch,
 		VFS:    deps.KBVFS,
 		GetEmbedder: func() contracts.QueryEmbedder {
-			_, _, _, _, emb := deps.snapshotModules()
+			emb := deps.kbEmbedder()
 			if emb == nil {
 				return nil
 			}
@@ -287,61 +229,100 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 		Service:          deps.ApprovalsSvc,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	reg.Register(&toolproviders.ResourceResolveProvider{
-		KBVFS:       deps.KBVFS,
-		Tables:      deps.TablesStore,
-		Approvals:   deps.ApprovalsSvc,
-		ConvStore:   deps.ConvStore,
-		ExtRegistry: deps.ExtRegistry,
-		GetProjects: func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
-		GetMeetings: func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
-		GetWorkflow: func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
+	reg.Register(&cordisResourceResolveProvider{
+		core: &toolproviders.ResourceResolveProvider{
+			KBVFS:       deps.KBVFS,
+			Tables:      deps.TablesStore,
+			Approvals:   deps.ApprovalsSvc,
+			ConvStore:   deps.ConvStore,
+			ExtRegistry: deps.ExtRegistry,
+		},
+		container:   deps.Container,
+		extRegistry: deps.ExtRegistry,
 	})
-
-	projSvc, meetSvc, wfSvc, devSvc, _ := deps.snapshotModules()
-	gitSvc, collabSvc := deps.snapshotNativeModules()
-	if gitSvc != nil {
-		reg.Register(&toolproviders.GitProvider{
-			GetService:       func() *gitkb.Service { g, _ := deps.snapshotNativeModules(); return g },
-			ResolveSpaceSlug: resolveSpaceSlug,
-		})
-	}
-	if meetSvc != nil {
-		reg.Register(&toolproviders.MeetingsProvider{
-			GetService:       func() *meetings.Service { _, m, _, _, _ := deps.snapshotModules(); return m },
-			ResolveSpaceSlug: resolveSpaceSlug,
-		})
-	}
-	if projSvc != nil {
-		reg.Register(&toolproviders.ProjectsProvider{
-			GetService:       func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
-			EvidenceFetcher:  deps.BuildProjectEvidenceFetcher,
-			RenderPack:       RenderContextPackMarkdown,
-			ResolveSpaceSlug: resolveSpaceSlug,
-		})
-	}
-	if collabSvc != nil {
-		reg.Register(&toolproviders.CollabProvider{
-			GetService:       func() *collab.Service { _, c := deps.snapshotNativeModules(); return c },
-			ResolveSpaceSlug: resolveSpaceSlug,
-		})
-	}
-	if wfSvc != nil {
-		reg.Register(&toolproviders.WorkflowsProvider{
-			GetService:       func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
-			ResolveSpaceSlug: resolveSpaceSlug,
-		})
-	}
-	if devSvc != nil {
-		reg.Register(&toolproviders.ExternalMCPProvider{
-			GetService: func() *devstudio.Service { _, _, _, ds, _ := deps.snapshotModules(); return ds },
-		})
-	}
 
 	deps.mu.Lock()
 	deps.CompositeTools = reg
 	deps.mu.Unlock()
 	return reg
+}
+
+// cordisResourceResolveProvider wraps core ResourceResolveProvider and dynamically dispatches
+// optional workspace/plugin URIs (projects, meetings, workflows, calendar, etc.) through
+// Cordis Container.Resolvers() with zero compile-time module imports.
+type cordisResourceResolveProvider struct {
+	core        *toolproviders.ResourceResolveProvider
+	container   *extruntime.Container
+	extRegistry *registry.Registry
+}
+
+var _ compose.ToolProvider = (*cordisResourceResolveProvider)(nil)
+
+func (p *cordisResourceResolveProvider) Name() string { return "resource_resolve" }
+func (p *cordisResourceResolveProvider) Handles(toolName string) bool {
+	return toolName == "resource_resolve"
+}
+func (p *cordisResourceResolveProvider) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
+	return p.core.ListTools(ctx, req)
+}
+
+func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+	if p.container != nil && p.container.Resolvers() != nil {
+		var args struct {
+			URI string `json:"uri"`
+		}
+		_ = json.Unmarshal(inv.Arguments, &args)
+		rawURI := strings.TrimSpace(args.URI)
+		if parsed, err := extsdk.ParseURI(rawURI); err == nil {
+			switch parsed.Kind {
+			case "file", "table", "record", "approval", "request", "conversation":
+				// Handled by core provider below.
+			default:
+				if p.container.Resolvers().HasProvider(parsed.Provider) {
+					principal := extsdk.Principal{
+						UserID: inv.UserID,
+						OrgID:  inv.OrgID,
+						Role:   inv.UserRole,
+					}
+					res, rErr := p.container.Resolvers().Resolve(ctx, principal, parsed)
+					if rErr != nil && rErr != extruntime.ErrResolverNotFound {
+						return conversations.ToolResult{IsError: true, Content: rErr.Error()}, nil
+					}
+					if res != nil {
+						meta := map[string]any{
+							"uri":        rawURI,
+							"space_slug": parsed.Space,
+							"provider":   parsed.Provider,
+							"kind":       parsed.Kind,
+							"target":     parsed.ResourceID,
+							"resolved":   res,
+						}
+						if p.extRegistry != nil {
+							if panels, err := p.extRegistry.PanelsForURI(rawURI); err == nil && len(panels) > 0 {
+								meta["panels"] = panels
+							}
+							if actions, err := p.extRegistry.ActionsForURI(rawURI); err == nil && len(actions) > 0 {
+								meta["actions"] = actions
+							}
+						}
+						summary := strings.TrimSpace(res.Title)
+						if summary == "" {
+							summary = fmt.Sprintf("资源 `%s`", rawURI)
+						}
+						if snip := strings.TrimSpace(res.Summary); snip != "" {
+							summary = fmt.Sprintf("%s: %s", summary, snip)
+						}
+						return conversations.ToolResult{
+							Content:   summary,
+							Citations: []conversations.CitationRef{{URI: rawURI, Title: res.Title, Kind: res.Kind, Snippet: summary}},
+							Data:      conversations.FormatJSON(meta),
+						}, nil
+					}
+				}
+			}
+		}
+	}
+	return p.core.Execute(ctx, inv)
 }
 
 func normalizeLowerTrim(s string) string {

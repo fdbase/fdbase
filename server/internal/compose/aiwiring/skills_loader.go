@@ -4,13 +4,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 )
 
 func resolveProgressiveSkills(
-	skills []devstudio.Skill,
+	skills []contracts.SkillEntry,
 	userPrompt string,
 	policy *conversations.AgentPolicy,
 ) []conversations.SkillPrompt {

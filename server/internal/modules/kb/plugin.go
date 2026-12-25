@@ -31,6 +31,7 @@ var (
 	CapVFSRefineryBridge = extruntime.NewToken[extcontracts.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
 	CapProjectVFSBridge  = extruntime.NewToken[extcontracts.ProjectVFSBridge]("mod.svc.project_vfs_bridge", "v2")
 	CapCloudFileWriter   = extruntime.NewToken[extcontracts.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
+	CapCloudAssetFetcher = extruntime.CapCloudAssetFetcher
 	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
@@ -262,6 +263,18 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 				if searchSvc != nil {
 					searchSvc.SetChunkIndex(nil)
 				}
+				return nil
+			})
+			return nil
+		})
+	}
+
+	// 2b. Reactive optional CloudAssetFetcher injection (mod-cloud-assets) with LIFO zeroing on unload.
+	if vfsSvc != nil {
+		extruntime.Inject(s, CapCloudAssetFetcher, func(child *extruntime.Scope, fetcher extcontracts.CloudAssetFetcher) error {
+			vfsSvc.SetCloudAssetFetcher(fetcher)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetCloudAssetFetcher(nil)
 				return nil
 			})
 			return nil
