@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -356,13 +357,23 @@ func buildExtensionsHandler(
 	if rt.CordisContainer != nil {
 		rt.CordisContainer.RootScope().Defer(pluginSup.Close)
 	}
-	return &apiext.Handler{
+	blobStore, _ := extruntime.LookupOne(rt.CordisContainer, CapBlobStore)
+	var blobDataDir string
+	if strings.TrimSpace(rt.Cfg.DataDir) != "" {
+		blobDataDir = filepath.Join(rt.Cfg.DataDir, "blobs")
+	}
+	extHandler := &apiext.Handler{
 		Auth: rt.AuthSvc, Audit: coreops.NewAuditService(rt.Pool), ExtRegistry: rt.ExtRegistry,
 		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,
 		PluginSupervisor: pluginSup, FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
 		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
+		BlobStore: blobStore, BlobDataDir: blobDataDir,
 	}
+	if rt.CordisContainer != nil {
+		rt.CordisContainer.RootScope().Defer(func(context.Context) error { return extHandler.Close() })
+	}
+	return extHandler
 }
 
 // resolveDefaultTrustedPublicKeys trusts manifest.OfficialRootPublicKeys() by default across

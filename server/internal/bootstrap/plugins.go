@@ -288,6 +288,9 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 	}
 
 	providers.RegisterMCPCoreToolsInScope(coreScope, providers.MCPCoreDeps{Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc})
+	if bs, ok := GetService(st.Services, CapBlobStore); ok && bs != nil {
+		extruntime.Provide(coreScope, CapBlobStore, bs)
+	}
 	if washLLM := aiwiring.BuildWashLLMRunner(st.AIDeps, st.GWStore, st.Cfg.GatewayAllowPrivateLAN); washLLM != nil {
 		extruntime.Provide(coreScope, aiwiring.CapWashLLMRunner, washLLM)
 	}

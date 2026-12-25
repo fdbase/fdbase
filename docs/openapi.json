@@ -46479,6 +46479,190 @@
         ]
       }
     },
+    "/api/v1/ext/cas/{org_id}/{sha256}": {
+      "delete": {
+        "operationId": "delete-ext-cas-object",
+        "parameters": [
+          {
+            "description": "Tenant organization ID (must match plugin token tenant)",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "64-character lowercase hex SHA-256 content digest",
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Object deleted (idempotent)"
+          },
+          "400": {
+            "description": "Invalid org_id or sha256 digest"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          },
+          "403": {
+            "description": "Cross-tenant, cross-plugin, or missing CAS GC scope"
+          }
+        },
+        "summary": "Delete a content-addressed object strictly within the calling plugin's isolated CAS namespace (L2-CAS-01)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "get": {
+        "operationId": "get-ext-cas-object",
+        "parameters": [
+          {
+            "description": "Tenant organization ID (must match plugin token tenant)",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "64-character lowercase hex SHA-256 content digest",
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full binary object stream"
+          },
+          "206": {
+            "description": "Partial binary object stream satisfying Range header"
+          },
+          "400": {
+            "description": "Invalid org_id or sha256 digest"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          },
+          "403": {
+            "description": "Cross-tenant, cross-plugin, or missing CAS read scope"
+          },
+          "404": {
+            "description": "Object not found"
+          },
+          "416": {
+            "description": "Requested byte range not satisfiable"
+          }
+        },
+        "summary": "Stream-read a content-addressed object from the calling plugin's isolated CAS namespace with HTTP Range support (L2-CAS-01)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "head": {
+        "operationId": "head-ext-cas-object",
+        "parameters": [
+          {
+            "description": "Tenant organization ID (must match plugin token tenant)",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "64-character lowercase hex SHA-256 content digest",
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Object exists in plugin CAS namespace (returns X-Blob-Size and ETag)"
+          },
+          "400": {
+            "description": "Invalid org_id or sha256 digest"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          },
+          "403": {
+            "description": "Cross-tenant, cross-plugin, or missing CAS read scope"
+          },
+          "404": {
+            "description": "Object not found"
+          }
+        },
+        "summary": "Check whether a content-addressed object already exists in the calling plugin's isolated CAS namespace (L2-CAS-01)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "put": {
+        "operationId": "put-ext-cas-object",
+        "parameters": [
+          {
+            "description": "Tenant organization ID (must match plugin token tenant)",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "64-character lowercase hex SHA-256 content digest",
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Object already existed with matching SHA-256 (idempotent)"
+          },
+          "201": {
+            "description": "Object verified and stored in plugin CAS namespace"
+          },
+          "400": {
+            "description": "Invalid path parameters or streaming SHA-256 mismatch"
+          },
+          "401": {
+            "description": "Missing or invalid plugin token"
+          },
+          "403": {
+            "description": "Cross-tenant, cross-plugin, or missing CAS write scope"
+          },
+          "413": {
+            "description": "Object exceeds maximum allowed size (default 128 MiB)"
+          }
+        },
+        "summary": "Stream-upload and SHA-256 verify a content-addressed object into the calling plugin's isolated CAS namespace (L2-CAS-01)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
     "/api/v1/ext/preview-stream/{ticket}": {
       "put": {
         "operationId": "put-ext-preview-stream",

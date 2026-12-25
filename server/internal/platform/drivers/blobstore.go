@@ -148,6 +148,80 @@ func CASBlobKey(orgID, sha256Hex string) string {
 	return string(buf)
 }
 
+// PluginCASBlobKey builds a plugin-isolated content-addressed object key:
+//
+//	blobs/<orgID>/ext/<pluginSlug>/<sha256[0:2]>/<sha256>
+//
+// It strictly validates orgID, pluginSlug, and sha256Hex (64 lowercase hex chars)
+// so plugins can never collide with core space blobs (blobs/<org>/<shard>/<sha>)
+// or traverse into another tenant/plugin namespace.
+func PluginCASBlobKey(orgID, pluginSlug, sha256Hex string) (string, error) {
+	orgSeg := strings.TrimSpace(orgID)
+	if !isSafeCASNamespaceSegment(orgSeg) {
+		return "", fmt.Errorf("%w: invalid cas org_id", ErrInvalidPath)
+	}
+	slugSeg := strings.TrimSpace(pluginSlug)
+	if !isValidPluginCASSlug(slugSeg) {
+		return "", fmt.Errorf("%w: invalid cas plugin slug", ErrInvalidPath)
+	}
+	digest := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !isValidSHA256Hex(digest) {
+		return "", fmt.Errorf("%w: invalid cas sha256 digest", ErrInvalidPath)
+	}
+	return "blobs/" + orgSeg + "/ext/" + slugSeg + "/" + digest[:2] + "/" + digest, nil
+}
+
+func isSafeCASNamespaceSegment(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	if strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidPluginCASSlug(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseHTTPByteRange parses a single RFC 9110 HTTP Range header against an object of total size bytes.
+func ParseHTTPByteRange(header string, size int64) (start, end int64, hasRange bool, err error) {
+	return parseHTTPByteRange(header, size)
+}
+
 func isAllDigits(s string) bool {
 	if s == "" {
 		return false
