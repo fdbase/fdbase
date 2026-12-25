@@ -72,29 +72,10 @@ func spawnLocalProcess(spec spawnSpec) (managedProcess, error) {
 		}
 	}
 	cmd.SysProcAttr = attr
-
-	if err := startCmdWithSecurityGuards(cmd, spec); err != nil {
-		return nil, fmt.Errorf("supervisor: start plugin process: %w", err)
-	}
-	applyChildOOMScoreAdj(cmd.Process.Pid)
-
-	p := &unixManagedProcess{
-		cmd:    cmd,
-		pid:    cmd.Process.Pid,
-		doneCh: make(chan struct{}),
-	}
-	go func() {
-		err := cmd.Wait()
-		p.mu.Lock()
-		p.waitErr = err
-		p.mu.Unlock()
-		close(p.doneCh)
-	}()
-	return p, nil
+	return startAndReapUnixCmd(cmd, spec)
 }
 
 type unixManagedProcess struct {
-	cmd     *exec.Cmd
 	pid     int
 	doneCh  chan struct{}
 	mu      sync.Mutex
@@ -153,7 +134,7 @@ func (p *unixManagedProcess) KillGroup() error {
 		return nil
 	}
 	if err := syscall.Kill(-p.pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		_ = p.cmd.Process.Kill()
+		_ = syscall.Kill(p.pid, syscall.SIGKILL)
 	}
 	<-p.doneCh
 	return nil

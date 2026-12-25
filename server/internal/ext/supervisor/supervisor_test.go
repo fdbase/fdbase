@@ -376,6 +376,16 @@ wait "$CHILD_PID"
 	if leaderPID <= 0 || grandchildPID <= 0 {
 		t.Fatalf("invalid pids: leader=%d grandchild=%d", leaderPID, grandchildPID)
 	}
+	if runtime.GOOS == "linux" {
+		if procStatus, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", leaderPID)); err == nil {
+			if !strings.Contains(string(procStatus), "NoNewPrivs:\t1") {
+				t.Fatalf("expected Linux child pid=%d to have NoNewPrivs: 1, got:\n%s", leaderPID, string(procStatus))
+			}
+		}
+	}
+
+	// Remove previous pids.txt before RotateWireToken so we deterministically wait for the new process.
+	_ = os.Remove(filepath.Join(dataDir, "pids.txt"))
 
 	// Rotate Wire Token while running -> old token revoked, new token issued and injected.
 	oldTokID := st.WireTokenID
