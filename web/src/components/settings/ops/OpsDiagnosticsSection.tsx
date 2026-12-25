@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import type { AuthMeResponse, DSAREraseResponse, DSARExportResponse } from "@/types";
 
 import { METRIC_HIGHLIGHTS } from "./ops-utils";
+import { OpsTelemetryPreferencesCard } from "./OpsTelemetryPreferencesCard";
 
 export interface OpsDiagnosticsSectionProps {
   auth: AuthMeResponse | null;
@@ -156,6 +157,8 @@ export function OpsDiagnosticsSection({
           </div>
         </ToneCollapsible>
       </ToneSettingsSection>
+
+      <OpsTelemetryPreferencesCard isAdmin={isAdmin} />
 
       <ToneSettingsSection title={t("settings.ops.gdprTitle")} bordered>
         <div className="space-y-4">

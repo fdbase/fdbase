@@ -55,6 +55,8 @@ const (
 	DefaultUpdateChannel = "stable"
 	// DefaultUpdaterSocketPath is the default systemd socket-activated updater Unix socket.
 	DefaultUpdaterSocketPath = "/run/fdbase-updater/updater.sock"
+	// DefaultIngestURL is the default Cloudflare-hosted diagnostics, feedback, and opt-out telemetry endpoint (ADR-0009).
+	DefaultIngestURL = "https://ingest.fdbase.com"
 
 	DeployModeKubernetes = "kubernetes"
 	DeployModeHelm       = "helm"
@@ -271,6 +273,11 @@ type Config struct {
 	ExternalDBBackup   bool
 	UpdaterSocketPath  string
 
+	// Diagnostics, crash reporting, feedback & transparent opt-out telemetry (ADR-0009).
+	TelemetryEnabled   *bool
+	CrashReportEnabled *bool
+	IngestURL          string
+
 	// Cordis declarative profile & patch overlay (minimal | workspace | enterprise).
 	Profile   string
 	PatchFile string
@@ -350,6 +357,9 @@ func Load() Config {
 		UpdateChannel:           normalizeUpdateChannel(envFirstOrDefault(DefaultUpdateChannel, "FDBASE_UPDATE_CHANNEL")),
 		ExternalDBBackup:        envBoolOrDefaultFirst(false, "FDBASE_EXTERNAL_DB_BACKUP"),
 		UpdaterSocketPath:       envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
+		TelemetryEnabled:        envOptionalBoolFirst("FDBASE_TELEMETRY_ENABLED"),
+		CrashReportEnabled:      envOptionalBoolFirst("FDBASE_CRASH_REPORT_ENABLED"),
+		IngestURL:               envFirstOrDefault(DefaultIngestURL, "FDBASE_INGEST_URL"),
 		Profile:                 NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
 		PatchFile:               envFirstNonEmpty("FDBASE_PATCH_FILE"),
 		StorageBackend:          NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),

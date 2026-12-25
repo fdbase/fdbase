@@ -483,8 +483,9 @@ sequenceDiagram
    - HA 集群使用 PG `pg_try_advisory_lock` 选主，确保仅 1 个节点定时（每 6h ± 15min 抖动）拉取外部清单，校验通过后落库 `system_update_state` 并经 `ha.ControlBus` 广播 `system_update_synced`；扩展 `PeerRegistry` 上报各节点 `Version` 与 `DeployMode`，可视化 HA 滚动升级进度。
    - 响应头全局注入 `X-FDBase-Boot-Id`（进程启动随机 UUID），彻底解决重启后前端轮询假就绪问题。
    - 本地持久化 `notified_versions` 去重（同版本同级别仅推 1 次）；支持 Snooze 7/30 天或忽略特定版本（高危 CVE 自动穿透）；默认 **Notify-Only**，仅允许 systemd/OEM 管理员在显式配置维护窗口后开启“安全 Patch 自动应用”（需同时满足 Patch 递增 + `migration_risk == safe` + 无活跃任务 + 备份成功）。
-3. **零遥测与 `OFFLINE_MODE` 硬熔断**：
-   - 外呼请求仅携带固定 `User-Agent: FDBase-Updater/1` 与 `If-None-Match`，绝不携带实例 UUID、域名、当前版本号或任何统计字段。
+3. **更新控制面零遥测与 `OFFLINE_MODE` 硬熔断**：
+   - 更新控制面（`releases-worker`）外呼请求仅携带固定 `User-Agent: FDBase-Updater/1` 与 `If-None-Match`，绝不携带实例 UUID、域名、当前版本号或任何统计字段。
+   - 独立的崩溃报告、帮助反馈与匿名产品遥测通道（`ingest.fdbase.com`）与更新源物理隔离，详见 [ADR-0012](adr/ADR-0012-feedback-crash-reporting-and-transparent-telemetry.md)，同样受 `FDBASE_OFFLINE_MODE=true` 物理硬熔断约束。
    - 当 `FDBASE_OFFLINE_MODE=true`（或 `FDBASE_UPDATE_CHECK_ENABLED=false`）时，构造期直接注入 `NoopFetcher`，全生命周期 **0 次 DNS、0 次公网连接**，纳入单元测试与 `fdbase doctor` 检查项。
 
 ---

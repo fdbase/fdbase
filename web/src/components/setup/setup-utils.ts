@@ -220,6 +220,7 @@ export function buildSetupBootstrapPayload(params: {
   providerApiKey: string;
   providerIsLocal: boolean;
   providerModel: string;
+  diagnosticsConsent?: boolean;
 }): SetupBootstrapRequest {
   const trimmedUser = params.username.trim();
   return {
@@ -231,6 +232,12 @@ export function buildSetupBootstrapPayload(params: {
     username: trimmedUser,
     display_name: trimmedUser,
     password: params.password,
+    ...(typeof params.diagnosticsConsent === "boolean"
+      ? {
+          crash_reporting_enabled: params.diagnosticsConsent,
+          telemetry_enabled: params.diagnosticsConsent,
+        }
+      : {}),
     ...(params.setupTokenRequired && params.setupToken.trim()
       ? { setup_token: params.setupToken.trim() }
       : {}),

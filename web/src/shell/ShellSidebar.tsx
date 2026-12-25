@@ -1,4 +1,11 @@
-import { Blocks, ChevronsUpDown, FolderKanban, Plus, Shield } from "lucide-react";
+import {
+  Blocks,
+  ChevronsUpDown,
+  FolderKanban,
+  MessageSquarePlus,
+  Plus,
+  Shield,
+} from "lucide-react";
 import { useMemo } from "react";
 
 import { FdbaseMark } from "@/components/FdbaseMark";
@@ -41,6 +48,7 @@ export interface ShellSidebarProps {
   onNavigate: (nav: NavKey, opts?: { spaceSlug?: string; target?: string | null }) => void;
   onCloseMobileNav: () => void;
   onOpenCreateSpace: () => void;
+  onOpenFeedback?: () => void;
 }
 
 function getSlotIcon(entry: ShellSlotEntry) {
@@ -66,6 +74,7 @@ export function ShellSidebar({
   onNavigate,
   onCloseMobileNav,
   onOpenCreateSpace,
+  onOpenFeedback,
 }: ShellSidebarProps) {
   const { locale, toneLocale, brandName, t } = useI18n();
   const shellCapabilities = useShellCapabilities();
@@ -608,6 +617,35 @@ export function ShellSidebar({
       {/* Slim Bottom Account & Preferences Popover */}
       <div className="mt-2.5 shrink-0 space-y-2">
         <ToneSeparator />
+        {onOpenFeedback && (
+          <ToneTooltip content={t("feedback.navButton")} side="right" disabled={!compact}>
+            <ToneButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                onOpenFeedback();
+                onCloseMobileNav();
+              }}
+              aria-label={t("feedback.navButton")}
+              className={toneCn(
+                "w-full text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
+                compact ? "justify-center px-0" : "justify-start gap-2 px-2",
+              )}
+            >
+              <MessageSquarePlus
+                className="h-3.5 w-3.5 shrink-0"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {!compact && (
+                <span className="truncate text-[length:var(--tone-text-xs)]">
+                  {t("feedback.navButton")}
+                </span>
+              )}
+            </ToneButton>
+          </ToneTooltip>
+        )}
         <ToneDropdownMenu
           side="top"
           align="start"
