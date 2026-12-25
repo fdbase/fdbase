@@ -22,6 +22,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
+	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -282,6 +283,9 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
 	BindCordisWireApprovals(wireHub, approvalSvc, authSvc, store)
+	if gw := providers.AttachWireHostRPC(wireHub, providers.WireHostRPCDeps{DataDir: cfg.DataDir, EventBus: eventBus, BlobStore: blobStore, RunTokens: runTokens, GWClient: gwClient, Workflows: func() *workflows.Service { wf, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService); return wf }}); gw != nil {
+		addCleanup(func(context.Context) { _ = gw.Close() })
+	}
 	aiDeps := &aiwiring.Deps{
 		ResolveDefaultOrgID: resolveDefaultOrgID,
 		ResolveSpaceSlug: func(rCtx context.Context, spaceID string) string {
