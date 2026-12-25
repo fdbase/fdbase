@@ -369,7 +369,7 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 			return nil, err
 		}
 	}
-	if err := s.validateSourceNetworkPolicy(in.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
+	if err := s.validateSourceNetworkPolicy(in.Driver, sourceTable, cfgMap, in.Secrets, egressDomains); err != nil {
 		return nil, err
 	}
 
@@ -658,7 +658,7 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 		}
 		effectiveSecrets = stored
 	}
-	if err := s.validateSourceNetworkPolicy(existing.Driver, cfgMap, effectiveSecrets, egressDomains); err != nil {
+	if err := s.validateSourceNetworkPolicy(existing.Driver, sourceTable, cfgMap, effectiveSecrets, egressDomains); err != nil {
 		return nil, err
 	}
 
@@ -1031,6 +1031,7 @@ func (s *Service) decryptSecrets(ctx context.Context, orgID, sourceID string) (m
 
 func (s *Service) validateSourceNetworkPolicy(
 	driver extsdk.ConnectorDriverKind,
+	sourceTable string,
 	cfg map[string]any,
 	secrets map[string]string,
 	egressDomains []string,
@@ -1073,22 +1074,7 @@ func (s *Service) validateSourceNetworkPolicy(
 			}
 		}
 	case extsdk.ConnectorDriverS3:
-		endpoint := configString(cfg, "endpoint")
-		if endpoint == "" {
-			endpoint = configString(cfg, "base_url")
-		}
-		if endpoint == "" {
-			return fmt.Errorf("%w: s3 driver requires config.endpoint", ErrInvalidInput)
-		}
-		if _, err := ValidateEndpointURL(endpoint, s.netsecPolicy, egressDomains); err != nil {
-			return err
-		}
-		if bucket := configString(cfg, "bucket"); bucket != "" {
-			if err := validateS3BucketName(bucket); err != nil {
-				return err
-			}
-		}
-		if _, err := normalizeS3Prefix(configString(cfg, "prefix")); err != nil {
+		if _, _, _, _, err := validateS3SourceConfig(cfg, sourceTable, s.netsecPolicy, egressDomains); err != nil {
 			return err
 		}
 	case extsdk.ConnectorDriverWebDAV:

@@ -966,3 +966,225 @@ func TestS3AndWebDAVDrivers_EdgeCases_BearerAuth_PathTraversal_UpdateSSRF(t *tes
 		t.Fatalf("expected UpdateSource to block loopback endpoint on WebDAV source, got %v", err)
 	}
 }
+
+func TestS3PrefixConfinement_BucketCharset_VirtualHostEgress_AndWebDAVIfMatch412(t *testing.T) {
+	ctx := context.Background()
+	tk := testkernel.NewTestKernel(t)
+	if err := connectors.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("connectors.Migrate: %v", err)
+	}
+	sp := tk.CreateSpace(t, "s3dav-sec-"+uuid.NewString()[:6], "S3 WebDAV Security Space")
+
+	// 1. S3 writeback prefix confinement: direct "key" MUST NOT escape configured prefix.
+	var s3PutKeys []string
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			s3PutKeys = append(s3PutKeys, r.URL.Path)
+			w.Header().Set("ETag", `"ok-etag"`)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer s3Srv.Close()
+
+	s3Drv := connectors.NewS3Driver(netsec.Policy{AllowLoopback: true})
+	scopedS3Src := &connectors.ConnectorSource{
+		ID:          uuid.NewString(),
+		Slug:        "prefix-s3",
+		Driver:      extsdk.ConnectorDriverS3,
+		SourceTable: "objects",
+		Config: map[string]any{
+			"endpoint":       s3Srv.URL,
+			"bucket":         "tenant-bucket",
+			"prefix":         "reports/",
+			"use_path_style": true,
+		},
+	}
+	s3Secrets := map[string]string{"access_key_id": "AK", "secret_access_key": "SK"}
+
+	for _, badKey := range []string{"other-tenant/secret.pdf", "reports_other/secret.pdf", "reports"} {
+		if _, err := s3Drv.Writeback(ctx, scopedS3Src, s3Secrets, extsdk.Principal{}, extsdk.WritebackRequest{
+			RequestID:   "escape-" + badKey,
+			ConnectorID: scopedS3Src.ID,
+			SpaceSlug:   sp.Slug,
+			Operation:   "put_object",
+			Payload:     map[string]any{"key": badKey, "content": "pwn"},
+		}); !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for out-of-prefix S3 key %q, got %v", badKey, err)
+		}
+		if _, err := s3Drv.Writeback(ctx, scopedS3Src, s3Secrets, extsdk.Principal{}, extsdk.WritebackRequest{
+			RequestID:   "del-escape-" + badKey,
+			ConnectorID: scopedS3Src.ID,
+			SpaceSlug:   sp.Slug,
+			Operation:   "delete_object",
+			Payload:     map[string]any{"key": badKey},
+		}); !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for out-of-prefix S3 delete key %q, got %v", badKey, err)
+		}
+	}
+	// In-prefix direct key MUST succeed.
+	if resp, err := s3Drv.Writeback(ctx, scopedS3Src, s3Secrets, extsdk.Principal{}, extsdk.WritebackRequest{
+		RequestID:   "allowed-in-prefix",
+		ConnectorID: scopedS3Src.ID,
+		SpaceSlug:   sp.Slug,
+		Operation:   "put_object",
+		Payload:     map[string]any{"key": "reports/inside.txt", "content": "ok"},
+	}); err != nil || resp.ExternalRef != "reports/inside.txt" {
+		t.Fatalf("expected in-prefix S3 direct key to succeed, got resp=%+v err=%v", resp, err)
+	}
+	if len(s3PutKeys) != 1 || s3PutKeys[0] != "/tenant-bucket/reports/inside.txt" {
+		t.Fatalf("unexpected S3 PUT paths: %v", s3PutKeys)
+	}
+
+	// 2. S3 bucket charset & virtual-hosted egress_domains validation.
+	svc := connectors.NewService(connectors.ServiceConfig{
+		Pool:         tk.Pool,
+		DirectPool:   tk.Pool,
+		Vault:        tk.Vault,
+		NetsecPolicy: netsec.Policy{},
+	})
+	for _, badBucket := range []string{"bad@host", "bad:9000", "bad?q=1", "bad#frag", "BAD_UPPER", "ab", "a..b", "a.-b"} {
+		if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+			OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "bkt-" + uuid.NewString()[:6], Name: "Bad Bucket",
+			Driver: extsdk.ConnectorDriverS3, SourceTable: "objects",
+			Config: map[string]any{"endpoint": "https://s3.us-east-1.amazonaws.com", "bucket": badBucket},
+		}); !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for invalid S3 bucket %q, got %v", badBucket, err)
+		}
+	}
+	// Virtual-hosted style (use_path_style=false) MUST validate <bucket>.<endpoint-host> against egress_domains.
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "vhost-denied", Name: "VHost Denied",
+		Driver: extsdk.ConnectorDriverS3, SourceTable: "objects",
+		EgressDomains: []string{"s3.us-east-1.amazonaws.com"},
+		Config: map[string]any{
+			"endpoint":       "https://s3.us-east-1.amazonaws.com",
+			"bucket":         "corp-bucket",
+			"use_path_style": false,
+		},
+	}); !errors.Is(err, connectors.ErrEgressDenied) {
+		t.Fatalf("expected ErrEgressDenied for virtual-hosted S3 bucket outside egress_domains, got %v", err)
+	}
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "vhost-allowed", Name: "VHost Allowed",
+		Driver: extsdk.ConnectorDriverS3, SourceTable: "objects",
+		EgressDomains: []string{"s3.us-east-1.amazonaws.com", "*.s3.us-east-1.amazonaws.com"},
+		Config: map[string]any{
+			"endpoint":       "https://s3.us-east-1.amazonaws.com",
+			"bucket":         "corp-bucket",
+			"use_path_style": false,
+		},
+	}); err != nil {
+		t.Fatalf("expected virtual-hosted S3 source matching wildcard egress_domains to succeed, got %v", err)
+	}
+
+	// 3. WebDAV If-Match ETag forwarding on PUT/DELETE + 412 -> ErrStaleETag + malicious PROPFIND name filtering.
+	var (
+		seenPutIfMatch string
+		seenDelIfMatch string
+	)
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			seenPutIfMatch = r.Header.Get("If-Match")
+			if seenPutIfMatch != `"etag-live-1"` {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			w.Header().Set("ETag", `"etag-live-2"`)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			seenDelIfMatch = r.Header.Get("If-Match")
+			if seenDelIfMatch != `"etag-live-2"` {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/dav/</d:href>
+    <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/good.txt</d:href>
+    <d:propstat><d:prop><d:getetag>"e1"</d:getetag><d:getcontentlength>4</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/bad%5Cname.txt</d:href>
+    <d:propstat><d:prop><d:getetag>"e2"</d:getetag><d:getcontentlength>4</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  </d:response>
+</d:multistatus>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer davSrv.Close()
+
+	davDrv := connectors.NewWebDAVDriver(netsec.Policy{AllowLoopback: true})
+	davSrc := &connectors.ConnectorSource{
+		ID:          uuid.NewString(),
+		Slug:        "dav-ifmatch",
+		Driver:      extsdk.ConnectorDriverWebDAV,
+		SourceTable: "files",
+		Config:      map[string]any{"endpoint": davSrv.URL + "/dav"},
+	}
+
+	// Stale IfMatchETag on PUT -> HTTP 412 -> ErrStaleETag (non-retryable).
+	if _, err := davDrv.Writeback(ctx, davSrc, nil, extsdk.Principal{}, extsdk.WritebackRequest{
+		RequestID:   "dav-put-stale",
+		ConnectorID: davSrc.ID,
+		SpaceSlug:   sp.Slug,
+		Operation:   "put_file",
+		IfMatchETag: "etag-old",
+		Payload:     map[string]any{"path": "doc.txt", "content": "v2"},
+	}); !errors.Is(err, connectors.ErrStaleETag) || connectors.IsRetryableDriverError(err) {
+		t.Fatalf("expected non-retryable ErrStaleETag on WebDAV PUT 412, got err=%v retryable=%v", err, connectors.IsRetryableDriverError(err))
+	}
+	if seenPutIfMatch != `"etag-old"` {
+		t.Fatalf("expected If-Match header \"etag-old\" on WebDAV PUT, got %q", seenPutIfMatch)
+	}
+
+	// Matching IfMatchETag on PUT -> succeeds with new ETag.
+	putResp, err := davDrv.Writeback(ctx, davSrc, nil, extsdk.Principal{}, extsdk.WritebackRequest{
+		RequestID:   "dav-put-ok",
+		ConnectorID: davSrc.ID,
+		SpaceSlug:   sp.Slug,
+		Operation:   "put_file",
+		IfMatchETag: "etag-live-1",
+		Payload:     map[string]any{"path": "doc.txt", "content": "v2"},
+	})
+	if err != nil || putResp.NewETag != "etag-live-2" {
+		t.Fatalf("expected WebDAV PUT with matching If-Match to succeed, got resp=%+v err=%v", putResp, err)
+	}
+
+	// Stale IfMatchETag on DELETE -> HTTP 412 -> ErrStaleETag.
+	if _, err := davDrv.Writeback(ctx, davSrc, nil, extsdk.Principal{}, extsdk.WritebackRequest{
+		RequestID:   "dav-del-stale",
+		ConnectorID: davSrc.ID,
+		SpaceSlug:   sp.Slug,
+		Operation:   "delete_file",
+		IfMatchETag: "etag-wrong",
+		Payload:     map[string]any{"path": "doc.txt"},
+	}); !errors.Is(err, connectors.ErrStaleETag) {
+		t.Fatalf("expected ErrStaleETag on WebDAV DELETE 412, got %v", err)
+	}
+	if seenDelIfMatch != `"etag-wrong"` {
+		t.Fatalf("expected If-Match header \"etag-wrong\" on WebDAV DELETE, got %q", seenDelIfMatch)
+	}
+
+	// Malicious PROPFIND backslash name is skipped while valid good.txt is projected.
+	listResp, err := davDrv.SyncBatch(ctx, davSrc, nil, extsdk.Principal{}, extsdk.SyncBatchRequest{
+		ConnectorID: davSrc.ID,
+		SpaceSlug:   sp.Slug,
+		SourceTable: "files",
+		SyncMode:    extsdk.SyncModeFullRefresh,
+	})
+	if err != nil || len(listResp.Records) != 1 || listResp.Records[0].SourcePK != "good.txt" {
+		t.Fatalf("expected malicious PROPFIND name skipped and only good.txt returned, got resp=%+v err=%v", listResp, err)
+	}
+}

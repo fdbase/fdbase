@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +22,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
+
+var reS3BucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 const (
 	defaultS3Timeout          = 30 * time.Second
@@ -54,33 +58,13 @@ type s3CursorToken struct {
 	MaxModified       string `json:"max,omitempty"`
 }
 
-func (d *S3Driver) buildClient(src *ConnectorSource, secrets map[string]string) (*s3.Client, string, string, error) {
+func (d *S3Driver) buildClient(src *ConnectorSource, secrets map[string]string) (*s3.Client, string, string, func(), error) {
 	if src == nil {
-		return nil, "", "", fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+		return nil, "", "", nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
 	}
-	endpoint := configString(src.Config, "endpoint")
-	if endpoint == "" {
-		endpoint = configString(src.Config, "base_url")
-	}
-	if endpoint == "" {
-		return nil, "", "", fmt.Errorf("%w: s3 driver requires config.endpoint", ErrInvalidInput)
-	}
-	u, err := ValidateEndpointURL(endpoint, d.policy, src.EgressDomains)
+	u, bucket, prefix, usePathStyle, err := validateS3SourceConfig(src.Config, src.SourceTable, d.policy, src.EgressDomains)
 	if err != nil {
-		return nil, "", "", err
-	}
-
-	bucket := configString(src.Config, "bucket")
-	if bucket == "" {
-		bucket = strings.TrimSpace(src.SourceTable)
-	}
-	if err := validateS3BucketName(bucket); err != nil {
-		return nil, "", "", err
-	}
-
-	prefix, err := normalizeS3Prefix(configString(src.Config, "prefix"))
-	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", nil, err
 	}
 
 	region := configString(src.Config, "region")
@@ -88,23 +72,11 @@ func (d *S3Driver) buildClient(src *ConnectorSource, secrets map[string]string) 
 		region = "us-east-1"
 	}
 
-	usePathStyle := true
-	if raw, exists := src.Config["use_path_style"]; exists && raw != nil {
-		if b, ok := raw.(bool); ok {
-			usePathStyle = b
-		}
-	} else {
-		hostLower := strings.ToLower(u.Hostname())
-		if strings.HasSuffix(hostLower, ".amazonaws.com") && !strings.HasPrefix(hostLower, "s3.") {
-			usePathStyle = false
-		}
-	}
-
 	accessKeyID := firstNonEmptySecret(secrets, "access_key_id", "aws_access_key_id", "access_key")
 	secretAccessKey := firstNonEmptySecret(secrets, "secret_access_key", "aws_secret_access_key", "secret_key")
 	sessionToken := firstNonEmptySecret(secrets, "session_token", "aws_session_token")
 	if accessKeyID == "" || secretAccessKey == "" {
-		return nil, "", "", &DriverError{
+		return nil, "", "", nil, &DriverError{
 			Retryable: false,
 			Err:       fmt.Errorf("%w: s3 driver requires vault secrets access_key_id and secret_access_key", ErrInvalidInput),
 		}
@@ -121,7 +93,7 @@ func (d *S3Driver) buildClient(src *ConnectorSource, secrets map[string]string) 
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	})
-	return s3Client, bucket, prefix, nil
+	return s3Client, bucket, prefix, httpClient.CloseIdleConnections, nil
 }
 
 func (d *S3Driver) SyncBatch(
@@ -131,10 +103,11 @@ func (d *S3Driver) SyncBatch(
 	_ extsdk.Principal,
 	req extsdk.SyncBatchRequest,
 ) (*extsdk.SyncBatchResponse, error) {
-	s3Client, bucket, prefix, err := d.buildClient(src, secrets)
+	s3Client, bucket, prefix, cleanup, err := d.buildClient(src, secrets)
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 
 	var (
 		contToken string
@@ -302,10 +275,11 @@ func (d *S3Driver) Writeback(
 	if err := req.Validate(); err != nil {
 		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: %v", ErrInvalidInput, err)}
 	}
-	s3Client, bucket, prefix, err := d.buildClient(src, secrets)
+	s3Client, bucket, prefix, cleanup, err := d.buildClient(src, secrets)
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 
 	op := strings.ToLower(strings.TrimSpace(req.Operation))
 	switch op {
@@ -375,18 +349,74 @@ func (d *S3Driver) Writeback(
 	}
 }
 
+func resolveS3UsePathStyle(cfg map[string]any, u *url.URL) bool {
+	if cfg != nil {
+		if raw, exists := cfg["use_path_style"]; exists && raw != nil {
+			if b, ok := raw.(bool); ok {
+				return b
+			}
+		}
+	}
+	if u != nil {
+		hostLower := strings.ToLower(u.Hostname())
+		if strings.HasSuffix(hostLower, ".amazonaws.com") && !strings.HasPrefix(hostLower, "s3.") {
+			return false
+		}
+	}
+	return true
+}
+
+func validateS3SourceConfig(
+	cfg map[string]any,
+	sourceTable string,
+	policy netsec.Policy,
+	egressDomains []string,
+) (*url.URL, string, string, bool, error) {
+	endpoint := configString(cfg, "endpoint")
+	if endpoint == "" {
+		endpoint = configString(cfg, "base_url")
+	}
+	if endpoint == "" {
+		return nil, "", "", false, fmt.Errorf("%w: s3 driver requires config.endpoint", ErrInvalidInput)
+	}
+	u, err := ValidateEndpointURL(endpoint, policy, egressDomains)
+	if err != nil {
+		return nil, "", "", false, err
+	}
+
+	bucket := configString(cfg, "bucket")
+	if bucket == "" {
+		bucket = strings.TrimSpace(sourceTable)
+	}
+	if err := validateS3BucketName(bucket); err != nil {
+		return nil, "", "", false, err
+	}
+
+	prefix, err := normalizeS3Prefix(configString(cfg, "prefix"))
+	if err != nil {
+		return nil, "", "", false, err
+	}
+
+	usePathStyle := resolveS3UsePathStyle(cfg, u)
+	if !usePathStyle {
+		vhost := bucket + "." + u.Hostname()
+		if err := ValidateEgressDomain(vhost, egressDomains); err != nil {
+			return nil, "", "", false, err
+		}
+		if netsec.IsBlockedMetadataHost(vhost) {
+			return nil, "", "", false, fmt.Errorf("%w: virtual-hosted s3 host %q is blocked", ErrSSRFBlocked, vhost)
+		}
+	}
+	return u, bucket, prefix, usePathStyle, nil
+}
+
 func validateS3BucketName(bucket string) error {
 	b := strings.TrimSpace(bucket)
 	if b == "" {
 		return fmt.Errorf("%w: s3 driver requires config.bucket (or non-empty source_table)", ErrInvalidInput)
 	}
-	if strings.ContainsAny(b, "/\\\x00") || strings.Contains(b, "..") {
-		return fmt.Errorf("%w: invalid s3 bucket name %q", ErrInvalidInput, bucket)
-	}
-	for i := 0; i < len(b); i++ {
-		if b[i] <= 0x20 || b[i] == 0x7f {
-			return fmt.Errorf("%w: invalid s3 bucket name %q", ErrInvalidInput, bucket)
-		}
+	if !reS3BucketName.MatchString(b) || strings.Contains(b, "..") || strings.Contains(b, ".-") || strings.Contains(b, "-.") {
+		return fmt.Errorf("%w: invalid s3 bucket name %q (must match RFC/S3 lowercase DNS bucket charset [a-z0-9.-], 3-63 chars)", ErrInvalidInput, bucket)
 	}
 	return nil
 }
@@ -422,10 +452,20 @@ func resolveS3ObjectKey(prefix string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if useDirectKey || prefix == "" {
+	if prefix == "" {
 		return clean, nil
 	}
 	normPrefix := strings.TrimSuffix(prefix, "/")
+	if useDirectKey {
+		if strings.HasSuffix(prefix, "/") {
+			if !strings.HasPrefix(clean, normPrefix+"/") {
+				return "", fmt.Errorf("%w: s3 key %q escapes configured prefix %q", ErrInvalidInput, clean, prefix)
+			}
+		} else if clean != normPrefix && !strings.HasPrefix(clean, normPrefix+"/") {
+			return "", fmt.Errorf("%w: s3 key %q escapes configured prefix %q", ErrInvalidInput, clean, prefix)
+		}
+		return clean, nil
+	}
 	if clean == normPrefix || strings.HasPrefix(clean, normPrefix+"/") {
 		return clean, nil
 	}

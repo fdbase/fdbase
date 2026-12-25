@@ -82,6 +82,7 @@ type webdavDriverRoundTripper struct {
 	policy         netsec.Policy
 	egressDomains  []string
 	putContentType string
+	ifMatchETag    string
 
 	mu         sync.Mutex
 	lastETag   string
@@ -101,6 +102,9 @@ func (rt *webdavDriverRoundTripper) RoundTrip(req *http.Request) (*http.Response
 	r := req.Clone(rt.ctx)
 	if r.Method == http.MethodPut && rt.putContentType != "" && r.Header.Get("Content-Type") == "" {
 		r.Header.Set("Content-Type", rt.putContentType)
+	}
+	if (r.Method == http.MethodPut || r.Method == http.MethodDelete) && rt.ifMatchETag != "" && r.Header.Get("If-Match") == "" {
+		r.Header.Set("If-Match", formatHTTPETagHeader(rt.ifMatchETag))
 	}
 	resp, err := rt.base.RoundTrip(r)
 	if err != nil {
@@ -135,20 +139,21 @@ func (d *WebDAVDriver) buildClient(
 	src *ConnectorSource,
 	secrets map[string]string,
 	putContentType string,
-) (*gowebdav.Client, *webdavDriverRoundTripper, string, error) {
+	ifMatchETag string,
+) (*gowebdav.Client, *webdavDriverRoundTripper, string, func(), error) {
 	if src == nil {
-		return nil, nil, "", fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+		return nil, nil, "", nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
 	}
 	endpoint := configString(src.Config, "endpoint")
 	if endpoint == "" {
 		endpoint = configString(src.Config, "base_url")
 	}
 	if endpoint == "" {
-		return nil, nil, "", fmt.Errorf("%w: webdav driver requires config.endpoint", ErrInvalidInput)
+		return nil, nil, "", nil, fmt.Errorf("%w: webdav driver requires config.endpoint", ErrInvalidInput)
 	}
 	baseURL, err := ValidateEndpointURL(endpoint, d.policy, src.EgressDomains)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", nil, err
 	}
 
 	basePath := configString(src.Config, "base_path")
@@ -160,7 +165,7 @@ func (d *WebDAVDriver) buildClient(
 	}
 	normBasePath, err := normalizeWebDAVBasePath(basePath)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", nil, err
 	}
 
 	rootURL := *baseURL
@@ -186,16 +191,18 @@ func (d *WebDAVDriver) buildClient(
 	client := gowebdav.NewAuthClient(rootURL.String(), gowebdav.NewPreemptiveAuth(auth))
 	client.SetTimeout(d.timeout)
 
+	safeTransport := netsec.NewSafeTransport(d.policy)
 	rt := &webdavDriverRoundTripper{
 		ctx:            ctx,
-		base:           netsec.NewSafeTransport(d.policy),
+		base:           safeTransport,
 		baseURL:        baseURL,
 		policy:         d.policy,
 		egressDomains:  src.EgressDomains,
 		putContentType: putContentType,
+		ifMatchETag:    strings.TrimSpace(ifMatchETag),
 	}
 	client.SetTransport(rt)
-	return client, rt, rootURL.Path, nil
+	return client, rt, rootURL.Path, safeTransport.CloseIdleConnections, nil
 }
 
 type webdavListedEntry struct {
@@ -216,10 +223,11 @@ func (d *WebDAVDriver) SyncBatch(
 	_ extsdk.Principal,
 	req extsdk.SyncBatchRequest,
 ) (*extsdk.SyncBatchResponse, error) {
-	client, _, rootPath, err := d.buildClient(ctx, src, secrets, "")
+	client, _, rootPath, cleanup, err := d.buildClient(ctx, src, secrets, "", "")
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 
 	var (
 		offset    int
@@ -392,10 +400,11 @@ func (d *WebDAVDriver) Writeback(
 		if bErr != nil {
 			return nil, bErr
 		}
-		client, rt, _, cErr := d.buildClient(ctx, src, secrets, contentType)
+		client, rt, _, cleanup, cErr := d.buildClient(ctx, src, secrets, contentType, req.IfMatchETag)
 		if cErr != nil {
 			return nil, cErr
 		}
+		defer cleanup()
 		if wErr := client.WriteStream(relPath, bytes.NewReader(data), 0o644); wErr != nil {
 			return nil, mapWebDAVDriverError("webdav put_file", wErr, secrets)
 		}
@@ -419,10 +428,11 @@ func (d *WebDAVDriver) Writeback(
 		if pErr != nil {
 			return nil, pErr
 		}
-		client, _, _, cErr := d.buildClient(ctx, src, secrets, "")
+		client, _, _, cleanup, cErr := d.buildClient(ctx, src, secrets, "", req.IfMatchETag)
 		if cErr != nil {
 			return nil, cErr
 		}
+		defer cleanup()
 		if rErr := client.Remove(relPath); rErr != nil {
 			return nil, mapWebDAVDriverError("webdav delete_file", rErr, secrets)
 		}
@@ -442,10 +452,11 @@ func (d *WebDAVDriver) Writeback(
 		if pErr != nil {
 			return nil, pErr
 		}
-		client, _, _, cErr := d.buildClient(ctx, src, secrets, "")
+		client, _, _, cleanup, cErr := d.buildClient(ctx, src, secrets, "", "")
 		if cErr != nil {
 			return nil, cErr
 		}
+		defer cleanup()
 		if mErr := client.MkdirAll(relPath, 0o755); mErr != nil {
 			return nil, mapWebDAVDriverError("webdav mkdir", mErr, secrets)
 		}
@@ -493,13 +504,20 @@ func listWebDAVEntries(client *gowebdav.Client, rootPath string, recursive bool,
 		}
 
 		for _, fi := range infos {
-			name := strings.Trim(strings.TrimSpace(fi.Name()), "/")
-			if name == "" || name == "." || name == ".." {
+			rawName := strings.TrimSpace(fi.Name())
+			if rawName == "" || strings.Contains(rawName, "\\") {
+				continue
+			}
+			name := strings.Trim(rawName, "/")
+			if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
 				continue
 			}
 			relPath := name
 			if cur.rel != "" {
 				relPath = cur.rel + "/" + name
+			}
+			if _, pathErr := validateRelativeObjectPath(relPath); pathErr != nil {
+				continue
 			}
 			isDir := fi.IsDir()
 			modTime := fi.ModTime()
@@ -569,6 +587,20 @@ func resolveWebDAVRelPath(payload map[string]any) (string, error) {
 		return "", fmt.Errorf("%w: webdav writeback payload requires path, rel_path, or key", ErrInvalidInput)
 	}
 	return validateRelativeObjectPath(rawPath)
+}
+
+func formatHTTPETagHeader(etag string) string {
+	t := strings.TrimSpace(etag)
+	if t == "" || t == "*" {
+		return t
+	}
+	if strings.HasPrefix(t, `"`) && strings.HasSuffix(t, `"`) {
+		return t
+	}
+	if strings.HasPrefix(t, `W/"`) && strings.HasSuffix(t, `"`) {
+		return t
+	}
+	return `"` + t + `"`
 }
 
 func mapWebDAVDriverError(op string, err error, secrets map[string]string) error {
