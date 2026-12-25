@@ -6,7 +6,6 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -68,6 +66,7 @@ type AuditLogEntry struct {
 	ImpactMetrics map[string]any `json:"impact_metrics,omitempty"`
 	Detail        map[string]any `json:"detail,omitempty"`
 	IPAddr        string         `json:"ip_addr,omitempty"`
+	ChainShard    int16          `json:"chain_shard,omitempty"`
 	ChainSeq      int64          `json:"chain_seq,omitempty"`
 	PrevHash      string         `json:"prev_hash,omitempty"`
 	EntryHash     string         `json:"entry_hash,omitempty"`
@@ -75,15 +74,19 @@ type AuditLogEntry struct {
 
 // AuditChainVerification reports the integrity verification outcome for an org's audit_logs hash chain.
 type AuditChainVerification struct {
-	OrgID           string `json:"org_id"`
-	Valid           bool   `json:"valid"`
-	CheckedEntries  int64  `json:"checked_entries"`
-	LegacyUnchained int64  `json:"legacy_unchained"`
-	LastChainSeq    int64  `json:"last_chain_seq"`
-	LastEntryHash   string `json:"last_entry_hash,omitempty"`
-	BrokenEntryID   int64  `json:"broken_entry_id,omitempty"`
-	BrokenChainSeq  int64  `json:"broken_chain_seq,omitempty"`
-	BrokenReason    string `json:"broken_reason,omitempty"`
+	OrgID            string                  `json:"org_id"`
+	Valid            bool                    `json:"valid"`
+	CheckedEntries   int64                   `json:"checked_entries"`
+	LegacyUnchained  int64                   `json:"legacy_unchained"`
+	LastChainSeq     int64                   `json:"last_chain_seq"`
+	LastEntryHash    string                  `json:"last_entry_hash,omitempty"`
+	ActiveShards     int                     `json:"active_shards,omitempty"`
+	MerkleRoot       string                  `json:"merkle_root,omitempty"`
+	Shards           []AuditChainShardStatus `json:"shards,omitempty"`
+	BrokenEntryID    int64                   `json:"broken_entry_id,omitempty"`
+	BrokenChainShard int16                   `json:"broken_chain_shard,omitempty"`
+	BrokenChainSeq   int64                   `json:"broken_chain_seq,omitempty"`
+	BrokenReason     string                  `json:"broken_reason,omitempty"`
 }
 
 // AuditListFilter specifies query parameters for paginated org-scoped audit_logs search.
@@ -283,191 +286,6 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func computeAuditEntryHash(
-	chainSeq int64,
-	prevHash string,
-	id int64,
-	createdAtUTC string,
-	orgID string,
-	spaceID string,
-	actorType string,
-	actorID string,
-	action string,
-	targetType string,
-	targetID string,
-	impactMetricsText string,
-	detailText string,
-	ipAddrHost string,
-) string {
-	payload := fmt.Sprintf(
-		"v1|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		chainSeq,
-		prevHash,
-		id,
-		createdAtUTC,
-		orgID,
-		spaceID,
-		sha256Hex(actorType),
-		sha256Hex(actorID),
-		sha256Hex(action),
-		sha256Hex(targetType),
-		sha256Hex(targetID),
-		sha256Hex(impactMetricsText),
-		sha256Hex(detailText),
-		ipAddrHost,
-	)
-	return sha256Hex(payload)
-}
-
-// VerifyAuditChain walks every chained audit_logs entry for orgID in chain_seq order,
-// verifying sequence continuity, prev_hash linkage, per-row SHA-256 integrity, and
-// alignment with audit_log_chain_heads (detecting tail deletion or in-place tampering).
-func VerifyAuditChain(ctx context.Context, pool *pgxpool.Pool, orgID string) (AuditChainVerification, error) {
-	orgID = strings.TrimSpace(orgID)
-	res := AuditChainVerification{
-		OrgID: orgID,
-		Valid: true,
-	}
-	if pool == nil {
-		res.Valid = false
-		return res, ErrDatabaseRequired
-	}
-	if _, err := uuid.Parse(orgID); err != nil {
-		res.Valid = false
-		return res, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
-	}
-
-	if err := pool.QueryRow(ctx, `
-		SELECT COUNT(*)::bigint
-		FROM audit_logs
-		WHERE org_id = $1::uuid AND chain_seq = 0
-	`, orgID).Scan(&res.LegacyUnchained); err != nil {
-		res.Valid = false
-		return res, fmt.Errorf("ops: count legacy unchained audit rows: %w", err)
-	}
-
-	rows, err := pool.Query(ctx, `
-		SELECT
-			id,
-			to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-			org_id::text,
-			COALESCE(space_id::text, ''),
-			actor_type,
-			actor_id,
-			action,
-			COALESCE(target_type, ''),
-			COALESCE(target_id, ''),
-			COALESCE(impact_metrics::text, ''),
-			COALESCE(detail::text, ''),
-			COALESCE(host(ip_addr), ''),
-			chain_seq,
-			prev_hash,
-			entry_hash
-		FROM audit_logs
-		WHERE org_id = $1::uuid AND chain_seq > 0
-		ORDER BY chain_seq ASC, id ASC
-	`, orgID)
-	if err != nil {
-		res.Valid = false
-		return res, fmt.Errorf("ops: query audit chain: %w", err)
-	}
-	defer rows.Close()
-
-	expectedSeq := int64(1)
-	expectedPrev := AuditChainGenesisHash
-
-	for rows.Next() {
-		var (
-			id           int64
-			createdAtUTC string
-			rowOrgID     string
-			spaceID      string
-			actorType    string
-			actorID      string
-			action       string
-			targetType   string
-			targetID     string
-			impactText   string
-			detailText   string
-			ipHost       string
-			chainSeq     int64
-			prevHash     string
-			entryHash    string
-		)
-		if err := rows.Scan(
-			&id, &createdAtUTC, &rowOrgID, &spaceID,
-			&actorType, &actorID, &action,
-			&targetType, &targetID, &impactText, &detailText, &ipHost,
-			&chainSeq, &prevHash, &entryHash,
-		); err != nil {
-			res.Valid = false
-			return res, fmt.Errorf("ops: scan audit chain row: %w", err)
-		}
-
-		res.CheckedEntries++
-		if chainSeq != expectedSeq {
-			res.Valid = false
-			res.BrokenEntryID = id
-			res.BrokenChainSeq = chainSeq
-			res.BrokenReason = fmt.Sprintf("sequence gap or duplicate: got chain_seq=%d, want %d", chainSeq, expectedSeq)
-			return res, nil
-		}
-		if prevHash != expectedPrev {
-			res.Valid = false
-			res.BrokenEntryID = id
-			res.BrokenChainSeq = chainSeq
-			res.BrokenReason = fmt.Sprintf("prev_hash mismatch at chain_seq=%d", chainSeq)
-			return res, nil
-		}
-		wantHash := computeAuditEntryHash(
-			chainSeq, prevHash, id, createdAtUTC, rowOrgID, spaceID,
-			actorType, actorID, action, targetType, targetID, impactText, detailText, ipHost,
-		)
-		if entryHash != wantHash {
-			res.Valid = false
-			res.BrokenEntryID = id
-			res.BrokenChainSeq = chainSeq
-			res.BrokenReason = fmt.Sprintf("entry_hash mismatch (row payload tampered) at id=%d chain_seq=%d", id, chainSeq)
-			return res, nil
-		}
-
-		res.LastChainSeq = chainSeq
-		res.LastEntryHash = entryHash
-		expectedSeq = chainSeq + 1
-		expectedPrev = entryHash
-	}
-	if err := rows.Err(); err != nil {
-		res.Valid = false
-		return res, fmt.Errorf("ops: iterate audit chain: %w", err)
-	}
-
-	var headSeq int64
-	var headHash string
-	headErr := pool.QueryRow(ctx, `
-		SELECT last_seq, last_entry_hash
-		FROM audit_log_chain_heads
-		WHERE org_id = $1::uuid
-	`, orgID).Scan(&headSeq, &headHash)
-	if headErr != nil && !errors.Is(headErr, pgx.ErrNoRows) {
-		res.Valid = false
-		return res, fmt.Errorf("ops: query audit chain head: %w", headErr)
-	}
-	if headErr == nil && (headSeq != res.LastChainSeq || headHash != res.LastEntryHash) {
-		res.Valid = false
-		res.BrokenChainSeq = headSeq
-		res.BrokenReason = fmt.Sprintf("chain head mismatch (tail truncated): head_seq=%d actual_seq=%d", headSeq, res.LastChainSeq)
-		return res, nil
-	}
-	if errors.Is(headErr, pgx.ErrNoRows) && res.CheckedEntries > 0 {
-		res.Valid = false
-		res.BrokenChainSeq = res.LastChainSeq
-		res.BrokenReason = "missing audit_log_chain_heads record for non-empty chain"
-		return res, nil
-	}
-
-	return res, nil
-}
-
 func nullableJSONArg(b []byte) any {
 	if len(b) == 0 {
 		return nil
@@ -614,7 +432,7 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 			COALESCE(u.display_name, ''), COALESCE(u.username, ''),
 			a.action, COALESCE(a.target_type, ''), COALESCE(a.target_id, ''),
 			a.impact_metrics, a.detail, COALESCE(host(a.ip_addr), ''),
-			a.chain_seq, a.prev_hash, a.entry_hash
+			a.chain_shard, a.chain_seq, a.prev_hash, a.entry_hash
 		FROM audit_logs a
 		LEFT JOIN users u ON a.actor_type = 'user' AND a.actor_id = u.id::text
 		WHERE %s
@@ -638,7 +456,7 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 			&item.ActorName, &item.ActorUsername,
 			&item.Action, &item.TargetType, &item.TargetID,
 			&impactBytes, &detailBytes, &item.IPAddr,
-			&item.ChainSeq, &item.PrevHash, &item.EntryHash,
+			&item.ChainShard, &item.ChainSeq, &item.PrevHash, &item.EntryHash,
 		); err != nil {
 			return res, fmt.Errorf("ops: scan audit log: %w", err)
 		}

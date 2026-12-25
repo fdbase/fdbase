@@ -160,6 +160,7 @@ var knownDomainTables = map[string]string{
 	"approval_requests":     "internal/core/approvals",
 	"audit_logs":            "internal/core/approvals",
 	"audit_log_chain_heads": "internal/core/ops",
+	"audit_merkle_epochs":   "internal/core/ops",
 
 	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay, Layer 4 Lifecycle Engine, & Runtime Toggle States
 	"fitout_bundles":            "internal/ext/overlay",
@@ -172,6 +173,7 @@ var knownDomainTables = map[string]string{
 	"model_providers":       "internal/core/gateway",
 	"model_aliases":         "internal/core/gateway",
 	"llm_usage_logs":        "internal/core/gateway",
+	"llm_budget_rollups":    "internal/core/gateway",
 	"run_token_revocations": "internal/core/gateway",
 
 	// Module: channels
@@ -214,13 +216,14 @@ var crossTableReadAllowlist = map[string]map[string]bool{
 	// core/ops reads ONLY Layer 1 microkernel ledger/auth/gateway/approval tables.
 	// Strictly ZERO Layer 3 tables (conversations, im_channels, meetings, workflow_runs, space_files, document_chunks, etc.).
 	"internal/core/ops": {
-		"approval_requests": true,
-		"audit_logs":        true,
-		"llm_usage_logs":    true,
-		"model_providers":   true,
-		"model_aliases":     true,
-		"auth_sessions":     true,
-		"api_tokens":        true,
+		"approval_requests":  true,
+		"audit_logs":         true,
+		"llm_usage_logs":     true,
+		"llm_budget_rollups": true,
+		"model_providers":    true,
+		"model_aliases":      true,
+		"auth_sessions":      true,
+		"api_tokens":         true,
 	},
 	// internal/storage is permanently locked at ZERO Layer 3 business tables (all space file
 	// lookups and space-in-use/delete hooks are registered dynamically via storage hooks).

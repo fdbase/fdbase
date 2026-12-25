@@ -52,6 +52,13 @@ type BudgetChecker interface {
 	CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, model string, dailyBudgetMicros int64) error
 }
 
+// AsyncUsageRecorder is an optional ProxyBackend extension implemented by *Store
+// that synchronously updates llm_budget_rollups while batching detail llm_usage_logs inserts.
+type AsyncUsageRecorder interface {
+	RecordUsageAsync(ctx context.Context, rec UsageRecord) error
+	FlushUsage(ctx context.Context) error
+}
+
 // ProxyConfig configures SSRF network boundaries and default governance policies for ProxyHandler.
 type ProxyConfig struct {
 	AllowPrivateLAN  bool
@@ -205,9 +212,14 @@ func (h *ProxyHandler) rebuildSafeClients() {
 	h.httpPool.rebuild()
 }
 
-// Wait blocks until all asynchronous usage ledger writes have completed.
+// Wait blocks until all asynchronous usage ledger writes and any buffered detail flushes have completed.
 func (h *ProxyHandler) Wait() {
 	h.wg.Wait()
+	if ar, ok := h.backend.(AsyncUsageRecorder); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), detachedUsageWriteTimeout)
+		_ = ar.FlushUsage(ctx)
+		cancel()
+	}
 }
 
 // OpenAIHandler returns an http.Handler pinned to the OpenAI protocol (Chat Completions + Responses + Embeddings).
@@ -992,18 +1004,26 @@ func (h *ProxyHandler) persistUsageMetrics(
 		PromptIncludesCacheCompat: promptIncludesCacheCompat,
 	})
 
-	writeFn := func() {
-		recordUsageDetached(reqCtx, h.backend, h.logger, rec, "gateway failed to record llm usage")
-	}
-
 	if h.syncUsage {
-		writeFn()
+		recordUsageDetached(reqCtx, h.backend, h.logger, rec, "gateway failed to record llm usage")
 		return
 	}
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		writeFn()
+		if ar, ok := h.backend.(AsyncUsageRecorder); ok {
+			baseCtx := context.Background()
+			if reqCtx != nil {
+				baseCtx = context.WithoutCancel(reqCtx)
+			}
+			writeCtx, cancel := context.WithTimeout(baseCtx, detachedUsageWriteTimeout)
+			defer cancel()
+			if err := ar.RecordUsageAsync(writeCtx, rec); err != nil && h.logger != nil {
+				h.logger.Error("gateway failed to record llm usage", "error", err)
+			}
+			return
+		}
+		recordUsageDetached(reqCtx, h.backend, h.logger, rec, "gateway failed to record llm usage")
 	}()
 }
 

@@ -215,6 +215,7 @@ func (s *Store) UpsertAlias(ctx context.Context, in UpsertAliasInput) (ModelAlia
 	if err != nil {
 		return ModelAlias{}, mapPGError(err)
 	}
+	s.InvalidateAliasCache(in.OrgID)
 	return a, nil
 }
 
@@ -243,6 +244,7 @@ func (s *Store) DeleteAlias(ctx context.Context, orgID, alias string) error {
 	if tag.RowsAffected() == 0 {
 		return NewGatewayError(ErrCodeAliasNotFound, "model alias not found")
 	}
+	s.InvalidateAliasCache(orgID)
 	return nil
 }
 
@@ -268,17 +270,31 @@ func (s *Store) ResolveModelForProtocol(ctx context.Context, orgID, protocol, al
 // ResolveModelCandidates resolves the ordered candidate list (primary + fallback_chain + legacy fallback)
 // for a requested alias or model so ProxyHandler can perform L2/L3 pre-first-chunk failover.
 func (s *Store) ResolveModelCandidates(ctx context.Context, orgID, protocol, aliasOrModel string) ([]*ResolvedModel, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
+	orgID = strings.TrimSpace(orgID)
+	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
 	target := strings.TrimSpace(aliasOrModel)
 	if target == "" {
 		target = "default"
 	}
+	cacheKey := orgID + "\x00" + NormalizeProtocol(protocol) + "\x00" + target
+	if s.cache != nil {
+		if hit, ok := s.cache.aliasCandidates.get(cacheKey); ok {
+			return cloneResolvedModelSlice(hit), nil
+		}
+	}
+
+	cacheAndReturn := func(list []*ResolvedModel) ([]*ResolvedModel, error) {
+		if s.cache != nil && len(list) > 0 {
+			s.cache.aliasCandidates.put(cacheKey, cloneResolvedModelSlice(list))
+		}
+		return list, nil
+	}
 
 	// 1. Exact alias match (builds primary + fallback_chain + legacy fallback).
 	if list, err := s.resolveCandidatesByAlias(ctx, orgID, target); err == nil && len(list) > 0 {
-		return list, nil
+		return cacheAndReturn(list)
 	} else if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
@@ -286,7 +302,7 @@ func (s *Store) ResolveModelCandidates(ctx context.Context, orgID, protocol, ali
 	// 2. Explicit "<provider_slug>/<model_name>" format.
 	if slug, model, ok := strings.Cut(target, "/"); ok && slug != "" && model != "" {
 		if res, err := s.resolveByProviderSlug(ctx, orgID, strings.ToLower(slug), model); err == nil {
-			return []*ResolvedModel{res}, nil
+			return cacheAndReturn([]*ResolvedModel{res})
 		} else if !errors.Is(err, ErrNotFound) {
 			return nil, err
 		}
@@ -294,14 +310,14 @@ func (s *Store) ResolveModelCandidates(ctx context.Context, orgID, protocol, ali
 
 	// 3. Exact upstream_model match in model_aliases with an enabled provider.
 	if res, err := s.resolveByUpstreamModel(ctx, orgID, target); err == nil {
-		return []*ResolvedModel{res}, nil
+		return cacheAndReturn([]*ResolvedModel{res})
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
 
 	// 4. Fallback to first enabled provider matching protocol (or any enabled provider if protocol empty).
 	if res, err := s.resolveFallbackProvider(ctx, orgID, protocol, target); err == nil {
-		return []*ResolvedModel{res}, nil
+		return cacheAndReturn([]*ResolvedModel{res})
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
@@ -453,16 +469,29 @@ func (s *Store) resolveCandidatesByAlias(ctx context.Context, orgID, alias strin
 }
 
 func (s *Store) getProviderDecryptedBySlug(ctx context.Context, orgID, slug string) (ProviderSecret, error) {
+	orgID = strings.TrimSpace(orgID)
+	normSlug := strings.ToLower(strings.TrimSpace(slug))
+	cacheKey := orgID + ":" + normSlug
+	if s.cache != nil {
+		if hit, ok := s.cache.providersBySlug.get(cacheKey); ok {
+			return cloneProviderSecret(hit), nil
+		}
+	}
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+providerSelectCols+`
 		FROM model_providers
 		WHERE org_id = $1 AND slug = $2 AND enabled = true
-	`, orgID, strings.ToLower(strings.TrimSpace(slug)))
+	`, orgID, normSlug)
 	p, plain, headers, err := s.scanProviderRow(row, true)
 	if err != nil {
 		return ProviderSecret{}, mapPGError(err)
 	}
-	return ProviderSecret{Provider: p, APIKey: plain, ExtraHeaders: headers}, nil
+	sec := ProviderSecret{Provider: p, APIKey: plain, ExtraHeaders: headers}
+	if s.cache != nil {
+		s.cache.providersBySlug.put(cacheKey, cloneProviderSecret(sec))
+		s.cache.providersByID.put(orgID+":"+p.ID, cloneProviderSecret(sec))
+	}
+	return sec, nil
 }
 
 func (s *Store) resolveByProviderSlug(ctx context.Context, orgID, slug, model string) (*ResolvedModel, error) {
@@ -563,6 +592,12 @@ func (s *Store) SpaceModelPolicy(ctx context.Context, orgID, spaceID string) (st
 	if _, err := uuid.Parse(spaceID); err != nil {
 		return "", fmt.Errorf("%w: invalid space_id", ErrInvalid)
 	}
+	cacheKey := orgID + ":" + spaceID
+	if s.cache != nil {
+		if hit, ok := s.cache.spaceModelPolicy.get(cacheKey); ok {
+			return hit, nil
+		}
+	}
 	var policy string
 	err := s.pool.QueryRow(ctx, `SELECT model_policy FROM spaces WHERE id = $1 AND org_id = $2`, spaceID, orgID).Scan(&policy)
 	if err != nil {
@@ -575,14 +610,23 @@ func (s *Store) SpaceModelPolicy(ctx context.Context, orgID, spaceID string) (st
 	if policy != ModelPolicyAny && policy != ModelPolicyLocalOnly {
 		return "", fmt.Errorf("%w: invalid space model_policy %q", ErrInvalid, policy)
 	}
+	if s.cache != nil {
+		s.cache.spaceModelPolicy.put(cacheKey, policy)
+	}
 	return policy, nil
 }
 
 // SpacePIIPolicy returns the effective PII policy ("off" | "block" | "redact" | "route_local")
 // parsed from spaces.pii_redaction_policy JSONB (e.g. {"enabled":true,"mode":"route_local"}).
 func (s *Store) SpacePIIPolicy(ctx context.Context, spaceID string) (string, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
+	spaceID = strings.TrimSpace(spaceID)
+	if _, err := uuid.Parse(spaceID); err != nil {
 		return PIIPolicyOff, nil
+	}
+	if s.cache != nil {
+		if hit, ok := s.cache.spacePIIPolicy.get(spaceID); ok {
+			return hit, nil
+		}
 	}
 	var raw []byte
 	err := s.pool.QueryRow(ctx, `SELECT pii_redaction_policy FROM spaces WHERE id = $1`, spaceID).Scan(&raw)
@@ -592,7 +636,11 @@ func (s *Store) SpacePIIPolicy(ctx context.Context, spaceID string) (string, err
 		}
 		return PIIPolicyOff, err
 	}
-	return parseSpacePIIPolicyJSON(raw), nil
+	policy := parseSpacePIIPolicyJSON(raw)
+	if s.cache != nil {
+		s.cache.spacePIIPolicy.put(spaceID, policy)
+	}
+	return policy, nil
 }
 
 func parseSpacePIIPolicyJSON(raw []byte) string {

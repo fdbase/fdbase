@@ -231,6 +231,7 @@ func (s *Store) CreateProvider(ctx context.Context, in CreateProviderInput) (Pro
 	if err != nil {
 		return Provider{}, mapPGError(err)
 	}
+	s.InvalidateProviderCache(in.OrgID, p.ID)
 	return p, nil
 }
 
@@ -492,6 +493,7 @@ func (s *Store) UpdateProvider(ctx context.Context, in UpdateProviderInput) (Pro
 		}
 		return Provider{}, mapPGError(err)
 	}
+	s.InvalidateProviderCache(in.OrgID, in.ID)
 	return p, nil
 }
 
@@ -528,6 +530,7 @@ func (s *Store) UpdateProviderProbeHealth(ctx context.Context, orgID, providerID
 	if tag.RowsAffected() == 0 {
 		return NewGatewayError(ErrCodeProviderNotFound, "provider not found")
 	}
+	s.InvalidateProviderCache(orgID, providerID)
 	return nil
 }
 
@@ -558,6 +561,7 @@ func (s *Store) UpdateProviderDiscoveredModels(ctx context.Context, orgID, provi
 	if tag.RowsAffected() == 0 {
 		return NewGatewayError(ErrCodeProviderNotFound, "provider not found")
 	}
+	s.InvalidateProviderCache(orgID, providerID)
 	return nil
 }
 
@@ -578,17 +582,26 @@ func (s *Store) DeleteProvider(ctx context.Context, orgID, providerID string) er
 	if tag.RowsAffected() == 0 {
 		return NewGatewayError(ErrCodeProviderNotFound, "provider not found")
 	}
+	s.InvalidateProviderCache(orgID, providerID)
 	return nil
 }
 
 // GetProviderDecrypted loads a provider and decrypts its upstream API key and extra headers in control-plane memory.
 // Never serialize ProviderSecret.APIKey or ProviderSecret.ExtraHeaders to external HTTP responses.
 func (s *Store) GetProviderDecrypted(ctx context.Context, orgID, providerID string) (ProviderSecret, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
+	orgID = strings.TrimSpace(orgID)
+	providerID = strings.TrimSpace(providerID)
+	if _, err := uuid.Parse(orgID); err != nil {
 		return ProviderSecret{}, fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
-	if _, err := uuid.Parse(strings.TrimSpace(providerID)); err != nil {
+	if _, err := uuid.Parse(providerID); err != nil {
 		return ProviderSecret{}, fmt.Errorf("%w: invalid provider id", ErrInvalid)
+	}
+	cacheKey := orgID + ":" + providerID
+	if s.cache != nil {
+		if hit, ok := s.cache.providersByID.get(cacheKey); ok {
+			return cloneProviderSecret(hit), nil
+		}
 	}
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+providerSelectCols+`
@@ -603,18 +616,28 @@ func (s *Store) GetProviderDecrypted(ctx context.Context, orgID, providerID stri
 		}
 		return ProviderSecret{}, mapPGError(err)
 	}
-	return ProviderSecret{
+	sec := ProviderSecret{
 		Provider:     p,
 		APIKey:       plain,
 		ExtraHeaders: headers,
-	}, nil
+	}
+	if s.cache != nil {
+		s.cache.providersByID.put(cacheKey, cloneProviderSecret(sec))
+	}
+	return sec, nil
 }
 
 // ListLocalProviders returns all enabled local (is_local=true) providers with decrypted secrets
 // for L0 PII route_local rerouting.
 func (s *Store) ListLocalProviders(ctx context.Context, orgID string) ([]ProviderSecret, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
+	orgID = strings.TrimSpace(orgID)
+	if _, err := uuid.Parse(orgID); err != nil {
 		return nil, fmt.Errorf("%w: invalid org_id", ErrInvalid)
+	}
+	if s.cache != nil {
+		if hit, ok := s.cache.localProviders.get(orgID); ok {
+			return cloneProviderSecretSlice(hit), nil
+		}
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+providerSelectCols+`
@@ -641,6 +664,9 @@ func (s *Store) ListLocalProviders(ctx context.Context, orgID string) ([]Provide
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("gateway: iterate local providers: %w", err)
+	}
+	if s.cache != nil {
+		s.cache.localProviders.put(orgID, cloneProviderSecretSlice(out))
 	}
 	return out, nil
 }

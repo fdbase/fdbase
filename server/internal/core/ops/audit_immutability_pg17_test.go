@@ -22,6 +22,11 @@ import (
 
 func openTempAuditPG(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
+	return openTempAuditPGTB(t)
+}
+
+func openTempAuditPGTB(t testing.TB) (*pgxpool.Pool, string) {
+	t.Helper()
 	var candidates []string
 	for _, key := range []string{"TEST_DATABASE_URL", "FDBASE_DATABASE_URL", "DATABASE_URL"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -230,7 +235,7 @@ func TestAuditLogs_PG17_HashChainAndTamperDetection(t *testing.T) {
 
 	// Simulate superuser tampering (disable trigger temporarily in isolated test DB) -> VerifyAuditChain MUST catch it.
 	var victimID int64
-	if err := pool.QueryRow(ctx, `SELECT id FROM audit_logs WHERE org_id = $1::uuid AND chain_seq = 3`, orgID).Scan(&victimID); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT id FROM audit_logs WHERE org_id = $1::uuid AND chain_seq > 0 ORDER BY id ASC OFFSET 2 LIMIT 1`, orgID).Scan(&victimID); err != nil {
 		t.Fatalf("lookup victim row: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER trg_audit_logs_immutable`); err != nil {
