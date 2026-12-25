@@ -456,7 +456,7 @@ export function WorkflowsView({
                   onClick={() => setImportOpen(true)}
                 >
                   <Upload className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                  {isZh ? "导入 Dify" : "Import Dify"}
+                  {t("workflows.ui.importDify")}
                 </ToneButton>
                 {(loading || workflows.length > 0) && (
                   <>

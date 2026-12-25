@@ -38,7 +38,6 @@ export function WorkflowImportWizard({
   onImported,
 }: WorkflowImportWizardProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [yamlText, setYamlText] = useState("");
@@ -65,9 +64,7 @@ export function WorkflowImportWizard({
   const handleFileSelected = async (file: File | null | undefined) => {
     if (!file) return;
     if (file.size > MAX_DIFY_YAML_BYTES) {
-      setErrorMsg(
-        isZh ? "YAML 文件超过 2 MiB 上限，请精简后再导入。" : "YAML file exceeds the 2 MiB limit.",
-      );
+      setErrorMsg(t("workflows.import.fileTooLarge"));
       return;
     }
     try {
@@ -84,11 +81,7 @@ export function WorkflowImportWizard({
   const handlePreview = async () => {
     if (!yamlText.trim() || !spaceSlug) return;
     if (new Blob([yamlText]).size > MAX_DIFY_YAML_BYTES) {
-      setErrorMsg(
-        isZh
-          ? "YAML 内容超过 2 MiB 上限，请精简后再导入。"
-          : "YAML content exceeds the 2 MiB limit.",
-      );
+      setErrorMsg(t("workflows.import.contentTooLarge"));
       return;
     }
     setBusyMode("preview");
@@ -122,18 +115,10 @@ export function WorkflowImportWizard({
         dry_run: false,
       });
       if (!res.workflow) {
-        setErrorMsg(
-          isZh
-            ? "导入已完成但未返回流程对象，请刷新列表查看。"
-            : "Import succeeded without workflow payload.",
-        );
+        setErrorMsg(t("workflows.import.missingWorkflowPayload"));
         return;
       }
-      toneToast.success(
-        isZh
-          ? `已导入「${res.workflow.name}」，正在打开画布`
-          : `Imported "${res.workflow.name}", opening canvas`,
-      );
+      toneToast.success(t("workflows.import.importedToast", { name: res.workflow.name }));
       const created = res.workflow as unknown as WorkflowItem;
       resetState();
       onOpenChange(false);
@@ -159,20 +144,14 @@ export function WorkflowImportWizard({
       onClose={handleClose}
       maxWidth="xl"
       locale={toneLocale}
-      title={isZh ? "导入 Dify 工作流（YAML）" : "Import Dify Workflow (YAML)"}
-      description={
-        isZh
-          ? "支持 Dify DSL v0.1–v0.7 导出文件：先预览节点映射覆盖率与待绑定资源，再一键生成 FDBase 画布流程。"
-          : "Supports Dify DSL v0.1–v0.7 YAML exports: preview node coverage and pending bindings before opening in the v2 canvas."
-      }
+      title={t("workflows.import.dialogTitle")}
+      description={t("workflows.import.dialogDescription")}
     >
       <div className="min-w-0 space-y-4">
         {/* Upload + Paste Source */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <ToneLabel htmlFor="dify-yaml-input">
-              {isZh ? "上传或粘贴 .yml / .yaml 文件内容" : "Upload or paste .yml / .yaml content"}
-            </ToneLabel>
+            <ToneLabel htmlFor="dify-yaml-input">{t("workflows.import.sourceLabel")}</ToneLabel>
             <div className="flex items-center gap-2">
               {fileName && (
                 <ToneBadge tone="neutral" className="max-w-48 truncate text-xs">
@@ -184,7 +163,7 @@ export function WorkflowImportWizard({
                 type="file"
                 accept=".yml,.yaml,text/yaml,application/x-yaml"
                 className="hidden"
-                aria-label={isZh ? "选择 YAML 文件" : "Choose YAML file"}
+                aria-label={t("workflows.import.chooseFile")}
                 onChange={(e) => {
                   void handleFileSelected(e.target.files?.[0]);
                   e.target.value = "";
@@ -198,7 +177,7 @@ export function WorkflowImportWizard({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                {isZh ? "选择 YAML 文件" : "Choose YAML File"}
+                {t("workflows.import.chooseFile")}
               </ToneButton>
             </div>
           </div>
@@ -218,18 +197,14 @@ export function WorkflowImportWizard({
                 void handlePreview();
               }
             }}
-            placeholder={
-              isZh
-                ? "粘贴 Dify 导出的 YAML（包含 app / workflow.graph.nodes）..."
-                : "Paste Dify exported YAML (containing app / workflow.graph.nodes)..."
-            }
+            placeholder={t("workflows.import.yamlPlaceholder")}
             className="font-mono text-xs"
           />
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto] sm:items-end">
             <div className="space-y-1">
               <ToneLabel htmlFor="dify-import-name">
-                {isZh ? "导入后的流程名称（可选）" : "Workflow Name (Optional)"}
+                {t("workflows.import.workflowNameLabel")}
               </ToneLabel>
               <ToneInput
                 id="dify-import-name"
@@ -243,9 +218,7 @@ export function WorkflowImportWizard({
                     void handlePreview();
                   }
                 }}
-                placeholder={
-                  isZh ? "留空则使用 YAML 内的应用名称" : "Defaults to app.name from YAML"
-                }
+                placeholder={t("workflows.import.workflowNamePlaceholder")}
               />
             </div>
             <ToneButton
@@ -258,13 +231,13 @@ export function WorkflowImportWizard({
               className="min-h-[36px]"
             >
               <FileCode2 className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-              {isZh ? "诊断预览" : "Preview & Diagnose"}
+              {t("workflows.import.previewButton")}
             </ToneButton>
           </div>
         </div>
 
         {errorMsg && (
-          <ToneAlert tone="danger" title={isZh ? "解析失败" : "Import Error"}>
+          <ToneAlert tone="danger" title={t("workflows.import.errorTitle")}>
             <span className="text-xs">{errorMsg}</span>
           </ToneAlert>
         )}
@@ -284,9 +257,11 @@ export function WorkflowImportWizard({
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <ToneBadge tone={coverageTone} className="text-xs">
-                  {isZh
-                    ? `节点还原 ${preview.mapped_nodes}/${preview.total_nodes} (${preview.coverage_percent}%)`
-                    : `Mapped ${preview.mapped_nodes}/${preview.total_nodes} (${preview.coverage_percent}%)`}
+                  {t("workflows.import.coverageBadge", {
+                    mapped: preview.mapped_nodes,
+                    total: preview.total_nodes,
+                    percent: preview.coverage_percent,
+                  })}
                 </ToneBadge>
                 <ToneBadge tone="neutral" className="text-xs">
                   {preview.trigger_type}
@@ -302,9 +277,9 @@ export function WorkflowImportWizard({
                     strokeWidth={TONE_ICON_STROKE}
                   />
                   <span>
-                    {isZh
-                      ? `待重新绑定知识库（${preview.missing_knowledge_bases.length}）`
-                      : `Knowledge Bases to Rebind (${preview.missing_knowledge_bases.length})`}
+                    {t("workflows.import.missingKbTitle", {
+                      count: preview.missing_knowledge_bases.length,
+                    })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
@@ -314,11 +289,7 @@ export function WorkflowImportWizard({
                       className="flex flex-wrap items-center justify-between gap-1"
                     >
                       <span className="font-medium text-[var(--tone-ink)]">{kb.node_name}</span>
-                      <span>
-                        {isZh
-                          ? "导入后在画布选择 FDBase 知识空间"
-                          : "Select an FDBase Space in canvas"}
-                      </span>
+                      <span>{t("workflows.import.missingKbHint")}</span>
                     </li>
                   ))}
                 </ul>
@@ -333,9 +304,9 @@ export function WorkflowImportWizard({
                     strokeWidth={TONE_ICON_STROKE}
                   />
                   <span>
-                    {isZh
-                      ? `待绑定安全凭据（${preview.missing_credentials.length}）`
-                      : `Credentials to Bind (${preview.missing_credentials.length})`}
+                    {t("workflows.import.missingCredTitle", {
+                      count: preview.missing_credentials.length,
+                    })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
@@ -364,9 +335,9 @@ export function WorkflowImportWizard({
                     strokeWidth={TONE_ICON_STROKE}
                   />
                   <span>
-                    {isZh
-                      ? `已安全降级占位节点（${preview.unsupported_nodes.length}）`
-                      : `Degraded Placeholder Nodes (${preview.unsupported_nodes.length})`}
+                    {t("workflows.import.unsupportedNodesTitle", {
+                      count: preview.unsupported_nodes.length,
+                    })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
@@ -387,11 +358,7 @@ export function WorkflowImportWizard({
 
             {preview.warnings.length > 0 && (
               <ToneL2Disclosure
-                label={
-                  isZh
-                    ? `查看诊断明细（DSL ${preview.dsl_version}）`
-                    : `View Diagnostic Details (DSL ${preview.dsl_version})`
-                }
+                label={t("workflows.import.diagnosticDetails", { version: preview.dsl_version })}
                 count={preview.warnings.length}
                 locale={toneLocale}
               >
@@ -409,7 +376,7 @@ export function WorkflowImportWizard({
 
         <div className="flex flex-wrap items-center justify-end gap-2">
           <ToneButton type="button" variant="ghost" size="sm" disabled={busy} onClick={handleClose}>
-            {isZh ? "取消" : "Cancel"}
+            {t("common.cancel")}
           </ToneButton>
           <ToneButton
             type="button"
@@ -419,7 +386,7 @@ export function WorkflowImportWizard({
             disabled={busy || !yamlText.trim()}
             onClick={() => void handleConfirmImport()}
           >
-            {isZh ? "一键导入并进入画布" : "Import & Open Canvas"}
+            {t("workflows.import.confirmButton")}
           </ToneButton>
         </div>
       </div>
