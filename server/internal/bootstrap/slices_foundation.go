@@ -104,7 +104,7 @@ func sliceKB() BuiltinSlice {
 					}
 					kbHandler := &apikb.Handler{
 						Auth: st.AuthSvc, Store: st.Store, Audit: st.AuditSvc, Vault: st.Vault,
-						ExtRegistry: st.ExtRegistry, Container: st.Container,
+						ExtRegistry: st.ExtRegistry, Container: st.Container, WireHub: resolveService(st, CapWireHub),
 						KBVFS: vfsSvc, KBSearch: searchSvc, KBEmbedder: staticQueryEmb, Jobs: st.JobPool,
 					}
 					extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {

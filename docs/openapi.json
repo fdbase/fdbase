@@ -6399,6 +6399,61 @@
         ],
         "type": "object"
       },
+      "CollabTicketResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CollabTicketResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "channel_url": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "max_frame_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "room_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "room_id",
+          "role",
+          "expires_at",
+          "channel_url",
+          "space_slug",
+          "rel_path",
+          "plugin_id",
+          "max_frame_bytes"
+        ],
+        "type": "object"
+      },
       "ColumnSummary": {
         "additionalProperties": false,
         "properties": {
@@ -8815,6 +8870,52 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "CreateCollabTicketInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateCollabTicketInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "path": {
+            "description": "Optional alias for rel_path",
+            "type": "string"
+          },
+          "plugin_id": {
+            "description": "Target plugin slug or extension ID",
+            "minLength": 1,
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Space-relative path to the target collaborative resource",
+            "type": "string"
+          },
+          "role": {
+            "description": "Requested room role (editor, viewer, or auto-negotiated)",
+            "enum": [
+              "",
+              "auto",
+              "editor",
+              "viewer"
+            ],
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "description": "Optional TTL in seconds (clamped to 30..900, default 300)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plugin_id"
         ],
         "type": "object"
       },
@@ -46924,6 +47025,36 @@
         ]
       }
     },
+    "/api/v1/ext/collab-channel/{ticket}": {
+      "get": {
+        "operationId": "connect-ext-collab-channel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols to L2 universal collaboration WebSocket relay"
+          },
+          "401": {
+            "description": "Invalid or expired collaboration ticket"
+          },
+          "403": {
+            "description": "Space ACL, path ACL, plugin scope, or principal binding denied"
+          }
+        },
+        "summary": "Upgrade to an industry-neutral L2 binary WebSocket relay channel bound to a signed collab ticket (\u003c= 2 MiB frames, live \u003c= 5s ACL revocation kick)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
     "/api/v1/ext/preview-stream/{ticket}": {
       "put": {
         "operationId": "put-ext-preview-stream",
@@ -56333,6 +56464,57 @@
           }
         },
         "summary": "List files inside a space directory",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/files/collab-ticket": {
+      "post": {
+        "operationId": "issue-space-file-collab-ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCollabTicketInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollabTicketResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Issue a short-lived industry-neutral L2 collaboration room ticket (UserRBAC ∩ SpaceACL ∩ PluginScopes)",
         "tags": [
           "Spaces"
         ]

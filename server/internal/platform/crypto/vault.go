@@ -34,6 +34,7 @@ const (
 	DomainAppHMAC          = "app-hmac:v1"
 	DomainRunToken         = "run-token:v1"
 	DomainScopedFileTicket = "scoped-file-ticket:v1"
+	DomainCollabTicket     = "collab-ticket:v1"
 )
 
 var (
