@@ -91,7 +91,6 @@ function makeSkill(overrides: Partial<SkillItem>): SkillItem {
   };
 }
 
-
 describe("DashboardView pure helpers (dashboard-utils.ts)", () => {
   it("converts display currencies, formats numbers/percents, and computes delta badge tones", () => {
     assert.equal(FX_PER_USD.USD, 1);
