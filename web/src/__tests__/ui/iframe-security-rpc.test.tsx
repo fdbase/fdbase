@@ -13,6 +13,7 @@ import {
   dispatchIframeRpcPortMessage,
   extractBoundPluginSlugFromEntryUrl,
   readHostThemeState,
+  resolveSafeBoundPluginSlug,
   validateApiProxyTarget,
 } from "@/shell/iframe-security";
 import { SandboxedSlotIframe } from "@/shell/SandboxedSlotIframe";
@@ -41,27 +42,27 @@ function createRpcClient(port: MessagePort) {
 
 describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_resource_drawer", () => {
   it("validates api_proxy targets: allows bound prefix and rejects traversal, cross-plugin, admin, and absolute URLs", () => {
-    const okSimple = validateApiProxyTarget("/api/v1/ext/routes/ext-pm/items", "ext-pm", {
+    const okSimple = validateApiProxyTarget("/api/v1/ext/routes/ext-demo/items", "ext-demo", {
       status: "active",
       page: 2,
     });
     expect(okSimple).toEqual({
       ok: true,
-      normalizedPath: "/api/v1/ext/routes/ext-pm/items",
-      targetUrl: "/api/v1/ext/routes/ext-pm/items?status=active&page=2",
+      normalizedPath: "/api/v1/ext/routes/ext-demo/items",
+      targetUrl: "/api/v1/ext/routes/ext-demo/items?status=active&page=2",
     });
 
     // Traversal attempts (raw, encoded, double-encoded, backslash) MUST be hard-rejected
     for (const badPath of [
-      "/api/v1/ext/routes/ext-pm/../../admin/users",
-      "/api/v1/ext/routes/ext-pm/%2e%2e/%2e%2e/admin/users",
-      "/api/v1/ext/routes/ext-pm/%252e%252e/%252e%252e/admin/users",
-      "/api/v1/ext/routes/ext-pm/./items",
-      "/api/v1/ext/routes/ext-pm/items\\..\\..\\admin",
-      "/api/v1/ext/routes/ext-pm//items",
-      "/api/v1/ext/routes/ext-pm/%00/items",
+      "/api/v1/ext/routes/ext-demo/../../admin/users",
+      "/api/v1/ext/routes/ext-demo/%2e%2e/%2e%2e/admin/users",
+      "/api/v1/ext/routes/ext-demo/%252e%252e/%252e%252e/admin/users",
+      "/api/v1/ext/routes/ext-demo/./items",
+      "/api/v1/ext/routes/ext-demo/items\\..\\..\\admin",
+      "/api/v1/ext/routes/ext-demo//items",
+      "/api/v1/ext/routes/ext-demo/%00/items",
     ]) {
-      const res = validateApiProxyTarget(badPath, "ext-pm");
+      const res = validateApiProxyTarget(badPath, "ext-demo");
       expect(res.ok, `expected traversal rejection for ${badPath}`).toBe(false);
       if (!res.ok) {
         expect(res.code).toBe("PATH_TRAVERSAL_FORBIDDEN");
@@ -71,9 +72,9 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
     // Cross-plugin escalation & prefix-collision slug MUST be hard-rejected
     for (const crossPath of [
       "/api/v1/ext/routes/ext-other/items",
-      "/api/v1/ext/routes/ext-pm-evil/items",
+      "/api/v1/ext/routes/ext-demo-evil/items",
     ]) {
-      const res = validateApiProxyTarget(crossPath, "ext-pm");
+      const res = validateApiProxyTarget(crossPath, "ext-demo");
       expect(res.ok, `expected cross-plugin rejection for ${crossPath}`).toBe(false);
       if (!res.ok) {
         expect(res.code).toBe("CROSS_PLUGIN_FORBIDDEN");
@@ -82,7 +83,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
 
     // Admin / core API escalation MUST be hard-rejected
     for (const corePath of ["/api/v1/admin/users", "/api/v1/auth/me", "/api/v1/system/info"]) {
-      const res = validateApiProxyTarget(corePath, "ext-pm");
+      const res = validateApiProxyTarget(corePath, "ext-demo");
       expect(res.ok, `expected core path rejection for ${corePath}`).toBe(false);
       if (!res.ok) {
         expect(res.code).toBe("PATH_FORBIDDEN");
@@ -91,13 +92,13 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
 
     // Absolute & protocol-relative URLs MUST be hard-rejected
     for (const absUrl of [
-      "https://evil.example/api/v1/ext/routes/ext-pm/items",
-      "http://127.0.0.1:8080/api/v1/ext/routes/ext-pm/items",
-      "//evil.example/api/v1/ext/routes/ext-pm/items",
+      "https://evil.example/api/v1/ext/routes/ext-demo/items",
+      "http://127.0.0.1:8080/api/v1/ext/routes/ext-demo/items",
+      "//evil.example/api/v1/ext/routes/ext-demo/items",
       "javascript:alert(1)",
       "data:text/html,<script>alert(1)</script>",
     ]) {
-      const res = validateApiProxyTarget(absUrl, "ext-pm");
+      const res = validateApiProxyTarget(absUrl, "ext-demo");
       expect(res.ok, `expected absolute URL rejection for ${absUrl}`).toBe(false);
       if (!res.ok) {
         expect(res.code).toBe("ABSOLUTE_URL_FORBIDDEN");
@@ -109,6 +110,12 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
       "ext-widget",
     );
     expect(extractBoundPluginSlugFromEntryUrl("https://evil.example/apps/ext-widget/")).toBeNull();
+
+    // Fail-closed boundPluginSlug conflict resolution: explicit slug vs entryUrl mismatch -> undefined
+    expect(resolveSafeBoundPluginSlug("ext-alpha", "/apps/ext-alpha/index.html")).toBe("ext-alpha");
+    expect(resolveSafeBoundPluginSlug(undefined, "/apps/ext-alpha/index.html")).toBe("ext-alpha");
+    expect(resolveSafeBoundPluginSlug("ext-alpha", "/apps/ext-beta/index.html")).toBeUndefined();
+    expect(resolveSafeBoundPluginSlug("../bad", "/apps/ext-alpha/index.html")).toBeUndefined();
   });
 
   it("proxies legitimate api_proxy requests with same-origin credentials, strips sensitive headers, and blocks redirects", async () => {
@@ -146,7 +153,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
       getContext: () => ({
         locale: "zh-CN",
         spaceSlug: "eng",
-        boundPluginSlug: "ext-pm",
+        boundPluginSlug: "ext-demo",
         fetchImpl: mockFetch,
       }),
     });
@@ -165,7 +172,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
         method: "api_proxy",
         params: {
           method: "POST",
-          path: "/api/v1/ext/routes/ext-pm/items",
+          path: "/api/v1/ext/routes/ext-demo/items",
           query: { space_slug: "eng" },
           headers: {
             "Idempotency-Key": "idem-123",
@@ -179,7 +186,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
 
       expect(okReply.ok).toBe(true);
       expect(fetchCalls).toHaveLength(1);
-      expect(fetchCalls[0]?.url).toBe("/api/v1/ext/routes/ext-pm/items?space_slug=eng");
+      expect(fetchCalls[0]?.url).toBe("/api/v1/ext/routes/ext-demo/items?space_slug=eng");
       expect(fetchCalls[0]?.init?.credentials).toBe("same-origin");
       expect(fetchCalls[0]?.init?.redirect).toBe("manual");
       const sentHeaders = fetchCalls[0]?.init?.headers as Record<string, string>;
@@ -212,7 +219,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
         method: "api_proxy",
         params: {
           method: "GET",
-          path: "/api/v1/ext/routes/ext-pm/../../admin/users",
+          path: "/api/v1/ext/routes/ext-demo/../../admin/users",
         },
       });
       expect(travReply.ok).toBe(false);
@@ -243,7 +250,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
         method: "api_proxy",
         params: {
           method: "GET",
-          path: "https://evil.example/api/v1/ext/routes/ext-pm/items",
+          path: "https://evil.example/api/v1/ext/routes/ext-demo/items",
         },
       });
       expect(absReply.ok).toBe(false);
@@ -258,7 +265,7 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
         method: "api_proxy",
         params: {
           method: "GET",
-          path: "/api/v1/ext/routes/ext-pm/redirect",
+          path: "/api/v1/ext/routes/ext-demo/redirect",
         },
       });
       expect(redirReply.ok).toBe(false);
@@ -286,13 +293,13 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
           version: 1,
           id: "win-proxy",
           method: "api_proxy",
-          params: { method: "GET", path: "/api/v1/ext/routes/ext-pm/items" },
+          params: { method: "GET", path: "/api/v1/ext/routes/ext-demo/items" },
         },
       },
       {
         iframeWindow,
         expectedOrigin: "https://trusted.corp.example",
-        boundPluginSlug: "ext-pm",
+        boundPluginSlug: "ext-demo",
       },
     );
     expect(res).toEqual({ accepted: false, reason: "api_proxy_port_required" });
@@ -398,6 +405,53 @@ describe("L2-03 MessageChannel secure RPCs: api_proxy, get_theme_state, open_res
       expect(replies[0]).toMatchObject({ ok: false, error: "INVALID_URI" });
     }
     expect(openedDrawers).toHaveLength(1);
+  });
+
+  it("SandboxedSlotIframe fails closed on mismatched boundPluginSlug vs entryUrl", async () => {
+    const mockFetch = vi.fn() as unknown as typeof fetch;
+    const initTransfers: Array<{ transfer?: Transferable[] }> = [];
+
+    const { container, unmount } = render(
+      <SandboxedSlotIframe
+        entryUrl="/apps/ext-widget/index.html"
+        title="Conflicting Slug Workspace"
+        rpcContext={{
+          locale: "en",
+          spaceSlug: "eng",
+          boundPluginSlug: "ext-other",
+          fetchImpl: mockFetch,
+        }}
+      />,
+    );
+
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+    Object.defineProperty(iframe, "contentWindow", {
+      value: {
+        postMessage(_p: unknown, _t: string, transfer?: Transferable[]) {
+          initTransfers.push({ transfer });
+        },
+      } as unknown as Window,
+      configurable: true,
+    });
+    fireEvent.load(iframe);
+
+    const guestPort = initTransfers[0]?.transfer?.[0] as MessagePort;
+    const callRpc = createRpcClient(guestPort);
+    try {
+      const reply = await callRpc({
+        channel: IFRAME_RPC_CHANNEL,
+        version: 1,
+        id: "conflict-1",
+        method: "api_proxy",
+        params: { method: "GET", path: "/api/v1/ext/routes/ext-other/items" },
+      });
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toBe("PROXY_UNBOUND");
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      guestPort.close();
+      unmount();
+    }
   });
 
   it("SandboxedSlotIframe locks same-origin sandbox, pushes live theme updates, and permanently revokes MessagePort on reload", async () => {

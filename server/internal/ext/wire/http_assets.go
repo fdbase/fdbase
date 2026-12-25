@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
@@ -23,8 +24,14 @@ const (
 	MaxTransparentHTTPBodyBytes = 8 << 20
 
 	// PluginStaticAssetsCSP is the strict Content-Security-Policy enforced on all plugin
-	// read-only static assets served under /apps/<slug>/* inside sandboxed L2 iframes.
-	PluginStaticAssetsCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+	// read-only static assets served under /apps/<slug>/* (and HTML returned via http.invoke)
+	// inside sandboxed L2 iframes. Including `sandbox allow-scripts allow-forms` and
+	// `form-action 'none'` prevents same-origin escape even if opened as a top-level document.
+	PluginStaticAssetsCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
+
+	// PluginSVGSandboxCSP disables script execution on image/svg+xml responses returned
+	// through /api/v1/ext/routes/<slug>/* to prevent same-origin SVG XSS.
+	PluginSVGSandboxCSP = "sandbox; default-src 'none'"
 )
 
 // allowedTransparentMIMEs defines the strict media-type allowlist for non-JSON/transparent
@@ -222,19 +229,22 @@ func writePeerHTTPInvokeResponse(w http.ResponseWriter, res *HTTPInvokeResult) {
 
 	rawCT := lookupHeaderCaseInsensitive(res.Headers, "Content-Type")
 	var normalizedCT string
+	var mediaType string
 	if rawCT != "" {
-		norm, _, ok := IsAllowedTransparentMIME(rawCT)
+		norm, mt, ok := IsAllowedTransparentMIME(rawCT)
 		if !ok {
 			writeProxyError(w, http.StatusBadGateway, fmt.Sprintf("wire: disallowed http.invoke response content-type %q", rawCT))
 			return
 		}
 		normalizedCT = norm
+		mediaType = mt
 	} else if isTransparent {
 		// Non-JSON transparent payload without explicit Content-Type fails closed.
 		writeProxyError(w, http.StatusBadGateway, "wire: transparent http.invoke payload requires an allowlisted Content-Type")
 		return
 	} else if len(body) > 0 {
 		normalizedCT = "application/json"
+		mediaType = "application/json"
 	}
 
 	for k, v := range res.Headers {
@@ -245,6 +255,12 @@ func writePeerHTTPInvokeResponse(w http.ResponseWriter, res *HTTPInvokeResult) {
 		w.Header().Set(k, v)
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	switch mediaType {
+	case "text/html":
+		w.Header().Set("Content-Security-Policy", PluginStaticAssetsCSP)
+	case "image/svg+xml":
+		w.Header().Set("Content-Security-Policy", PluginSVGSandboxCSP)
+	}
 	if normalizedCT != "" {
 		w.Header().Set("Content-Type", normalizedCT)
 	}
@@ -298,17 +314,68 @@ func mountPeerStaticAssets(hostScope *extruntime.Scope, slug string, peer *Peer,
 	return nil
 }
 
+// HasPathTraversal reports whether rawPath or escapedPath contains raw, percent-encoded,
+// or multi-encoded (up to 3 rounds of url.PathUnescape) path traversal sequences, backslashes,
+// null bytes, empty segments, or control characters.
+func HasPathTraversal(rawPath, escapedPath string) bool {
+	checkRaw := func(s string) bool {
+		if containsHeaderCtl(s) || strings.ContainsAny(s, "\\") || strings.Contains(s, "//") {
+			return true
+		}
+		for _, seg := range strings.Split(s, "/") {
+			if seg == "." || seg == ".." {
+				return true
+			}
+		}
+		return false
+	}
+
+	lowEscaped := strings.ToLower(escapedPath)
+	if strings.Contains(lowEscaped, "%2e") ||
+		strings.Contains(lowEscaped, "%2f") ||
+		strings.Contains(lowEscaped, "%5c") ||
+		strings.Contains(lowEscaped, "%00") ||
+		strings.Contains(lowEscaped, "%0a") ||
+		strings.Contains(lowEscaped, "%0d") ||
+		strings.Contains(lowEscaped, "..") ||
+		strings.Contains(lowEscaped, "\\") {
+		return true
+	}
+	if checkRaw(rawPath) {
+		return true
+	}
+
+	// Iteratively decode percent-encoding (up to 3 rounds) to defeat double/triple-encoded traversal
+	// such as %252e%252e, %252f, or %255c.
+	cur := escapedPath
+	for pass := 0; pass < 3; pass++ {
+		next, err := url.PathUnescape(cur)
+		if err != nil {
+			return true
+		}
+		if next == cur {
+			break
+		}
+		if checkRaw(next) {
+			return true
+		}
+		lowNext := strings.ToLower(next)
+		if strings.Contains(lowNext, "%2e") ||
+			strings.Contains(lowNext, "%2f") ||
+			strings.Contains(lowNext, "%5c") ||
+			strings.Contains(lowNext, "%00") {
+			return true
+		}
+		cur = next
+	}
+	return false
+}
+
 func validateStaticAssetRequestPath(slug string, r *http.Request) (string, error) {
 	if r == nil || r.URL == nil {
 		return "", fmt.Errorf("invalid asset request")
 	}
-	escaped := strings.ToLower(r.URL.EscapedPath())
-	if strings.Contains(escaped, "%2e") ||
-		strings.Contains(escaped, "%2f") ||
-		strings.Contains(escaped, "%5c") ||
-		strings.Contains(escaped, "%00") ||
-		strings.Contains(escaped, "..") ||
-		strings.Contains(escaped, "\\") {
+	if HasPathTraversal(r.URL.Path, r.URL.EscapedPath()) {
 		return "", fmt.Errorf("path traversal forbidden")
 	}
 	rawPath := r.URL.Path

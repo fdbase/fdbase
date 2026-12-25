@@ -9,7 +9,7 @@ import {
   type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
   createIframeRpcChannelHost,
-  extractBoundPluginSlugFromEntryUrl,
+  resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
 } from "@/shell/iframe-security";
 import {
@@ -141,11 +141,10 @@ function ShellViewHostInner() {
         : null,
     [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
-  const boundPluginSlug =
-    exactActiveRoute?.extensionSlug ??
-    activeNavEntry?.extensionSlug ??
-    extractBoundPluginSlugFromEntryUrl(safeRemoteEntryUrl) ??
-    undefined;
+  const boundPluginSlug = resolveSafeBoundPluginSlug(
+    exactActiveRoute?.extensionSlug ?? activeNavEntry?.extensionSlug,
+    safeRemoteEntryUrl,
+  );
   const iframeRpcContext = useMemo(
     () => ({
       locale,

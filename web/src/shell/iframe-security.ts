@@ -465,6 +465,30 @@ export function extractBoundPluginSlugFromEntryUrl(entryUrl?: string | null): st
 }
 
 /**
+ * Resolves the authoritative bound plugin slug for `api_proxy` with fail-closed conflict detection:
+ * - If both `explicitSlug` and the slug derived from `entryUrl` are non-empty and disagree,
+ *   returns `undefined` so `api_proxy` fails closed instead of binding a conflicting slug.
+ * - If `explicitSlug` is non-empty and invalid, returns `undefined`.
+ */
+export function resolveSafeBoundPluginSlug(
+  explicitSlug?: string | null,
+  entryUrl?: string | null,
+): string | undefined {
+  const trimmedExplicit = typeof explicitSlug === "string" ? explicitSlug.trim() : "";
+  const derived = extractBoundPluginSlugFromEntryUrl(entryUrl);
+  if (trimmedExplicit) {
+    if (!isValidBoundPluginSlug(trimmedExplicit)) {
+      return undefined;
+    }
+    if (derived && derived !== trimmedExplicit) {
+      return undefined;
+    }
+    return trimmedExplicit;
+  }
+  return derived ?? undefined;
+}
+
+/**
  * Normalizes and validates an `api_proxy` request path against the bound plugin slug:
  * - Rejects absolute URLs (`http:`, `https:`, `javascript:`, `//...`)
  * - Rejects raw/encoded/double-encoded path traversal (`..`, `%2e`, `%2f`, `%5c`, `\`, control chars)

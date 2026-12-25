@@ -113,8 +113,19 @@ func TestRouter_PluginStaticAssets_ReadOnlyCSPAndSameOrigin(t *testing.T) {
 	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
-	if got := rec.Header().Get("Content-Security-Policy"); got != extwire.PluginStaticAssetsCSP {
-		t.Fatalf("CSP = %q, want %q", got, extwire.PluginStaticAssetsCSP)
+	gotCSP := rec.Header().Get("Content-Security-Policy")
+	if gotCSP != extwire.PluginStaticAssetsCSP {
+		t.Fatalf("CSP = %q, want %q", gotCSP, extwire.PluginStaticAssetsCSP)
+	}
+	for _, required := range []string{"sandbox allow-scripts allow-forms", "form-action 'none'", "connect-src 'none'"} {
+		if !strings.Contains(gotCSP, required) {
+			t.Fatalf("CSP missing required directive %q: %q", required, gotCSP)
+		}
+	}
+	for _, forbidden := range []string{"allow-same-origin", "allow-top-navigation"} {
+		if strings.Contains(gotCSP, forbidden) {
+			t.Fatalf("CSP must never include %q: %q", forbidden, gotCSP)
+		}
 	}
 	if got := rec.Header().Get("Set-Cookie"); got != "" {
 		t.Fatalf("Set-Cookie leaked: %q", got)
@@ -137,11 +148,18 @@ func TestRouter_PluginStaticAssets_ReadOnlyCSPAndSameOrigin(t *testing.T) {
 		t.Fatalf("Allow = %q, want GET, HEAD", got)
 	}
 
-	// 4. Traversal under mounted /apps/ext-widget/ rejected with 400.
-	recTrav := httptest.NewRecorder()
-	router.ServeHTTP(recTrav, httptest.NewRequest(http.MethodGet, "/apps/ext-widget/%2e%2e/secret", nil))
-	if recTrav.Code != http.StatusBadRequest {
-		t.Fatalf("encoded traversal expected 400, got %d", recTrav.Code)
+	// 4. Single- and double-encoded traversal under mounted /apps/ext-widget/ rejected with 400.
+	for _, bad := range []string{
+		"/apps/ext-widget/%2e%2e/secret",
+		"/apps/ext-widget/%252e%252e/secret",
+		"/apps/ext-widget/%252fsecret",
+		"/apps/ext-widget/%255csecret",
+	} {
+		recTrav := httptest.NewRecorder()
+		router.ServeHTTP(recTrav, httptest.NewRequest(http.MethodGet, bad, nil))
+		if recTrav.Code != http.StatusBadRequest {
+			t.Fatalf("encoded traversal %s expected 400, got %d", bad, recTrav.Code)
+		}
 	}
 
 	// 5. Unmounted /apps/other/index.html falls through cleanly to 404.

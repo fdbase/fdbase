@@ -73,8 +73,20 @@ func TestPeerHTTPProxy_TransparentNonJSONPayloadsAndMIMEAllowlist(t *testing.T) 
 			case "/icon.svg":
 				res = HTTPInvokeResult{
 					StatusCode: http.StatusOK,
-					Headers:    map[string]string{"Content-Type": "image/svg+xml"},
-					BodyText:   `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+					Headers: map[string]string{
+						"Content-Type":            "image/svg+xml",
+						"Content-Security-Policy": "default-src *",
+					},
+					BodyText: `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+				}
+			case "/report.html":
+				res = HTTPInvokeResult{
+					StatusCode: http.StatusOK,
+					Headers: map[string]string{
+						"Content-Type":            "text/html; charset=utf-8",
+						"Content-Security-Policy": "default-src *",
+					},
+					BodyText: `<!doctype html><html><body>Report</body></html>`,
 				}
 			case "/evil.xhtml":
 				res = HTTPInvokeResult{
@@ -165,13 +177,15 @@ func TestPeerHTTPProxy_TransparentNonJSONPayloadsAndMIMEAllowlist(t *testing.T) 
 		t.Fatalf("font.woff2 X-Content-Type-Options = %q, want nosniff", got)
 	}
 
-	// 3. text/csv & image/svg+xml pass cleanly.
+	// 3. text/csv, image/svg+xml, and text/html pass cleanly with mandatory sandbox CSP on HTML/SVG.
 	for _, tc := range []struct {
-		path string
-		ct   string
+		path    string
+		ct      string
+		wantCSP string
 	}{
-		{"/export.csv", "text/csv; charset=utf-8"},
-		{"/icon.svg", "image/svg+xml"},
+		{"/export.csv", "text/csv; charset=utf-8", ""},
+		{"/icon.svg", "image/svg+xml", PluginSVGSandboxCSP},
+		{"/report.html", "text/html; charset=utf-8", PluginStaticAssetsCSP},
 	} {
 		rec := httptest.NewRecorder()
 		container.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/ext-transparent"+tc.path, nil))
@@ -180,6 +194,9 @@ func TestPeerHTTPProxy_TransparentNonJSONPayloadsAndMIMEAllowlist(t *testing.T) 
 		}
 		if got := rec.Header().Get("Content-Type"); got != tc.ct {
 			t.Fatalf("%s Content-Type = %q, want %q", tc.path, got, tc.ct)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != tc.wantCSP {
+			t.Fatalf("%s Content-Security-Policy = %q, want %q", tc.path, got, tc.wantCSP)
 		}
 	}
 
@@ -307,8 +324,19 @@ func TestPeerStaticAssets_ReadOnlySecurityAndLifecycleUnmount(t *testing.T) {
 	if got := recHTML.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
-	if got := recHTML.Header().Get("Content-Security-Policy"); got != PluginStaticAssetsCSP {
-		t.Fatalf("CSP = %q, want %q", got, PluginStaticAssetsCSP)
+	gotCSP := recHTML.Header().Get("Content-Security-Policy")
+	if gotCSP != PluginStaticAssetsCSP {
+		t.Fatalf("CSP = %q, want %q", gotCSP, PluginStaticAssetsCSP)
+	}
+	for _, required := range []string{"sandbox allow-scripts allow-forms", "form-action 'none'", "connect-src 'none'"} {
+		if !strings.Contains(gotCSP, required) {
+			t.Fatalf("PluginStaticAssetsCSP missing required directive %q: %q", required, gotCSP)
+		}
+	}
+	for _, forbidden := range []string{"allow-same-origin", "allow-top-navigation"} {
+		if strings.Contains(gotCSP, forbidden) {
+			t.Fatalf("PluginStaticAssetsCSP must never contain %q: %q", forbidden, gotCSP)
+		}
 	}
 	if got := recHTML.Header().Get("Set-Cookie"); got != "" {
 		t.Fatalf("Set-Cookie must be stripped, got %q", got)
@@ -342,8 +370,14 @@ func TestPeerStaticAssets_ReadOnlySecurityAndLifecycleUnmount(t *testing.T) {
 		}
 	}
 
-	// 4. Encoded/raw path traversal rejected with 400.
-	for _, bad := range []string{"/apps/ext-ui/%2e%2e/secret", "/apps/ext-ui/../secret"} {
+	// 4. Raw, single-encoded, and double-encoded path traversal rejected with 400.
+	for _, bad := range []string{
+		"/apps/ext-ui/%2e%2e/secret",
+		"/apps/ext-ui/../secret",
+		"/apps/ext-ui/%252e%252e/secret",
+		"/apps/ext-ui/%252fsecret",
+		"/apps/ext-ui/%255csecret",
+	} {
 		rec := httptest.NewRecorder()
 		container.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, bad, nil))
 		if rec.Code != http.StatusBadRequest {

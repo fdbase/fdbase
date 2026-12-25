@@ -43,13 +43,7 @@ func pluginStaticAssetsMiddleware(container *extruntime.Container) func(http.Han
 				return
 			}
 
-			escaped := strings.ToLower(r.URL.EscapedPath())
-			if strings.Contains(escaped, "%2e") ||
-				strings.Contains(escaped, "%2f") ||
-				strings.Contains(escaped, "%5c") ||
-				strings.Contains(escaped, "%00") ||
-				strings.Contains(escaped, "..") ||
-				strings.Contains(escaped, "\\") {
+			if extwire.HasPathTraversal(r.URL.Path, r.URL.EscapedPath()) {
 				http.Error(w, "invalid asset path", http.StatusBadRequest)
 				return
 			}

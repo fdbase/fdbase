@@ -15,8 +15,8 @@ import {
   type IframeRpcContextSnapshot,
   createIframeRpcChannelHost,
   dispatchIframeRpcMessage,
-  extractBoundPluginSlugFromEntryUrl,
   readHostThemeState,
+  resolveSafeBoundPluginSlug,
   resolveSlotIframeSecurity,
   validateTrustedPostActionUrl,
 } from "@/shell/iframe-security";
@@ -120,9 +120,7 @@ export function SandboxedSlotIframe({
   const derivedBoundSlug = useMemo(
     () =>
       resolved?.isSameOrigin
-        ? (rpcContext?.boundPluginSlug ??
-          extractBoundPluginSlugFromEntryUrl(resolved.entryUrl) ??
-          undefined)
+        ? resolveSafeBoundPluginSlug(rpcContext?.boundPluginSlug, resolved.entryUrl)
         : undefined,
     [resolved, rpcContext?.boundPluginSlug],
   );
@@ -130,7 +128,7 @@ export function SandboxedSlotIframe({
   const enrichedRpcContext = useMemo<IframeRpcContextSnapshot>(
     () => ({
       ...rpcContext,
-      ...(derivedBoundSlug ? { boundPluginSlug: derivedBoundSlug } : {}),
+      boundPluginSlug: derivedBoundSlug,
       getThemeState: rpcContext?.getThemeState ?? readHostThemeState,
     }),
     [derivedBoundSlug, rpcContext],
