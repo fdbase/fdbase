@@ -28,13 +28,12 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { toneCn } from "@/lib/tone-cn";
-import type { AssetStoreItem, GitRepository } from "@/types";
+import type { GitRepository } from "@/types";
 import { formatFriendlyEntryName, resolveEntryFileStatus } from "./kb-tree-utils";
 import { formatBytes } from "./space-utils";
 import type { RightPanelMode } from "./spaces-view-helpers";
 import {
   computeQuotaUsage,
-  resolveCloudProviderLogoKey,
   resolveGitProviderLogoKey,
   sortGitTreeEntries,
 } from "./spaces-tree-helpers";
@@ -367,102 +366,6 @@ export function SpacesTreePinnedSection({
               </div>
             );
           })}
-        </ToneScrollArea>
-      </ToneCollapse>
-    </div>
-  );
-}
-
-export interface SpacesTreeCloudSectionProps {
-  open: boolean;
-  isZh: boolean;
-  activePanel: RightPanelMode;
-  cloudStores: AssetStoreItem[];
-  onToggleOpen: () => void;
-  onOpenCloudPanel: (storeId?: string) => void;
-}
-
-export function SpacesTreeCloudSection({
-  open,
-  isZh,
-  activePanel,
-  cloudStores,
-  onToggleOpen,
-  onOpenCloudPanel,
-}: SpacesTreeCloudSectionProps) {
-  return (
-    <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-      <div className="flex items-center justify-between px-1.5 py-1">
-        <ToneButton
-          variant="ghost"
-          size="xs"
-          aria-expanded={open}
-          onClick={onToggleOpen}
-          className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-        >
-          {open ? (
-            <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          ) : (
-            <ChevronRight className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          )}
-          {isZh ? "外部云盘" : "Cloud Drives"}
-          {cloudStores.length > 0 && (
-            <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
-              {cloudStores.length}
-            </span>
-          )}
-        </ToneButton>
-        <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
-          <ToneButton
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => onOpenCloudPanel()}
-            aria-label={isZh ? "添加或管理云盘" : "Add or manage cloud drives"}
-            className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneButton>
-        </ToneTooltip>
-      </div>
-
-      <ToneCollapse open={open}>
-        <ToneScrollArea maxHeight="7rem" className="mt-0.5" viewportClassName="space-y-0.5">
-          {cloudStores.length === 0 ? (
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              onClick={() => onOpenCloudPanel()}
-              className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-            >
-              <FileTypeIcon isDir folderVariant="cloud" size="sm" />
-              <span className="truncate">{isZh ? "连接外部云盘…" : "Connect Cloud Drive…"}</span>
-            </ToneButton>
-          ) : (
-            cloudStores.map((store) => {
-              const isSelected = activePanel === "cloud";
-              const logoKey = resolveCloudProviderLogoKey(store);
-              return (
-                <ToneButton
-                  key={store.id}
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => onOpenCloudPanel(store.id)}
-                  className={toneCn(
-                    "h-7 w-full justify-start gap-2 px-2 text-left text-[length:var(--tone-text-xs)]",
-                    isSelected
-                      ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                      : "font-normal text-[var(--tone-ink-secondary)]",
-                  )}
-                >
-                  <EcosystemLogo tool={logoKey} name={store.name} size={14} variant="duotone" />
-                  <span className="min-w-0 flex-1 truncate">{store.name}</span>
-                  <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                    {store.provider}
-                  </span>
-                </ToneButton>
-              );
-            })
-          )}
         </ToneScrollArea>
       </ToneCollapse>
     </div>

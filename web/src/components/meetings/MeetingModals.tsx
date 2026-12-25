@@ -20,7 +20,6 @@ import type {
   MeetingASRStatus,
   MeetingItem,
   MeetingRule,
-  ProjectItem,
   TableSummary,
 } from "@/types";
 
@@ -33,7 +32,7 @@ export interface MeetingModalsProps {
   selectedMeeting: MeetingItem | null;
   rules: ReadonlyArray<MeetingRule>;
   spaceTables: ReadonlyArray<TableSummary>;
-  spaceProjects: ReadonlyArray<ProjectItem>;
+  spaceProjects: ReadonlyArray<{ id: string; name: string }>;
   asrStatus: MeetingASRStatus | null;
   toneLocale: ToneLocale;
   onNavigateUri?: FdbNavigateHandler;

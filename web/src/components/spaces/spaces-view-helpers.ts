@@ -1,7 +1,7 @@
 import { isDescendantOrSamePath, type KBTreeNodeLike, type TreeSortBy } from "./kb-tree-utils.ts";
 import { formatBytes, isSpreadsheetFile } from "./space-utils.ts";
 
-export type RightPanelMode = "preview" | "git" | "cloud" | "connectors";
+export type RightPanelMode = "preview" | "git" | "connectors";
 
 export interface PersistedTreePrefs {
   expanded: string[];
@@ -93,7 +93,6 @@ export function entryToFileEntry(entry: KBTreeNodeLike): FileEntryLike {
 
 export function normalizeInitialPanel(initialTab?: string | null): RightPanelMode | null {
   if (initialTab === "git") return "git";
-  if (initialTab === "cloud") return "cloud";
   if (initialTab === "connectors") return "connectors";
   if (initialTab === "files") return "preview";
   return null;
@@ -105,10 +104,9 @@ export function isProposalsInitialTab(initialTab?: string | null): boolean {
 
 export function resolveEffectiveRightPanel(
   rightPanel: RightPanelMode,
-  caps: { gitEnabled: boolean; cloudEnabled: boolean; connectorsEnabled?: boolean },
+  caps: { gitEnabled: boolean; connectorsEnabled?: boolean },
 ): RightPanelMode {
   if (rightPanel === "git" && !caps.gitEnabled) return "preview";
-  if (rightPanel === "cloud" && !caps.cloudEnabled) return "preview";
   if (rightPanel === "connectors" && caps.connectorsEnabled === false) return "preview";
   return rightPanel;
 }
@@ -138,7 +136,6 @@ export function resolveMobileDetailTitle(opts: {
 }): string {
   const labels = opts.isZh ? MOBILE_DETAIL_TITLES_ZH : MOBILE_DETAIL_TITLES_EN;
   if (opts.rightPanel === "git") return labels.git;
-  if (opts.rightPanel === "cloud") return labels.cloud;
   if (opts.rightPanel === "connectors") return labels.connectors;
   if (opts.activeFilePath) {
     const leaf = opts.activeFilePath.split("/").pop() || opts.activeFilePath;
@@ -287,17 +284,6 @@ export function computeUploadChunkPlan(
     ranges.push({ partIndex, start, end, startPct, donePct });
   }
   return { partSize, totalParts, ranges };
-}
-
-export function selectDefaultProjectForMount<T extends { id: string; status?: string }>(
-  projects: ReadonlyArray<T>,
-): { usable: T[]; defaultProjectId: string } {
-  const activeList = projects.filter((p) => p.status !== "archived");
-  const usable = activeList.length > 0 ? activeList : [...projects];
-  return {
-    usable,
-    defaultProjectId: usable[0]?.id ?? "",
-  };
 }
 
 export function formatVersionTimelineDetail(note?: string, sizeBytes?: number): string {

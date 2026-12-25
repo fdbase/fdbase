@@ -18,12 +18,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
@@ -158,7 +157,6 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	searchSvc := kb.NewSearchService(pool)
 	tableStore := tables.NewStore(pool, tables.WithEventBus(bus))
 	approvalSvc := approvals.NewService(pool, bus)
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memAdm, nil)
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{Pool: pool, DirectPool: pool, Vault: vault, EventBus: bus, ArtifactsDir: dir})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)
@@ -169,18 +167,17 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	devSvc := devMod.Service()
 
 	r, _ := NewTestRouter(TestDeps{
-		Config:        config.Config{DataDir: dir, PublicURL: "http://example.com"},
-		DBPool:        pool,
-		Store:         pgStore,
-		Auth:          authSvc,
-		Conversations: convSvc,
-		KBVFS:         vfsSvc,
-		KBRefinery:    refinerySvc,
-		KBSearch:      searchSvc,
-		Tables:        tableStore,
-		Approvals:     approvalSvc,
-		DevStudio:     devSvc,
-		EventBus:      bus,
+		Config:     config.Config{DataDir: dir, PublicURL: "http://example.com"},
+		DBPool:     pool,
+		Store:      pgStore,
+		Auth:       authSvc,
+		KBVFS:      vfsSvc,
+		KBRefinery: refinerySvc,
+		KBSearch:   searchSvc,
+		Tables:     tableStore,
+		Approvals:  approvalSvc,
+		DevStudio:  devSvc,
+		EventBus:   bus,
 	})
 
 	doReq := func(method, path string, cookie *http.Cookie, body string) *httptest.ResponseRecorder {
@@ -244,27 +241,10 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 		}
 	}
 
-	// P0-1: Viewer MUST be blocked (403) from sending conversation messages or aborting!
-	rec = doReq(http.MethodPost, "/api/v1/conversations", ownerCookie, `{"space_slug":"org-all","title":"Owner Chat"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("owner create conversation failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var conv conversations.Conversation
-	_ = json.Unmarshal(rec.Body.Bytes(), &conv)
-
-	rec = doReq(http.MethodPost, "/api/v1/conversations/"+conv.ID+"/messages", viewerCookie, `{"content":"should fail"}`)
+	// P0-1: Viewer MUST be blocked (403) from writing files to org-all space!
+	rec = doReq(http.MethodPut, "/api/v1/spaces/org-all/file", viewerCookie, `{"path":"notes/unauthorized.md","content":"should fail"}`)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("SECURITY: viewer must get 403 on POST conversations/messages, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(http.MethodPost, "/api/v1/conversations/"+conv.ID+"/abort", viewerCookie, `{}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("SECURITY: viewer must get 403 on POST conversations/abort, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Conversations Rename & Delete
-	rec = doReq(http.MethodPatch, "/api/v1/conversations/"+conv.ID, ownerCookie, `{"title":"Renamed Chat"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Renamed Chat"`) {
-		t.Fatalf("PATCH conversation failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("SECURITY: viewer must get 403 on PUT spaces/org-all/file, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// P0-2: Viewer MUST be blocked (403) from querying ERP connector!
@@ -482,11 +462,5 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	rec = doReq(http.MethodGet, "/api/v1/resources/resolve?uri=fdb://org-all/vfs/file/notes/alpha-v2.md", ownerCookie, "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"found":true`) {
 		t.Fatalf("resolve vfs file fdb:// URI failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Delete conversation
-	rec = doReq(http.MethodDelete, "/api/v1/conversations/"+conv.ID, ownerCookie, "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("DELETE conversation failed: %d %s", rec.Code, rec.Body.String())
 	}
 }

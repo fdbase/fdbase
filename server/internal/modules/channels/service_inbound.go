@@ -411,28 +411,6 @@ func decodeInboundAttachments(in []bridge.InboundAttachment) ([]InboundAttachmen
 	return out, nil
 }
 
-func driverEventToPluginEvent(dev DriverEvent) PluginEvent {
-	return PluginEvent{
-		DeliveryID:        dev.DeliveryID,
-		Type:              dev.Type,
-		SourceDriver:      dev.Driver,
-		SpaceSlug:         dev.SpaceSlug,
-		ExternalThreadKey: dev.ExternalThreadKey,
-		ExternalMessageID: dev.ExternalMessageID,
-		SenderHandle:      dev.SenderHandle,
-		SenderName:        dev.SenderName,
-		IsGroup:           dev.IsGroup,
-		GroupSpaceID:      dev.GroupSpaceID,
-		ContentMarkdown:   dev.ContentMarkdown,
-		Attachments:       dev.Attachments,
-		CardID:            dev.CardID,
-		ActionID:          dev.ActionID,
-		CallbackToken:     dev.CallbackToken,
-		Note:              dev.Note,
-		OccurredAt:        dev.OccurredAt,
-	}
-}
-
 func extractBearerOrPluginToken(r *http.Request) string {
 	if r == nil {
 		return ""

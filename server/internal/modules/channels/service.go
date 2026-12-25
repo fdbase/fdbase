@@ -29,7 +29,7 @@ const (
 	// across replicas when a terminal approval card update should be applied on peer channels.
 	EventChannelCardUpdated = "channel_card_updated"
 
-	// Canonical normalized channel event types used by Mode B HMAC webhooks and builtin drivers.
+	// Canonical normalized channel event types used by Mode A Reverse WS & Mode B HMAC webhooks.
 	EventTypeInboundMessage = "inbound_message"
 	EventTypeCardAction     = "card_action"
 	EventTypeSendCard       = "send_card"
@@ -93,8 +93,8 @@ type ApprovalDecider interface {
 	DecideByShortID(ctx context.Context, shortID, actor, decision, note string) (ApprovalDecisionResult, error)
 }
 
-// PluginEvent is the normalized event payload accepted by Service.HandlePluginEvent from both
-// Mode A Reverse WebSocket plugins, Mode B HMAC Webhooks, and the 3 official builtin drivers.
+// PluginEvent is the normalized event payload accepted by Service.HandlePluginEvent from
+// Mode A Reverse WebSocket plugins and Mode B HMAC Webhooks.
 type PluginEvent struct {
 	DeliveryID        string                     `json:"delivery_id,omitempty"`
 	Type              string                     `json:"type"` // "inbound_message" | "card_action" | "hello" | "manifest"
@@ -132,7 +132,7 @@ type HandleEventAck struct {
 // BroadcastResult reports per-channel delivery status for BroadcastApprovalCard.
 type BroadcastResult struct {
 	Slug          string          `json:"slug"`
-	Transport     string          `json:"transport"` // "builtin" | "reverse_ws"
+	Transport     string          `json:"transport"` // "reverse_ws" | "webhook"
 	Tier          bridge.CardTier `json:"tier"`
 	ExternalMsgID string          `json:"external_msg_id,omitempty"`
 	OK            bool            `json:"ok"`
@@ -144,7 +144,6 @@ type BroadcastResult struct {
 type CardDeliveryRef struct {
 	Slug          string `json:"slug"`
 	ChannelID     string `json:"channel_id,omitempty"`
-	IsBuiltin     bool   `json:"is_builtin"`
 	ThreadKey     string `json:"thread_key,omitempty"`
 	ExternalMsgID string `json:"external_msg_id,omitempty"`
 }
@@ -196,8 +195,9 @@ type haCardUpdatePayload struct {
 	Card    *extsdk.AbstractCardIR `json:"card"`
 }
 
-// Service coordinates the 3 official builtin drivers, Mode A Reverse WS plugins, Mode B HMAC Webhooks,
-// seamless inbound Space VFS/conversation recording, and 0-memory HITL approval card broadcasting & callbacks.
+// Service coordinates the pure channel protocol gateway: Mode A Reverse WS plugins, Mode B HMAC
+// Webhooks, inbound Space VFS recording, and 0-memory HITL approval card broadcasting & callbacks
+// across all external `fdbase/plugins/channel-*` plugins.
 type Service struct {
 	store             *Store
 	hub               *bridge.ReverseWSHub
@@ -219,7 +219,6 @@ type Service struct {
 	nowFn             func() time.Time
 
 	mu                sync.RWMutex
-	builtins          map[string]*SupervisedDriver
 	defaultThreads    map[string]string
 	seenDeliveries    map[string]time.Time
 	cardDeliveries    map[string]cardDeliveryEntry
@@ -289,7 +288,6 @@ func NewService(cfg ServiceConfig) *Service {
 		maxSeenNotices:    maxNotices,
 		outboundPolicy:    outboundPolicy,
 		nowFn:             func() time.Time { return time.Now().UTC() },
-		builtins:          make(map[string]*SupervisedDriver),
 		defaultThreads:    make(map[string]string),
 		seenDeliveries:    make(map[string]time.Time),
 		cardDeliveries:    make(map[string]cardDeliveryEntry),
@@ -442,21 +440,6 @@ func (s *Service) SetApprovalDecider(decider ApprovalDecider) {
 	s.mu.Unlock()
 }
 
-// RegisterBuiltin registers one of the 3 official builtin drivers under slug (e.g. "feishu", "wecom", "email")
-// with an optional defaultTarget thread/chat/email address for outbound broadcasts.
-func (s *Service) RegisterBuiltin(slug string, drv BuiltinDriver, defaultTarget string) {
-	slug = strings.ToLower(strings.TrimSpace(slug))
-	if slug == "" || drv == nil {
-		return
-	}
-	s.mu.Lock()
-	s.builtins[slug] = NewSupervisedDriver(slug, drv)
-	if strings.TrimSpace(defaultTarget) != "" {
-		s.defaultThreads[slug] = strings.TrimSpace(defaultTarget)
-	}
-	s.mu.Unlock()
-}
-
 // SetDefaultThread sets the default outbound target thread/chat/email for a channel slug.
 func (s *Service) SetDefaultThread(slug, threadKey string) {
 	slug = strings.ToLower(strings.TrimSpace(slug))
@@ -468,53 +451,11 @@ func (s *Service) SetDefaultThread(slug, threadKey string) {
 	s.mu.Unlock()
 }
 
-// StartBuiltins launches all registered builtin drivers in isolated recover()-guarded goroutines.
-func (s *Service) StartBuiltins(ctx context.Context) error {
-	s.mu.RLock()
-	list := make([]*SupervisedDriver, 0, len(s.builtins))
-	slugs := make([]string, 0, len(s.builtins))
-	for slug, sd := range s.builtins {
-		slugs = append(slugs, slug)
-		list = append(list, sd)
-	}
-	s.mu.RUnlock()
-
-	for i, sd := range list {
-		slug := slugs[i]
-		if err := sd.Start(ctx, func(evCtx context.Context, dev DriverEvent) {
-			_, _ = s.HandlePluginEvent(evCtx, slug, driverEventToPluginEvent(dev))
-		}); err != nil {
-			return err
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
 		}
 	}
-	return nil
-}
-
-// StopBuiltins gracefully stops all registered builtin drivers.
-func (s *Service) StopBuiltins(ctx context.Context) error {
-	s.mu.RLock()
-	list := make([]*SupervisedDriver, 0, len(s.builtins))
-	for _, sd := range s.builtins {
-		list = append(list, sd)
-	}
-	s.mu.RUnlock()
-
-	var firstErr error
-	for _, sd := range list {
-		if err := sd.Stop(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
-}
-
-// BuiltinHealth returns health & circuit-breaker snapshots for all registered builtin drivers.
-func (s *Service) BuiltinHealth() map[string]DriverHealth {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make(map[string]DriverHealth, len(s.builtins))
-	for slug, sd := range s.builtins {
-		out[slug] = sd.Health()
-	}
-	return out
+	return ""
 }

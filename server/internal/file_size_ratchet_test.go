@@ -36,8 +36,6 @@ var legacyProductionFileSizeRatchet = map[string]int{
 	"internal/core/auth/oidc.go":                          1792,
 	"internal/core/ops/update_service.go":                 1594,
 	"internal/ext/bridge/compute_node_hub.go":             1670,
-	"internal/modules/cloudassets/adapter_oauth_cloud.go": 1558,
-	"internal/modules/cloudassets/service.go":             1723,
 	"internal/modules/collab/service.go":                  1524,
 	"internal/modules/gitkb/service.go":                   1616,
 	"internal/modules/kb/acl.go":                          1540,

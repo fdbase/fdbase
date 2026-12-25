@@ -7,57 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
-
-type fakeCardDriver struct {
-	name string
-
-	mu      sync.Mutex
-	sent    []string
-	updated []updatedCardCall
-}
-
-type updatedCardCall struct {
-	threadKey     string
-	externalMsgID string
-	card          *extsdk.AbstractCardIR
-}
-
-func (d *fakeCardDriver) DriverName() string { return d.name }
-func (d *fakeCardDriver) Capability() bridge.CardCapability {
-	return bridge.CardCapability{
-		Tier:             bridge.TierNativeCard,
-		MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
-	}
-}
-func (d *fakeCardDriver) Start(context.Context, func(context.Context, DriverEvent)) error { return nil }
-func (d *fakeCardDriver) Stop(context.Context) error                                      { return nil }
-func (d *fakeCardDriver) Health() DriverHealth                                            { return DriverHealth{} }
-func (d *fakeCardDriver) SendCard(_ context.Context, threadKey string, card *extsdk.AbstractCardIR) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	id := fmt.Sprintf("ext-%s-%d", d.name, len(d.sent)+1)
-	d.sent = append(d.sent, id)
-	return id, nil
-}
-func (d *fakeCardDriver) UpdateCard(_ context.Context, threadKey, externalMsgID string, card *extsdk.AbstractCardIR) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.updated = append(d.updated, updatedCardCall{
-		threadKey:     threadKey,
-		externalMsgID: externalMsgID,
-		card:          card,
-	})
-	return nil
-}
-func (d *fakeCardDriver) updatedCalls() []updatedCardCall {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return append([]updatedCardCall(nil), d.updated...)
-}
 
 type fakeDecider struct{}
 
@@ -198,8 +150,7 @@ func TestChannels_BoundedCapacityAndTTLSweeping(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		now = now.Add(1 * time.Second)
 		svc.recordCardDelivery(fmt.Sprintf("apv-%d", i), CardDeliveryRef{
-			Slug:          "feishu",
-			IsBuiltin:     true,
+			Slug:          "channel-feishu",
 			ThreadKey:     "oc_chat",
 			ExternalMsgID: fmt.Sprintf("msg-%d", i),
 		})
@@ -257,20 +208,20 @@ func TestChannels_HACardDeliveryStoreAndControlBusCoordination(t *testing.T) {
 
 	t.Run("shared CardDeliveryStore coordinates card updates across replicas", func(t *testing.T) {
 		sharedStore := newMemCardDeliveryStore()
-		drvA := &fakeCardDriver{name: "feishu"}
-		drvB := &fakeCardDriver{name: "feishu"}
 
 		svcA := NewService(ServiceConfig{
 			CardDeliveryStore: sharedStore,
 			ApprovalDecider:   fakeDecider{},
 		})
-		svcA.RegisterBuiltin("feishu", drvA, "chat-1")
+		t.Cleanup(func() { _ = svcA.Hub().Close() })
+		_ = startMockReverseWSPlugin(t, svcA, "channel-feishu", "chat-1", nil, "")
 
 		svcB := NewService(ServiceConfig{
 			CardDeliveryStore: sharedStore,
 			ApprovalDecider:   fakeDecider{},
 		})
-		svcB.RegisterBuiltin("feishu", drvB, "chat-1")
+		t.Cleanup(func() { _ = svcB.Hub().Close() })
+		plugB := startMockReverseWSPlugin(t, svcB, "channel-feishu", "chat-1", nil, "")
 
 		card := &extsdk.AbstractCardIR{
 			CardID:  "apv_apv100",
@@ -296,27 +247,28 @@ func TestChannels_HACardDeliveryStoreAndControlBusCoordination(t *testing.T) {
 			t.Fatalf("svcB.HandlePluginEvent = %+v, err=%v", ack, err)
 		}
 
-		updates := drvB.updatedCalls()
-		if len(updates) != 1 || updates[0].externalMsgID != "ext-feishu-1" {
-			t.Fatalf("expected Replica B to update shared feishu card ext-feishu-1, got %+v", updates)
+		updates := plugB.snapshot()
+		if len(updates) != 1 || updates[0].ReplyTo != "ext-channel-feishu-1" {
+			t.Fatalf("expected Replica B to update shared channel-feishu card ext-channel-feishu-1, got %+v", updates)
 		}
 	})
 
 	t.Run("AttachHABus fans out terminal card updates to peer replica owning the channel", func(t *testing.T) {
 		cluster := newMemClusterBus()
-		drvA := &fakeCardDriver{name: "feishu-a"}
 
 		svcA := NewService(ServiceConfig{
 			ApprovalDecider: fakeDecider{},
 		})
-		svcA.RegisterBuiltin("feishu-a", drvA, "chat-ha")
+		t.Cleanup(func() { _ = svcA.Hub().Close() })
+		plugA := startMockReverseWSPlugin(t, svcA, "feishu-a", "chat-ha", nil, "")
 		unsubA := svcA.AttachHABus(cluster.Replica("node-a"))
 		defer unsubA()
 
-		// Replica B does NOT have feishu-a registered locally!
+		// Replica B does NOT have feishu-a connected locally!
 		svcB := NewService(ServiceConfig{
 			ApprovalDecider: fakeDecider{},
 		})
+		t.Cleanup(func() { _ = svcB.Hub().Close() })
 		unsubB := svcB.AttachHABus(cluster.Replica("node-b"))
 		defer unsubB()
 
@@ -345,9 +297,9 @@ func TestChannels_HACardDeliveryStoreAndControlBusCoordination(t *testing.T) {
 		}
 
 		// Replica A must have received the HA ControlSignal and updated its local feishu-a card!
-		updates := drvA.updatedCalls()
-		if len(updates) != 1 || updates[0].externalMsgID != "ext-feishu-a-1" || updates[0].threadKey != "chat-ha" {
-			t.Fatalf("expected Replica A feishu-a driver to receive terminal UpdateCard via HA bus, got %+v", updates)
+		sent := plugA.snapshot()
+		if len(sent) != 2 || sent[1].ReplyTo != "ext-feishu-a-1" || sent[1].Target != "chat-ha" {
+			t.Fatalf("expected Replica A feishu-a plugin to receive terminal update via HA bus, got %+v", sent)
 		}
 	})
 }

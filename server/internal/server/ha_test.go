@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,29 +24,31 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 type haTestNode struct {
-	id         string
-	pool       *pgxpool.Pool
-	directPool *pgxpool.Pool
-	bus        *ha.ControlBus
-	peers      *ha.PeerRegistry
-	eventBus   *drivers.MemoryEventBus
-	authSvc    *auth.Service
-	brandMgr   *brand.Manager
-	runTokens  *gateway.RunTokenManager
-	convSvc    *conversations.Service
-	approvals  *approvals.Service
-	srv        *httptest.Server
+	id          string
+	pool        *pgxpool.Pool
+	directPool  *pgxpool.Pool
+	bus         *ha.ControlBus
+	peers       *ha.PeerRegistry
+	eventBus    *drivers.MemoryEventBus
+	authSvc     *auth.Service
+	brandMgr    *brand.Manager
+	runTokens   *gateway.RunTokenManager
+	agentSvc    *agent.Service
+	runStore    *agent.PGStore
+	approvals   *approvals.Service
+	srv         *httptest.Server
 }
 
 type haTwoNodeCluster struct {
@@ -60,7 +61,7 @@ type haTwoNodeCluster struct {
 	orgID         string
 }
 
-func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) *haTwoNodeCluster {
+func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB agent.Runner) *haTwoNodeCluster {
 	t.Helper()
 	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	if baseDSN == "" {
@@ -122,7 +123,7 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 	clusterSecret := "ha-cluster-test-secret-0123456789"
 	masterKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	newNode := func(nodeID string, runner conversations.Runner) *haTestNode {
+	newNode := func(nodeID string, runner agent.Runner) *haTestNode {
 		pool, err := pgxpool.New(ctx, testDSN)
 		if err != nil {
 			t.Fatalf("%s pooled pool: %v", nodeID, err)
@@ -173,13 +174,18 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 			t.Fatalf("%s runTokens: %v", nodeID, err)
 		}
 		memAdmission := platformmem.NewAdmission(platformmem.Config{HostMemoryMB: 4096})
-		convStore := conversations.NewPGStore(pool)
-		convHub := conversations.NewHub(0)
-		convSvc := conversations.NewService(convStore, convHub, memAdmission, runner, conversations.WithOwnerNode(nodeID))
+		runStore := agent.NewPGStore(pool)
+		agentSvc := agent.NewService(
+			runStore,
+			memAdmission,
+			runner,
+			agent.WithOwnerNode(nodeID),
+			agent.WithEventBus(evBus),
+		)
 		t.Cleanup(func() {
 			cCtx, cCancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cCancel()
-			_ = convSvc.Close(cCtx)
+			_ = agentSvc.Close(cCtx)
 		})
 		approvalSvc := approvals.NewService(pool, evBus)
 
@@ -191,32 +197,33 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 				NodeID:         nodeID,
 				ClusterChannel: ha.DefaultChannel,
 			},
-			Store:         pgStore,
-			Auth:          authSvc,
-			Brand:         brandMgr,
-			RunTokens:     runTokens,
-			Conversations: convSvc,
-			Approvals:     approvalSvc,
-			HA:            ctrlBus,
-			EventBus:      evBus,
+			Store:        pgStore,
+			Auth:         authSvc,
+			Brand:        brandMgr,
+			RunTokens: runTokens,
+			Agent:     agentSvc,
+			Approvals: approvalSvc,
+			HA:           ctrlBus,
+			EventBus:     evBus,
 		})
 
 		ts := httptest.NewServer(r)
 		t.Cleanup(ts.Close)
 
 		return &haTestNode{
-			id:         nodeID,
-			pool:       pool,
-			directPool: directPool,
-			bus:        ctrlBus,
-			peers:      peers,
-			eventBus:   evBus,
-			authSvc:    authSvc,
-			brandMgr:   brandMgr,
-			runTokens:  runTokens,
-			convSvc:    convSvc,
-			approvals:  approvalSvc,
-			srv:        ts,
+			id:          nodeID,
+			pool:        pool,
+			directPool:  directPool,
+			bus:         ctrlBus,
+			peers:       peers,
+			eventBus:    evBus,
+			authSvc:     authSvc,
+			brandMgr:    brandMgr,
+			runTokens: runTokens,
+			agentSvc:  agentSvc,
+			runStore:  runStore,
+			approvals: approvalSvc,
+			srv:         ts,
 		}
 	}
 
@@ -356,27 +363,12 @@ func TestHA_CrossNodeAuthRevoked_PG17(t *testing.T) {
 		t.Fatalf("bob login did not return session cookie")
 	}
 
-	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeB.srv.URL+"/api/v1/conversations", bobCookie, map[string]any{
-		"space_slug": "org-all",
-		"title":      "Bob HA Stream",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create conversation expected 201, got %d: %s", resp.StatusCode, string(raw))
-	}
-	var conv struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(raw, &conv); err != nil || conv.ID == "" {
-		t.Fatalf("decode conversation: %v", err)
-	}
-
 	// 4. Issue a live RunToken for bob on node-b and verify it is currently valid.
 	runTok, err := cl.nodeB.runTokens.Issue(gateway.RunTokenClaims{
-		RunID:          "run-bob-1",
-		OrgID:          cl.orgID,
-		UserID:         bob.ID,
-		ConversationID: conv.ID,
-		ModelPolicy:    gateway.ModelPolicyAny,
+		RunID:       "run-bob-1",
+		OrgID:       cl.orgID,
+		UserID:      bob.ID,
+		ModelPolicy: gateway.ModelPolicyAny,
 	}, 2*time.Minute)
 	if err != nil {
 		t.Fatalf("issue RunToken on node-b: %v", err)
@@ -385,10 +377,10 @@ func TestHA_CrossNodeAuthRevoked_PG17(t *testing.T) {
 		t.Fatalf("expected freshly issued RunToken valid on node-b, got %v", err)
 	}
 
-	// 5. Open a live SSE stream for bob on node-b.
+	// 5. Open a live Layer 1 auth SSE stream (/api/v1/auth/events) for bob on node-b.
 	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer sseCancel()
-	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, cl.nodeB.srv.URL+"/api/v1/conversations/"+conv.ID+"/events", nil)
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, cl.nodeB.srv.URL+"/api/v1/auth/events", nil)
 	if err != nil {
 		t.Fatalf("build SSE request: %v", err)
 	}
@@ -402,6 +394,7 @@ func TestHA_CrossNodeAuthRevoked_PG17(t *testing.T) {
 		t.Fatalf("SSE expected 200, got %d", sseResp.StatusCode)
 	}
 
+	readyCh := make(chan struct{}, 1)
 	revokedCh := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(sseResp.Body)
@@ -410,6 +403,12 @@ func TestHA_CrossNodeAuthRevoked_PG17(t *testing.T) {
 			line := scanner.Text()
 			buf.WriteString(line)
 			buf.WriteByte('\n')
+			if strings.Contains(line, "connected") || strings.HasPrefix(line, ":") {
+				select {
+				case readyCh <- struct{}{}:
+				default:
+				}
+			}
 			if strings.Contains(line, "event: auth_revoked") {
 				revokedCh <- buf.String()
 				return
@@ -417,14 +416,9 @@ func TestHA_CrossNodeAuthRevoked_PG17(t *testing.T) {
 		}
 		revokedCh <- buf.String()
 	}()
-
-	// Wait until node-b Hub registers bob's active SSE subscriber.
-	deadline := time.Now().Add(2 * time.Second)
-	for cl.nodeB.convSvc.Hub().ActiveSubscribers(conv.ID) == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if cl.nodeB.convSvc.Hub().ActiveSubscribers(conv.ID) == 0 {
-		t.Fatalf("node-b never registered SSE subscriber for bob")
+	select {
+	case <-readyCh:
+	case <-time.After(500 * time.Millisecond):
 	}
 
 	// 6. Owner disables bob on node-a -> triggers PG17 NOTIFY auth_revoked -> node-b kicks bob <= 2s.
@@ -462,40 +456,38 @@ func TestHA_CrossNodeRunCancel_PG17(t *testing.T) {
 	startedCh := make(chan string, 1)
 	canceledCh := make(chan struct{}, 1)
 
-	blockingRunner := conversations.RunnerFunc(func(ctx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
+	blockingRunner := agent.RunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.RunEvent)) (agent.RunResult, error) {
 		select {
 		case startedCh <- req.Run.ID:
 		default:
 		}
-		emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: "working..."})
+		emit(agent.RunEvent{Type: agent.RunEventTextDelta, Delta: "working..."})
 		<-ctx.Done()
 		select {
 		case canceledCh <- struct{}{}:
 		default:
 		}
-		return conversations.RunResult{}, ctx.Err()
+		return agent.RunResult{}, ctx.Err()
 	})
 
 	cl := setupHATwoNodeCluster(t, blockingRunner, nil)
 
-	// 1. Create a conversation and trigger a long-running agent_run on node-a.
-	resp, raw := doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/conversations", cl.ownerCookie, map[string]any{
-		"space_slug": "org-all",
-		"title":      "Cross-node Cancel Test",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create conversation expected 201, got %d: %s", resp.StatusCode, string(raw))
+	// 1. Start a long-running headless agent_run on node-a.
+	sp, err := storage.NewPostgresStore(cl.nodeA.pool).GetSpaceBySlug(context.Background(), cl.orgID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug(org-all): %v", err)
 	}
-	var conv struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &conv)
-
-	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/conversations/"+conv.ID+"/messages", cl.ownerCookie, map[string]any{
-		"content": "run a long task on node-a",
+	res, err := cl.nodeA.agentSvc.CreateRun(context.Background(), agent.StartRunInput{
+		OrgID:             cl.orgID,
+		SpaceID:           sp.ID,
+		SpaceSlug:         sp.Slug,
+		ConversationTitle: "Cross-node Cancel Test",
+		Prompt:            "run a long task on node-a",
+		Actor:             contracts.Actor{OrgID: cl.orgID, UserID: cl.ownerUserID},
+		Wait:              false,
 	})
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("send message expected 202, got %d: %s", resp.StatusCode, string(raw))
+	if err != nil {
+		t.Fatalf("CreateRun on node-a: %v", err)
 	}
 
 	var runID string
@@ -504,29 +496,35 @@ func TestHA_CrossNodeRunCancel_PG17(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for runner on node-a to start")
 	}
+	if runID != res.Run.ID {
+		t.Fatalf("runID mismatch: started=%q returned=%q", runID, res.Run.ID)
+	}
 
 	// Wait until DB reflects status='running' and owner_node='node-a'.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		run, err := cl.nodeB.convSvc.Store().GetRun(context.Background(), runID)
-		if err == nil && run.Status == conversations.RunStatusRunning && run.OwnerNode == "node-a" {
+		run, err := cl.nodeB.runStore.GetRun(context.Background(), runID)
+		if err == nil && run.Status == agent.RunStatusRunning && run.OwnerNode == "node-a" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	runBefore, err := cl.nodeB.convSvc.Store().GetRun(context.Background(), runID)
+	runBefore, err := cl.nodeB.runStore.GetRun(context.Background(), runID)
 	if err != nil {
 		t.Fatalf("GetRun before stop: %v", err)
 	}
-	if runBefore.OwnerNode != "node-a" || runBefore.Status != conversations.RunStatusRunning {
+	if runBefore.OwnerNode != "node-a" || runBefore.Status != agent.RunStatusRunning {
 		t.Fatalf("expected owner_node=node-a status=running, got owner=%q status=%q", runBefore.OwnerNode, runBefore.Status)
 	}
 
-	// 2. Client sends POST /stop to node-b -> node-b publishes run_cancel over PG17 NOTIFY -> node-a cancels <= 2s.
+	// 2. node-b publishes run_cancel over PG17 NOTIFY -> node-a cancels <= 2s.
 	stopStart := time.Now()
-	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeB.srv.URL+"/api/v1/conversations/"+conv.ID+"/stop", cl.ownerCookie, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /stop on node-b expected 200, got %d: %s", resp.StatusCode, string(raw))
+	if err := cl.nodeB.bus.Publish(context.Background(), ha.ControlSignal{
+		Type:  ha.EventRunCancel,
+		OrgID: cl.orgID,
+		RunID: runID,
+	}); err != nil {
+		t.Fatalf("publish run_cancel on node-b: %v", err)
 	}
 
 	select {
@@ -538,26 +536,23 @@ func TestHA_CrossNodeRunCancel_PG17(t *testing.T) {
 		t.Fatalf("timed out (>2s) waiting for node-a runner context cancellation via PG17 NOTIFY")
 	}
 
-	// Verify DB agent_runs status converges to aborted and node-a active run count drops to 0.
+	// Verify DB agent_runs status converges to aborted.
 	dbDeadline := time.Now().Add(2 * time.Second)
-	var finalRun conversations.AgentRun
+	var finalRun agent.AgentRun
 	for time.Now().Before(dbDeadline) {
-		finalRun, err = cl.nodeA.convSvc.Store().GetRun(context.Background(), runID)
-		if err == nil && finalRun.Status == conversations.RunStatusAborted && cl.nodeA.convSvc.ActiveRunCount() == 0 {
+		finalRun, err = cl.nodeA.runStore.GetRun(context.Background(), runID)
+		if err == nil && finalRun.Status == agent.RunStatusAborted {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if finalRun.Status != conversations.RunStatusAborted {
-		t.Fatalf("expected DB run status %q after cross-node stop, got %q", conversations.RunStatusAborted, finalRun.Status)
-	}
-	if cl.nodeA.convSvc.ActiveRunCount() != 0 {
-		t.Fatalf("expected node-a ActiveRunCount == 0, got %d", cl.nodeA.convSvc.ActiveRunCount())
+	if finalRun.Status != agent.RunStatusAborted {
+		t.Fatalf("expected DB run status %q after cross-node stop, got %q", agent.RunStatusAborted, finalRun.Status)
 	}
 
 	// 3. Also verify HMAC authentication on direct internal peer cancel endpoint.
 	unauthReq, _ := http.NewRequest(http.MethodPost, cl.nodeA.srv.URL+ha.InternalRunCancelPath,
-		strings.NewReader(fmt.Sprintf(`{"conversation_id":%q}`, conv.ID)))
+		strings.NewReader(fmt.Sprintf(`{"run_id":%q}`, runID)))
 	unauthResp, err := http.DefaultClient.Do(unauthReq)
 	if err != nil {
 		t.Fatalf("unauth internal cancel: %v", err)
@@ -568,199 +563,11 @@ func TestHA_CrossNodeRunCancel_PG17(t *testing.T) {
 	}
 
 	if err := ha.SendInternalCancel(context.Background(), cl.nodeA.srv.URL, ha.InternalCancelRequest{
-		ConversationID: conv.ID,
-		RunID:          runID,
-		Reason:         "direct_hmac_test",
+		RunID:  runID,
+		Reason: "direct_hmac_test",
 	}, "node-b", cl.clusterSecret, nil); err != nil {
 		t.Fatalf("signed SendInternalCancel failed: %v", err)
 	}
-}
-
-func TestHA_CrossNodeSSEProxyAndLoopGuard_PG17(t *testing.T) {
-	startedCh := make(chan string, 1)
-	emitTrigger := make(chan string, 4)
-	releaseRun := make(chan struct{})
-	var closeOnce sync.Once
-	finishRun := func() { closeOnce.Do(func() { close(releaseRun) }) }
-	t.Cleanup(finishRun)
-
-	streamingRunner := conversations.RunnerFunc(func(ctx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
-		select {
-		case startedCh <- req.Run.ID:
-		default:
-		}
-		for {
-			select {
-			case <-ctx.Done():
-				return conversations.RunResult{}, ctx.Err()
-			case <-releaseRun:
-				return conversations.RunResult{ContentMD: "done"}, nil
-			case chunk := <-emitTrigger:
-				emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: chunk})
-			}
-		}
-	})
-
-	cl := setupHATwoNodeCluster(t, streamingRunner, nil)
-
-	// 1. Start an active run owned by node-a.
-	resp, raw := doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/conversations", cl.ownerCookie, map[string]any{
-		"space_slug": "org-all",
-		"title":      "Owner-Node SSE Proxy Test",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create conversation expected 201, got %d: %s", resp.StatusCode, string(raw))
-	}
-	var conv struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &conv)
-
-	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/conversations/"+conv.ID+"/messages", cl.ownerCookie, map[string]any{
-		"content": "stream from node-a",
-	})
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("send message expected 202, got %d: %s", resp.StatusCode, string(raw))
-	}
-
-	var runID string
-	select {
-	case runID = <-startedCh:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for node-a streaming runner")
-	}
-
-	// Wait until DB shows running + owner_node=node-a.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		run, err := cl.nodeB.convSvc.Store().GetRun(context.Background(), runID)
-		if err == nil && run.Status == conversations.RunStatusRunning && run.OwnerNode == "node-a" {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-
-	// 2. Client requests SSE stream from node-b -> node-b reverse-proxies to owner_node node-a.
-	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer sseCancel()
-	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, cl.nodeB.srv.URL+"/api/v1/conversations/"+conv.ID+"/stream", nil)
-	if err != nil {
-		t.Fatalf("new SSE proxy request: %v", err)
-	}
-	req.Header.Set("Cookie", cl.ownerCookie)
-
-	sseResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("connect SSE on node-b: %v", err)
-	}
-	defer sseResp.Body.Close()
-
-	if sseResp.StatusCode != http.StatusOK {
-		t.Fatalf("proxied SSE expected 200, got %d", sseResp.StatusCode)
-	}
-	if got := sseResp.Header.Get(ha.HeaderProxiedFrom); got != "node-b" {
-		t.Fatalf("expected %s=node-b, got %q", ha.HeaderProxiedFrom, got)
-	}
-	if got := sseResp.Header.Get(ha.HeaderProxiedTarget); got != "node-a" {
-		t.Fatalf("expected %s=node-a, got %q", ha.HeaderProxiedTarget, got)
-	}
-	if ct := sseResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
-		t.Fatalf("expected text/event-stream Content-Type, got %q", ct)
-	}
-
-	// Wait for node-a Hub to register the proxied SSE subscriber, then emit a live delta.
-	subDeadline := time.Now().Add(2 * time.Second)
-	for cl.nodeA.convSvc.Hub().ActiveSubscribers(conv.ID) == 0 && time.Now().Before(subDeadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if cl.nodeA.convSvc.Hub().ActiveSubscribers(conv.ID) == 0 {
-		t.Fatalf("node-a Hub never saw proxied subscriber from node-b")
-	}
-
-	const sentinelChunk = "live-delta-from-node-a-via-node-b"
-	emitTrigger <- sentinelChunk
-
-	gotChunkCh := make(chan string, 1)
-	go func() {
-		scanner := bufio.NewScanner(sseResp.Body)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.Contains(line, sentinelChunk) {
-				gotChunkCh <- line
-				return
-			}
-		}
-	}()
-
-	select {
-	case line := <-gotChunkCh:
-		if !strings.Contains(line, sentinelChunk) {
-			t.Fatalf("unexpected SSE line: %q", line)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for live SSE delta proxied from node-a through node-b")
-	}
-	sseCancel()
-
-	// 3. Loop-prevention guard: request already carrying X-FDBase-Proxied-From must NOT proxy again
-	// and must gracefully fall back to local DB cursor tailing.
-	loopCtx, loopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer loopCancel()
-	loopReq, _ := http.NewRequestWithContext(loopCtx, http.MethodGet, cl.nodeB.srv.URL+"/api/v1/conversations/"+conv.ID+"/events", nil)
-	loopReq.Header.Set("Cookie", cl.ownerCookie)
-	loopReq.Header.Set(ha.HeaderProxiedFrom, "node-b")
-
-	loopResp, err := http.DefaultClient.Do(loopReq)
-	if err != nil {
-		t.Fatalf("loop guard request: %v", err)
-	}
-	defer loopResp.Body.Close()
-
-	if loopResp.StatusCode != http.StatusOK {
-		t.Fatalf("loop fallback expected 200, got %d", loopResp.StatusCode)
-	}
-	if got := loopResp.Header.Get(ha.HeaderProxyFallback); got != "loop-detected" {
-		t.Fatalf("expected %s=loop-detected, got %q", ha.HeaderProxyFallback, got)
-	}
-	if got := loopResp.Header.Get(ha.HeaderProxiedFrom); got != "" {
-		t.Fatalf("loop-guarded fallback must not set %s response header, got %q", ha.HeaderProxiedFrom, got)
-	}
-
-	loopLineCh := make(chan string, 1)
-	go func() {
-		scanner := bufio.NewScanner(loopResp.Body)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.Contains(line, "stream from node-a") {
-				loopLineCh <- line
-				return
-			}
-		}
-	}()
-	select {
-	case <-loopLineCh:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("loop-guarded DB tail fallback did not yield persisted message")
-	}
-	loopCancel()
-
-	// 4. Unconfigured peer URL graceful DB-tail fallback.
-	cl.nodeB.peers.RemovePeer("node-a")
-	tailCtx, tailCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer tailCancel()
-	tailReq, _ := http.NewRequestWithContext(tailCtx, http.MethodGet, cl.nodeB.srv.URL+"/api/v1/conversations/"+conv.ID+"/events", nil)
-	tailReq.Header.Set("Cookie", cl.ownerCookie)
-
-	tailResp, err := http.DefaultClient.Do(tailReq)
-	if err != nil {
-		t.Fatalf("db-tail fallback request: %v", err)
-	}
-	defer tailResp.Body.Close()
-	if got := tailResp.Header.Get(ha.HeaderProxyFallback); got != "db-tail" {
-		t.Fatalf("expected %s=db-tail when owner peer URL missing, got %q", ha.HeaderProxyFallback, got)
-	}
-
-	finishRun()
 }
 
 func TestHA_ClusterStatusAndControlBroadcasts_PG17(t *testing.T) {

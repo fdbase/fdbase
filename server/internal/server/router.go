@@ -1044,7 +1044,7 @@ func bindHAControlHandlers(cfg ShellConfig) {
 	})
 
 	cfg.HA.Subscribe(ha.EventRunCancel, func(_ context.Context, sig ha.ControlSignal) {
-		if sig.ConvID == "" || cfg.HACallbacks.OnRunCancel == nil {
+		if (sig.ConvID == "" && sig.RunID == "") || cfg.HACallbacks.OnRunCancel == nil {
 			return
 		}
 		if sig.TargetNode != "" && sig.TargetNode != nodeID {

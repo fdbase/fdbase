@@ -10,17 +10,18 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { build as viteBuild, type ViteDevServer } from "vite";
 
-import { api, agentroomsApi, channelsApi, cloudassetsApi } from "../api.ts";
-import { hubApi } from "../api/hub.ts";
-import { kbApi } from "../api/kb.ts";
+import { api, channelsApi, meetingsApi } from "../api.ts";
 import { settingsApi } from "../api/settings.ts";
 import { formatMsToTimecode as meetingFormatMsToTimecode } from "../components/meetings/meeting-utils.ts";
 import { formatMsToTimecode } from "../lib/human-format.ts";
 import {
+  BUILTIN_SHELL_PLUGIN_IDS,
   BUILTIN_SHELL_PLUGINS,
+  CORE_SHELL_PLUGIN_IDS,
   registerBuiltinShellPlugins,
   WORKSPACE_SUITE_COMPILED_IN,
 } from "../shell/builtin-plugins.ts";
+import { WORKSPACE_SHELL_PLUGIN_IDS } from "../shell/builtin-plugins-workspace.ts";
 import { ShellPluginRegistry } from "../shell/plugin-registry.ts";
 import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
@@ -42,6 +43,54 @@ function stripComments(source: string): string {
     .replace(/(^|[^:])\/\/[^\n]*/g, (_match, prefix: string) => prefix);
 }
 
+function collectNonTestSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "__tests__" || entry.name === "node_modules" || entry.name === "dist") {
+        continue;
+      }
+      out.push(...collectNonTestSourceFiles(full));
+    } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * ADR-0006 Stage 3A permanently excised paths (5 office/cloud-drive domains).
+ * NOTE: `meetings` (`MeetingsView.tsx`, `components/meetings/`, `api/meetings.ts`,
+ * `types/meetings.ts`) is intentionally retained in Stage 3A to preserve PR #213 /
+ * ADR-0011 pure-software voice & voiceprint governance and is scheduled for Stage 3B
+ * extraction (while already compile-time pruned under `VITE_FDBASE_PROFILE=minimal|base|fde`).
+ */
+const EXCISED_STAGE3A_PATHS: ReadonlyArray<string> = [
+  // Excised views & component directories
+  "components/CalendarView.tsx",
+  "components/HubView.tsx",
+  "components/ProjectsView.tsx",
+  "components/calendar",
+  "components/hub",
+  "components/projects",
+  "components/spaces/SpacesCloudTab.tsx",
+  // Excised API clients
+  "api/agentrooms.ts",
+  "api/calendar.ts",
+  "api/cloudassets.ts",
+  "api/hub.ts",
+  "api/projects.ts",
+  // Excised domain types
+  "types/calendar.ts",
+  "types/hub.ts",
+  "types/projects.ts",
+  // Excised calendar grid engine & calendar locales
+  "lib/ext-calendar-grid.ts",
+  "lib/locales/en/extra-calendar.ts",
+  "lib/locales/zh-CN/extra-calendar.ts",
+];
+
 const FORBIDDEN_OFFICE_CHUNK_PATTERNS: ReadonlyArray<RegExp> = [
   /^HubView-.*\.js$/i,
   /^HubInspectorPane-.*\.js$/i,
@@ -54,77 +103,197 @@ const FORBIDDEN_OFFICE_CHUNK_PATTERNS: ReadonlyArray<RegExp> = [
   /^ext-calendar-grid-.*\.js$/i,
   /^ProjectsView-.*\.js$/i,
   /^AgentRoomWorkbench-.*\.js$/i,
+  /^SpacesCloudTab-.*\.js$/i,
 ];
 
-describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries & API modules", () => {
-  it("enforces zero direct office-suite imports in MobileCaptureSheet, SettingsView, SpacesRightCanvas, and lib/calendar-grid", () => {
-    const mobileCaptureSrc = readSrc("components/MobileCaptureSheet.tsx");
-    assert.equal(
-      /components\/meetings|meeting-utils/.test(mobileCaptureSrc),
-      false,
-      "MobileCaptureSheet.tsx must not import from components/meetings/*",
-    );
-    assert.match(
-      mobileCaptureSrc,
-      /import\s*\{[^}]*\bformatMsToTimecode\b[^}]*\}\s*from\s*["']@\/lib\/human-format["']/,
-      "MobileCaptureSheet.tsx must import formatMsToTimecode from @/lib/human-format",
-    );
-
-    const settingsViewSrc = readSrc("components/SettingsView.tsx");
-    assert.equal(
-      /SettingsChannelsTab/.test(settingsViewSrc),
-      false,
-      "SettingsView.tsx must have zero direct/lazy imports or references to SettingsChannelsTab",
-    );
-    assert.match(
-      settingsViewSrc,
-      /useVisibleShellSlots<[^>]+>\(\s*["']settings\.tab["']\s*\)/,
-      "SettingsView.tsx must render settings tabs declaratively via useVisibleShellSlots('settings.tab')",
+describe("ADR-0006 Stage 3A: Permanent physical-excision anti-regression ratchets", () => {
+  it("enforces physical absence of all 5 excised office/cloud-drive domains while preserving MeetingsView (Stage 3B)", () => {
+    const resurrected: string[] = [];
+    for (const rel of EXCISED_STAGE3A_PATHS) {
+      if (fs.existsSync(path.join(SRC_DIR, rel))) {
+        resurrected.push(`web/src/${rel}`);
+      }
+    }
+    assert.deepEqual(
+      resurrected,
+      [],
+      `Physically excised Stage 3A office/cloud-drive files must never return to main repo:\n${resurrected.join("\n")}`,
     );
 
-    const rightCanvasSrc = readSrc("components/spaces/SpacesRightCanvas.tsx");
-    assert.equal(
-      /SpacesCloudTab|SpacesConnectorsTab/.test(rightCanvasSrc),
-      false,
-      "SpacesRightCanvas.tsx must have zero direct/lazy imports of SpacesCloudTab or SpacesConnectorsTab",
-    );
-    assert.match(
-      rightCanvasSrc,
-      /useVisibleShellSlots<SpaceRightPanelPayload>\(\s*["']space\.rightPanel["']\s*\)/,
-      "SpacesRightCanvas.tsx must render right panels declaratively via space.rightPanel slot",
-    );
-    assert.match(rightCanvasSrc, /"space\.panel\.cloud"/);
-    assert.match(rightCanvasSrc, /"spaces\.kb-connectors"/);
+    // Stage 3A intentionally retains MeetingsView & ADR-0011 voice governance until Stage 3B
+    for (const retainedMeetingFile of [
+      "components/MeetingsView.tsx",
+      "api/meetings.ts",
+      "types/meetings.ts",
+    ]) {
+      assert.equal(
+        fs.existsSync(path.join(SRC_DIR, retainedMeetingFile)),
+        true,
+        `Stage 3A must retain web/src/${retainedMeetingFile} for ADR-0011 voice governance`,
+      );
+    }
+    assert.equal(api.listMeetings, meetingsApi.listMeetings);
+  });
 
+  it("enforces zero imports of excised Stage 3A modules and zero excised API endpoints across web/src/**", () => {
+    const forbiddenImportRe =
+      /from\s+["'][^"']*(?:components\/(?:calendar|hub|projects)|CalendarView|HubView|ProjectsView|SpacesCloudTab|api\/(?:agentrooms|calendar|cloudassets|hub|projects)|types\/(?:calendar|hub|projects)|ext-calendar-grid|extra-calendar)["']/;
+
+    const violations: string[] = [];
+    for (const file of collectNonTestSourceFiles(SRC_DIR)) {
+      const rel = path.relative(SRC_DIR, file).replace(/\\/g, "/");
+      const src = fs.readFileSync(file, "utf8");
+      const match = src.match(forbiddenImportRe);
+      if (match) {
+        violations.push(`src/${rel}: ${match[0]}`);
+      }
+    }
+    assert.deepEqual(
+      violations,
+      [],
+      `Forbidden imports of physically excised Stage 3A modules:\n${violations.join("\n")}`,
+    );
+
+    const apiBarrelSrc = readSrc("api.ts");
+    const kbApiSrc = readSrc("api/kb.ts");
+    const apiDataSrc = readSrc("lib/api-data.ts");
+    const settingsApiSrc = readSrc("api/settings.ts");
+
+    assert.equal(
+      /agentroomsApi|calendarApi|cloudassetsApi|hubApi|projectsApi/.test(apiBarrelSrc),
+      false,
+      "api.ts must not re-export excised Stage 3A office/cloud-drive API clients",
+    );
+    assert.equal(
+      /\/asset-stores|\/asset-conflicts/.test(kbApiSrc),
+      false,
+      "api/kb.ts must contain zero cloudassets endpoints",
+    );
+    assert.equal(
+      /\/asset-stores|\/asset-conflicts/.test(apiDataSrc),
+      false,
+      "lib/api-data.ts must contain zero cloudassets endpoints",
+    );
+    assert.equal(
+      /\/api\/v1\/channels/.test(settingsApiSrc),
+      false,
+      "api/settings.ts must delegate external channel endpoints to api/channels.ts",
+    );
+
+    assert.equal(settingsApi.listChannels, channelsApi.listChannels);
+    assert.equal(settingsApi.createChannel, channelsApi.createChannel);
+    assert.equal(settingsApi.updateChannel, channelsApi.updateChannel);
+    assert.equal(settingsApi.testChannel, channelsApi.testChannel);
+    assert.equal(settingsApi.deleteChannel, channelsApi.deleteChannel);
+    assert.equal(api.listChannels, channelsApi.listChannels);
+  });
+
+  it("preserves all 5 mandatory retained capabilities (calendar-grid, SpacesConnectorsTab, external SettingsChannelsTab shell, L2 /apps/<slug>/ iframe host, space.previewTab host)", () => {
+    // 1. Shared zero-dependency calendar-grid.ts (used by TablesCalendarView)
+    assert.equal(
+      fs.existsSync(path.join(SRC_DIR, "lib/calendar-grid.ts")),
+      true,
+      "web/src/lib/calendar-grid.ts must be retained for TablesCalendarView",
+    );
     const calendarGridSrc = readSrc("lib/calendar-grid.ts");
     assert.equal(
       /components\/calendar|ext-calendar-grid/.test(calendarGridSrc),
       false,
-      "lib/calendar-grid.ts must remain pure shared utility with zero reverse imports to components/calendar/*",
+      "lib/calendar-grid.ts must remain pure shared utility with zero reverse imports",
     );
     assert.equal(
       /^\s*import\s+/m.test(calendarGridSrc),
       false,
-      "lib/calendar-grid.ts must remain zero-dependency so TablesCalendarView stays decoupled",
+      "lib/calendar-grid.ts must remain zero-dependency",
+    );
+
+    // 2. SpacesConnectorsTab retained declaratively via space.rightPanel (zero SpacesCloudTab)
+    assert.equal(
+      fs.existsSync(path.join(SRC_DIR, "components/spaces/SpacesConnectorsTab.tsx")),
+      true,
+      "SpacesConnectorsTab.tsx must be retained",
+    );
+    const rightCanvasSrc = readSrc("components/spaces/SpacesRightCanvas.tsx");
+    assert.equal(
+      /SpacesCloudTab|SpacesConnectorsTab|space\.panel\.cloud/.test(rightCanvasSrc),
+      false,
+      "SpacesRightCanvas.tsx must render right panels via space.rightPanel slot with zero cloud tab references",
+    );
+    assert.match(
+      rightCanvasSrc,
+      /useVisibleShellSlots<SpaceRightPanelPayload>\(\s*["']space\.rightPanel["']\s*\)/,
+    );
+    assert.match(rightCanvasSrc, /"spaces\.kb-connectors"/);
+
+    // 3. SettingsChannelsTab retained as external channel config shell (zero hardcoded builtin driver presets)
+    assert.equal(
+      fs.existsSync(path.join(SRC_DIR, "components/SettingsChannelsTab.tsx")),
+      true,
+      "SettingsChannelsTab.tsx must be retained as external channel plugin config shell",
+    );
+    const settingsViewSrc = readSrc("components/SettingsView.tsx");
+    assert.equal(
+      /SettingsChannelsTab/.test(settingsViewSrc),
+      false,
+      "SettingsView.tsx must render settings tabs declaratively via useVisibleShellSlots('settings.tab')",
+    );
+    assert.match(settingsViewSrc, /useVisibleShellSlots<[^>]+>\(\s*["']settings\.tab["']\s*\)/);
+
+    const channelsUtilsSrc = readSrc("components/settings/channels/channels-utils.ts");
+    assert.equal(
+      /\bBUILTIN_PRESETS\b|\bresolveEmailPresetHosts\b/.test(channelsUtilsSrc),
+      false,
+      "channels-utils.ts must not retain hardcoded builtin driver presets",
+    );
+    assert.match(channelsUtilsSrc, /export const OFFICIAL_PLUGIN_PRESETS/);
+
+    // 4. L2 /apps/<slug>/ static proxy & Sandboxed iframe hosting intact (zero allow-same-origin)
+    const sandboxIframeSrc = readSrc("shell/SandboxedSlotIframe.tsx");
+    const iframeSecSrc = readSrc("shell/iframe-security.ts");
+    const viewHostSrc = readSrc("shell/ShellViewHost.tsx");
+    const registrySrc = readSrc("shell/plugin-registry.ts");
+    assert.match(iframeSecSrc, /pathname\.startsWith\("\/apps\/"\)/);
+    assert.match(iframeSecSrc, /IFRAME_RPC_INIT_TYPE\s*=\s*"fdbase:rpc-init"/);
+    assert.match(sandboxIframeSrc, /NEVER `allow-same-origin`/);
+    assert.match(viewHostSrc, /isRemoteIframeView/);
+    assert.match(registrySrc, /l2_iframe/);
+
+    // 5. space.previewTab Office preview host intact
+    const filePreviewSrc = readSrc("components/spaces/SpacesFilePreview.tsx");
+    assert.match(filePreviewSrc, /useVisibleShellSlots\(["']space\.previewTab["']\)/);
+    assert.match(iframeSecSrc, /session_endpoint/);
+
+    // 6. MobileCaptureSheet stays decoupled from meeting-utils (uses lib/human-format.ts)
+    const mobileCaptureSrc = readSrc("components/MobileCaptureSheet.tsx");
+    assert.equal(/components\/meetings|meeting-utils/.test(mobileCaptureSrc), false);
+    assert.match(
+      mobileCaptureSrc,
+      /import\s*\{[^}]*\bformatMsToTimecode\b[^}]*\}\s*from\s*["']@\/lib\/human-format["']/,
     );
   });
 
-  it("enforces compile-time workspace plugin separation in builtin-plugins.ts, builtin-plugins-workspace.ts, and vite.config.ts", () => {
+  it("enforces Stage 3A compile-time workspace separation (only builtin:meetings pending Stage 3B)", () => {
     const builtinSrc = readSrc("shell/builtin-plugins.ts");
     const workspaceSrc = readSrc("shell/builtin-plugins-workspace.ts");
     const viteConfigSrc = readWebFile("vite.config.ts");
 
-    for (const officeView of [
+    for (const forbidden of [
       "HubView",
       "ProjectsView",
-      "MeetingsView",
       "CalendarView",
       "AgentRoomWorkbench",
+      "SpacesCloudTab",
+      "space.panel.cloud",
     ]) {
       assert.equal(
-        new RegExp(`\\b${officeView}\\b`).test(builtinSrc),
+        builtinSrc.includes(forbidden),
         false,
-        `shell/builtin-plugins.ts must not directly reference ${officeView} (belongs in builtin-plugins-workspace.ts)`,
+        `shell/builtin-plugins.ts must not reference excised symbol ${forbidden}`,
+      );
+      assert.equal(
+        workspaceSrc.includes(forbidden),
+        false,
+        `shell/builtin-plugins-workspace.ts must not reference excised symbol ${forbidden}`,
       );
     }
 
@@ -132,15 +301,11 @@ describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries &
     assert.match(builtinSrc, /builtin-plugins-workspace\.ts/);
     assert.match(builtinSrc, /id:\s*"settings\.tab\.channels"/);
     assert.match(builtinSrc, /slot:\s*"settings\.tab"/);
-    assert.match(builtinSrc, /id:\s*"space\.panel\.cloud"/);
     assert.match(builtinSrc, /id:\s*"spaces\.kb-connectors"/);
 
     assert.match(workspaceSrc, /export function createWorkspaceShellPlugins/);
-    assert.match(workspaceSrc, /HubView/);
-    assert.match(workspaceSrc, /ProjectsView/);
     assert.match(workspaceSrc, /MeetingsView/);
-    assert.match(workspaceSrc, /CalendarView/);
-    // Ensure all lazy(() => import(...)) live inside the pure factory (zero top-level lazy calls)
+    // Keep all React.lazy() calls inside createWorkspaceShellPlugins() for Vite FDE/base/minimal pruning
     const beforeFactory = stripComments(
       workspaceSrc.split("export function createWorkspaceShellPlugins")[0] ?? "",
     );
@@ -152,77 +317,17 @@ describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries &
 
     assert.match(viteConfigSrc, /VITE_FDBASE_STRIP_WORKSPACE/);
     assert.match(viteConfigSrc, /builtin-plugins-workspace/);
-  });
 
-  it("verifies modular API extraction for agentrooms, channels, and cloudassets with full re-export compatibility", () => {
-    const hubApiSrc = readSrc("api/hub.ts");
-    const settingsApiSrc = readSrc("api/settings.ts");
-    const kbApiSrc = readSrc("api/kb.ts");
-    const apiDataSrc = readSrc("lib/api-data.ts");
-
-    assert.equal(
-      /\/api\/v1\/agent-profiles|\/room-turn|\/room-stop/.test(hubApiSrc),
-      false,
-      "api/hub.ts must delegate agentrooms endpoints to api/agentrooms.ts",
-    );
-    assert.equal(
-      /\/api\/v1\/channels/.test(settingsApiSrc),
-      false,
-      "api/settings.ts must delegate channels endpoints to api/channels.ts",
-    );
-    assert.equal(
-      /\/asset-stores|\/asset-conflicts/.test(kbApiSrc),
-      false,
-      "api/kb.ts must delegate cloudassets endpoints to api/cloudassets.ts",
-    );
-    assert.equal(
-      /\/asset-stores|\/asset-conflicts/.test(apiDataSrc),
-      false,
-      "lib/api-data.ts must delegate cloudassets endpoints to api/cloudassets.ts",
-    );
-
-    // Function reference parity across modular exports and backward-compatible facades
-    assert.equal(hubApi.listAgentProfiles, agentroomsApi.listAgentProfiles);
-    assert.equal(hubApi.createAgentProfile, agentroomsApi.createAgentProfile);
-    assert.equal(hubApi.updateAgentProfile, agentroomsApi.updateAgentProfile);
-    assert.equal(hubApi.deleteAgentProfile, agentroomsApi.deleteAgentProfile);
-    assert.equal(hubApi.runConversationRoomTurn, agentroomsApi.runConversationRoomTurn);
-    assert.equal(hubApi.stopRoomTurn, agentroomsApi.stopRoomTurn);
-    assert.equal(api.listAgentProfiles, agentroomsApi.listAgentProfiles);
-
-    assert.equal(settingsApi.listChannels, channelsApi.listChannels);
-    assert.equal(settingsApi.createChannel, channelsApi.createChannel);
-    assert.equal(settingsApi.updateChannel, channelsApi.updateChannel);
-    assert.equal(settingsApi.testChannel, channelsApi.testChannel);
-    assert.equal(settingsApi.deleteChannel, channelsApi.deleteChannel);
-    assert.equal(api.listChannels, channelsApi.listChannels);
-
-    assert.equal(kbApi.listAssetStores, cloudassetsApi.listAssetStores);
-    assert.equal(kbApi.createAssetStore, cloudassetsApi.createAssetStore);
-    assert.equal(kbApi.testAssetStoreConnection, cloudassetsApi.testAssetStoreConnection);
-    assert.equal(kbApi.syncAssetStore, cloudassetsApi.syncAssetStore);
-    assert.equal(kbApi.listAssetConflicts, cloudassetsApi.listAssetConflicts);
-    assert.equal(api.listAssetStores, cloudassetsApi.listAssetStores);
-
-    assert.equal(
-      typeof cloudassetsApi.deleteAssetStore,
-      "function",
-      "cloudassetsApi must expose deleteAssetStore",
-    );
-    assert.equal(
-      typeof cloudassetsApi.listAssetSyncRuns,
-      "function",
-      "cloudassetsApi must expose listAssetSyncRuns",
-    );
-    assert.equal(
-      typeof cloudassetsApi.resolveAssetConflict,
-      "function",
-      "cloudassetsApi must expose resolveAssetConflict",
-    );
+    assert.deepEqual([...WORKSPACE_SHELL_PLUGIN_IDS], ["builtin:meetings"]);
+    assert.deepEqual(BUILTIN_SHELL_PLUGIN_IDS, [
+      ...WORKSPACE_SHELL_PLUGIN_IDS,
+      ...CORE_SHELL_PLUGIN_IDS,
+    ]);
+    assert.equal(BUILTIN_SHELL_PLUGINS.length, 9);
   });
 });
 
-describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SSR rendering", () => {
+describe("ADR-0006 Stage 3A: Runtime slot contracts, human-format timecode parity & SSR rendering", () => {
   let vite: ViteDevServer;
 
   before(async () => {
@@ -248,12 +353,26 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
     );
   });
 
-  it("registers settings.tab.channels, space.panel.cloud, and spaces.kb-connectors declaratively and honors manifest gating", () => {
-    assert.equal(WORKSPACE_SUITE_COMPILED_IN, true, "Default test runtime keeps workspace enabled");
+  it("registers settings.tab.channels and spaces.kb-connectors declaratively with excised hub/projects/calendar absent", () => {
+    assert.equal(
+      WORKSPACE_SUITE_COMPILED_IN,
+      true,
+      "Default test runtime retains meetings (Stage 3B)",
+    );
 
     const registry = new ShellPluginRegistry();
     const dispose = registerBuiltinShellPlugins(registry, { connectNavigation: false });
     try {
+      const snap = registry.getCapabilitiesSnapshot();
+      assert.equal(snap.isNavEnabled("hub"), false);
+      assert.equal(snap.isNavEnabled("projects"), false);
+      assert.equal(snap.isNavEnabled("calendar"), false);
+      assert.equal(snap.isNavEnabled("meetings"), true);
+      assert.equal(snap.isNavEnabled("spaces"), true);
+      assert.equal(snap.isNavEnabled("tables"), true);
+      assert.equal(snap.isNavEnabled("ontology"), true);
+      assert.equal(snap.defaultNav, "ontology");
+
       const settingsTabs = registry.getVisibleSlots("settings.tab");
       const channelsSlot = settingsTabs.find((s) => s.id === "settings.tab.channels");
       assert.ok(channelsSlot, "settings.tab.channels must be registered");
@@ -261,11 +380,13 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
       assert.ok(channelsSlot.lazyComponent, "settings.tab.channels must expose lazyComponent");
 
       const spacePanels = registry.getVisibleSlots("space.rightPanel");
-      const cloudSlot = spacePanels.find((s) => s.id === "space.panel.cloud");
+      assert.equal(
+        spacePanels.some((s) => s.id === "space.panel.cloud"),
+        false,
+        "space.panel.cloud must be physically excised",
+      );
       const connectorsSlot = spacePanels.find((s) => s.id === "spaces.kb-connectors");
-      assert.ok(cloudSlot, "space.panel.cloud must be registered");
       assert.ok(connectorsSlot, "spaces.kb-connectors must be registered");
-      assert.equal(typeof cloudSlot.render, "function");
       assert.equal(typeof connectorsSlot.render, "function");
 
       // Disabling extensions via ui-manifest hides their declarative slots automatically
@@ -273,7 +394,6 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
         profile: "fde",
         extensions: [
           { slug: "ext-channels", enabled: false },
-          { slug: "mod-cloud-assets", enabled: false },
           { slug: "kb-connectors", enabled: false },
         ],
         slots: [],
@@ -283,41 +403,17 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
         false,
       );
       assert.equal(
-        registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
-        false,
-      );
-      assert.equal(
         registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),
         false,
       );
+      assert.equal(registry.getCapabilitiesSnapshot().isNavEnabled("meetings"), false);
+      assert.equal(registry.getCapabilitiesSnapshot().defaultNav, "ontology");
     } finally {
       dispose();
     }
-
-    // Core-only registry (simulating VITE_FDBASE_PROFILE=fde) resolves defaultNav to ontology
-    const coreOnlyRegistry = new ShellPluginRegistry();
-    const corePlugins = BUILTIN_SHELL_PLUGINS.filter(
-      (p) =>
-        p.id !== "builtin:hub" &&
-        p.id !== "builtin:projects" &&
-        p.id !== "builtin:meetings" &&
-        p.id !== "builtin:calendar",
-    );
-    const disposers = corePlugins.map((p) => coreOnlyRegistry.registerPlugin(p));
-    try {
-      const snap = coreOnlyRegistry.getCapabilitiesSnapshot();
-      assert.equal(snap.isNavEnabled("hub"), false);
-      assert.equal(snap.isNavEnabled("projects"), false);
-      assert.equal(snap.isNavEnabled("meetings"), false);
-      assert.equal(snap.isNavEnabled("calendar"), false);
-      assert.equal(snap.isNavEnabled("ontology"), true);
-      assert.equal(snap.defaultNav, "ontology");
-    } finally {
-      for (const d of disposers) d();
-    }
   });
 
-  it("renders SettingsView channels tab and SpacesRightCanvas cloud/connectors panels strictly through registered slots on SSR", async () => {
+  it("renders SettingsView channels tab and SpacesRightCanvas connectors panel strictly through registered slots on SSR", async () => {
     const [
       { I18nProvider },
       { SettingsView },
@@ -350,19 +446,6 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
           "div",
           { "data-testid": "slot-channels-body" },
           `CHANNELS_SLOT:${refreshTick}`,
-        ),
-    });
-    ctx.registerSlot({
-      id: "space.panel.cloud",
-      slot: "space.rightPanel",
-      order: 20,
-      title: "Cloud Drives",
-      extensionSlug: "mod-cloud-assets",
-      render: ({ space }: { space: { slug: string } }) =>
-        React.createElement(
-          "div",
-          { "data-testid": "slot-cloud-body" },
-          `CLOUD_SLOT:${space.slug}`,
         ),
     });
     ctx.registerSlot({
@@ -410,39 +493,27 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
         created_at: "2026-01-01T00:00:00Z",
       };
       const noopAsync = async () => {};
-      const baseCanvasProps = {
-        space: sampleSpace,
-        isZh: false,
-        preview: null,
-        loadingPreview: false,
-        draftContent: "",
-        saving: false,
-        autoEditPath: null,
-        onSetRightPanel: () => {},
-        onSourcesCountChange: () => {},
-        onChangeDraft: () => {},
-        onSaveTextFile: noopAsync,
-        onLoadSheetPage: noopAsync,
-        onOpenByRelPath: noopAsync,
-        onOpenRenameMove: () => {},
-        onOpenVersions: () => {},
-        onReindexFile: () => {},
-        onAskAiAboutFile: () => {},
-        onRevealPath: () => {},
-      };
-
-      const cloudHtml = wrap(
-        React.createElement(SpacesRightCanvas, {
-          ...baseCanvasProps,
-          effectiveRightPanel: "cloud",
-        }),
-      );
-      assert.match(cloudHtml, /CLOUD_SLOT:finance/);
-
       const connectorsHtml = wrap(
         React.createElement(SpacesRightCanvas, {
-          ...baseCanvasProps,
+          space: sampleSpace,
+          isZh: false,
           effectiveRightPanel: "connectors",
+          preview: null,
+          loadingPreview: false,
+          draftContent: "",
+          saving: false,
+          autoEditPath: null,
+          onSetRightPanel: () => {},
+          onSourcesCountChange: () => {},
+          onChangeDraft: () => {},
+          onSaveTextFile: noopAsync,
+          onLoadSheetPage: noopAsync,
+          onOpenByRelPath: noopAsync,
+          onOpenRenameMove: () => {},
+          onOpenVersions: () => {},
+          onReindexFile: () => {},
+          onAskAiAboutFile: () => {},
+          onRevealPath: () => {},
         }),
       );
       assert.match(connectorsHtml, /CONNECTORS_SLOT:finance/);
@@ -452,9 +523,9 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
   });
 });
 
-describe("ADR-0006 P5 / Decision 4A: Single full lazy-loaded Web bundle + explicit VITE_FDBASE_STRIP_WORKSPACE=1 opt-in", () => {
-  it("ships single full lazy-loaded bundle by default (including fde profile) while keeping main entry gzip <= 200 KB, and strips workspace chunks only when VITE_FDBASE_STRIP_WORKSPACE=1", async () => {
-    const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-web-strip-build-"));
+describe("ADR-0006 Stage 3A + Decision 4A: Single full lazy-loaded Web bundle + explicit VITE_FDBASE_STRIP_WORKSPACE=1 opt-in", () => {
+  it("emits ZERO office/cloud-drive chunks (including pruned MeetingsView) and keeps main entry gzip <= 200 KB when VITE_FDBASE_STRIP_WORKSPACE=1", async () => {
+    const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-web-s3a-strip-build-"));
     const prevProfile = process.env.VITE_FDBASE_PROFILE;
     const prevStrip = process.env.VITE_FDBASE_STRIP_WORKSPACE;
     delete process.env.VITE_FDBASE_PROFILE;
@@ -483,7 +554,7 @@ describe("ADR-0006 P5 / Decision 4A: Single full lazy-loaded Web bundle + explic
       assert.deepEqual(
         leakedChunks,
         [],
-        `VITE_FDBASE_STRIP_WORKSPACE=1 must emit ZERO office-suite chunks, but found: ${leakedChunks.join(", ")}`,
+        `VITE_FDBASE_STRIP_WORKSPACE=1 must emit ZERO office/cloud-drive chunks, but found: ${leakedChunks.join(", ")}`,
       );
 
       // Core data-foundation chunks must still be present and main entry gzip <= 200 KB

@@ -17,7 +17,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
@@ -325,73 +324,8 @@ func pluginScopesAllowMode(scopes []string, mode string) bool {
 	return false
 }
 
-// --- L2 Calendar Read-Only Attendee Closed-Set Prior Provider ---
-
-type calendarPriorAdapter struct {
-	cal *calendar.Service
-}
-
-// BuildCalendarPriorProvider wraps mod-calendar into the thin read-only L2 CalendarMeetingPriorProvider.
-func BuildCalendarPriorProvider(cal *calendar.Service) contracts.CalendarMeetingPriorProvider {
-	if cal == nil {
-		return nil
-	}
-	return &calendarPriorAdapter{cal: cal}
-}
-
-func (a *calendarPriorAdapter) FindMeetingPrior(ctx context.Context, orgID, spaceID string, at time.Time, window time.Duration) (*contracts.CalendarMeetingPrior, error) {
-	if a == nil || a.cal == nil || strings.TrimSpace(orgID) == "" || strings.TrimSpace(spaceID) == "" {
-		return nil, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	if window <= 0 {
-		window = 30 * time.Minute
-	}
-	occs, err := a.cal.ListEvents(ctx, calendar.ListEventsFilter{
-		OrgID:    orgID,
-		SpaceIDs: []string{spaceID},
-		Start:    at.Add(-window),
-		End:      at.Add(window),
-	})
-	if err != nil || len(occs) == 0 {
-		return nil, err
-	}
-
-	best := occs[0]
-	bestDist := absDuration(at.Sub(best.StartUTC))
-	for _, occ := range occs[1:] {
-		d := absDuration(at.Sub(occ.StartUTC))
-		if d < bestDist {
-			best = occ
-			bestDist = d
-		}
-	}
-	atts := make([]contracts.CalendarAttendeePrior, 0, len(best.Attendees))
-	for _, att := range best.Attendees {
-		atts = append(atts, contracts.CalendarAttendeePrior{
-			Email:       att.Email,
-			DisplayName: att.Name,
-			Role:        att.Role,
-		})
-	}
-	return &contracts.CalendarMeetingPrior{
-		EventURI:    best.URI,
-		Title:       best.Title,
-		Description: best.Description,
-		StartUTC:    best.StartUTC,
-		EndUTC:      best.EndUTC,
-		Attendees:   atts,
-	}, nil
-}
-
-func absDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
-}
+// Note: CalendarMeetingPriorProvider is supplied externally when workspace-calendar is installed
+// (Stage 3A excised built-in mod-calendar).
 
 // --- L2 Immutable Audit Recorder Adapter ---
 

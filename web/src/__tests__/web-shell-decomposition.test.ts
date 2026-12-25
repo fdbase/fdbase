@@ -4,12 +4,6 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import {
-  applyStreamEvent,
-  buildHubContextTrayItems,
-  computeHubTokenTelemetry,
-  extractFdbCitationSources,
-} from "../components/hub/hub-utils.ts";
 import { fdbUriToHashRoute, parseHashRoute, serializeHashRoute } from "../lib/navigation.ts";
 import { BUILTIN_SHELL_PLUGIN_IDS, registerBuiltinShellPlugins } from "../shell/builtin-plugins.ts";
 import { ShellPluginRegistry } from "../shell/plugin-registry.ts";
@@ -27,11 +21,10 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         assert.equal(registry.hasPlugin(id), true, `Expected builtin plugin ${id} to be active`);
       }
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 7);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 4);
       assert.equal(registry.getVisibleSlots("nav.operations").length, 5);
-      assert.equal(registry.getVisibleSlots("view.route").length, 12);
-      assert.ok(registry.getVisibleSlots("hub.contextProvider").length >= 4);
-      assert.ok(registry.getVisibleSlots("command.provider").length >= 1);
+      assert.equal(registry.getVisibleSlots("view.route").length, 9);
+      assert.ok(registry.getVisibleSlots("hub.contextProvider").length >= 3);
 
       // Verify dynamic hash & fdb:// resolution for built-in slots
       assert.deepEqual(parseHashRoute("#/dev-studio/app-42?space=sales"), {
@@ -86,7 +79,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         },
       });
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 8);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 5);
       assert.deepEqual(parseHashRoute("#/crm-deals/deal-99?space=sales"), {
         nav: "crm_deals",
         spaceSlug: "sales",
@@ -106,7 +99,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
       });
 
       disposeCrm();
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 7);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 4);
       assert.equal(registry.getRouteEntry("crm_deals"), undefined);
     } finally {
       disposeBuiltins();
@@ -157,7 +150,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         capabilities: { refinery: true, rag_pgvector: true },
         extensions: [
           { slug: "ext-vfs", enabled: true },
-          { slug: "mod-projects", enabled: true },
+          { slug: "mod-tables", enabled: true },
           { slug: "mod-meetings", enabled: false },
         ],
         slots: [],
@@ -166,25 +159,21 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
       const entCaps = registry.getCapabilitiesSnapshot();
       assert.equal(entCaps.refineryEnabled, true);
       assert.equal(entCaps.ragChunksEnabled, true);
-      assert.equal(entCaps.isNavEnabled("projects"), true);
+      assert.equal(entCaps.isNavEnabled("tables"), true);
       assert.equal(entCaps.isNavEnabled("meetings"), false);
       assert.equal(registry.getRouteEntry("meetings"), undefined);
-      assert.ok(registry.getRouteEntry("projects"));
+      assert.ok(registry.getRouteEntry("tables"));
     } finally {
       disposeBuiltins();
     }
   });
 });
 
-describe("HubView decomposition, pure stream reducer & architectural guardrails", () => {
-  it("enforces lean LOC ceilings on decomposed HubView.tsx, App.tsx, and modular types.ts barrel", () => {
+describe("Web Shell decomposition & architectural guardrails", () => {
+  it("enforces lean LOC ceilings on App.tsx, modular types.ts barrel, and zero raw err.message in shell/", () => {
     const lineCount = (rel: string) =>
       fs.readFileSync(path.join(SRC_DIR, rel), "utf8").split("\n").length;
 
-    assert.ok(
-      lineCount("components/HubView.tsx") <= 2000,
-      `HubView.tsx must stay <= 2,000 LOC (got ${lineCount("components/HubView.tsx")})`,
-    );
     assert.ok(
       lineCount("App.tsx") <= 1500,
       `App.tsx must stay <= 1,500 LOC (got ${lineCount("App.tsx")})`,
@@ -194,14 +183,12 @@ describe("HubView decomposition, pure stream reducer & architectural guardrails"
       `types.ts barrel must stay <= 20 LOC (got ${lineCount("types.ts")})`,
     );
 
-    // Verify all 8 domain type modules exist
+    // Verify all 6 Stage 3A domain type modules exist (meetings retained for ADR-0011; calendar/hub/projects excised)
     for (const domainFile of [
       "core.ts",
-      "hub.ts",
+      "meetings.ts",
       "spaces.ts",
       "tables.ts",
-      "meetings.ts",
-      "projects.ts",
       "workflows.ts",
       "extensions.ts",
     ]) {
@@ -212,146 +199,19 @@ describe("HubView decomposition, pure stream reducer & architectural guardrails"
       );
     }
 
-    // Verify 1440px header title wrap fix (min-w-0 + truncate) is present
-    const headerSrc = fs.readFileSync(
-      path.join(SRC_DIR, "components/hub/HubConversationHeader.tsx"),
-      "utf8",
-    );
-    assert.ok(
-      headerSrc.includes("min-w-0 flex-1 truncate") &&
-        headerSrc.includes("min-w-0 max-w-full truncate font-semibold"),
-      "HubConversationHeader must guard active title with min-w-0 truncate to avoid 1440px wrapping",
-    );
-
-    // Verify unstaged HCI L2Disclosure & deriveSafeSlug are preserved in HubDialogs.tsx
-    const dialogsSrc = fs.readFileSync(path.join(SRC_DIR, "components/hub/HubDialogs.tsx"), "utf8");
-    assert.ok(dialogsSrc.includes("ToneL2Disclosure"));
-    assert.ok(dialogsSrc.includes("deriveSafeSlug"));
-
-    // Verify zero raw err.message passthroughs across decomposed Hub & Shell modules
+    // Verify zero raw err.message passthroughs across shell modules
     const rawErrPattern = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;
-    for (const dir of ["components/hub", "shell"]) {
-      const fullDir = path.join(SRC_DIR, dir);
-      for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
-        if (!entry.isFile() || (!entry.name.endsWith(".ts") && !entry.name.endsWith(".tsx"))) {
-          continue;
-        }
-        const content = fs.readFileSync(path.join(fullDir, entry.name), "utf8");
-        assert.equal(
-          rawErrPattern.test(content),
-          false,
-          `${dir}/${entry.name} must use formatHumanError() instead of raw err.message`,
-        );
+    const fullDir = path.join(SRC_DIR, "shell");
+    for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+      if (!entry.isFile() || (!entry.name.endsWith(".ts") && !entry.name.endsWith(".tsx"))) {
+        continue;
       }
+      const content = fs.readFileSync(path.join(fullDir, entry.name), "utf8");
+      assert.equal(
+        rawErrPattern.test(content),
+        false,
+        `shell/${entry.name} must use formatHumanError() instead of raw err.message`,
+      );
     }
-  });
-
-  it("reduces Hub SSE stream events, computes token telemetry, and extracts fdb:// citations accurately", () => {
-    const thinkingTimers = new Map<string, number>();
-    let msgs = applyStreamEvent([], "assistant_start", { message_id: "m-1" }, thinkingTimers);
-    msgs = applyStreamEvent(
-      msgs,
-      "thinking_delta",
-      { message_id: "m-1", delta: "Checking files..." },
-      thinkingTimers,
-    );
-    msgs = applyStreamEvent(
-      msgs,
-      "tool_start",
-      { message_id: "m-1", tool_call_id: "tc-1", tool_name: "kb_search", args: { q: "SLA" } },
-      thinkingTimers,
-    );
-    msgs = applyStreamEvent(
-      msgs,
-      "tool_end",
-      { message_id: "m-1", tool_call_id: "tc-1", result: [{ title: "Handbook" }], duration_ms: 42 },
-      thinkingTimers,
-    );
-    msgs = applyStreamEvent(
-      msgs,
-      "text_delta",
-      {
-        message_id: "m-1",
-        delta: "See [Handbook](fdb://sales/vfs/file/handbook.md) for margin rules.",
-      },
-      thinkingTimers,
-    );
-    msgs = applyStreamEvent(
-      msgs,
-      "run.completed",
-      { message_id: "m-1", status: "done" },
-      thinkingTimers,
-    );
-
-    assert.equal(msgs.length, 1);
-    assert.equal(msgs[0]?.status, "done");
-    assert.equal(msgs[0]?.thinking, "Checking files...");
-    assert.equal(msgs[0]?.tool_calls?.[0]?.status, "done");
-    assert.equal(msgs[0]?.tool_calls?.[0]?.duration_ms, 42);
-
-    const sources = extractFdbCitationSources(msgs[0]?.content ?? "", undefined, "sales/file");
-    assert.equal(sources.length, 1);
-    assert.equal(sources[0]?.title, "Handbook");
-    assert.equal(sources[0]?.url, "fdb://sales/vfs/file/handbook.md");
-
-    const telemetry = computeHubTokenTelemetry({
-      activeChat: {
-        id: "c-1",
-        backend: "conversations",
-        spaceSlug: "sales",
-        title: "Pricing",
-        mode: "execute",
-        status: "idle",
-        lastSeq: 5,
-        messages: msgs,
-      },
-      modelOptions: [{ value: "default", label: "Default", contextWindow: "128K" }],
-      activeModelValue: "default",
-      activeProjectId: "prj-1",
-      selectedMentions: [
-        {
-          id: "handbook.md",
-          label: "handbook.md",
-          kind: "file",
-          uri: "fdb://sales/vfs/file/handbook.md",
-        },
-      ],
-      composerAttachments: [],
-      disabledContextIds: new Set(),
-    });
-    assert.equal(telemetry.maxTokens, 128_000);
-    assert.ok(telemetry.usedTokens > 0);
-    assert.equal(telemetry.breakdown.files, 640);
-
-    const trayItems = buildHubContextTrayItems({
-      activeChat: {
-        id: "c-1",
-        backend: "conversations",
-        spaceSlug: "sales",
-        title: "Pricing",
-        mode: "execute",
-        status: "idle",
-        lastSeq: 5,
-        messages: msgs,
-      },
-      selectedSpaceName: "Sales",
-      activeEmployeeLabel: "Default AI",
-      activeProjectId: "prj-1",
-      activeProjectName: "Q4 Deals",
-      selectedMentions: [
-        {
-          id: "handbook.md",
-          label: "handbook.md",
-          kind: "file",
-          uri: "fdb://sales/vfs/file/handbook.md",
-        },
-      ],
-      composerAttachments: [],
-      disabledContextIds: new Set(),
-      historyAndOutputTokens: telemetry.breakdown.history + telemetry.breakdown.output,
-      toneLocale: "en",
-    });
-    assert.ok(trayItems.some((item) => item.id === "sys:project-pack"));
-    assert.ok(trayItems.some((item) => item.id === "mention:handbook.md"));
   });
 });

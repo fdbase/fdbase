@@ -10,11 +10,10 @@ func TestBroadcastSystemNoticeCard_FanoutAndDeduplication(t *testing.T) {
 	svc := NewService(ServiceConfig{
 		PublicBaseURL: "https://workspace.example.com",
 	})
+	t.Cleanup(func() { _ = svc.Hub().Close() })
 
-	feishuDrv := &stubTargetedBuiltinDriver{returnedID: "om_feishu_1"}
-	wecomDrv := &stubTargetedBuiltinDriver{returnedID: "wm_wecom_1"}
-	svc.RegisterBuiltin("feishu", feishuDrv, "oc_admin_chat")
-	svc.RegisterBuiltin("wecom", wecomDrv, "wecom_ops_group")
+	feishuPlug := startMockReverseWSPlugin(t, svc, "channel-feishu", "oc_admin_chat", nil, "")
+	_ = startMockReverseWSPlugin(t, svc, "channel-wecom", "wecom_ops_group", nil, "")
 
 	notice := SystemNotice{
 		NoticeKey:      "security_advisory:0.5.0:CVE-2026-12345",
@@ -30,7 +29,7 @@ func TestBroadcastSystemNoticeCard_FanoutAndDeduplication(t *testing.T) {
 		CVEIDs:         []string{"CVE-2026-12345"},
 	}
 
-	// 1. First broadcast delivers structured AbstractCardIR to all registered channels.
+	// 1. First broadcast delivers structured AbstractCardIR to all connected channel plugins.
 	results, deduped, err := svc.BroadcastSystemNoticeCard(context.Background(), notice)
 	if err != nil {
 		t.Fatalf("BroadcastSystemNoticeCard failed: %v", err)
@@ -46,24 +45,25 @@ func TestBroadcastSystemNoticeCard_FanoutAndDeduplication(t *testing.T) {
 			t.Fatalf("expected channel %s delivery OK, got error: %s", r.Slug, r.Error)
 		}
 	}
-	if feishuDrv.sentCard == nil || feishuDrv.sentCard.Title != notice.Title {
-		t.Fatalf("expected feishu driver to receive card, got %+v", feishuDrv.sentCard)
+	sent := feishuPlug.snapshot()
+	if len(sent) != 1 || sent[0].Card == nil || sent[0].Card.Title != notice.Title {
+		t.Fatalf("expected feishu plugin to receive card, got %+v", sent)
 	}
-	if !strings.Contains(feishuDrv.sentCard.FallbackText, "CVE-2026-12345") {
-		t.Fatalf("expected CVE in FallbackText, got %q", feishuDrv.sentCard.FallbackText)
+	if !strings.Contains(sent[0].Card.FallbackText, "CVE-2026-12345") {
+		t.Fatalf("expected CVE in FallbackText, got %q", sent[0].Card.FallbackText)
 	}
-	if feishuDrv.sentCard.FallbackURL != "https://workspace.example.com/settings?tab=system-update" {
-		t.Fatalf("unexpected FallbackURL: %q", feishuDrv.sentCard.FallbackURL)
+	if sent[0].Card.FallbackURL != "https://workspace.example.com/settings?tab=system-update" {
+		t.Fatalf("unexpected FallbackURL: %q", sent[0].Card.FallbackURL)
 	}
 
 	// 2. Duplicate call with same NoticeKey is cleanly deduplicated.
-	feishuDrv.sentCard = nil
+	feishuPlug.reset()
 	res2, deduped2, err := svc.BroadcastSystemNoticeCard(context.Background(), notice)
 	if err != nil || !deduped2 || len(res2) != 0 {
 		t.Fatalf("expected duplicate notice to be skipped, got res=%+v deduped=%v err=%v", res2, deduped2, err)
 	}
-	if feishuDrv.sentCard != nil {
-		t.Fatalf("expected driver NOT to be called again when deduplicated")
+	if feishuPlug.count() != 0 {
+		t.Fatalf("expected plugin NOT to be called again when deduplicated")
 	}
 
 	// 3. Force=true bypasses deduplication when explicitly requested.

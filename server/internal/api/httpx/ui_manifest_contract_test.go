@@ -420,7 +420,6 @@ func TestOpenAPI31HeadlessContract_DocsOpenAPIJSON(t *testing.T) {
 		"/api/v1/extensions",
 		"/api/v1/extensions/ui-manifest",
 		"/api/v1/spaces",
-		"/api/v1/conversations",
 	}
 	for _, p := range headlessCorePaths {
 		if _, exists := paths[p]; !exists {

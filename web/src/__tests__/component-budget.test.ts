@@ -38,7 +38,6 @@ const DECOMPOSED_ENTRY_VIEWS = [
   "components/SettingsIntelligenceGateway.tsx",
   "components/tables/TablesGrid.tsx",
   "components/spaces/SpacesTree.tsx",
-  "components/HubView.tsx",
   "components/MeetingsView.tsx",
   "components/DashboardView.tsx",
   "components/SettingsChannelsTab.tsx",
@@ -114,7 +113,7 @@ describe("Web component size budget & Tone UI ratchet (Issue #67)", () => {
     );
   });
 
-  it(`enforces all 13 decomposed monolith entry views stay <= ${DECOMPOSED_ENTRY_MAX_LOC} LOC`, () => {
+  it(`enforces all ${DECOMPOSED_ENTRY_VIEWS.length} decomposed monolith entry views stay <= ${DECOMPOSED_ENTRY_MAX_LOC} LOC`, () => {
     const offenders: string[] = [];
     for (const rel of DECOMPOSED_ENTRY_VIEWS) {
       const fullPath = path.join(SRC_DIR, rel);

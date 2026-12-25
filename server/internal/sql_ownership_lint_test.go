@@ -85,7 +85,7 @@ var knownDomainTables = map[string]string{
 	"git_sync_runs":    "internal/modules/gitkb",
 	"git_issues":       "internal/modules/gitkb",
 
-	// Module: meetings (`mod_meetings`)
+	// Module: meetings (`mod_meetings` — retained in Stage 3A for ADR-0011 voice/voiceprint governance)
 	"meetings":                 "internal/modules/meetings",
 	"meeting_rules":            "internal/modules/meetings",
 	"meeting_attachments":      "internal/modules/meetings",
@@ -98,13 +98,6 @@ var knownDomainTables = map[string]string{
 	"audio_segments":           "internal/modules/meetings",
 	"meeting_action_proposals": "internal/modules/meetings",
 
-	// Module: calendar (`mod-calendar`)
-	"calendars":                    "internal/modules/calendar",
-	"calendar_events":              "internal/modules/calendar",
-	"event_occurrences":            "internal/modules/calendar",
-	"calendar_sync_outbox":         "internal/modules/calendar",
-	"calendar_reminder_dispatches": "internal/modules/calendar",
-
 	// Module: workflows (`mod_workflows`)
 	"workflows":            "internal/modules/workflows",
 	"workflow_runs":        "internal/modules/workflows",
@@ -114,16 +107,6 @@ var knownDomainTables = map[string]string{
 	"workflow_run_waits":   "internal/modules/workflows",
 	"workflow_credentials": "internal/modules/workflows",
 	"workflow_plugin_kv":   "internal/modules/workflows",
-
-	// Module: projects (`mod_projects`)
-	"projects":        "internal/modules/projects",
-	"project_members": "internal/modules/projects",
-	"project_links":   "internal/modules/projects",
-	"project_memory":  "internal/modules/projects",
-
-	// Module: cloudassets (`mod_cloud_assets`)
-	"asset_stores":          "internal/modules/cloudassets",
-	"asset_store_sync_runs": "internal/modules/cloudassets",
 
 	// Module: kbconnectors (`kb-connectors`)
 	"kb_connector_bindings":  "internal/modules/kbconnectors",
@@ -147,9 +130,6 @@ var knownDomainTables = map[string]string{
 	"fdbase_jobs":        "internal/platform/jobs",
 	"webhook_endpoints":  "internal/platform/webhooks",
 	"webhook_deliveries": "internal/platform/webhooks",
-
-	// Module: agentrooms (`mod_agent_rooms`)
-	"agent_profiles": "internal/modules/agentrooms",
 
 	// Module: kb (VFS, enterprise governance, taxonomy, ACL, native FTS, knowledge gaps & living proposals)
 	"space_files":         "internal/modules/kb",
@@ -182,14 +162,7 @@ var knownDomainTables = map[string]string{
 	"table_search_index":     "internal/modules/tables",
 	"table_writeback_outbox": "internal/modules/tables",
 
-	// Module: conversations (agent_runs is owned by core Agent Execution Kernel internal/runtime/agent)
-	"conversations":             "internal/modules/conversations",
-	"conversation_participants": "internal/modules/conversations",
-	"conversation_messages":     "internal/modules/conversations",
-	"conversation_groups":       "internal/modules/conversations",
-	"conversation_thread_reads": "internal/modules/conversations",
-
-	// Core Runtime: Agent Execution Kernel (`internal/runtime/agent`)
+	// Core Runtime: Agent Execution Kernel (`internal/runtime/agent`, 0013_agent_runs_core.sql)
 	"agent_runs": "internal/runtime/agent",
 
 	// Core: auth, approvals, ops & governance
@@ -564,8 +537,8 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 		{
 			name:      "SELECT tab",
 			relFile:   "internal/platform/db/launder_tab.go",
-			src:       "package db\nconst q = \"SELECT\\tid FROM conversations\"",
-			wantTable: "conversations",
+			src:       "package db\nconst q = \"SELECT\\tid FROM workflows\"",
+			wantTable: "workflows",
 		},
 		{
 			name:      "double-quoted table identifier",
@@ -582,8 +555,8 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 		{
 			name:      "DDL CREATE TABLE and REFERENCES",
 			relFile:   "internal/storage/bad_ddl.go",
-			src:       "package storage\nconst q = `CREATE TABLE IF NOT EXISTS foo (cid UUID REFERENCES conversations(id))`",
-			wantTable: "conversations",
+			src:       "package storage\nconst q = `CREATE TABLE IF NOT EXISTS foo (wid UUID REFERENCES workflows(id))`",
+			wantTable: "workflows",
 		},
 		{
 			name:      "DROP TABLE share_links",
@@ -688,13 +661,13 @@ func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 	// Self-test: multiline REFERENCES and block-comment-split REFERENCES must be caught; comments/strings ignored.
 	multilineSQL := `
 CREATE TABLE IF NOT EXISTS demo (
-	-- REFERENCES conversations(id)
+	-- REFERENCES workflows(id)
 	note TEXT DEFAULT 'REFERENCES space_files(id)',
-	cid UUID REFERENCES
-		conversations(id),
+	wid UUID REFERENCES
+		workflows(id),
 	fid UUID REFERENCES /* sneak */ "public"."space_files" (id)
 );`
-	got := findCrossBrickForeignKeysInSQL("internal/modules/projects/migrations/9999_bad.sql", "internal/modules/projects", multilineSQL)
+	got := findCrossBrickForeignKeysInSQL("internal/modules/collab/migrations/9999_bad.sql", "internal/modules/collab", multilineSQL)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 multiline/comment-split FK violations, got %d: %v", len(got), got)
 	}

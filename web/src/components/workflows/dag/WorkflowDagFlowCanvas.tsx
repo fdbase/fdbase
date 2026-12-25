@@ -33,7 +33,6 @@ import { formatHumanError } from "@/lib/human-error";
 import { pickLocalized, useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
-  AgentProfile,
   ChannelItem,
   TableSummary,
   WorkflowCredentialSummary,
@@ -63,7 +62,7 @@ export interface WorkflowDagFlowCanvasProps {
   graph: WorkflowGraph;
   onChangeGraph: (updater: (prev: WorkflowGraph) => WorkflowGraph) => void;
   eventCatalog: WorkflowEventCatalogItem[];
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
   onWebhookRotated?: (workflowId: string, token: string) => void;
@@ -79,7 +78,7 @@ function WorkflowDagFlowInner({
   graph,
   onChangeGraph,
   eventCatalog,
-  agents,
+  agents = [],
   channels,
   tables,
   onWebhookRotated,

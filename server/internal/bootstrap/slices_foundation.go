@@ -201,10 +201,6 @@ func sliceChannels() BuiltinSlice {
 					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: st.EventBus,
 					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
 						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
-						GetSink: func() contracts.ChannelConversationSink {
-							c, _ := extruntime.LookupOne(st.Container, CapChannelConversationSink)
-							return c
-						},
 					},
 					ApprovalDecider: &ChannelApprovalAdapter{Approvals: st.ApprovalSvc, PublicURL: st.Cfg.PublicURL},
 					PublicBaseURL:   st.Cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
@@ -311,7 +307,6 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 	}
 	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }
-
 func sliceSamples() BuiltinSlice {
 	return BuiltinSlice{
 		Slug:             samples.ModuleSlug,
@@ -407,23 +402,10 @@ func buildExtChannelLister(chSvc *channels.Service) func(context.Context, string
 	}
 }
 
-// ChannelInboundAdapter persists inbound channel attachments to Space VFS and messages
-// to an optional conversations sink via Layer 2 contracts.
+// ChannelInboundAdapter persists inbound channel attachments to Space VFS and triggers Refinery.
 type ChannelInboundAdapter struct {
 	VFS      *kb.VFSService
 	Refinery contracts.RefineryTrigger
-	Sink     contracts.ChannelConversationSink
-	GetSink  func() contracts.ChannelConversationSink
-}
-
-func (s *ChannelInboundAdapter) resolveSink() contracts.ChannelConversationSink {
-	if s.Sink != nil {
-		return s.Sink
-	}
-	if s.GetSink != nil {
-		return s.GetSink()
-	}
-	return nil
 }
 
 func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.InboundRecordInput) (channels.InboundRecordResult, error) {
@@ -448,20 +430,7 @@ func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 		}
 	}
 
-	res := channels.InboundRecordResult{AttachmentURIs: attachmentURIs}
-	sink := s.resolveSink()
-	if sink == nil {
-		return res, nil
-	}
-	rec, err := sink.RecordChannelInbound(ctx, contracts.ChannelInboundConversationInput{
-		OrgID: in.OrgID, SpaceSlug: spaceSlug, SourceDriver: in.SourceDriver,
-		ChannelID: in.ChannelID, ExternalThreadKey: in.ExternalThreadKey,
-		SenderHandle: in.SenderHandle, SenderName: in.SenderName,
-		ExternalMessageID: in.ExternalMessageID, ContentMarkdown: in.ContentMarkdown,
-	})
-	if err != nil {
-		return res, err
-	}
-	res.ConversationID, res.MessageSeq, res.Deduplicated = rec.ConversationID, rec.MessageSeq, rec.Deduplicated
-	return res, nil
+	return channels.InboundRecordResult{
+		AttachmentURIs: attachmentURIs,
+	}, nil
 }

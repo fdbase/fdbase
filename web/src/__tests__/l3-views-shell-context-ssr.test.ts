@@ -91,7 +91,7 @@ function makeMockShellViewContext(overrides: Partial<ShellViewRenderContext> = {
   return { ctx, calls };
 }
 
-describe("Issue #8 TDD Safety Net: ShellViewRenderContext prop-wiring contract across all 10 builtin view slots", () => {
+describe("Issue #8 TDD Safety Net: ShellViewRenderContext prop-wiring contract across all 9 Stage 3A builtin view slots", () => {
   it("verifies every builtin route renderView(ctx) maps ShellViewRenderContext state & callbacks accurately", () => {
     const registry = new ShellPluginRegistry();
     const dispose = registerBuiltinShellPlugins(registry, { connectNavigation: false });
@@ -108,33 +108,7 @@ describe("Issue #8 TDD Safety Net: ShellViewRenderContext prop-wiring contract a
         return el.props;
       };
 
-      // 1. Hub
-      {
-        const { ctx, calls } = makeMockShellViewContext({ activeNav: "hub" });
-        const props = getProps("hub", ctx);
-        assert.equal(props.selectedSpaceSlug, "sales");
-        assert.equal(props.initialConversationId, "target-1");
-        assert.equal(props.initialPrompt, "Summarize Q4");
-        assert.equal(props.initialProjectId, "prj-7");
-        assert.equal(props.newChatTrigger, 3);
-        (props.onSelectSpace as (s: string) => void)("ops");
-        (props.onOpenSettings as () => void)();
-        (props.onInitialConversationHandled as () => void)();
-        (props.onInitialRouteQueryHandled as () => void)();
-        (props.onActiveConversationChange as (id: string | null) => void)("conv-42");
-        assert.deepEqual(calls, [
-          { fn: "navigateTo", args: ["hub", { spaceSlug: "ops" }] },
-          { fn: "navigateTo", args: ["settings", undefined] },
-          { fn: "setRouteTargetId", args: [null] },
-          { fn: "setRouteQuery", args: [null] },
-          {
-            fn: "syncHash",
-            args: [{ nav: "hub", spaceSlug: "sales", target: "conv-42" }, { replace: true }],
-          },
-        ]);
-      }
-
-      // 2. Spaces (including null return when currentSpace is absent)
+      // 1. Spaces (including null return when currentSpace is absent)
       {
         const { ctx: noSpaceCtx } = makeMockShellViewContext({
           activeNav: "spaces",
@@ -154,31 +128,11 @@ describe("Issue #8 TDD Safety Net: ShellViewRenderContext prop-wiring contract a
         assert.deepEqual(calls, [
           { fn: "setVaultTargetFile", args: [null] },
           { fn: "setRouteQuery", args: [null] },
-          { fn: "navigateTo", args: ["hub", { spaceSlug: "sales" }] },
+          { fn: "navigateTo", args: ["ontology", { spaceSlug: "sales" }] },
         ]);
       }
 
-      // 3. Projects
-      {
-        const { ctx, calls } = makeMockShellViewContext({ activeNav: "projects" });
-        const props = getProps("projects", ctx);
-        assert.equal(props.selectedSpaceSlug, "sales");
-        assert.equal(props.currentUserId, "u-1");
-        assert.equal(props.initialTargetId, "target-1");
-        (props.onSelectSpace as (s: string) => void)("eng");
-        (props.onInitialTargetHandled as () => void)();
-        (props.onSelectedProjectChange as (id: string | null) => void)("prj-9");
-        assert.deepEqual(calls, [
-          { fn: "navigateTo", args: ["projects", { spaceSlug: "eng" }] },
-          { fn: "setRouteTargetId", args: [null] },
-          {
-            fn: "syncHash",
-            args: [{ nav: "projects", spaceSlug: "sales", target: "prj-9" }, { replace: true }],
-          },
-        ]);
-      }
-
-      // 4. Tables
+      // 2. Tables
       {
         const { ctx, calls } = makeMockShellViewContext({ activeNav: "tables" });
         const props = getProps("tables", ctx);
@@ -290,12 +244,10 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
     await vite?.close();
   });
 
-  it("renders ProjectsView, TablesView, HubView, MeetingsView, WorkflowsView, and DevStudioView cleanly on SSR without browser-global crashes", async () => {
+  it("renders TablesView, MeetingsView, WorkflowsView, and DevStudioView cleanly on SSR without browser-global crashes", async () => {
     const [
       { I18nProvider },
-      { ProjectsView },
       { TablesView },
-      { HubView },
       { MeetingsView },
       { WorkflowsView },
       { DevStudioView },
@@ -304,14 +256,8 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
         I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
       }>,
-      vite.ssrLoadModule("/src/components/ProjectsView.tsx") as Promise<
-        typeof import("../components/ProjectsView.tsx")
-      >,
       vite.ssrLoadModule("/src/components/TablesView.tsx") as Promise<
         typeof import("../components/TablesView.tsx")
-      >,
-      vite.ssrLoadModule("/src/components/HubView.tsx") as Promise<
-        typeof import("../components/HubView.tsx")
       >,
       vite.ssrLoadModule("/src/components/MeetingsView.tsx") as Promise<
         typeof import("../components/MeetingsView.tsx")
@@ -333,14 +279,11 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       profile: "enterprise",
       capabilities: { fts: true, refinery: true, rag_pgvector: true },
       extensions: [
-        { slug: "ext-conversations", enabled: true },
         { slug: "ext-vfs", enabled: true },
-        { slug: "mod-projects", enabled: true },
         { slug: "mod-tables", enabled: true },
         { slug: "mod-meetings", enabled: true },
         { slug: "mod-workflows", enabled: true },
         { slug: "mod-dev-studio", enabled: true },
-        { slug: "mod-agent-rooms", enabled: true },
         { slug: "mod-collab", enabled: true },
       ],
       slots: [],
@@ -360,20 +303,7 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       renderToStaticMarkup(React.createElement(I18nProvider, null, el));
 
     try {
-      // Giant view #1: ProjectsView (3,668 LOC)
-      const projectsHtml = wrap(
-        React.createElement(ProjectsView, {
-          spaces: [space],
-          selectedSpaceSlug: "sales",
-          currentUserId: "u-1",
-          onSelectSpace: () => {},
-        }),
-      );
-      assert.ok(projectsHtml.length > 200, "ProjectsView must render complete SSR shell");
-      assert.match(projectsHtml, /nav\.projects|项目|Projects/);
-      assert.match(projectsHtml, /Sales Vault/);
-
-      // Giant view #2: TablesView (3,438 LOC)
+      // TablesView
       const tablesHtml = wrap(
         React.createElement(TablesView, {
           spaces: [space],
@@ -386,19 +316,7 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       assert.ok(tablesHtml.length > 200, "TablesView must render complete SSR shell");
       assert.match(tablesHtml, /nav\.tables|tables\.|业务表|多维表|Tables/);
 
-      // HubView (Conversations)
-      const hubHtml = wrap(
-        React.createElement(HubView, {
-          spaces: [space],
-          selectedSpaceSlug: "sales",
-          onSelectSpace: () => {},
-          sysInfo: null,
-          onOpenSettings: () => {},
-        }),
-      );
-      assert.ok(hubHtml.length > 200, "HubView must render complete SSR shell");
-
-      // MeetingsView
+      // MeetingsView (retained in Stage 3A for ADR-0011)
       const meetingsHtml = wrap(
         React.createElement(MeetingsView, {
           spaces: [space],
@@ -437,14 +355,14 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
     }
   });
 
-  it("renders SettingsChannelsTab, CollabDrawer, ShellResourceDrawerHost, SpacesGitTab, SpacesCloudTab, and ConfigSchemaForm cleanly on SSR", async () => {
+  it("renders SettingsChannelsTab, CollabDrawer, ShellResourceDrawerHost, SpacesGitTab, SpacesConnectorsTab, and ConfigSchemaForm cleanly on SSR", async () => {
     const [
       { I18nProvider },
       { SettingsChannelsTab },
       { CollabDrawer },
       { ShellResourceDrawerHost },
       { SpacesGitTab },
-      { SpacesCloudTab },
+      { SpacesConnectorsTab },
       { ConfigSchemaForm },
       registryMod,
     ] = await Promise.all([
@@ -463,8 +381,8 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       vite.ssrLoadModule("/src/components/spaces/SpacesGitTab.tsx") as Promise<
         typeof import("../components/spaces/SpacesGitTab.tsx")
       >,
-      vite.ssrLoadModule("/src/components/spaces/SpacesCloudTab.tsx") as Promise<
-        typeof import("../components/spaces/SpacesCloudTab.tsx")
+      vite.ssrLoadModule("/src/components/spaces/SpacesConnectorsTab.tsx") as Promise<
+        typeof import("../components/spaces/SpacesConnectorsTab.tsx")
       >,
       vite.ssrLoadModule("/src/components/dev-studio/ConfigSchemaForm.tsx") as Promise<
         typeof import("../components/dev-studio/ConfigSchemaForm.tsx")
@@ -481,7 +399,7 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       renderToStaticMarkup(React.createElement(I18nProvider, null, el));
 
     try {
-      // Channels tab renders built-in & official plugin channel cards + Mode A/B protocol rows
+      // Channels tab renders external plugin channel shell + Mode A/B protocol rows
       const channelsHtml = wrap(React.createElement(SettingsChannelsTab, { refreshTick: 0 }));
       assert.ok(channelsHtml.length > 100);
       assert.match(channelsHtml, /settings\.channels\.wsEndpoint|Mode A/);
@@ -508,18 +426,12 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       );
       assert.equal(emptyDrawerHost, "");
 
-      // SpacesGitTab & SpacesCloudTab
+      // SpacesGitTab & SpacesConnectorsTab
       const gitHtml = wrap(React.createElement(SpacesGitTab, { spaceSlug: "sales" }));
       assert.ok(gitHtml.length > 50);
 
-      const cloudLocalOnlyHtml = wrap(
-        React.createElement(SpacesCloudTab, {
-          spaceSlug: "sales",
-          isLocalOnlySpace: true,
-          onOpenConflictFile: () => {},
-        }),
-      );
-      assert.ok(cloudLocalOnlyHtml.length > 50);
+      const connectorsHtml = wrap(React.createElement(SpacesConnectorsTab, { spaceSlug: "sales" }));
+      assert.ok(connectorsHtml.length > 50);
 
       // ConfigSchemaForm enforces L0 progressive disclosure when > 4 fields & marks x-secret fields
       const schemaHtml = wrap(

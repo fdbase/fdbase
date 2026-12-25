@@ -264,7 +264,6 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
-	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken: rt.Cfg.SetupToken, PublicURL: rt.Cfg.PublicURL, TrustedProxies: rt.Cfg.TrustedProxies,
@@ -448,9 +447,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
-					_ = ctrl.AbortConversation(cCtx, sig.ConvID)
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
 					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
 				}
@@ -460,9 +456,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
-					_ = ctrl.KillSwitchAll(ksCtx, sig.OrgID)
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
 					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)
 				}

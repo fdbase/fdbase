@@ -14,14 +14,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -89,23 +86,6 @@ func (s *stubChunkIndex) HasPGVector(context.Context) bool { return false }
 func (s *stubChunkIndex) SetPGVectorAvailable(bool)        {}
 func (s *stubChunkIndex) EnsureHNSWIndex(context.Context, string, string, int, contracts.MemoryLeaseFunc) error {
 	return nil
-}
-
-type stubASR struct{}
-
-func (stubASR) Transcribe(_ context.Context, _ meetings.TranscribeRequest) (*meetings.TranscribeResult, error) {
-	return &meetings.TranscribeResult{
-		Language:    "en",
-		DurationSec: 90,
-		Text:        "Quarterly planning transcript.",
-		Segments: []meetings.TranscriptSegment{{
-			StartMS:     12000,
-			EndMS:       20000,
-			SpeakerID:   "spk_1",
-			SpeakerName: "Host",
-			Text:        "Quarterly planning transcript.",
-		}},
-	}, nil
 }
 
 type basicStoreStub struct {
@@ -254,16 +234,13 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	k := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	// Migrate all Layer 3 modules wired by compose/providers.
+	// Migrate all retained Layer 3 modules wired by compose/providers.
 	for _, fn := range []struct {
 		name string
 		run  func(context.Context) error
 	}{
 		{"kb", func(c context.Context) error { return kb.Migrate(c, k.Pool) }},
 		{"tables", func(c context.Context) error { return tables.Migrate(c, k.Pool) }},
-		{"conversations", func(c context.Context) error { return conversations.Migrate(c, k.Pool) }},
-		{"projects", func(c context.Context) error { return projects.Migrate(c, k.Pool) }},
-		{"meetings", func(c context.Context) error { return meetings.Migrate(c, k.Pool) }},
 		{"workflows", func(c context.Context) error { return workflows.Migrate(c, k.Pool) }},
 		{"devstudio", func(c context.Context) error { return devstudio.Migrate(c, k.Pool) }},
 		{"collab", func(c context.Context) error { return collab.Migrate(c, k.Pool) }},
@@ -314,11 +291,6 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	tblStore := tables.NewStore(k.Pool)
-	convStore := conversations.NewPGStore(k.Pool)
-	convSvc := conversations.NewService(convStore, nil, nil, nil)
-	projSvc := projects.NewService(k.Pool, k.EventBus)
-	meetSvc := meetings.NewService(k.Pool, k.EventBus)
-	meetSvc.SetASRClient(stubASR{})
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
 	devSvc, err := devstudio.NewService(devstudio.ServiceConfig{
 		Pool:         k.Pool,
@@ -367,78 +339,6 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 		Name:    "Hidden Table",
 	}); err != nil {
 		t.Fatalf("CreateTable spB: %v", err)
-	}
-
-	pubProj, err := projSvc.CreateProject(ctx, projects.CreateProjectInput{
-		OrgID:      k.Org.ID,
-		SpaceID:    spA.ID,
-		Slug:       "apollo",
-		Name:       "Project Apollo",
-		BriefMD:    "Apollo mission brief",
-		Visibility: projects.VisibilitySpace,
-		OwnerID:    k.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProject public: %v", err)
-	}
-	privProj, err := projSvc.CreateProject(ctx, projects.CreateProjectInput{
-		OrgID:      k.Org.ID,
-		SpaceID:    spA.ID,
-		Slug:       "blackbox",
-		Name:       "Private Blackbox",
-		BriefMD:    "Classified project",
-		Visibility: projects.VisibilityPrivate,
-		OwnerID:    k.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProject private: %v", err)
-	}
-	memItem, err := projSvc.ProposeMemory(ctx, projects.ProposeMemoryInput{
-		ProjectID:  pubProj.ID,
-		Kind:       projects.MemoryKindDecision,
-		Title:      "Use PG17",
-		ContentMD:  "Standardize on PostgreSQL 17.",
-		ProposedBy: k.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("ProposeMemory: %v", err)
-	}
-	privMem, err := projSvc.ProposeMemory(ctx, projects.ProposeMemoryInput{
-		ProjectID:  privProj.ID,
-		Kind:       projects.MemoryKindDecision,
-		Title:      "Secret Decision",
-		ContentMD:  "Only for members.",
-		ProposedBy: k.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("ProposeMemory private: %v", err)
-	}
-
-	meet, err := meetSvc.TranscribeAndIngest(ctx, meetings.TranscribeInput{
-		OrgID:       k.Org.ID,
-		SpaceID:     spA.ID,
-		SpaceSlug:   spA.Slug,
-		Title:       "Quarterly Planning Sync",
-		Source:      "upload",
-		Filename:    "q.wav",
-		MimeType:    "audio/wav",
-		Audio:       []byte("RIFF0000WAVE"),
-		ConsentMode: meetings.ConsentLocalPrivate,
-		ConsentAck:  true,
-		UserNotesMD: "Aligned on Q3 roadmap.",
-	})
-	if err != nil {
-		t.Fatalf("TranscribeAndIngest: %v", err)
-	}
-
-	conv, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID:     k.Org.ID,
-		SpaceID:   spA.ID,
-		ProjectID: privProj.ID,
-		Title:     "Apollo Strategy Chat",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation: %v", err)
 	}
 
 	apv, err := k.Approvals.Create(ctx, approvals.CreateInput{
@@ -508,7 +408,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	if _, err := collabSvc.CreateComment(ctx, collab.CreateCommentInput{
 		OrgID:     k.Org.ID,
 		SpaceID:   spA.ID,
-		TargetURI: "fdb://prov-a/projects/project/" + pubProj.ID,
+		TargetURI: "fdb://prov-a/projects/project/pub-apollo",
 		AuthorID:  k.Owner.User.ID,
 		Body:      "Public comment about Apollo roadmap",
 	}); err != nil {
@@ -517,7 +417,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	if _, err := collabSvc.CreateComment(ctx, collab.CreateCommentInput{
 		OrgID:     k.Org.ID,
 		SpaceID:   spA.ID,
-		TargetURI: "fdb://prov-a/projects/project/" + privProj.ID,
+		TargetURI: "fdb://prov-a/projects/project/priv-blackbox",
 		AuthorID:  k.Owner.User.ID,
 		Body:      "Secret comment about Apollo Blackbox",
 	}); err != nil {
@@ -529,20 +429,17 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	RegisterCoreInScope(nil, CoreDeps{}) // nil-safe
 	coreScope := c.RootScope().Fork("core-test", extsdk.ScopeLevelHost)
 	coreDeps := CoreDeps{
-		Auth:          k.Auth,
-		Store:         k.Store,
-		KBVFS:         vfsSvc,
-		KBSearch:      kbSearch,
-		ChunkIndex:    chunkIdx,
-		Tables:        tblStore,
-		Approvals:     k.Approvals,
-		Conversations: convSvc,
+		Auth:       k.Auth,
+		Store:      k.Store,
+		KBVFS:      vfsSvc,
+		KBSearch:   kbSearch,
+		ChunkIndex: chunkIdx,
+		Tables:     tblStore,
+		Approvals:  k.Approvals,
 	}
 	RegisterCoreInScope(coreScope, coreDeps)
 	RegisterMissingIntoRegistries(c.Search(), c.Resolvers(), LegacyDeps{
 		CoreDeps:  coreDeps,
-		Projects:  projSvc,
-		Meetings:  meetSvc,
 		Workflows: wfSvc,
 		DevStudio: devSvc,
 		Collab:    collabSvc,
@@ -550,8 +447,6 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	// Second call is idempotent (hits !Has / !HasProvider branches).
 	RegisterMissingIntoRegistries(c.Search(), c.Resolvers(), LegacyDeps{
 		CoreDeps:  coreDeps,
-		Projects:  projSvc,
-		Meetings:  meetSvc,
 		Workflows: wfSvc,
 		DevStudio: devSvc,
 		Collab:    collabSvc,
@@ -584,8 +479,8 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 
 	// Search across ALL providers for owner (empty query returns metadata hits; targeted queries test each domain).
 	resAll, err := c.Search().Search(ownerScopeCtx, ownerP, extsdk.SearchQuery{Query: "", Limit: 10})
-	if err != nil || len(resAll.Hits) < 8 {
-		t.Fatalf("expected >= 8 metadata search hits across domains, got %d err=%v", len(resAll.Hits), err)
+	if err != nil || len(resAll.Hits) < 5 {
+		t.Fatalf("expected >= 5 metadata search hits across retained domains, got %d err=%v", len(resAll.Hits), err)
 	}
 
 	// Targeted search: KB, records (sensitive check!), projects (private ACL!), meetings, comments (private project URI ACL!).
@@ -609,11 +504,16 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 		t.Fatalf("member public record search unexpected: %+v err=%v", recMemPub, err)
 	}
 
-	// Comments search: member MUST NOT see comment on private project!
+	// Comments search: member MUST NOT see comment on private resource URI!
 	cmProv := &CollabCommentsSearchProvider{
 		Collab: collabSvc,
-		CheckURIProjectAccess: func(c context.Context, rawURI string, write bool) error {
-			return CheckCollabURIProjectAccess(c, k.Auth, projSvc, rawURI, write)
+		CheckURIProjectAccess: func(c context.Context, rawURI string, _ bool) error {
+			if strings.Contains(rawURI, "priv-blackbox") {
+				if p, ok := auth.PrincipalFromContext(c); !ok || p.User.Role != auth.RoleOwner {
+					return auth.ErrForbidden
+				}
+			}
+			return nil
 		},
 	}
 	cmOwner, err := cmProv.Search(ownerScopeCtx, ownerP, extsdk.SearchQuery{Query: "Apollo", Limit: 5})
@@ -625,19 +525,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 		t.Fatalf("ACL leak: member should see only public Apollo comment, got %+v err=%v", cmMem, err)
 	}
 
-	// Meetings compact search
-	mtRes, err := (&MeetingsSearchProvider{Meetings: meetSvc}).Search(ownerScopeCtx, ownerP, extsdk.SearchQuery{Query: "Quarterly", Limit: 5})
-	if err != nil || len(mtRes.Hits) != 1 || mtRes.Hits[0].Title != "Quarterly Planning Sync" {
-		t.Fatalf("MeetingsSearchProvider mismatch: %+v err=%v", mtRes, err)
-	}
-
-	// Projects search: member sees pubProj only, not privProj.
-	prMem, err := (&ProjectsSearchProvider{Auth: k.Auth, Projects: projSvc}).Search(memScopeCtx, memP, extsdk.SearchQuery{Query: "", Limit: 10})
-	if err != nil || len(prMem.Hits) != 1 || prMem.Hits[0].Title != "Project Apollo" {
-		t.Fatalf("ProjectsSearchProvider member ACL mismatch: %+v err=%v", prMem, err)
-	}
-
-	// --- 2. Resolve EVERY fdb:// URI kind through ResolverRegistry ---
+	// --- 2. Resolve EVERY retained fdb:// URI kind through ResolverRegistry ---
 	resolveOwnerCtx := WithResolveScope(ownerCtx, &ResolveScope{Space: spA, OrgID: k.Org.ID, CanViewSensitive: true})
 	resolveMemCtx := WithResolveScope(memCtx, &ResolveScope{Space: spA, OrgID: k.Org.ID, CanViewSensitive: false})
 
@@ -668,51 +556,6 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	recResMem := mustResolve(resolveMemCtx, memP, "fdb://prov-a/tables/record/"+tws.Table.ID+"/"+rec.ID, "")
 	if strings.Contains(recResMem.Summary, "TOPSECRET_999") {
 		t.Fatalf("ACL leak: sensitive field leaked in record resolve summary: %+v", recResMem)
-	}
-	// Projects + Memory + Private ACL denial
-	mustResolve(resolveMemCtx, memP, "fdb://prov-a/projects/project/"+pubProj.ID, "Project Apollo")
-	mustResolve(resolveMemCtx, memP, "fdb://prov-a/projects/memory/"+memItem.ID, "Use PG17")
-	privProjURI, _ := extsdk.ParseURI("fdb://prov-a/projects/project/" + privProj.ID)
-	if _, err := c.Resolvers().Resolve(resolveMemCtx, memP, privProjURI); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden resolving private project for member, got %v", err)
-	}
-	privMemURI, _ := extsdk.ParseURI("fdb://prov-a/projects/memory/" + privMem.ID)
-	if _, err := c.Resolvers().Resolve(resolveMemCtx, memP, privMemURI); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden resolving private memory for member, got %v", err)
-	}
-	// CheckCollabURIProjectAccess on memory URI + write check + non-project URI + invalid URI
-	if err := CheckCollabURIProjectAccess(memCtx, k.Auth, projSvc, "fdb://prov-a/projects/memory/"+privMem.ID, false); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on private memory comment URI, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(memCtx, k.Auth, projSvc, "fdb://prov-a/projects/project/"+pubProj.ID, true); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden for read-only member write check, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(memCtx, k.Auth, projSvc, "fdb://prov-a/vfs/file/a.md", false); err != nil {
-		t.Fatalf("non-project URI should return nil, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(memCtx, k.Auth, projSvc, "invalid-uri", false); err != nil {
-		t.Fatalf("invalid URI should return nil, got %v", err)
-	}
-	if err := CheckProjectIDAccess(ownerCtx, k.Auth, projSvc, uuid.NewString(), false); err != nil {
-		t.Fatalf("missing project ID should return nil, got %v", err)
-	}
-	// Meetings with #t=12000 anchor
-	mRes := mustResolve(resolveOwnerCtx, ownerP, "fdb://prov-a/meetings/meeting/"+meet.ID+"#t=12000", "Quarterly Planning Sync")
-	if mRes.Metadata["t_ms"] != int64(12000) || mRes.Metadata[MetaKeyRouteHint] != "/meetings/"+meet.ID+"?t=12000" {
-		t.Fatalf("meeting anchor resolve mismatch: %+v", mRes)
-	}
-	// Conversations (with project ACL!)
-	mustResolve(resolveOwnerCtx, ownerP, "fdb://prov-a/conversations/conversation/"+conv.ID, "Apollo Strategy Chat")
-	convResolver := &ConversationsResolver{
-		Store:         k.Store,
-		Conversations: convSvc,
-		CheckProjectAccess: func(cCtx context.Context, pid string) error {
-			return CheckProjectIDAccess(cCtx, k.Auth, projSvc, pid, false)
-		},
-	}
-	convURI, _ := extsdk.ParseURI("fdb://prov-a/chat/conversation/" + conv.ID)
-	if _, err := convResolver.ResolveResource(resolveMemCtx, memP, convURI); !errors.Is(err, auth.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden resolving private-project conversation for member, got %v", err)
 	}
 	// Approvals, Workflows, DevStudio, DocumentChunkFallback
 	mustResolve(resolveOwnerCtx, ownerP, "fdb://prov-a/approvals/approval/"+apv.ID, "Approve Deals Import")
@@ -873,15 +716,12 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	q := extsdk.SearchQuery{Query: "test", Limit: 5}
 	emptyScopeCtx := WithSearchScope(ctx, &SearchScope{OrgID: DefaultOrgID})
 
-	// Nil-service & missing-scope guards across all SearchProviders
+	// Nil-service & missing-scope guards across all retained SearchProviders
 	searchProvs := []extsdk.SearchProvider{
 		&ApprovalsSearchProvider{},
 		&CollabCommentsSearchProvider{},
-		&ConversationsSearchProvider{},
 		&DevStudioSearchProvider{},
 		&KBSearchProvider{},
-		&MeetingsSearchProvider{},
-		&ProjectsSearchProvider{},
 		&TablesSearchProvider{},
 		&TableRecordsSearchProvider{},
 		&WorkflowsSearchProvider{},
@@ -898,16 +738,13 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 		}
 	}
 
-	// Nil-service & CanResolve guards across all ResourceResolvers
+	// Nil-service & CanResolve guards across all retained ResourceResolvers
 	uriSample, _ := extsdk.ParseURI("fdb://sp/unknown/thing/1")
 	resolvers := []extsdk.ResourceResolver{
 		&ApprovalsResolver{},
-		&ConversationsResolver{},
 		&DevStudioResolver{},
 		&VFSFileResolver{},
 		&DocumentChunkFallbackResolver{},
-		&MeetingsResolver{},
-		&ProjectsResolver{},
 		&TablesResolver{},
 		&WorkflowsResolver{},
 	}
@@ -928,15 +765,6 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	if err := tables.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
-	if err := projects.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("projects.Migrate: %v", err)
-	}
-	if err := meetings.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("meetings.Migrate: %v", err)
-	}
 	if err := workflows.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("workflows.Migrate: %v", err)
 	}
@@ -950,9 +778,6 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	vfsSvc, _ := kb.NewVFSService(kb.VFSConfig{DataDir: k.DataDir, Pool: k.Pool, BlobStore: k.BlobStore})
 	kbSearch := kb.NewSearchServiceWithIndex(k.Pool, &stubChunkIndex{})
 	tblStore := tables.NewStore(k.Pool)
-	convSvc := conversations.NewService(conversations.NewPGStore(k.Pool), nil, nil, nil)
-	projSvc := projects.NewService(k.Pool, k.EventBus)
-	meetSvc := meetings.NewService(k.Pool, k.EventBus)
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
 	devSvc, _ := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault, ArtifactsDir: k.DataDir})
 	collabSvc := collab.NewService(k.Pool, k.EventBus)
@@ -961,27 +786,24 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	freshRR := extruntime.NewResolverRegistry()
 	RegisterMissingIntoRegistries(freshSR, freshRR, LegacyDeps{
 		CoreDeps: CoreDeps{
-			Auth:          k.Auth,
-			Store:         k.Store,
-			KBVFS:         vfsSvc,
-			KBSearch:      kbSearch,
-			ChunkIndex:    &stubChunkIndex{},
-			Tables:        tblStore,
-			Approvals:     k.Approvals,
-			Conversations: convSvc,
+			Auth:       k.Auth,
+			Store:      k.Store,
+			KBVFS:      vfsSvc,
+			KBSearch:   kbSearch,
+			ChunkIndex: &stubChunkIndex{},
+			Tables:     tblStore,
+			Approvals:  k.Approvals,
 		},
-		Projects:  projSvc,
-		Meetings:  meetSvc,
 		Workflows: wfSvc,
 		DevStudio: devSvc,
 		Collab:    collabSvc,
 	})
-	for _, wantName := range []string{"documents", "tables", "records", "projects", "meetings", "conversations", "approvals", "workflows", "devstudio", "comments"} {
+	for _, wantName := range []string{"documents", "tables", "records", "approvals", "workflows", "devstudio", "comments"} {
 		if !freshSR.Has(wantName) {
 			t.Fatalf("fresh SearchRegistry missing provider %q", wantName)
 		}
 	}
-	for _, wantProv := range []string{"vfs", "tables", "projects", "meetings", "conversations", "workflows", "approvals", "devstudio"} {
+	for _, wantProv := range []string{"vfs", "tables", "workflows", "approvals", "devstudio"} {
 		if !freshRR.HasProvider(wantProv) {
 			t.Fatalf("fresh ResolverRegistry missing provider %q", wantProv)
 		}
@@ -1023,21 +845,6 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	}
 	if _, _, _, err := ResolveCallerSpacePerm(memCtx, k.Auth, spA.ID); !errors.Is(err, auth.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden for outsider member, got %v", err)
-	}
-	if err := CheckProjectAccess(ownerCtx, k.Auth, projSvc, nil, false); !errors.Is(err, projects.ErrNotFound) {
-		t.Fatalf("expected projects.ErrNotFound for nil project, got %v", err)
-	}
-	if err := CheckProjectIDAccess(ownerCtx, k.Auth, nil, "id", false); err != nil {
-		t.Fatalf("nil projSvc CheckProjectIDAccess should be nil, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(ownerCtx, k.Auth, projSvc, "fdb://guard-a/projects/project/"+uuid.NewString(), false); err != nil {
-		t.Fatalf("missing project in CheckCollabURIProjectAccess should be nil, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(ownerCtx, k.Auth, projSvc, "fdb://guard-a/projects/memory/"+uuid.NewString(), false); err != nil {
-		t.Fatalf("missing memory in CheckCollabURIProjectAccess should be nil, got %v", err)
-	}
-	if err := CheckCollabURIProjectAccess(ownerCtx, k.Auth, projSvc, "fdb://guard-a/projects/other/1", false); err != nil {
-		t.Fatalf("unknown project kind should be nil, got %v", err)
 	}
 
 	// MCP helper error branches: mcpToolJSON marshal error, mcpToolErr(nil), nil auth/store fallbacks, bad JSON args

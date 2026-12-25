@@ -381,7 +381,6 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
       "App.tsx",
       "components/ErrorBoundary.tsx",
       "shell/CreateSpaceDialog.tsx",
-      "components/HubView.tsx",
       "components/spaces/SpacesFilePreview.tsx",
     ];
     const rawErrPattern = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;

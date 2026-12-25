@@ -42,7 +42,7 @@ export interface NativeNotificationPayload {
   body: string;
   routePath: string;
   tag: string;
-  category: "approval" | "meeting" | "agent";
+  category: "approval" | "meeting";
 }
 
 export type ResolvedUriAction =
@@ -301,28 +301,6 @@ export function buildMeetingReadySseNotification(
     routePath: "/meetings",
     tag: `meeting-ready-${meetingTitle || "latest"}`,
     category: "meeting",
-  };
-}
-
-export function buildAgentCompletedSseNotification(
-  rawData: string,
-  locale: string,
-): NativeNotificationPayload {
-  let summary = "";
-  try {
-    const parsed = JSON.parse(rawData || "{}") as { title?: string; summary?: string };
-    summary = (parsed.title || parsed.summary || "").trim();
-  } catch {
-    // Ignore malformed SSE payload.
-  }
-  const isZh = locale.toLowerCase().startsWith("zh");
-  return {
-    title: isZh ? "FDBase · AI 员工任务已完成" : "FDBase · AI Agent Task Done",
-    body:
-      summary || (isZh ? "后台任务已执行完毕，点击查看结果" : "Background agent task completed"),
-    routePath: "/hub",
-    tag: `agent-done-${summary || "latest"}`,
-    category: "agent",
   };
 }
 

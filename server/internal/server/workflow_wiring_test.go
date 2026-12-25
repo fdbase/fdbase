@@ -15,11 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -113,7 +114,7 @@ func setupIsolatedWorkflowPG(t *testing.T) (*pgxpool.Pool, string, string, strin
 func buildTestRealWorkflowExecutor(
 	approvalSvc *approvals.Service,
 	tablesStore *tables.Store,
-	convSvc *conversations.Service,
+	agentSvc *agent.Service,
 	eventBus drivers.EventBus,
 ) workflows.ActionExecutor {
 	return workflows.ActionExecutorFuncs{
@@ -224,32 +225,24 @@ func buildTestRealWorkflowExecutor(
 			if err := json.Unmarshal(stepCfg, &cfg); err != nil {
 				return nil, err
 			}
-			conv, err := convSvc.CreateConversation(pCtx, conversations.CreateConversationInput{
-				OrgID:        sc.OrgID,
-				SpaceID:      sc.SpaceID,
-				SpaceSlug:    sc.SpaceSlug,
-				Origin:       conversations.OriginNative,
-				SourceDriver: conversations.SourceDriverFDBase,
-				Title:        cfg.Title,
-				Kind:         conversations.KindDM,
-				Mode:         conversations.ModeDirect,
+			res, err := agentSvc.CreateRun(pCtx, agent.StartRunInput{
+				OrgID:             sc.OrgID,
+				SpaceID:           sc.SpaceID,
+				SpaceSlug:         sc.SpaceSlug,
+				ConversationTitle: cfg.Title,
+				Prompt:            cfg.Prompt,
+				Actor:             contracts.Actor{OrgID: sc.OrgID, DisplayName: "Workflow " + sc.WorkflowName},
+				Mode:              agent.RunModeExecute,
+				Wait:              true,
 			})
 			if err != nil {
 				return nil, err
 			}
-			sendRes, err := convSvc.SendUserMessage(pCtx, conversations.Actor{
-				OrgID:       sc.OrgID,
-				DisplayName: "Workflow " + sc.WorkflowName,
-			}, conv.ID, cfg.Prompt, conversations.RunModeExecute)
-			if err != nil {
-				return nil, err
-			}
 			out, _ := json.Marshal(map[string]any{
-				"conversation_id": conv.ID,
-				"agent_run_id":    sendRes.Run.ID,
-				"message_seq":     sendRes.UserMessage.Seq,
-				"status":          sendRes.Run.Status,
-				"mode":            "kernel",
+				"agent_run_id":     res.Run.ID,
+				"assistant_output": res.Output,
+				"status":           res.Run.Status,
+				"mode":             "kernel",
 			})
 			return out, nil
 		},
@@ -268,16 +261,21 @@ func TestWorkflowRealKernelWiring(t *testing.T) {
 	approvalSvc := approvals.NewService(pool, eventBus)
 	tablesStore := tables.NewStoreWithPools(pool, pool, tables.WithEventBus(eventBus))
 	memAdmission := platformmem.NewAdmission(platformmem.Config{HostMemoryMB: 4096})
-	convRunner := conversations.RunnerFunc(func(_ context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
+	agentRunner := agent.RunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.RunEvent)) (agent.RunResult, error) {
 		reply := "Workflow agent acknowledged: " + req.UserMessage.ContentMD
-		emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: reply})
-		return conversations.RunResult{ContentMD: reply}, nil
+		emit(agent.RunEvent{Type: agent.RunEventTextDelta, Delta: reply})
+		return agent.RunResult{ContentMD: reply}, nil
 	})
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memAdmission, convRunner)
+	headlessSvc := agent.NewService(
+		agent.NewPGStore(pool),
+		memAdmission,
+		agentRunner,
+		agent.WithEventBus(eventBus),
+	)
 	t.Cleanup(func() {
 		cCtx, cCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cCancel()
-		_ = convSvc.Close(cCtx)
+		_ = headlessSvc.Close(cCtx)
 	})
 
 	// Seed a real multi-dimensional table in PG17 for the table_upsert step.
@@ -307,7 +305,7 @@ func TestWorkflowRealKernelWiring(t *testing.T) {
 	}
 	t.Cleanup(sub.Unsubscribe)
 
-	wfExec := buildTestRealWorkflowExecutor(approvalSvc, tablesStore, convSvc, eventBus)
+	wfExec := buildTestRealWorkflowExecutor(approvalSvc, tablesStore, headlessSvc, eventBus)
 	wfMod := workflows.NewModule(pool, wfExec, eventBus)
 	if err := wfMod.Init(ctx, nil); err != nil {
 		t.Fatalf("wfMod.Init failed: %v", err)
@@ -507,14 +505,13 @@ func TestWorkflowRealKernelWiring(t *testing.T) {
 		t.Fatalf("expected agentWF succeeded with 1 node, got status=%q error=%q", agentRunRes.Status, agentRunRes.Error)
 	}
 	var agentOut struct {
-		ConversationID string `json:"conversation_id"`
-		AgentRunID     string `json:"agent_run_id"`
-		Mode           string `json:"mode"`
+		AgentRunID string `json:"agent_run_id"`
+		Mode       string `json:"mode"`
 	}
 	if err := json.Unmarshal(agentRunRes.Nodes[0].OutputJSON, &agentOut); err != nil {
 		t.Fatalf("unmarshal agent_prompt output: %v", err)
 	}
-	if agentOut.Mode != "kernel" || agentOut.ConversationID == "" || agentOut.AgentRunID == "" {
+	if agentOut.Mode != "kernel" || agentOut.AgentRunID == "" {
 		t.Fatalf("unexpected agent_prompt kernel output: %+v", agentOut)
 	}
 	var runExists bool

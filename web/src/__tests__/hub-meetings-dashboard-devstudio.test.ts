@@ -50,19 +50,6 @@ import {
   validateMcpDraft,
   validateSkillDraft,
 } from "../components/dev-studio/skills-mcp-helpers.ts";
-import type { ChatListItem, HubMessageView } from "../components/hub/hub-types.ts";
-import {
-  buildHubModelOptions,
-  buildProfileModelAliasOptions,
-  classifyHubSlashCommand,
-  filterAndSortHubChatList,
-  filterHubThreadMessages,
-  findLastEditableUserMessage,
-  resolveActiveModelValue,
-  resolveHubEmployeeProfileSelection,
-  resolveHubInspectorTargetKey,
-  resolveProviderBrandKey,
-} from "../components/hub/hub-view-helpers.ts";
 import {
   buildMeetingChapterMarkers,
   buildMeetingEnhanceOptions,
@@ -85,53 +72,15 @@ import {
 } from "../components/meetings/meeting-view-helpers.ts";
 import type { DashboardWidgetItem } from "../lib/api-ops.ts";
 import type {
-  AgentProfile,
   DeployLogEntry,
   DevAppItem,
   DualLedgerResponse,
   MeetingItem,
-  ModelAlias,
-  ModelProvider,
   SkillItem,
 } from "../types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, "..");
-
-const HUB_MODEL_LABELS = {
-  defaultRoute: "Default Route",
-  routeSlots: "Route Slots",
-  defaultBadge: "Default",
-  localBadge: "Local",
-  smartRouting: "Smart Routing",
-  demoMode: "Demo",
-};
-
-function makeChatItem(overrides: Partial<ChatListItem>): ChatListItem {
-  return {
-    id: "chat-1",
-    backend: "conversations",
-    spaceSlug: "sales",
-    title: "Q3 Pricing Review",
-    mode: "execute",
-    status: "idle",
-    lastSeq: 1,
-    sourceKind: "internal",
-    isRoom: false,
-    ...overrides,
-  };
-}
-
-function makeHubMessage(overrides: Partial<HubMessageView>): HubMessageView {
-  return {
-    id: "msg-1",
-    role: "user",
-    content: "Hello",
-    status: "done",
-    created_at: "2026-12-24T00:00:00Z",
-    ...overrides,
-  };
-}
 
 function makeMeeting(overrides: Partial<MeetingItem>): MeetingItem {
   return {
@@ -212,338 +161,6 @@ function makeDevApp(overrides: Partial<DevAppItem>): DevAppItem {
     ...overrides,
   };
 }
-
-describe("HubView pure helpers (hub-view-helpers.ts)", () => {
-  it("builds deduplicated model options from aliases and enabled providers, with demo fallback", () => {
-    const aliases: ModelAlias[] = [
-      {
-        alias: "default",
-        provider_id: "prov-anthropic",
-        upstream_model: "claude-sonnet-4",
-        provider_name: "Anthropic",
-        provider_slug: "anthropic",
-      },
-      {
-        alias: "fast",
-        provider_id: "prov-google",
-        upstream_model: "gemini-2.5-flash",
-        provider_name: "Google",
-        provider_slug: "google",
-      },
-      {
-        alias: " default ",
-        provider_id: "prov-dup",
-        upstream_model: "duplicate-should-skip",
-        provider_name: "Dup",
-      },
-      {
-        alias: "   ",
-        provider_id: "prov-empty",
-        upstream_model: "empty-should-skip",
-      },
-    ];
-    const providers: ModelProvider[] = [
-      {
-        id: "p1",
-        slug: "ollama",
-        name: "Ollama Local",
-        protocol: "openai",
-        base_url: "http://127.0.0.1:11434/v1",
-        pricing_currency: "USD",
-        enabled: true,
-        is_local: true,
-        discovered_models: [
-          { id: "qwen3-32b", name: "Qwen3 32B", context_window: 131072 },
-          { id: "qwen3-32b", name: "Duplicate Local", context_window: 32768 },
-          { id: "  ", name: "Blank ID" },
-        ],
-      },
-      {
-        id: "p2",
-        slug: "disabled-vendor",
-        name: "Disabled Vendor",
-        protocol: "openai",
-        base_url: "https://disabled.example/v1",
-        pricing_currency: "USD",
-        enabled: false,
-        is_local: false,
-        discovered_models: [{ id: "hidden-model", name: "Hidden" }],
-      },
-    ];
-
-    const opts = buildHubModelOptions({
-      gatewayAliases: aliases,
-      gatewayProviders: providers,
-      engine: "gateway",
-      demoMode: false,
-      labels: HUB_MODEL_LABELS,
-    });
-
-    assert.equal(opts.length, 3);
-    assert.deepEqual(
-      opts.map((o) => o.value),
-      ["default", "fast", "ollama/qwen3-32b"],
-    );
-    assert.equal(opts[0]?.label, "claude-sonnet-4");
-    assert.equal(opts[0]?.badge, "Default");
-    assert.equal(opts[0]?.description, "Anthropic");
-    assert.equal(opts[1]?.label, "fast");
-    assert.equal(opts[1]?.description, "gemini-2.5-flash");
-    assert.equal(opts[2]?.contextWindow, "131K");
-    assert.equal(opts[2]?.badge, "Local");
-
-    const fallbackOpts = buildHubModelOptions({
-      gatewayAliases: [],
-      gatewayProviders: [],
-      engine: "pi_rpc",
-      demoMode: true,
-      labels: HUB_MODEL_LABELS,
-    });
-    assert.equal(fallbackOpts.length, 1);
-    assert.equal(fallbackOpts[0]?.value, "default");
-    assert.equal(fallbackOpts[0]?.provider, "pi_rpc");
-    assert.equal(fallbackOpts[0]?.badge, "Demo");
-
-    assert.equal(resolveActiveModelValue(opts, "fast"), "fast");
-    assert.equal(resolveActiveModelValue(opts, "nonexistent"), "default");
-    assert.equal(resolveActiveModelValue([], "anything"), "default");
-  });
-
-  it("resolves provider brand keys and merges custom profile model alias cleanly", () => {
-    const knownLogos = new Set(["anthropic", "ollama", "openai"]);
-    const hasLogo = (c: string) => knownLogos.has(c.toLowerCase());
-
-    assert.equal(
-      resolveProviderBrandKey({
-        activeModelValue: "ollama/qwen3-32b",
-        activeModelOption: { value: "ollama/qwen3-32b", label: "Qwen3", provider: "Local" },
-        engine: "gateway",
-        hasLogo,
-      }),
-      "ollama",
-    );
-    assert.equal(
-      resolveProviderBrandKey({
-        activeModelValue: "default",
-        activeModelOption: { value: "default", label: "Sonnet", provider: "Anthropic" },
-        engine: "gateway",
-        hasLogo,
-      }),
-      "Anthropic",
-    );
-    assert.equal(
-      resolveProviderBrandKey({
-        activeModelValue: "custom/model",
-        activeModelOption: { value: "custom/model", label: "Custom" },
-        engine: "gateway",
-        hasLogo,
-      }),
-      "custom",
-    );
-
-    const aliasOpts = buildProfileModelAliasOptions(
-      [{ value: "default", label: "Default", provider: "Anthropic" }],
-      "reasoning-pro",
-    );
-    assert.deepEqual(
-      aliasOpts.map((o) => o.value),
-      ["reasoning-pro", "default"],
-    );
-
-    const noDupOpts = buildProfileModelAliasOptions(
-      [{ value: "default", label: "Default", provider: "Anthropic" }],
-      "default",
-    );
-    assert.equal(noDupOpts.length, 1);
-  });
-
-  it("filters, sorts pinned-first chat lists and searches thread messages preserving original indices", () => {
-    const list: ChatListItem[] = [
-      makeChatItem({ id: "c1", title: "Alpha Sales", sourceKind: "internal", pinned: false }),
-      makeChatItem({ id: "c2", title: "WeChat Import", sourceKind: "import", pinned: true }),
-      makeChatItem({ id: "c3", title: "Slack Channel", sourceKind: "channel", pinned: true }),
-      makeChatItem({ id: "c4", title: "Alpha Support", sourceKind: "channel", pinned: false }),
-    ];
-
-    const allRes = filterAndSortHubChatList(list, "all", "");
-    assert.deepEqual(
-      allRes.pinned.map((c) => c.id),
-      ["c2", "c3"],
-    );
-    assert.deepEqual(
-      allRes.recent.map((c) => c.id),
-      ["c1", "c4"],
-    );
-    assert.deepEqual(
-      allRes.all.map((c) => c.id),
-      ["c2", "c3", "c1", "c4"],
-    );
-
-    const channelAlpha = filterAndSortHubChatList(list, "channel", " alpha ");
-    assert.deepEqual(
-      channelAlpha.all.map((c) => c.id),
-      ["c4"],
-    );
-    assert.equal(channelAlpha.pinned.length, 0);
-
-    const msgs: HubMessageView[] = [
-      makeHubMessage({ id: "m0", role: "user", content: "Check margin floor" }),
-      makeHubMessage({
-        id: "m1",
-        role: "assistant",
-        content: "Approved.",
-        thinking: "Checking Q3 pricing sheet",
-        sender_name: "Finance Bot",
-      }),
-      makeHubMessage({ id: "m2", role: "user", content: "Thanks!" }),
-    ];
-
-    assert.equal(filterHubThreadMessages(msgs, "").length, 3);
-    const thinkingHits = filterHubThreadMessages(msgs, "PRICING");
-    assert.equal(thinkingHits.length, 1);
-    assert.equal(thinkingHits[0]?.idx, 1);
-    assert.equal(filterHubThreadMessages(msgs, "finance bot")[0]?.msg.id, "m1");
-    assert.equal(findLastEditableUserMessage(msgs), "Thanks!");
-    assert.equal(
-      findLastEditableUserMessage([
-        makeHubMessage({ id: "u1", role: "user", content: "First" }),
-        makeHubMessage({ id: "u2", role: "user", content: "   " }),
-      ]),
-      "First",
-    );
-    assert.equal(
-      findLastEditableUserMessage([makeHubMessage({ id: "a1", role: "assistant", content: "Hi" })]),
-      null,
-    );
-  });
-
-  it("classifies slash commands, inspector keys, and employee profile selection accurately", () => {
-    assert.deepEqual(classifyHubSlashCommand({ id: "deep_plan", command: "deep_plan" }), {
-      kind: "mode",
-      mode: "deep_plan",
-    });
-    assert.deepEqual(classifyHubSlashCommand({ id: "action:new", command: "new" }), {
-      kind: "new",
-    });
-    assert.deepEqual(classifyHubSlashCommand({ id: "action:compact", command: "compact" }), {
-      kind: "compact",
-    });
-    assert.deepEqual(classifyHubSlashCommand({ id: "action:export", command: "export" }), {
-      kind: "export",
-    });
-    assert.deepEqual(classifyHubSlashCommand({ id: "action:room", command: "room" }), {
-      kind: "room",
-    });
-    assert.deepEqual(
-      classifyHubSlashCommand({ id: "skill:invoice-check", command: "invoice-check" }),
-      { kind: "skill", slug: "invoice-check" },
-    );
-    assert.deepEqual(classifyHubSlashCommand({ id: "unknown", command: "foo" }), { kind: "noop" });
-
-    assert.equal(
-      resolveHubInspectorTargetKey({
-        kind: "artifact",
-        payload: { kind: "svg", title: "Chart.svg", lang: "svg", code: "<svg/>" },
-      }),
-      "art:Chart.svg",
-    );
-    assert.equal(
-      resolveHubInspectorTargetKey({
-        kind: "diff",
-        payload: { filename: "quote.json", oldCode: "a", newCode: "b" },
-      }),
-      "diff:quote.json",
-    );
-    assert.equal(
-      resolveHubInspectorTargetKey({
-        kind: "export",
-        title: "Export",
-        filename: "chat.md",
-        markdown: "# hi",
-      }),
-      "exp:chat.md",
-    );
-    assert.equal(
-      resolveHubInspectorTargetKey({
-        kind: "source",
-        spaceSlug: "sales",
-        source: {
-          id: "fdb://sales/file/a.md",
-          index: 1,
-          title: "a.md",
-          domain: "sales/file",
-          url: "fdb://sales/file/a.md",
-          excerpt: "",
-        },
-      }),
-      "src:fdb://sales/file/a.md",
-    );
-
-    const profiles: AgentProfile[] = [
-      {
-        id: "prof-1",
-        slug: "cfo",
-        name: "CFO",
-        kind: "internal",
-        model_alias: "reasoning",
-        default_policy: { approval_mode: "confirm_all" },
-      },
-      {
-        id: "prof-2",
-        slug: "ops",
-        name: "Ops",
-        kind: "internal",
-        model_alias: "fast",
-        default_policy: { approval_mode: "invalid_mode" as unknown as "auto" },
-      },
-    ];
-
-    assert.deepEqual(
-      resolveHubEmployeeProfileSelection({
-        nextId: "__default__",
-        agentProfiles: profiles,
-        modelExplicitlySelected: false,
-      }),
-      { resolvedProfileId: "" },
-    );
-    assert.deepEqual(
-      resolveHubEmployeeProfileSelection({
-        nextId: "prof-1",
-        agentProfiles: profiles,
-        modelExplicitlySelected: false,
-      }),
-      {
-        resolvedProfileId: "prof-1",
-        nextModelAlias: "reasoning",
-        nextApprovalMode: "confirm_all",
-      },
-    );
-    // Respects explicit user model choice
-    assert.deepEqual(
-      resolveHubEmployeeProfileSelection({
-        nextId: "prof-1",
-        agentProfiles: profiles,
-        modelExplicitlySelected: true,
-      }),
-      {
-        resolvedProfileId: "prof-1",
-        nextApprovalMode: "confirm_all",
-      },
-    );
-    // Ignores unknown approval policy values
-    assert.deepEqual(
-      resolveHubEmployeeProfileSelection({
-        nextId: "prof-2",
-        agentProfiles: profiles,
-        modelExplicitlySelected: false,
-      }),
-      {
-        resolvedProfileId: "prof-2",
-        nextModelAlias: "fast",
-      },
-    );
-  });
-});
 
 describe("MeetingsView & MeetingModals pure helpers (meeting-view-helpers.ts)", () => {
   it("classifies processing states, source keys, status tones, and parses audio/route hints", () => {
@@ -1256,8 +873,6 @@ describe("DevStudioL2L3Drawer pure helpers (devstudio-l2l3-helpers.ts)", () => {
 
 describe("Decomposition LOC ceilings & static compliance guardrails", () => {
   const modifiedAndCreatedTsx = [
-    "components/HubView.tsx",
-    "components/hub/HubThreadView.tsx",
     "components/MeetingsView.tsx",
     "components/meetings/MeetingListRail.tsx",
     "components/meetings/MeetingWorkbenchHeader.tsx",
@@ -1275,9 +890,6 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
   ];
 
   const modifiedAndCreatedTs = [
-    "components/hub/hub-view-helpers.ts",
-    "components/hub/useHubCatalogAndOptions.ts",
-    "components/hub/useHubConversationActions.ts",
     "components/meetings/meeting-view-helpers.ts",
     "components/meetings/useMeetingMutations.ts",
     "components/dashboard/dashboard-utils.ts",
@@ -1317,19 +929,12 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
     }
   });
 
-  it("preserves CollabDrawer delegation and HubView useShellCapabilities guard", () => {
-    for (const rel of ["components/HubView.tsx", "components/MeetingsView.tsx"]) {
-      const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
-      assert.equal(
-        /<(?:Lazy)?CollabDrawer\b|import\(["'](?:\.\/|@\/components\/)CollabDrawer["']\)/.test(src),
-        false,
-        `${rel} must not mount CollabDrawer directly`,
-      );
-    }
-    const hubSrc = fs.readFileSync(path.join(SRC_DIR, "components/HubView.tsx"), "utf8");
-    assert.ok(
-      hubSrc.includes("useShellCapabilities"),
-      "HubView.tsx must call useShellCapabilities",
+  it("preserves CollabDrawer delegation in MeetingsView", () => {
+    const src = fs.readFileSync(path.join(SRC_DIR, "components/MeetingsView.tsx"), "utf8");
+    assert.equal(
+      /<(?:Lazy)?CollabDrawer\b|import\(["'](?:\.\/|@\/components\/)CollabDrawer["']\)/.test(src),
+      false,
+      "MeetingsView.tsx must not mount CollabDrawer directly",
     );
   });
 });

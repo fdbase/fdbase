@@ -586,101 +586,23 @@ func TestLayer3_Bricks_RealBinary_E2E(t *testing.T) {
 			t.Fatalf("GET meeting did not persist canonical URIs: status=%d body=%s", status, string(getMtgRaw))
 		}
 
-		// 4. Projects Context Pack (Zero Cross-Brick SQL): create project, link VFS file & meeting, approve memory, assemble Context Pack via SPI bridges.
-		status, projRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/spaces/"+spaceSlug+"/projects", h.ownerPAT,
-			map[string]any{
-				"slug":       "q4-pricing-launch",
-				"name":       "Q4 Pricing Launch",
-				"brief_md":   "Coordinate Q4 Acme Widget pricing rollout and FOB margin floor.",
-				"visibility": "space",
-			},
-		)
-		if status != http.StatusCreated {
-			t.Fatalf("create project expected 201, got %d: %s", status, string(projRaw))
-		}
-		var proj struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(projRaw, &proj); err != nil || proj.ID == "" {
-			t.Fatalf("decode project: %v (%s)", err, string(projRaw))
-		}
-
-		vfsFileURI := "fdb://" + spaceSlug + "/vfs/file/docs/pricing-spec.md"
-		for _, targetURI := range []string{vfsFileURI, wantMeetingURI} {
-			st, lRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-				h.baseURL+"/api/v1/projects/"+proj.ID+"/links", h.ownerPAT,
-				map[string]any{
-					"target_uri": targetURI,
-					"relation":   "source",
-					"pinned":     true,
-					"weight":     1.5,
-				},
-			)
-			if st != http.StatusCreated {
-				t.Fatalf("link %s to project expected 201, got %d: %s", targetURI, st, string(lRaw))
+		// 4. ADR-0006 Stage 3A physical excision verification: excised office/cloud-drive routes MUST 404,
+		// while core agent_runs kernel API remains live.
+		for _, excisedURL := range []string{
+			h.baseURL + "/api/v1/spaces/" + spaceSlug + "/projects",
+			h.baseURL + "/api/v1/spaces/" + localSlug + "/calendars",
+			h.baseURL + "/api/v1/conversations",
+			h.baseURL + "/api/v1/agent-profiles",
+		} {
+			st, _ := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, excisedURL, h.ownerPAT, nil)
+			if st != http.StatusNotFound {
+				t.Fatalf("Stage 3A excised route %s expected 404, got %d", excisedURL, st)
 			}
 		}
-
-		status, memRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/projects/"+proj.ID+"/memories", h.ownerPAT,
-			map[string]any{
-				"kind":       "decision",
-				"title":      "Lock Acme Widget Floor Margin",
-				"content_md": "All Q4 quotes must maintain at least 30% gross margin.",
-				"authority":  "human",
-			},
-		)
-		if status != http.StatusCreated {
-			t.Fatalf("propose memory expected 201, got %d: %s", status, string(memRaw))
-		}
-		var mem struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(memRaw, &mem); err != nil || mem.ID == "" {
-			t.Fatalf("decode memory: %v (%s)", err, string(memRaw))
-		}
-		// Human reviewer cookie gate: Bearer token must be rejected 403; session cookie approves 200.
-		bearerApvStatus, _ := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/projects/"+proj.ID+"/memories/"+mem.ID+"/approve", h.ownerPAT, nil)
-		if bearerApvStatus != http.StatusForbidden {
-			t.Fatalf("approve memory with Bearer PAT expected 403, got %d", bearerApvStatus)
-		}
-		cookieApvStatus, cookieApvRaw := h.doCookieJSON(t, ctx, http.MethodPost,
-			"/api/v1/projects/"+proj.ID+"/memories/"+mem.ID+"/approve", nil)
-		if cookieApvStatus != http.StatusOK || !strings.Contains(string(cookieApvRaw), `"active"`) {
-			t.Fatalf("approve memory via human cookie expected 200 active, got %d: %s", cookieApvStatus, string(cookieApvRaw))
-		}
-
-		status, packRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/projects/"+proj.ID+"/context/pack", h.ownerPAT,
-			map[string]any{
-				"query":         "Acme Widget pricing margin",
-				"budget_tokens": 4000,
-				"l1_invariants": []string{"Enforce Space ACL on all context slices."},
-			},
-		)
-		if status != http.StatusOK {
-			t.Fatalf("POST context/pack expected 200, got %d: %s", status, string(packRaw))
-		}
-		var packOut struct {
-			Manifest struct {
-				PackHash string `json:"pack_hash"`
-			} `json:"manifest"`
-			Sections []struct {
-				Name  string `json:"name"`
-				Items []any  `json:"items"`
-			} `json:"sections"`
-		}
-		if err := json.Unmarshal(packRaw, &packOut); err != nil || packOut.Manifest.PackHash == "" || len(packOut.Sections) != 7 {
-			t.Fatalf("expected 7-section Context Pack with pack_hash, err=%v raw=%s", err, string(packRaw))
-		}
-		secItems := make(map[string]int, len(packOut.Sections))
-		for _, s := range packOut.Sections {
-			secItems[s.Name] = len(s.Items)
-		}
-		if secItems["brief"] == 0 || secItems["decisions"] == 0 || secItems["sources"] == 0 {
-			t.Fatalf("expected brief, decisions, and sources sections populated via L2 SPI bridges, got counts=%+v raw=%s", secItems, string(packRaw))
+		runsStatus, runsRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet,
+			h.baseURL+"/api/v1/agent/runs", h.ownerPAT, nil)
+		if runsStatus != http.StatusOK {
+			t.Fatalf("core GET /api/v1/agent/runs expected 200, got %d: %s", runsStatus, string(runsRaw))
 		}
 
 		// 5. Workflows: create workflow DAG, list, and inspect via dry-run.
@@ -720,85 +642,7 @@ func TestLayer3_Bricks_RealBinary_E2E(t *testing.T) {
 			t.Fatalf("workflow dry-run expected 200 is_dry_run=true, got %d: %s", status, string(dryRunRaw))
 		}
 
-		// 6. Conversations + AgentRooms: create profile, enforce local_only isolation, create conversation, post message, verify persistence & promote-kb.
-		status, profRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/agent-profiles", h.ownerPAT,
-			map[string]any{
-				"space_slug": spaceSlug,
-				"slug":       "pricing-analyst",
-				"name":       "Pricing Analyst",
-				"kind":       "internal",
-				"persona_md": "Analyze Q4 widget pricing quotes.",
-			},
-		)
-		if status != http.StatusCreated {
-			t.Fatalf("create agent profile expected 201, got %d: %s", status, string(profRaw))
-		}
-
-		// Local-only space isolation: external_acp profile MUST be rejected with 403.
-		isoStatus, isoRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/agent-profiles", h.ownerPAT,
-			map[string]any{
-				"space_slug": localSlug,
-				"slug":       "blocked-cloud-agent",
-				"name":       "Blocked Cloud Agent",
-				"kind":       "external_acp",
-			},
-		)
-		if isoStatus != http.StatusForbidden {
-			t.Fatalf("local_only space external_acp profile expected 403 isolation, got %d: %s", isoStatus, string(isoRaw))
-		}
-
-		status, convRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/conversations", h.ownerPAT,
-			map[string]any{
-				"space_slug": spaceSlug,
-				"project_id": proj.ID,
-				"title":      "Q4 Pricing Room",
-				"kind":       "group",
-				"mode":       "direct",
-			},
-		)
-		if status != http.StatusCreated {
-			t.Fatalf("create conversation expected 201, got %d: %s", status, string(convRaw))
-		}
-		var conv struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(convRaw, &conv); err != nil || conv.ID == "" {
-			t.Fatalf("decode conversation: %v (%s)", err, string(convRaw))
-		}
-
-		msgText := "Summarize Q4 Acme Widget pricing decision for board review."
-		status, sendRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/conversations/"+conv.ID+"/messages", h.ownerPAT,
-			map[string]any{"content": msgText, "mode": "execute"},
-		)
-		if status != http.StatusAccepted && status != http.StatusOK && status != http.StatusCreated {
-			t.Fatalf("POST conversation message expected 202/200/201, got %d: %s", status, string(sendRaw))
-		}
-
-		status, msgsRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet,
-			h.baseURL+"/api/v1/conversations/"+conv.ID+"/messages", h.ownerPAT, nil)
-		if status != http.StatusOK || !strings.Contains(string(msgsRaw), msgText) {
-			t.Fatalf("GET conversation messages expected persisted user message, got %d: %s", status, string(msgsRaw))
-		}
-
-		status, promoRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/conversations/"+conv.ID+"/promote-kb", h.ownerPAT,
-			map[string]any{"seq": 1},
-		)
-		if status != http.StatusOK || !strings.Contains(string(promoRaw), `"count":1`) {
-			t.Fatalf("POST promote-kb expected 200 count=1, got %d: %s", status, string(promoRaw))
-		}
-
-		status, stopRoomRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/conversations/"+conv.ID+"/room-stop", h.ownerPAT, nil)
-		if status != http.StatusOK || !strings.Contains(string(stopRoomRaw), `"all_stopped":true`) {
-			t.Fatalf("POST room-stop expected 200 all_stopped=true, got %d: %s", status, string(stopRoomRaw))
-		}
-
-		// 7. Health & Conformance: /healthz & /readyz remain 200 OK after all multi-brick operations, and clean shutdown exits 0.
+		// 6. Health & Conformance: /healthz & /readyz remain 200 OK after all multi-brick operations, and clean shutdown exits 0.
 		hz, _ := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/healthz", "", nil)
 		rz, _ := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/readyz", "", nil)
 		if hz != http.StatusOK || rz != http.StatusOK {

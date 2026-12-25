@@ -1,6 +1,5 @@
-import { cloudassetsApi, type AssetConflictResolution } from "../api/cloudassets.ts";
+import { kbApi } from "../api/kb.ts";
 import { meetingsApi } from "../api/meetings.ts";
-import { projectsApi } from "../api/projects.ts";
 import { tablesApi } from "../api/tables.ts";
 import { apiKb } from "./api-kb.ts";
 import { apiOps } from "./api-ops.ts";
@@ -55,8 +54,6 @@ export interface TrashedFileItem {
   deleted_at?: string;
   updated_at?: string;
 }
-
-export { cloudassetsApi, type AssetConflictResolution };
 
 export interface GitFileBlob {
   repo_id: string;
@@ -466,15 +463,6 @@ export interface MeetingRecipeRunResult {
   target_table_id?: string;
 }
 
-export interface ProjectMemberItem {
-  project_id: string;
-  user_id: string;
-  role: string;
-  added_by?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
 export interface OrgUserSummary {
   id: string;
   username: string;
@@ -540,7 +528,7 @@ export const apiData = {
     return apiKb.reindexFile<{ queued?: boolean; indexed?: boolean }>(spaceSlug, { path });
   },
 
-  // --- GitKB & CloudAssets Extended ---
+  // --- GitKB Extended ---
   async listGitSyncRuns(repoId: string): Promise<GitSyncRun[]> {
     const res = await requestJSON<{ items?: GitSyncRun[] | null } | GitSyncRun[]>(
       `/api/v1/git-repos/${encodeURIComponent(repoId)}/sync-runs`,
@@ -555,10 +543,6 @@ export const apiData = {
       `/api/v1/git-repos/${encodeURIComponent(repoId)}/blob?${qs.toString()}`,
     );
   },
-
-  deleteAssetStore: cloudassetsApi.deleteAssetStore,
-  listAssetSyncRuns: cloudassetsApi.listAssetSyncRuns,
-  resolveAssetConflict: cloudassetsApi.resolveAssetConflict,
 
   // --- Tables Extended ---
   updateTable(tableId: string, patch: TableUpdateInput): Promise<TableSummary> {
@@ -1001,26 +985,6 @@ export const apiData = {
     );
   },
 
-  // --- Projects Extended ---
-  deleteProject(projectId: string): Promise<void> {
-    return projectsApi.deleteProject(projectId);
-  },
-
-  listProjectMembers(projectId: string): Promise<ProjectMemberItem[]> {
-    return projectsApi.listProjectMembers(projectId) as Promise<ProjectMemberItem[]>;
-  },
-
-  addProjectMember(
-    projectId: string,
-    input: { user_id: string; role: string },
-  ): Promise<ProjectMemberItem> {
-    return projectsApi.upsertProjectMember(projectId, input) as Promise<ProjectMemberItem>;
-  },
-
-  removeProjectMember(projectId: string, userId: string): Promise<void> {
-    return projectsApi.removeProjectMember(projectId, userId);
-  },
-
   listOrgUsers(): Promise<OrgUserSummary[]> {
     return apiOps.listUsers() as Promise<OrgUserSummary[]>;
   },
@@ -1158,7 +1122,7 @@ export const apiData = {
   },
 
   updateComment(commentId: string, body: string): Promise<CommentItem> {
-    return projectsApi.patchComment(commentId, { body });
+    return kbApi.patchComment(commentId, { body });
   },
 
   deleteComment(commentId: string): Promise<void> {

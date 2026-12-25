@@ -31,7 +31,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/server"
@@ -189,13 +188,6 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 	tablesStore := tables.NewStore(pool, tables.WithEventBus(bus))
 
 	reg := registry.New()
-	projMod := projects.NewModule(pool, bus)
-	if err := projMod.Init(ctx, nil); err != nil {
-		t.Fatalf("projMod.Init: %v", err)
-	}
-	_ = reg.Register(projMod)
-	_ = projMod.Start(ctx)
-	t.Cleanup(func() { _ = projMod.Stop(context.Background()) })
 
 	audioDeleter := func(dCtx context.Context, spaceID, audioFileID string) error {
 		var spSlug, relPath string
@@ -228,7 +220,6 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 		KBVFS:       kbVFS,
 		KBSearch:    kbSearch,
 		Tables:      tablesStore,
-		Projects:    projMod.Service(),
 		Meetings:    meetingsSvc,
 		ExtRegistry: reg,
 	})
@@ -756,18 +747,6 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 		tableID = createdTable.ID
 	}
 
-	resp, raw = doJSON(http.MethodPost, "/api/v1/spaces/"+spaceSlug+"/projects", map[string]any{
-		"name":       "星河 Q3 发布项目",
-		"visibility": "space",
-	}, sessionCookie)
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		t.Fatalf("Stage 9: create target project failed: %d %s", resp.StatusCode, string(raw))
-	}
-	var createdProj struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &createdProj)
-
 	// Push action item to table & verify persisted record.
 	resp, raw = doJSON(http.MethodPost, "/api/v1/meetings/"+mainMtg.ID+"/action-items/"+newActionID+"/push", map[string]any{
 		"target_kind": "table",
@@ -775,15 +754,6 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 	}, sessionCookie)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"record_id"`) {
 		t.Fatalf("Stage 9: push action item to table failed: %d %s", resp.StatusCode, string(raw))
-	}
-
-	// Push action item to project & verify ProjectLink created.
-	resp, raw = doJSON(http.MethodPost, "/api/v1/meetings/"+mainMtg.ID+"/action-items/"+newActionID+"/push", map[string]any{
-		"target_kind": "project",
-		"target_id":   createdProj.ID,
-	}, sessionCookie)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"link_id"`) {
-		t.Fatalf("Stage 9: push action item to project failed: %d %s", resp.StatusCode, string(raw))
 	}
 
 	// Delete action item.

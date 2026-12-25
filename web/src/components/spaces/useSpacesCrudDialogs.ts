@@ -6,13 +6,11 @@ import { apiData } from "@/lib/api-data";
 import { type KBReindexRequest, type KBTreeEntry, apiKb } from "@/lib/api-kb";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import type { ProjectItem } from "@/types";
 import { buildFileFdbUri } from "./space-utils";
 import {
   buildCreateTargetPath,
   planMoveEntries,
   resolveRenameTargetPath,
-  selectDefaultProjectForMount,
 } from "./spaces-view-helpers";
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
@@ -20,7 +18,6 @@ type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>)
 export interface UseSpacesCrudDialogsOptions {
   spaceSlug: string;
   activeFilePath: string | null;
-  projectsEnabled: boolean;
   refineryEnabled: boolean;
   t: TranslateFn;
   tRef: RefObject<TranslateFn>;
@@ -38,7 +35,6 @@ export interface UseSpacesCrudDialogsOptions {
 export function useSpacesCrudDialogs({
   spaceSlug,
   activeFilePath,
-  projectsEnabled,
   refineryEnabled,
   t,
   tRef,
@@ -65,17 +61,6 @@ export function useSpacesCrudDialogs({
   const [moveTargetInput, setMoveTargetInput] = useState("");
   const [moving, setMoving] = useState(false);
 
-  // Mount file to project dialog state
-  const [mountFileTarget, setMountFileTarget] = useState<KBTreeEntry | null>(null);
-  const [spaceProjects, setSpaceProjects] = useState<ProjectItem[]>([]);
-  const [loadingSpaceProjects, setLoadingSpaceProjects] = useState(false);
-  const [mountProjectId, setMountProjectId] = useState("");
-  const [mountRelation, setMountRelation] = useState("source");
-  const [mountPinned, setMountPinned] = useState(false);
-  const [mountNote, setMountNote] = useState("");
-  const [mountingToProject, setMountingToProject] = useState(false);
-  const [mountError, setMountError] = useState<string | null>(null);
-
   function openCreateDialog(mode: "folder" | "file", targetDir: string, defaultName = "") {
     setCreateTargetDir(targetDir);
     setCreatingMode(mode);
@@ -86,55 +71,6 @@ export function useSpacesCrudDialogs({
   function openMoveDialog(paths: string[]) {
     setMoveSourcePaths(paths);
     setMoveTargetInput(paths.length === 1 ? paths[0] : "");
-  }
-
-  function openMountToProjectDialog(entry: KBTreeEntry) {
-    if (!projectsEnabled) return;
-    setMountFileTarget(entry);
-    setMountRelation("source");
-    setMountPinned(false);
-    setMountNote("");
-    setMountError(null);
-    setLoadingSpaceProjects(true);
-    api
-      .listProjects(spaceSlug)
-      .then((list) => {
-        const { usable, defaultProjectId } = selectDefaultProjectForMount(list);
-        setSpaceProjects(usable);
-        setMountProjectId(defaultProjectId);
-      })
-      .catch((err: unknown) => {
-        setMountError(formatHumanError(err, tRef.current, "projects.loadFailed").message);
-        setSpaceProjects([]);
-        setMountProjectId("");
-      })
-      .finally(() => {
-        setLoadingSpaceProjects(false);
-      });
-  }
-
-  async function handleMountFileToProject() {
-    if (!mountFileTarget || !mountProjectId || mountingToProject) return;
-    setMountingToProject(true);
-    setMountError(null);
-    try {
-      const targetUri = buildFileFdbUri(spaceSlug, mountFileTarget.rel_path);
-      await api.addProjectLink(mountProjectId, {
-        target_uri: targetUri,
-        relation: mountRelation,
-        pinned: mountPinned,
-        note: mountNote.trim() || undefined,
-      });
-      const proj = spaceProjects.find((p) => p.id === mountProjectId);
-      setMountFileTarget(null);
-      toneToast.success(
-        t("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
-      );
-    } catch (err) {
-      setMountError(formatHumanError(err, t, "projects.linkRequiredError").message);
-    } finally {
-      setMountingToProject(false);
-    }
   }
 
   function handleCopyFileUri(relPath: string) {
@@ -451,23 +387,6 @@ export function useSpacesCrudDialogs({
     handleRenameEntry,
     handleMoveEntries,
     handleMoveDialogSubmit,
-    mountFileTarget,
-    setMountFileTarget,
-    spaceProjects,
-    loadingSpaceProjects,
-    mountProjectId,
-    setMountProjectId,
-    mountRelation,
-    setMountRelation,
-    mountPinned,
-    setMountPinned,
-    mountNote,
-    setMountNote,
-    mountingToProject,
-    mountError,
-    setMountError,
-    openMountToProjectDialog,
-    handleMountFileToProject,
     handleCopyFileUri,
     handleDownloadFile,
     handleTogglePin,

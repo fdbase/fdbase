@@ -6,14 +6,22 @@ import {
   type ApiRequestOptions,
 } from "../lib/http.ts";
 import type {
+  BacklinkItem,
+  BacklinksResponse,
   BindGitRepositoryRequest,
+  CommentItem,
+  CreateBacklinkRequest,
+  CreateCommentRequest,
   FederatedSearchItem,
   FileContent,
   FileEntry,
   GitIssue,
   GitRepository,
   GitSyncRun,
+  GlobalSearchHit,
+  GlobalSearchResponse,
   ResolvedFdbResource,
+  ResolvedResource,
   SearchHit,
   SheetPreviewResponse,
   SpaceSummary,
@@ -22,9 +30,6 @@ import type {
   UploadInitRequest,
   UploadInitResponse,
 } from "../types.ts";
-import { cloudassetsApi } from "./cloudassets.ts";
-
-export { cloudassetsApi };
 
 export const kbApi = {
   getSpace(slug: string, options?: ApiRequestOptions): Promise<SpaceSummary> {
@@ -288,9 +293,213 @@ export const kbApi = {
     }));
   },
 
-  listAssetStores: cloudassetsApi.listAssetStores,
-  createAssetStore: cloudassetsApi.createAssetStore,
-  testAssetStoreConnection: cloudassetsApi.testAssetStoreConnection,
-  syncAssetStore: cloudassetsApi.syncAssetStore,
-  listAssetConflicts: cloudassetsApi.listAssetConflicts,
+  // --- Federated Search & Resource Resolution ---
+  requestSearchRaw<T = unknown>(params: {
+    q: string;
+    types?: string;
+    space?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<T> {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    if (params.types && params.types !== "all") qs.set("types", params.types);
+    if (params.space && params.space !== "all") qs.set("space", params.space);
+    if (typeof params.limit === "number" && params.limit > 0) qs.set("limit", String(params.limit));
+    return requestJSON<T>(
+      `/api/v1/search?${qs.toString()}`,
+      params.signal ? { signal: params.signal } : undefined,
+    );
+  },
+
+  async globalSearch(
+    query: string,
+    opts?: { types?: string[]; limit?: number; signal?: AbortSignal },
+  ): Promise<GlobalSearchResponse> {
+    type RawHit = Partial<GlobalSearchHit> & {
+      source_uri?: string;
+      source_kind?: string;
+      kind?: string;
+      name?: string;
+      content?: string;
+      rel_path?: string;
+    };
+    type RawGroup = { type?: string; kind?: string; items?: RawHit[] };
+    const raw = await this.requestSearchRaw<
+      | {
+          query?: string;
+          items?: RawHit[];
+          results?: RawHit[];
+          groups?: RawGroup[] | Record<string, RawHit[]>;
+          total?: number;
+        }
+      | RawHit[]
+    >({
+      q: query,
+      types: opts?.types && opts.types.length > 0 ? opts.types.join(",") : undefined,
+      limit: opts?.limit,
+      signal: opts?.signal,
+    });
+
+    const normalizeHit = (item: RawHit, fallbackType = "file"): GlobalSearchHit => ({
+      id: item.id,
+      type: item.type || item.kind || item.source_kind || fallbackType,
+      title: item.title || item.name || item.rel_path || item.uri || item.source_uri || "",
+      snippet: item.snippet ?? item.content,
+      uri: item.uri || item.source_uri || "",
+      space_slug: item.space_slug,
+      space_name: item.space_name,
+      score: item.score,
+      updated_at: item.updated_at,
+    });
+
+    if (Array.isArray(raw)) {
+      const items = raw.map((h) => normalizeHit(h)).filter((h) => Boolean(h.uri || h.title));
+      return { query, items, total: items.length };
+    }
+
+    const collected: GlobalSearchHit[] = [];
+    if (Array.isArray(raw?.items)) {
+      for (const h of raw.items) collected.push(normalizeHit(h));
+    } else if (Array.isArray(raw?.results)) {
+      for (const h of raw.results) collected.push(normalizeHit(h));
+    } else if (Array.isArray(raw?.groups)) {
+      for (const g of raw.groups) {
+        const gType = g.type || g.kind || "file";
+        for (const h of g.items ?? []) collected.push(normalizeHit(h, gType));
+      }
+    } else if (raw?.groups && typeof raw.groups === "object") {
+      for (const [gType, arr] of Object.entries(raw.groups)) {
+        if (!Array.isArray(arr)) continue;
+        for (const h of arr) collected.push(normalizeHit(h, gType));
+      }
+    }
+
+    const items = collected.filter((h) => Boolean(h.uri || h.title));
+    return {
+      query: raw?.query ?? query,
+      items,
+      total: typeof raw?.total === "number" ? raw.total : items.length,
+    };
+  },
+
+  resolveResourceUri(uri: string, options?: ApiRequestOptions): Promise<ResolvedResource> {
+    const qs = new URLSearchParams({ uri });
+    return requestJSON<ResolvedResource>(
+      `/api/v1/resources/resolve?${qs.toString()}`,
+      signalInit(options),
+    );
+  },
+
+  // --- Universal Backlinks & Anchor Comments (mod-collab) ---
+  fetchSpaceBacklinksRaw<T = Partial<BacklinksResponse>>(
+    slug: string,
+    uri: string,
+    options?: ApiRequestOptions,
+  ): Promise<T> {
+    const qs = new URLSearchParams();
+    if (uri) qs.set("uri", uri);
+    return requestJSON<T>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/backlinks?${qs.toString()}`,
+      signalInit(options),
+    );
+  },
+
+  async listBacklinks(
+    slug: string,
+    uri: string,
+    options?: ApiRequestOptions,
+  ): Promise<BacklinksResponse> {
+    const data = await this.fetchSpaceBacklinksRaw<
+      Partial<BacklinksResponse> & { items?: BacklinkItem[]; links?: BacklinkItem[] }
+    >(slug, uri, options);
+
+    if (Array.isArray(data.inbound) || Array.isArray(data.outbound)) {
+      return {
+        uri: data.uri ?? uri,
+        inbound: data.inbound ?? [],
+        outbound: data.outbound ?? [],
+      };
+    }
+
+    const flat = data.items ?? data.links ?? [];
+    const inbound: BacklinkItem[] = [];
+    const outbound: BacklinkItem[] = [];
+    for (const link of flat) {
+      if (link.to_uri === uri) inbound.push(link);
+      if (link.from_uri === uri) outbound.push(link);
+      if (link.to_uri !== uri && link.from_uri !== uri) inbound.push(link);
+    }
+    return { uri, inbound, outbound };
+  },
+
+  async createBacklink(slug: string, input: CreateBacklinkRequest): Promise<BacklinkItem> {
+    const data = await requestJSON<
+      { link?: BacklinkItem; backlink?: BacklinkItem } & Partial<BacklinkItem>
+    >(`/api/v1/spaces/${encodeURIComponent(slug)}/backlinks`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return (data.backlink ?? data.link ?? data) as BacklinkItem;
+  },
+
+  async listComments(
+    slug: string,
+    uri: string,
+    options?: ApiRequestOptions,
+  ): Promise<CommentItem[]> {
+    const qs = new URLSearchParams();
+    if (uri) qs.set("uri", uri);
+    const data = await requestJSON<{ items?: CommentItem[] } | CommentItem[]>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/comments?${qs.toString()}`,
+      signalInit(options),
+    );
+    return unwrapItems(data).map((c) => ({
+      ...c,
+      mentions: c.mentions ?? [],
+    }));
+  },
+
+  async createComment(
+    slug: string,
+    input: CreateCommentRequest & { parent_id?: string },
+  ): Promise<CommentItem> {
+    const data = await requestJSON<{ comment?: CommentItem } & Partial<CommentItem>>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/comments`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+    const comment = (data.comment ?? data) as CommentItem;
+    return {
+      ...comment,
+      mentions: comment.mentions ?? [],
+    };
+  },
+
+  patchComment<T = CommentItem>(
+    id: string,
+    patch: { body?: string; resolved?: boolean },
+  ): Promise<T> {
+    return requestJSON<T>(`/api/v1/comments/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async resolveComment(id: string): Promise<CommentItem> {
+    const data = await requestJSON<{ comment?: CommentItem } & Partial<CommentItem>>(
+      `/api/v1/comments/${encodeURIComponent(id)}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    );
+    const comment = (data.comment ?? data) as CommentItem;
+    return {
+      ...comment,
+      mentions: comment.mentions ?? [],
+    };
+  },
 };

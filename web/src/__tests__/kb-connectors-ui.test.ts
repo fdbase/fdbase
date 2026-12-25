@@ -226,7 +226,6 @@ describe("KB connector pure helpers & Spaces right panel integration", () => {
     assert.equal(
       resolveEffectiveRightPanel("connectors", {
         gitEnabled: true,
-        cloudEnabled: true,
         connectorsEnabled: true,
       }),
       "connectors",
@@ -234,7 +233,6 @@ describe("KB connector pure helpers & Spaces right panel integration", () => {
     assert.equal(
       resolveEffectiveRightPanel("connectors", {
         gitEnabled: true,
-        cloudEnabled: true,
         connectorsEnabled: false,
       }),
       "preview",

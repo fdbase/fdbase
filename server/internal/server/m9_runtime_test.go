@@ -26,13 +26,12 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -115,7 +114,8 @@ type m9TestEnv struct {
 	authSvc     *auth.Service
 	approvals   *approvals.Service
 	runTokens   *gateway.RunTokenManager
-	convSvc     *conversations.Service
+	agentSvc    *agent.Service
+	runStore    *agent.PGStore
 	jobPool     *platformjobs.WorkerPool
 	srv         *httptest.Server
 	ownerCookie string
@@ -124,7 +124,7 @@ type m9TestEnv struct {
 	spaceID     string
 }
 
-func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) conversations.Runner) *m9TestEnv {
+func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) agent.Runner) *m9TestEnv {
 	t.Helper()
 	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	if baseDSN == "" {
@@ -238,26 +238,31 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 
 	var (
 		runnerMu       sync.RWMutex
-		resolvedRunner conversations.Runner
+		resolvedRunner agent.Runner
 	)
-	lazyRunner := conversations.RunnerFunc(func(rCtx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
+	lazyRunner := agent.RunnerFunc(func(rCtx context.Context, req agent.RunRequest, emit func(agent.RunEvent)) (agent.RunResult, error) {
 		runnerMu.RLock()
 		r := resolvedRunner
 		runnerMu.RUnlock()
 		if r == nil {
-			emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: "noop"})
-			return conversations.RunResult{ContentMD: "noop"}, nil
+			emit(agent.RunEvent{Type: agent.RunEventTextDelta, Delta: "noop"})
+			return agent.RunResult{ContentMD: "noop"}, nil
 		}
 		return r.Run(rCtx, req, emit)
 	})
 
-	convStore := conversations.NewPGStore(pool)
-	convHub := conversations.NewHub(0)
-	convSvc := conversations.NewService(convStore, convHub, memAdmission, lazyRunner, conversations.WithOwnerNode("m9-test-node"))
+	runStore := agent.NewPGStore(pool)
+	agentSvc := agent.NewService(
+		runStore,
+		memAdmission,
+		lazyRunner,
+		agent.WithOwnerNode("m9-test-node"),
+		agent.WithEventBus(evBus),
+	)
 	t.Cleanup(func() {
 		cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cCancel()
-		_ = convSvc.Close(cCtx)
+		_ = agentSvc.Close(cCtx)
 	})
 
 	r, _ := server.NewTestRouter(server.TestDeps{
@@ -267,14 +272,14 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 			PublicURL:   "http://127.0.0.1",
 			NodeID:      "m9-test-node",
 		},
-		Store:         pgStore,
-		Auth:          authSvc,
-		Brand:         brandMgr,
-		RunTokens:     runTokens,
-		Conversations: convSvc,
-		Approvals:     approvalSvc,
-		Jobs:          jobPool,
-		EventBus:      evBus,
+		Store:     pgStore,
+		Auth:      authSvc,
+		Brand:     brandMgr,
+		RunTokens: runTokens,
+		Agent:     agentSvc,
+		Approvals: approvalSvc,
+		Jobs:      jobPool,
+		EventBus:  evBus,
 	})
 	ts := httptest.NewServer(r)
 	t.Cleanup(ts.Close)
@@ -357,7 +362,8 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 		authSvc:     authSvc,
 		approvals:   approvalSvc,
 		runTokens:   runTokens,
-		convSvc:     convSvc,
+		agentSvc:    agentSvc,
+		runStore:    runStore,
 		jobPool:     jobPool,
 		srv:         ts,
 		ownerCookie: ownerCookie,
@@ -635,7 +641,7 @@ func TestM9_PiRPCRunnerWiring_PG17(t *testing.T) {
 		tokenDirSaved string
 	)
 
-	env := setupM9TestEnv(t, func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) conversations.Runner {
+	env := setupM9TestEnv(t, func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) agent.Runner {
 		tokenDir := filepath.Join(dataDir, "runtime", "tokens")
 		tokenDirSaved = tokenDir
 		runner, err := agent.NewPiRPCRunner(agent.PiRunnerConfig{
@@ -646,7 +652,7 @@ func TestM9_PiRPCRunnerWiring_PG17(t *testing.T) {
 			TokenDir:       tokenDir,
 			GatewayURL:     srvURL + gateway.OpenAIGatewayPrefix,
 			DefaultWorkDir: dataDir,
-			TokenIssuer: func(_ context.Context, req conversations.RunRequest) (string, func(), error) {
+			TokenIssuer: func(_ context.Context, req agent.RunRequest) (string, func(), error) {
 				tok, err := runTokens.Issue(gateway.RunTokenClaims{
 					RunID:          req.Run.ID,
 					OrgID:          req.OrgID,
@@ -674,69 +680,33 @@ func TestM9_PiRPCRunnerWiring_PG17(t *testing.T) {
 		return runner
 	})
 
-	// 1. Create a conversation via HTTP control plane.
-	convResp, convRaw := doJSONRequest(t, http.MethodPost, env.srv.URL+"/api/v1/conversations", env.ownerCookie, map[string]any{
-		"space_slug": "org-all",
-		"title":      "M9 PiRPC Wiring Thread",
-		"kind":       "dm",
-		"mode":       "direct",
+	// 1. Trigger PiRPCRunner subprocess via core agent.Service.
+	runRes, err := env.agentSvc.CreateRun(context.Background(), agent.StartRunInput{
+		OrgID:             env.orgID,
+		SpaceID:           env.spaceID,
+		SpaceSlug:         "org-all",
+		ConversationTitle: "M9 PiRPC Wiring Thread",
+		Prompt:            "hello-m9-wiring",
+		Mode:              agent.RunModeExecute,
+		Wait:              true,
 	})
-	if convResp.StatusCode != http.StatusCreated && convResp.StatusCode != http.StatusOK {
-		t.Fatalf("create conversation expected 200/201, got %d: %s", convResp.StatusCode, string(convRaw))
-	}
-	var convOut struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(convRaw, &convOut); err != nil || convOut.ID == "" {
-		t.Fatalf("decode conversation response: %s", string(convRaw))
-	}
-
-	// 2. Send user message -> triggers PiRPCRunner subprocess via conversations.Service.
-	msgResp, msgRaw := doJSONRequest(t, http.MethodPost,
-		fmt.Sprintf("%s/api/v1/conversations/%s/messages", env.srv.URL, convOut.ID),
-		env.ownerCookie,
-		map[string]any{
-			"content": "hello-m9-wiring",
-			"mode":    "execute",
-		},
-	)
-	if msgResp.StatusCode != http.StatusAccepted && msgResp.StatusCode != http.StatusCreated && msgResp.StatusCode != http.StatusOK {
-		t.Fatalf("send message expected 200/201/202, got %d: %s", msgResp.StatusCode, string(msgRaw))
-	}
-
-	// 3. Poll until the agent run completes in PG17.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		runs, err := env.convSvc.ListRuns(context.Background(), convOut.ID)
-		if err != nil {
-			t.Fatalf("list runs: %v", err)
-		}
-		if len(runs) > 0 && runs[0].Status == conversations.RunStatusCompleted {
-			break
-		}
-		if len(runs) > 0 && runs[0].Status == conversations.RunStatusFailed {
-			t.Fatalf("agent run failed unexpectedly: %+v", runs[0])
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for PiRPCRunner run to complete; runs=%+v", runs)
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-
-	// 4. Verify assistant message persisted with exact streamed content from real OS child process.
-	msgs, err := env.convSvc.ListMessages(context.Background(), convOut.ID, 0, 20)
 	if err != nil {
-		t.Fatalf("list messages: %v", err)
+		t.Fatalf("CreateRun failed: %v", err)
 	}
-	foundAssistant := false
-	for _, m := range msgs {
-		if m.SenderType == conversations.SenderAgent && strings.Contains(m.ContentMD, "m9-pi-ok:hello-m9-wiring") {
-			foundAssistant = true
-			break
-		}
+	if runRes.Run.Status != agent.RunStatusCompleted {
+		t.Fatalf("expected completed run status, got %+v", runRes)
 	}
-	if !foundAssistant {
-		t.Fatalf("expected persisted assistant reply containing m9-pi-ok:hello-m9-wiring, got %+v", msgs)
+	if !strings.Contains(runRes.Output, "m9-pi-ok:hello-m9-wiring") {
+		t.Fatalf("expected assistant output containing m9-pi-ok:hello-m9-wiring, got %q", runRes.Output)
+	}
+
+	// 2. Verify persisted agent_runs row in PG17.
+	persisted, err := env.runStore.GetRun(context.Background(), runRes.Run.ID)
+	if err != nil {
+		t.Fatalf("GetRun(%s): %v", runRes.Run.ID, err)
+	}
+	if persisted.Status != agent.RunStatusCompleted {
+		t.Fatalf("expected persisted agent_runs status=%q, got %q", agent.RunStatusCompleted, persisted.Status)
 	}
 
 	// 5. Verify ephemeral token file scrubbed, RunToken revoked, and memory admission returned to 0.

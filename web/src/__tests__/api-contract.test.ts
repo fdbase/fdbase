@@ -88,13 +88,7 @@ describe("api.ts client contract & M6 endpoints", () => {
     });
 
     await assert.rejects(
-      () =>
-        api.createAssetStore("detail", {
-          name: "g",
-          provider: "gdrive",
-          role: "primary",
-          root_ref: "/",
-        }),
+      () => api.getSpace("detail"),
       (err: unknown) =>
         err instanceof ApiError &&
         err.status === 403 &&
@@ -103,13 +97,7 @@ describe("api.ts client contract & M6 endpoints", () => {
     );
 
     await assert.rejects(
-      () =>
-        api.createAssetStore("errors", {
-          name: "g",
-          provider: "s3",
-          role: "primary",
-          root_ref: "/",
-        }),
+      () => api.getSpace("errors"),
       (err: unknown) =>
         err instanceof ApiError &&
         err.status === 422 &&
@@ -117,20 +105,13 @@ describe("api.ts client contract & M6 endpoints", () => {
     );
 
     await assert.rejects(
-      () =>
-        api.createAssetStore("text", { name: "g", provider: "s3", role: "primary", root_ref: "/" }),
+      () => api.getSpace("text"),
       (err: unknown) =>
         err instanceof ApiError && err.status === 504 && err.message === "upstream timeout",
     );
 
     await assert.rejects(
-      () =>
-        api.createAssetStore("empty", {
-          name: "g",
-          provider: "s3",
-          role: "primary",
-          root_ref: "/",
-        }),
+      () => api.getSpace("empty"),
       (err: unknown) => err instanceof ApiError && err.status === 500 && err.message === "HTTP 500",
     );
   });
@@ -218,37 +199,6 @@ describe("api.ts client contract & M6 endpoints", () => {
     );
     assert.equal(comments.length, 1);
     assert.deepEqual(comments[0].mentions, []);
-  });
-
-  it("handles M6 asset-stores, sync stats fallback, and asset-conflicts empty safety", async () => {
-    const calls = mockFetch((url) => {
-      if (url.endsWith("/asset-stores")) return jsonResponse({});
-      if (url.endsWith("/sync")) {
-        return jsonResponse({
-          run: {
-            id: "run-1",
-            status: "succeeded",
-            stats: { files_synced: 4, conflicts_created: 1 },
-          },
-        });
-      }
-      if (url.endsWith("/asset-conflicts")) return jsonResponse(null);
-      return jsonResponse({});
-    });
-
-    const stores = await api.listAssetStores("ops space");
-    assert.equal(calls[0].url, "/api/v1/spaces/ops%20space/asset-stores");
-    assert.deepEqual(stores, []);
-
-    const syncRun = await api.syncAssetStore("store/1");
-    assert.equal(calls[1].url, "/api/v1/asset-stores/store%2F1/sync");
-    assert.equal(calls[1].init?.method, "POST");
-    assert.equal(syncRun.files_synced, 4);
-    assert.equal(syncRun.conflicts_created, 1);
-
-    const conflicts = await api.listAssetConflicts("org-all");
-    assert.equal(calls[2].url, "/api/v1/spaces/org-all/asset-conflicts");
-    assert.deepEqual(conflicts, []);
   });
 
   it("handles M6 apps listing, creation, publish, and 1-second rollback paths & defaults", async () => {
@@ -355,51 +305,6 @@ describe("api.ts client contract & M6 endpoints", () => {
         err instanceof ApiError &&
         err.status === 400 &&
         err.message.includes("binary executable rejected"),
-    );
-  });
-
-  it("handles P1 testAssetStoreConnection endpoint encoding, normalization, and error states", async () => {
-    const calls = mockFetch((url) => {
-      if (url.includes("/asset-stores/store-ok/test")) {
-        return jsonResponse({
-          ok: true,
-          provider: "s3",
-          latency_ms: 37,
-          message: "HEAD /fdbase-assets 200 OK",
-        });
-      }
-      if (url.includes("/asset-stores/store-wrapped/test")) {
-        return jsonResponse({
-          result: {
-            connected: false,
-            latency_ms: 120,
-            error: "PROPFIND 401 Unauthorized",
-          },
-        });
-      }
-      return jsonResponse({ detail: "store not found" }, 404);
-    });
-
-    const okRes = await api.testAssetStoreConnection("ops space", "store-ok");
-    assert.equal(calls[0].url, "/api/v1/spaces/ops%20space/asset-stores/store-ok/test");
-    assert.equal(calls[0].init?.method, "POST");
-    assert.equal(calls[0].init?.credentials, "include");
-    assert.equal(okRes.ok, true);
-    assert.equal(okRes.connected, true);
-    assert.equal(okRes.latency_ms, 37);
-    assert.equal(okRes.message, "HEAD /fdbase-assets 200 OK");
-
-    const failRes = await api.testAssetStoreConnection("org-all", "store-wrapped");
-    assert.equal(calls[1].url, "/api/v1/spaces/org-all/asset-stores/store-wrapped/test");
-    assert.equal(failRes.ok, false);
-    assert.equal(failRes.connected, false);
-    assert.equal(failRes.latency_ms, 120);
-    assert.equal(failRes.error, "PROPFIND 401 Unauthorized");
-
-    await assert.rejects(
-      () => api.testAssetStoreConnection("org-all", "missing-id"),
-      (err: unknown) =>
-        err instanceof ApiError && err.status === 404 && err.message === "store not found",
     );
   });
 
@@ -1151,9 +1056,6 @@ describe("api.ts client contract & M6 endpoints", () => {
           models: [{ id: "gpt-5.4" }],
         });
       }
-      if (url === "/api/v1/agent-profiles?space_id=sp-1") {
-        return jsonResponse({ items: [{ id: "ag-1", name: "Analyst" }] });
-      }
       return jsonResponse({});
     });
 
@@ -1167,9 +1069,6 @@ describe("api.ts client contract & M6 endpoints", () => {
 
     const disc = await api.discoverGatewayProvider("prov-1", { persist: false });
     assert.equal(disc.models.length, 1);
-
-    const profiles = await api.listAgentProfiles("sp-1");
-    assert.equal(profiles.length, 1);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 3);
   });
 });

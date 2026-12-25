@@ -14,20 +14,15 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/config"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
@@ -35,7 +30,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -192,20 +186,15 @@ func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		v1   func() extsdk.Manifest
 		v2   func() extsdk.ManifestV2
 	}{
-		{"agentrooms", agentrooms.Manifest, agentrooms.ManifestV2},
-		{"calendar", calendar.Manifest, calendar.ManifestV2},
 		{"channels", channels.Manifest, channels.ManifestV2},
-		{"cloudassets", cloudassets.Manifest, cloudassets.ManifestV2},
 		{"collab", collab.Manifest, collab.ManifestV2},
 		{"connectors", connectors.Manifest, connectors.ManifestV2},
-		{"conversations", conversations.Manifest, conversations.ManifestV2},
 		{"devstudio", devstudio.Manifest, devstudio.ManifestV2},
 		{"gitkb", gitkb.Manifest, gitkb.ManifestV2},
 		{"kb", kb.Manifest, kb.ManifestV2},
 		{"kbconnectors", kbconnectors.Manifest, kbconnectors.ManifestV2},
 		{"meetings", meetings.Manifest, meetings.ManifestV2},
 		{"ontology", ontology.Manifest, ontology.ManifestV2},
-		{"projects", projects.Manifest, projects.ManifestV2},
 		{"ragpgvector", ragpgvector.Manifest, ragpgvector.ManifestV2},
 		{"refinery", refinery.Manifest, refinery.ManifestV2},
 		{"samples", samples.Manifest, samples.ManifestV2},
@@ -270,9 +259,9 @@ func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 	}
 }
 
-// TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifestsPG17 boots every
-// supported profile (`minimal`, `workspace`, `enterprise`) with zero manifest validation errors.
-func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifestsPG17(t *testing.T) {
+// TestProfiles_MinimalFDEWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifestsPG17 boots every
+// supported profile (`minimal`, `fde`, legacy `workspace`, legacy `enterprise`) with zero manifest validation errors.
+func TestProfiles_MinimalFDEWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifestsPG17(t *testing.T) {
 	profiles := []struct {
 		name           string
 		expectActive   []string
@@ -281,16 +270,21 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 		{
 			name:           config.ProfileMinimal,
 			expectActive:   nil,
-			expectInactive: []string{kb.ModuleSlug, tables.ModuleSlug, conversations.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, calendar.ModuleSlug},
+			expectInactive: []string{kb.ModuleSlug, tables.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug},
+		},
+		{
+			name:           config.ProfileFDE,
+			expectActive:   []string{ontology.ModuleSlug, connectors.ModuleSlug, kb.ModuleSlug, tables.ModuleSlug, collab.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, kbconnectors.ModuleSlug},
+			expectInactive: []string{channels.ModuleSlug, samples.ModuleSlug, meetings.ModuleSlug},
 		},
 		{
 			name:           config.ProfileWorkspace,
-			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, projects.ModuleSlug, collab.ModuleSlug},
-			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, calendar.ModuleSlug},
+			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, samples.ModuleSlug, collab.ModuleSlug, ontology.ModuleSlug},
+			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, workflows.ModuleSlug, meetings.ModuleSlug},
 		},
 		{
 			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, ontology.ModuleSlug},
+			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, samples.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, collab.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, meetings.ModuleSlug, ontology.ModuleSlug},
 		},
 	}
 
@@ -337,13 +331,6 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 			}
 			if enabled[tables.ModuleSlug] {
 				SetService(bag, CapTablesStore, tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus)))
-			}
-			if enabled[conversations.ModuleSlug] {
-				hub := conversations.NewHub(0)
-				convSvc := conversations.NewService(conversations.NewPGStore(tk.Pool), hub, memAdm, nil)
-				SetService(bag, CapConversationsService, convSvc)
-				SetService(bag, CapConversationsHub, hub)
-				SetService(bag, CapRunnerRegistry, agent.NewRunnerRegistry())
 			}
 			SetService(bag, CapDevLogHub, devstudio.NewLogHub(8))
 
