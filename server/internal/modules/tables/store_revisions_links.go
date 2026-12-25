@@ -280,19 +280,29 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 		}
 		checkRows.Close()
 
-		pos := 0
+		toIDs := make([]string, 0, len(validUUIDs))
+		positions := make([]int32, 0, len(validUUIDs))
+		seenTarget := make(map[string]struct{}, len(validUUIDs))
 		for _, toID := range validUUIDs {
 			if _, ok := allowedTargets[toID]; !ok {
 				continue
 			}
+			if _, dup := seenTarget[toID]; dup {
+				continue
+			}
+			seenTarget[toID] = struct{}{}
+			toIDs = append(toIDs, toID)
+			positions = append(positions, int32(len(positions)))
+		}
+		if len(toIDs) > 0 {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO table_record_links (field_id, from_record_id, to_record_id, from_table_id, to_table_id, position)
-				VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6)
+				SELECT $1::uuid, $2::uuid, u.to_id, $3::uuid, $4::uuid, u.pos
+				FROM UNNEST($5::uuid[], $6::int[]) AS u(to_id, pos)
 				ON CONFLICT (field_id, from_record_id, to_record_id) DO UPDATE SET position = EXCLUDED.position
-			`, f.ID, fromRecordID, toID, schema.Table.ID, targetTableID, pos); err != nil {
+			`, f.ID, fromRecordID, schema.Table.ID, targetTableID, toIDs, positions); err != nil {
 				return mapPGError(err)
 			}
-			pos++
 		}
 	}
 	return nil

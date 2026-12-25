@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -43,6 +44,7 @@ type TableQueryRequest struct {
 	Sort            []SortSpec
 	Limit           int
 	Offset          int
+	SkipTotal       bool
 }
 
 // BackingQueryPage carries one SQL-pushed page of backing records along with the exact
@@ -99,6 +101,12 @@ type ExternalProjectionBackend interface {
 // single-query SQL pushdown of OSP/Filter/Sort/Limit/Offset with exact total counts.
 type PagedExternalProjectionBackend interface {
 	QueryProjectionsPage(ctx context.Context, spaceID, connectorSlug, sourceTable string, req ProjectionQueryRequest) (*BackingQueryPage, error)
+}
+
+// KeyLookupExternalProjectionBackend is an optional extension of ExternalProjectionBackend supporting
+// indexed semi-join `WHERE key = ANY($1)` lookups while preserving full RecordLineage provenance.
+type KeyLookupExternalProjectionBackend interface {
+	QueryProjectionsByKeys(ctx context.Context, spaceID, connectorSlug, sourceTable string, req contracts.PushdownKeysRequest) ([]BackingRecord, error)
 }
 
 type writebackTenantKey struct{}

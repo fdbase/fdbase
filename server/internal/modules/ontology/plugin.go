@@ -267,6 +267,9 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		_ = json.NewEncoder(w).Encode(map[string]any{"plugin": ModuleSlug, "status": "active"})
 	}))
 
+	// Register AIP composite read-only L0 MCP tools (`ontology_graph_query`, `ontology_scenario_simulate`).
+	svc.registerAIPCompositeTools(s)
+
 	// Load any pre-existing active schemas and publish their Ontology-as-MCP tools.
 	if err := svc.SyncAllActiveNamespaceTools(s.Context()); err != nil {
 		return fmt.Errorf("ontology sync active MCP tools: %w", err)
