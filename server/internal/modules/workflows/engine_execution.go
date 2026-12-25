@@ -210,20 +210,35 @@ func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision s
 		return s.GetRunWithNodes(ctx, run.ID)
 	}
 
-	// Approved: atomically mark the gate node succeeded, persist gate output into step context,
-	// clear waiting_approval_id, and continue sequentially from current_step_index + 1.
+	// Approved: atomically mark the gate node succeeded, incrementally merge gate output into
+	// context_json via PG17 `||`, clear waiting_approval_id, and continue from the next step/wave.
+	ctxPatch := emptyJSONObject
 	if run.CurrentStepIndex >= 0 && run.CurrentStepIndex < len(wf.Steps) {
-		outputs[stepOutputKey(wf.Steps[run.CurrentStepIndex], run.CurrentStepIndex)] = gateOutput
+		key := stepOutputKey(wf.Steps[run.CurrentStepIndex], run.CurrentStepIndex)
+		outputs[key] = gateOutput
+		ctxPatch = marshalOutputPatch(key, gateOutput)
 	}
-	ctxBytes := marshalOutputsMap(outputs)
-	if err := s.persistApprovedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, ctxBytes); err != nil {
+	if err := s.persistApprovedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, ctxPatch); err != nil {
 		slog.Error("workflows: ResumeFromApproval failed persisting approved gate transition",
 			"run_id", run.ID, "approval_id", approvalID, "error", err)
 		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: persist approved gate: %v", err))
 		return WorkflowRunWithNodes{}, err
 	}
 	run.WaitingApprovalID = ""
-	run.ContextJSON = ctxBytes
+
+	if hasExplicitDAG(wf.Steps) {
+		plan, planErr := BuildDAGPlan(wf.Steps)
+		if planErr != nil {
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: build DAG plan: %v", planErr))
+			return WorkflowRunWithNodes{}, planErr
+		}
+		gateWave := plan.WaveOfStep(run.CurrentStepIndex)
+		startWave := len(plan.Waves)
+		if gateWave >= 0 {
+			startWave = gateWave + 1
+		}
+		return s.executeDAGFromWaveEx(ctx, wf, run, plan, startWave, outputs, false)
+	}
 
 	return s.executeFromStep(ctx, wf, run, run.CurrentStepIndex+1, outputs)
 }
@@ -250,6 +265,25 @@ func (s *Service) executeFromStepEx(
 		outputs = make(map[string]json.RawMessage)
 	}
 
+	// Opt-in concurrent DAG wave execution: ONLY active when depends_on or parallel_group
+	// is explicitly declared on at least one step. Existing linear workflows remain strictly sequential.
+	if hasExplicitDAG(wf.Steps) {
+		plan, err := BuildDAGPlan(wf.Steps)
+		if err != nil {
+			return s.failRun(ctx, wf, run, startStep, "", err)
+		}
+		startWave := 0
+		if startStep > 0 {
+			if w := plan.WaveOfStep(startStep); w >= 0 {
+				startWave = w
+			} else {
+				startWave = len(plan.Waves)
+			}
+		}
+		return s.executeDAGFromWaveEx(ctx, wf, run, plan, startWave, outputs, dryRun)
+	}
+
+	runMarkedDone := false
 	for i := startStep; i < len(wf.Steps); i++ {
 		step := wf.Steps[i]
 		rawCfg, err := normalizeJSONObject("step.config", step.Config)
@@ -270,31 +304,19 @@ func (s *Service) executeFromStepEx(
 			RunAsServicePrincipal: wf.RunAsServicePrincipal,
 			Depth:                 run.Depth,
 			TriggerEvent:          run.TriggerEvent,
-			PreviousOutputs:       cloneOutputsMap(outputs),
+			PreviousOutputs:       snapshotOutputsMap(outputs),
 		}
 
 		// Interpolate {{trigger.*}} and {{steps.<step_id>.*}} across step config before execution.
 		stepCfg := InterpolateStepConfig(rawCfg, sc)
-
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE workflow_runs
-			SET current_step_index = $2, updated_at = now()
-			WHERE id = $1::uuid
-		`, run.ID, i); err != nil {
-			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("update current_step_index: %v", err))
-			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: update current_step_index: %w", err)
-		}
 		run.CurrentStepIndex = i
 
 		// Special case: 0-RAM HITL approval_gate suspension (never retried automatically).
 		if step.Type == StepTypeApprovalGate && !dryRun {
-			var nodeID string
-			if err := s.pool.QueryRow(ctx, `
-				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
-				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, 1)
-				RETURNING id::text
-			`, run.ID, i, step.Type, string(stepCfg)).Scan(&nodeID); err != nil {
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert node run step %d: %w", i, err)
+			nodeID, err := s.startStepNode(ctx, run.ID, i, step.Type, stepCfg, 1)
+			if err != nil {
+				s.markRunFailedBestEffort(ctx, run, &wf, err.Error())
+				return WorkflowRunWithNodes{}, err
 			}
 
 			req := buildApprovalCreateRequest(wf, run, i, step, stepCfg)
@@ -317,77 +339,94 @@ func (s *Service) executeFromStepEx(
 			}
 
 			outNorm := normalizeApprovalGateOutput(approvalID, out)
-			outputs[stepOutputKey(step, i)] = outNorm
-			ctxBytes := marshalOutputsMap(outputs)
+			outKey := stepOutputKey(step, i)
+			outputs[outKey] = outNorm
+			ctxPatch := marshalOutputPatch(outKey, outNorm)
 
-			if err := s.persistApprovalSuspensionTx(ctx, nodeID, run.ID, i, approvalID, outNorm, ctxBytes); err != nil {
+			if err := s.persistApprovalSuspensionTx(ctx, nodeID, run.ID, i, approvalID, outNorm, ctxPatch); err != nil {
 				return WorkflowRunWithNodes{}, err
 			}
 
 			run.Status = RunStatusWaitingApproval
 			run.WaitingApprovalID = approvalID
-			run.ContextJSON = ctxBytes
 			s.publishRunEvent(ctx, "ext.workflows.run.waiting_approval", wf, run)
 			// Immediately exit state machine releasing all in-memory state (0 MB footprint while waiting).
 			return s.GetRunWithNodes(ctx, run.ID)
 		}
 
-		// Special case: condition branching / skipping step.
+		// Special case: condition branching / skipping step (evaluated purely in-memory, 1 RTT persist).
 		if step.Type == StepTypeCondition {
-			var nodeID string
-			if err := s.pool.QueryRow(ctx, `
-				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
-				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, 1)
-				RETURNING id::text
-			`, run.ID, i, step.Type, string(stepCfg)).Scan(&nodeID); err != nil {
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert condition node run step %d: %w", i, err)
-			}
-
 			condRes, condErr := evaluateConditionStep(stepCfg)
 			if condErr != nil {
-				return s.failRun(ctx, wf, run, i, nodeID, condErr)
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				_ = s.persistConditionStepFailed(persistCtx, run.ID, i, stepCfg, emptyJSONObject, condErr.Error())
+				cancel()
+				run.Status = RunStatusFailed
+				run.Error = condErr.Error()
+				s.publishRunEvent(ctx, "ext.workflows.run.failed", wf, run)
+				return s.GetRunWithNodes(ctx, run.ID)
 			}
-			outputs[stepOutputKey(step, i)] = condRes.Output
-			ctxBytes := marshalOutputsMap(outputs)
+
+			outKey := stepOutputKey(step, i)
+			outputs[outKey] = condRes.Output
+			ctxPatch := marshalOutputPatch(outKey, condRes.Output)
 
 			if !condRes.Matched && condRes.OnFalse == "fail" {
 				failMsg := condRes.FailMessage
 				if failMsg == "" {
 					failMsg = fmt.Sprintf("condition step %d evaluated to false", i)
 				}
-				return s.failRun(ctx, wf, run, i, nodeID, errors.New(failMsg))
+				persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				_ = s.persistConditionStepFailed(persistCtx, run.ID, i, stepCfg, condRes.Output, failMsg)
+				cancel()
+				run.Status = RunStatusFailed
+				run.Error = failMsg
+				s.publishRunEvent(ctx, "ext.workflows.run.failed", wf, run)
+				return s.GetRunWithNodes(ctx, run.ID)
 			}
 
-			if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, condRes.Output, ctxBytes); err != nil {
+			isFinal := i == len(wf.Steps)-1
+			nextIdx := i
+			if isFinal {
+				nextIdx = len(wf.Steps)
+			}
+			if err := s.persistConditionStep(ctx, run.ID, i, nextIdx, stepCfg, condRes.Output, ctxPatch, isFinal); err != nil {
 				s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist condition step transition: %v", err))
 				return WorkflowRunWithNodes{}, err
 			}
+			if isFinal {
+				runMarkedDone = true
+			}
 
 			if !condRes.Matched {
+				var skipped []skippedNodeRecord
 				switch condRes.OnFalse {
 				case "stop":
 					for skipIdx := i + 1; skipIdx < len(wf.Steps); skipIdx++ {
-						s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], "condition evaluated to false (stop)")
+						skipped = append(skipped, buildSkippedNodeRecord(skipIdx, wf.Steps[skipIdx], "condition evaluated to false (stop)"))
 					}
 					i = len(wf.Steps) // exit loop cleanly and mark run succeeded
 				case "skip_next":
 					if i+1 < len(wf.Steps) {
-						s.recordSkippedNode(ctx, run.ID, i+1, wf.Steps[i+1], "condition evaluated to false (skip_next)")
+						skipped = append(skipped, buildSkippedNodeRecord(i+1, wf.Steps[i+1], "condition evaluated to false (skip_next)"))
 						i++ // loop increment advances past skipped step
 					}
 				case "jump":
 					targetIdx := findStepIndexByID(wf.Steps, i+1, condRes.JumpToStepID)
 					if targetIdx < 0 {
 						for skipIdx := i + 1; skipIdx < len(wf.Steps); skipIdx++ {
-							s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], "condition jump target not found; skipped remaining")
+							skipped = append(skipped, buildSkippedNodeRecord(skipIdx, wf.Steps[skipIdx], "condition jump target not found; skipped remaining"))
 						}
 						i = len(wf.Steps)
 					} else {
 						for skipIdx := i + 1; skipIdx < targetIdx; skipIdx++ {
-							s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], fmt.Sprintf("condition jumped to %s", condRes.JumpToStepID))
+							skipped = append(skipped, buildSkippedNodeRecord(skipIdx, wf.Steps[skipIdx], fmt.Sprintf("condition jumped to %s", condRes.JumpToStepID)))
 						}
 						i = targetIdx - 1 // loop increment lands on targetIdx
 					}
+				}
+				if len(skipped) > 0 {
+					s.recordSkippedNodesBatch(ctx, run.ID, skipped)
 				}
 			}
 			continue
@@ -401,41 +440,16 @@ func (s *Service) executeFromStepEx(
 			execErr error
 		)
 		for attempt := 1; attempt <= maxRetries+1; attempt++ {
-			if err := s.pool.QueryRow(ctx, `
-				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
-				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, $5)
-				RETURNING id::text
-			`, run.ID, i, step.Type, string(stepCfg), attempt).Scan(&nodeID); err != nil {
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert node run step %d attempt %d: %w", i, attempt, err)
+			nodeID, err = s.startStepNode(ctx, run.ID, i, step.Type, stepCfg, attempt)
+			if err != nil {
+				s.markRunFailedBestEffort(ctx, run, &wf, err.Error())
+				return WorkflowRunWithNodes{}, err
 			}
 
 			if dryRun {
 				stepOut, execErr = s.simulateStepDryRun(ctx, sc, step, stepCfg)
 			} else {
-				stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
-				switch step.Type {
-				case StepTypeNotify:
-					stepOut, execErr = s.executeNotifyStep(stepCtx, sc, stepCfg)
-				case StepTypeHTTPWebhook:
-					stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
-				case StepTypeTableUpsert:
-					stepOut, execErr = s.executor.TableUpsert(stepCtx, sc, stepCfg)
-				case StepTypeAgentPrompt:
-					stepOut, execErr = s.executor.AgentPrompt(stepCtx, sc, stepCfg)
-				case StepTypeKBSearch:
-					stepOut, execErr = s.executeKBSearchStep(stepCtx, sc, stepCfg)
-				default:
-					execErr = fmt.Errorf("unsupported step type %q", step.Type)
-				}
-				stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-				stepCancel()
-				if stepTimedOut {
-					if execErr != nil {
-						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, execErr)
-					} else {
-						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, context.DeadlineExceeded)
-					}
-				}
+				stepOut, execErr = s.executeStandardStep(ctx, sc, i, step, stepCfg)
 			}
 
 			if execErr == nil {
@@ -467,29 +481,38 @@ func (s *Service) executeFromStepEx(
 		if err != nil {
 			stepOutNorm = json.RawMessage(`{}`)
 		}
-		outputs[stepOutputKey(step, i)] = stepOutNorm
-		ctxBytes := marshalOutputsMap(outputs)
+		outKey := stepOutputKey(step, i)
+		outputs[outKey] = stepOutNorm
+		ctxPatch := marshalOutputPatch(outKey, stepOutNorm)
 
-		if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, stepOutNorm, ctxBytes); err != nil {
+		isFinal := i == len(wf.Steps)-1
+		nextIdx := i
+		if isFinal {
+			nextIdx = len(wf.Steps)
+		}
+		if err := s.persistStepSucceeded(ctx, nodeID, run.ID, nextIdx, stepOutNorm, ctxPatch, isFinal); err != nil {
 			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist step transition: %v", err))
 			return WorkflowRunWithNodes{}, err
 		}
+		if isFinal {
+			runMarkedDone = true
+		}
 	}
 
-	// All steps succeeded.
-	ctxBytes := marshalOutputsMap(outputs)
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE workflow_runs
-		SET status = 'succeeded',
-		    current_step_index = $2,
-		    waiting_approval_id = '',
-		    context_json = $3::jsonb,
-		    finished_at = now(),
-		    updated_at = now()
-		WHERE id = $1::uuid
-	`, run.ID, len(wf.Steps), string(ctxBytes)); err != nil {
-		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("mark run succeeded: %v", err))
-		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark run succeeded: %w", err)
+	// All steps succeeded (only needed when workflow had 0 steps or exited early via condition stop/skip).
+	if !runMarkedDone {
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE workflow_runs
+			SET status = 'succeeded',
+			    current_step_index = $2,
+			    waiting_approval_id = '',
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+		`, run.ID, len(wf.Steps)); err != nil {
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("mark run succeeded: %v", err))
+			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark run succeeded: %w", err)
+		}
 	}
 
 	run.Status = RunStatusSucceeded
@@ -498,15 +521,54 @@ func (s *Service) executeFromStepEx(
 	return s.GetRunWithNodes(ctx, run.ID)
 }
 
-func (s *Service) recordSkippedNode(ctx context.Context, runID string, stepIndex int, step WorkflowStep, reason string) {
+func (s *Service) executeStandardStep(
+	ctx context.Context,
+	sc StepContext,
+	stepIdx int,
+	step WorkflowStep,
+	stepCfg json.RawMessage,
+) (json.RawMessage, error) {
+	stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
+	var (
+		stepOut json.RawMessage
+		execErr error
+	)
+	switch step.Type {
+	case StepTypeNotify:
+		stepOut, execErr = s.executeNotifyStep(stepCtx, sc, stepCfg)
+	case StepTypeHTTPWebhook:
+		stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
+	case StepTypeTableUpsert:
+		stepOut, execErr = s.executor.TableUpsert(stepCtx, sc, stepCfg)
+	case StepTypeAgentPrompt:
+		stepOut, execErr = s.executor.AgentPrompt(stepCtx, sc, stepCfg)
+	case StepTypeKBSearch:
+		stepOut, execErr = s.executeKBSearchStep(stepCtx, sc, stepCfg)
+	default:
+		execErr = fmt.Errorf("unsupported step type %q", step.Type)
+	}
+	stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	stepCancel()
+	if stepTimedOut {
+		if execErr != nil {
+			execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", stepIdx, step.Type, stepDur, execErr)
+		} else {
+			execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", stepIdx, step.Type, stepDur, context.DeadlineExceeded)
+		}
+	}
+	return stepOut, execErr
+}
+
+func buildSkippedNodeRecord(stepIndex int, step WorkflowStep, reason string) skippedNodeRecord {
 	out, _ := json.Marshal(map[string]any{
 		"skipped": true,
 		"reason":  reason,
 	})
-	_, _ = s.pool.Exec(ctx, `
-		INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
-		VALUES ($1::uuid, $2, $3, 'skipped', '{}'::jsonb, $4::jsonb, 1, now())
-	`, runID, stepIndex, step.Type, string(out))
+	return skippedNodeRecord{
+		StepIndex:  stepIndex,
+		StepType:   step.Type,
+		OutputJSON: out,
+	}
 }
 
 func findStepIndexByID(steps []WorkflowStep, fromIndex int, targetID string) int {

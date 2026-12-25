@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	eventSourceWorkflows = "fdbase/modules/workflows"
-	defaultStepTimeout   = 5 * time.Minute
+	eventSourceWorkflows      = "fdbase/modules/workflows"
+	defaultStepTimeout        = 5 * time.Minute
+	defaultMaxWaveConcurrency = 8
+	maxAllowedWaveConcurrency = 32
 )
 
 // StepContext provides read-only execution metadata for an ActionExecutor step invocation.
@@ -143,10 +145,11 @@ type Service struct {
 	bus             drivers.EventBus
 	vault           *crypto.Vault
 	digest          *DigestBuffer
-	nowFn           func() time.Time
-	leaseOwner      string
-	stepTimeout     atomic.Int64
-	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
+	nowFn              func() time.Time
+	leaseOwner         string
+	stepTimeout        atomic.Int64
+	maxWaveConcurrency atomic.Int32
+	getWorkflowHook    func(ctx context.Context, id string) (Workflow, error)
 
 	chunkMu       sync.RWMutex
 	chunkIndex    contracts.ChunkIndexStore
@@ -191,6 +194,7 @@ func NewService(pool *pgxpool.Pool, executor ActionExecutor, bus drivers.EventBu
 		s.v2Executor = v2
 	}
 	s.stepTimeout.Store(int64(defaultStepTimeout))
+	s.maxWaveConcurrency.Store(defaultMaxWaveConcurrency)
 	return s
 }
 
@@ -218,6 +222,32 @@ func (s *Service) resolveV2Executor() V2NodeExecutor {
 		return exec
 	}
 	return nil
+}
+
+// SetMaxWaveConcurrency configures the maximum number of concurrent goroutines
+// permitted within a single opt-in DAG wave. Values <= 0 reset to default (8);
+// values above 32 are clamped to 32.
+func (s *Service) SetMaxWaveConcurrency(n int) {
+	if s == nil {
+		return
+	}
+	if n <= 0 {
+		n = defaultMaxWaveConcurrency
+	}
+	if n > maxAllowedWaveConcurrency {
+		n = maxAllowedWaveConcurrency
+	}
+	s.maxWaveConcurrency.Store(int32(n))
+}
+
+func (s *Service) resolveMaxWaveConcurrency() int {
+	if s == nil {
+		return defaultMaxWaveConcurrency
+	}
+	if n := int(s.maxWaveConcurrency.Load()); n > 0 {
+		return n
+	}
+	return defaultMaxWaveConcurrency
 }
 
 // SetStepTimeout configures the maximum duration allowed for a single workflow step executor

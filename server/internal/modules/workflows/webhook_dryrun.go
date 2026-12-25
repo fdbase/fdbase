@@ -364,6 +364,9 @@ func (s *Service) DryRunDraft(ctx context.Context, in DryRunDraftInput) (Workflo
 		TriggerType:           in.TriggerType,
 		Steps:                 in.Steps,
 	}
+	if hasExplicitDAG(wf.Steps) {
+		return s.dryRunDraftDAG(ctx, wf, runID, triggerEvent, now)
+	}
 	outputs := make(map[string]json.RawMessage)
 	nodes := make([]WorkflowNodeRun, 0, len(wf.Steps))
 	finalStatus := RunStatusSucceeded
@@ -393,7 +396,7 @@ func (s *Service) DryRunDraft(ctx context.Context, in DryRunDraftInput) (Workflo
 			RunAsServicePrincipal: wf.RunAsServicePrincipal,
 			Depth:                 0,
 			TriggerEvent:          triggerEvent,
-			PreviousOutputs:       cloneOutputsMap(outputs),
+			PreviousOutputs:       snapshotOutputsMap(outputs),
 		}
 		stepCfg := InterpolateStepConfig(rawCfg, sc)
 
@@ -626,10 +629,34 @@ func (s *Service) RetryRun(ctx context.Context, orgID, runID string, in RetryRun
 		}
 	}
 
-	// Preserve upstream step outputs prior to startStep.
+	// Preserve upstream step outputs prior to startStep (or prior waves in DAG mode).
 	prevOutputs := unmarshalOutputsMap(prevRun.ContextJSON)
 	seedOutputs := make(map[string]json.RawMessage)
-	for i := 0; i < startStep && i < len(wf.Steps); i++ {
+	var (
+		reusedIndices []int
+		isDAG         = hasExplicitDAG(wf.Steps)
+		dagPlan       DAGPlan
+		startWave     int
+	)
+	if isDAG {
+		var planErr error
+		dagPlan, planErr = BuildDAGPlan(wf.Steps)
+		if planErr != nil {
+			return WorkflowRunWithNodes{}, planErr
+		}
+		startWave = dagPlan.WaveOfStep(startStep)
+		if startWave < 0 {
+			startWave = 0
+		}
+		for w := 0; w < startWave; w++ {
+			reusedIndices = append(reusedIndices, dagPlan.Waves[w].StepIndices...)
+		}
+	} else {
+		for i := 0; i < startStep && i < len(wf.Steps); i++ {
+			reusedIndices = append(reusedIndices, i)
+		}
+	}
+	for _, i := range reusedIndices {
 		k := stepOutputKey(wf.Steps[i], i)
 		if v, ok := prevOutputs[k]; ok {
 			seedOutputs[k] = v
@@ -641,18 +668,23 @@ func (s *Service) RetryRun(ctx context.Context, orgID, runID string, in RetryRun
 		return WorkflowRunWithNodes{}, err
 	}
 
-	// Record upstream skipped/reused markers so the trace clearly shows resumed steps.
-	for i := 0; i < startStep && i < len(wf.Steps); i++ {
-		k := stepOutputKey(wf.Steps[i], i)
-		reusedPayload, _ := json.Marshal(map[string]any{
-			"reused_from_run_id": prevRun.ID,
-			"step_key":           k,
-			"reused":             true,
-		})
-		_, _ = s.pool.Exec(ctx, `
-			INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
-			VALUES ($1::uuid, $2, $3, 'skipped', '{}'::jsonb, $4::jsonb, 1, now())
-		`, newRun.ID, i, wf.Steps[i].Type, string(reusedPayload))
+	// Record upstream skipped/reused markers in a single UNNEST batch so the trace shows resumed steps.
+	if len(reusedIndices) > 0 {
+		reusedRecords := make([]skippedNodeRecord, 0, len(reusedIndices))
+		for _, i := range reusedIndices {
+			k := stepOutputKey(wf.Steps[i], i)
+			reusedPayload, _ := json.Marshal(map[string]any{
+				"reused_from_run_id": prevRun.ID,
+				"step_key":           k,
+				"reused":             true,
+			})
+			reusedRecords = append(reusedRecords, skippedNodeRecord{
+				StepIndex:  i,
+				StepType:   wf.Steps[i].Type,
+				OutputJSON: reusedPayload,
+			})
+		}
+		s.recordSkippedNodesBatch(ctx, newRun.ID, reusedRecords)
 	}
 
 	ctxBytes := marshalOutputsMap(seedOutputs)
@@ -664,6 +696,9 @@ func (s *Service) RetryRun(ctx context.Context, orgID, runID string, in RetryRun
 	newRun.CurrentStepIndex = startStep
 
 	s.publishRunEvent(ctx, "ext.workflows.run.started", wf, newRun)
+	if isDAG {
+		return s.executeDAGFromWaveEx(ctx, wf, newRun, dagPlan, startWave, seedOutputs, false)
+	}
 	return s.executeFromStepEx(ctx, wf, newRun, startStep, seedOutputs, false)
 }
 
