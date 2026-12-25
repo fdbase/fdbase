@@ -10,47 +10,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 )
 
-// CreateRun inserts a new execution record into agent_runs.
+// CreateRun inserts a new execution record via the core Agent Execution Kernel store.
 func (s *PGStore) CreateRun(ctx context.Context, in CreateRunInput) (AgentRun, error) {
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return AgentRun{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalid)
 	}
-
-	engine := defaultIfEmpty(strings.TrimSpace(in.Engine), "pi")
-	modelAlias := defaultIfEmpty(strings.TrimSpace(in.ModelAlias), "default")
-	mode := defaultIfEmpty(strings.TrimSpace(in.Mode), RunModeExecute)
-	status := defaultIfEmpty(strings.TrimSpace(in.Status), RunStatusQueued)
-	executionLocality := defaultIfEmpty(strings.TrimSpace(in.ExecutionLocality), LocalityServerProcess)
-	billingMode := defaultIfEmpty(strings.TrimSpace(in.BillingMode), BillingModeBYOK)
-	externalSessionID := strings.TrimSpace(in.ExternalSessionID)
-	runnerMeta := normalizeJSON(in.RunnerMeta, `{}`)
-
-	if !isValidRunMode(mode) {
-		return AgentRun{}, fmt.Errorf("%w: invalid run mode %q", ErrInvalid, mode)
-	}
-	if !isValidRunStatus(status) {
-		return AgentRun{}, fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
-	}
-	if !isValidExecutionLocality(executionLocality) {
-		return AgentRun{}, fmt.Errorf("%w: invalid execution_locality %q", ErrInvalid, executionLocality)
-	}
-	if !isValidBillingMode(billingMode) {
-		return AgentRun{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
-	}
-	if !json.Valid(runnerMeta) {
-		return AgentRun{}, fmt.Errorf("%w: runner_meta must be valid JSON", ErrInvalid)
-	}
-
-	var manifest any
-	if len(in.ContextManifest) > 0 {
-		if !json.Valid(in.ContextManifest) {
-			return AgentRun{}, fmt.Errorf("%w: context_manifest must be valid JSON", ErrInvalid)
-		}
-		manifest = string(in.ContextManifest)
-	}
+	in.ConversationID = convID
 
 	orgID := strings.TrimSpace(in.OrgID)
 	spaceID := strings.TrimSpace(in.SpaceID)
@@ -72,255 +42,46 @@ func (s *PGStore) CreateRun(ctx context.Context, in CreateRunInput) (AgentRun, e
 			spaceID = resolvedSpace
 		}
 	}
-
-	run, err := scanRun(s.pool.QueryRow(ctx, `
-		INSERT INTO agent_runs (
-			org_id, space_id, conversation_id, participant_id, triggered_by_user_id,
-			owner_node, compute_node_id, engine, model_alias, mode, status,
-			session_dir, parent_run_id, thread_root_message_id, context_manifest,
-			execution_locality, billing_mode, external_session_id, runner_meta
-		)
-		VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-			$6, $7::uuid, $8, $9, $10, $11,
-			$12, $13::uuid, $14, $15::jsonb,
-			$16, $17, $18, $19::jsonb
-		)
-		RETURNING `+runSelectColumns,
-		orgID,
-		spaceID,
-		convID,
-		nullableString(in.ParticipantID),
-		nullableString(in.TriggeredByUserID),
-		strings.TrimSpace(in.OwnerNode),
-		nullableString(in.ComputeNodeID),
-		engine,
-		modelAlias,
-		mode,
-		status,
-		strings.TrimSpace(in.SessionDir),
-		nullableString(in.ParentRunID),
-		in.ThreadRootMessageID,
-		manifest,
-		executionLocality,
-		billingMode,
-		externalSessionID,
-		string(runnerMeta),
-	))
-	if err != nil {
-		return AgentRun{}, mapPGError(err)
-	}
-	return run, nil
+	in.OrgID = orgID
+	in.SpaceID = spaceID
+	return s.runsStore().CreateRun(ctx, in)
 }
 
-// GetRun retrieves an agent run by UUID.
+func (s *PGStore) runsStore() *agent.PGStore {
+	if s.runs != nil {
+		return s.runs
+	}
+	return agent.NewPGStore(s.pool)
+}
+
+// GetRun retrieves an agent run by UUID via the core Agent Execution Kernel store.
 func (s *PGStore) GetRun(ctx context.Context, runID string) (AgentRun, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
-		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
-	}
-	run, err := scanRun(s.pool.QueryRow(ctx, `
-		SELECT `+runSelectColumns+`
-		FROM agent_runs
-		WHERE id = $1::uuid
-		LIMIT 1
-	`, runID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentRun{}, ErrNotFound
-	}
-	if err != nil {
-		return AgentRun{}, mapPGError(err)
-	}
-	return run, nil
+	return s.runsStore().GetRun(ctx, runID)
 }
 
-// UpdateRunStatus updates an agent_runs row's status, error message, and finished_at (for terminal states).
+// UpdateRunStatus updates a run row's status, error message, and finished_at.
 func (s *PGStore) UpdateRunStatus(ctx context.Context, runID, status, errMsg string) error {
-	if _, err := uuid.Parse(strings.TrimSpace(runID)); err != nil {
-		return fmt.Errorf("%w: invalid run_id", ErrInvalid)
-	}
-	status = strings.TrimSpace(status)
-	if !isValidRunStatus(status) {
-		return fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
-	}
-
-	terminal := status == RunStatusCompleted || status == RunStatusAborted || status == RunStatusFailed
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE agent_runs
-		SET status = $2,
-		    error = CASE WHEN $3 <> '' THEN $3 ELSE error END,
-		    finished_at = CASE WHEN $4 THEN COALESCE(finished_at, now()) ELSE finished_at END
-		WHERE id = $1::uuid
-	`, runID, status, strings.TrimSpace(errMsg), terminal)
-	if err != nil {
-		return mapPGError(err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.runsStore().UpdateRunStatus(ctx, runID, status, errMsg)
 }
 
-// UpdateRunSync updates an agent_runs record with checkpoint/final sync metadata from an external runner.
+// UpdateRunSync updates a run record with checkpoint/final sync metadata.
 func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (AgentRun, error) {
-	runID := strings.TrimSpace(in.RunID)
-	if _, err := uuid.Parse(runID); err != nil {
-		return AgentRun{}, fmt.Errorf("%w: invalid run_id", ErrInvalid)
-	}
-	status := strings.TrimSpace(in.Status)
-	if status != "" && !isValidRunStatus(status) {
-		return AgentRun{}, fmt.Errorf("%w: invalid run status %q", ErrInvalid, status)
-	}
-	billingMode := strings.TrimSpace(in.BillingMode)
-	if billingMode != "" && !isValidBillingMode(billingMode) {
-		return AgentRun{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
-	}
-	var runnerMeta any
-	if len(in.RunnerMeta) > 0 {
-		if !json.Valid(in.RunnerMeta) {
-			return AgentRun{}, fmt.Errorf("%w: runner_meta must be valid JSON", ErrInvalid)
-		}
-		runnerMeta = string(in.RunnerMeta)
-	}
-
-	terminal := isTerminalRunStatus(status)
-	run, err := scanRun(s.pool.QueryRow(ctx, `
-		UPDATE agent_runs
-		SET status = CASE WHEN $2 <> '' THEN $2 ELSE status END,
-		    error = CASE WHEN $3 <> '' THEN $3 ELSE error END,
-		    finished_at = CASE WHEN $4 THEN COALESCE(finished_at, now()) ELSE finished_at END,
-		    external_session_id = CASE WHEN $5 <> '' THEN $5 ELSE external_session_id END,
-		    billing_mode = CASE WHEN $6 <> '' THEN $6 ELSE billing_mode END,
-		    runner_meta = CASE WHEN $7::jsonb IS NOT NULL THEN COALESCE(runner_meta, '{}'::jsonb) || $7::jsonb ELSE runner_meta END
-		WHERE id = $1::uuid
-		RETURNING `+runSelectColumns,
-		runID,
-		status,
-		strings.TrimSpace(in.Error),
-		terminal,
-		strings.TrimSpace(in.ExternalSessionID),
-		billingMode,
-		runnerMeta,
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentRun{}, ErrNotFound
-	}
-	if err != nil {
-		return AgentRun{}, mapPGError(err)
-	}
-	return run, nil
+	return s.runsStore().UpdateRunSync(ctx, in)
 }
 
 // ListRuns returns agent runs for a conversation ordered by started_at DESC.
-// Always returns a non-nil slice.
 func (s *PGStore) ListRuns(ctx context.Context, convID string) ([]AgentRun, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
-		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
-	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+runSelectColumns+`
-		FROM agent_runs
-		WHERE conversation_id = $1::uuid
-		ORDER BY started_at DESC, id DESC
-	`, convID)
-	if err != nil {
-		return nil, mapPGError(err)
-	}
-	defer rows.Close()
-
-	out := make([]AgentRun, 0)
-	for rows.Next() {
-		r, err := scanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return s.runsStore().ListRuns(ctx, convID)
 }
 
 // AbortActiveRunsByConversation transitions all non-terminal runs of convID to aborted.
 func (s *PGStore) AbortActiveRunsByConversation(ctx context.Context, convID, reason string) ([]string, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
-		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
-	}
-	reason = defaultIfEmpty(strings.TrimSpace(reason), "aborted")
-	rows, err := s.pool.Query(ctx, `
-		UPDATE agent_runs
-		SET status = 'aborted',
-		    finished_at = COALESCE(finished_at, now()),
-		    error = COALESCE(NULLIF(error, ''), $2)
-		WHERE conversation_id = $1::uuid
-		  AND status IN ('queued', 'running', 'waiting_approval')
-		RETURNING id::text
-	`, convID, reason)
-	if err != nil {
-		return nil, mapPGError(err)
-	}
-	defer rows.Close()
-
-	out := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return s.runsStore().AbortActiveRunsByConversation(ctx, convID, reason)
 }
 
 // AbortActiveRunsByOrg transitions all non-terminal runs in orgID (or all orgs when orgID is empty) to aborted.
 func (s *PGStore) AbortActiveRunsByOrg(ctx context.Context, orgID, reason string) ([]AbortedRunRef, error) {
-	orgID = strings.TrimSpace(orgID)
-	if orgID != "" {
-		if _, err := uuid.Parse(orgID); err != nil {
-			return nil, fmt.Errorf("%w: invalid org_id", ErrInvalid)
-		}
-	}
-	reason = defaultIfEmpty(strings.TrimSpace(reason), "kill_switch")
-
-	var (
-		rows pgx.Rows
-		err  error
-	)
-	if orgID == "" {
-		rows, err = s.pool.Query(ctx, `
-			UPDATE agent_runs
-			SET status = 'aborted',
-			    finished_at = COALESCE(finished_at, now()),
-			    error = COALESCE(NULLIF(error, ''), $1)
-			WHERE status IN ('queued', 'running', 'waiting_approval')
-			RETURNING id::text, conversation_id::text
-		`, reason)
-	} else {
-		rows, err = s.pool.Query(ctx, `
-			UPDATE agent_runs
-			SET status = 'aborted',
-			    finished_at = COALESCE(finished_at, now()),
-			    error = COALESCE(NULLIF(error, ''), $2)
-			WHERE org_id = $1::uuid
-			  AND status IN ('queued', 'running', 'waiting_approval')
-			RETURNING id::text, conversation_id::text
-		`, orgID, reason)
-	}
-	if err != nil {
-		return nil, mapPGError(err)
-	}
-	defer rows.Close()
-
-	out := make([]AbortedRunRef, 0)
-	for rows.Next() {
-		var ref AbortedRunRef
-		if err := rows.Scan(&ref.RunID, &ref.ConversationID); err != nil {
-			return nil, err
-		}
-		out = append(out, ref)
-	}
-	return out, rows.Err()
+	return s.runsStore().AbortActiveRunsByOrg(ctx, orgID, reason)
 }
 
 const convReturningColumns = `
@@ -408,17 +169,6 @@ func messageSelectColumnsWithAlias(alias string) string {
 	}
 	return strings.Join(cols, ", ")
 }
-
-const runSelectColumns = `
-	id::text, org_id::text, space_id::text, conversation_id::text,
-	COALESCE(participant_id::text, ''), COALESCE(triggered_by_user_id::text, ''),
-	owner_node, COALESCE(compute_node_id::text, ''),
-	engine, model_alias, mode, status, session_dir,
-	COALESCE(parent_run_id::text, ''), thread_root_message_id, context_manifest,
-	execution_locality, billing_mode, COALESCE(external_session_id, ''),
-	COALESCE(runner_meta, '{}'::jsonb),
-	started_at, finished_at, COALESCE(error, '')
-`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -553,26 +303,6 @@ func scanMessage(row rowScanner) (Message, error) {
 		m.TokenUsage = json.RawMessage(`{}`)
 	}
 	return m, nil
-}
-
-func scanRun(row rowScanner) (AgentRun, error) {
-	var r AgentRun
-	err := row.Scan(
-		&r.ID, &r.OrgID, &r.SpaceID, &r.ConversationID,
-		&r.ParticipantID, &r.TriggeredByUserID,
-		&r.OwnerNode, &r.ComputeNodeID,
-		&r.Engine, &r.ModelAlias, &r.Mode, &r.Status, &r.SessionDir,
-		&r.ParentRunID, &r.ThreadRootMessageID, &r.ContextManifest,
-		&r.ExecutionLocality, &r.BillingMode, &r.ExternalSessionID, &r.RunnerMeta,
-		&r.StartedAt, &r.FinishedAt, &r.Error,
-	)
-	if err != nil {
-		return AgentRun{}, err
-	}
-	if len(r.RunnerMeta) == 0 {
-		r.RunnerMeta = json.RawMessage(`{}`)
-	}
-	return r, nil
 }
 
 func mapPGError(err error) error {
@@ -727,21 +457,11 @@ func isTerminalRunStatus(v string) bool {
 }
 
 func isValidExecutionLocality(v string) bool {
-	switch v {
-	case LocalityServerProcess, LocalityServerContainer, LocalityDesktopLocal, LocalityRemoteNode:
-		return true
-	default:
-		return false
-	}
+	return agent.IsValidExecutionLocality(v)
 }
 
 func isValidBillingMode(v string) bool {
-	switch v {
-	case BillingModeBYOK, BillingModeBYOS, BillingModeLocalFree:
-		return true
-	default:
-		return false
-	}
+	return agent.IsValidBillingMode(v)
 }
 
 func isValidPostingPolicy(v string) bool {

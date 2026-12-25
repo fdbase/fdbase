@@ -1,6 +1,8 @@
 package conversations
 
 import (
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"context"
 	"encoding/json"
 	"errors"
@@ -213,8 +215,8 @@ func (m *memConversationStore) CreateRun(_ context.Context, in CreateRunInput) (
 		SessionDir:        in.SessionDir,
 		ParentRunID:       in.ParentRunID,
 		ContextManifest:   in.ContextManifest,
-		ExecutionLocality: defaultIfEmpty(in.ExecutionLocality, LocalityServerProcess),
-		BillingMode:       defaultIfEmpty(in.BillingMode, BillingModeBYOK),
+		ExecutionLocality: defaultIfEmpty(in.ExecutionLocality, contracts.LocalityServerProcess),
+		BillingMode:       defaultIfEmpty(in.BillingMode, contracts.BillingModeBYOK),
 		ExternalSessionID: in.ExternalSessionID,
 		RunnerMeta:        normalizeJSON(in.RunnerMeta, `{}`),
 		StartedAt:         now,
@@ -285,7 +287,7 @@ func (m *memConversationStore) UpdateRunSync(_ context.Context, in UpdateRunSync
 		for k, v := range patch {
 			existing[k] = v
 		}
-		r.RunnerMeta = FormatJSON(existing)
+		r.RunnerMeta = contracts.FormatJSON(existing)
 	}
 	m.runs[r.ID] = r
 	return r, nil
@@ -382,11 +384,11 @@ func TestService_DesktopLocalCreateRunSkipsAdmissionAndRunner(t *testing.T) {
 		OrgID:             conv.OrgID,
 		Engine:            "acp:codex",
 		ModelAlias:        "gpt-5.4",
-		ExecutionLocality: LocalityDesktopLocal,
-		BillingMode:       BillingModeBYOS,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
+		BillingMode:       contracts.BillingModeBYOS,
 		WorkDir:           "/Users/alice/projects/fdbase",
 		ComputeNodeSlug:   "desk-mbp-01",
-		SpaceModelPolicy:  SpaceModelPolicyAny,
+		SpaceModelPolicy:  contracts.SpaceModelPolicyAny,
 	}, conv.ID, "Refactor router", RunModeExecute)
 	if err != nil {
 		t.Fatalf("SendUserMessage desktop_local failed: %v", err)
@@ -397,11 +399,11 @@ func TestService_DesktopLocalCreateRunSkipsAdmissionAndRunner(t *testing.T) {
 	if res.Run == nil {
 		t.Fatal("expected persisted AgentRun for desktop_local")
 	}
-	if res.Run.ExecutionLocality != LocalityDesktopLocal {
-		t.Fatalf("execution_locality = %q, want %q", res.Run.ExecutionLocality, LocalityDesktopLocal)
+	if res.Run.ExecutionLocality != contracts.LocalityDesktopLocal {
+		t.Fatalf("execution_locality = %q, want %q", res.Run.ExecutionLocality, contracts.LocalityDesktopLocal)
 	}
-	if res.Run.BillingMode != BillingModeBYOS {
-		t.Fatalf("billing_mode = %q, want %q", res.Run.BillingMode, BillingModeBYOS)
+	if res.Run.BillingMode != contracts.BillingModeBYOS {
+		t.Fatalf("billing_mode = %q, want %q", res.Run.BillingMode, contracts.BillingModeBYOS)
 	}
 	if res.Run.SessionDir != "/Users/alice/projects/fdbase" {
 		t.Fatalf("session_dir = %q, want /Users/alice/projects/fdbase", res.Run.SessionDir)
@@ -451,9 +453,9 @@ func TestService_DesktopLocalLocalOnlyPolicyEnforcement(t *testing.T) {
 		UserID:            conv.OwnerID,
 		OrgID:             conv.OrgID,
 		Engine:            "acp:codex",
-		ExecutionLocality: LocalityDesktopLocal,
-		BillingMode:       BillingModeBYOS,
-		SpaceModelPolicy:  SpaceModelPolicyLocalOnly,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
+		BillingMode:       contracts.BillingModeBYOS,
+		SpaceModelPolicy:  contracts.SpaceModelPolicyLocalOnly,
 	}, conv.ID, "Confidential doc", RunModeExecute)
 	if !errors.Is(err, ErrLocalOnlyViolation) {
 		t.Fatalf("expected ErrLocalOnlyViolation, got %v", err)
@@ -468,15 +470,15 @@ func TestService_DesktopLocalLocalOnlyPolicyEnforcement(t *testing.T) {
 		UserID:            conv.OwnerID,
 		OrgID:             conv.OrgID,
 		Engine:            "pi",
-		ExecutionLocality: LocalityDesktopLocal,
-		BillingMode:       BillingModeLocalFree,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
+		BillingMode:       contracts.BillingModeLocalFree,
 		WorkDir:           "/tmp/local-repo",
-		SpaceModelPolicy:  SpaceModelPolicyLocalOnly,
+		SpaceModelPolicy:  contracts.SpaceModelPolicyLocalOnly,
 	}, conv.ID, "Local Ollama query", RunModeExecute)
 	if err != nil {
 		t.Fatalf("expected local_free desktop_local allowed in local_only space, got %v", err)
 	}
-	if res.Run == nil || res.Run.BillingMode != BillingModeLocalFree {
+	if res.Run == nil || res.Run.BillingMode != contracts.BillingModeLocalFree {
 		t.Fatalf("unexpected run: %+v", res.Run)
 	}
 }
@@ -500,8 +502,8 @@ func TestService_CompleteExternalRun_CheckpointFinalIdempotentAndLeaseStale(t *t
 		UserID:            conv.OwnerID,
 		OrgID:             conv.OrgID,
 		Engine:            "acp:agy",
-		ExecutionLocality: LocalityDesktopLocal,
-		BillingMode:       BillingModeBYOS,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
+		BillingMode:       contracts.BillingModeBYOS,
 		WorkDir:           "/tmp/work",
 	}, conv.ID, "Summarize changes", RunModeExecute)
 	if err != nil {
@@ -623,7 +625,7 @@ func TestService_CompleteExternalRun_CheckpointFinalIdempotentAndLeaseStale(t *t
 		UserID:            conv.OwnerID,
 		OrgID:             conv.OrgID,
 		Engine:            "pi",
-		ExecutionLocality: LocalityDesktopLocal,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
 	}, conv.ID, "Abort me", RunModeExecute)
 	if err != nil {
 		t.Fatalf("SendUserMessage 2: %v", err)
@@ -647,27 +649,27 @@ func TestService_CompleteExternalRun_CheckpointFinalIdempotentAndLeaseStale(t *t
 func TestRunnerRegistry_RemoteNodeLocalOnlyAndWorkDirPassthrough(t *testing.T) {
 	ctx := context.Background()
 	bridge := &fakeNodeBridge{
-		nodes: []OnlineComputeNode{
+		nodes: []contracts.OnlineComputeNode{
 			{
 				Slug: "desk-studio-1",
 				Name: "Studio M4",
-				InstalledAgents: []RemoteInstalledAgent{
+				InstalledAgents: []contracts.RemoteInstalledAgent{
 					{ID: "opencode", DisplayName: "OpenCode", Available: true, AuthReady: true},
 					{ID: "codex", DisplayName: "Codex", Available: true, AuthReady: true},
 				},
-				LocalModels: []RemoteLocalModel{
+				LocalModels: []contracts.RemoteLocalModel{
 					{Engine: "ollama", Status: "online", Models: []string{"qwen3:32b"}},
 				},
 			},
 		},
 	}
 
-	reg := NewRunnerRegistry(WithNodeBridge(bridge))
+	reg := agent.NewRunnerRegistry(agent.WithNodeBridge(bridge))
 
 	// BYOK agent on a node with local models MUST be allowed by Resolve in local_only space
 	// (aligned with ListRuntimes, fixing the previous hardcoded SupportsLocalOnly=false mismatch).
 	resolved, err := reg.Resolve(ctx, RunRequest{
-		SpaceModelPolicy: SpaceModelPolicyLocalOnly,
+		SpaceModelPolicy: contracts.SpaceModelPolicyLocalOnly,
 		ComputeNodeSlug:  "desk-studio-1",
 		Run:              AgentRun{ID: "run-local-ok", Engine: "acp:opencode"},
 	})
@@ -680,14 +682,14 @@ func TestRunnerRegistry_RemoteNodeLocalOnlyAndWorkDirPassthrough(t *testing.T) {
 
 	// Cloud BYOS agent (codex) must still be blocked in local_only space.
 	if _, err := reg.Resolve(ctx, RunRequest{
-		SpaceModelPolicy: SpaceModelPolicyLocalOnly,
+		SpaceModelPolicy: contracts.SpaceModelPolicyLocalOnly,
 		ComputeNodeSlug:  "desk-studio-1",
 		Run:              AgentRun{ID: "run-cloud-blocked", Engine: "acp:codex"},
 	}); !errors.Is(err, ErrLocalOnlyViolation) {
 		t.Fatalf("expected remote codex blocked in local_only space, got %v", err)
 	}
 
-	// Verify Service.SendUserMessage passes WorkDir through RunRequest to RemoteNodeRunner.
+	// Verify Service.SendUserMessage passes WorkDir through RunRequest to agent.RemoteNodeRunner.
 	store := newMemConversationStore()
 	svc := NewService(store, nil, nil, reg)
 	conv, err := svc.CreateConversation(ctx, CreateConversationInput{
@@ -705,7 +707,7 @@ func TestRunnerRegistry_RemoteNodeLocalOnlyAndWorkDirPassthrough(t *testing.T) {
 		Engine:           "acp:opencode",
 		ComputeNodeSlug:  "desk-studio-1",
 		WorkDir:          "/Users/alice/work/fdbase",
-		SpaceModelPolicy: SpaceModelPolicyLocalOnly,
+		SpaceModelPolicy: contracts.SpaceModelPolicyLocalOnly,
 	}, conv.ID, "Run tests", RunModeExecute)
 	if err != nil {
 		t.Fatalf("SendUserMessage remote: %v", err)
@@ -732,13 +734,13 @@ func TestRunnerRegistry_RemoteNodeLocalOnlyAndWorkDirPassthrough(t *testing.T) {
 }
 
 func TestDefaultLocalCLIAgentSpecs_CodexAndQwenArgs(t *testing.T) {
-	var codexSpec, qwenSpec *LocalCLIAgentSpec
-	for i := range DefaultLocalCLIAgentSpecs {
-		switch DefaultLocalCLIAgentSpecs[i].ID {
+	var codexSpec, qwenSpec *agent.LocalCLIAgentSpec
+	for i := range agent.DefaultLocalCLIAgentSpecs {
+		switch agent.DefaultLocalCLIAgentSpecs[i].ID {
 		case "codex":
-			codexSpec = &DefaultLocalCLIAgentSpecs[i]
+			codexSpec = &agent.DefaultLocalCLIAgentSpecs[i]
 		case "qwen":
-			qwenSpec = &DefaultLocalCLIAgentSpecs[i]
+			qwenSpec = &agent.DefaultLocalCLIAgentSpecs[i]
 		}
 	}
 	if codexSpec == nil {
@@ -757,12 +759,12 @@ func TestDefaultLocalCLIAgentSpecs_CodexAndQwenArgs(t *testing.T) {
 
 type fakeNodeBridge struct {
 	mu          sync.Mutex
-	nodes       []OnlineComputeNode
-	dispatched  []RemoteDispatchRequest
+	nodes       []contracts.OnlineComputeNode
+	dispatched  []contracts.RemoteDispatchRequest
 	cancelledID string
 }
 
-func (f *fakeNodeBridge) DispatchRun(_ context.Context, req RemoteDispatchRequest, emit func(RunEvent), _ HITLApprovalFunc) (RunResult, error) {
+func (f *fakeNodeBridge) DispatchRun(_ context.Context, req contracts.RemoteDispatchRequest, emit func(RunEvent), _ contracts.HITLApprovalFunc) (RunResult, error) {
 	f.mu.Lock()
 	f.dispatched = append(f.dispatched, req)
 	f.mu.Unlock()
@@ -790,8 +792,8 @@ func (f *fakeNodeBridge) IsNodeOnline(slug string) bool {
 	return false
 }
 
-func (f *fakeNodeBridge) ListOnlineNodes() []OnlineComputeNode {
+func (f *fakeNodeBridge) ListOnlineNodes() []contracts.OnlineComputeNode {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]OnlineComputeNode(nil), f.nodes...)
+	return append([]contracts.OnlineComputeNode(nil), f.nodes...)
 }

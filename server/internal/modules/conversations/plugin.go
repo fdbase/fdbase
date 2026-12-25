@@ -10,6 +10,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -17,7 +18,7 @@ import (
 var (
 	CapService                   = extruntime.NewToken[*Service]("mod.svc.conversations", "v2")
 	CapHub                       = extruntime.NewToken[*Hub]("mod.svc.conversations_hub", "v2")
-	CapRunnerRegistry            = extruntime.NewToken[*RunnerRegistry]("mod.svc.runner_registry", "v2")
+	CapRunnerRegistry            = extruntime.NewToken[*agent.RunnerRegistry]("mod.svc.runner_registry", "v2")
 	CapRuntimeLister             = extruntime.NewToken[drivers.RuntimeLister]("mod.svc.runtime_lister", "v2")
 	CapConversationRoomBridge    = extruntime.NewToken[contracts.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
 	CapProjectConversationBridge = extruntime.NewToken[contracts.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
@@ -72,8 +73,8 @@ type PluginConfig struct {
 	Pool           *pgxpool.Pool
 	Service        *Service
 	Hub            *Hub
-	RunnerRegistry *RunnerRegistry
-	MountExtra     func(s *extruntime.Scope, svc *Service, runnerReg *RunnerRegistry) error
+	RunnerRegistry *agent.RunnerRegistry
+	MountExtra     func(s *extruntime.Scope, svc *Service, runnerReg *agent.RunnerRegistry) error
 }
 
 // Plugin is the first-party Cordis plugin for mod-conversations.

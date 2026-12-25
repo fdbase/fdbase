@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -82,16 +83,16 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 
 	kp := &KBProvider{Search: searchSvc, VFS: vfsSvc}
 
-	makeInv := func(actor testkernel.TestActor, deptID, visibility, tool string, args any) conversations.ToolInvocation {
+	makeInv := func(actor testkernel.TestActor, deptID, visibility, tool string, args any) contracts.ToolInvocation {
 		raw, _ := json.Marshal(args)
-		return conversations.ToolInvocation{
+		return contracts.ToolInvocation{
 			OrgID:                  k.Org.ID,
 			SpaceID:                sp.ID,
 			SpaceSlug:              sp.Slug,
 			ConversationVisibility: visibility,
 			UserID:                 actor.User.ID,
 			UserRole:               actor.User.Role,
-			CallerIdentity: conversations.CallerIdentity{
+			CallerIdentity: contracts.CallerIdentity{
 				OrgID:        k.Org.ID,
 				UserID:       actor.User.ID,
 				DepartmentID: deptID,

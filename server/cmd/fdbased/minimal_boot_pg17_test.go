@@ -97,7 +97,6 @@ var all18L3Tables = []string{
 	"im_channels",
 	"conversations",
 	"conversation_participants",
-	"agent_runs",
 	"conversation_messages",
 	"tables",
 	"table_fields",

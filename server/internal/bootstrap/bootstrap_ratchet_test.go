@@ -35,6 +35,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -342,7 +343,7 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 				convSvc := conversations.NewService(conversations.NewPGStore(tk.Pool), hub, memAdm, nil)
 				SetService(bag, CapConversationsService, convSvc)
 				SetService(bag, CapConversationsHub, hub)
-				SetService(bag, CapRunnerRegistry, conversations.NewRunnerRegistry())
+				SetService(bag, CapRunnerRegistry, agent.NewRunnerRegistry())
 			}
 			SetService(bag, CapDevLogHub, devstudio.NewLogHub(8))
 

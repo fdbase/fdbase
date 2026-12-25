@@ -43,6 +43,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -86,10 +88,10 @@ type TestDeps struct {
 	RunTokens           *gateway.RunTokenManager
 	GatewayProxy        *gateway.ProxyHandler
 	Conversations       *conversations.Service
-	RunnerRegistry      *conversations.RunnerRegistry
+	RunnerRegistry      *agent.RunnerRegistry
 	Compute             *compute.Service
 	ComputeNodeHub      *bridge.ComputeNodeWSHub
-	LocalModelProbe     func(ctx context.Context) []conversations.RemoteLocalModel
+	LocalModelProbe     func(ctx context.Context) []contracts.RemoteLocalModel
 	KBVFS               *kb.VFSService
 	KBRefinery          *refinery.RefineryService
 	KBSearch            *kb.SearchService

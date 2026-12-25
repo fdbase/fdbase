@@ -15,8 +15,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -332,11 +332,11 @@ func (p *stubMCPProvider) Handles(toolName string) bool {
 	return strings.HasPrefix(toolName, "mcp__")
 }
 
-func (p *stubMCPProvider) ListTools(_ context.Context, req conversations.RunRequest) []conversations.ToolDef {
+func (p *stubMCPProvider) ListTools(_ context.Context, req contracts.RunRequest) []contracts.ToolDef {
 	if req.OrgID == "" {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "mcp__crm__lookup_customer",
 			Description: "Lookup CRM customer by email",
@@ -345,11 +345,11 @@ func (p *stubMCPProvider) ListTools(_ context.Context, req conversations.RunRequ
 	}
 }
 
-func (p *stubMCPProvider) Execute(_ context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *stubMCPProvider) Execute(_ context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	p.calledTool = inv.ToolName
 	p.calledOrg = inv.OrgID
 	p.calledArgs = string(inv.Arguments)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: "found customer",
 		Data:    json.RawMessage(`{"customer_id":"cust_100"}`),
 	}, nil

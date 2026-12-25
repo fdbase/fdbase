@@ -20,6 +20,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -30,7 +31,7 @@ import (
 )
 
 func TestFilterRoomTools_AllowlistAndDefaultDenyWorkflowTrigger(t *testing.T) {
-	defs := []conversations.ToolDef{
+	defs := []contracts.ToolDef{
 		{Name: "kb_search"},
 		{Name: "table_query"},
 		{Name: "workflow_trigger"},
@@ -110,7 +111,7 @@ func TestResolveProgressiveSkills_SlashKeywordAndBound(t *testing.T) {
 	if len(res) != 3 {
 		t.Fatalf("expected 3 non-empty skills, got %d", len(res))
 	}
-	bySlug := map[string]conversations.SkillPrompt{}
+	bySlug := map[string]contracts.SkillPrompt{}
 	for _, s := range res {
 		bySlug[s.Slug] = s
 	}
@@ -175,7 +176,7 @@ func TestBuildTierAHITLApprover_NilApproveRejectAndTimeout(t *testing.T) {
 
 	timeoutCtx, tCancel := context.WithTimeout(ctx, 80*time.Millisecond)
 	defer tCancel()
-	dec, err := approver(timeoutCtx, conversations.HITLPermissionRequest{
+	dec, err := approver(timeoutCtx, contracts.HITLPermissionRequest{
 		SpaceID:  spaceID,
 		RunID:    uuid.NewString(),
 		ToolName: "shell_exec",
@@ -195,7 +196,7 @@ func TestBuildTierAHITLApprover_NilApproveRejectAndTimeout(t *testing.T) {
 			_, _ = approvalSvc.Decide(context.Background(), appID, userID, approvals.StatusApproved, "looks good")
 		}
 	}()
-	dec, err = approver(ctx, conversations.HITLPermissionRequest{
+	dec, err = approver(ctx, contracts.HITLPermissionRequest{
 		SpaceID:  spaceID,
 		RunID:    approveRunID,
 		ToolName: "shell_exec",
@@ -214,7 +215,7 @@ func TestBuildTierAHITLApprover_NilApproveRejectAndTimeout(t *testing.T) {
 			_, _ = approvalSvc.Decide(context.Background(), appID, userID, approvals.StatusRejected, "unsafe command")
 		}
 	}()
-	dec, err = approver(ctx, conversations.HITLPermissionRequest{
+	dec, err = approver(ctx, contracts.HITLPermissionRequest{
 		SpaceID:  spaceID,
 		RunID:    rejectRunID,
 		ToolName: "shell_exec",
@@ -615,7 +616,7 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 		t.Fatalf("UpsertAlias: %v", err)
 	}
 
-	runnerReg := conversations.NewRunnerRegistry()
+	runnerReg := agent.NewRunnerRegistry()
 	deps := &Deps{
 		ResolveDefaultOrgID: func(context.Context) string { return tk.Org.ID },
 		ResolveSpaceSlug:    func(context.Context, string) string { return sp.Slug },
@@ -639,7 +640,7 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 	if len(reg.ListTools(ctx, conversations.RunRequest{OrgID: tk.Org.ID, SpaceID: sp.ID})) == 0 {
 		t.Fatalf("expected core tools registered")
 	}
-	resTool, err := reg.ExecuteTool(ctx, conversations.ToolInvocation{
+	resTool, err := reg.ExecuteTool(ctx, contracts.ToolInvocation{
 		OrgID:     tk.Org.ID,
 		SpaceID:   sp.ID,
 		ToolName:  "resource_resolve",

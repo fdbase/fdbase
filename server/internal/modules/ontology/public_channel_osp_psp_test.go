@@ -12,6 +12,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -252,14 +253,14 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 
 	// 1. Negative security test: Org Owner in PUBLIC #channel queries ontology_query_ops_sec_initiative.
 	//    Expect: 0 private rows, 1 public row, budget_cents stripped (absent/null), internal_memo redacted.
-	pubRes, err := reg.ExecuteTool(ownerCtx, conversations.ToolInvocation{
+	pubRes, err := reg.ExecuteTool(ownerCtx, contracts.ToolInvocation{
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
 		ConversationVisibility: conversations.VisibilitySpace,
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
-		CallerIdentity: conversations.CallerIdentity{
+		CallerIdentity: contracts.CallerIdentity{
 			OrgID:  tk.Org.ID,
 			UserID: tk.Owner.User.ID,
 			Role:   auth.RoleOwner,
@@ -285,7 +286,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 	}
 
 	// 2. Negative side-channel test: filtering on PSP-restricted budget_cents in public #channel MUST be rejected.
-	filterRes, err := reg.ExecuteTool(ownerCtx, conversations.ToolInvocation{
+	filterRes, err := reg.ExecuteTool(ownerCtx, contracts.ToolInvocation{
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
@@ -300,7 +301,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 	}
 
 	// 3. Negative cross-space test: public #channel MUST NOT pivot to another space via space_slug argument.
-	crossRes, err := reg.ExecuteTool(ownerCtx, conversations.ToolInvocation{
+	crossRes, err := reg.ExecuteTool(ownerCtx, contracts.ToolInvocation{
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
@@ -315,7 +316,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 	}
 
 	// 4. Negative mutation test: mutating action in public #channel MUST be forbidden.
-	mutRes, err := reg.ExecuteTool(ownerCtx, conversations.ToolInvocation{
+	mutRes, err := reg.ExecuteTool(ownerCtx, contracts.ToolInvocation{
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
@@ -361,14 +362,14 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 	}
 
 	// 6. Positive control: same Org Owner in PRIVATE DM sees both initiatives and unmasked budget/memo.
-	privRes, err := reg.ExecuteTool(ownerCtx, conversations.ToolInvocation{
+	privRes, err := reg.ExecuteTool(ownerCtx, contracts.ToolInvocation{
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
 		ConversationVisibility: conversations.VisibilityPrivate,
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
-		CallerIdentity: conversations.CallerIdentity{
+		CallerIdentity: contracts.CallerIdentity{
 			OrgID:  tk.Org.ID,
 			UserID: tk.Owner.User.ID,
 			Role:   auth.RoleOwner,

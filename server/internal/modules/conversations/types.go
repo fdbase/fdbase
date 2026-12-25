@@ -22,16 +22,16 @@ const DefaultConversationPolicyJSON = `{"max_agents_per_turn":4,"max_rounds":3,"
 
 // Sentinel errors returned by Store and Service methods.
 var (
-	ErrNotFound           = errors.New("conversations: not found")
-	ErrConflict           = errors.New("conversations: conflict")
+	ErrNotFound           = contracts.ErrNotFound
+	ErrConflict           = contracts.ErrConflict
 	ErrInvalid            = contracts.ErrInvalid
 	ErrForbidden          = errors.New("conversations: forbidden")
 	ErrArchived           = errors.New("conversations: conversation is archived")
-	ErrAdmissionDenied    = errors.New("conversations: memory admission denied")
+	ErrAdmissionDenied    = contracts.ErrAdmissionDenied
 	ErrRunnerUnavailable  = contracts.ErrRunnerUnavailable
 	ErrLocalOnlyViolation = contracts.ErrLocalOnlyViolation
 	ErrHITLTimeout        = contracts.ErrHITLTimeout
-	ErrLeaseStale         = errors.New("conversations: run lease epoch is stale")
+	ErrLeaseStale         = contracts.ErrLeaseStale
 )
 
 // Conversation kinds, modes, origins, and statuses matching 0003_kernel_core.sql CHECK constraints.
@@ -384,38 +384,11 @@ type AppendMessageInput struct {
 	ParentMessageID     *int64
 }
 
-// CreateRunInput defines parameters for creating an agent_runs execution record.
-type CreateRunInput struct {
-	OrgID             string
-	SpaceID           string
-	ConversationID    string
-	ParticipantID     string
-	TriggeredByUserID string
-	OwnerNode         string
-	ComputeNodeID     string
-	Engine            string // Defaults to "pi"
-	ModelAlias        string // Defaults to "default"
-	Mode              string // Defaults to "execute"
-	Status            string // Defaults to "queued"
-	SessionDir          string
-	ParentRunID         string
-	ThreadRootMessageID *int64
-	ContextManifest     json.RawMessage
-	ExecutionLocality string // Defaults to "server_process"
-	BillingMode       string // Defaults to "byok_api"
-	ExternalSessionID string
-	RunnerMeta        json.RawMessage // Defaults to "{}"
-}
+// CreateRunInput aliases contracts.CreateRunInput.
+type CreateRunInput = contracts.CreateRunInput
 
-// UpdateRunSyncInput updates an agent_runs row during external run checkpoint or final sync.
-type UpdateRunSyncInput struct {
-	RunID             string
-	Status            string
-	Error             string
-	ExternalSessionID string
-	BillingMode       string
-	RunnerMeta        json.RawMessage
-}
+// UpdateRunSyncInput aliases contracts.UpdateRunSyncInput.
+type UpdateRunSyncInput = contracts.UpdateRunSyncInput
 
 // CompleteExternalRunInput carries checkpoint or final state from an externally executed
 // run (e.g. desktop_local sidecar).
@@ -455,13 +428,8 @@ type SendUserMessageResult struct {
 	Run          *AgentRun    `json:"run,omitempty"`
 }
 
-// KillSwitchResult summarizes the effect of KillSwitchAll.
-type KillSwitchResult struct {
-	OrgID         string   `json:"org_id,omitempty"`
-	AbortedCount  int      `json:"aborted_count"`
-	AbortedRunIDs []string `json:"aborted_run_ids"`
-	ElapsedMs     int64    `json:"elapsed_ms"`
-}
+// KillSwitchResult aliases contracts.KillSwitchResult.
+type KillSwitchResult = contracts.KillSwitchResult
 
 // StreamEvent is emitted over SSE with monotonically increasing Seq per conversation.
 type StreamEvent struct {
@@ -522,11 +490,8 @@ type Store interface {
 	AbortActiveRunsByOrg(ctx context.Context, orgID, reason string) ([]AbortedRunRef, error)
 }
 
-// AbortedRunRef pairs an aborted run ID with its conversation ID for SSE fan-out.
-type AbortedRunRef struct {
-	RunID          string
-	ConversationID string
-}
+// AbortedRunRef aliases contracts.AbortedRunRef.
+type AbortedRunRef = contracts.AbortedRunRef
 
 // ConversationMetaStore is an optional Store extension implemented by PGStore for updating
 // conversation metadata (title, pinned, policy) and durable conversation memory_md.

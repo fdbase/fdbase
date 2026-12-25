@@ -12,9 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -27,6 +30,41 @@ import (
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
+
+// InitCoreAgentKernel builds and binds the standalone Layer 1/2 Agent Execution Kernel across all profiles.
+func InitCoreAgentKernel(st *BuiltinBootstrapState, runtimeDriver drivers.RuntimeDriver, nodeBridge contracts.NodeDispatchBridge, runTokens *gateway.RunTokenManager, nodeID string) *agent.Service {
+	if st == nil || st.DBMgr == nil || st.DBMgr.Pooled() == nil {
+		return nil
+	}
+	runStore := agent.NewPGStore(st.DBMgr.Pooled())
+	runnerReg, agentSvc := aiwiring.BuildCoreAgentKernel(aiwiring.CoreAgentKernelConfig{
+		Store: st.Store, GWStore: st.GWStore, NodeBridge: nodeBridge, RunStore: runStore,
+		Admission: st.MemAdmission, EventBus: st.EventBus, AIDeps: st.AIDeps, NodeID: nodeID,
+		RegisterACP: func(reg *agent.RunnerRegistry, hitl contracts.HITLApprovalFunc) {
+			RegisterServerACPRunners(reg, st.Cfg, runtimeDriver, hitl)
+		},
+		BuildPi: func() (contracts.AgentRunner, error) {
+			if runtimeDriver == nil || st.GWStore == nil || runTokens == nil {
+				return nil, nil
+			}
+			return BuildPiRPCRunner(st.Cfg, runtimeDriver, st.GWStore, runTokens)
+		},
+	})
+	if st.Services != nil {
+		SetService(st.Services, CapAgentRunStore, runStore)
+		SetService(st.Services, CapAgentService, agentSvc)
+		SetService(st.Services, CapRunnerRegistry, runnerReg)
+	}
+	if st.Container != nil {
+		root := st.Container.RootScope()
+		extruntime.Provide(root, CapAgentRunStore, runStore)
+		extruntime.Provide(root, CapAgentService, agentSvc)
+		extruntime.Provide(root, CapRunnerRegistry, runnerReg)
+		extruntime.Provide(root, CapRuntimeLister, drivers.RuntimeLister(runnerReg))
+		root.Defer(func(dCtx context.Context) error { return agentSvc.Close(dCtx) })
+	}
+	return agentSvc
+}
 
 // InitStore opens the PostgreSQL 17 dual-DSN manager and returns the core Store.
 func InitStore(ctx context.Context, cfg config.Config) (storage.Store, *platformdb.Manager, func(), error) {

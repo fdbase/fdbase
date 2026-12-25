@@ -281,6 +281,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	}
 	// Layer 1/2 core API packages must NEVER import Layer 3 internal/modules/* or internal/compose/*.
 	for _, coreAPIPkg := range []string{
+		"internal/api/agent",
 		"internal/api/httpx",
 		"internal/api/auth",
 		"internal/api/approvals",
@@ -659,6 +660,8 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: api/approvals imports modules", "internal/api/approvals", modulePrefix + "internal/modules/samples"},
 		{"Rule 8: api/ops imports compose", "internal/api/ops", modulePrefix + "internal/compose"},
 		{"Rule 8: api/ops imports modules", "internal/api/ops", modulePrefix + "internal/modules/conversations"},
+		{"Rule 8: api/agent imports modules", "internal/api/agent", modulePrefix + "internal/modules/conversations"},
+		{"Rule 8: api/agent imports compose", "internal/api/agent", modulePrefix + "internal/compose"},
 		{"Rule 8: api/spaces imports modules", "internal/api/spaces", modulePrefix + "internal/modules/kb"},
 		{"Rule 8: api/gateway imports modules", "internal/api/gateway", modulePrefix + "internal/modules/tables"},
 		{"Rule 8: api/extensions imports modules", "internal/api/extensions", modulePrefix + "internal/modules/devstudio"},
@@ -784,21 +787,11 @@ var conversationsExternalImportAllowlist = map[string]bool{
 	"internal/api/conversations/channels_routes.go": true,
 	"internal/api/conversations/routes.go":          true,
 
-	// Bootstrap composition root wiring for mod-conversations plugin lifecycle.
-	"internal/bootstrap/daemon.go":            true,
+	// Bootstrap composition root wiring for optional mod-conversations plugin lifecycle.
 	"internal/bootstrap/migrate.go":           true,
 	"internal/bootstrap/plugins.go":           true,
 	"internal/bootstrap/profiles.go":          true,
 	"internal/bootstrap/slices_foundation.go": true,
-
-	// Transitional compose wiring (shrunk further by ADR-0006 P2/P4).
-	"internal/compose/aiwiring/ai_wiring.go":      true,
-	"internal/compose/aiwiring/rooms_runner.go":   true,
-	"internal/compose/apibridge/apibridge.go":     true,
-	"internal/compose/providers/conversations.go": true,
-	"internal/compose/providers/register.go":      true,
-	"internal/compose/search_resolve.go":          true,
-	"internal/compose/workflowexec/executor.go":   true,
 }
 
 func checkConversationsExternalImport(relFile, importPath string) string {
@@ -890,9 +883,16 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 	// Negative self-tests: decoupled packages must NEVER re-import internal/modules/conversations.
 	convImp := modulePrefix + "internal/modules/conversations"
 	forbiddenFiles := []string{
+		"internal/compose/aiwiring/ai_wiring.go",
+		"internal/compose/aiwiring/rooms_runner.go",
 		"internal/compose/aiwiring/context_pack.go",
 		"internal/compose/aiwiring/hitl_waiter.go",
 		"internal/compose/aiwiring/skills_loader.go",
+		"internal/compose/apibridge/apibridge.go",
+		"internal/compose/providers/conversations.go",
+		"internal/compose/providers/register.go",
+		"internal/compose/search_resolve.go",
+		"internal/compose/workflowexec/executor.go",
 		"internal/compose/toolproviders/kb.go",
 		"internal/compose/toolproviders/conversations.go",
 		"internal/compose/toolproviders/resolve.go",
@@ -901,7 +901,9 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 		"internal/compose/mcp.go",
 		"internal/compose/clusterbridge/bridge.go",
 		"internal/compose/providers/mcp_builtin.go",
+		"internal/bootstrap/daemon.go",
 		"internal/bootstrap/runtime_helpers.go",
+		"internal/api/agent/routes.go",
 		"internal/api/fabric/routes.go",
 		"internal/runtime/agent/runner.go",
 	}

@@ -902,7 +902,7 @@ func TestBareKernel(t *testing.T) {
 			"space_folders", "space_files", "space_file_versions", "share_links", "document_chunks",
 			"kb_doc_governance", "kb_taxonomy_terms", "kb_file_tags", "kb_acl_policies", "kb_acl_entries", "space_file_fts", "kb_knowledge_gaps", "kb_proposals",
 			"im_channels",
-			"conversations", "conversation_participants", "agent_runs", "conversation_messages",
+			"conversations", "conversation_participants", "conversation_messages",
 			"tables", "table_fields", "table_views", "table_records",
 			"table_record_revisions", "table_record_links", "table_sequences", "table_staged_batches",
 			// All remaining Layer 3 module tables:
@@ -1525,7 +1525,7 @@ func TestBareKernel(t *testing.T) {
 			for _, tbl := range []string{
 				"space_folders", "space_files", "space_file_versions", "share_links", "document_chunks",
 				"kb_doc_governance", "kb_taxonomy_terms", "kb_file_tags", "kb_acl_policies", "kb_acl_entries", "space_file_fts", "kb_knowledge_gaps", "kb_proposals",
-				"im_channels", "conversations", "conversation_participants", "agent_runs", "conversation_messages",
+				"im_channels", "conversations", "conversation_participants", "conversation_messages",
 				"tables", "table_fields", "table_views", "table_records", "table_record_revisions",
 				"table_record_links", "table_sequences", "table_staged_batches",
 			} {

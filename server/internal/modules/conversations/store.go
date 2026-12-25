@@ -11,16 +11,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 )
 
 // PGStore implements Store backed by PostgreSQL 17.
 type PGStore struct {
 	pool *pgxpool.Pool
+	runs *agent.PGStore
 }
 
 // NewPGStore wraps an initialized PostgreSQL connection pool.
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
-	return &PGStore{pool: pool}
+	return &PGStore{pool: pool, runs: agent.NewPGStore(pool)}
 }
 
 // CreateConversation inserts a conversation and automatically registers the initiator user

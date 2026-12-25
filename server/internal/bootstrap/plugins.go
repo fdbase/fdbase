@@ -53,6 +53,7 @@ import (
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -77,6 +78,8 @@ var (
 	CapConversationsHub          = conversations.CapHub
 	CapRunnerRegistry            = conversations.CapRunnerRegistry
 	CapRuntimeLister             = conversations.CapRuntimeLister
+	CapAgentService              = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
+	CapAgentRunStore             = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
 	CapChannelsService           = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
 	CapDevLogHub                 = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
 	CapAgentRoomsService         = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")

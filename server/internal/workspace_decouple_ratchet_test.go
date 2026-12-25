@@ -32,9 +32,10 @@ func checkWorkspaceDecoupleImportViolation(srcPkg, relFile, importPath string) s
 			"internal/modules/projects",
 			"internal/modules/meetings",
 			"internal/modules/agentrooms",
+			"internal/modules/conversations",
 		} {
 			if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
-				return "ADR-0006 P2 ratchet: compose/aiwiring must not directly import " + forbidden + " (use internal/ext/contracts + Cordis Container)"
+				return "ADR-0006 P2 ratchet: compose/aiwiring must not directly import " + forbidden + " (use internal/ext/contracts + internal/runtime/agent + Cordis Container)"
 			}
 		}
 	}
@@ -43,16 +44,28 @@ func checkWorkspaceDecoupleImportViolation(srcPkg, relFile, importPath string) s
 		for _, forbidden := range []string{
 			"internal/modules/agentrooms",
 			"internal/modules/channels",
+			"internal/modules/conversations",
 		} {
 			if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
-				return "ADR-0006 P4 ratchet: compose/workflowexec must not directly import " + forbidden + " (use internal/ext/contracts + Cordis Container)"
+				return "ADR-0006 P4 ratchet: compose/workflowexec must not directly import " + forbidden + " (use internal/ext/contracts + internal/runtime/agent + Cordis Container)"
 			}
 		}
 	}
 
 	if relFile == "internal/bootstrap/daemon.go" {
-		if relImport == "internal/modules/channels" || strings.HasPrefix(relImport, "internal/modules/channels/") {
-			return "ADR-0006 P4 ratchet: bootstrap/daemon.go must not directly import internal/modules/channels (publish CloudEvents instead)"
+		for _, forbidden := range []string{
+			"internal/modules/channels",
+			"internal/modules/conversations",
+		} {
+			if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+				return "ADR-0006 P4 ratchet: bootstrap/daemon.go must not directly import " + forbidden + " (use internal/ext/contracts + internal/runtime/agent)"
+			}
+		}
+	}
+
+	if relFile == "internal/bootstrap/slices_foundation.go" {
+		if relImport == "internal/api/projects" || strings.HasPrefix(relImport, "internal/api/projects/") {
+			return "ADR-0006 P4 ratchet: bootstrap/slices_foundation.go must not directly import internal/api/projects (use httpx.CheckProjectBridgeReadAccess + contracts.ProjectsBridge)"
 		}
 	}
 
@@ -139,6 +152,7 @@ func TestWorkspaceDecoupleRatchet(t *testing.T) {
 			"/internal/modules/projects",
 			"/internal/modules/meetings",
 			"/internal/modules/agentrooms",
+			"/internal/modules/conversations",
 			"/internal/modules/workflows",
 			"/internal/modules/devstudio",
 			"/internal/modules/gitkb",
@@ -196,9 +210,13 @@ func TestWorkspaceDecoupleRatchet(t *testing.T) {
 		{"aiwiring -> projects", "internal/compose/aiwiring", "internal/compose/aiwiring/ai_wiring.go", modulePrefix + "internal/modules/projects"},
 		{"aiwiring -> meetings", "internal/compose/aiwiring", "internal/compose/aiwiring/ai_wiring.go", modulePrefix + "internal/modules/meetings"},
 		{"aiwiring -> agentrooms", "internal/compose/aiwiring", "internal/compose/aiwiring/rooms_runner.go", modulePrefix + "internal/modules/agentrooms"},
+		{"aiwiring -> conversations", "internal/compose/aiwiring", "internal/compose/aiwiring/ai_wiring.go", modulePrefix + "internal/modules/conversations"},
 		{"workflowexec -> agentrooms", "internal/compose/workflowexec", "internal/compose/workflowexec/executor.go", modulePrefix + "internal/modules/agentrooms"},
 		{"workflowexec -> channels", "internal/compose/workflowexec", "internal/compose/workflowexec/executor.go", modulePrefix + "internal/modules/channels"},
+		{"workflowexec -> conversations", "internal/compose/workflowexec", "internal/compose/workflowexec/executor.go", modulePrefix + "internal/modules/conversations"},
 		{"daemon -> channels", "internal/bootstrap", "internal/bootstrap/daemon.go", modulePrefix + "internal/modules/channels"},
+		{"daemon -> conversations", "internal/bootstrap", "internal/bootstrap/daemon.go", modulePrefix + "internal/modules/conversations"},
+		{"slices_foundation -> apiprojects", "internal/bootstrap", "internal/bootstrap/slices_foundation.go", modulePrefix + "internal/api/projects"},
 	}
 	for _, tc := range forbiddenCases {
 		if reason := checkWorkspaceDecoupleImportViolation(tc.srcPkg, tc.relFile, tc.imp); reason == "" {

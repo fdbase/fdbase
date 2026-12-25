@@ -22,7 +22,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
@@ -126,7 +127,7 @@ func TestComputeNodesSecurityE2E_Issue13_PG17(t *testing.T) {
 	computeSvc := compute.NewService(compute.Config{Pool: pool, EventBus: evBus})
 	nodeHub := bridge.NewComputeNodeWSHub()
 	defer func() { _ = nodeHub.Close() }()
-	runnerReg := conversations.NewRunnerRegistry(conversations.WithNodeBridge(nodeHub))
+	runnerReg := agent.NewRunnerRegistry(agent.WithNodeBridge(nodeHub))
 
 	router, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
@@ -143,8 +144,8 @@ func TestComputeNodesSecurityE2E_Issue13_PG17(t *testing.T) {
 		RunnerRegistry: runnerReg,
 		HA:             haBusA,
 		EventBus:       evBus,
-		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
-			return []conversations.RemoteLocalModel{}
+		LocalModelProbe: func(context.Context) []contracts.RemoteLocalModel {
+			return []contracts.RemoteLocalModel{}
 		},
 	})
 	ts := httptest.NewServer(router)
@@ -392,7 +393,7 @@ func TestComputeNodesSecurityE2E_Issue13_PG17(t *testing.T) {
 	}
 
 	// 3b. Valid signed HA internal node dispatch with >8 KiB prompt MUST NOT fail with 400 decode truncation.
-	largeDispatchPayload, _ := json.Marshal(conversations.RemoteDispatchRequest{
+	largeDispatchPayload, _ := json.Marshal(contracts.RemoteDispatchRequest{
 		NodeSlug: "my-node",
 		RunID:    "run-large-prompt",
 		Engine:   "opencode",

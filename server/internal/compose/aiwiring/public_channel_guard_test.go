@@ -8,6 +8,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -77,14 +78,14 @@ func TestBuildToolRegistry_PublicChannelDowngradesPrincipalAndStripsPrivateAttrs
 
 	// 1. Public #channel (visibility == "space"): admin MUST be downgraded to channel_public,
 	//    private Attrs MUST be stripped, and both req.Principal & ctx principals MUST be sanitized.
-	res, err := reg.ExecuteTool(adminCtx, conversations.ToolInvocation{
+	res, err := reg.ExecuteTool(adminCtx, contracts.ToolInvocation{
 		OrgID:                  "org-1",
 		SpaceID:                "sp-eng-1",
 		SpaceSlug:              "eng",
 		ConversationVisibility: conversations.VisibilitySpace,
 		UserID:                 "user-admin-1",
 		UserRole:               auth.RoleAdmin,
-		CallerIdentity: conversations.CallerIdentity{
+		CallerIdentity: contracts.CallerIdentity{
 			OrgID:        "org-1",
 			UserID:       "user-admin-1",
 			DepartmentID: "dept-finance",
@@ -187,14 +188,14 @@ func TestBuildToolRegistry_PublicChannelDowngradesPrincipalAndStripsPrivateAttrs
 	}
 
 	// 2. Private DM (visibility == "private"): admin retains full identity and private Attrs.
-	res, err = reg.ExecuteTool(adminCtx, conversations.ToolInvocation{
+	res, err = reg.ExecuteTool(adminCtx, contracts.ToolInvocation{
 		OrgID:                  "org-1",
 		SpaceID:                "sp-eng-1",
 		SpaceSlug:              "eng",
 		ConversationVisibility: conversations.VisibilityPrivate,
 		UserID:                 "user-admin-1",
 		UserRole:               auth.RoleAdmin,
-		CallerIdentity: conversations.CallerIdentity{
+		CallerIdentity: contracts.CallerIdentity{
 			OrgID:        "org-1",
 			UserID:       "user-admin-1",
 			DepartmentID: "dept-finance",

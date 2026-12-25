@@ -9,14 +9,14 @@ import (
 )
 
 var (
-	benchToolsSink  []conversations.ToolDef
+	benchToolsSink  []contracts.ToolDef
 	benchSlugsSink  []string
-	benchSkillsSink []conversations.SkillPrompt
+	benchSkillsSink []contracts.SkillPrompt
 	benchPackMDSink string
 )
 
 func BenchmarkFilterRoomTools(b *testing.B) {
-	defs := []conversations.ToolDef{
+	defs := []contracts.ToolDef{
 		{Name: "kb_search"},
 		{Name: "kb_read_file"},
 		{Name: "kb_list_files"},
