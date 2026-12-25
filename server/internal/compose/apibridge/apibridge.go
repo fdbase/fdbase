@@ -249,7 +249,11 @@ func (a *tablesAdapter) UpsertRecord(ctx context.Context, tableID, actorType, ac
 			}
 		}
 	}
-	rec, err := a.store.UpsertRecord(ctx, tableID, tables.Actor{Type: actorType, ID: actorID}, tables.UpsertRecordInput{
+	callCtx := ctx
+	if in.TrustedBootstrapSeed {
+		callCtx = tables.WithApprovedExecution(ctx, "trusted_bootstrap_seed")
+	}
+	rec, err := a.store.UpsertRecord(callCtx, tableID, tables.Actor{Type: actorType, ID: actorID}, tables.UpsertRecordInput{
 		Data:        in.Data,
 		CellSources: csMap,
 	})

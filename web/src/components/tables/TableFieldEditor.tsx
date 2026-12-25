@@ -27,7 +27,7 @@ import { apiData, type TableLinkCandidate } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
-import type { TableField, TableRecord } from "@/types";
+import type { CellSource, TableField, TableRecord } from "@/types";
 import { SelectChoicePill, TableCellDisplay } from "./table-cells";
 import {
   getFormulaExpr,
@@ -47,9 +47,12 @@ import {
   resolveSelectChoice,
   sanitizeExternalUrl,
 } from "./table-format";
+import { isAiField, isAttachmentField, isUserField } from "./table-rich-fields";
+import { AiFieldPreview, AttachmentFieldEditor, UserFieldEditor } from "./TableRichFieldEditors";
 
 export interface TableFieldEditorProps {
   tableId: string;
+  spaceSlug?: string;
   field: TableField;
   value: unknown;
   record?: TableRecord | null;
@@ -62,6 +65,7 @@ export interface TableFieldEditorProps {
   onChange: (nextValue: unknown) => void;
   onEnterSubmit?: () => void;
   onNavigateRecord?: (targetTableId: string, recordId: string) => void;
+  onInspectSource?: (source: CellSource) => void;
 }
 
 const LONG_TEXT_NAME_RE =
@@ -586,6 +590,7 @@ function LinkRecordFieldEditor({
 
 export function TableFieldEditor({
   tableId,
+  spaceSlug,
   field,
   value,
   record,
@@ -598,6 +603,7 @@ export function TableFieldEditor({
   onChange,
   onEnterSubmit,
   onNavigateRecord,
+  onInspectSource,
 }: TableFieldEditorProps) {
   const { locale, toneLocale, t } = useI18n();
   const isComposingRef = useRef(false);
@@ -629,6 +635,18 @@ export function TableFieldEditor({
       e.preventDefault();
       onEnterSubmit();
     }
+  }
+
+  // AI Autofill column -> read-only AI badge + prompt & cell_sources preview
+  if (isAiField(field)) {
+    return (
+      <AiFieldPreview
+        field={field}
+        value={value}
+        record={record}
+        onInspectSource={onInspectSource}
+      />
+    );
   }
 
   // Read-only / Computed fields (formula, lookup, rollup, auto_number)
@@ -737,6 +755,33 @@ export function TableFieldEditor({
         id={id}
         onChange={(next) => onChange(next)}
         onNavigateRecord={onNavigateRecord}
+      />
+    );
+  }
+
+  // User -> Org/Space member searchable selector with Tone avatar pills
+  if (isUserField(field)) {
+    return (
+      <UserFieldEditor
+        field={field}
+        value={value}
+        disabled={disabled}
+        id={id}
+        onChange={onChange}
+      />
+    );
+  }
+
+  // Attachment -> Space VFS uploader & thumbnail/badge list
+  if (isAttachmentField(field)) {
+    return (
+      <AttachmentFieldEditor
+        spaceSlug={spaceSlug}
+        field={field}
+        value={value}
+        disabled={disabled}
+        id={id}
+        onChange={(next) => onChange(next)}
       />
     );
   }

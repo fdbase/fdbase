@@ -4,6 +4,7 @@ import {
   useMemo,
   useState,
   type Dispatch,
+  type MutableRefObject,
   type SetStateAction,
 } from "react";
 
@@ -39,6 +40,7 @@ interface UseTableAiDiffBatchesArgs {
   setPendingBatches: Dispatch<SetStateAction<StagedBatchWithMeta[]>>;
   selectedBatchId: string | null;
   setSelectedBatchId: Dispatch<SetStateAction<string | null>>;
+  lastBatchesFetchedRef: MutableRefObject<{ tableId: string; ts: number } | null>;
   lastCommittedBatch: CommittedBatchInfo | null;
   setLastCommittedBatch: Dispatch<SetStateAction<CommittedBatchInfo | null>>;
   setError: Dispatch<SetStateAction<string | null>>;
@@ -61,6 +63,7 @@ export function useTableAiDiffBatches({
   setPendingBatches,
   selectedBatchId,
   setSelectedBatchId,
+  lastBatchesFetchedRef,
   lastCommittedBatch,
   setLastCommittedBatch,
   setError,
@@ -281,6 +284,38 @@ export function useTableAiDiffBatches({
       `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
     );
   }, [onNavigateUri, selectedSpaceSlug, selectedTableId, t, tableDetail?.name]);
+
+  // Refresh pending AI proposals when opening Diff drawer
+  useEffect(() => {
+    if (!diffSheetOpen || !selectedTableId) return;
+    const recent = lastBatchesFetchedRef.current;
+    if (recent && recent.tableId === selectedTableId && Date.now() - recent.ts < 3000) return;
+    let active = true;
+    const controller = new AbortController();
+    apiData
+      .listTableBatches(selectedTableId, { signal: controller.signal })
+      .then((batchList) => {
+        if (!active) return;
+        lastBatchesFetchedRef.current = { tableId: selectedTableId, ts: Date.now() };
+        setPendingBatches(batchList);
+        setSelectedBatchId((prev) =>
+          prev && batchList.some((b) => b.batch_id === prev)
+            ? prev
+            : (batchList[0]?.batch_id ?? null),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    diffSheetOpen,
+    lastBatchesFetchedRef,
+    selectedTableId,
+    setPendingBatches,
+    setSelectedBatchId,
+  ]);
 
   return {
     deepLinkedRecord,

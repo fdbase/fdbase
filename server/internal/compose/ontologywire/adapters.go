@@ -28,9 +28,144 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
+// DefaultMaxTableScanRows bounds unbounded TablesAdapter.QueryTableRows scans to protect
+// memory on huge tables while failing explicitly instead of silently truncating rows.
+const DefaultMaxTableScanRows = 50000
+
+// ErrTableScanLimitExceeded is returned when TablesAdapter.QueryTableRows encounters more
+// rows than MaxScanRows without an explicit caller page limit (never silently truncates).
+var ErrTableScanLimitExceeded = errors.New("ontology/tables: table scan exceeded maximum row limit")
+
+type tablePrincipalContextKey struct{}
+
+// WithTablePrincipal attaches an extsdk.Principal to ctx for TablesAdapter read-path
+// sensitive-column authorization. When absent (and no auth.Principal is in ctx),
+// TablesAdapter fails closed and strips sensitive columns.
+func WithTablePrincipal(ctx context.Context, p extsdk.Principal) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, tablePrincipalContextKey{}, p)
+}
+
+func isSensitiveAuthorizedRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return r == auth.RoleOwner || r == auth.RoleAdmin
+}
+
+func normalizeOntologyActorType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case tables.ActorUser:
+		return tables.ActorUser
+	case tables.ActorAgent, "ai", "bot", "service_agent":
+		return tables.ActorAgent
+	case tables.ActorWorkflow, "automation", "cron":
+		return tables.ActorWorkflow
+	case tables.ActorImport:
+		return tables.ActorImport
+	case tables.ActorSystem, "service":
+		return tables.ActorSystem
+	default:
+		return ""
+	}
+}
+
+func resolveTableActor(ctx context.Context, principal extsdk.Principal) tables.Actor {
+	actorType := ""
+	runID := ""
+
+	if raw, ok := principal.Attr("actor_type"); ok {
+		if s, ok := raw.(string); ok {
+			actorType = normalizeOntologyActorType(s)
+		}
+	}
+	if raw, ok := principal.Attr("run_id"); ok {
+		if s, ok := raw.(string); ok {
+			runID = strings.TrimSpace(s)
+		}
+	}
+	if runID == "" {
+		if raw, ok := principal.Attr("agent_run_id"); ok {
+			if s, ok := raw.(string); ok {
+				runID = strings.TrimSpace(s)
+			}
+		}
+	}
+	if actorType == "" {
+		actorType = normalizeOntologyActorType(principal.Role)
+	}
+	if actorType == "" {
+		uid := strings.ToLower(strings.TrimSpace(principal.UserID))
+		switch {
+		case strings.HasPrefix(uid, "agent:") || strings.HasPrefix(uid, "ai-") || uid == "agent" || uid == "ai-hub":
+			actorType = tables.ActorAgent
+		case strings.HasPrefix(uid, "workflow:") || strings.HasPrefix(uid, "wf:") || uid == "workflow":
+			actorType = tables.ActorWorkflow
+		case strings.HasPrefix(uid, "import:") || uid == "import":
+			actorType = tables.ActorImport
+		case strings.HasPrefix(uid, "system:") || uid == "system":
+			actorType = tables.ActorSystem
+		}
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if actorType == "" {
+			if raw, ok := p.Attr("actor_type"); ok {
+				if s, ok := raw.(string); ok {
+					actorType = normalizeOntologyActorType(s)
+				}
+			}
+		}
+		if runID == "" {
+			if raw, ok := p.Attr("run_id"); ok {
+				if s, ok := raw.(string); ok {
+					runID = strings.TrimSpace(s)
+				}
+			}
+		}
+	}
+	if actorType == "" {
+		actorType = tables.ActorUser
+	}
+	return tables.Actor{
+		Type:  actorType,
+		ID:    strings.TrimSpace(principal.UserID),
+		RunID: runID,
+	}
+}
+
 // TablesAdapter adapts *tables.Store to ontology.NativeTableBackend and PagedNativeTableBackend.
 type TablesAdapter struct {
-	Store *tables.Store
+	Store       *tables.Store
+	MaxScanRows int // defaults to DefaultMaxTableScanRows when <= 0
+}
+
+func (a *TablesAdapter) maxScanRows() int {
+	if a != nil && a.MaxScanRows > 0 {
+		return a.MaxScanRows
+	}
+	return DefaultMaxTableScanRows
+}
+
+// canViewSensitive checks the caller's Principal in ctx for sensitive-column access.
+// Strict fail-closed: returns true ONLY for owner/admin principals; absent or non-admin -> false.
+func (a *TablesAdapter) canViewSensitive(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if p, ok := ctx.Value(tablePrincipalContextKey{}).(extsdk.Principal); ok {
+		return isSensitiveAuthorizedRole(p.Role)
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		return isSensitiveAuthorizedRole(p.User.Role)
+	}
+	return false
+}
+
+func (a *TablesAdapter) canViewSensitiveForPrincipal(ctx context.Context, p extsdk.Principal) bool {
+	if strings.TrimSpace(p.Role) != "" {
+		return isSensitiveAuthorizedRole(p.Role)
+	}
+	return a.canViewSensitive(ctx)
 }
 
 func buildTableSorts(fields []tables.Field, reqSorts []ontology.SortSpec) ([]tables.QuerySort, bool) {
@@ -56,12 +191,55 @@ func buildTableSorts(fields []tables.Field, reqSorts []ontology.SortSpec) ([]tab
 	return out, true
 }
 
+func (a *TablesAdapter) withPrincipalCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	if p, ok := ctx.Value(tablePrincipalContextKey{}).(extsdk.Principal); ok {
+		return tables.WithPrincipal(ctx, p)
+	}
+	return ctx
+}
+
+// DescribeTableSchema implements ontology.TableSchemaDescriber so modules/ontology can
+// automatically maintain implicit `ontology://<space>/<table_slug>` ObjectTypes on schema changes.
+func (a *TablesAdapter) DescribeTableSchema(ctx context.Context, spaceID, tableSlug string) (*ontology.TableSchemaDescriptor, error) {
+	if a == nil || a.Store == nil {
+		return nil, ontology.ErrBackingUnavailable
+	}
+	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
+	if err != nil {
+		return nil, err
+	}
+	fields := make([]ontology.TableFieldDescriptor, 0, len(tws.Fields))
+	for _, f := range tws.Fields {
+		fields = append(fields, ontology.TableFieldDescriptor{
+			FieldKey:  f.FieldKey,
+			Name:      f.Name,
+			Type:      f.Type,
+			Indexed:   f.Indexed,
+			Sensitive: f.Sensitive,
+			Options:   f.Options,
+		})
+	}
+	return &ontology.TableSchemaDescriptor{
+		TableID:     tws.Table.ID,
+		TableSlug:   tws.Table.Slug,
+		TableName:   tws.Table.Name,
+		Description: tws.Table.Description,
+		SpaceID:     tws.Table.SpaceID,
+		OrgID:       tws.Table.OrgID,
+		Fields:      fields,
+	}, nil
+}
+
 // QueryTablePage executes a single SQL-pushed query with Filter/Sort/Limit/Offset and exact COUNT(*)
 // when all sort fields are backed by table columns and req.Limit is within tables.MaxQueryLimit.
 func (a *TablesAdapter) QueryTablePage(ctx context.Context, spaceID, tableSlug string, req ontology.TableQueryRequest) (*ontology.BackingQueryPage, error) {
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
 	if req.Limit <= 0 || req.Limit > tables.MaxQueryLimit {
 		return &ontology.BackingQueryPage{Pushed: false}, nil
 	}
@@ -82,7 +260,7 @@ func (a *TablesAdapter) QueryTablePage(ctx context.Context, spaceID, tableSlug s
 		Limit:            req.Limit,
 		Offset:           max(0, req.Offset),
 		Sorts:            sorts,
-		CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
+		CanViewSensitive: a.canViewSensitive(ctx),
 		SkipTotal:        false,
 		ExtraWhereSQL:    extraSQL,
 		ExtraWhereArgs:   extraArgs,
@@ -105,6 +283,14 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	maxScan := a.maxScanRows()
+	if req.Limit > maxScan {
+		return nil, fmt.Errorf("%w: requested limit %d exceeds max %d", ErrTableScanLimitExceeded, req.Limit, maxScan)
+	}
 	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
 	if err != nil {
 		return nil, err
@@ -113,6 +299,7 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if spaceSeg == "" {
 		spaceSeg = spaceID
 	}
+	canViewSensitive := a.canViewSensitive(ctx)
 	extraSQL, extraArgs := ontology.CombineParameterizedWhereSQL(req.OSPWhereSQL, req.OSPWhereArgs, req.FilterWhereSQL, req.FilterWhereArgs)
 	sorts, allSortable := buildTableSorts(tws.Fields, req.Sort)
 	if !allSortable {
@@ -125,7 +312,7 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 			Limit:            req.Limit,
 			Offset:           max(0, req.Offset),
 			Sorts:            sorts,
-			CanViewSensitive: true,
+			CanViewSensitive: canViewSensitive,
 			SkipTotal:        true,
 			ExtraWhereSQL:    extraSQL,
 			ExtraWhereArgs:   extraArgs,
@@ -141,11 +328,9 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	}
 
 	// Push OSP/Filter predicates down to PostgreSQL 17 via strictly validated ExtraWhereSQL/ExtraWhereArgs
-	// so tables with >5,000 raw rows never silently drop authorized rows or scan unauthorized pages.
-	const (
-		pageSize = 500
-		maxScan  = 50000
-	)
+	// and stream in bounded batches. If an unbounded scan exceeds maxScan, fail explicitly with
+	// ErrTableScanLimitExceeded instead of silently truncating rows.
+	const pageSize = 500
 	scanCap := maxScan
 	if req.Limit > 0 && req.Limit < scanCap {
 		scanCap = req.Limit
@@ -156,6 +341,9 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 		offset = max(0, req.Offset)
 	)
 	for len(out) < scanCap {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		batchLimit := pageSize
 		if rem := scanCap - len(out); rem < batchLimit {
 			batchLimit = rem
@@ -163,7 +351,7 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 		qIn := tables.QueryRecordsInput{
 			Limit:            batchLimit,
 			Sorts:            sorts,
-			CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
+			CanViewSensitive: canViewSensitive,
 			SkipTotal:        true,
 			ExtraWhereSQL:    extraSQL,
 			ExtraWhereArgs:   extraArgs,
@@ -183,13 +371,16 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 				break
 			}
 		}
-		if len(res.Items) < batchLimit {
+		if len(res.Items) == 0 || res.NextCursor == "" {
 			break
 		}
-		if len(sorts) == 0 && offset == 0 {
-			if res.NextCursor == "" {
+		if len(out) >= scanCap {
+			if req.Limit > 0 && len(out) >= req.Limit {
 				break
 			}
+			return nil, fmt.Errorf("%w (%d)", ErrTableScanLimitExceeded, maxScan)
+		}
+		if len(sorts) == 0 && offset == 0 {
 			cursor = res.NextCursor
 		}
 	}
@@ -200,11 +391,12 @@ func (a *TablesAdapter) GetTableRow(ctx context.Context, spaceID, tableSlug, rec
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
 	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
 	if err != nil {
 		return nil, err
 	}
-	rec, err := a.Store.GetRecord(ctx, tws.Table.ID, recordID, true)
+	rec, err := a.Store.GetRecord(ctx, tws.Table.ID, recordID, a.canViewSensitive(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ontology.ErrNotFound, err)
 	}
@@ -220,10 +412,7 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 	if err != nil {
 		return nil, err
 	}
-	rec, err := a.Store.UpsertRecord(ctx, tws.Table.ID, tables.Actor{
-		Type: "user",
-		ID:   actor.UserID,
-	}, tables.UpsertRecordInput{
+	rec, err := a.Store.UpsertRecord(ctx, tws.Table.ID, resolveTableActor(ctx, actor), tables.UpsertRecordInput{
 		RecordID: recordID,
 		Data:     patch,
 	})
@@ -233,6 +422,7 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 		}
 		return nil, err
 	}
+	tables.StripSensitiveRecord(tws.Fields, &rec, a.canViewSensitiveForPrincipal(ctx, actor))
 	br := tableRecordToBacking(spaceID, tws.Table.ID, rec)
 	return &br, nil
 }
@@ -245,10 +435,7 @@ func (a *TablesAdapter) DeleteTableRow(ctx context.Context, spaceID, tableSlug, 
 	if err != nil {
 		return err
 	}
-	return a.Store.SoftDeleteRecord(ctx, tws.Table.ID, recordID, tables.Actor{
-		Type: "user",
-		ID:   actor.UserID,
-	})
+	return a.Store.SoftDeleteRecord(ctx, tws.Table.ID, recordID, resolveTableActor(ctx, actor))
 }
 
 func tableRecordToBacking(spaceSlugOrID, tableID string, r tables.Record) ontology.BackingRecord {
@@ -991,6 +1178,7 @@ func BindScopeBackends(
 		c.Defer(func(context.Context) error { svc.SetNativeTableBackend(nil); return nil })
 		return nil
 	})
+	ProvideTableGovernanceInScope(s, svc, svc.EventBus())
 	extruntime.Inject(s, capKBVFS, func(c *extruntime.Scope, vfs *kb.VFSService) error {
 		svc.SetVFSAssetBackend(&VFSAdapter{VFS: vfs})
 		c.Defer(func(context.Context) error { svc.SetVFSAssetBackend(nil); return nil })

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 // ProposeUpsertBatch stages a batch of AI or bulk record upserts without writing to the database.
@@ -260,19 +259,23 @@ func (s *Store) CommitBatch(
 		return BatchCommitResult{}, err
 	}
 
-	// Pre-evaluate anomalies (non-blocking warnings for caller visibility) while rejecting oversize values.
-	proposal, err := s.ProposeUpsertBatch(ctx, tableID, actor, rows)
-	if err != nil {
+	// Fail fast on oversize cells (>32KB) before opening a DB transaction.
+	// Avoid redundantly re-running ProposeUpsertBatch (which duplicates schema/row reads,
+	// N+1 lookup loads, and formula dry-runs that RecalculateRecords performs once after commit).
+	for idx, row := range rows {
+		if err := ValidateCellSizes(row.Data); err != nil {
+			return BatchCommitResult{}, fmt.Errorf("row %d: %w", idx, err)
+		}
+	}
+
+	// Enforce approval_lock_fields / HITL rules before committing the batch.
+	if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, rows); err != nil {
 		return BatchCommitResult{}, err
 	}
-	allExceptions := make([]CellException, 0)
-	for _, pr := range proposal.Rows {
-		for _, exc := range pr.Exceptions {
-			if exc.Code == "value_too_large" {
-				return BatchCommitResult{}, fmt.Errorf("%w: row %d field %s", ErrCellValueTooLarge, exc.RowIndex, exc.FieldKey)
-			}
-			allExceptions = append(allExceptions, exc)
-		}
+
+	fieldByKey := make(map[string]Field, len(schema.Fields))
+	for _, f := range schema.Fields {
+		fieldByKey[f.FieldKey] = f
 	}
 
 	tx, err := s.pooled.Begin(ctx)
@@ -284,10 +287,10 @@ func (s *Store) CommitBatch(
 	result := BatchCommitResult{
 		BatchID:    bID,
 		RecordIDs:  make([]string, 0, len(rows)),
-		Exceptions: allExceptions,
+		Exceptions: make([]CellException, 0),
 	}
 
-	for _, row := range rows {
+	for idx, row := range rows {
 		isInsert := strings.TrimSpace(row.RecordID) == ""
 		rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
 			RecordID:            row.RecordID,
@@ -306,11 +309,25 @@ func (s *Store) CommitBatch(
 			result.Updated++
 		}
 		result.RecordIDs = append(result.RecordIDs, rec.ID)
+		result.Exceptions = append(result.Exceptions, collectCommitRowExceptions(idx, rec.ID, schema.Fields, fieldByKey, row.Data, rec.Data, row.CellSources)...)
+	}
+
+	notifyEnv, err := s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+		TableID: schema.Table.ID,
+		Op:      RealtimeOpRecordUpsert,
+		RowIDs:  result.RecordIDs,
+		ActorID: actor.ID,
+		BatchID: bID,
+	})
+	if err != nil {
+		return BatchCommitResult{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return BatchCommitResult{}, fmt.Errorf("commit batch tx: %w", err)
 	}
+
+	s.dispatchRealtimeAfterCommit(notifyEnv)
 
 	// Recalculate computed fields for all touched records (never increments data_version).
 	if hasComputedFields(schema.Fields) && len(result.RecordIDs) > 0 {
@@ -403,33 +420,41 @@ func (s *Store) UndoBatch(
 	var recalcIDs []string
 
 	for _, rev := range revs {
-		curr, err := scanRecord(tx.QueryRow(ctx, `
-			SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
-			       cell_sources, recalc_status, data_version, locked,
-			       created_by::text, updated_by::text, updated_by_type,
-			       created_at, updated_at, deleted_at
-			FROM table_records
-			WHERE id = $1::uuid AND table_id = $2::uuid
-			FOR UPDATE
-		`, rev.recordID, schema.Table.ID))
-		if errors.Is(err, pgx.ErrNoRows) {
+		driver := s.driverFor(schema.Table)
+		curr, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rev.recordID, true)
+		if errors.Is(err, ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return BatchUndoResult{}, mapPGError(err)
+			return BatchUndoResult{}, err
 		}
 
 		isOriginalInsert := rev.dataVersion == 1 && len(rev.beforeDiff) == 0
 		nextVer := curr.DataVersion + 1
 
 		if isOriginalInsert {
-			if _, err := tx.Exec(ctx, `
-				UPDATE table_records
-				SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
-				    updated_by_type = $3, updated_at = now()
-				WHERE id = $4::uuid AND table_id = $5::uuid
-			`, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
-				return BatchUndoResult{}, mapPGError(err)
+			if schema.Table.StorageTier == StorageTierPhysical {
+				physName, pErr := PhysicalTableName(schema.Table.ID)
+				if pErr != nil {
+					return BatchUndoResult{}, pErr
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`
+					UPDATE %s
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid
+				`, physName), nextVer, actorUUID, recActorType, curr.ID); err != nil {
+					return BatchUndoResult{}, mapPGError(err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
+					UPDATE table_records
+					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
+					    updated_by_type = $3, updated_at = now()
+					WHERE id = $4::uuid AND table_id = $5::uuid
+				`, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
+					return BatchUndoResult{}, mapPGError(err)
+				}
 			}
 
 			beforeJSON, _ := json.Marshal(curr.Data)
@@ -464,10 +489,6 @@ func (s *Store) UndoBatch(
 		}
 
 		undoBeforeDiff, undoAfterDiff := computeMapDiff(curr.Data, restored)
-		restoredJSON, err := json.Marshal(restored)
-		if err != nil {
-			return BatchUndoResult{}, err
-		}
 		undoBeforeJSON, err := json.Marshal(undoBeforeDiff)
 		if err != nil {
 			return BatchUndoResult{}, err
@@ -477,13 +498,8 @@ func (s *Store) UndoBatch(
 			return BatchUndoResult{}, err
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE table_records
-			SET data = $1::jsonb, deleted_at = NULL, data_version = $2,
-			    updated_by = NULLIF($3, '')::uuid, updated_by_type = $4, updated_at = now()
-			WHERE id = $5::uuid AND table_id = $6::uuid
-		`, restoredJSON, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
-			return BatchUndoResult{}, mapPGError(err)
+		if err := driver.RestoreRecordTx(ctx, tx, schema, curr.ID, restored, nextVer, actor); err != nil {
+			return BatchUndoResult{}, err
 		}
 
 		if err := syncRecordLinksTx(ctx, tx, schema, curr.ID, restored); err != nil {
@@ -891,6 +907,67 @@ func detectBusinessThresholdExceptions(
 		}
 	}
 	return out
+}
+
+func collectCommitRowExceptions(
+	rowIdx int,
+	recID string,
+	fields []Field,
+	fieldByKey map[string]Field,
+	inputData map[string]any,
+	mergedData map[string]any,
+	inputSources map[string]CellSource,
+) []CellException {
+	var exceptions []CellException
+	for k, v := range inputData {
+		if v == nil {
+			continue
+		}
+		if f, known := fieldByKey[k]; known {
+			if msg := validateCellType(f, v); msg != "" {
+				exceptions = append(exceptions, CellException{
+					RowIndex:  rowIdx,
+					RecordID:  recID,
+					FieldKey:  f.FieldKey,
+					FieldName: f.Name,
+					Code:      "type_mismatch",
+					Severity:  "error",
+					Message:   msg,
+					Value:     v,
+				})
+			}
+		}
+	}
+	for _, f := range fields {
+		if isFieldRequired(f) && isCellValueEmpty(mergedData[f.FieldKey]) {
+			exceptions = append(exceptions, CellException{
+				RowIndex:  rowIdx,
+				RecordID:  recID,
+				FieldKey:  f.FieldKey,
+				FieldName: f.Name,
+				Code:      "required_missing",
+				Severity:  "error",
+				Message:   fmt.Sprintf("required field %q is missing", f.Name),
+			})
+		}
+	}
+	for k, rawSrc := range inputSources {
+		src := NormalizeCellSource(rawSrc)
+		if src.Confidence > 0 && src.Confidence < DefaultLowConfidenceThreshold {
+			exceptions = append(exceptions, CellException{
+				RowIndex:   rowIdx,
+				RecordID:   recID,
+				FieldKey:   k,
+				FieldName:  fieldNameOrKey(fieldByKey, k),
+				Code:       "low_confidence",
+				Severity:   "warning",
+				Message:    fmt.Sprintf("AI extraction confidence %.2f is below %.2f", src.Confidence, DefaultLowConfidenceThreshold),
+				Value:      mergedData[k],
+				Confidence: src.Confidence,
+			})
+		}
+	}
+	return exceptions
 }
 
 func fieldNameOrKey(byKey map[string]Field, key string) string {

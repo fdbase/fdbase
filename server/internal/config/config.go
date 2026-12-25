@@ -194,6 +194,7 @@ var StandardDataDirs = []string{
 	"shared-cache",
 	"skills",
 	"apps",
+	"trusted-esm",
 	"backups",
 }
 
@@ -399,7 +400,7 @@ func StandardDataDirMode(sub string) os.FileMode {
 		return 0o770
 	default:
 		// Group-scoped read/traverse (git, cache, cache/updates, runtime, runtime/tokens, runtime/git,
-		// runtime/pids, shared-cache, skills, brand, apps); zero world access.
+		// runtime/pids, shared-cache, skills, brand, apps, trusted-esm); zero world access.
 		return 0o750
 	}
 }
@@ -413,6 +414,11 @@ func (c Config) EffectiveUpdateCheckEnabled() bool {
 // EffectiveUpdatesCacheDir returns <DataDir>/cache/updates (0750 fdbased:fdbased).
 func (c Config) EffectiveUpdatesCacheDir() string {
 	return filepath.Join(c.DataDir, "cache", "updates")
+}
+
+// EffectiveTrustedESMDir returns <DataDir>/trusted-esm (0750 fdbased:fdbased, isolated from UID 10002).
+func (c Config) EffectiveTrustedESMDir() string {
+	return filepath.Join(c.DataDir, "trusted-esm")
 }
 
 // EffectiveAppsDir returns AppsDir when configured, otherwise <DataDir>/apps.

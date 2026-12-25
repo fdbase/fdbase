@@ -36,6 +36,11 @@ export interface FieldFormState {
   linkFieldKey: string;
   targetFieldKey: string;
   rollupAgg: string;
+  userMultiple?: boolean;
+  attachmentMultiple?: boolean;
+  aiInputFields?: string[];
+  aiPrompt?: string;
+  aiAutoRun?: boolean;
   required: boolean;
   description: string;
   sensitive: boolean;
@@ -132,6 +137,13 @@ export function createInitialFieldFormState(
       typeof editingField?.options?.aggregation === "string"
         ? editingField.options.aggregation
         : "sum",
+    userMultiple: editingField?.options?.multiple !== false,
+    attachmentMultiple: editingField?.options?.multiple !== false,
+    aiInputFields: Array.isArray(editingField?.options?.input_fields)
+      ? editingField.options.input_fields.filter((x): x is string => typeof x === "string")
+      : [],
+    aiPrompt: typeof editingField?.options?.prompt === "string" ? editingField.options.prompt : "",
+    aiAutoRun: editingField?.options?.auto_run !== false,
     required: Boolean(editingField?.options?.required),
     description:
       typeof editingField?.options?.description === "string"
@@ -294,6 +306,18 @@ export function buildFieldSubmitPayload(
     if (submitType === "rollup") {
       options.aggregation = form.rollupAgg || "sum";
     }
+  } else if (submitType === "user") {
+    options.multiple = form.userMultiple !== false;
+  } else if (submitType === "attachment") {
+    options.multiple = form.attachmentMultiple !== false;
+  } else if (submitType === "ai") {
+    options.input_fields = (form.aiInputFields ?? []).filter(Boolean);
+    if (form.aiPrompt && form.aiPrompt.trim()) {
+      options.prompt = form.aiPrompt.trim();
+    } else {
+      delete options.prompt;
+    }
+    options.auto_run = form.aiAutoRun !== false;
   }
 
   if (editingField) {

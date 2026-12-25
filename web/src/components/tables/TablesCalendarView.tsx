@@ -22,9 +22,11 @@ import { ToneLabel } from "@/components/ui/label";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import {
+  addDays,
   addMonths,
   buildMonthGrid,
   formatDateValueForField,
@@ -56,6 +58,7 @@ import {
   type TableCalendarEntry,
 } from "./table-calendar-utils";
 import { formatCellValue, isSingleSelectField } from "./table-format";
+import { TablesCalendarAgenda } from "./TablesCalendarAgenda";
 
 const MAX_VISIBLE_MONTH_LANES = 3;
 
@@ -65,10 +68,18 @@ export interface TablesCalendarViewProps {
   totalRecords?: number;
   maxLimit?: number;
   hasActiveFilters?: boolean;
+  loading?: boolean;
+  viewYear?: number;
+  viewMonth?: number;
+  onViewMonthChange?: (year: number, month: number) => void;
   calendarConfig?: CalendarViewConfig;
   onChangeCalendarConfig?: (patch: Partial<CalendarViewConfig>) => void;
   onOpenRecordDetail: (record: TableRecord) => void;
   onCreateRecordOnDate?: (dateField: TableField, dateValue: string) => Promise<void>;
+  onRescheduleRecord?: (
+    record: TableRecord,
+    patch: Record<string, unknown>,
+  ) => Promise<boolean | void>;
   onAddDateField?: () => void;
   onResetFilters?: () => void;
 }
@@ -86,10 +97,15 @@ export function TablesCalendarView({
   totalRecords,
   maxLimit = 500,
   hasActiveFilters = false,
+  loading = false,
+  viewYear: controlledYear,
+  viewMonth: controlledMonth,
+  onViewMonthChange,
   calendarConfig = {},
   onChangeCalendarConfig,
   onOpenRecordDetail,
   onCreateRecordOnDate,
+  onRescheduleRecord,
   onAddDateField,
   onResetFilters,
 }: TablesCalendarViewProps) {
@@ -97,10 +113,17 @@ export function TablesCalendarView({
   const todayKey = useMemo(() => getTodayDateKey(), []);
   const todayParsed = useMemo(() => parseDateKey(todayKey)!, [todayKey]);
 
-  const [viewYear, setViewYear] = useState<number>(todayParsed.year);
-  const [viewMonth, setViewMonth] = useState<number>(todayParsed.month);
+  const [internalYear, setInternalYear] = useState<number>(todayParsed.year);
+  const [internalMonth, setInternalMonth] = useState<number>(todayParsed.month);
+  const viewYear = controlledYear ?? internalYear;
+  const viewMonth = controlledMonth ?? internalMonth;
+  const updateViewMonth = (nextYear: number, nextMonth: number) => {
+    setInternalYear(nextYear);
+    setInternalMonth(nextMonth);
+    onViewMonthChange?.(nextYear, nextMonth);
+  };
   const [focusedDateKey, setFocusedDateKey] = useState<DateKey>(todayKey);
-  const [localSubView, setLocalSubView] = useState<"month" | "agenda">("month");
+  const [localSubView, setLocalSubView] = useState<"month" | "week" | "agenda">("month");
   const [localWeekStartsOn, setLocalWeekStartsOn] = useState<WeekStartDay>(() =>
     locale.startsWith("zh") ? 1 : 0,
   );
@@ -108,11 +131,13 @@ export function TablesCalendarView({
   const [undatedOpen, setUndatedOpen] = useState(false);
   const [overflowDateKey, setOverflowDateKey] = useState<DateKey | null>(null);
   const [creatingDateKey, setCreatingDateKey] = useState<DateKey | null>(null);
+  const [draggingEntryId, setDraggingEntryId] = useState<string | null>(null);
+  const [dropTargetDateKey, setDropTargetDateKey] = useState<DateKey | null>(null);
 
   const cellRefs = useRef<Map<DateKey, HTMLDivElement>>(new Map());
   const pendingFocusKeyRef = useRef<DateKey | null>(null);
 
-  const subView: "month" | "agenda" = calendarConfig.sub_view ?? localSubView;
+  const subView: "month" | "week" | "agenda" = calendarConfig.sub_view ?? localSubView;
   const weekStartsOn: WeekStartDay = calendarConfig.week_starts_on ?? localWeekStartsOn;
 
   const resolved = useMemo(
@@ -176,9 +201,39 @@ export function TablesCalendarView({
     node?.focus();
   }, [focusedDateKey, viewYear, viewMonth]);
 
-  function setSubView(mode: "month" | "agenda") {
+  function setSubView(mode: "month" | "week" | "agenda") {
     setLocalSubView(mode);
     onChangeCalendarConfig?.({ sub_view: mode });
+  }
+
+  async function handleDropEntryOnDate(targetDateKey: DateKey) {
+    const entryId = draggingEntryId;
+    setDraggingEntryId(null);
+    setDropTargetDateKey(null);
+    if (!entryId || !onRescheduleRecord || !resolved.dateField || !canCreateOnDay) return;
+    const entry = entries.find((e) => e.record.id === entryId);
+    if (!entry || entry.record.locked || entry.startKey === targetDateKey) return;
+
+    const deltaDays = Math.round(
+      (Date.parse(`${targetDateKey}T00:00:00Z`) - Date.parse(`${entry.startKey}T00:00:00Z`)) /
+        86_400_000,
+    );
+    const patch: Record<string, unknown> = {
+      [resolved.dateField.field_key]: formatDateValueForField(targetDateKey, useDateTimeFormat),
+    };
+    if (resolved.endDateField && isDateFieldWritable(resolved.endDateField)) {
+      const nextEndKey = addDays(entry.endKey, deltaDays);
+      patch[resolved.endDateField.field_key] = formatDateValueForField(
+        nextEndKey,
+        isDateTimeTableField(resolved.endDateField),
+      );
+    }
+    try {
+      await onRescheduleRecord(entry.record, patch);
+      toneToast.success(t("tables.calendar.rescheduledToast", { date: targetDateKey }));
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
+    }
   }
 
   function setWeekStartsOn(day: WeekStartDay) {
@@ -188,8 +243,7 @@ export function TablesCalendarView({
 
   function shiftMonth(delta: number) {
     const next = addMonths(viewYear, viewMonth, delta);
-    setViewYear(next.year);
-    setViewMonth(next.month);
+    updateViewMonth(next.year, next.month);
     setFocusedDateKey(makeDateKey(next.year, next.month, 1));
     setOverflowDateKey(null);
   }
@@ -198,8 +252,7 @@ export function TablesCalendarView({
     const freshToday = getTodayDateKey();
     const parsed = parseDateKey(freshToday);
     if (!parsed) return;
-    setViewYear(parsed.year);
-    setViewMonth(parsed.month);
+    updateViewMonth(parsed.year, parsed.month);
     setFocusedDateKey(freshToday);
     setOverflowDateKey(null);
   }
@@ -241,8 +294,7 @@ export function TablesCalendarView({
     pendingFocusKeyRef.current = action.dateKey;
     setFocusedDateKey(action.dateKey);
     if (action.year !== viewYear || action.month !== viewMonth) {
-      setViewYear(action.year);
-      setViewMonth(action.month);
+      updateViewMonth(action.year, action.month);
       setOverflowDateKey(null);
     }
   }
@@ -380,9 +432,10 @@ export function TablesCalendarView({
 
           <h2
             aria-live="polite"
-            className="tone-tabular px-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+            className="tone-tabular inline-flex items-center gap-1.5 px-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
           >
-            {monthHeading}
+            <span>{monthHeading}</span>
+            {loading && <ToneSpinner size="xs" />}
           </h2>
 
           {resolved.dateFields.length > 1 ? (
@@ -486,7 +539,7 @@ export function TablesCalendarView({
             locale={toneLocale}
             aria-label={t("tables.calendar.modeSwitcherAria")}
             value={subView}
-            onChange={setSubView}
+            onChange={(val) => setSubView(val as "month" | "week" | "agenda")}
             options={[
               {
                 value: "month",
@@ -498,6 +551,10 @@ export function TablesCalendarView({
                     absoluteStrokeWidth
                   />
                 ),
+              },
+              {
+                value: "week",
+                label: t("tables.calendar.modeWeek"),
               },
               {
                 value: "agenda",
@@ -628,7 +685,7 @@ export function TablesCalendarView({
         </div>
       </div>
 
-      {subView === "month" ? (
+      {subView === "month" || subView === "week" ? (
         <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
           <div
             role="grid"
@@ -652,16 +709,28 @@ export function TablesCalendarView({
               ))}
             </div>
 
-            {/* 6-week matrix */}
+            {/* 6-week (month) or active 1-week (week) matrix */}
             <div className="divide-y divide-[var(--tone-border)]">
-              {weeks.map((week, wIdx) => {
+              {(subView === "week"
+                ? (() => {
+                    const idx = weeks.findIndex((w) =>
+                      w.days.some((d) => d.dateKey === focusedDateKey),
+                    );
+                    const activeIdx = idx >= 0 ? idx : 0;
+                    return [{ week: weeks[activeIdx]!, wIdx: activeIdx }];
+                  })()
+                : weeks.map((week, wIdx) => ({ week, wIdx }))
+              ).map(({ week, wIdx }) => {
                 const layout = weekLayouts[wIdx]!;
                 const lanesUsed = Math.min(layout.totalLanes, MAX_VISIBLE_MONTH_LANES);
                 return (
                   <div
                     key={week.startKey}
                     role="row"
-                    className="relative grid min-h-[116px] grid-cols-7 divide-x divide-[var(--tone-border)]"
+                    className={toneCn(
+                      "relative grid grid-cols-7 divide-x divide-[var(--tone-border)]",
+                      subView === "week" ? "min-h-[280px]" : "min-h-[116px]",
+                    )}
                   >
                     {/* Day cell layer */}
                     {week.days.map((cell, colIdx) => {
@@ -669,6 +738,7 @@ export function TablesCalendarView({
                       const overflowCount = layout.overflowByDay[colIdx] ?? 0;
                       const dayAllItems = layout.allItemsByDay[colIdx] ?? [];
                       const isCreatingHere = creatingDateKey === cell.dateKey;
+                      const isDropHere = dropTargetDateKey === cell.dateKey;
 
                       return (
                         <div
@@ -683,12 +753,29 @@ export function TablesCalendarView({
                           aria-current={cell.isToday ? "date" : undefined}
                           aria-label={formatDayAgendaHeading(cell.dateKey, locale)}
                           onFocus={() => setFocusedDateKey(cell.dateKey)}
+                          onDragOver={(ev) => {
+                            if (!draggingEntryId || !onRescheduleRecord) return;
+                            ev.preventDefault();
+                            if (dropTargetDateKey !== cell.dateKey) {
+                              setDropTargetDateKey(cell.dateKey);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetDateKey === cell.dateKey) setDropTargetDateKey(null);
+                          }}
+                          onDrop={(ev) => {
+                            if (!draggingEntryId) return;
+                            ev.preventDefault();
+                            void handleDropEntryOnDate(cell.dateKey);
+                          }}
                           className={toneCn(
                             "tone-focus group relative flex min-w-0 flex-col justify-between p-1.5 transition-colors duration-[var(--tone-dur-micro)]",
                             cell.inCurrentMonth
                               ? "bg-[var(--tone-bg-surface)]"
                               : "bg-[var(--tone-bg-subtle)]",
                             cell.isWeekend && cell.inCurrentMonth && "bg-[var(--tone-bg)]",
+                            isDropHere &&
+                              "bg-[var(--tone-bg-selected)] ring-1 ring-inset ring-[var(--tone-accent)]",
                           )}
                         >
                           <div className="flex items-center justify-between gap-1">
@@ -809,6 +896,18 @@ export function TablesCalendarView({
                             <button
                               key={`${week.startKey}:${seg.item.id}:${seg.lane}`}
                               type="button"
+                              draggable={Boolean(
+                                onRescheduleRecord && canCreateOnDay && !entry.record.locked,
+                              )}
+                              onDragStart={(ev) => {
+                                setDraggingEntryId(entry.record.id);
+                                ev.dataTransfer.effectAllowed = "move";
+                                ev.dataTransfer.setData("text/plain", entry.record.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingEntryId(null);
+                                setDropTargetDateKey(null);
+                              }}
                               onClick={() => onOpenRecordDetail(entry.record)}
                               title={
                                 entry.isMultiDay
@@ -853,119 +952,18 @@ export function TablesCalendarView({
           </div>
         </ToneCard>
       ) : (
-        /* Agenda Sub-View */
-        <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
-          {agendaGroups.length === 0 ? (
-            <div className="p-8">
-              <ToneEmptyState
-                icon={
-                  <CalendarIcon
-                    className="h-7 w-7 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-                title={t("tables.calendar.emptyMonthTitle")}
-                description={t("tables.calendar.emptyMonthDesc")}
-                action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <ToneButton variant="secondary" size="sm" onClick={jumpToToday}>
-                      {t("tables.calendar.today")}
-                    </ToneButton>
-                    {hasActiveFilters && onResetFilters && (
-                      <ToneButton variant="secondary" size="sm" onClick={onResetFilters}>
-                        {t("tables.calendar.resetFilters")}
-                      </ToneButton>
-                    )}
-                  </div>
-                }
-              />
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--tone-border)]">
-              {agendaGroups.map((group) => {
-                const isTodayGroup = group.dateKey === todayKey;
-                return (
-                  <section
-                    key={group.dateKey}
-                    aria-label={formatDayAgendaHeading(group.dateKey, locale)}
-                    className="p-3 sm:p-4"
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <h3 className="tone-tabular text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                          {formatDayAgendaHeading(group.dateKey, locale)}
-                        </h3>
-                        {isTodayGroup && (
-                          <ToneBadge tone="info" size="sm">
-                            {t("tables.calendar.today")}
-                          </ToneBadge>
-                        )}
-                      </div>
-
-                      {canCreateOnDay && (
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          disabled={Boolean(creatingDateKey)}
-                          loading={creatingDateKey === group.dateKey}
-                          aria-label={t("tables.calendar.addOnDay", { date: group.dateKey })}
-                          onClick={() => void handleQuickCreateOnDay(group.dateKey)}
-                        >
-                          <Plus
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {t("tables.newRow")}
-                        </ToneButton>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      {group.entries.map((entry) => (
-                        <button
-                          key={entry.record.id}
-                          type="button"
-                          onClick={() => onOpenRecordDetail(entry.record)}
-                          style={{
-                            backgroundColor: entry.tone.bg,
-                            borderColor: entry.tone.border,
-                            color: entry.tone.text,
-                          }}
-                          className="tone-focus flex w-full flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border px-3 py-2 text-left text-[length:var(--tone-text-xs)] transition-opacity duration-[var(--tone-dur-micro)] hover:opacity-90"
-                        >
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            {renderEntryTitle(entry)}
-                            {entry.isMultiDay && (
-                              <div className="tone-tabular pl-3 text-[length:var(--tone-text-xs)] font-normal">
-                                {t("tables.calendar.rangeSpan", {
-                                  start: entry.startKey,
-                                  end: entry.endKey,
-                                })}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-2">
-                            {entry.colorLabel && (
-                              <ToneBadge tone="neutral" size="sm">
-                                {entry.colorLabel}
-                              </ToneBadge>
-                            )}
-                            <span className="tone-tabular font-normal">
-                              #{entry.record.auto_number}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-          )}
-        </ToneCard>
+        <TablesCalendarAgenda
+          agendaGroups={agendaGroups}
+          todayKey={todayKey}
+          hasActiveFilters={hasActiveFilters}
+          canCreateOnDay={canCreateOnDay}
+          creatingDateKey={creatingDateKey}
+          onJumpToToday={jumpToToday}
+          onResetFilters={onResetFilters}
+          onQuickCreateOnDay={(dateKey) => void handleQuickCreateOnDay(dateKey)}
+          onOpenRecordDetail={onOpenRecordDetail}
+          renderEntryTitle={renderEntryTitle}
+        />
       )}
     </div>
   );

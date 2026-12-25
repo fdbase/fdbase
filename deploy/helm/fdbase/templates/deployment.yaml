@@ -75,7 +75,7 @@ spec:
               FDBASED_GID={{ .Values.securityContext.runAsGroup | default 10001 | quote }}
               AGENT_GID={{ .Values.config.agentGid | quote }}
               /usr/local/bin/fdbased --init-dirs --data-dir "$DATA_DIR"
-              mkdir -p "$DATA_DIR/cache/updates"
+              mkdir -p "$DATA_DIR/cache/updates" "$DATA_DIR/trusted-esm"
               if [ "$(id -u)" = "0" ]; then
                 chown "${FDBASED_UID}:${FDBASED_GID}" \
                   "$DATA_DIR" \
@@ -93,7 +93,8 @@ spec:
                   "$DATA_DIR/runtime/git" \
                   "$DATA_DIR/runtime/pids" \
                   "$DATA_DIR/brand" \
-                  "$DATA_DIR/apps"
+                  "$DATA_DIR/apps" \
+                  "$DATA_DIR/trusted-esm"
                 chmod 0751 "$DATA_DIR"
                 if [ -f "$DATA_DIR/.master.key" ]; then
                   chown "${FDBASED_UID}:${FDBASED_GID}" "$DATA_DIR/.master.key"
@@ -139,7 +140,8 @@ spec:
                 "$DATA_DIR/shared-cache" \
                 "$DATA_DIR/skills" \
                 "$DATA_DIR/brand" \
-                "$DATA_DIR/apps"
+                "$DATA_DIR/apps" \
+                "$DATA_DIR/trusted-esm"
               chmod 0770 \
                 "$DATA_DIR/spaces" \
                 "$DATA_DIR/sessions" \

@@ -8020,6 +8020,41 @@
         ],
         "type": "object"
       },
+      "CreatePublicFormInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreatePublicFormInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "rate_limit_per_min": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "view_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateScopedFileTicketInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -12045,12 +12080,18 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "physical_col": {
+            "type": "string"
+          },
           "position": {
             "format": "int64",
             "type": "integer"
           },
           "sensitive": {
             "type": "boolean"
+          },
+          "sql_expr": {
+            "type": "string"
           },
           "table_id": {
             "type": "string"
@@ -17613,6 +17654,33 @@
         ],
         "type": "object"
       },
+      "ListPublicFormsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListPublicFormsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicForm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListRuntimesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -21412,6 +21480,53 @@
         ],
         "type": "object"
       },
+      "PatchRecordCellsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PatchRecordCellsInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_field_hash": {
+            "type": "string"
+          },
+          "base_field_hashes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "cell_sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CellSource"
+            },
+            "type": "object"
+          },
+          "cells": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "expected_data_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skip_recalc": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cells"
+        ],
+        "type": "object"
+      },
       "PatchSpaceKBGapInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -21659,6 +21774,38 @@
         "required": [
           "diff",
           "effective_schema"
+        ],
+        "type": "object"
+      },
+      "PresenceState": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "editing": {
+            "type": "boolean"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "leaving": {
+            "type": "boolean"
+          },
+          "record_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "last_seen_at"
         ],
         "type": "object"
       },
@@ -22478,6 +22625,54 @@
         ],
         "type": "object"
       },
+      "PromotionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PromotionResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "already_promoted": {
+            "type": "boolean"
+          },
+          "migrated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "overflow_columns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "physical_columns": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "physical_table": {
+            "type": "string"
+          },
+          "readonly_view_synced": {
+            "type": "boolean"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "physical_table",
+          "migrated_rows",
+          "physical_columns",
+          "overflow_columns",
+          "already_promoted",
+          "readonly_view_synced"
+        ],
+        "type": "object"
+      },
       "PropertyDef": {
         "additionalProperties": false,
         "properties": {
@@ -22903,6 +23098,73 @@
           "status_code",
           "models_sample",
           "message"
+        ],
+        "type": "object"
+      },
+      "PublicForm": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PublicForm.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "public_token": {
+            "type": "string"
+          },
+          "rate_limit_per_min": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "view_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "table_id",
+          "public_token",
+          "enabled",
+          "title",
+          "description",
+          "config",
+          "rate_limit_per_min",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -29125,6 +29387,9 @@
               "null"
             ]
           },
+          "backing_mode": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -29147,10 +29412,16 @@
           "primary_field_id": {
             "type": "string"
           },
+          "readonly_view_enabled": {
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           },
           "space_id": {
+            "type": "string"
+          },
+          "storage_tier": {
             "type": "string"
           },
           "updated_at": {
@@ -29168,6 +29439,67 @@
           "approval_lock_fields",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "TablePresenceInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TablePresenceInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "editing": {
+            "type": "boolean"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "leaving": {
+            "type": "boolean"
+          },
+          "record_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TablePresenceOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TablePresenceOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/PresenceState"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "peers"
         ],
         "type": "object"
       },
@@ -31312,6 +31644,44 @@
         },
         "type": "object"
       },
+      "UpdatePublicFormInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdatePublicFormInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "rate_limit_per_min": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rotate_token": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "view_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateSegmentInput": {
         "additionalProperties": false,
         "properties": {
@@ -31502,6 +31872,9 @@
               "null"
             ]
           },
+          "backing_mode": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -31510,6 +31883,9 @@
           },
           "primary_field_id": {
             "type": "string"
+          },
+          "readonly_view_enabled": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -40975,6 +41351,58 @@
           }
         },
         "summary": "Upload a rendered read-only preview artifact (strictly allowlisted PDF/raster image MIME, \u003c= 64 MiB) bound to a scoped ticket",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}": {
+      "get": {
+        "operationId": "get-ext-trusted-esm-asset",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plugin_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "asset",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verified immutable ESM asset"
+          },
+          "304": {
+            "description": "Not Modified (matching If-None-Match ETag)"
+          },
+          "400": {
+            "description": "Invalid plugin_id, sha256, or asset name"
+          },
+          "404": {
+            "description": "Trusted ESM asset not found"
+          },
+          "409": {
+            "description": "SHA-256 integrity verification failed"
+          }
+        },
+        "summary": "Serve SHA-256 verified official Tier 1.5 Trusted ESM plugin bundle assets from os.Root jail",
         "tags": [
           "Extensions"
         ]
@@ -54303,6 +54731,294 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/presence": {
+      "post": {
+        "operationId": "update-table-presence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TablePresenceInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TablePresenceOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Broadcast ephemeral collaborator presence \u0026 focused cell cursor (30s TTL in-memory)",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/promote-physical": {
+      "post": {
+        "operationId": "promote-table-physical",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Online hot-promote a Tier-1 JSONB table to Tier-2 strongly-typed physical storage",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/public-forms": {
+      "get": {
+        "operationId": "list-table-public-forms",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPublicFormsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List anonymous external form links configured for a table",
+        "tags": [
+          "Tables"
+        ]
+      },
+      "post": {
+        "operationId": "create-table-public-form",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePublicFormInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicForm"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a new anonymous public form link with a 32-byte cryptographic token",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/public-forms/{form_id}": {
+      "delete": {
+        "operationId": "delete-table-public-form",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "form_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a public form link",
+        "tags": [
+          "Tables"
+        ]
+      },
+      "patch": {
+        "operationId": "update-table-public-form",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "form_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePublicFormInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicForm"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update public form settings, rate limits, enabled state, or rotate token",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/records": {
       "get": {
         "operationId": "list-table-records",
@@ -54663,6 +55379,65 @@
           }
         },
         "summary": "Update a table record with optimistic data_version locking",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/cells": {
+      "patch": {
+        "operationId": "patch-table-record-cells",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchRecordCellsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Record"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Conflict-free cell-level patch with per-cell hash/version conflict detection",
         "tags": [
           "Tables"
         ]
