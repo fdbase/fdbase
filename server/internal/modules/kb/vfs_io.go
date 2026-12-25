@@ -1,0 +1,750 @@
+package kb
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+)
+
+// WriteFile is a convenience helper that atomically writes a complete byte slice via
+// drivers.LocalRootStorage (os.Root), enforces disk watermark & space quota, persists
+// space_files + space_file_versions, and publishes vfs.file.upserted.
+func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, data []byte, mimeType string, actorID string) (*SpaceFile, error) {
+	return s.WriteFileWithExpectedSHA256(ctx, spaceSlug, relPath, data, mimeType, actorID, "")
+}
+
+// WriteFileWithExpectedSHA256 behaves like WriteFile, and when expectedSHA256 is non-empty,
+// performs an optimistic concurrency check against the current file's SHA-256 digest,
+// returning ErrVersionConflict if the file was modified concurrently.
+func (s *VFSService) WriteFileWithExpectedSHA256(ctx context.Context, spaceSlug, relPath string, data []byte, mimeType string, actorID string, expectedSHA256 string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	wm, err := s.checkDiskForWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	sizeBytes := int64(len(data))
+	if err := s.checkSpaceQuota(ctx, space, cleanPath, sizeBytes); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(mimeType) == "" {
+		mimeType = detectMimeType(cleanPath)
+	}
+
+	handle, err := s.getSpaceHandleForSpace(space)
+	if err != nil {
+		return nil, err
+	}
+
+	if expected := normalizeExpectedSHA256(expectedSHA256); expected != "" {
+		currentSHA, exists, err := s.currentFileSHA256(ctx, space, handle, cleanPath)
+		if err != nil {
+			return nil, err
+		}
+		if exists && currentSHA != "" && !strings.EqualFold(currentSHA, expected) {
+			return nil, fmt.Errorf("%w: expected=%s actual=%s", ErrVersionConflict, expected, currentSHA)
+		}
+	}
+
+	if err := handle.storage.WriteAtomic(ctx, cleanPath, data, 0o644); err != nil {
+		return nil, fmt.Errorf("kb: atomic write %s/%s: %w", spaceSlug, cleanPath, err)
+	}
+
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+
+	var blobKey string
+	if s.blobStore != nil {
+		blobKey = drivers.CASBlobKey(space.OrgID, digest)
+		if _, putErr := s.blobStore.Put(ctx, blobKey, bytes.NewReader(data), sizeBytes, mimeType); putErr != nil {
+			return nil, fmt.Errorf("kb: store blob %s: %w", blobKey, putErr)
+		}
+		if s.assetCache != nil {
+			_, _, _ = s.assetCache.Put(s.assetCache.CacheKey("blobstore", blobKey, ""), data)
+		}
+	}
+
+	sf, isNewFile, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write")
+	if err != nil {
+		return nil, err
+	}
+	sf.DiskWarning = wm.Warning
+
+	s.syncGovernanceOnFileUpsert(ctx, space, sf, data, actorID, isNewFile)
+	var extractedURIs []string
+	if IsMarkdownFile(cleanPath, mimeType) {
+		extractedURIs = ExtractMarkdownLinks(string(data), space.Slug)
+	}
+	s.publishFileEventWithLinks(ctx, "vfs.file.upserted", space, sf, actorID, extractedURIs)
+	return sf, nil
+}
+
+func normalizeExpectedSHA256(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "*" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "W/")
+	s = strings.Trim(s, `"`)
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func (s *VFSService) currentFileSHA256(ctx context.Context, space spaceRecord, handle *spaceHandle, cleanPath string) (string, bool, error) {
+	if s.pool != nil {
+		meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+		if err != nil {
+			return "", false, err
+		}
+		if deletedOnly {
+			return "", false, nil
+		}
+		if meta != nil && strings.TrimSpace(meta.SHA256) != "" {
+			return strings.ToLower(strings.TrimSpace(meta.SHA256)), true, nil
+		}
+	}
+	raw, err := handle.storage.Read(ctx, cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), true, nil
+}
+
+// ReadFile reads a file strictly through drivers.LocalRootStorage (os.Root).
+func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([]byte, *SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deletedOnly {
+		return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	handle, err := s.getSpaceHandleForSpace(space)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := handle.storage.Read(ctx, cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+				blobBytes, bErr := s.fetchBlobStoreBytes(ctx, meta.BlobKey)
+				if bErr != nil {
+					return nil, nil, bErr
+				}
+				return blobBytes, meta, nil
+			}
+			if meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+				cloudBytes, cErr := s.fetchCloudAssetBytes(ctx, meta)
+				if cErr != nil {
+					return nil, nil, cErr
+				}
+				return cloudBytes, meta, nil
+			}
+			return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, nil, err
+	}
+	if meta == nil {
+		info, statErr := handle.storage.Stat(ctx, cleanPath)
+		if statErr == nil {
+			sum := sha256.Sum256(data)
+			meta = &SpaceFile{
+				SpaceID:        space.ID,
+				SpaceSlug:      space.Slug,
+				RelPath:        cleanPath,
+				SizeBytes:      info.Size,
+				MimeType:       detectMimeType(cleanPath),
+				SHA256:         hex.EncodeToString(sum[:]),
+				RefineryTier:   "meta_only",
+				RefineryStatus: "pending",
+				UpdatedAt:      info.ModTime,
+				CreatedAt:      info.ModTime,
+			}
+		}
+	}
+	return data, meta, nil
+}
+
+// ListFiles enumerates direct children of relDir via drivers.LocalRootStorage (os.Root),
+// omitting internal .trash and temporary staging entries. Always returns a non-nil slice.
+func (s *VFSService) ListFiles(ctx context.Context, spaceSlug, relDir string) ([]FileEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanDir, err := sanitizeRelPath(relDir, true)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := s.getSpaceHandleForContext(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := handle.storage.List(ctx, cleanDir)
+	if err != nil {
+		if os.IsNotExist(err) && cleanDir == "." {
+			return []FileEntry{}, nil
+		}
+		return nil, err
+	}
+	out := make([]FileEntry, 0, len(raw))
+	for _, item := range raw {
+		if item.Name == trashDirName || item.Name == versionsDirName ||
+			strings.HasPrefix(item.Name, ".fdbase-tmp-") ||
+			strings.HasPrefix(item.RelPath, trashDirName+"/") ||
+			strings.HasPrefix(item.RelPath, versionsDirName+"/") {
+			continue
+		}
+		mt := "inode/directory"
+		if !item.IsDir {
+			mt = detectMimeType(item.Name)
+		}
+		out = append(out, FileEntry{
+			Name:      item.Name,
+			RelPath:   item.RelPath,
+			IsDir:     item.IsDir,
+			SizeBytes: item.Size,
+			MimeType:  mt,
+			UpdatedAt: item.ModTime,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// ServeDownloadForView serves the published stable snapshot for read-only viewers when a published
+// version exists, falling back to ServeDownload for editors or unpublished files.
+func (s *VFSService) ServeDownloadForView(w http.ResponseWriter, r *http.Request, spaceSlug, relPath, effectivePerm string) error {
+	ctx := r.Context()
+	if raw, modTime, mimeType, ok, err := s.ReadPublishedSnapshotBytesIfNeeded(ctx, spaceSlug, relPath, effectivePerm); err != nil {
+		return err
+	} else if ok {
+		cleanPath, cErr := sanitizeRelPath(relPath, false)
+		if cErr != nil {
+			return cErr
+		}
+		baseName := path.Base(cleanPath)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", mimeType)
+		if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
+			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("X-Frame-Options", "DENY")
+		} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+			w.Header().Set("X-Frame-Options", "DENY")
+		} else {
+			// Safe inline previews (e.g. PDFs rendered in same-origin Spaces / Tables / Hub iframes).
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		}
+		http.ServeContent(w, r, baseName, modTime, bytes.NewReader(raw))
+		return nil
+	}
+	return s.ServeDownload(w, r, spaceSlug, relPath)
+}
+
+// ServeDownload streams a Space VFS file via os.Root with full HTTP Range support
+// (http.ServeContent) and enforces anti-XSS download headers on active/scriptable formats
+// (.svg, .html, .htm, .xml, .xhtml).
+func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, spaceSlug, relPath string) error {
+	ctx := r.Context()
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return err
+	}
+	if deletedOnly {
+		return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+
+	handle, err := s.getSpaceHandleForSpace(space)
+	if err != nil {
+		return err
+	}
+	var (
+		contentReader io.ReadSeeker
+		modTime       time.Time
+		closeFn       func()
+	)
+
+	f, err := handle.root.Open(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) && meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+			bf, bfInfo, memData, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
+			if bErr != nil {
+				return bErr
+			}
+			if bf != nil {
+				contentReader = bf
+				modTime = bfInfo.ModTime()
+				closeFn = func() { _ = bf.Close() }
+			} else {
+				contentReader = bytes.NewReader(memData)
+				modTime = meta.UpdatedAt
+			}
+		} else if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+			cf, cfInfo, memData, cErr := s.openCloudAsset(ctx, meta)
+			if cErr != nil {
+				return cErr
+			}
+			if cf != nil {
+				contentReader = cf
+				modTime = cfInfo.ModTime()
+				closeFn = func() { _ = cf.Close() }
+			} else {
+				contentReader = bytes.NewReader(memData)
+				modTime = meta.UpdatedAt
+			}
+		} else {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+			}
+			return err
+		}
+	} else {
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return statErr
+		}
+		if info.IsDir() {
+			_ = f.Close()
+			return fmt.Errorf("%w: %s is a directory", ErrFileNotFound, cleanPath)
+		}
+		contentReader = f
+		modTime = info.ModTime()
+		closeFn = func() { _ = f.Close() }
+	}
+	if closeFn != nil {
+		defer closeFn()
+	}
+
+	baseName := path.Base(cleanPath)
+	mimeType := ""
+	if meta != nil && strings.TrimSpace(meta.MimeType) != "" {
+		mimeType = meta.MimeType
+	} else {
+		mimeType = detectMimeType(cleanPath)
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", mimeType)
+
+	if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
+		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("X-Frame-Options", "DENY")
+	} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+		w.Header().Set("X-Frame-Options", "DENY")
+	} else {
+		// Safe inline previews (e.g. PDFs rendered in same-origin Spaces / Tables / Hub iframes).
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	}
+
+	http.ServeContent(w, r, baseName, modTime, contentReader)
+	return nil
+}
+
+func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note string) (*SpaceFile, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: begin upsert tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	actorArg := nullableUUID(actorID)
+
+	if err := ensureAncestorFoldersTx(ctx, tx, space.ID, relPath); err != nil {
+		return nil, false, err
+	}
+
+	var isNewFile bool
+	var sf SpaceFile
+	var refinedAt, deletedAt sql.NullTime
+	err = tx.QueryRow(ctx, `
+		INSERT INTO space_files (
+			space_id, rel_path, size_bytes, mime_type, sha256,
+			updated_by, updated_at, refinery_tier, refinery_status
+		)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, now(), 'meta_only', 'pending')
+		ON CONFLICT (space_id, rel_path) WHERE deleted_at IS NULL
+		DO UPDATE SET
+			size_bytes = EXCLUDED.size_bytes,
+			mime_type = EXCLUDED.mime_type,
+			sha256 = EXCLUDED.sha256,
+			updated_by = COALESCE(EXCLUDED.updated_by, space_files.updated_by),
+			updated_at = now(),
+			refinery_status = CASE
+				WHEN space_files.sha256 = EXCLUDED.sha256 THEN space_files.refinery_status
+				ELSE 'pending'
+			END
+		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+		          (xmax = 0) AS is_new
+	`, space.ID, relPath, sizeBytes, mimeType, sha256Hex, actorArg).Scan(
+		&sf.ID, &sf.SpaceID, &sf.RelPath, &sf.SizeBytes, &sf.MimeType, &sf.SHA256,
+		&sf.RefineryTier, &sf.RefineryStatus, &sf.RefineryCacheSHA256,
+		&refinedAt, &sf.UpdatedBy, &sf.UpdatedAt, &sf.CreatedAt, &deletedAt,
+		&isNewFile,
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: upsert space_files: %w", err)
+	}
+	sf.SpaceSlug = space.Slug
+	if refinedAt.Valid {
+		t := refinedAt.Time.UTC()
+		sf.RefinedAt = &t
+	}
+	if deletedAt.Valid {
+		t := deletedAt.Time.UTC()
+		sf.DeletedAt = &t
+	}
+	sf.UpdatedAt = sf.UpdatedAt.UTC()
+	sf.CreatedAt = sf.CreatedAt.UTC()
+
+	var versionNo int
+	err = tx.QueryRow(ctx, `
+		INSERT INTO space_file_versions (
+			file_id, version_no, sha256, size_bytes, note, snapshot_path, created_by
+		)
+		VALUES (
+			$1::uuid,
+			COALESCE((SELECT MAX(version_no) FROM space_file_versions WHERE file_id = $1::uuid), 0) + 1,
+			$2, $3, $4, '', $5::uuid
+		)
+		RETURNING version_no
+	`, sf.ID, sha256Hex, sizeBytes, note, actorArg).Scan(&versionNo)
+	if err != nil {
+		return nil, false, fmt.Errorf("kb: insert space_file_versions: %w", err)
+	}
+	sf.VersionNo = versionNo
+
+	if strings.TrimSpace(blobKey) != "" && s.hasBlobKeyColumn(ctx) {
+		if _, bkErr := tx.Exec(ctx, `UPDATE space_files SET blob_key = $2 WHERE id = $1::uuid`, sf.ID, blobKey); bkErr != nil {
+			return nil, false, fmt.Errorf("kb: update space_files blob_key: %w", bkErr)
+		}
+		if _, vkErr := tx.Exec(ctx, `UPDATE space_file_versions SET blob_key = $3 WHERE file_id = $1::uuid AND version_no = $2`, sf.ID, versionNo, blobKey); vkErr != nil {
+			return nil, false, fmt.Errorf("kb: update space_file_versions blob_key: %w", vkErr)
+		}
+		sf.BlobKey = blobKey
+	}
+
+	// Persist an immutable local snapshot copy for files <= 10 MiB when not backed by BlobStore.
+	if strings.TrimSpace(blobKey) == "" && sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
+		if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
+			if srcFile, oErr := handle.root.Open(relPath); oErr == nil {
+				snapDir := versionsDirName + "/" + sf.ID
+				snapPath := fmt.Sprintf("%s/v%d", snapDir, versionNo)
+				if mkErr := handle.root.MkdirAll(snapDir, 0o755); mkErr == nil {
+					if dstFile, cErr := handle.root.Create(snapPath); cErr == nil {
+						_, cpErr := io.Copy(dstFile, srcFile)
+						clErr := dstFile.Close()
+						if cpErr == nil && clErr == nil {
+							_, _ = tx.Exec(ctx, `
+								UPDATE space_file_versions
+								SET snapshot_path = $3
+								WHERE file_id = $1::uuid AND version_no = $2
+							`, sf.ID, versionNo, snapPath)
+						} else {
+							_ = handle.root.Remove(snapPath)
+						}
+					}
+				}
+				_ = srcFile.Close()
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, false, fmt.Errorf("kb: commit file upsert: %w", err)
+	}
+	return &sf, isNewFile, nil
+}
+
+func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relPath string) (active *SpaceFile, deletedOnly bool, err error) {
+	if space.ID == "" {
+		return nil, false, nil
+	}
+	var sf *SpaceFile
+	if s.hasCloudAssetColumns(ctx) {
+		sf, err = scanSpaceFileWithCloudRow(s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+			       COALESCE(storage_id::text, ''), COALESCE(external_id, ''), COALESCE(external_rev, ''),
+			       COALESCE(cache_state, '')
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath), space.Slug)
+	} else {
+		sf, err = scanSpaceFileRow(s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath), space.Slug)
+	}
+	if err == nil {
+		if s.hasBlobKeyColumn(ctx) && sf != nil && sf.ID != "" {
+			var bk string
+			if bkErr := s.pool.QueryRow(ctx, `SELECT COALESCE(blob_key, '') FROM space_files WHERE id = $1::uuid`, sf.ID).Scan(&bk); bkErr == nil {
+				sf.BlobKey = bk
+			}
+		}
+		return sf, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, fmt.Errorf("kb: lookup space_files: %w", err)
+	}
+
+	var hasDeleted bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NOT NULL
+		)
+	`, space.ID, relPath).Scan(&hasDeleted); err != nil {
+		return nil, false, fmt.Errorf("kb: check deleted status: %w", err)
+	}
+	return nil, hasDeleted, nil
+}
+
+func (s *VFSService) hasBlobKeyColumn(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	s.blobColMu.RLock()
+	if !s.blobColChecked.IsZero() && (s.hasBlobKeyCol || time.Since(s.blobColChecked) < 30*time.Second) {
+		val := s.hasBlobKeyCol
+		s.blobColMu.RUnlock()
+		return val
+	}
+	s.blobColMu.RUnlock()
+
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'space_files'
+			  AND column_name = 'blob_key'
+		)
+	`).Scan(&exists)
+	if err != nil {
+		return false
+	}
+	s.blobColMu.Lock()
+	s.hasBlobKeyCol = exists
+	s.blobColChecked = time.Now()
+	s.blobColMu.Unlock()
+	return exists
+}
+
+func (s *VFSService) fetchBlobStoreBytes(ctx context.Context, blobKey string) ([]byte, error) {
+	if s == nil || s.blobStore == nil || strings.TrimSpace(blobKey) == "" {
+		return nil, ErrFileNotFound
+	}
+	cacheKey := s.assetCache.CacheKey("blobstore", blobKey, "")
+	if data, ok, err := s.assetCache.Get(cacheKey); err == nil && ok {
+		return data, nil
+	}
+	rc, _, err := s.blobStore.Get(ctx, blobKey)
+	if err != nil {
+		if errors.Is(err, drivers.ErrBlobNotFound) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, blobKey)
+		}
+		return nil, fmt.Errorf("kb: read blob %s: %w", blobKey, err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("kb: stream blob %s: %w", blobKey, err)
+	}
+	_, _, _ = s.assetCache.Put(cacheKey, data)
+	return data, nil
+}
+
+func (s *VFSService) openBlobStoreAsset(ctx context.Context, blobKey string) (*os.File, os.FileInfo, []byte, error) {
+	if s == nil || s.blobStore == nil || strings.TrimSpace(blobKey) == "" {
+		return nil, nil, nil, ErrFileNotFound
+	}
+	cacheKey := s.assetCache.CacheKey("blobstore", blobKey, "")
+	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
+		return f, info, nil, nil
+	}
+	data, err := s.fetchBlobStoreBytes(ctx, blobKey)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
+		return f, info, nil, nil
+	}
+	return nil, nil, data, nil
+}
+
+func (s *VFSService) fetchCloudAssetBytes(ctx context.Context, meta *SpaceFile) ([]byte, error) {
+	if meta == nil || meta.StorageID == "" || meta.ExternalID == "" {
+		return nil, ErrFileNotFound
+	}
+	key := s.assetCache.CacheKey(meta.StorageID, meta.ExternalID, meta.ExternalRev)
+	if data, ok, err := s.assetCache.Get(key); err == nil && ok {
+		return data, nil
+	}
+	fetcher := s.resolveCloudAssetFetcher()
+	if fetcher == nil {
+		return nil, fmt.Errorf("%w: cloud asset fetcher unavailable for %s", ErrFileNotFound, meta.RelPath)
+	}
+	data, err := fetcher.FetchAsset(ctx, meta.StorageID, meta.ExternalID)
+	if err != nil {
+		return nil, fmt.Errorf("kb: fetch cloud asset %s: %w", meta.RelPath, err)
+	}
+	if stored, _, putErr := s.assetCache.Put(key, data); putErr == nil && stored {
+		s.markCloudAssetCached(ctx, meta)
+	}
+	return data, nil
+}
+
+func (s *VFSService) openCloudAsset(ctx context.Context, meta *SpaceFile) (*os.File, os.FileInfo, []byte, error) {
+	if meta == nil || meta.StorageID == "" || meta.ExternalID == "" {
+		return nil, nil, nil, ErrFileNotFound
+	}
+	key := s.assetCache.CacheKey(meta.StorageID, meta.ExternalID, meta.ExternalRev)
+	if f, info, ok, err := s.assetCache.Open(key); err == nil && ok {
+		return f, info, nil, nil
+	}
+	fetcher := s.resolveCloudAssetFetcher()
+	if fetcher == nil {
+		return nil, nil, nil, fmt.Errorf("%w: cloud asset fetcher unavailable for %s", ErrFileNotFound, meta.RelPath)
+	}
+	data, err := fetcher.FetchAsset(ctx, meta.StorageID, meta.ExternalID)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("kb: fetch cloud asset %s: %w", meta.RelPath, err)
+	}
+	if stored, _, putErr := s.assetCache.Put(key, data); putErr == nil && stored {
+		s.markCloudAssetCached(ctx, meta)
+		if f, info, ok, openErr := s.assetCache.Open(key); openErr == nil && ok {
+			return f, info, nil, nil
+		}
+	}
+	return nil, nil, data, nil
+}
+
+func (s *VFSService) markCloudAssetCached(ctx context.Context, meta *SpaceFile) {
+	if s == nil || s.pool == nil || meta == nil || meta.ID == "" {
+		return
+	}
+	if meta.CacheState == "full" || meta.CacheState == "pinned" {
+		return
+	}
+	if !s.hasCloudAssetColumns(ctx) {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE space_files
+		SET cache_state = 'full', last_verified_at = now()
+		WHERE id = $1::uuid AND deleted_at IS NULL AND cache_state <> 'pinned'
+	`, meta.ID)
+	meta.CacheState = "full"
+}
+
+func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string) {
+	s.publishFileEventWithLinks(ctx, evtType, space, sf, actorID, nil)
+}
+
+func (s *VFSService) publishFileEventWithLinks(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string, extractedURIs []string) {
+	if s.eventBus == nil || sf == nil {
+		return
+	}
+	payload := map[string]any{
+		"file_id":    sf.ID,
+		"space_id":   space.ID,
+		"space_slug": space.Slug,
+		"rel_path":   sf.RelPath,
+		"path":       sf.RelPath,
+		"filename":   path.Base(sf.RelPath),
+		"kind":       "file",
+		"size_bytes": sf.SizeBytes,
+		"mime_type":  sf.MimeType,
+		"sha256":     sf.SHA256,
+		"version_no": sf.VersionNo,
+		"actor_id":   actorID,
+	}
+	if extractedURIs != nil {
+		payload["extracted_uris"] = extractedURIs
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_ = s.eventBus.Publish(ctx, drivers.Event{
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Type:        evtType,
+		Source:      "/core/kb/vfs",
+		OrgID:       space.OrgID,
+		SpaceID:     space.ID,
+		SubjectURI:  BuildFileSourceURI(space.Slug, sf.ID),
+		Time:        time.Now().UTC(),
+		Data:        data,
+	})
+}
