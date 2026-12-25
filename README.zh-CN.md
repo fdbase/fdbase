@@ -22,6 +22,7 @@
   <a href="https://fdbase.com"><strong>官方网站</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE 课程中心</strong></a> &middot;
   <a href="https://github.com/fdbase"><strong>七仓开源生态</strong></a> &middot;
+  <a href="docs/EXTENSION_STANDARD.md"><strong>扩展开发标准</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>顶层系统架构</strong></a> &middot;
   <a href="docs/FITOUT_STANDARD.md"><strong>精装交付标准</strong></a> &middot;
   <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>插件协议宪法</strong></a> &middot;

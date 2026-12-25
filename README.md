@@ -22,6 +22,7 @@
   <a href="https://fdbase.com"><strong>Website</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE Courses</strong></a> &middot;
   <a href="https://github.com/fdbase"><strong>7-Repo Ecosystem</strong></a> &middot;
+  <a href="docs/EXTENSION_STANDARD.md"><strong>Extension Standard</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a> &middot;
   <a href="docs/FITOUT_STANDARD.md"><strong>Fit-Out Standard</strong></a> &middot;
   <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>Plugin Constitution</strong></a> &middot;
