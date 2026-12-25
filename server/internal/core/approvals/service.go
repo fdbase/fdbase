@@ -348,10 +348,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 	return req, nil
 }
 
-// Decide atomically approves or rejects a pending approval request using a PostgreSQL
-// conditional UPDATE lock (`WHERE id = $1 AND status = 'pending'`). Under concurrent
-// multi-channel decisions, exactly one caller succeeds and all others receive ErrAlreadyDecided.
-func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) (ApprovalRequest, error) {
+// DecideWithOptions atomically approves or rejects a pending approval request using a PG
+// conditional UPDATE lock (`WHERE id = $1 AND status = 'pending'`).
+func (s *Service) DecideWithOptions(ctx context.Context, id, actor, decision, note string, opts DecideOptions) (ApprovalRequest, error) {
 	id = strings.TrimSpace(id)
 	if _, err := uuid.Parse(id); err != nil {
 		return ApprovalRequest{}, fmt.Errorf("%w: invalid approval id %q", ErrInvalidInput, id)
@@ -412,9 +411,9 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 		return ApprovalRequest{}, fmt.Errorf("approvals: atomic decide update: %w", err)
 	}
 
-	// Reject self-approval of high/critical-risk requests; rollback keeps the row pending for an independent reviewer.
-	if decision == DecisionApproved && req.RequestedBy != "" && strings.EqualFold(req.RequestedBy, actor) && IsHighRisk(s.ClassifyRisk(req)) {
-		return ApprovalRequest{}, ErrSelfApprovalForbidden
+	singleOwnerSelfApproved, err := s.evaluateSelfApprovalPolicy(ctx, tx, req, actor, decision, opts)
+	if err != nil {
+		return ApprovalRequest{}, err
 	}
 
 	req.SpaceSlug = lookupSpaceSlug(ctx, tx, req.SpaceID)
@@ -437,6 +436,7 @@ func (s *Service) Decide(ctx context.Context, id, actor, decision, note string) 
 		"decision_note": req.DecisionNote,
 		"space_slug":    req.SpaceSlug,
 	}
+	s.attachSelfApprovalAuditDetail(detail, singleOwnerSelfApproved)
 	if req.RunID != "" {
 		detail["run_id"] = req.RunID
 	}

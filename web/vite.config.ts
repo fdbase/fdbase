@@ -7,10 +7,12 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 const VIRTUAL_EMPTY_WORKSPACE_PLUGINS_ID = "\0fdbase:builtin-plugins-workspace-empty";
 
 /**
- * Compile-time profile pruning for `VITE_FDBASE_PROFILE=base|fde`.
- * Redirects `builtin-plugins-workspace.ts` to an empty virtual stub so Rollup emits
- * zero Workspace Suite chunks (`HubView`, `MeetingsView`, `CalendarView`, `ProjectsView`,
- * `AgentRoomWorkbench`) and skips parsing their module subgraphs altogether.
+ * Explicit opt-in compile-time workspace stripping (`VITE_FDBASE_STRIP_WORKSPACE=1`).
+ * By default (including `base` / `fde` / `workspace` / `enterprise` builds), FDBase ships
+ * a single full lazy-loaded Web bundle where Workspace Suite views stay code-split in async
+ * chunks (0 B impact on the main `dist/assets/index-*.js` entry bundle).
+ * Only when `VITE_FDBASE_STRIP_WORKSPACE=1|true` is explicitly set does Rollup redirect
+ * `builtin-plugins-workspace.ts` to an empty virtual stub.
  */
 function fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite: boolean): Plugin {
   return {
@@ -41,9 +43,10 @@ function fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite: boolean): Plugin {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
-  const rawProfile = process.env.VITE_FDBASE_PROFILE ?? env.VITE_FDBASE_PROFILE ?? "";
-  const profile = rawProfile.trim().toLowerCase();
-  const pruneWorkspaceSuite = profile === "minimal" || profile === "base" || profile === "fde";
+  const rawStripWorkspace =
+    process.env.VITE_FDBASE_STRIP_WORKSPACE ?? env.VITE_FDBASE_STRIP_WORKSPACE ?? "";
+  const stripWorkspace = rawStripWorkspace.trim().toLowerCase();
+  const pruneWorkspaceSuite = stripWorkspace === "1" || stripWorkspace === "true";
 
   return {
     plugins: [fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite), react(), tailwindcss()],

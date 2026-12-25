@@ -12,10 +12,12 @@ import { toneToast } from "@/components/ui/toaster";
 import { deriveSafeSlug, formatHumanError, isConflictError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import type { SpaceKind, SpaceSummary } from "@/types";
 
 export interface CreateSpaceDialogProps {
   open: boolean;
+  isPersonalMode?: boolean;
   onClose: () => void;
   onCreated: (created: SpaceSummary) => Promise<void> | void;
 }
@@ -25,11 +27,24 @@ export interface CreateSpaceDialogProps {
  * ToneAlert, and their `@base-ui/react/{dialog,alert-dialog,select,field}` & `useAnimate`
  * dependencies completely out of the initial entry shell bundle.
  */
-export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialogProps) {
+export function CreateSpaceDialog({
+  open,
+  isPersonalMode,
+  onClose,
+  onCreated,
+}: CreateSpaceDialogProps) {
   const { t, toneLocale } = useI18n();
+  const shellAuth = useOptionalShellAuth();
+  const isPersonal = isPersonalMode ?? shellAuth?.isPersonalMode ?? false;
+  const defaultKind: SpaceKind = isPersonal ? "personal" : "department";
   const [newName, setNewName] = useState("");
   const [customSlug, setCustomSlug] = useState("");
-  const [newKind, setNewKind] = useState<SpaceKind>("department");
+  const [selectedKind, setSelectedKind] = useState<SpaceKind | null>(null);
+  const newKind: SpaceKind =
+    selectedKind &&
+    (!isPersonal || (selectedKind !== "department" && selectedKind !== "enterprise"))
+      ? selectedKind
+      : defaultKind;
   const [newDesc, setNewDesc] = useState("");
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [createError, setCreateError] = useState<{
@@ -38,13 +53,19 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
   } | null>(null);
 
   const spaceKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "department", label: t("space.kindOption.department") },
-      { value: "enterprise", label: t("space.kindOption.enterprise") },
-      { value: "project", label: t("space.kindOption.project") },
-      { value: "personal", label: t("space.kindOption.personal") },
-    ],
-    [t],
+    () =>
+      isPersonal
+        ? [
+            { value: "personal", label: t("space.kindOption.personal") },
+            { value: "project", label: t("space.kindOption.project") },
+          ]
+        : [
+            { value: "department", label: t("space.kindOption.department") },
+            { value: "enterprise", label: t("space.kindOption.enterprise") },
+            { value: "project", label: t("space.kindOption.project") },
+            { value: "personal", label: t("space.kindOption.personal") },
+          ],
+    [isPersonal, t],
   );
 
   const autoSlugPreview = useMemo(
@@ -86,7 +107,7 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
       setCustomSlug("");
       setNewName("");
       setNewDesc("");
-      setNewKind("department");
+      setSelectedKind(null);
       onClose();
       await onCreated(created);
       toneToast.success(t("space.dialog.createdToast", { name: created.name }));
@@ -194,7 +215,7 @@ export function CreateSpaceDialog({ open, onClose, onCreated }: CreateSpaceDialo
           <ToneSelect
             id="space-kind"
             value={newKind}
-            onValueChange={(val) => setNewKind(val as SpaceKind)}
+            onValueChange={(val) => setSelectedKind(val as SpaceKind)}
             options={spaceKindOptions}
             aria-label={t("space.dialog.kind")}
           />

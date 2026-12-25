@@ -2638,6 +2638,11 @@ export const zhCN = {
   "humanError.code.approvalTimeout": "等待审批超时，请重新发起或联系审批人处理。",
   "humanError.code.approvalAlreadyDecided": "该审批已被处理，请刷新查看最新状态。",
   "humanError.code.approvalExpired": "该审批已过期，无法继续处理。",
+  "humanError.code.approvalSelfApprovalForbidden":
+    "高风险操作需要由另一位管理员审核，无法自行批准。",
+  "humanError.code.approvalSelfConfirmRequired": "该操作属于高风险事项，请在二次确认后再提交批准。",
+  "humanError.code.orgDowngradeRequiresSingleMember":
+    "当前工作区仍有其他活跃成员，请先停用多余成员后再切换为个人使用模式。",
   "humanError.code.versionConflict": "内容已被他人更新，请刷新获取最新版本后再保存。",
   "humanError.code.fieldHasDependents": "该字段正被其他公式或配置引用，请先解除关联后再删除。",
   "humanError.code.recordLocked": "当前记录已锁定，暂无法编辑。",
@@ -2648,7 +2653,7 @@ export const zhCN = {
   "humanError.code.upstreamUnavailable": "外部服务暂时无法响应，请稍后重试。",
   "humanError.code.databaseRequired": "当前运行模式尚未启用完整数据服务，暂不支持此功能。",
   "humanError.field.name": "名称",
-  "humanError.field.orgName": "组织名称",
+  "humanError.field.orgName": "工作区名称",
   "humanError.field.slug": "标识",
   "humanError.field.username": "用户名",
   "humanError.field.password": "密码",
