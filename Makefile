@@ -80,6 +80,8 @@ openapi:
 
 conformance: build-conformance
 	@set -eu; \
+	echo "==> fdbase-conformance wire"; \
+	./server/bin/fdbase-conformance wire; \
 	if [ -d plugins ]; then \
 		manifests=$$(find plugins -name 'fdbase-extension.json' | sort); \
 		if [ -n "$$manifests" ]; then \

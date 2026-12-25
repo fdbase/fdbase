@@ -346,4 +346,94 @@ func TestWorkflowsAPI_V2GraphNodeCatalogPartialRunAndCredentialsPG17(t *testing.
 	if strings.Contains(string(body), otherWfCanary) {
 		t.Fatalf("cross-workflow base_run_id leaked other workflow data: %s", body)
 	}
+
+	// 6. POST /api/v1/spaces/{slug}/workflows/import/dify (ACL, dry-run diagnostics, and persist).
+	sampleDifyYAML := `version: "0.7.0"
+kind: app
+app:
+  name: Imported Dify RAG Flow
+  mode: workflow
+  description: Dify YAML import E2E test
+workflow:
+  graph:
+    nodes:
+      - id: s1
+        position: { x: 0, y: 0 }
+        data: { type: start, title: Start }
+      - id: k1
+        position: { x: 200, y: 0 }
+        data: { type: knowledge-retrieval, title: KB Lookup, query_variable_selector: [s1, query], dataset_ids: ["enc-1"] }
+      - id: l1
+        position: { x: 400, y: 0 }
+        data:
+          type: llm
+          title: Answer
+          model: { provider: openai, name: gpt-4o-mini }
+          prompt_template:
+            - { role: user, text: "Context: {{#k1.result#}}" }
+      - id: e1
+        position: { x: 600, y: 0 }
+        data: { type: end, title: End }
+    edges:
+      - { id: ed1, source: s1, target: k1 }
+      - { id: ed2, source: k1, target: l1 }
+      - { id: ed3, source: l1, target: e1 }
+`
+	// Reader cannot import (PermWrite required).
+	resp, _ = k.AuthRequest(t, reader, http.MethodPost, "/api/v1/spaces/"+space.Slug+"/workflows/import/dify", map[string]any{
+		"yaml":    sampleDifyYAML,
+		"dry_run": true,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("reader POST import/dify expected 403, got %d", resp.StatusCode)
+	}
+	// Dry-run returns diagnostics without persisting.
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/spaces/"+space.Slug+"/workflows/import/dify", map[string]any{
+		"yaml":    sampleDifyYAML,
+		"dry_run": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writer POST import/dify dry_run failed: %d %s", resp.StatusCode, body)
+	}
+	var dryImportResp struct {
+		DryRun   bool                          `json:"dry_run"`
+		Result   modworkflows.DifyImportResult `json:"result"`
+		Workflow *modworkflows.Workflow        `json:"workflow"`
+	}
+	if err := json.Unmarshal(body, &dryImportResp); err != nil || !dryImportResp.DryRun || dryImportResp.Workflow != nil {
+		t.Fatalf("unexpected dry_run import response: err=%v body=%s", err, body)
+	}
+	if dryImportResp.Result.MappedNodes != 4 || dryImportResp.Result.TotalNodes != 4 || len(dryImportResp.Result.MissingKnowledgeBases) != 1 {
+		t.Fatalf("unexpected dry_run diagnostics: %+v", dryImportResp.Result)
+	}
+
+	// Oversized YAML (> 2 MiB) is rejected.
+	resp, _ = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/spaces/"+space.Slug+"/workflows/import/dify", map[string]any{
+		"yaml":    strings.Repeat("x", modworkflows.MaxDifyYAMLBytes+10),
+		"dry_run": true,
+	})
+	if resp.StatusCode != http.StatusRequestEntityTooLarge && resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized YAML expected 413/400, got %d", resp.StatusCode)
+	}
+
+	// Non-dry-run persists a Workflow v2 record.
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/spaces/"+space.Slug+"/workflows/import/dify", map[string]any{
+		"yaml":    sampleDifyYAML,
+		"name":    "Custom Imported Dify Flow",
+		"dry_run": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writer POST import/dify persist failed: %d %s", resp.StatusCode, body)
+	}
+	var persistImportResp struct {
+		DryRun   bool                          `json:"dry_run"`
+		Result   modworkflows.DifyImportResult `json:"result"`
+		Workflow *modworkflows.Workflow        `json:"workflow"`
+	}
+	if err := json.Unmarshal(body, &persistImportResp); err != nil || persistImportResp.DryRun || persistImportResp.Workflow == nil {
+		t.Fatalf("unexpected persist import response: err=%v body=%s", err, body)
+	}
+	if persistImportResp.Workflow.SchemaVersion != 2 || persistImportResp.Workflow.Name != "Custom Imported Dify Flow" || persistImportResp.Workflow.Graph == nil {
+		t.Fatalf("unexpected persisted v2 workflow: %+v", persistImportResp.Workflow)
+	}
 }

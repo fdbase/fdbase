@@ -1120,19 +1120,46 @@ type SearchProvider interface {
 	Search(ctx context.Context, principal Principal, q SearchQuery) (*SearchResponse, error)
 }
 
-// ToolSpec defines a unified Agent + MCP callable tool specification.
-type ToolSpec struct {
-	Name           string         `json:"name"`
-	Title          string         `json:"title,omitempty"`
-	Description    string         `json:"description"`
-	PluginSlug     string         `json:"plugin_slug,omitempty"`
-	RiskLevel      RiskLevel      `json:"risk_level,omitempty"`
-	ReadOnly       bool           `json:"read_only,omitempty"`
-	RequiredScopes []string       `json:"required_scopes,omitempty"`
-	InputSchema    map[string]any `json:"input_schema,omitempty"`
+// Canonical ToolSpec.Ecosystem identifiers for the UnifiedNodeCatalog.
+const (
+	EcosystemNative       = "native"
+	EcosystemOntology     = "ontology"
+	EcosystemMCP          = "mcp"
+	EcosystemOpenAPI      = "openapi"
+	EcosystemDify         = "dify"
+	EcosystemActivepieces = "activepieces"
+	EcosystemN8N          = "n8n"
+	EcosystemN8NCommunity = "n8n_community"
+)
+
+// IsValidToolEcosystem reports whether eco is empty or a supported ToolSpec.Ecosystem value.
+func IsValidToolEcosystem(eco string) bool {
+	switch strings.TrimSpace(eco) {
+	case "", EcosystemNative, EcosystemOntology, EcosystemMCP, EcosystemOpenAPI,
+		EcosystemDify, EcosystemActivepieces, EcosystemN8N, EcosystemN8NCommunity:
+		return true
+	default:
+		return false
+	}
 }
 
-// Validate checks ToolSpec required fields.
+// ToolSpec defines a unified Agent + MCP callable tool specification.
+type ToolSpec struct {
+	Name             string         `json:"name"`
+	Title            string         `json:"title,omitempty"`
+	Description      string         `json:"description"`
+	PluginSlug       string         `json:"plugin_slug,omitempty"`
+	RiskLevel        RiskLevel      `json:"risk_level,omitempty"`
+	ReadOnly         bool           `json:"read_only,omitempty"`
+	RequiredScopes   []string       `json:"required_scopes,omitempty"`
+	InputSchema      map[string]any `json:"input_schema,omitempty"`
+	Ecosystem        string         `json:"ecosystem,omitempty"`
+	CredentialSchema map[string]any `json:"credential_schema,omitempty"`
+	DynamicOptions   []string       `json:"dynamic_options,omitempty"`
+	Category         string         `json:"category,omitempty"`
+}
+
+// Validate checks ToolSpec required fields and optional ecosystem metadata.
 func (s ToolSpec) Validate() error {
 	if isBlank(s.Name) {
 		return errors.New("tool spec name is required")
@@ -1142,6 +1169,14 @@ func (s ToolSpec) Validate() error {
 		case RiskL0, RiskL1, RiskL2, RiskL3:
 		default:
 			return fmt.Errorf("invalid tool risk_level %q", s.RiskLevel)
+		}
+	}
+	if !IsValidToolEcosystem(s.Ecosystem) {
+		return fmt.Errorf("invalid tool ecosystem %q", s.Ecosystem)
+	}
+	for i, opt := range s.DynamicOptions {
+		if isBlank(opt) {
+			return fmt.Errorf("tool dynamic_options[%d] must not be blank", i)
 		}
 	}
 	return nil

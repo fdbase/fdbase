@@ -352,6 +352,44 @@ spec:
             - name: agent-supervisor-run
               mountPath: /run/fdbase-agent
         {{- end }}
+        {{- if and .Values.extDify .Values.extDify.enabled }}
+        - name: fdbase-dify-runtime
+          securityContext:
+            {{- toYaml .Values.extDify.securityContext | nindent 12 }}
+          image: "{{ .Values.extDify.image.repository }}:{{ .Values.extDify.image.tag | default "latest" }}"
+          imagePullPolicy: {{ .Values.extDify.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            - name: FDBASE_WIRE_TRANSPORT
+              value: {{ .Values.extDify.wireTransport | default "reverse_ws" | quote }}
+            - name: FDBASE_WIRE_ENDPOINT
+              value: {{ .Values.extDify.wireEndpoint | default "ws://127.0.0.1:8080/api/v1/ext/wire/ws" | quote }}
+            - name: FDBASE_DIFY_MAX_WARM
+              value: {{ .Values.extDify.maxWarmPlugins | default 8 | quote }}
+            - name: FDBASE_DIFY_IDLE_TTL
+              value: {{ .Values.extDify.idleTTL | default "10m" | quote }}
+            - name: FDBASE_DIFY_HTTP_PROXY
+              value: {{ .Values.extDify.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: FDBASE_DIFY_HTTPS_PROXY
+              value: {{ .Values.extDify.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: FDBASE_DIFY_NO_PROXY
+              value: {{ .Values.extDify.noProxy | default "" | quote }}
+            {{- if .Values.extDify.existingSecret }}
+            - name: FDBASE_PLUGIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.extDify.existingSecret | quote }}
+                  key: {{ .Values.extDify.pluginTokenKey | default "FDBASE_PLUGIN_TOKEN" | quote }}
+            {{- end }}
+          {{- with .Values.extDify.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: dify-runtime-tmp
+              mountPath: /tmp
+            - name: dify-runtime-plugins
+              mountPath: /var/lib/fdbase-dify
+        {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -362,6 +400,12 @@ spec:
           {{- end }}
         {{- if .Values.agentSupervisor.enabled }}
         - name: agent-supervisor-run
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.extDify .Values.extDify.enabled }}
+        - name: dify-runtime-tmp
+          emptyDir: {}
+        - name: dify-runtime-plugins
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

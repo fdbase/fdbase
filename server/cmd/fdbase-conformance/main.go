@@ -90,6 +90,8 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return runOpenAPICommand(subArgs, globalJSON, globalMD, env)
 	case "ontology":
 		return runOntologyCommand(subArgs, globalJSON, globalMD, env)
+	case "wire":
+		return runWireCommand(subArgs, globalJSON, globalMD, env)
 	default:
 		fmt.Fprintf(env.stderr, "error: unknown subcommand %q\n\n", subcmd)
 		printUsage(env.stderr)
@@ -368,6 +370,7 @@ Usage:
   fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--live-verify --url <host> --token <tok>] [--json|--markdown]
   fdbase-conformance openapi <path/to/openapi.json> [--profile core|flagship] [--json|--markdown]
   fdbase-conformance ontology <path/to/ontology.yaml|dir> [--json|--markdown]
+  fdbase-conformance wire [--json|--markdown]
   fdbase-conformance version
 
 Suites:
@@ -377,7 +380,11 @@ Suites:
                3. Zero-FOUC bilingual white-label contract (/api/v1/brand & GET /)
                4. Cold-start setup & auth boundary (/api/v1/setup/status & /api/v1/auth/me)
                5. Open extension registry (/api/v1/extensions via extsdk.Manifest.Validate)
-               6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
+               6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0, Reverse WS JSON-RPC 2.0, Wire v2 Ecosystem & Host-RPC)
+
+  wire       Verify Wire v2 ecosystem & Host-RPC protocol invariants (offline deterministic vectors):
+               - 13 canonical primitives: event.emit, trigger.{enable,disable,poll}, tool.options, host.kv.*, host.file.{upload_inline,presign_upload,commit}, host.llm.invoke, host.credential.refresh
+               - Adversarial negative vectors: namespace spoofing, recursion depth cap, 1 MiB KV / 4 MiB inline file ceilings, tenant/space/plugin isolation, replay defense & secret redaction
 
   manifest   Verify an extension manifest for "Works with FDBase" certification (Gold / Silver / Fail):
                - schemaVersion ("fdbase.ext/v1"), extsdk.ParseManifest + Validate()
