@@ -92,6 +92,7 @@ type TableWashPlan struct {
 	HeaderRowIndex     int                   `json:"header_row_index"`
 	SkipRows           []int                 `json:"skip_rows"`
 	ExcludeSummaryRows bool                  `json:"exclude_summary_rows"`
+	DroppedSummaryRows int                   `json:"dropped_summary_rows"`
 	Columns            []TableWashColumnPlan `json:"columns"`
 	SampleBefore       [][]string            `json:"sample_before"`
 	SampleAfter        []map[string]any      `json:"sample_after"`
@@ -299,15 +300,25 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 
 		if out.RecommendedMode == WashModeTable {
 			out.RecommendationReason = fmt.Sprintf("检测到规整二维台账（约 %d 行、%d 列），推荐按规则批量洗入强类型多维表（0 幻觉计算）", plan.TotalRowsEstimate, len(plan.Columns))
-			out.SummaryPoints = []string{
+			pts := []string{
 				fmt.Sprintf("识别表头位于第 %d 行，共 %d 个强类型字段", plan.HeaderRowIndex+1, len(plan.Columns)),
-				fmt.Sprintf("自动跳过 %d 行说明/标题行，并剔除末尾合计/汇总行", len(plan.SkipRows)),
 			}
+			switch {
+			case len(plan.SkipRows) > 0 && plan.DroppedSummaryRows > 0:
+				pts = append(pts, fmt.Sprintf("自动跳过 %d 行说明/标题行，并剔除 %d 行末尾合计/汇总行", len(plan.SkipRows), plan.DroppedSummaryRows))
+			case len(plan.SkipRows) > 0:
+				pts = append(pts, fmt.Sprintf("自动跳过 %d 行说明/标题行", len(plan.SkipRows)))
+			case plan.DroppedSummaryRows > 0:
+				pts = append(pts, fmt.Sprintf("自动剔除 %d 行末尾合计/汇总行", plan.DroppedSummaryRows))
+			}
+			out.SummaryPoints = pts
 		} else {
 			if plan.IrregularReason != "" {
 				out.RecommendationReason = plan.IrregularReason
+			} else if plan.MergedCellCount > 0 {
+				out.RecommendationReason = fmt.Sprintf("检测到 %d 处合并单元格，推荐洗出核心指标摘要卡并保留原件凭证", plan.MergedCellCount)
 			} else {
-				out.RecommendationReason = "检测到复杂异形表/合并单元格较多，推荐洗出核心指标摘要卡并保留原件凭证"
+				out.RecommendationReason = "已按指定模式生成结构化摘要手册卡，原始表格将保留为只读凭证"
 			}
 			summaryMD := renderTabularSummaryCardMarkdown(baseTitle, sample, plan, sourceURI, cleanPath)
 			audit := AuditNumericFidelity(flattenTabularSampleText(sample.sampleRows), summaryMD)
@@ -317,8 +328,14 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 				PageCount:       len(sample.sheets),
 				NumericAudit:    audit,
 			}
+			firstSummaryPoint := fmt.Sprintf("已从表格（约 %d 行、%d 列）提炼核心指标与摘要手册卡", plan.TotalRowsEstimate, len(plan.Columns))
+			if plan.MergedCellCount > 0 {
+				firstSummaryPoint = fmt.Sprintf("已识别为异形报表（合并单元格 %d 处），自动分流为结构化摘要卡", plan.MergedCellCount)
+			} else if plan.IrregularReason != "" {
+				firstSummaryPoint = "已按结构化摘要卡方式整理核心指标并关联原件"
+			}
 			out.SummaryPoints = []string{
-				fmt.Sprintf("已识别为异形报表（合并单元格 %d 处），自动分流为结构化摘要卡", plan.MergedCellCount),
+				firstSummaryPoint,
 				"原始工作簿将保留在资料柜供随时下载或插件查看",
 			}
 		}
@@ -1015,8 +1032,17 @@ func buildDeterministicSummaryCard(title, cleanedMD, sourceURI, sourceRelPath st
 func renderTabularSummaryCardMarkdown(title string, sample tabularSample, plan TableWashPlan, sourceURI, sourceRelPath string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s（表格指标摘要卡）\n\n", title)
-	fmt.Fprintf(&b, "> 说明：原工作簿共 %d 个工作表（当前工作表 `%s`，约 %d 行，合并单元格 %d 处），已保留为只读原件凭证。\n\n",
-		len(sample.sheets), sample.sheetName, sample.totalRows, sample.mergedCellCount)
+	rowCount := plan.TotalRowsEstimate
+	if rowCount <= 0 {
+		rowCount = sample.totalRows
+	}
+	if sample.mergedCellCount > 0 {
+		fmt.Fprintf(&b, "> 说明：原工作簿共 %d 个工作表（当前工作表 `%s`，约 %d 行数据，合并单元格 %d 处），已保留为只读原件凭证。\n\n",
+			len(sample.sheets), sample.sheetName, rowCount, sample.mergedCellCount)
+	} else {
+		fmt.Fprintf(&b, "> 说明：原工作簿共 %d 个工作表（当前工作表 `%s`，约 %d 行数据），已保留为只读原件凭证。\n\n",
+			len(sample.sheets), sample.sheetName, rowCount)
+	}
 	b.WriteString("## 关键内容摘录\n\n")
 	written := 0
 	for _, row := range sample.sampleRows {

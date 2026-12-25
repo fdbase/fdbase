@@ -76,6 +76,8 @@ export const migratedViewsZh = {
   "approvals.status.all": "全部",
   "approvals.filter.allSpaces": "全部空间",
   "approvals.filter.allTypes": "全部类型",
+  "approvals.filter.kind.kbDocPublish": "发布正式版手册",
+  "approvals.filter.kind.kbProposalApply": "采纳知识更新建议",
   "approvals.filter.kind.toolL3": "高权限工具执行",
   "approvals.filter.kind.workflowGate": "自动流程审批门",
   "approvals.filter.kind.extractImport": "AI 提取入表",

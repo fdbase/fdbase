@@ -79,6 +79,8 @@ export const migratedViewsEn: Record<keyof typeof migratedViewsZh, string> = {
   "approvals.status.all": "All",
   "approvals.filter.allSpaces": "All Spaces",
   "approvals.filter.allTypes": "All Types",
+  "approvals.filter.kind.kbDocPublish": "Publish Handbook",
+  "approvals.filter.kind.kbProposalApply": "Apply KB Update",
   "approvals.filter.kind.toolL3": "L3 Tool Action",
   "approvals.filter.kind.workflowGate": "Workflow Gate",
   "approvals.filter.kind.extractImport": "Extract & Import",

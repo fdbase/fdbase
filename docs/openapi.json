@@ -31244,6 +31244,10 @@
               "null"
             ]
           },
+          "dropped_summary_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
           "exclude_summary_rows": {
             "type": "boolean"
           },
@@ -31326,6 +31330,7 @@
           "header_row_index",
           "skip_rows",
           "exclude_summary_rows",
+          "dropped_summary_rows",
           "columns",
           "sample_before",
           "sample_after"

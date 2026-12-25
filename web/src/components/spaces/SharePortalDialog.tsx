@@ -84,6 +84,8 @@ export function SharePortalDialog({
   const [mutatingConfirm, setMutatingConfirm] = useState(false);
 
   const listCtrlRef = useRef<AbortController | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const passcodeInputRef = useRef<HTMLInputElement | null>(null);
 
   const openKey = open ? `${spaceSlug}:${cleanFolderPath}` : "";
   const requestKey = open ? `${openKey}:${reloadTick}` : "";
@@ -101,6 +103,18 @@ export function SharePortalDialog({
       setEditingPasscodeValue("");
     }
   }
+
+  // Prevent browser password managers from polluting uncontrolled DOM values with
+  // saved admin login credentials when opening the portal creation dialog.
+  useEffect(() => {
+    if (!open) return;
+    if (!title && titleInputRef.current && titleInputRef.current.value) {
+      titleInputRef.current.value = "";
+    }
+    if (!passcode && passcodeInputRef.current && passcodeInputRef.current.value) {
+      passcodeInputRef.current.value = "";
+    }
+  }, [open, openKey, passcode, title]);
 
   const isSameSpace = listState.key.startsWith(`${openKey}:`);
   const items = isSameSpace ? listState.items : [];
@@ -310,7 +324,7 @@ export function SharePortalDialog({
           </ToneDialogAction>
         }
       >
-        <div className="space-y-5" data-slot="share-portal-dialog">
+        <div className="space-y-5 pb-4" data-slot="share-portal-dialog">
           {permissionDenied && (
             <ToneAlert tone="warning" locale={toneLocale}>
               {t("kbLiving.portal.permissionDenied")}
@@ -374,6 +388,7 @@ export function SharePortalDialog({
 
           {!permissionDenied && (
             <form
+              autoComplete="off"
               onSubmit={(e) => void handleCreate(e)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
@@ -407,11 +422,16 @@ export function SharePortalDialog({
                 </div>
 
                 <div className="space-y-1.5">
-                  <ToneLabel htmlFor="share-portal-title">
+                  <ToneLabel htmlFor="share-portal-heading">
                     {t("kbLiving.portal.titleLabel")}
                   </ToneLabel>
                   <ToneInput
-                    id="share-portal-title"
+                    ref={titleInputRef}
+                    id="share-portal-heading"
+                    name="portal-display-heading"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     size="sm"
                     disabled={creating}
                     value={title}
@@ -425,7 +445,12 @@ export function SharePortalDialog({
                     {t("kbLiving.portal.passcodeLabel")}
                   </ToneLabel>
                   <ToneInput
+                    ref={passcodeInputRef}
                     id="share-portal-passcode"
+                    name="portal-access-code"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     size="sm"
                     type="password"
                     togglePassword
@@ -499,12 +524,14 @@ export function SharePortalDialog({
                 <ToneSkeleton className="h-16 w-full" rounded="md" />
               </div>
             ) : items.length === 0 ? (
-              <ToneEmptyState
-                compact
-                illustration="empty"
-                title={t("kbLiving.portal.existingEmpty")}
-                description={t("kbLiving.portal.existingEmptyDesc")}
-              />
+              <div className="pb-2" data-slot="portal-links-empty">
+                <ToneEmptyState
+                  compact
+                  illustration="empty"
+                  title={t("kbLiving.portal.existingEmpty")}
+                  description={t("kbLiving.portal.existingEmptyDesc")}
+                />
+              </div>
             ) : (
               <ul className="space-y-2" data-slot="portal-links-list">
                 {items.map((item) => {
@@ -635,6 +662,10 @@ export function SharePortalDialog({
                         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--tone-border-subtle)] pt-3">
                           <div className="min-w-0 flex-1">
                             <ToneInput
+                              name="portal-access-code-edit"
+                              autoComplete="new-password"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
                               size="sm"
                               type="password"
                               togglePassword

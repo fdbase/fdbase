@@ -46,7 +46,7 @@ import {
 } from "@/lib/api-kb-portal";
 import { createAbortRegistry, isAbortError } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
-import { SafeMarkdown } from "@/lib/markdown";
+import { SafeMarkdown, stripLeadingDuplicateHeading } from "@/lib/markdown";
 import { parsePortalDocParamFromHash } from "@/lib/portal-route";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -942,7 +942,13 @@ function PublicPortalInner({ token }: PublicPortalViewProps) {
                     </div>
                   </header>
                   <div className="min-w-0 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-                    <SafeMarkdown content={docData.content_md} locale={toneLocale} />
+                    <SafeMarkdown
+                      content={stripLeadingDuplicateHeading(
+                        docData.content_md,
+                        docData.title || "",
+                      )}
+                      locale={toneLocale}
+                    />
                   </div>
                 </article>
               ) : treeLoading ? (

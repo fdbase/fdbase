@@ -2,7 +2,7 @@ export const extraDataZh = {
   "vault.ext.dropHint": "拖放文件到此处上传",
   "vault.ext.previewMode": "预览",
   "vault.ext.editMode": "编辑",
-  "vault.ext.copyUri": "复制 fdb:// 链接",
+  "vault.ext.copyUri": "复制文档链接",
   "vault.ext.copiedUri": "已复制链接",
   "vault.ext.askAiFile": "向 AI 提问此文件",
   "vault.ext.renameMove": "重命名 / 移动",

@@ -284,6 +284,7 @@ export interface TableWashPlan {
   header_row_index: number;
   skip_rows: number[];
   exclude_summary_rows: boolean;
+  dropped_summary_rows?: number;
   columns: WashTableColumnPlan[];
   sample_before: string[][];
   sample_after: Array<Record<string, unknown>>;

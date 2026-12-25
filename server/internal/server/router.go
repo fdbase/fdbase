@@ -1441,6 +1441,13 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 			compressedFileServer.ServeHTTP(w, req)
 			return
 		}
+		// Never fall back to SPA index.html for missing hashed static assets (/assets/*);
+		// returning 404 lets browsers & ErrorBoundary detect stale post-release chunks cleanly
+		// instead of throwing MIME-type errors on 200 text/html.
+		if strings.HasPrefix(req.URL.Path, "/assets/") {
+			http.NotFound(w, req)
+			return
+		}
 		compressedIndex.ServeHTTP(w, req)
 	})
 }

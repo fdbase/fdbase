@@ -25,7 +25,7 @@ export function WashTablePlanPreview({ tablePlan }: WashTablePlanPreviewProps) {
             })}
           </ToneBadge>
         )}
-        {tablePlan.exclude_summary_rows && (
+        {(tablePlan.dropped_summary_rows ?? 0) > 0 && (
           <ToneBadge tone="info" size="sm">
             {t("kbLiving.wash.summaryExcludedHint")}
           </ToneBadge>

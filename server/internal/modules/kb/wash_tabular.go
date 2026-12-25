@@ -443,6 +443,32 @@ func InferTableWashPlanDeterministic(tableName string, sample tabularSample) Tab
 		plan.SkipRows = append(plan.SkipRows, i)
 	}
 
+	// Count actual data rows and summary/total rows in the extracted sample so TotalRowsEstimate
+	// reflects true data rows (excluding header, leading skip rows, blank rows, and summary rows)
+	// and DroppedSummaryRows accurately reports whether any summary/total rows were detected.
+	sampleDataRows := 0
+	sampleSummaryRows := 0
+	for i := bestHeaderIdx + 1; i < len(sample.sampleRows); i++ {
+		if countNonEmptyCells(sample.sampleRows[i]) == 0 {
+			continue
+		}
+		if isSummaryRow(sample.sampleRows[i]) {
+			sampleSummaryRows++
+			continue
+		}
+		sampleDataRows++
+	}
+	plan.DroppedSummaryRows = sampleSummaryRows
+	if sample.totalRows <= len(sample.sampleRows) {
+		plan.TotalRowsEstimate = sampleDataRows
+	} else {
+		est := sample.totalRows - (bestHeaderIdx + 1) - sampleSummaryRows
+		if est < sampleDataRows {
+			est = sampleDataRows
+		}
+		plan.TotalRowsEstimate = est
+	}
+
 	headerRow := sample.sampleRows[bestHeaderIdx]
 	maxCols := len(headerRow)
 	for i := bestHeaderIdx + 1; i < len(sample.sampleRows); i++ {

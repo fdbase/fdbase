@@ -20,6 +20,15 @@ var (
 	portalMDLinkRe = regexp.MustCompile(`(!?)\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)`)
 	// Matches Markdown reference-style link definitions: [id]: target
 	portalRefLinkDefRe = regexp.MustCompile(`(?m)^([ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*)(\S+)([ \t]*.*)$`)
+	// Matches Markdown syntax tokens for plain-text search snippet cleanup.
+	snippetHeadingPrefixRe   = regexp.MustCompile(`(?m)^[ \t]{0,3}#{1,6}[ \t]+`)
+	snippetQuotePrefixRe     = regexp.MustCompile(`(?m)^[ \t]{0,3}(?:>[ \t]?)+`)
+	snippetListPrefixRe      = regexp.MustCompile(`(?m)^[ \t]{0,3}(?:[-*+]|[0-9]+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?`)
+	snippetHRLineRe          = regexp.MustCompile(`(?m)^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$`)
+	snippetTableSepLineRe    = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$`)
+	snippetTruncatedLinkRe   = regexp.MustCompile(`!?\[([^\[\]\r\n]+)\]\([^)\r\n]*$`)
+	snippetInlineStyleRe     = regexp.MustCompile("(`+|\\*\\*|__|~~|\\*)")
+	snippetMultiSpaceRe      = regexp.MustCompile(`[ \t\r\n]+`)
 )
 
 type portalVisibleDoc struct {
@@ -479,4 +488,39 @@ func escapeMDLinkText(s string) string {
 	s = strings.ReplaceAll(s, "[", `\[`)
 	s = strings.ReplaceAll(s, "]", `\]`)
 	return s
+}
+
+// stripMarkdownForSnippet removes raw Markdown formatting tokens (headings, links, images,
+// truncated links, emphasis markers, backticks, quote/list prefixes, and table pipes)
+// so public portal search results display clean, human-readable plain-text snippets.
+func stripMarkdownForSnippet(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	// Replace Markdown links and images [label](url) / ![alt](url) with visible label only.
+	for pass := 0; pass < 4; pass++ {
+		next := portalMDLinkRe.ReplaceAllString(s, "$2")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	// Strip truncated links at excerpt tail like `[qa-orders.csv](` or `[doc](https://...`
+	s = snippetTruncatedLinkRe.ReplaceAllString(s, "$1")
+	// Strip fenced code delimiters and horizontal rules / table separator lines.
+	s = snippetHRLineRe.ReplaceAllString(s, " ")
+	s = snippetTableSepLineRe.ReplaceAllString(s, " ")
+	// Strip line-level block prefixes (# headings, > blockquotes, - / 1. list markers).
+	s = snippetHeadingPrefixRe.ReplaceAllString(s, "")
+	s = snippetQuotePrefixRe.ReplaceAllString(s, "")
+	s = snippetListPrefixRe.ReplaceAllString(s, "")
+	// Replace table cell pipes with spaces and strip emphasis/code delimiters.
+	s = strings.ReplaceAll(s, "|", " ")
+	s = snippetInlineStyleRe.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, `\[`, "[")
+	s = strings.ReplaceAll(s, `\]`, "]")
+	// Collapse whitespace into single spaces.
+	s = snippetMultiSpaceRe.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
 }

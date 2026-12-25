@@ -169,6 +169,9 @@ func (s *VFSService) DecideProposal(ctx context.Context, spaceSlug, proposalID, 
 				UPDATE kb_proposals SET status = 'expired', conflict_reason = $2, updated_at = $3
 				WHERE id = $1::uuid AND status = 'pending'
 			`, prop.ID, reason, s.now())
+			if s.approvals != nil && prop.ApprovalID != "" {
+				_, _ = s.approvals.Decide(ctx, prop.ApprovalID, actor, approvals.DecisionRejected, reason)
+			}
 			return nil, domErr
 		}
 	}
@@ -357,7 +360,8 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 		return nil, err
 	}
 
-	// Fail-Closed whole-batch rejection (403) if ANY id is missing, belongs to another space, is not pending,
+	// Fail-Closed whole-batch rejection (403) if ANY id is missing, belongs to another space, is not in a
+	// valid status for the requested decision (pending for approve; pending/quarantined/conflict for reject),
 	// or fails caller's fine-grained path write ACL!
 	ordered := make([]batchMeta, 0, len(uniqueIDs))
 	for _, id := range uniqueIDs {
@@ -368,7 +372,11 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 		if !strings.EqualFold(m.spaceID, space.ID) {
 			return nil, fmt.Errorf("%w: cross-space batch decision forbidden for %s", ErrACLForbidden, id)
 		}
-		if m.status != ProposalStatusPending {
+		validStatus := m.status == ProposalStatusPending
+		if decision == approvals.DecisionRejected {
+			validStatus = validStatus || m.status == ProposalStatusQuarantined || m.status == ProposalStatusConflict
+		}
+		if !validStatus {
 			return nil, fmt.Errorf("%w: proposal %s is not pending (status=%s)", ErrACLForbidden, m.proposalID, m.status)
 		}
 		if in.EnforceCallerACL {
@@ -391,11 +399,12 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 		return finalStatus == ProposalStatusRejected || finalStatus == ProposalStatusExpired
 	}
 
-	// Separate items eligible for L1 approvals.BatchDecide vs high-risk items (always rejected individually, Fail-Closed).
+	// Separate items eligible for L1 approvals.BatchDecide vs high-risk items (batch approve always blocks
+	// high-risk Fail-Closed; batch reject closes both kb_proposals and paired L1 approval_requests cleanly).
 	var eligibleApprovalIDs []string
 	approvalToProp := make(map[string]batchMeta)
 	for _, m := range ordered {
-		if IsProposalHighRisk(m.riskLevel) {
+		if decision == approvals.DecisionApproved && IsProposalHighRisk(m.riskLevel) {
 			out.Failed++
 			out.Results = append(out.Results, BatchDecideProposalItem{
 				ProposalID: m.proposalID,
@@ -407,14 +416,19 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 			})
 			continue
 		}
-		if s.approvals != nil && m.approvalID != "" {
+		// Batch reject of quarantined/conflict/high-risk proposals delegates to DecideProposal so
+		// kb_proposals and paired L1 approval_requests are synchronously closed without hitting
+		// approvals.BatchDecide's high-risk approve guard.
+		if s.approvals != nil && m.approvalID != "" && m.status == ProposalStatusPending && !IsProposalHighRisk(m.riskLevel) {
 			if decision == approvals.DecisionApproved {
 				if p, pErr := s.getProposalByID(ctx, space, m.proposalID); pErr == nil {
 					if domErr := s.CheckACLDominance(ctx, space.ID, p.TargetRelPath, p.EvidenceURIs); domErr != nil {
+						reason := "审批前复核发现引用原件权限已收紧"
 						_, _ = s.pool.Exec(ctx, `
 							UPDATE kb_proposals SET status = 'expired', conflict_reason = $2, updated_at = $3
 							WHERE id = $1::uuid AND status = 'pending'
-						`, m.proposalID, "审批前复核发现引用原件权限已收紧", s.now())
+						`, m.proposalID, reason, s.now())
+						_, _ = s.approvals.Decide(ctx, m.approvalID, actor, approvals.DecisionRejected, reason)
 						out.Failed++
 						out.Results = append(out.Results, BatchDecideProposalItem{
 							ProposalID: m.proposalID,
@@ -433,7 +447,7 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 			continue
 		}
 
-		// Direct fallback when approvals service is not wired.
+		// Direct path for rejected quarantined/conflict/high-risk items or when approvals service is not wired.
 		decRes, dErr := s.DecideProposal(ctx, space.Slug, m.proposalID, actor, DecideProposalInput{
 			Decision: decision,
 			Note:     in.Note,
@@ -516,6 +530,13 @@ func (s *VFSService) BatchDecideProposals(ctx context.Context, spaceSlug, actorI
 					DecidedAt:  s.now(),
 				})
 				refreshed, rErr = s.getProposalByID(ctx, space, m.proposalID)
+			}
+			// Belt-and-suspenders for batch reject: ensure paired L1 approval is not left pending even
+			// if an upstream L1 mock/cache returned OK without flipping status.
+			if decision == approvals.DecisionRejected && s.approvals != nil && m.approvalID != "" {
+				if apvCheck, gErr := s.approvals.Get(ctx, m.approvalID); gErr == nil && apvCheck.Status == approvals.StatusPending {
+					_, _ = s.approvals.Decide(ctx, m.approvalID, actor, approvals.DecisionRejected, in.Note)
+				}
 			}
 			finalStatus := ""
 			var conflictReason string

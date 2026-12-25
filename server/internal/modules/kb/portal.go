@@ -1154,9 +1154,11 @@ func (s *VFSService) searchPortalFTS(
 		if !ok {
 			continue
 		}
-		// Apply Lock #4 sanitization to snippet so restricted [[...]] / fdb:// never leak in search previews.
+		// Apply Lock #4 sanitization to snippet so restricted [[...]] / fdb:// never leak in search previews,
+		// then strip raw Markdown syntax so search hits render clean plain-text excerpts.
 		safeExcerpt := sanitizePortalMarkdown(excerpt, doc.SpaceRelPath, snap.LinkCtx)
-		snippet := buildSnippet(safeExcerpt, query, 220)
+		plainExcerpt := stripMarkdownForSnippet(safeExcerpt)
+		snippet := buildSnippet(plainExcerpt, query, 220)
 		title := strings.TrimSpace(ftsTitle)
 		if title == "" {
 			title = doc.Title
