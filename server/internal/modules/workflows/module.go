@@ -120,8 +120,17 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{
 				extsdk.EventVFSFileUpserted,
+				"vfs.entry.moved",
 				extsdk.EventBaseRecordUpserted,
 				extsdk.EventKBSourceIndexed,
+				extsdk.EventKBDocDraftCreated,
+				extsdk.EventKBDocReviewRequested,
+				extsdk.EventKBDocPublished,
+				extsdk.EventKBDocDeprecated,
+				extsdk.EventKBDocACLChanged,
+				extsdk.EventKBDocReviewDue,
+				extsdk.EventKBDocReviewOverdue,
+				extsdk.EventKBGapDetected,
 				extsdk.EventAgentRunFinished,
 				extsdk.EventApprovalDecided,
 				"ext.meetings.ingested",

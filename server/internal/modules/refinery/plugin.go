@@ -180,6 +180,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	// 1. Provide typed service & neutral Layer 2 tokens.
 	extruntime.Provide(s, CapRefineryService, svc)
 	extruntime.Provide(s, CapRefineryTrigger, contracts.RefineryTrigger(svc))
+	extruntime.Provide(s, CapMarkdownExtractor, contracts.MarkdownExtractor(svc))
 
 	qEmb := p.cfg.QueryEmbedder
 	if qEmb == nil && p.cfg.Embedder != nil {

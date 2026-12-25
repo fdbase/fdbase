@@ -7,6 +7,7 @@ import {
   History,
   Link2,
   MessageSquarePlus,
+  FileCheck2,
   MoreHorizontal,
   RefreshCw,
   Save,
@@ -26,6 +27,7 @@ import { toneToast } from "@/components/ui/toaster";
 import type { KBReindexRequest } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import type { FileEntry } from "@/types";
+import { isTabularSourceFile, isWashableSourceFile } from "./living-kb-p1-utils";
 import type { ActiveFilePreview, PreviewViewTab } from "./SpacesFilePreview";
 
 export interface SpacesFileHeaderProps {
@@ -59,6 +61,7 @@ export interface SpacesFileHeaderProps {
   onOpenRenameMove: (relPath: string) => void;
   onOpenVersions: (relPath: string) => void;
   onAskAiAboutFile: (relPath: string) => void;
+  onWashFile?: (relPath: string) => void;
   onRevealPath?: (dirPath: string) => void;
   onOpenGitRepo?: (repoId: string) => void;
 }
@@ -93,11 +96,16 @@ export function SpacesFileHeader({
   onOpenRenameMove,
   onOpenVersions,
   onAskAiAboutFile,
+  onWashFile,
   onRevealPath,
   onOpenGitRepo,
 }: SpacesFileHeaderProps) {
   const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
+  const canWash = !isGitBlob && Boolean(onWashFile) && isWashableSourceFile(relPath, mimeType);
+  const washLabel = isTabularSourceFile(relPath, mimeType)
+    ? t("kbLiving.wash.actionTable")
+    : t("kbLiving.wash.actionHandbook");
 
   const previewModeOptions = useMemo(() => {
     const originalLabel = t("kbLiving.previewOriginal");
@@ -352,6 +360,17 @@ export function SpacesFileHeader({
           >
             <Save className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {t("vault.saveChanges")}
+          </ToneButton>
+        )}
+
+        {canWash && (
+          <ToneButton variant="secondary" size="sm" onClick={() => onWashFile?.(relPath)}>
+            <FileCheck2
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            {washLabel}
           </ToneButton>
         )}
 

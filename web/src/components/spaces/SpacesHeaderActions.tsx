@@ -1,5 +1,6 @@
 import {
   Activity,
+  ClipboardCheck,
   FilePlus2,
   FolderPlus,
   MessageSquarePlus,
@@ -7,6 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 
+import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneTooltip } from "@/components/ui/tooltip";
@@ -17,10 +19,12 @@ export interface SpacesHeaderActionsProps {
   uploading: boolean;
   refreshing: boolean;
   hubEnabled: boolean;
+  pendingProposalsCount?: number;
   onUpload: () => void;
   onNewFolder: () => void;
   onNewDoc: () => void;
   onAskAssistant: () => void;
+  onOpenProposals?: () => void;
   onOpenHealth: () => void;
   onRefresh: () => void;
 }
@@ -30,10 +34,12 @@ export function SpacesHeaderActions({
   uploading,
   refreshing,
   hubEnabled,
+  pendingProposalsCount = 0,
   onUpload,
   onNewFolder,
   onNewDoc,
   onAskAssistant,
+  onOpenProposals,
   onOpenHealth,
   onRefresh,
 }: SpacesHeaderActionsProps) {
@@ -73,6 +79,27 @@ export function SpacesHeaderActions({
             absoluteStrokeWidth
           />
           {t("vault.askAssistant")}
+        </ToneButton>
+      )}
+      {onOpenProposals && (
+        <ToneButton
+          variant={pendingProposalsCount > 0 ? "secondary" : "ghost"}
+          size="sm"
+          className="tone-touch-target"
+          onClick={onOpenProposals}
+          data-slot="spaces-proposals-trigger"
+        >
+          <ClipboardCheck
+            className="h-3.5 w-3.5"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+          />
+          <span>{t("kbLiving.proposals.button")}</span>
+          {pendingProposalsCount > 0 && (
+            <ToneBadge tone="accent" size="sm" className="tone-tabular">
+              {pendingProposalsCount}
+            </ToneBadge>
+          )}
         </ToneButton>
       )}
       <ToneButton variant="ghost" size="sm" className="tone-touch-target" onClick={onOpenHealth}>

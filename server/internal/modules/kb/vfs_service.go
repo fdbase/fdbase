@@ -26,6 +26,7 @@ import (
 	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 )
 
@@ -64,6 +65,14 @@ type VFSConfig struct {
 	Approvals *approvals.Service
 	// Auth optionally wires L1 core/auth for strict intersection ACL evaluation.
 	Auth *coreauth.Service
+	// JobPool optionally wires PG17 background job queue for debounced Knowledge Gardener scans.
+	JobPool *platformjobs.WorkerPool
+	// MarkdownExtractor optionally injects Refinery deterministic Markdown extraction via L2 contract.
+	MarkdownExtractor contracts.MarkdownExtractor
+	// TableWashWriter optionally injects native tables bulk creation via L2 contract.
+	TableWashWriter contracts.TableWashWriter
+	// WashLLMRunner optionally injects bounded LLM completion via L2 contract (nil => deterministic fallback).
+	WashLLMRunner contracts.WashLLMRunner
 	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU/SLA testing).
 	Now func() time.Time
 }
@@ -137,6 +146,11 @@ type VFSService struct {
 	assetCache       *AssetCache
 	approvals        *approvals.Service
 	auth             *coreauth.Service
+	jobPool          *platformjobs.WorkerPool
+	washMu           sync.RWMutex
+	mdExtractor      contracts.MarkdownExtractor
+	tableWashWriter  contracts.TableWashWriter
+	washLLMRunner    contracts.WashLLMRunner
 	nowMu            sync.RWMutex
 	nowFn            func() time.Time
 }
@@ -200,9 +214,13 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		cloudFetcher:  cfg.CloudFetcher,
 		blobStore:     cfg.BlobStore,
 		assetCache:    assetCache,
-		approvals:     cfg.Approvals,
-		auth:          cfg.Auth,
-		nowFn:         nowFn,
+		approvals:       cfg.Approvals,
+		auth:            cfg.Auth,
+		jobPool:         cfg.JobPool,
+		mdExtractor:     cfg.MarkdownExtractor,
+		tableWashWriter: cfg.TableWashWriter,
+		washLLMRunner:   cfg.WashLLMRunner,
+		nowFn:           nowFn,
 	}, nil
 }
 
@@ -292,6 +310,86 @@ func (s *VFSService) SetAuth(svc *coreauth.Service) {
 		return
 	}
 	s.auth = svc
+}
+
+// SetJobPool attaches (or detaches when nil) the PG17 job pool for Knowledge Gardener debouncing.
+func (s *VFSService) SetJobPool(jp *platformjobs.WorkerPool) {
+	if s == nil {
+		return
+	}
+	s.washMu.Lock()
+	s.jobPool = jp
+	s.washMu.Unlock()
+}
+
+func (s *VFSService) resolveJobPool() *platformjobs.WorkerPool {
+	if s == nil {
+		return nil
+	}
+	s.washMu.RLock()
+	jp := s.jobPool
+	s.washMu.RUnlock()
+	return jp
+}
+
+// SetMarkdownExtractor attaches (or detaches when nil) the L2 MarkdownExtractor bridge.
+func (s *VFSService) SetMarkdownExtractor(ext contracts.MarkdownExtractor) {
+	if s == nil {
+		return
+	}
+	s.washMu.Lock()
+	s.mdExtractor = ext
+	s.washMu.Unlock()
+}
+
+func (s *VFSService) resolveMarkdownExtractor() contracts.MarkdownExtractor {
+	if s == nil {
+		return nil
+	}
+	s.washMu.RLock()
+	ext := s.mdExtractor
+	s.washMu.RUnlock()
+	return ext
+}
+
+// SetTableWashWriter attaches (or detaches when nil) the L2 TableWashWriter bridge.
+func (s *VFSService) SetTableWashWriter(w contracts.TableWashWriter) {
+	if s == nil {
+		return
+	}
+	s.washMu.Lock()
+	s.tableWashWriter = w
+	s.washMu.Unlock()
+}
+
+func (s *VFSService) resolveTableWashWriter() contracts.TableWashWriter {
+	if s == nil {
+		return nil
+	}
+	s.washMu.RLock()
+	w := s.tableWashWriter
+	s.washMu.RUnlock()
+	return w
+}
+
+// SetWashLLMRunner attaches (or detaches when nil) the L2 WashLLMRunner bridge.
+func (s *VFSService) SetWashLLMRunner(r contracts.WashLLMRunner) {
+	if s == nil {
+		return
+	}
+	s.washMu.Lock()
+	s.washLLMRunner = r
+	s.washMu.Unlock()
+}
+
+func (s *VFSService) resolveWashLLMRunner() contracts.WashLLMRunner {
+	if s == nil {
+		return nil
+	}
+	s.washMu.RLock()
+	r := s.washLLMRunner
+	s.washMu.RUnlock()
+	return r
 }
 
 // SetNow overrides the wall-clock provider (intended for deterministic SLA testing).

@@ -92,6 +92,7 @@ func sliceKB() BuiltinSlice {
 				Admission:                    st.MemAdmission,
 				Approvals:                    st.ApprovalSvc,
 				Auth:                         st.AuthSvc,
+				JobPool:                      st.JobPool,
 				SkipMigrate:                  true,
 				VFS:                          kbVFS,
 				Search:                       kbSearch,
@@ -167,6 +168,7 @@ func sliceTables() BuiltinSlice {
 			tblStore, _ := GetService(st.Services, CapTablesStore)
 			if tblStore != nil {
 				extruntime.Provide(s, CapTablesStore, tblStore)
+				extruntime.Provide(s, tables.CapTableWashWriter, contracts.TableWashWriter(tblStore))
 				RegisterTablesJobHandler(st.JobPool, tblStore)
 				RegisterSpaceInUseGuardInScope(s, st.Store, "tables", tblStore.HasSpaceTables)
 				RegisterSpaceDeleteHookInScope(s, st.Store, "tables", tblStore.OnSpaceDelete)

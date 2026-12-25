@@ -1008,29 +1008,7 @@ func (s *VFSService) DeprecateDocument(ctx context.Context, spaceSlug, actorID s
 	}, nil
 }
 
-// kbApprovalHook is the SOLE source of truth advancing kb:doc_publish and kb:doc_deprecate
-// governance state upon L1 HITL approval decisions (registered via Scope.RegisterApprovalHook).
-type kbApprovalHook struct {
-	vfs *VFSService
-}
-
-func (h *kbApprovalHook) HandlesApprovalKind(kind string) bool {
-	return kind == ApprovalKindDocPublish || kind == ApprovalKindDocDeprecate
-}
-
-func (h *kbApprovalHook) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEvent) error {
-	if h == nil || h.vfs == nil {
-		return nil
-	}
-	switch evt.Kind {
-	case ApprovalKindDocPublish:
-		return h.vfs.HandlePublishApprovalDecided(ctx, evt)
-	case ApprovalKindDocDeprecate:
-		return h.vfs.HandleDeprecateApprovalDecided(ctx, evt)
-	default:
-		return nil
-	}
-}
+// kbApprovalHook is defined in proposal_security.go (handles kb:doc_publish, kb:doc_deprecate, kb:proposal_apply).
 
 // HandlePublishApprovalDecided atomically promotes a document to published (or reverts on rejection/expiry).
 func (s *VFSService) HandlePublishApprovalDecided(ctx context.Context, evt extsdk.ApprovalEvent) error {
