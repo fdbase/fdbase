@@ -7,6 +7,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import type { KBReindexRequest } from "@/lib/api-kb";
 import type { ACLTargetKind } from "@/lib/api-kb-governance";
+import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import {
   type ShellSlotEntry,
@@ -30,6 +31,9 @@ const LazyL1ToneBlockView = lazy(() =>
 const DocAclDialog = lazy(() =>
   import("./DocAclDialog").then((m) => ({ default: m.DocAclDialog })),
 );
+const LazyFolderStorefrontView = lazy(() =>
+  import("./FolderStorefrontView").then((m) => ({ default: m.FolderStorefrontView })),
+);
 
 export interface SpaceRightPanelPayload {
   space: SpaceSummary;
@@ -45,6 +49,8 @@ export interface SpacesRightCanvasProps {
   currentUserId?: string;
   isZh: boolean;
   effectiveRightPanel: RightPanelMode;
+  activeFolderPath?: string;
+  storefrontTick?: number;
   preview: ActiveFilePreview | null;
   loadingPreview: boolean;
   draftContent: string;
@@ -69,6 +75,11 @@ export interface SpacesRightCanvasProps {
   onReindexFile: (relPath: string, tier?: KBReindexRequest["tier"]) => void;
   onAskAiAboutFile: (relPath: string) => void;
   onRevealPath: (dirPath: string) => void;
+  onSelectFolder?: (folderPath: string) => void;
+  onUploadToFolder?: (folderPath: string) => void;
+  onCreateHandbookInFolder?: (folderPath: string) => void;
+  onCreateStorefront?: (folderPath: string, defaultTitle: string) => Promise<void>;
+  onFolderMetaUpdated?: () => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -172,6 +183,8 @@ export function SpacesRightCanvas({
   currentUserId,
   isZh,
   effectiveRightPanel,
+  activeFolderPath = "",
+  storefrontTick = 0,
   preview,
   loadingPreview,
   draftContent,
@@ -193,8 +206,14 @@ export function SpacesRightCanvas({
   onReindexFile,
   onAskAiAboutFile,
   onRevealPath,
+  onSelectFolder,
+  onUploadToFolder,
+  onCreateHandbookInFolder,
+  onCreateStorefront,
+  onFolderMetaUpdated,
   onNavigateUri,
 }: SpacesRightCanvasProps) {
+  const { t } = useI18n();
   const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
   const cloudPanelSlot = useMemo(
     () => registeredRightPanels.find((slot) => slot.id === "space.panel.cloud"),
@@ -237,7 +256,7 @@ export function SpacesRightCanvas({
         <div className="space-y-3">
           <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
             <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-              {isZh ? "Git 知识库管理" : "Git Knowledge Repositories"}
+              {t("kbLiving.externalSources")}
             </span>
             <ToneButton variant="ghost" size="xs" onClick={() => onSetRightPanel("preview")}>
               <ArrowLeft
@@ -245,7 +264,7 @@ export function SpacesRightCanvas({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {isZh ? "返回文件预览" : "Back to Preview"}
+              {t("kbLiving.backToSpace")}
             </ToneButton>
           </div>
           <Suspense
@@ -347,51 +366,82 @@ export function SpacesRightCanvas({
               relPath={activeRelPath}
               isZh={isZh}
               onOpenAcl={(kind, targetPath) => setAclTarget({ kind, path: targetPath })}
+              onOpenVersions={onOpenVersions}
             />
           )}
-          <SpacesFilePreview
-            spaceSlug={space.slug}
-            preview={preview}
-            loading={loadingPreview}
-            draftContent={draftContent}
-            saving={saving}
-            autoEditPath={autoEditPath}
-            conflictState={conflictState}
-            onAcceptServerConflict={onAcceptServerConflict}
-            onOverwriteLocalConflict={onOverwriteLocalConflict}
-            onSaveMergedConflict={onSaveMergedConflict}
-            onDismissConflict={onDismissConflict}
-            onChangeDraft={onChangeDraft}
-            onSaveTextFile={onSaveTextFile}
-            onLoadSheetPage={(entry, sheet, offset) => onLoadSheetPage(entry, sheet, offset)}
-            onOpenCollab={(uri, title) =>
-              shellPluginRegistry.openResourceDrawer({
-                spaceSlug: space.slug,
-                uri,
-                title,
-                currentUserId,
-                onNavigateUri,
-                onOpenUri: (targetUri) => {
-                  const relPath = parseSpaceCollabFileUri(space.slug, targetUri);
-                  if (relPath !== null) {
-                    shellPluginRegistry.closeResourceDrawer();
-                    onSetRightPanel("preview");
-                    void onOpenByRelPath(relPath);
-                  } else if (onNavigateUri) {
-                    shellPluginRegistry.closeResourceDrawer();
-                    onNavigateUri(targetUri);
-                  }
-                },
-              })
-            }
-            onOpenRenameMove={onOpenRenameMove}
-            onOpenVersions={onOpenVersions}
-            onReindexFile={onReindexFile}
-            onAskAiAboutFile={onAskAiAboutFile}
-            onRevealPath={onRevealPath}
-            onOpenGitRepo={() => onSetRightPanel("git")}
-            onNavigateUri={onNavigateUri}
-          />
+          {!preview &&
+          !loadingPreview &&
+          onSelectFolder &&
+          onUploadToFolder &&
+          onCreateHandbookInFolder &&
+          onCreateStorefront ? (
+            <Suspense
+              fallback={
+                <div className="space-y-3 py-4">
+                  <ToneSkeleton className="h-7 w-2/5" />
+                  <ToneSkeleton variant="text" lines={5} />
+                </div>
+              }
+            >
+              <LazyFolderStorefrontView
+                spaceSlug={space.slug}
+                spaceName={space.name}
+                folderPath={activeFolderPath}
+                refreshTick={storefrontTick}
+                onOpenFolder={onSelectFolder}
+                onOpenFile={(relPath, opts) => void onOpenByRelPath(relPath, opts)}
+                onUploadToFolder={onUploadToFolder}
+                onCreateHandbook={onCreateHandbookInFolder}
+                onCreateStorefront={onCreateStorefront}
+                onFolderMetaUpdated={onFolderMetaUpdated}
+                onNavigateUri={onNavigateUri}
+              />
+            </Suspense>
+          ) : (
+            <SpacesFilePreview
+              spaceSlug={space.slug}
+              preview={preview}
+              loading={loadingPreview}
+              draftContent={draftContent}
+              saving={saving}
+              autoEditPath={autoEditPath}
+              conflictState={conflictState}
+              onAcceptServerConflict={onAcceptServerConflict}
+              onOverwriteLocalConflict={onOverwriteLocalConflict}
+              onSaveMergedConflict={onSaveMergedConflict}
+              onDismissConflict={onDismissConflict}
+              onChangeDraft={onChangeDraft}
+              onSaveTextFile={onSaveTextFile}
+              onLoadSheetPage={(entry, sheet, offset) => onLoadSheetPage(entry, sheet, offset)}
+              onOpenCollab={(uri, title) =>
+                shellPluginRegistry.openResourceDrawer({
+                  spaceSlug: space.slug,
+                  uri,
+                  title,
+                  currentUserId,
+                  onNavigateUri,
+                  onOpenUri: (targetUri) => {
+                    const relPath = parseSpaceCollabFileUri(space.slug, targetUri);
+                    if (relPath !== null) {
+                      shellPluginRegistry.closeResourceDrawer();
+                      onSetRightPanel("preview");
+                      void onOpenByRelPath(relPath);
+                    } else if (onNavigateUri) {
+                      shellPluginRegistry.closeResourceDrawer();
+                      onNavigateUri(targetUri);
+                    }
+                  },
+                })
+              }
+              onOpenRenameMove={onOpenRenameMove}
+              onOpenVersions={onOpenVersions}
+              onReindexFile={onReindexFile}
+              onAskAiAboutFile={onAskAiAboutFile}
+              onRevealPath={onRevealPath}
+              onOpenGitRepo={() => onSetRightPanel("git")}
+              onNavigateUri={onNavigateUri}
+            />
+          )}
           {activePluginPanel ? (
             <section
               data-shell-slot="space.rightPanel"

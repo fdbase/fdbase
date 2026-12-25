@@ -691,6 +691,24 @@ func (p *Plugin) registerTools(
 				}
 				hits = filtered
 			}
+			// Red Team S3: record zero-hit gaps ONLY in public space channel context (never DMs/private)
+			// and NEVER probe restricted documents to avoid existence oracles.
+			if len(hits) == 0 && isPublicChannel && vfsSvc != nil && len(spaceIDs) == 1 {
+				for _, rec := range targetSpaces {
+					if rec.ID == spaceIDs[0] {
+						_, _ = vfsSvc.RecordKnowledgeGap(ctx, RecordKnowledgeGapInput{
+							OrgID:           rec.OrgID,
+							SpaceID:         rec.ID,
+							SpaceSlug:       rec.Slug,
+							UserID:          caller.UserID,
+							Query:           query,
+							Reason:          GapReasonZeroHit,
+							IsPublicContext: true,
+						})
+						break
+					}
+				}
+			}
 			raw, _ := json.Marshal(map[string]any{"query": query, "hits": hits})
 			return &extsdk.ToolResult{Content: fmt.Sprintf("Found %d matches for %q", len(hits), query), Data: raw}, nil
 		})

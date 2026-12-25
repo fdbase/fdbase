@@ -12,7 +12,7 @@ const SRC_DIR = path.resolve(__dirname, "..");
  * Baseline before Wave 3 cleanup: 2,107 occurrences across 181 files.
  * Lower these numbers whenever more files are migrated to useI18n(); never raise them.
  */
-const MAX_TOTAL_INLINE_IS_ZH = 1226;
+const MAX_TOTAL_INLINE_IS_ZH = 1215;
 
 const ZERO_LOCKED_FILES = [
   "components/dev-studio/PluginCenterTab.tsx",
@@ -45,6 +45,7 @@ const ZERO_LOCKED_FILES = [
   "components/approvals/ApprovalDetailPane.tsx",
   "components/workflows/WorkflowDryRunModal.tsx",
   "components/spaces/DocAclDialog.tsx",
+  "components/spaces/DocGovernanceHeader.tsx",
   "components/hub/ToolCallTimeline.tsx",
   "components/settings/SettingsUsageTab.tsx",
   "components/dev-studio/ApiMcpPlaygroundTab.tsx",
@@ -102,7 +103,6 @@ const PER_FILE_IS_ZH_BUDGET: Readonly<Record<string, number>> = {
   "components/setup/SetupStepAccount.tsx": 1,
   "components/setup/SetupStepModelBody.tsx": 4,
   "components/setup/SetupStepWorkspace.tsx": 4,
-  "components/spaces/DocGovernanceHeader.tsx": 11,
   "components/spaces/SpacesActionDialogs.tsx": 4,
   "components/spaces/SpacesDrawers.tsx": 2,
   "components/spaces/SpacesFileHeader.tsx": 11,

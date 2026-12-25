@@ -79,7 +79,6 @@ export function SpacesFileHeader({
   onChangeMdMode,
   iconStatus,
   refineryEnabled,
-  ragChunksEnabled,
   collabEnabled,
   reindexing,
   canNativeOpen,
@@ -101,8 +100,18 @@ export function SpacesFileHeader({
   const isZh = toneLocale === "zh";
 
   const previewModeOptions = useMemo(() => {
+    const originalLabel = t("kbLiving.previewOriginal");
+    const summaryLabel = t("kbLiving.previewAiSummary");
     const opts: Array<{ value: PreviewViewTab; label: string }> = [
-      { value: "original", label: isZh ? "原文" : "Original" },
+      {
+        value: "original",
+        label:
+          originalLabel === "kbLiving.previewOriginal"
+            ? isZh
+              ? "原件"
+              : "Original"
+            : originalLabel,
+      },
     ];
     if (pluginPreviewTabs && pluginPreviewTabs.length > 0) {
       for (const tab of pluginPreviewTabs) {
@@ -110,13 +119,18 @@ export function SpacesFileHeader({
       }
     }
     if (refineryEnabled) {
-      opts.push({ value: "parsed", label: isZh ? "纯文本内容" : "Extracted text" });
-    }
-    if (ragChunksEnabled && !refineryEnabled) {
-      opts.push({ value: "chunks", label: isZh ? "索引片段" : "Segments" });
+      opts.push({
+        value: "parsed",
+        label:
+          summaryLabel === "kbLiving.previewAiSummary"
+            ? isZh
+              ? "AI 提要"
+              : "AI Summary"
+            : summaryLabel,
+      });
     }
     return opts;
-  }, [isZh, pluginPreviewTabs, ragChunksEnabled, refineryEnabled]);
+  }, [isZh, pluginPreviewTabs, refineryEnabled, t]);
 
   const sheetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     if (preview.kind !== "sheet") return [];

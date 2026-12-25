@@ -19,6 +19,8 @@ func TestKBErrorMappingRegistration(t *testing.T) {
 	}{
 		{"space_not_found", fmt.Errorf("lookup: %w", kb.ErrSpaceNotFound), http.StatusNotFound, "NOT_FOUND"},
 		{"file_not_found", kb.ErrFileNotFound, http.StatusNotFound, "NOT_FOUND"},
+		{"folder_not_found", kb.ErrFolderNotFound, http.StatusNotFound, "NOT_FOUND"},
+		{"gap_not_found", kb.ErrGapNotFound, http.StatusNotFound, "NOT_FOUND"},
 		{"upload_not_found", kb.ErrUploadNotFound, http.StatusNotFound, "NOT_FOUND"},
 		{"sheet_not_found", kb.ErrSheetNotFound, http.StatusNotFound, "NOT_FOUND"},
 		{"path_conflict", kb.ErrPathConflict, http.StatusConflict, "CONFLICT"},

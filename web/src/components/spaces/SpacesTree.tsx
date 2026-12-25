@@ -62,6 +62,7 @@ export interface SpacesTreeProps {
   sortBy: TreeSortBy;
   compactFolders: boolean;
   activeFilePath: string | null;
+  activeFolderPath?: string | null;
   activeGitKey: string | null;
   activePanel: "preview" | "git" | "cloud" | "connectors";
   gitRepos: GitRepository[];
@@ -71,6 +72,7 @@ export interface SpacesTreeProps {
   isInitialLoading: boolean;
   onToggleDir: (relPath: string) => void;
   onExpandDir: (relPath: string) => void;
+  onSelectFolder?: (relPath: string) => void;
   onOpenFile: (entry: KBTreeEntry) => void;
   onOpenPinned: (entry: KBTreeEntry) => void;
   onTogglePin: (entry: KBTreeEntry) => void;
@@ -109,6 +111,7 @@ export function SpacesTree({
   sortBy,
   compactFolders,
   activeFilePath,
+  activeFolderPath,
   activeGitKey,
   activePanel,
   gitRepos,
@@ -118,6 +121,7 @@ export function SpacesTree({
   isInitialLoading,
   onToggleDir,
   onExpandDir,
+  onSelectFolder,
   onOpenFile,
   onOpenPinned,
   onTogglePin,
@@ -331,6 +335,7 @@ export function SpacesTree({
     lastClickedIndexRef.current = index;
     if (row.isDir) {
       onToggleDir(row.relPath);
+      onSelectFolder?.(row.relPath);
     } else {
       onOpenFile(row.entry);
     }
@@ -683,7 +688,8 @@ export function SpacesTree({
                       selectedPaths.has(row.relPath) ||
                       (selectedPaths.size === 0 &&
                         activePanel === "preview" &&
-                        activeFilePath === row.relPath);
+                        (activeFilePath === row.relPath ||
+                          (!activeFilePath && row.isDir && activeFolderPath === row.relPath)));
                     return (
                       <SpacesTreeRow
                         key={row.rowKey}
