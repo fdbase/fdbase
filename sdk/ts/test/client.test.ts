@@ -10,11 +10,16 @@ import test from "node:test";
 import {
   ErrorCodes,
   HEADER_PLUGIN_TOKEN,
+  HEADER_WIRE_SESSION,
   JSONRPC_VERSION,
   Methods,
+  WIRE_PROTOCOL_VERSION,
   WireClient,
   WireRPCError,
+  getFrameAttachments,
   jsonResponse,
+  withAttachments,
+  type AttachmentRef,
   type Frame,
 } from "../src/index.ts";
 
@@ -102,7 +107,7 @@ test("WireClient UDS end-to-end: register, heartbeat, HTTP, tool, search, resour
     sock.on("error", () => {
       // Ignore expected ECONNRESET / EPIPE when client aborts during teardown.
     });
-    let buf = Buffer.alloc(0);
+    let buf: Buffer = Buffer.alloc(0);
     sock.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
       while (buf.length >= 4) {
@@ -196,39 +201,40 @@ test("WireClient UDS end-to-end: register, heartbeat, HTTP, tool, search, resour
   assert.equal(readyFired, true);
   assert.equal((registered as Record<string, unknown> | null)?.plugin_slug, "ts-demo");
   assert.ok(hostSocket);
+  const hs: net.Socket = hostSocket;
 
   // http.invoke
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 10, method: Methods.HTTPInvoke, params: { method: "GET", path: "/ping" } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 10, method: Methods.HTTPInvoke, params: { method: "GET", path: "/ping" } }));
   const httpResp = await waitResp(10);
   assert.equal((httpResp.result as { status_code: number }).status_code, 200);
 
   // tool.invoke
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 11, method: Methods.ToolInvoke, params: { tool_name: "ts_echo", arguments: { msg: "hi" } } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 11, method: Methods.ToolInvoke, params: { tool_name: "ts_echo", arguments: { msg: "hi" } } }));
   const toolResp = await waitResp(11);
   assert.equal((toolResp.result as { content: string }).content, "ts:hi");
 
   // search.query, resource.resolve, command.invoke, event.deliver
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 12, method: Methods.SearchQuery, params: { query: { query: "wire" } } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 12, method: Methods.SearchQuery, params: { query: { query: "wire" } } }));
   const searchResp = await waitResp(12);
   assert.equal((searchResp.result as { hits: Array<{ title: string }> }).hits[0]?.title, "wire");
 
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 13, method: Methods.ResourceResolve, params: { uri: "fdb://eng/ext:ts-demo/doc/1" } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 13, method: Methods.ResourceResolve, params: { uri: "fdb://eng/ext:ts-demo/doc/1" } }));
   const resResp = await waitResp(13);
   assert.equal((resResp.result as { title: string }).title, "TS Resource");
 
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 14, method: Methods.CommandInvoke, params: { command: "ping", args: ["a", "b"] } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 14, method: Methods.CommandInvoke, params: { command: "ping", args: ["a", "b"] } }));
   const cmdResp = await waitResp(14);
   assert.equal((cmdResp.result as { output: string }).output, "pong:a,b");
 
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 15, method: Methods.EventDeliver, params: { event: { id: "e1", type: "resource.upserted", source: "test" } } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 15, method: Methods.EventDeliver, params: { event: { id: "e1", type: "resource.upserted", source: "test" } } }));
   const evtResp = await waitResp(15);
   assert.equal((evtResp.result as { ok: boolean }).ok, true);
   assert.equal(deliveredEventType, "resource.upserted");
 
   // rpc.cancel aborts slow tool
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 16, method: Methods.ToolInvoke, params: { tool_name: "ts_echo", arguments: { msg: "slow", delay_ms: 4000 } } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, id: 16, method: Methods.ToolInvoke, params: { tool_name: "ts_echo", arguments: { msg: "slow", delay_ms: 4000 } } }));
   await new Promise((r) => setTimeout(r, 25));
-  hostSocket!.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, method: Methods.RPCCancel, params: { id: 16, reason: "cancel" } }));
+  hs.write(encodeUDSFrame({ jsonrpc: JSONRPC_VERSION, method: Methods.RPCCancel, params: { id: 16, reason: "cancel" } }));
   const cancelResp = await waitResp(16);
   assert.equal(cancelResp.error?.code, ErrorCodes.Canceled);
 
@@ -240,7 +246,7 @@ test("WireClient UDS end-to-end: register, heartbeat, HTTP, tool, search, resour
 
   ac.abort();
   await runPromise;
-  hostSocket?.destroy();
+  hs.destroy();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -274,7 +280,7 @@ test("WireClient Reverse WS with X-FDBase-Plugin-Token and automatic reconnect",
     );
 
     const seq = ++connCount;
-    let buf = Buffer.alloc(0);
+    let buf: Buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
       const decoded = decodeClientWSFrames(buf);
@@ -382,7 +388,7 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
       serverClosedSocket = true;
     });
 
-    let buf = Buffer.alloc(0);
+    let buf: Buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
       // Also check for opcode 0xA Pong frame from client.
@@ -500,8 +506,9 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.ok(fragReply, "expected response to fragmented WS tool.invoke");
-    assert.equal((fragReply as Frame).error, undefined);
-    assert.equal(((fragReply as Frame).result as { content: string }).content, "len:500");
+    const fragFrame = fragReply as unknown as Frame;
+    assert.equal(fragFrame.error, undefined);
+    assert.equal((fragFrame.result as { content: string }).content, "len:500");
     assert.equal(pongSeen, true, "expected client Pong reply to interleaved Ping");
 
     ac.abort();
@@ -513,4 +520,281 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
     for (const s of activeSockets) s.destroy();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
+});
+
+test("WireClient Streamable HTTP + ontology/connector RPCs + Principal.attrs + Frame.attachments", async () => {
+  const sessionID = "sess-ts-e2e-01";
+  const wantToken = "stream-secret-token";
+  let sseRes: http.ServerResponse | null = null;
+  let sawDelete = false;
+  let registeredParams: Record<string, unknown> | null = null;
+  let sawOutboundAttachments: AttachmentRef[] | undefined;
+
+  const responses = new Map<number, Frame>();
+  const waiters = new Map<number, (f: Frame) => void>();
+  const waitResp = (id: number): Promise<Frame> =>
+    new Promise((resolve, reject) => {
+      const existing = responses.get(id);
+      if (existing) {
+        responses.delete(id);
+        resolve(existing);
+        return;
+      }
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for id=${id}`)), 3000);
+      waiters.set(id, (f) => {
+        clearTimeout(timer);
+        resolve(f);
+      });
+    });
+
+  const sendSSE = (eventName: string, data: string) => {
+    sseRes?.write(`event: ${eventName}\ndata: ${data}\n\n`);
+  };
+
+  const srv = http.createServer((req, res) => {
+    if (req.url !== "/api/v1/ext/wire/stream") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.headers[HEADER_PLUGIN_TOKEN.toLowerCase()] !== wantToken) {
+      res.writeHead(401).end("unauthorized");
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        [HEADER_WIRE_SESSION]: sessionID,
+      });
+      sseRes = res;
+      // Send keepalive ping and comment lines to verify parser ignores them.
+      res.write(": welcome comment\n\n");
+      sendSSE("ping", "{}");
+      return;
+    }
+    if (req.method === "DELETE") {
+      if (req.headers[HEADER_WIRE_SESSION.toLowerCase()] === sessionID) {
+        sawDelete = true;
+      }
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method === "POST") {
+      if (req.headers[HEADER_WIRE_SESSION.toLowerCase()] !== sessionID) {
+        res.writeHead(400).end("bad session");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const f = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Frame;
+        res.writeHead(202, { "Content-Type": "application/json" }).end(`{"ok":true}`);
+        if (!f.method && f.id) {
+          const w = waiters.get(f.id);
+          if (w) {
+            waiters.delete(f.id);
+            w(f);
+          } else {
+            responses.set(f.id, f);
+          }
+          return;
+        }
+        if (f.method === Methods.PluginRegister && f.id) {
+          registeredParams = f.params as Record<string, unknown>;
+          sendSSE(
+            "frame",
+            JSON.stringify({
+              jsonrpc: JSONRPC_VERSION,
+              id: f.id,
+              result: { accepted: true, plugin_slug: "ts-erp", protocol_version: WIRE_PROTOCOL_VERSION },
+            }),
+          );
+        } else if (f.method === "host.blob_echo" && f.id) {
+          sawOutboundAttachments = f.attachments;
+          sendSSE(
+            "frame",
+            JSON.stringify({
+              jsonrpc: JSONRPC_VERSION,
+              id: f.id,
+              result: { received: true },
+              attachments: [{ uri: "fdb://erp/vfs/file/reply.bin", mime_type: "application/octet-stream", size_bytes: 9 }],
+            }),
+          );
+        }
+      });
+      return;
+    }
+    res.writeHead(405).end();
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address() as net.AddressInfo;
+
+  let readyFired = false;
+  const ac = new AbortController();
+  const client = new WireClient({
+    slug: "ts-erp",
+    version: "1.2.0",
+    transport: "streamable_http",
+    endpoint: `http://127.0.0.1:${addr.port}/api/v1/ext/wire/stream`,
+    token: wantToken,
+    heartbeatIntervalMs: 0,
+    onReady: () => {
+      readyFired = true;
+    },
+  });
+
+  client
+    .handleConnectorSyncBatch((principal, req, signal) => {
+      const inAtts = getFrameAttachments(signal);
+      return withAttachments(
+        {
+          records: [
+            {
+              source_pk: "ORD-1",
+              data: { region: principal.attrs?.region, table: req.source_table, att_count: inAtts.length },
+              lineage: { source_system: "ts-erp", source_pk: "ORD-1", synced_at: "2026-01-01T00:00:00Z" },
+            },
+          ],
+          has_more: false,
+        },
+        [{ uri: "fdb://erp/vfs/file/batch.parquet", mime_type: "application/octet-stream", size_bytes: 128 }],
+      );
+    })
+    .handleConnectorWriteback((principal, req) => ({
+      request_id: req.request_id,
+      status: "succeeded",
+      external_ref: `EXT-${req.operation}-${String(principal.attrs?.dept ?? "")}`,
+    }))
+    .handleActionExecute((req) => ({
+      execution_id: req.execution_id,
+      status: "succeeded",
+      output: {
+        actor: req.principal.user_id,
+        clearance: req.principal.attrs?.clearance,
+        action: req.action_type,
+      },
+    }));
+
+  const runP = client.run(ac.signal);
+  try {
+    for (let i = 0; i < 100 && !readyFired; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(readyFired, true);
+    const caps = ((registeredParams as Record<string, unknown> | null)?.capabilities ?? []) as string[];
+    assert.ok(caps.includes(Methods.ConnectorSyncBatch), `missing connector.sync_batch in ${caps}`);
+    assert.ok(caps.includes(Methods.ConnectorWriteback), `missing connector.writeback in ${caps}`);
+    assert.ok(caps.includes(Methods.ActionExecute), `missing action.execute in ${caps}`);
+
+    // 1. connector.sync_batch with Principal.attrs + inbound & outbound Frame.attachments (multi-line SSE data!)
+    const syncFrame = JSON.stringify({
+      jsonrpc: JSONRPC_VERSION,
+      id: 101,
+      method: Methods.ConnectorSyncBatch,
+      params: {
+        principal: { user_id: "u1", role: "member", attrs: { region: "APAC" } },
+        request: { connector_id: "c1", space_slug: "erp", source_table: "orders", sync_mode: "full_refresh" },
+      },
+      attachments: [{ uri: "fdb://erp/vfs/file/in.csv", mime_type: "text/csv", size_bytes: 64 }],
+    });
+    const splitAt = syncFrame.indexOf(",") + 1;
+    sseRes!.write(`event: frame\ndata: ${syncFrame.slice(0, splitAt)}\ndata: ${syncFrame.slice(splitAt)}\n\n`);
+    const syncResp = await waitResp(101);
+    assert.equal(syncResp.error, undefined);
+    const syncResult = syncResp.result as { records: Array<{ data: { region: string; att_count: number } }> };
+    assert.equal(syncResult.records[0]?.data.region, "APAC");
+    assert.equal(syncResult.records[0]?.data.att_count, 1);
+    assert.equal(syncResp.attachments?.[0]?.uri, "fdb://erp/vfs/file/batch.parquet");
+
+    // 2. connector.writeback with Principal.attrs passthrough
+    sendSSE(
+      "frame",
+      JSON.stringify({
+        jsonrpc: JSONRPC_VERSION,
+        id: 102,
+        method: Methods.ConnectorWriteback,
+        params: {
+          principal: { user_id: "u1", attrs: { dept: "finance" } },
+          request: { request_id: "wb-1", connector_id: "c1", space_slug: "erp", operation: "approve" },
+        },
+      }),
+    );
+    const wbResp = await waitResp(102);
+    assert.equal(wbResp.error, undefined);
+    assert.equal((wbResp.result as { external_ref: string }).external_ref, "EXT-approve-finance");
+
+    // 3. action.execute with Principal.attrs passthrough
+    sendSSE(
+      "frame",
+      JSON.stringify({
+        jsonrpc: JSONRPC_VERSION,
+        id: 103,
+        method: Methods.ActionExecute,
+        params: {
+          request: {
+            execution_id: "exec-1",
+            namespace: "erp",
+            action_type: "approve_po",
+            space_slug: "erp",
+            principal: { user_id: "u9", role: "owner", attrs: { clearance: "L3" } },
+          },
+        },
+      }),
+    );
+    const actResp = await waitResp(103);
+    assert.equal(actResp.error, undefined);
+    assert.deepEqual((actResp.result as { output: unknown }).output, {
+      actor: "u9",
+      clearance: "L3",
+      action: "approve_po",
+    });
+
+    // 4. Invalid params rejection on action.execute (missing principal.user_id)
+    sendSSE(
+      "frame",
+      JSON.stringify({
+        jsonrpc: JSONRPC_VERSION,
+        id: 104,
+        method: Methods.ActionExecute,
+        params: { request: { execution_id: "exec-2", namespace: "erp", action_type: "approve_po", space_slug: "erp", principal: {} } },
+      }),
+    );
+    const badResp = await waitResp(104);
+    assert.equal(badResp.error?.code, ErrorCodes.InvalidParams);
+
+    // 5. Outbound client.callWithAttachments roundtrip
+    const outRes = await client.callWithAttachments(
+      "host.blob_echo",
+      { name: "upload" },
+      [{ uri: "fdb://erp/vfs/file/out.bin", mime_type: "application/octet-stream", size_bytes: 12 }],
+    );
+    const outAtts = sawOutboundAttachments as AttachmentRef[] | undefined;
+    assert.equal(outAtts?.[0]?.uri, "fdb://erp/vfs/file/out.bin");
+    assert.equal(outRes.attachments?.[0]?.uri, "fdb://erp/vfs/file/reply.bin");
+
+    // 6. Close sends HTTP DELETE to tear down server session
+    ac.abort();
+    await runP;
+    for (let i = 0; i < 40 && !sawDelete; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(sawDelete, true, "expected DELETE session cleanup on StreamableHTTPTransport close");
+  } finally {
+    ac.abort();
+    (sseRes as http.ServerResponse | null)?.end();
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+test("Protocol parity contract matches Go wireclient/protocol.go", () => {
+  assert.equal(JSONRPC_VERSION, "2.0");
+  assert.equal(WIRE_PROTOCOL_VERSION, "fdbase.wire/v2");
+  assert.equal(HEADER_PLUGIN_TOKEN, "X-FDBase-Plugin-Token");
+  assert.equal(HEADER_WIRE_SESSION, "X-FDBase-Wire-Session");
+  assert.equal(Methods.ConnectorSyncBatch, "connector.sync_batch");
+  assert.equal(Methods.ConnectorWriteback, "connector.writeback");
+  assert.equal(Methods.ActionExecute, "action.execute");
+  assert.equal(ErrorCodes.Canceled, -32800);
 });

@@ -12,20 +12,30 @@ const (
 	EventConnectorWritebackFailed    = "ext.connectors.writeback.failed"
 )
 
+// ProjectionSort specifies a deterministic ORDER BY clause on a projection payload property or source_pk.
+type ProjectionSort struct {
+	Property string `json:"-"`
+	Desc     bool   `json:"-"`
+	Numeric  bool   `json:"-"`
+}
+
 // ProjectionQueryFilter scopes materialized external projection queries for L3 consumers
 // (such as modules/ontology) without any cross-module Go imports or direct SQL coupling.
 type ProjectionQueryFilter struct {
-	OrgID          string         `json:"org_id,omitempty"`
-	SpaceID        string         `json:"space_id,omitempty"`
-	SpaceSlug      string         `json:"space_slug,omitempty"`
-	ConnectorID    string         `json:"connector_id,omitempty"`
-	ConnectorSlug  string         `json:"connector_slug,omitempty"`
-	SourceTable    string         `json:"source_table,omitempty"`
-	SourcePK       string         `json:"source_pk,omitempty"`
-	IncludeDeleted bool           `json:"include_deleted,omitempty"`
-	Filters        map[string]any `json:"filters,omitempty"`
-	Limit          int            `json:"limit,omitempty"`
-	Offset         int            `json:"offset,omitempty"`
+	OrgID          string           `json:"org_id,omitempty"`
+	SpaceID        string           `json:"space_id,omitempty"`
+	SpaceSlug      string           `json:"space_slug,omitempty"`
+	ConnectorID    string           `json:"connector_id,omitempty"`
+	ConnectorSlug  string           `json:"connector_slug,omitempty"`
+	SourceTable    string           `json:"source_table,omitempty"`
+	SourcePK       string           `json:"source_pk,omitempty"`
+	IncludeDeleted bool             `json:"include_deleted,omitempty"`
+	Filters        map[string]any   `json:"filters,omitempty"`
+	Limit          int              `json:"limit,omitempty"`
+	Offset         int              `json:"offset,omitempty"`
+	ExtraWhereSQL  string           `json:"-"` // internal parameterized predicate (e.g. Ontology OSP/Filter pushdown); never exposed via JSON/OpenAPI
+	ExtraWhereArgs []any            `json:"-"` // positional args ($1..$N) bound to ExtraWhereSQL
+	Sorts          []ProjectionSort `json:"-"` // internal ORDER BY clauses validated against reFilterFieldKey
 }
 
 // ProjectionRow represents a single materialized projection record with mandatory lineage.

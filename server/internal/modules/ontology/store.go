@@ -768,6 +768,34 @@ func (s *Service) DeleteLink(ctx context.Context, spaceID, spaceSlug, namespace,
 	return nil
 }
 
+func (s *Service) getLinkByEndpoints(ctx context.Context, spaceID, namespace, linkType, fromID, toID string) (*OntologyLink, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	var l OntologyLink
+	var metaRaw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, space_id::text, namespace, link_type,
+		       from_object_type, from_object_id, to_object_type, to_object_id,
+		       metadata_json, created_at
+		FROM ontology_links
+		WHERE space_id = $1::uuid AND namespace = $2 AND link_type = $3
+		  AND from_object_id = $4 AND to_object_id = $5
+	`, spaceID, namespace, linkType, fromID, toID).Scan(
+		&l.ID, &l.SpaceID, &l.Namespace, &l.LinkType,
+		&l.FromObjectType, &l.FromObjectID, &l.ToObjectType, &l.ToObjectID,
+		&metaRaw, &l.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(metaRaw, &l.Metadata)
+	return &l, nil
+}
+
 func (s *Service) listLinkTableTargets(ctx context.Context, spaceID, namespace, linkType string, fromIDs []string) ([]OntologyLink, error) {
 	if s == nil || s.pool == nil || len(fromIDs) == 0 {
 		return nil, nil

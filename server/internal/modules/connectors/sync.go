@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -39,7 +40,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 	if in.SpaceID != "" && src.SpaceID != in.SpaceID {
 		return nil, ErrNotFound
 	}
-	driver, err := s.getDriver(src.Driver)
+	driver, err := s.getDriverForSource(src)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +81,32 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		batchSize = extsdk.MaxConnectorBatchSize
 	}
 
+	// Acquire per-source concurrency lock to prevent concurrent in-process syncs racing on cursor_state.
+	unlockSync, acquired := s.tryLockSourceSync(src.ID)
+	if !acquired {
+		return nil, fmt.Errorf("%w: connector %q sync already in progress", ErrConflict, src.Slug)
+	}
+	defer unlockSync()
+
+	// Acquire DB-level status CAS lock to prevent cross-replica concurrent syncs overwriting cursor_state.
+	prevStatus := src.Status
+	casTag, casErr := s.pool.Exec(ctx, `
+		UPDATE connector_sources
+		SET status = $1, updated_at = now()
+		WHERE id = $2::uuid AND org_id = $3::uuid AND status <> $1
+	`, SourceStatusSyncing, src.ID, src.OrgID)
+	if casErr != nil {
+		return nil, casErr
+	}
+	if casTag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("%w: connector %q is already syncing", ErrConflict, src.Slug)
+	}
+
+	// Re-read source after acquiring both locks so cursor_state reflects the latest committed watermark.
+	if fresh, fErr := s.GetSource(ctx, src.OrgID, src.ID); fErr == nil && fresh != nil {
+		src = fresh
+	}
+
 	var cursorBefore *extsdk.SyncCursor
 	if !in.ResetCursor && syncMode == extsdk.SyncModeIncrementalCursor && src.CursorState != nil {
 		cp := *src.CursorState
@@ -95,13 +122,17 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 			id, org_id, space_id, connector_id, trigger, sync_mode, status, cursor_before, started_at
 		) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, 'running', $7::jsonb, $8)
 	`, runID, src.OrgID, src.SpaceID, src.ID, trigger, string(syncMode), cursorBeforeJSON, startedAt); err != nil {
+		revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if prevStatus == "" || prevStatus == SourceStatusSyncing {
+			prevStatus = SourceStatusError
+		}
+		_, _ = s.pool.Exec(revertCtx,
+			`UPDATE connector_sources SET status = $1, updated_at = now() WHERE id = $2::uuid AND status = $3`,
+			prevStatus, src.ID, SourceStatusSyncing,
+		)
+		cancel()
 		return nil, err
 	}
-
-	_, _ = s.pool.Exec(ctx,
-		`UPDATE connector_sources SET status = $1, updated_at = now() WHERE id = $2::uuid`,
-		SourceStatusSyncing, src.ID,
-	)
 
 	secrets, secErr := s.decryptSecrets(ctx, src.OrgID, src.ID)
 	if secErr != nil {
@@ -182,16 +213,18 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		WHERE id = $7::uuid
 	`, cursorAfterJSON, totalFetched, totalUpserted, totalDeleted, durationMS, finishedAt, runID)
 	if err != nil {
-		return nil, err
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err)
+		return run, err
 	}
 
 	_, err = s.pool.Exec(ctx, `
 		UPDATE connector_sources
 		SET cursor_state = $1::jsonb, status = $2, last_synced_at = $3, last_error = '', updated_at = now()
-		WHERE id = $4::uuid
-	`, cursorAfterJSON, SourceStatusReady, finishedAt, src.ID)
+		WHERE id = $4::uuid AND status = $5
+	`, cursorAfterJSON, SourceStatusReady, finishedAt, src.ID, SourceStatusSyncing)
 	if err != nil {
-		return nil, err
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err)
+		return run, err
 	}
 
 	run := &SyncRun{
@@ -268,6 +301,7 @@ func (s *Service) upsertProjectedBatch(
 	`
 
 	cursorCol := strings.TrimSpace(src.CursorColumn)
+	batch := &pgx.Batch{}
 	for _, rec := range records {
 		if rec.Lineage.SyncedAt.IsZero() {
 			rec.Lineage.SyncedAt = time.Now().UTC()
@@ -279,7 +313,7 @@ func (s *Service) upsertProjectedBatch(
 			rec.Lineage.SourcePK = rec.SourcePK
 		}
 		if err := rec.Validate(); err != nil {
-			return upserted, deleted, fmt.Errorf("%w: invalid projected record: %v", ErrInvalidInput, err)
+			return 0, 0, fmt.Errorf("%w: invalid projected record: %v", ErrInvalidInput, err)
 		}
 		tbl := strings.TrimSpace(rec.Lineage.SourceTable)
 		if tbl == "" {
@@ -291,7 +325,7 @@ func (s *Service) upsertProjectedBatch(
 		}
 		payloadJSON, mErr := json.Marshal(data)
 		if mErr != nil {
-			return upserted, deleted, mErr
+			return 0, 0, mErr
 		}
 		checksum := strings.TrimSpace(rec.Lineage.SourceChecksum)
 		if checksum == "" {
@@ -312,13 +346,22 @@ func (s *Service) upsertProjectedBatch(
 			upserted++
 		}
 
-		if _, execErr := tx.Exec(ctx, upsertSQL,
+		batch.Queue(upsertSQL,
 			src.OrgID, src.SpaceID, src.ID,
 			rec.Lineage.SourceSystem, tbl, rec.SourcePK,
 			payloadJSON, curVal, checksum, runID, rec.Lineage.SyncedAt, deletedAt,
-		); execErr != nil {
+		)
+	}
+
+	br := tx.SendBatch(ctx, batch)
+	for i := 0; i < batch.Len(); i++ {
+		if _, execErr := br.Exec(); execErr != nil {
+			_ = br.Close()
 			return upserted, deleted, execErr
 		}
+	}
+	if closeErr := br.Close(); closeErr != nil {
+		return upserted, deleted, closeErr
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -343,14 +386,19 @@ func (s *Service) failSyncRun(
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
 	}
-	_, _ = s.pool.Exec(ctx, `
+	// Detach from caller cancellation with an independent bounded timeout so timed-out or canceled
+	// sync runs reliably persist 'failed'/'error' and never stay stuck in 'running'/'syncing'.
+	failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	_, _ = s.pool.Exec(failCtx, `
 		UPDATE connector_sync_runs
 		SET status = 'failed', rows_fetched = $1, rows_upserted = $2, rows_deleted = $3,
 		    duration_ms = $4, error = $5, finished_at = $6
 		WHERE id = $7::uuid
 	`, fetched, upserted, deleted, durationMS, errMsg, finishedAt, runID)
 
-	_, _ = s.pool.Exec(ctx, `
+	_, _ = s.pool.Exec(failCtx, `
 		UPDATE connector_sources
 		SET status = $1, last_error = $2, updated_at = now()
 		WHERE id = $3::uuid

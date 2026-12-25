@@ -1,6 +1,6 @@
 """Official zero-dependency Python 3 client SDK for FDBase ext/wire v2."""
 
-from .client import WireClient, WireClientConfig
+from .client import WireClient, WireClientConfig, get_frame_attachments
 from .protocol import (
     CODE_CANCELED,
     CODE_INTERNAL_ERROR,
@@ -10,8 +10,12 @@ from .protocol import (
     CODE_PARSE_ERROR,
     DEFAULT_MAX_FRAME_BYTES,
     HEADER_PLUGIN_TOKEN,
+    HEADER_WIRE_SESSION,
     JSONRPC_VERSION,
+    METHOD_ACTION_EXECUTE,
     METHOD_COMMAND_INVOKE,
+    METHOD_CONNECTOR_SYNC_BATCH,
+    METHOD_CONNECTOR_WRITEBACK,
     METHOD_EVENT_DELIVER,
     METHOD_HTTP_INVOKE,
     METHOD_PLUGIN_HEALTH,
@@ -23,12 +27,20 @@ from .protocol import (
     METHOD_TOOL_INVOKE,
     METHOD_TOOL_LIST,
     WIRE_PROTOCOL_VERSION,
+    AttachmentRef,
+    FrameResponse,
     RPCError,
     json_response,
 )
-from .transport import ReverseWebSocketTransport, Transport, UnixSocketTransport
+from .transport import (
+    ReverseWebSocketTransport,
+    StreamableHTTPTransport,
+    Transport,
+    UnixSocketTransport,
+)
 
 __all__ = [
+    "AttachmentRef",
     "CODE_CANCELED",
     "CODE_INTERNAL_ERROR",
     "CODE_INVALID_PARAMS",
@@ -36,9 +48,14 @@ __all__ = [
     "CODE_METHOD_NOT_FOUND",
     "CODE_PARSE_ERROR",
     "DEFAULT_MAX_FRAME_BYTES",
+    "FrameResponse",
     "HEADER_PLUGIN_TOKEN",
+    "HEADER_WIRE_SESSION",
     "JSONRPC_VERSION",
+    "METHOD_ACTION_EXECUTE",
     "METHOD_COMMAND_INVOKE",
+    "METHOD_CONNECTOR_SYNC_BATCH",
+    "METHOD_CONNECTOR_WRITEBACK",
     "METHOD_EVENT_DELIVER",
     "METHOD_HTTP_INVOKE",
     "METHOD_PLUGIN_HEALTH",
@@ -52,9 +69,11 @@ __all__ = [
     "WIRE_PROTOCOL_VERSION",
     "RPCError",
     "ReverseWebSocketTransport",
+    "StreamableHTTPTransport",
     "Transport",
     "UnixSocketTransport",
     "WireClient",
     "WireClientConfig",
+    "get_frame_attachments",
     "json_response",
 ]

@@ -464,7 +464,7 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 	}
 	item.ConnectorSlug = src.Slug
 
-	driver, err := s.getDriver(src.Driver)
+	driver, err := s.getDriverForSource(src)
 	if err != nil {
 		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: err})
 	}

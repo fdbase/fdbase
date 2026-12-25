@@ -30,14 +30,26 @@ type BackingRecord struct {
 	UpdatedAt  *time.Time            `json:"updated_at,omitempty"`
 }
 
-// TableQueryRequest carries optional OSP-compiled parameterized SQL pushdown predicates
-// to a NativeTableBackend implementation.
+// TableQueryRequest carries optional OSP/filter parameterized SQL pushdown predicates,
+// sort clauses, and pagination bounds to a NativeTableBackend implementation.
 type TableQueryRequest struct {
-	SpaceSlug    string
-	OSPWhereSQL  string
-	OSPWhereArgs []any
-	Limit        int
-	Offset       int
+	SpaceSlug       string
+	OSPWhereSQL     string
+	OSPWhereArgs    []any
+	Filters         []FilterClause
+	FilterWhereSQL  string
+	FilterWhereArgs []any
+	Sort            []SortSpec
+	Limit           int
+	Offset          int
+}
+
+// BackingQueryPage carries one SQL-pushed page of backing records along with the exact
+// pre-pagination total row count.
+type BackingQueryPage struct {
+	Records []BackingRecord
+	Total   int
+	Pushed  bool
 }
 
 // NativeTableBackend abstracts `native_table` reads and mutations without importing `modules/tables`.
@@ -48,18 +60,30 @@ type NativeTableBackend interface {
 	DeleteTableRow(ctx context.Context, spaceID, tableSlug, recordID string, actor extsdk.Principal) error
 }
 
+// PagedNativeTableBackend is an optional extension of NativeTableBackend supporting
+// single-query SQL pushdown of Filter/Sort/Limit/Offset with exact total counts.
+type PagedNativeTableBackend interface {
+	QueryTablePage(ctx context.Context, spaceID, tableSlug string, req TableQueryRequest) (*BackingQueryPage, error)
+}
+
 // VFSAssetBackend abstracts `vfs_asset` discovery and lookup without importing `modules/kb`.
 type VFSAssetBackend interface {
 	ListAssets(ctx context.Context, spaceID, spaceSlug, pathGlob string) ([]BackingRecord, error)
 	GetAsset(ctx context.Context, spaceID, spaceSlug, assetIDOrPath string) (*BackingRecord, error)
 }
 
-// ProjectionQueryRequest carries optional OSP-compiled SQL pushdown predicates for external projections.
+// ProjectionQueryRequest carries optional OSP/filter SQL pushdown predicates, sort specs,
+// and pagination bounds for external projections.
 type ProjectionQueryRequest struct {
-	OSPWhereSQL  string
-	OSPWhereArgs []any
-	Limit        int
-	Offset       int
+	OSPWhereSQL     string
+	OSPWhereArgs    []any
+	Filters         []FilterClause
+	FilterWhereSQL  string
+	FilterWhereArgs []any
+	Sort            []SortSpec
+	NumericProps    map[string]bool
+	Limit           int
+	Offset          int
 }
 
 // ExternalProjectionBackend abstracts `external_projection` materialized reads and
@@ -70,12 +94,55 @@ type ExternalProjectionBackend interface {
 	EnqueueWriteback(ctx context.Context, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
 }
 
+// PagedExternalProjectionBackend is an optional extension of ExternalProjectionBackend supporting
+// single-query SQL pushdown of OSP/Filter/Sort/Limit/Offset with exact total counts.
+type PagedExternalProjectionBackend interface {
+	QueryProjectionsPage(ctx context.Context, spaceID, connectorSlug, sourceTable string, req ProjectionQueryRequest) (*BackingQueryPage, error)
+}
+
+type writebackTenantKey struct{}
+
+type writebackTenantScope struct {
+	OrgID   string
+	SpaceID string
+}
+
+// WithWritebackTenant attaches the authoritative tenant (orgID, spaceID) to ctx
+// for ExternalProjectionBackend.EnqueueWriteback adapters so they never scan spaces across orgs.
+func WithWritebackTenant(ctx context.Context, orgID, spaceID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, writebackTenantKey{}, writebackTenantScope{
+		OrgID:   orgID,
+		SpaceID: spaceID,
+	})
+}
+
+// WritebackTenantFromContext extracts the authoritative tenant (orgID, spaceID) attached via WithWritebackTenant.
+func WritebackTenantFromContext(ctx context.Context) (orgID, spaceID string, ok bool) {
+	if ctx == nil {
+		return "", "", false
+	}
+	sc, ok := ctx.Value(writebackTenantKey{}).(writebackTenantScope)
+	if !ok {
+		return "", "", false
+	}
+	return sc.OrgID, sc.SpaceID, sc.OrgID != "" || sc.SpaceID != ""
+}
+
 // CollabLinkBackend optionally mirrors `link_table` edges into the workspace backlink graph
 // without importing `modules/collab`.
 type CollabLinkBackend interface {
 	AddBacklink(ctx context.Context, spaceID, fromURI, toURI, relation, actorID string) error
 	DeleteBacklinkByURIs(ctx context.Context, spaceID, fromURI, toURI, relation string) error
 	ListLinkedURIs(ctx context.Context, spaceID, fromURI, relation string) ([]string, error)
+}
+
+// BatchCollabLinkBackend is an optional extension of CollabLinkBackend that fetches outbound
+// links for many source URIs in a single batch query to eliminate N+1 link traversal queries.
+type BatchCollabLinkBackend interface {
+	ListLinkedURIsBatch(ctx context.Context, spaceID string, fromURIs []string, relation string) (map[string][]string, error)
 }
 
 // WireActionExecutor invokes Function-Backed Kinetic ActionTypes over `ext/wire` v2 (`action.execute`)

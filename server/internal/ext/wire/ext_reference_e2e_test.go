@@ -3,18 +3,13 @@ package wire_test
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +30,7 @@ func buildExtReferenceBinary(t *testing.T) string {
 		t.Fatalf("resolve plugins dir: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(pluginsDir, "ext-reference", "main.go")); err != nil {
-		t.Skipf("plugins/ext-reference not available: %v", err)
+		t.Fatalf("in-repo plugins/ext-reference must be available (no silent skip): %v", err)
 	}
 	binPath := filepath.Join(t.TempDir(), "ext-reference")
 	cmd := exec.Command("go", "build", "-o", binPath, "./ext-reference")
@@ -43,25 +38,6 @@ func buildExtReferenceBinary(t *testing.T) string {
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build plugins/ext-reference: %v\n%s", err, string(out))
-	}
-	return binPath
-}
-
-func buildChannelPluginBinary(t *testing.T) string {
-	t.Helper()
-	pluginsDir, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "plugins"))
-	if err != nil {
-		t.Fatalf("resolve plugins dir: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(pluginsDir, "cmd", "fdbase-channel-plugin", "main.go")); err != nil {
-		t.Skipf("plugins/cmd/fdbase-channel-plugin not available: %v", err)
-	}
-	binPath := filepath.Join(t.TempDir(), "fdbase-channel-plugin")
-	cmd := exec.Command("go", "build", "-ldflags", "-X main.Version=0.3.0-e2e", "-o", binPath, "./cmd/fdbase-channel-plugin")
-	cmd.Dir = pluginsDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build plugins/cmd/fdbase-channel-plugin: %v\n%s", err, string(out))
 	}
 	return binPath
 }
@@ -229,27 +205,18 @@ func TestWireV2_CrossProcess_ExtReferencePlugin_AllThreeTransports(t *testing.T)
 	t.Run("streamable_http", func(t *testing.T) { runCrossProcess(t, "streamable_http", "custom-ref") })
 }
 
-func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testing.T) {
-	binPath := buildChannelPluginBinary(t)
+// TestWireV2_CrossProcess_ExtReference_CordisHub_Lifecycle_And_LIFO_SIGTERM exercises the real
+// in-repo plugins/ext-reference binary across all three wire v2 transports (UDS, Reverse WS,
+// Streamable HTTP), validating ManifestV2 registration, periodic plugin.health heartbeats,
+// live RPC + event delivery + rpc.cancel, and strict LIFO Cordis Scope disposal on SIGTERM.
+func TestWireV2_CrossProcess_ExtReference_CordisHub_Lifecycle_And_LIFO_SIGTERM(t *testing.T) {
+	binPath := buildExtReferenceBinary(t)
 
-	runChannelE2E := func(t *testing.T, transport string) {
+	runLifecycleE2E := func(t *testing.T, transport, wantSlug string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		const (
-			pluginToken   = "channel-cordis-e2e-token"
-			webhookSecret = "channel-cordis-e2e-hmac"
-			wantSlug      = "channel-slack"
-		)
-
-		// Upstream mock Slack API server to prove real outbound HTTP delivery.
-		var upstreamHits atomic.Int32
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			upstreamHits.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"ts":"1766464800.123456"}`))
-		}))
-		defer upstream.Close()
+		const pluginToken = "ext-ref-cordis-e2e-token"
 
 		container := extruntime.NewContainer()
 		reg := registry.New()
@@ -260,21 +227,9 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			healthCount  atomic.Int32
 			disposeMu    sync.Mutex
 			disposeOrder []string
-			inboundCh    = make(chan json.RawMessage, 4)
 		)
 
 		hub := wire.NewHub(wire.HubOptions{
-			Handler: func(_ context.Context, method string, params json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
-				if method == wire.MethodChannelInbound {
-					cp := append(json.RawMessage(nil), params...)
-					select {
-					case inboundCh <- cp:
-					default:
-					}
-					return json.RawMessage(`{"ok":true,"status":"recorded"}`), nil, nil
-				}
-				return nil, nil, &wire.RPCError{Code: wire.CodeMethodNotFound, Message: method}
-			},
 			OnHealth: func(slug string, _ *wire.Peer, st extsdk.HealthStatus) {
 				if slug == wantSlug && st.Healthy {
 					healthCount.Add(1)
@@ -288,7 +243,7 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 				if slug != wantSlug {
 					return
 				}
-				// Verify strict LIFO Cordis Scope teardown order on disconnect.
+				// Verify strict LIFO Cordis Scope teardown order on graceful SIGTERM disconnect.
 				scope.Defer(func(context.Context) error {
 					disposeMu.Lock()
 					disposeOrder = append(disposeOrder, "first")
@@ -317,24 +272,16 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 		})
 		defer func() { _ = hub.Close() }()
 
-		// Reserve free localhost port for channel plugin's webhook HTTP listener.
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("reserve webhook port: %v", err)
+		auth := func(r *http.Request) (string, error) {
+			if wire.ExtractPluginToken(r) != pluginToken {
+				return "", wire.ErrUnauthorized
+			}
+			return wantSlug, nil
 		}
-		whAddr := ln.Addr().String()
-		_ = ln.Close()
-
-		adpCfg, _ := json.Marshal(map[string]any{
-			"slack": map[string]any{
-				"bot_token":       "xoxb-cordis-e2e",
-				"api_base_url":    upstream.URL,
-				"default_channel": "C01E2E",
-			},
-		})
 
 		var procArgs []string
-		if transport == "unix_socket" {
+		switch transport {
+		case "unix_socket":
 			sock := shortUDSSocketPath(t)
 			srv, err := wire.ListenUDS(sock, hub, wire.PeerOptions{})
 			if err != nil {
@@ -342,35 +289,38 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			}
 			defer func() { _ = srv.Close() }()
 			procArgs = []string{
-				"--adapter", "slack",
-				"--uds-socket", sock,
-				"--protocol", "wire_v2",
-				"--webhook-listen", whAddr,
-				"--webhook-secret", webhookSecret,
-				"--config", string(adpCfg),
-				"--ping-interval", "80ms",
+				"--transport", "unix_socket",
+				"--socket", sock,
+				"--slug", wantSlug,
+				"--heartbeat", "80ms",
 			}
-		} else {
-			auth := func(r *http.Request) (string, error) {
-				if wire.ExtractPluginToken(r) != pluginToken {
-					return "", wire.ErrUnauthorized
-				}
-				return wantSlug, nil
-			}
+		case "reverse_ws":
 			mux := http.NewServeMux()
 			mux.Handle("/api/v1/ext/wire/ws", wire.WSHandler(hub, auth, wire.PeerOptions{}))
 			ts := httptest.NewServer(mux)
 			defer ts.Close()
+			wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ext/wire/ws"
 			procArgs = []string{
-				"--adapter", "slack",
-				"--server-url", ts.URL,
-				"--protocol", "wire_v2",
+				"--transport", "reverse_ws",
+				"--endpoint", wsURL,
 				"--token", pluginToken,
-				"--webhook-listen", whAddr,
-				"--webhook-secret", webhookSecret,
-				"--config", string(adpCfg),
-				"--ping-interval", "80ms",
+				"--slug", wantSlug,
+				"--heartbeat", "80ms",
 			}
+		case "streamable_http":
+			mux := http.NewServeMux()
+			mux.Handle("/api/v1/ext/wire/stream", wire.HTTPStreamHandler(hub, auth, wire.PeerOptions{}))
+			ts := httptest.NewServer(mux)
+			defer ts.Close()
+			procArgs = []string{
+				"--transport", "streamable_http",
+				"--endpoint", ts.URL + "/api/v1/ext/wire/stream",
+				"--token", pluginToken,
+				"--slug", wantSlug,
+				"--heartbeat", "80ms",
+			}
+		default:
+			t.Fatalf("unsupported transport %q", transport)
 		}
 
 		cmd := exec.Command(binPath, procArgs...)
@@ -378,7 +328,7 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 		cmd.Stdout = &procLogs
 		cmd.Stderr = &procLogs
 		if err := cmd.Start(); err != nil {
-			t.Fatalf("start fdbase-channel-plugin: %v", err)
+			t.Fatalf("start ext-reference binary: %v", err)
 		}
 		t.Cleanup(func() {
 			if cmd.Process != nil && cmd.ProcessState == nil {
@@ -387,13 +337,13 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			}
 		})
 
-		// 1. Wait for real binary to register with validated ManifestV2 and mount into Cordis Scope + ext/registry!
+		// 1. Wait for real binary to register with validated ManifestV2 and mount into Cordis Scope + ext/registry.
 		deadline := time.Now().Add(5 * time.Second)
 		for mounted.Load() == 0 && time.Now().Before(deadline) {
 			time.Sleep(15 * time.Millisecond)
 		}
 		if mounted.Load() != 1 {
-			t.Fatalf("fdbase-channel-plugin failed to register/mount on Cordis Hub over %s; logs=%s", transport, procLogs.String())
+			t.Fatalf("ext-reference failed to register/mount on Cordis Hub over %s; logs=%s", transport, procLogs.String())
 		}
 		regMeta, ok := hub.PeerRegistration(wantSlug)
 		if !ok || regMeta.Manifest == nil || regMeta.Manifest.SchemaVersion != extsdk.SchemaVersionV2 {
@@ -409,7 +359,7 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			time.Sleep(15 * time.Millisecond)
 		}
 		if healthCount.Load() == 0 {
-			t.Fatalf("expected >=1 plugin.health heartbeat from channel plugin binary; logs=%s", procLogs.String())
+			t.Fatalf("expected >=1 plugin.health heartbeat from ext-reference binary; logs=%s", procLogs.String())
 		}
 		if lastH, ok := hub.LastReportedHealth(wantSlug); !ok || !lastH.Healthy {
 			t.Fatalf("unexpected LastReportedHealth: (%+v, %v)", lastH, ok)
@@ -419,51 +369,45 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			t.Fatalf("unexpected ext/registry health probe: %+v", allHealth[wantSlug])
 		}
 
-		// 3. Inbound webhook -> Mode B signed POST -> channel.inbound RPC on live wire.Hub!
-		whBody := []byte(`{"type":"event_callback","event_id":"EvCordis1","event":{"type":"message","user":"U99","channel":"C01E2E","text":"hello cordis hub","ts":"1"}}`)
-		tsStr := strconv.FormatInt(time.Now().UTC().Unix(), 10)
-		mac := hmac.New(sha256.New, []byte(webhookSecret))
-		mac.Write([]byte(tsStr + "."))
-		mac.Write(whBody)
-		sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-
-		whReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+whAddr+"/webhook/slack", bytes.NewReader(whBody))
-		whReq.Header.Set("Content-Type", "application/json")
-		whReq.Header.Set("X-FDBase-Timestamp", tsStr)
-		whReq.Header.Set("X-FDBase-Signature", sig)
-		whReq.Header.Set("X-FDBase-Delivery-Id", "dlv-cordis-e2e-1")
-		whResp, err := http.DefaultClient.Do(whReq)
+		// 3. Verify direct Hub.Call(event.deliver) + ToolRegistry execution + rpc.cancel propagation.
+		evtRaw, _, err := hub.Call(ctx, wantSlug, wire.MethodEventDeliver, json.RawMessage(`{"event":{"specversion":"1.0","id":"evt-e2e-1","type":"resource.upserted","source":"test"}}`))
 		if err != nil {
-			t.Fatalf("POST webhook: %v", err)
+			t.Fatalf("hub.Call(event.deliver) failed: %v", err)
 		}
-		whResp.Body.Close()
-		if whResp.StatusCode != http.StatusOK {
-			t.Fatalf("POST webhook status = %d, want 200", whResp.StatusCode)
+		if !strings.Contains(string(evtRaw), `"ok":true`) {
+			t.Fatalf("unexpected event.deliver response: %s", string(evtRaw))
 		}
-		select {
-		case rawIn := <-inboundCh:
-			if !strings.Contains(string(rawIn), "hello cordis hub") {
-				t.Fatalf("unexpected channel.inbound payload: %s", string(rawIn))
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for channel.inbound on wire.Hub")
-		}
-
-		// 4. Outbound send -> Hub.Call(channel.outbound) -> upstream Slack API!
-		outRaw, _, err := hub.Call(ctx, wantSlug, wire.MethodChannelOutbound, json.RawMessage(`{"delivery_id":"dlv-out-1","channel_id":"slack","target":"C01E2E","text":"outbound from cordis hub"}`))
+		toolRes, err := container.Tools().Execute(ctx, extsdk.ToolInvocation{
+			ToolName:  "ext_ref_doc_get",
+			Arguments: json.RawMessage(`{"id":"runbook-ops"}`),
+			SpaceSlug: "ops",
+			Principal: extsdk.Principal{UserID: "u1", Role: extsdk.RoleMember, Scopes: []string{"space:read"}},
+		})
 		if err != nil {
-			t.Fatalf("hub.Call(channel.outbound) failed: %v", err)
+			t.Fatalf("Tools.Execute(ext_ref_doc_get) failed: %v", err)
 		}
-		if !strings.Contains(string(outRaw), `"ok":true`) || upstreamHits.Load() < 1 {
-			t.Fatalf("unexpected outbound result=%s upstreamHits=%d", string(outRaw), upstreamHits.Load())
+		if !strings.Contains(toolRes.Content, "Sidecar Lifecycle Runbook") {
+			t.Fatalf("unexpected ext_ref_doc_get content: %q", toolRes.Content)
 		}
 
-		// 5. Graceful SIGTERM -> clean LIFO Cordis Scope unmount (third -> second -> first) & ext/registry cleanup!
+		// Verify rpc.cancel aborts a slow cross-process tool invocation promptly.
+		cancelCtx, cancelCall := context.WithTimeout(ctx, 80*time.Millisecond)
+		defer cancelCall()
+		if _, err := container.Tools().Execute(cancelCtx, extsdk.ToolInvocation{
+			ToolName:  "ext_ref_echo",
+			Arguments: json.RawMessage(`{"message":"slow","delay_ms":5000}`),
+			SpaceSlug: "engineering",
+			Principal: extsdk.Principal{UserID: "u1", Role: extsdk.RoleMember, Scopes: []string{"space:read"}},
+		}); err == nil {
+			t.Fatalf("expected canceled error for slow ext_ref_echo")
+		}
+
+		// 4. Graceful SIGTERM -> clean LIFO Cordis Scope unmount (third -> second -> first) & ext/registry cleanup!
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatalf("SIGTERM channel plugin: %v", err)
+			t.Fatalf("SIGTERM ext-reference: %v", err)
 		}
 		if err := cmd.Wait(); err != nil {
-			t.Fatalf("channel plugin returned error on SIGTERM: %v; logs=%s", err, procLogs.String())
+			t.Fatalf("ext-reference returned error on SIGTERM: %v; logs=%s", err, procLogs.String())
 		}
 
 		unmountDeadline := time.Now().Add(3 * time.Second)
@@ -471,7 +415,7 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 			time.Sleep(15 * time.Millisecond)
 		}
 		if unmounted.Load() != 1 {
-			t.Fatalf("expected clean unmount after channel plugin exit, got %d", unmounted.Load())
+			t.Fatalf("expected clean unmount after ext-reference exit, got %d", unmounted.Load())
 		}
 		disposeMu.Lock()
 		gotOrder := strings.Join(disposeOrder, ",")
@@ -487,6 +431,7 @@ func TestWireV2_CrossProcess_ChannelPlugin_CordisHub_UDS_And_ReverseWS(t *testin
 		}
 	}
 
-	t.Run("unix_socket", func(t *testing.T) { runChannelE2E(t, "unix_socket") })
-	t.Run("reverse_ws", func(t *testing.T) { runChannelE2E(t, "reverse_ws") })
+	t.Run("unix_socket", func(t *testing.T) { runLifecycleE2E(t, "unix_socket", "ext-reference") })
+	t.Run("reverse_ws", func(t *testing.T) { runLifecycleE2E(t, "reverse_ws", "ext-reference") })
+	t.Run("streamable_http", func(t *testing.T) { runLifecycleE2E(t, "streamable_http", "ext-reference-http") })
 }
