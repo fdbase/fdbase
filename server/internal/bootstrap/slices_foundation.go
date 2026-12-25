@@ -158,6 +158,9 @@ func sliceTables() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apitables.Handler{} },
 		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			tblStore, _ := GetService(st.Services, CapTablesStore)
+			if tblStore == nil && st.DBMgr != nil && st.DBMgr.Pooled() != nil {
+				tblStore = tables.NewStoreWithPools(st.DBMgr.Pooled(), st.DBMgr.Direct(), tables.WithEventBus(st.EventBus))
+			}
 			if tblStore != nil {
 				extruntime.Provide(s, CapTablesStore, tblStore)
 				extruntime.Provide(s, tables.CapTableWashWriter, contracts.TableWashWriter(tblStore))
@@ -226,9 +229,9 @@ func sliceChannels() BuiltinSlice {
 	}
 }
 
-// ActivateRAGPluginIfEnabled activates optional ext-rag-pgvector when enabled.
+// ActivateRAGPluginIfEnabled registers optional ext-rag-pgvector and activates it when RAGEnabled is true.
 func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RAGEnabled || st.DBMgr == nil {
+	if st == nil || st.Container == nil || st.DBMgr == nil {
 		return nil
 	}
 	ragPlugin := builtinPlugin{
@@ -269,24 +272,24 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 	if err := st.Container.Register(ragPlugin); err != nil {
 		return err
 	}
+	if !st.RAGEnabled {
+		return nil
+	}
 	return st.Container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
 }
 
-// ActivateRefineryPluginIfEnabled registers and activates optional ext-refinery when RefineryActive is true.
+// ActivateRefineryPluginIfEnabled registers optional ext-refinery and activates it when RefineryActive is true.
 func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RefineryActive {
+	if st == nil || st.Container == nil {
 		return nil
 	}
 	kbRefinery, _ := GetService(st.Services, CapRefineryService)
-	if kbRefinery == nil {
-		return nil
-	}
 	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
 	var qEmb contracts.QueryEmbedder
 	if kbEmbedder != nil {
 		qEmb = kbEmbedder
 	}
-	kbVFS, _ := GetService(st.Services, CapKBVFS)
+	kbVFS := resolveService(st, CapKBVFS)
 	var vfsBridge contracts.VFSRefineryBridge
 	if kbVFS != nil {
 		vfsBridge = kbVFS
@@ -304,6 +307,9 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 	})
 	if err := st.Container.Register(refPlugin); err != nil {
 		return err
+	}
+	if !st.RefineryActive {
+		return nil
 	}
 	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }

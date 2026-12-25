@@ -428,8 +428,11 @@ func TestLoadUpdateAndOfflineSettings(t *testing.T) {
 func TestLoadProfileAndPatchFile(t *testing.T) {
 	clearConfigEnv(t)
 	cfg := Load()
-	if cfg.Profile != ProfileFDE {
-		t.Fatalf("default profile = %q, want %q", cfg.Profile, ProfileFDE)
+	if cfg.Profile != DefaultProfile {
+		t.Fatalf("default profile = %q, want %q", cfg.Profile, DefaultProfile)
+	}
+	if DefaultProfile != ProfileFDE {
+		t.Fatalf("DefaultProfile = %q, want %q", DefaultProfile, ProfileFDE)
 	}
 	if cfg.PatchFile != "" {
 		t.Fatalf("default PatchFile = %q, want empty", cfg.PatchFile)
@@ -466,8 +469,8 @@ func TestLoadProfileAndPatchFile(t *testing.T) {
 	}
 
 	t.Setenv("FDBASE_PROFILE", "unknown-profile")
-	if got := Load().Profile; got != ProfileFDE {
-		t.Fatalf("unknown profile fallback = %q, want %q", got, ProfileFDE)
+	if got := Load().Profile; got != DefaultProfile {
+		t.Fatalf("unknown profile fallback = %q, want %q", got, DefaultProfile)
 	}
 }
 

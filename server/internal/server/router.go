@@ -113,6 +113,11 @@ type ShellConfig struct {
 	AllowedEntryOrigins   []string
 	StrictSlots           bool
 
+	// Dynamic built-in L3 module hot-toggle gate & live sub-router collaborators.
+	BuiltinModules         *extruntime.BuiltinModuleController
+	BuiltinModuleRoutes    []BuiltinModuleRouteSpec
+	ActiveModuleRegistrars func() []httpx.RouteRegistrar
+
 	// Optional /metrics isolation controls:
 	//   - MetricsToken (or FDBASE_METRICS_TOKEN): requires Authorization: Bearer <token> to scrape /metrics.
 	//   - MetricsListenAddr (or FDBASE_METRICS_LISTEN_ADDR): isolates /metrics to a dedicated internal port
@@ -212,6 +217,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	if cfg.Metrics != nil {
 		r.Use(cfg.Metrics.MiddlewareWithPattern(chiRoutePattern))
 	}
+	attachBuiltinModuleGate(r, cfg)
 
 	probe := cfg.HarnessInfo
 	if probe == nil {

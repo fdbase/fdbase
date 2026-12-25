@@ -170,24 +170,35 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve rag-pgvector activation state: %w", err)
 	}
-	migrationModules := make(map[string]bool, len(enabledModules)+1)
-	for k, v := range enabledModules {
-		if v {
-			migrationModules[k] = true
+	refineryActive, err := ResolveRefineryPluginEnabled(cfg, enabledModules)
+	if err != nil {
+		return nil, fmt.Errorf("resolve ext-refinery activation state: %w", err)
+	}
+	if err := RunAllMigrationsLocked(ctx, dbMgr.Direct(), nil); err != nil {
+		if errors.Is(err, storage.ErrIncompatibleSchema) {
+			return nil, fmt.Errorf("startup aborted by schema version guard (%s): %w", config.Version, err)
 		}
+		return nil, fmt.Errorf("postgres core migration failed: %w", err)
 	}
-	if ragEnabled {
-		migrationModules[ragpgvector.ModuleSlug] = true
+	profileDefaults := make(map[string]bool, len(enabledModules)+2)
+	for k, v := range enabledModules {
+		profileDefaults[k] = v
 	}
-	if err := RunAllMigrationsLocked(ctx, dbMgr.Direct(), migrationModules); err != nil {
+	profileDefaults[ragpgvector.ModuleSlug] = ragEnabled
+	profileDefaults[refinery.ModuleSlug] = refineryActive
+	builtinCtrl := extruntime.NewBuiltinModuleController(extruntime.BuiltinModuleControllerConfig{Pool: dbMgr.Pooled()})
+	persistedEnabled, err := builtinCtrl.LoadOrSeed(ctx, cfg.Profile, profileDefaults)
+	if err != nil {
+		return nil, fmt.Errorf("load persisted instance_plugin_states: %w", err)
+	}
+	enabledModules = persistedEnabled
+	ragEnabled = persistedEnabled[ragpgvector.ModuleSlug] && pgCaps.PGVector
+	refineryActive = persistedEnabled[refinery.ModuleSlug]
+	if err := RunAllMigrationsLocked(ctx, dbMgr.Direct(), enabledModules); err != nil {
 		if errors.Is(err, storage.ErrIncompatibleSchema) {
 			return nil, fmt.Errorf("startup aborted by schema version guard (%s): %w", config.Version, err)
 		}
 		return nil, fmt.Errorf("postgres migration failed: %w", err)
-	}
-	refineryActive, err := ResolveRefineryPluginEnabled(cfg, enabledModules)
-	if err != nil {
-		return nil, fmt.Errorf("resolve ext-refinery activation state: %w", err)
 	}
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
 		start := time.Now()
@@ -383,6 +394,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if err := RegisterAndBootBuiltinModules(ctx, bs, enabledModules); err != nil {
 		return nil, fmt.Errorf("boot builtin modules in Cordis container: %w", err)
 	}
+	builtinCtrl.BindRuntime(cordisContainer, func(mCtx context.Context, slug string) error {
+		return MigrateSingleModuleLocked(mCtx, dbMgr.Direct(), slug)
+	})
+	extruntime.Provide(cordisContainer.RootScope(), extruntime.CapBuiltinModuleController, builtinCtrl)
 	asrClient, _ := extruntime.LookupOne(cordisContainer, CapMeetingsASRClient)
 	opsProbe.SetMigrating(false)
 	registerEmbeddedNodeHeartbeat(ctx, dbMgr, computeSvc, computeRuntimeLabel, cfg.PublicURL)
