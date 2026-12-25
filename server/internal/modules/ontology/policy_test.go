@@ -25,7 +25,7 @@ func TestCompileOSPSQL_ParameterizedAndConstantFolding(t *testing.T) {
 		t.Fatalf("expected admin AlwaysTrue with 0 args, got %+v", compiled)
 	}
 
-	// 2. Scoped sales rep gets strictly parameterized ANY($1::text[]).
+	// 2. Scoped sales rep gets strictly parameterized GIN containment on native_table `data`.
 	salesEU := extsdk.Principal{
 		UserID: "u-sales",
 		Role:   "member",
@@ -38,11 +38,11 @@ func TestCompileOSPSQL_ParameterizedAndConstantFolding(t *testing.T) {
 	if compiled.AlwaysTrue || compiled.AlwaysFalse {
 		t.Fatalf("expected parameterized filter for salesEU, got %+v", compiled)
 	}
-	if compiled.SQL != "((data->>'fld_region') = ANY($2::text[]))" {
+	if compiled.SQL != "(data @> $2::jsonb OR data @> $3::jsonb)" {
 		t.Fatalf("unexpected compiled SQL: %s", compiled.SQL)
 	}
-	if len(compiled.Args) != 1 {
-		t.Fatalf("expected 1 arg, got %d", len(compiled.Args))
+	if len(compiled.Args) != 2 {
+		t.Fatalf("expected 2 args, got %d (%+v)", len(compiled.Args), compiled.Args)
 	}
 
 	// 3. Member with empty/missing regions fails closed -> AlwaysFalse!

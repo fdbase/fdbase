@@ -95,11 +95,20 @@ func (s *Service) QueryObjects(
 	}
 	pspPlan := compilePSPPlan(cot, principal)
 
-	// Fast-path: single-query SQL pushdown of Filter + Sort + Limit + Offset when no aggregations
+	// Fast-path 1: single-query SQL pushdown of Filter + Sort + Limit + Offset when no aggregations
 	// or unpushable formula/default filters/sorts require full materialization.
 	if len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) {
-		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset); pErr != nil {
+		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset, false); pErr != nil {
 			return nil, pErr
+		} else if handled {
+			return res, nil
+		}
+	}
+
+	// Fast-path 2: single-RTT SQL AggregateRows + indexed page fetch (eliminates 250-RTT OFFSET & 50k cap).
+	if len(in.Aggregates) > 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) && canPushdownAggregatesCompiled(cot, compiledOSP, in.Aggregates) {
+		if res, handled, aErr := s.tryAggregateSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, in.Aggregates, limit, offset); aErr != nil {
+			return nil, aErr
 		} else if handled {
 			return res, nil
 		}
@@ -203,28 +212,72 @@ func (s *Service) TraverseLinks(
 		return nil, fmt.Errorf("%w: link_path depth %d exceeds max %d", ErrInvalidInput, len(linkPath), maxTraverseDepth)
 	}
 
+	firstObj, finalObj, currentRows, allEdges, err := s.traverseLinksAuthorizedRows(ctx, spaceID, spaceSlug, principal, compiled, in.Namespace, linkPath, in.FromIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = defaultQueryLimit
+	}
+	if limit > maxQueryLimit {
+		limit = maxQueryLimit
+	}
+	if len(currentRows) > limit {
+		currentRows = currentRows[:limit]
+	}
+
+	pspPlan := compilePSPPlan(finalObj, principal)
+	items := make([]ObjectInstance, 0, len(currentRows))
+	for _, r := range currentRows {
+		items = append(items, buildObjectInstanceWithPlan(spaceSlug, in.Namespace, finalObj.Def, &pspPlan, r, true))
+	}
+	if allEdges == nil {
+		allEdges = []LinkEdge{}
+	}
+
+	return &TraverseLinksResult{
+		Namespace:      in.Namespace,
+		LinkPath:       linkPath,
+		FromObjectType: firstObj.Def.ID,
+		ToObjectType:   finalObj.Def.ID,
+		Items:          items,
+		Edges:          allEdges,
+	}, nil
+}
+
+func (s *Service) traverseLinksAuthorizedRows(
+	ctx context.Context,
+	spaceID, spaceSlug string,
+	principal extsdk.Principal,
+	compiled *CompiledOntology,
+	namespace string,
+	linkPath []string,
+	fromIDsIn []string,
+) (firstObj *CompiledObjectType, finalObj *CompiledObjectType, currentRows []authorizedRow, allEdges []LinkEdge, err error) {
 	// Validate the entire hop chain against compiled schema before touching any backing data.
 	hops := make([]extsdk.LinkTypeDef, 0, len(linkPath))
 	hopTargets := make([]*CompiledObjectType, 0, len(linkPath))
 	for i, ltID := range linkPath {
 		lt, ok := compiled.Links[ltID]
 		if !ok {
-			return nil, fmt.Errorf("%w: linkType %q not found in namespace %q", ErrNotFound, ltID, in.Namespace)
+			return nil, nil, nil, nil, fmt.Errorf("%w: linkType %q not found in namespace %q", ErrNotFound, ltID, namespace)
 		}
 		if i > 0 && lt.From != hops[i-1].To {
-			return nil, fmt.Errorf("%w: discontinuous link_path: %q ends at %q but %q starts at %q",
+			return nil, nil, nil, nil, fmt.Errorf("%w: discontinuous link_path: %q ends at %q but %q starts at %q",
 				ErrInvalidInput, hops[i-1].ID, hops[i-1].To, lt.ID, lt.From)
 		}
 		toObj, ok := compiled.Objects[lt.To]
 		if !ok {
-			return nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, lt.To)
+			return nil, nil, nil, nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, lt.To)
 		}
 		storageKind := lt.Storage
 		if storageKind == "" {
 			storageKind = extsdk.LinkStorageJoin
 		}
 		if storageKind == extsdk.LinkStorageJoin && lt.Join == nil {
-			return nil, fmt.Errorf("%w: join linkType %q missing join predicate", ErrInvalidInput, lt.ID)
+			return nil, nil, nil, nil, fmt.Errorf("%w: join linkType %q missing join predicate", ErrInvalidInput, lt.ID)
 		}
 		hops = append(hops, lt)
 		hopTargets = append(hopTargets, toObj)
@@ -232,32 +285,41 @@ func (s *Service) TraverseLinks(
 
 	firstObj, ok := compiled.Objects[hops[0].From]
 	if !ok {
-		return nil, fmt.Errorf("%w: source objectType %q not found", ErrNotFound, hops[0].From)
+		return nil, nil, nil, nil, fmt.Errorf("%w: source objectType %q not found", ErrNotFound, hops[0].From)
 	}
-	finalObj := hopTargets[len(hopTargets)-1]
+	finalObj = hopTargets[len(hopTargets)-1]
 
-	// Load & OSP-filter starting objects.
-	allStart, err := s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, in.Namespace, firstObj)
-	if err != nil {
-		return nil, err
-	}
-	var currentRows []authorizedRow
-	if len(in.FromIDs) > 0 {
-		wantIDs := make(map[string]struct{}, len(in.FromIDs))
-		for _, id := range in.FromIDs {
+	// Load & OSP-filter starting objects: push FromIDs into hop 0 via semi-join KeyLookupBackend when available.
+	if len(fromIDsIn) > 0 {
+		wantIDs := make(map[string]struct{}, len(fromIDsIn))
+		for _, id := range fromIDsIn {
 			wantIDs[id] = struct{}{}
 		}
-		currentRows = make([]authorizedRow, 0, len(in.FromIDs))
-		for _, r := range allStart {
+		var startCandidates []authorizedRow
+		if pushedStart, handled, kErr := s.fetchAuthorizedRowsByKeys(ctx, spaceID, spaceSlug, principal, firstObj, "", fromIDsIn, 0); kErr != nil {
+			return nil, nil, nil, nil, kErr
+		} else if handled {
+			startCandidates = pushedStart
+		} else {
+			startCandidates, err = s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, namespace, firstObj)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+		}
+		currentRows = make([]authorizedRow, 0, len(fromIDsIn))
+		for _, r := range startCandidates {
 			if _, ok := wantIDs[r.id]; ok {
 				currentRows = append(currentRows, r)
 			}
 		}
 	} else {
+		allStart, err := s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, namespace, firstObj)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
 		currentRows = allStart
 	}
 
-	var allEdges []LinkEdge
 	curObj := firstObj
 
 	for hopIdx, hop := range hops {
@@ -277,7 +339,7 @@ func (s *Service) TraverseLinks(
 		appendEdge := func(fromID, fromURI string, tr authorizedRow) {
 			allEdges = append(allEdges, LinkEdge{
 				LinkType: hop.ID, FromID: fromID, FromURI: fromURI,
-				ToID: tr.id, ToURI: FormatObjectURI(spaceSlug, in.Namespace, toObj.Def.ID, tr.id),
+				ToID: tr.id, ToURI: FormatObjectURI(spaceSlug, namespace, toObj.Def.ID, tr.id),
 			})
 			if _, seen := nextMap[tr.id]; !seen {
 				nextMap[tr.id] = tr
@@ -305,13 +367,20 @@ func (s *Service) TraverseLinks(
 				break
 			}
 
-			var joinFilters []FilterClause
-			if len(wantKeyList) <= 500 && canPushJoinInFilter(toObj, hop.Join.ToProperty) {
-				joinFilters = []FilterClause{{Property: hop.Join.ToProperty, Op: "in", Value: wantKeyList}}
-			}
-			targetRows, err := s.fetchAuthorizedRowsWithOptionalFilters(ctx, spaceID, spaceSlug, principal, in.Namespace, toObj, joinFilters)
-			if err != nil {
-				return nil, err
+			var targetRows []authorizedRow
+			if pushedTargets, handled, kErr := s.fetchAuthorizedRowsByKeys(ctx, spaceID, spaceSlug, principal, toObj, hop.Join.ToProperty, wantKeyList, 0); kErr != nil {
+				return nil, nil, nil, nil, kErr
+			} else if handled {
+				targetRows = pushedTargets
+			} else {
+				var joinFilters []FilterClause
+				if len(wantKeyList) <= 500 && canPushJoinInFilter(toObj, hop.Join.ToProperty) {
+					joinFilters = []FilterClause{{Property: hop.Join.ToProperty, Op: "in", Value: wantKeyList}}
+				}
+				targetRows, err = s.fetchAuthorizedRowsWithOptionalFilters(ctx, spaceID, spaceSlug, principal, namespace, toObj, joinFilters)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
 			}
 
 			// Index ONLY target rows whose join key is actually needed by currentRows.
@@ -333,7 +402,7 @@ func (s *Service) TraverseLinks(
 				if len(matches) == 0 {
 					continue
 				}
-				fromURI := FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, fr.id)
+				fromURI := FormatObjectURI(spaceSlug, namespace, curObj.Def.ID, fr.id)
 				for _, tr := range matches {
 					appendEdge(fr.id, fromURI, tr)
 				}
@@ -345,9 +414,9 @@ func (s *Service) TraverseLinks(
 				fromIDs = append(fromIDs, fr.id)
 			}
 			// Query covering index on ontology_links + optional collab links BEFORE scanning target backing.
-			pairs, err := s.listLinkTableTargetPairs(ctx, spaceID, in.Namespace, hop.ID, fromIDs)
+			pairs, err := s.listLinkTableTargetPairs(ctx, spaceID, namespace, hop.ID, fromIDs)
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, nil, err
 			}
 			wantTargetIDs := make(map[string]struct{}, len(pairs))
 			for _, p := range pairs {
@@ -360,19 +429,20 @@ func (s *Service) TraverseLinks(
 			if collabLinks != nil {
 				fromURIs = make([]string, len(currentRows))
 				for i, fr := range currentRows {
-					fromURIs[i] = FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, fr.id)
+					fromURIs[i] = FormatObjectURI(spaceSlug, namespace, curObj.Def.ID, fr.id)
 				}
 				if batchCollab, ok := collabLinks.(BatchCollabLinkBackend); ok {
-					linkedByFrom, err = batchCollab.ListLinkedURIsBatch(ctx, spaceID, fromURIs, hop.ID)
-					if err != nil {
-						return nil, err
+					var bErr error
+					linkedByFrom, bErr = batchCollab.ListLinkedURIsBatch(ctx, spaceID, fromURIs, hop.ID)
+					if bErr != nil {
+						return nil, nil, nil, nil, bErr
 					}
 				} else {
 					linkedByFrom = make(map[string][]string, len(currentRows))
 					for _, fromURI := range fromURIs {
 						uris, lErr := collabLinks.ListLinkedURIs(ctx, spaceID, fromURI, hop.ID)
 						if lErr != nil {
-							return nil, lErr
+							return nil, nil, nil, nil, lErr
 						}
 						linkedByFrom[fromURI] = uris
 					}
@@ -397,9 +467,20 @@ func (s *Service) TraverseLinks(
 				break
 			}
 
-			targetRows, err := s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, in.Namespace, toObj)
-			if err != nil {
-				return nil, err
+			wantTargetIDList := make([]string, 0, len(wantTargetIDs))
+			for tid := range wantTargetIDs {
+				wantTargetIDList = append(wantTargetIDList, tid)
+			}
+			var targetRows []authorizedRow
+			if pushedTargets, handled, kErr := s.fetchAuthorizedRowsByKeys(ctx, spaceID, spaceSlug, principal, toObj, "", wantTargetIDList, 0); kErr != nil {
+				return nil, nil, nil, nil, kErr
+			} else if handled {
+				targetRows = pushedTargets
+			} else {
+				targetRows, err = s.fetchAuthorizedRowsCompiled(ctx, spaceID, spaceSlug, principal, namespace, toObj)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
 			}
 
 			// Index ONLY target rows referenced by discovered links.
@@ -423,9 +504,9 @@ func (s *Service) TraverseLinks(
 				allEdges = append(allEdges, LinkEdge{
 					LinkType: hop.ID,
 					FromID:   l.fromID,
-					FromURI:  FormatObjectURI(spaceSlug, in.Namespace, curObj.Def.ID, l.fromID),
+					FromURI:  FormatObjectURI(spaceSlug, namespace, curObj.Def.ID, l.fromID),
 					ToID:     tr.id,
-					ToURI:    FormatObjectURI(spaceSlug, in.Namespace, toObj.Def.ID, tr.id),
+					ToURI:    FormatObjectURI(spaceSlug, namespace, toObj.Def.ID, tr.id),
 				})
 				if _, seen := nextMap[tr.id]; !seen {
 					nextMap[tr.id] = tr
@@ -467,28 +548,7 @@ func (s *Service) TraverseLinks(
 		curObj = toObj
 	}
 
-	limit, _ := clampQueryPage(in.Limit, 0)
-	if len(currentRows) > limit {
-		currentRows = currentRows[:limit]
-	}
-
-	pspPlan := compilePSPPlan(finalObj, principal)
-	items := make([]ObjectInstance, 0, len(currentRows))
-	for _, r := range currentRows {
-		items = append(items, buildObjectInstanceWithPlan(spaceSlug, in.Namespace, finalObj.Def, &pspPlan, r, true))
-	}
-	if allEdges == nil {
-		allEdges = []LinkEdge{}
-	}
-
-	return &TraverseLinksResult{
-		Namespace:      in.Namespace,
-		LinkPath:       linkPath,
-		FromObjectType: firstObj.Def.ID,
-		ToObjectType:   finalObj.Def.ID,
-		Items:          items,
-		Edges:          allEdges,
-	}, nil
+	return firstObj, finalObj, currentRows, allEdges, nil
 }
 
 // --- extsdk.ResourceResolver implementation for `fdb://<space>/ontology/<objectType>/<ns>:<id>` ---
@@ -786,6 +846,7 @@ func (s *Service) tryPagedSQLPushdown(
 	allFilters []FilterClause,
 	sorts []SortSpec,
 	limit, offset int,
+	skipTotal bool,
 ) (*QueryObjectsResult, bool, error) {
 	objDef := cot.Def
 	nativeTbl, _, extProj, _, _ := s.getBackends()
@@ -800,9 +861,16 @@ func (s *Service) tryPagedSQLPushdown(
 			return nil, false, nil
 		}
 		page, err = pagedTbl.QueryTablePage(ctx, spaceID, objDef.Backing.TableSlug, TableQueryRequest{
-			SpaceSlug: spaceSlug, OSPWhereSQL: compiledOSP.SQL, OSPWhereArgs: compiledOSP.Args,
-			Filters: pushedFilters, FilterWhereSQL: filterSQL, FilterWhereArgs: filterArgs,
-			Sort: sorts, Limit: limit, Offset: offset,
+			SpaceSlug:       spaceSlug,
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			Sort:            sorts,
+			Limit:           limit,
+			Offset:          offset,
+			SkipTotal:       skipTotal,
 		})
 	case extsdk.BackingKindExternalProjection:
 		pagedProj, ok := extProj.(PagedExternalProjectionBackend)

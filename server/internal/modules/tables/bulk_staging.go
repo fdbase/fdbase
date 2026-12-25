@@ -148,34 +148,101 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 	var touchedIDs []string
 	var deletedRecs []Record
 
+	isPhysical := schema.Table.StorageTier == StorageTierPhysical
+
 	switch action {
 	case "update":
 		if len(in.ValuesList) > 0 {
+			var (
+				inserts        []bulkInsertSpec
+				updates        []bulkUpdateSpec
+				seenUpdateIDs  = make(map[string]struct{}, len(in.ValuesList))
+				hasDupUpdateID bool
+			)
 			for _, item := range in.ValuesList {
 				if err := ValidateCellSizes(item.Data); err != nil {
 					return BulkRecordsResult{}, err
 				}
-				isInsert := strings.TrimSpace(item.RecordID) == ""
-				rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
-					RecordID:            strings.TrimSpace(item.RecordID),
-					ExpectedDataVersion: item.ExpectedDataVersion,
-					Data:                item.Data,
-					BatchID:             batchID,
-					SkipRecalc:          true,
-				})
-				if err != nil {
-					return BulkRecordsResult{}, err
-				}
-				if isInsert {
-					res.Inserted++
+				rid := strings.TrimSpace(item.RecordID)
+				if rid == "" {
+					inserts = append(inserts, bulkInsertSpec{Data: item.Data})
 				} else {
-					res.Updated++
+					if visibleOSPSet != nil {
+						if _, ok := visibleOSPSet[rid]; !ok {
+							continue
+						}
+					}
+					if _, dup := seenUpdateIDs[rid]; dup {
+						hasDupUpdateID = true
+					}
+					seenUpdateIDs[rid] = struct{}{}
+					updates = append(updates, bulkUpdateSpec{
+						RecordID:            rid,
+						ExpectedDataVersion: item.ExpectedDataVersion,
+						Data:                item.Data,
+					})
 				}
-				res.Affected++
-				res.RecordIDs = append(res.RecordIDs, rec.ID)
-				res.Records = append(res.Records, rec)
-				recalcIDs = append(recalcIDs, rec.ID)
-				touchedIDs = append(touchedIDs, rec.ID)
+			}
+
+			if !isPhysical && !hasDupUpdateID && (len(inserts) == len(in.ValuesList) || (len(inserts) == 0 && len(updates) > 0)) {
+				if len(inserts) > 0 {
+					created, err := s.bulkInsertRecordsTx(ctx, tx, schema, actor, batchID, inserts)
+					if err != nil {
+						return BulkRecordsResult{}, err
+					}
+					for _, rec := range created {
+						res.Inserted++
+						res.Affected++
+						res.RecordIDs = append(res.RecordIDs, rec.ID)
+						res.Records = append(res.Records, rec)
+						recalcIDs = append(recalcIDs, rec.ID)
+						touchedIDs = append(touchedIDs, rec.ID)
+					}
+				} else if len(updates) > 0 {
+					updated, err := s.bulkUpdateExistingRecordsTx(ctx, tx, schema, actor, batchID, updates)
+					if err != nil {
+						return BulkRecordsResult{}, err
+					}
+					for _, rec := range updated {
+						res.Updated++
+						res.Affected++
+						res.RecordIDs = append(res.RecordIDs, rec.ID)
+						res.Records = append(res.Records, rec)
+						recalcIDs = append(recalcIDs, rec.ID)
+						touchedIDs = append(touchedIDs, rec.ID)
+					}
+				}
+			} else {
+				// Physical tier, mixed insert+update, or duplicate RecordID in same batch: preserve exact sequential order.
+				for _, item := range in.ValuesList {
+					rid := strings.TrimSpace(item.RecordID)
+					isInsert := rid == ""
+					if !isInsert && visibleOSPSet != nil {
+						if _, ok := visibleOSPSet[rid]; !ok {
+							continue
+						}
+					}
+					rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
+						RecordID:            rid,
+						ExpectedDataVersion: item.ExpectedDataVersion,
+						Data:                item.Data,
+						BatchID:             batchID,
+						SkipRecalc:          true,
+					})
+					if err != nil {
+						return BulkRecordsResult{}, err
+					}
+					if isInsert {
+						res.Inserted++
+					} else {
+						res.Updated++
+					}
+					res.Affected++
+					res.RecordIDs = append(res.RecordIDs, rec.ID)
+					res.Records = append(res.Records, rec)
+					recalcIDs = append(recalcIDs, rec.ID)
+					touchedIDs = append(touchedIDs, rec.ID)
+				}
 			}
 		} else {
 			if len(in.RecordIDs) == 0 {
@@ -187,26 +254,58 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			if err := ValidateCellSizes(in.Patch); err != nil {
 				return BulkRecordsResult{}, err
 			}
+			seenIDs := make(map[string]struct{}, len(in.RecordIDs))
+			updates := make([]bulkUpdateSpec, 0, len(in.RecordIDs))
 			for _, rid := range in.RecordIDs {
 				rid = strings.TrimSpace(rid)
 				if rid == "" {
 					continue
 				}
-				rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
-					RecordID:   rid,
-					Data:       in.Patch,
-					BatchID:    batchID,
-					SkipRecalc: true,
+				if visibleOSPSet != nil {
+					if _, ok := visibleOSPSet[rid]; !ok {
+						continue
+					}
+				}
+				if _, dup := seenIDs[rid]; dup {
+					continue
+				}
+				seenIDs[rid] = struct{}{}
+				updates = append(updates, bulkUpdateSpec{
+					RecordID: rid,
+					Data:     in.Patch,
 				})
+			}
+			if !isPhysical {
+				updated, err := s.bulkUpdateExistingRecordsTx(ctx, tx, schema, actor, batchID, updates)
 				if err != nil {
 					return BulkRecordsResult{}, err
 				}
-				res.Updated++
-				res.Affected++
-				res.RecordIDs = append(res.RecordIDs, rec.ID)
-				res.Records = append(res.Records, rec)
-				recalcIDs = append(recalcIDs, rec.ID)
-				touchedIDs = append(touchedIDs, rec.ID)
+				for _, rec := range updated {
+					res.Updated++
+					res.Affected++
+					res.RecordIDs = append(res.RecordIDs, rec.ID)
+					res.Records = append(res.Records, rec)
+					recalcIDs = append(recalcIDs, rec.ID)
+					touchedIDs = append(touchedIDs, rec.ID)
+				}
+			} else {
+				for _, upd := range updates {
+					rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
+						RecordID:   upd.RecordID,
+						Data:       upd.Data,
+						BatchID:    batchID,
+						SkipRecalc: true,
+					})
+					if err != nil {
+						return BulkRecordsResult{}, err
+					}
+					res.Updated++
+					res.Affected++
+					res.RecordIDs = append(res.RecordIDs, rec.ID)
+					res.Records = append(res.Records, rec)
+					recalcIDs = append(recalcIDs, rec.ID)
+					touchedIDs = append(touchedIDs, rec.ID)
+				}
 			}
 		}
 
@@ -214,37 +313,35 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 		if len(in.RecordIDs) == 0 {
 			return BulkRecordsResult{}, fmt.Errorf("%w: record_ids is required for bulk delete", ErrInvalid)
 		}
-		driver := s.driverFor(schema.Table)
-		runUUID := validUUIDOrEmpty(actor.RunID)
-		revActorType := normalizeRevisionActorType(actor.Type)
-
-		for _, rid := range in.RecordIDs {
-			rid = strings.TrimSpace(rid)
-			if rid == "" {
-				continue
+		if isPhysical {
+			driver := s.driverFor(schema.Table)
+			runUUID := validUUIDOrEmpty(actor.RunID)
+			revActorType := normalizeRevisionActorType(actor.Type)
+			physName, pErr := PhysicalTableName(schema.Table.ID)
+			if pErr != nil {
+				return BulkRecordsResult{}, pErr
 			}
-			if visibleOSPSet != nil {
-				if _, ok := visibleOSPSet[rid]; !ok {
+			for _, rid := range in.RecordIDs {
+				rid = strings.TrimSpace(rid)
+				if rid == "" {
 					continue
 				}
-			}
-			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return BulkRecordsResult{}, err
-			}
-			if existing.Locked {
-				return BulkRecordsResult{}, fmt.Errorf("%w: record %s", ErrRecordLocked, rid)
-			}
-
-			nextVer := existing.DataVersion + 1
-			if schema.Table.StorageTier == StorageTierPhysical {
-				physName, pErr := PhysicalTableName(schema.Table.ID)
-				if pErr != nil {
-					return BulkRecordsResult{}, pErr
+				if visibleOSPSet != nil {
+					if _, ok := visibleOSPSet[rid]; !ok {
+						continue
+					}
 				}
+				existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return BulkRecordsResult{}, err
+				}
+				if existing.Locked {
+					return BulkRecordsResult{}, fmt.Errorf("%w: record %s", ErrRecordLocked, rid)
+				}
+				nextVer := existing.DataVersion + 1
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`
 					UPDATE %s
 					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
@@ -253,78 +350,165 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 				`, physName), nextVer, validUUIDOrEmpty(actor.ID), normalizeRecordActorType(actor.Type), existing.ID); err != nil {
 					return BulkRecordsResult{}, mapPGError(err)
 				}
-			} else {
+				beforeJSON, _ := json.Marshal(existing.Data)
 				if _, err := tx.Exec(ctx, `
-					UPDATE table_records
-					SET deleted_at = now(), data_version = $1, updated_by = NULLIF($2, '')::uuid,
-					    updated_by_type = $3, updated_at = now()
-					WHERE id = $4::uuid AND table_id = $5::uuid
-				`, nextVer, validUUIDOrEmpty(actor.ID), normalizeRecordActorType(actor.Type), existing.ID, schema.Table.ID); err != nil {
+					INSERT INTO table_record_revisions (
+						table_id, record_id, batch_id, run_id, data_version,
+						before_diff, after_diff, actor_type, actor_id
+					)
+					VALUES ($1::uuid, $2::uuid, $3::uuid, NULLIF($4, '')::uuid, $5, $6::jsonb, '{}'::jsonb, $7, $8)
+				`, schema.Table.ID, existing.ID, batchID, runUUID, nextVer, beforeJSON, revActorType, actor.ID); err != nil {
 					return BulkRecordsResult{}, mapPGError(err)
 				}
+				res.Deleted++
+				res.Affected++
+				res.RecordIDs = append(res.RecordIDs, existing.ID)
+				touchedIDs = append(touchedIDs, existing.ID)
+				deletedRecs = append(deletedRecs, existing)
 			}
-
-			beforeJSON, _ := json.Marshal(existing.Data)
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO table_record_revisions (
-					table_id, record_id, batch_id, run_id, data_version,
-					before_diff, after_diff, actor_type, actor_id
-				)
-				VALUES ($1::uuid, $2::uuid, $3::uuid, NULLIF($4, '')::uuid, $5, $6::jsonb, '{}'::jsonb, $7, $8)
-			`, schema.Table.ID, existing.ID, batchID, runUUID, nextVer, beforeJSON, revActorType, actor.ID); err != nil {
-				return BulkRecordsResult{}, mapPGError(err)
+		} else {
+			filteredDeleteIDs := in.RecordIDs
+			if visibleOSPSet != nil {
+				filteredDeleteIDs = make([]string, 0, len(in.RecordIDs))
+				for _, rid := range in.RecordIDs {
+					rid = strings.TrimSpace(rid)
+					if rid != "" {
+						if _, ok := visibleOSPSet[rid]; ok {
+							filteredDeleteIDs = append(filteredDeleteIDs, rid)
+						}
+					}
+				}
 			}
-
-			res.Deleted++
-			res.Affected++
-			res.RecordIDs = append(res.RecordIDs, existing.ID)
-			touchedIDs = append(touchedIDs, existing.ID)
-			deletedRecs = append(deletedRecs, existing)
+			deletedIDs, delRecs, err := bulkSoftDeleteRecordsTx(ctx, tx, schema, actor, batchID, filteredDeleteIDs)
+			if err != nil {
+				return BulkRecordsResult{}, err
+			}
+			res.Deleted = len(deletedIDs)
+			res.Affected = len(deletedIDs)
+			res.RecordIDs = append(res.RecordIDs, deletedIDs...)
+			touchedIDs = append(touchedIDs, deletedIDs...)
+			deletedRecs = append(deletedRecs, delRecs...)
 		}
 
 	case "duplicate":
 		if len(in.RecordIDs) == 0 {
 			return BulkRecordsResult{}, fmt.Errorf("%w: record_ids is required for bulk duplicate", ErrInvalid)
 		}
-		driver := s.driverFor(schema.Table)
-		for _, rid := range in.RecordIDs {
-			rid = strings.TrimSpace(rid)
-			if rid == "" {
-				continue
-			}
-			if visibleOSPSet != nil {
-				if _, ok := visibleOSPSet[rid]; !ok {
+		if isPhysical {
+			driver := s.driverFor(schema.Table)
+			for _, rid := range in.RecordIDs {
+				rid = strings.TrimSpace(rid)
+				if rid == "" {
 					continue
 				}
+				if visibleOSPSet != nil {
+					if _, ok := visibleOSPSet[rid]; !ok {
+						continue
+					}
+				}
+				existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return BulkRecordsResult{}, err
+				}
+				cloned := cloneMap(existing.Data)
+				for _, f := range schema.Fields {
+					if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
+						delete(cloned, f.FieldKey)
+					}
+				}
+				rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
+					Data:        cloned,
+					CellSources: cloneCellSources(existing.CellSources),
+					BatchID:     batchID,
+					SkipRecalc:  true,
+				})
+				if err != nil {
+					return BulkRecordsResult{}, err
+				}
+				res.Inserted++
+				res.Affected++
+				res.RecordIDs = append(res.RecordIDs, rec.ID)
+				res.Records = append(res.Records, rec)
+				recalcIDs = append(recalcIDs, rec.ID)
+				touchedIDs = append(touchedIDs, rec.ID)
 			}
-			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
-			if errors.Is(err, ErrNotFound) {
-				continue
+		} else {
+			reqIDs := make([]string, 0, len(in.RecordIDs))
+			for _, rid := range in.RecordIDs {
+				rid = strings.TrimSpace(rid)
+				if rid == "" {
+					continue
+				}
+				if visibleOSPSet != nil {
+					if _, ok := visibleOSPSet[rid]; !ok {
+						continue
+					}
+				}
+				if _, err := uuid.Parse(rid); err != nil {
+					return BulkRecordsResult{}, fmt.Errorf("%w: invalid record_id %q", ErrInvalid, rid)
+				}
+				reqIDs = append(reqIDs, rid)
 			}
-			if err != nil {
-				return BulkRecordsResult{}, err
-			}
-			cloned := cloneMap(existing.Data)
-			for _, f := range schema.Fields {
-				if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
-					delete(cloned, f.FieldKey)
+			if len(reqIDs) > 0 {
+				srcRows, err := tx.Query(ctx, `
+					SELECT id::text, table_id::text, space_id::text, auto_number, data, computed,
+					       cell_sources, recalc_status, data_version, locked,
+					       created_by::text, updated_by::text, updated_by_type,
+					       created_at, updated_at, deleted_at
+					FROM table_records
+					WHERE table_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+				`, schema.Table.ID, reqIDs)
+				if err != nil {
+					return BulkRecordsResult{}, err
+				}
+				srcByID := make(map[string]Record, len(reqIDs))
+				for srcRows.Next() {
+					rec, err := scanRecord(srcRows)
+					if err != nil {
+						srcRows.Close()
+						return BulkRecordsResult{}, err
+					}
+					srcByID[rec.ID] = rec
+				}
+				if err := srcRows.Err(); err != nil {
+					srcRows.Close()
+					return BulkRecordsResult{}, err
+				}
+				srcRows.Close()
+
+				inserts := make([]bulkInsertSpec, 0, len(reqIDs))
+				for _, rid := range reqIDs {
+					existing, ok := srcByID[rid]
+					if !ok {
+						continue
+					}
+					cloned := cloneMap(existing.Data)
+					for _, f := range schema.Fields {
+						if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
+							delete(cloned, f.FieldKey)
+						}
+					}
+					inserts = append(inserts, bulkInsertSpec{
+						Data:        cloned,
+						CellSources: cloneCellSources(existing.CellSources),
+					})
+				}
+				created, err := s.bulkInsertRecordsTx(ctx, tx, schema, actor, batchID, inserts)
+				if err != nil {
+					return BulkRecordsResult{}, err
+				}
+				for _, rec := range created {
+					res.Inserted++
+					res.Affected++
+					res.RecordIDs = append(res.RecordIDs, rec.ID)
+					res.Records = append(res.Records, rec)
+					recalcIDs = append(recalcIDs, rec.ID)
+					touchedIDs = append(touchedIDs, rec.ID)
 				}
 			}
-			rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
-				Data:        cloned,
-				CellSources: cloneCellSources(existing.CellSources),
-				BatchID:     batchID,
-				SkipRecalc:  true,
-			})
-			if err != nil {
-				return BulkRecordsResult{}, err
-			}
-			res.Inserted++
-			res.Affected++
-			res.RecordIDs = append(res.RecordIDs, rec.ID)
-			res.Records = append(res.Records, rec)
-			recalcIDs = append(recalcIDs, rec.ID)
-			touchedIDs = append(touchedIDs, rec.ID)
 		}
 	}
 

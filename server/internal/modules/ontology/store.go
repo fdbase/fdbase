@@ -357,10 +357,12 @@ func (s *Service) UpsertSchema(
 	rec.CreatedBy = createdByStr
 
 	// Synchronously publish freshly AOT-compiled schema to local LRU cache and notify HA replicas.
+	compiled := CompileOntologyRecord(&rec, int64(len(baseJSON)+len(ovJSON)+len(effJSON)))
 	if s.schemaCache != nil {
-		compiled := CompileOntologyRecord(&rec, int64(len(baseJSON)+len(ovJSON)+len(effJSON)))
 		s.schemaCache.PutAndBroadcast(spaceID, rec.Namespace, compiled)
 	}
+	// Best-effort provision partial B-Tree expression indexes for OSP/Join/PK properties on native_table.
+	s.ensureSchemaBackingIndexes(ctx, spaceID, compiled)
 
 	// Synchronize Ontology-as-MCP dynamic tools in Cordis child Scope.
 	s.syncNamespaceTools(spaceID, spaceSlug, &rec.Effective)
@@ -591,13 +593,16 @@ func (s *Service) GetSchema(ctx context.Context, spaceID, namespace string) (*On
 // getCompiledSchema returns the immutable AOT-compiled ontology for (spaceID, namespace)
 // from the bounded LRU cache, hydrating and compiling from PostgreSQL on cache miss.
 func (s *Service) getCompiledSchema(ctx context.Context, spaceID, namespace string) (*CompiledOntology, error) {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return nil, ErrDatabaseRequired
 	}
 	if s.schemaCache != nil {
 		if cached, ok := s.schemaCache.Get(spaceID, namespace); ok && cached != nil {
 			return cached, nil
 		}
+	}
+	if s.pool == nil {
+		return nil, ErrDatabaseRequired
 	}
 	var (
 		rec        OntologyRecord

@@ -631,4 +631,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		return &ActionExecutionOutput{Body: *rec}, nil
 	})
+
+	h.registerAIPRoutes(api)
 }

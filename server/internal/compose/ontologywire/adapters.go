@@ -288,7 +288,7 @@ func (a *TablesAdapter) QueryTablePage(ctx context.Context, spaceID, tableSlug s
 		Offset:           max(0, req.Offset),
 		Sorts:            sorts,
 		CanViewSensitive: a.canViewSensitive(ctx),
-		SkipTotal:        false,
+		SkipTotal:        req.SkipTotal,
 		ExtraWhereSQL:    extraSQL,
 		ExtraWhereArgs:   extraArgs,
 	})
