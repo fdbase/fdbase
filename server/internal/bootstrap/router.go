@@ -390,7 +390,14 @@ func buildExtensionsHandler(
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 		BlobStore: blobStore, BlobDataDir: blobDataDir,
 	}
+	if builtinCtrl, ok := extruntime.LookupOne(rt.CordisContainer, extruntime.CapBuiltinModuleController); ok && builtinCtrl != nil {
+		extHandler.BuiltinToggler = builtinPresetTogglerAdapter{ctrl: builtinCtrl}
+	}
 	if rt.CordisContainer != nil {
+		extHandler.OnUIManifestChanged = func(ctx context.Context, reason string, slugs []string) {
+			enabled := !strings.Contains(strings.ToLower(reason), "uninstall") && !strings.Contains(strings.ToLower(reason), "disable")
+			rt.CordisContainer.NotifyUIManifestChanged(ctx, strings.Join(slugs, ","), enabled, reason)
+		}
 		rt.CordisContainer.RootScope().Defer(func(context.Context) error { return extHandler.Close() })
 	}
 	return extHandler
