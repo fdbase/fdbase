@@ -10,6 +10,7 @@
 #   --profile office-preview Stateless Gotenberg 9 (MIT) LibreOffice preview sidecar
 #   --profile office-wopi    Collabora Online (MPL-2.0) WOPI engine (or ONLYOFFICE >= 10.0.0)
 #   --profile ext-dify       Hardened UID 10002 Dify .difypkg plugin runtime sidecar (Apache-2.0)
+#   --profile ext-js         Hardened UID 10002 Node 22 JS Connectors sidecar (Activepieces MIT + n8n MIT shim)
 #   --profile observability  Prometheus scraping fdbased /metrics
 #   --profile ha             2-node stateless fdbase-a + fdbase-b + Caddy sticky-cookie LB
 #
@@ -416,6 +417,49 @@ services:
       start_period: 15s
 
   # ----------------------------------------------------------------------------
+  # Optional Profile: --profile ext-js
+  # Hardened UID 10002 Node 22 JS Connectors sidecar (Activepieces MIT + n8n community MIT
+  # clean-room shim, Apache-2.0, zero DB/Redis). Outbound HTTP(S) forced via netsec proxy.
+  # ----------------------------------------------------------------------------
+  fdbase-js-connectors:
+    image: ${FDBASE_JS_CONNECTORS_IMAGE:-ghcr.io/fdbase/ext-js-connectors:latest}
+    profiles: ["ext-js"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    volumes:
+      - fdbase_js_connectors:/var/lib/fdbase-js-connectors
+    environment:
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_JS_CONNECTORS_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_JS_CONNECTORS_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_JS_CONNECTORS_PLUGIN_TOKEN:-}
+      FDBASE_JS_DATA_DIR: ${FDBASE_JS_DATA_DIR:-/var/lib/fdbase-js-connectors}
+      FDBASE_JS_HTTP_LISTEN: ${FDBASE_JS_HTTP_LISTEN:-0.0.0.0:8092}
+      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-}
+    networks:
+      - fdbase-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ----------------------------------------------------------------------------
   # Optional Profile: --profile observability
   # Prometheus scraping fdbased /metrics.
   # ----------------------------------------------------------------------------
@@ -635,6 +679,7 @@ volumes:
   fdbase_rustfs:
   fdbase_data:
   fdbase_dify_plugins:
+  fdbase_js_connectors:
   fdbase_prometheus:
   fdbase_caddy_data:
   fdbase_caddy_config:

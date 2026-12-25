@@ -169,9 +169,102 @@ export interface DifyImportResponse {
     schema_version?: number;
     graph?: WorkflowGraph | null;
     steps?: WorkflowStep[];
+    published_as_tool?: boolean;
+    tool_schema?: Record<string, unknown>;
     enabled: boolean;
     webhook_token?: string;
   } | null;
+}
+
+export interface N8nMissingCredential {
+  node_id?: string;
+  node_name?: string;
+  provider?: string;
+  credential_type?: string;
+  credential_name?: string;
+  kind?: string;
+  reason?: string;
+}
+
+export interface N8nUnsupportedNode {
+  node_id?: string;
+  node_name?: string;
+  n8n_type?: string;
+  node_type?: string;
+  type?: string;
+  suggestion?: string;
+  reason?: string;
+  is_langchain?: boolean;
+}
+
+export interface N8nImportResult {
+  workflow_name: string;
+  description: string;
+  trigger_type: WorkflowTriggerType;
+  trigger_config: Record<string, unknown>;
+  graph: WorkflowGraph;
+  mapped_nodes: number;
+  total_nodes: number;
+  coverage_percent?: number;
+  missing_credentials: Array<N8nMissingCredential | string>;
+  unsupported_nodes: Array<N8nUnsupportedNode | string>;
+  warnings: string[];
+}
+
+export interface N8nImportRequest {
+  json: string;
+  name?: string;
+  description?: string;
+  dry_run?: boolean;
+  enabled?: boolean;
+}
+
+export interface N8nImportResponse {
+  dry_run: boolean;
+  result: N8nImportResult;
+  workflow?: DifyImportResponse["workflow"];
+}
+
+export interface OpenAPISecurityScheme {
+  name: string;
+  type: string;
+  scheme?: string;
+  in?: string;
+  header_name?: string;
+  bearer_format?: string;
+}
+
+export interface OpenAPIToolSpec {
+  operation_id: string;
+  tool_name: string;
+  method: string;
+  path_template: string;
+  base_url: string;
+  summary?: string;
+  description?: string;
+  input_schema?: Record<string, unknown>;
+  security_schemes?: OpenAPISecurityScheme[];
+  path_params?: string[];
+  query_params?: string[];
+  header_params?: string[];
+  has_request_body?: boolean;
+}
+
+export interface OpenAPIConnectorPreview {
+  openapi_version?: string;
+  title?: string;
+  version?: string;
+  description?: string;
+  base_url?: string;
+  slug_prefix?: string;
+  security_schemes?: OpenAPISecurityScheme[];
+  operations: OpenAPIToolSpec[];
+  warnings?: string[];
+}
+
+export interface OpenAPIPreviewRequest {
+  spec: string;
+  slug_prefix?: string;
 }
 
 // =============================================================================
@@ -810,6 +903,26 @@ export const apiWorkflowsStudio = {
   importDifyWorkflow: (spaceSlug: string, body: DifyImportRequest) =>
     requestJSON<DifyImportResponse>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/import/dify`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // --- n8n Workflow JSON Import ---
+  importN8nWorkflow: (spaceSlug: string, body: N8nImportRequest) =>
+    requestJSON<N8nImportResponse>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/import/n8n`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // --- Declarative OpenAPI 3.x Tool Preview ---
+  previewOpenAPISpec: (spaceSlug: string, body: OpenAPIPreviewRequest) =>
+    requestJSON<OpenAPIConnectorPreview>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/openapi/preview`,
       {
         method: "POST",
         body: JSON.stringify(body),
