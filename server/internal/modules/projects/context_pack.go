@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/textutil"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -22,13 +23,19 @@ import (
 // and query (for example from KB hybrid search, git-kb, tables, or meetings).
 type EvidenceFetcher func(ctx context.Context, project *Project, links []ProjectLink, query string) ([]ContextItem, error)
 
+// DefaultWorkItemInterface is the default industry-neutral Ontology Interface name queried
+// in Context Pack Section 7 ("tasks") when an OntologyInterfaceQuerier is injected.
+const DefaultWorkItemInterface = "work_item"
+
 // AssembleInput configures Context Pack IR assembly for a project.
 type AssembleInput struct {
-	ProjectID       string          `json:"project_id"`
-	Query           string          `json:"query,omitempty"`
-	BudgetTokens    int             `json:"budget_tokens,omitempty"`
-	L1Invariants    []string        `json:"l1_invariants,omitempty"`
-	EvidenceFetcher EvidenceFetcher `json:"-"`
+	ProjectID         string           `json:"project_id"`
+	Query             string           `json:"query,omitempty"`
+	BudgetTokens      int              `json:"budget_tokens,omitempty"`
+	L1Invariants      []string         `json:"l1_invariants,omitempty"`
+	WorkItemInterface string           `json:"work_item_interface,omitempty"`
+	Principal         extsdk.Principal `json:"-"`
+	EvidenceFetcher   EvidenceFetcher  `json:"-"`
 }
 
 // ContextItem is a single cited, authority- and freshness-tagged entry inside a ContextSection.
@@ -376,6 +383,26 @@ func (s *Service) AssembleContextPack(ctx context.Context, in AssembleInput) (*C
 	}
 	sectionMap[SectionTasks].Items = append(sectionMap[SectionTasks].Items, approvalItems...)
 
+	// Dynamically aggregate polymorphic linked work items via injected generic OntologyInterfaceQuerier
+	// (gracefully degrades to empty when no querier or matching interface schema is active).
+	workItemPrincipal := in.Principal
+	if strings.TrimSpace(workItemPrincipal.UserID) == "" {
+		if ctxPrincipal, ok := extsdk.PrincipalFromContext(ctx); ok {
+			workItemPrincipal = ctxPrincipal
+		}
+	}
+	if strings.TrimSpace(workItemPrincipal.OrgID) == "" {
+		workItemPrincipal.OrgID = project.OrgID
+	}
+	if strings.TrimSpace(workItemPrincipal.Role) == "" {
+		workItemPrincipal.Role = extsdk.RoleMember
+	}
+	if strings.TrimSpace(workItemPrincipal.SpaceSlug) == "" {
+		workItemPrincipal.SpaceSlug = project.SpaceSlug
+	}
+	workItemItems := s.loadProjectInterfaceWorkItems(ctx, project, workItemPrincipal, in.WorkItemInterface, sourceRevisions)
+	sectionMap[SectionTasks].Items = append(sectionMap[SectionTasks].Items, workItemItems...)
+
 	// Sort each section's items deterministically so PackHash is reproducible.
 	for i := range sections {
 		sortContextItemsDeterministic(sections[i].Items)
@@ -708,6 +735,114 @@ func (s *Service) loadProjectApprovals(
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+func (s *Service) loadProjectInterfaceWorkItems(
+	ctx context.Context,
+	project *Project,
+	principal extsdk.Principal,
+	ifaceName string,
+	sourceRevisions map[string]string,
+) []ContextItem {
+	querier := s.resolveOntologyInterfaceQuerier()
+	if querier == nil || project == nil {
+		return nil
+	}
+	iface := strings.TrimSpace(ifaceName)
+	if iface == "" {
+		iface = DefaultWorkItemInterface
+	}
+	projURI := projectResourceURI(project.SpaceSlug, project.ID)
+	rawItems, err := querier.QueryInterface(ctx, project.SpaceID, project.SpaceSlug, principal, contracts.OntologyInterfaceQuery{
+		Interface: iface,
+		Filters: []contracts.OntologyInterfaceFilter{
+			{Property: "context_project_uri", Op: "eq", Value: projURI},
+		},
+		Limit: 20,
+	})
+	if err != nil || len(rawItems) == 0 {
+		return nil
+	}
+
+	items := make([]ContextItem, 0, len(rawItems))
+	for _, wi := range rawItems {
+		citation := strings.TrimSpace(wi.URI)
+		if citation == "" {
+			citation = fmt.Sprintf("fdb://%s/ontology/%s/%s:%s", project.SpaceSlug, wi.ObjectType, wi.Namespace, wi.ID)
+		}
+		itemKey := strings.TrimSpace(fmt.Sprint(wi.Properties["item_key"]))
+		if itemKey == "<nil>" {
+			itemKey = ""
+		}
+		title := strings.TrimSpace(wi.Title)
+		if title == "" {
+			if rawT, ok := wi.Properties["title"]; ok && rawT != nil {
+				title = strings.TrimSpace(fmt.Sprint(rawT))
+			}
+		}
+		if title == "" {
+			title = wi.ID
+		}
+		if itemKey != "" && !strings.HasPrefix(title, itemKey) {
+			title = itemKey + " " + title
+		}
+
+		var parts []string
+		for _, field := range []struct {
+			key   string
+			label string
+		}{
+			{"status_category", "status"},
+			{"priority", "priority"},
+			{"due_date", "due"},
+			{"assignee_id", "assignee"},
+			{"source_system", "source"},
+		} {
+			if val, ok := wi.Properties[field.key]; ok && val != nil {
+				str := strings.TrimSpace(fmt.Sprint(val))
+				if str != "" && str != "<nil>" {
+					parts = append(parts, field.label+"="+str)
+				}
+			}
+		}
+		content := strings.Join(parts, " | ")
+		if content == "" {
+			content = title
+		}
+
+		rev := wi.Namespace + ":" + wi.ObjectType
+		if etag, ok := wi.Properties["source_etag"]; ok && etag != nil && strings.TrimSpace(fmt.Sprint(etag)) != "" {
+			rev += ":" + strings.TrimSpace(fmt.Sprint(etag))
+		} else if wi.UpdatedAt != nil && !wi.UpdatedAt.IsZero() {
+			rev += ":" + wi.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
+		} else {
+			rev += ":" + wi.ID
+		}
+		sourceRevisions[citation] = rev
+
+		statusCat := strings.ToLower(strings.TrimSpace(fmt.Sprint(wi.Properties["status_category"])))
+		prio := strings.ToUpper(strings.TrimSpace(fmt.Sprint(wi.Properties["priority"])))
+		pinned := statusCat == "blocked" || prio == "P0"
+
+		kind := "work_item"
+		if strings.TrimSpace(wi.ObjectType) != "" {
+			kind = "work_item:" + strings.TrimSpace(wi.ObjectType)
+		}
+		item := ContextItem{
+			ID:        wi.ID,
+			Kind:      kind,
+			Title:     title,
+			Content:   content,
+			Citation:  citation,
+			Authority: AuthorityHuman,
+			Freshness: FreshnessFresh,
+			SourceRev: rev,
+			Pinned:    pinned,
+		}
+		item.Tokens = estimateItemTokens(item)
+		items = append(items, item)
+	}
+	return items
 }
 
 func normalizeContextItem(item ContextItem, spaceSlug string) ContextItem {

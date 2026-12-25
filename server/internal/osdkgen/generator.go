@@ -124,16 +124,20 @@ func Generate(schema *extsdk.OntologySchema, lang Language, outDir string, opts 
 }
 
 type normalizedSchema struct {
-	Namespace      string
-	Description    string
-	ObjectTypes    []extsdk.ObjectTypeDef
-	LinkTypes      []extsdk.LinkTypeDef
-	ActionTypes    []extsdk.ActionTypeDef
-	LinksByFromObj map[string][]extsdk.LinkTypeDef
+	Namespace          string
+	Description        string
+	Interfaces         []extsdk.InterfaceDef
+	InterfacePropDefs  map[string]map[string]extsdk.PropertyDef
+	ObjectTypeNames    map[string]bool
+	ObjectTypes        []extsdk.ObjectTypeDef
+	LinkTypes          []extsdk.LinkTypeDef
+	ActionTypes        []extsdk.ActionTypeDef
+	LinksByFromObj     map[string][]extsdk.LinkTypeDef
 }
 
 func normalizeSchemaForCodegen(s *extsdk.OntologySchema) *normalizedSchema {
 	objs := make([]extsdk.ObjectTypeDef, len(s.ObjectTypes))
+	objTypeNames := make(map[string]bool, len(s.ObjectTypes))
 	for i, o := range s.ObjectTypes {
 		cp := o
 		cp.Properties = append([]extsdk.PropertyDef(nil), o.Properties...)
@@ -141,8 +145,28 @@ func normalizeSchemaForCodegen(s *extsdk.OntologySchema) *normalizedSchema {
 			return cp.Properties[a].Key < cp.Properties[b].Key
 		})
 		objs[i] = cp
+		objTypeNames[toPascalCase(o.ID)] = true
 	}
 	sort.Slice(objs, func(i, j int) bool { return objs[i].ID < objs[j].ID })
+
+	ifaces := make([]extsdk.InterfaceDef, len(s.Interfaces))
+	for i, iface := range s.Interfaces {
+		cp := iface
+		cp.Properties = append([]string(nil), iface.Properties...)
+		sort.Strings(cp.Properties)
+		ifaces[i] = cp
+	}
+	sort.Slice(ifaces, func(i, j int) bool { return ifaces[i].ID < ifaces[j].ID })
+
+	ifacePropDefs := make(map[string]map[string]extsdk.PropertyDef, len(ifaces))
+	for _, iface := range ifaces {
+		propDefs := make(map[string]extsdk.PropertyDef, len(iface.Properties))
+		for _, pKey := range iface.Properties {
+			inferred := inferInterfacePropertyDef(iface.ID, pKey, objs)
+			propDefs[pKey] = inferred
+		}
+		ifacePropDefs[iface.ID] = propDefs
+	}
 
 	links := append([]extsdk.LinkTypeDef(nil), s.LinkTypes...)
 	sort.Slice(links, func(i, j int) bool { return links[i].ID < links[j].ID })
@@ -168,13 +192,74 @@ func normalizeSchemaForCodegen(s *extsdk.OntologySchema) *normalizedSchema {
 	sort.Slice(acts, func(i, j int) bool { return acts[i].ID < acts[j].ID })
 
 	return &normalizedSchema{
-		Namespace:      s.Namespace,
-		Description:    s.Description,
-		ObjectTypes:    objs,
-		LinkTypes:      links,
-		ActionTypes:    acts,
-		LinksByFromObj: linksByFrom,
+		Namespace:         s.Namespace,
+		Description:       s.Description,
+		Interfaces:        ifaces,
+		InterfacePropDefs: ifacePropDefs,
+		ObjectTypeNames:   objTypeNames,
+		ObjectTypes:       objs,
+		LinkTypes:         links,
+		ActionTypes:       acts,
+		LinksByFromObj:    linksByFrom,
 	}
+}
+
+func inferInterfacePropertyDef(ifaceID, ifaceProp string, objs []extsdk.ObjectTypeDef) extsdk.PropertyDef {
+	out := extsdk.PropertyDef{Key: ifaceProp, Type: extsdk.PropTypeText}
+	var (
+		matchedType extsdk.PropertyType
+		seenAny     bool
+		mixed       bool
+	)
+	for _, obj := range objs {
+		implements := false
+		for _, impl := range obj.Implements {
+			if impl == ifaceID {
+				implements = true
+				break
+			}
+		}
+		if !implements {
+			continue
+		}
+		mappedKey := ifaceProp
+		if obj.InterfaceMappings != nil {
+			if m, ok := obj.InterfaceMappings[ifaceID]; ok {
+				if mk, exists := m[ifaceProp]; exists && strings.TrimSpace(mk) != "" {
+					mappedKey = mk
+				}
+			}
+		}
+		for _, prop := range obj.Properties {
+			if prop.Key != mappedKey {
+				continue
+			}
+			if !seenAny {
+				matchedType = prop.Type
+				seenAny = true
+			} else if matchedType != prop.Type {
+				mixed = true
+			}
+			if prop.Sensitivity == extsdk.SensitivityConfidential || prop.Sensitivity == extsdk.SensitivityRestricted {
+				out.Sensitivity = prop.Sensitivity
+			}
+			break
+		}
+	}
+	if seenAny && !mixed {
+		out.Type = matchedType
+	} else if mixed {
+		out.Type = extsdk.PropTypeJSON
+	}
+	return out
+}
+
+func interfaceTypeName(s *normalizedSchema, ifaceID string) string {
+	base := toPascalCase(ifaceID)
+	if s != nil && s.ObjectTypeNames[base] {
+		return base + "Interface"
+	}
+	return base
 }
 
 func toPascalCase(ident string) string {

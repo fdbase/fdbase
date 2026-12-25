@@ -199,6 +199,34 @@ type QueryObjectsResult struct {
 	Aggregations map[string]any   `json:"aggregations,omitempty"`
 }
 
+// QueryInterfaceInput configures a polymorphic semantic query across all ObjectTypes
+// implementing a declared Ontology Interface (spanning native_table, vfs_asset,
+// external_projection, and wire_provider backing sources).
+// When Namespace is empty, QueryInterface discovers all active namespaces in the space
+// declaring Interface and returns an empty result if none exist.
+type QueryInterfaceInput struct {
+	Namespace  string          `json:"namespace,omitempty"`
+	Interface  string          `json:"interface"`
+	Filters    []FilterClause  `json:"filters,omitempty"`
+	Sort       []SortSpec      `json:"sort,omitempty"`
+	Aggregates []AggregateSpec `json:"aggregates,omitempty"`
+	Limit      int             `json:"limit,omitempty"`
+	Offset     int             `json:"offset,omitempty"`
+}
+
+// QueryInterfaceResult returns polymorphic OSP-filtered, PSP-masked ObjectInstances
+// projected onto the Interface's canonical property contract with unified sorting and pagination.
+type QueryInterfaceResult struct {
+	Namespace     string            `json:"namespace,omitempty"`
+	Interface     string            `json:"interface"`
+	ObjectTypes   []string          `json:"object_types"`
+	Items         []ObjectInstance  `json:"items"`
+	Total         int               `json:"total"`
+	HasMore       bool              `json:"has_more"`
+	Aggregations  map[string]any    `json:"aggregations,omitempty"`
+	PartialErrors map[string]string `json:"partial_errors,omitempty"`
+}
+
 // TraverseLinksInput configures 1-hop or multi-hop typed LinkType traversal.
 type TraverseLinksInput struct {
 	Namespace string   `json:"namespace"`

@@ -36,6 +36,11 @@ type HubOptions struct {
 	OnHealth func(slug string, peer *Peer, status extsdk.HealthStatus)
 	// OnDisconnect is invoked when a registered plugin peer disconnects.
 	OnDisconnect func(slug string, peer *Peer)
+	// EventPublisher optionally receives validated plugin -> host `event.publish` domain events
+	// in addition to (or when unbound from) the Cordis Container EventBus.
+	EventPublisher func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
+	// ApprovalCreator creates persistent L1 `core/approvals` requests for plugin -> host `approval.create`.
+	ApprovalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 }
 
 // Hub is the single unified out-of-process plugin hub supporting both Reverse WS
@@ -46,27 +51,33 @@ type Hub struct {
 	onHealth     func(slug string, peer *Peer, status extsdk.HealthStatus)
 	onDisconnect func(slug string, peer *Peer)
 
-	regMu      sync.Mutex
-	mu         sync.RWMutex
-	peers      map[string]*Peer // pluginSlug -> active Peer
-	allPeers   map[*Peer]struct{}
-	peerMeta   map[*Peer]*RegisterParams
-	lastHealth map[string]extsdk.HealthStatus
-	binding    *runtimeBinding
-	closed     bool
+	regMu           sync.Mutex
+	mu              sync.RWMutex
+	peers           map[string]*Peer // pluginSlug -> active Peer
+	allPeers        map[*Peer]struct{}
+	peerMeta        map[*Peer]*RegisterParams
+	lastHealth      map[string]extsdk.HealthStatus
+	approvalOwners  map[string]string // approvalID -> originating pluginSlug
+	eventPublisher  func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
+	approvalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
+	binding         *runtimeBinding
+	closed          bool
 }
 
 // NewHub creates a unified wire v2 Hub.
 func NewHub(opts HubOptions) *Hub {
 	return &Hub{
-		handler:      opts.Handler,
-		onConnect:    opts.OnConnect,
-		onHealth:     opts.OnHealth,
-		onDisconnect: opts.OnDisconnect,
-		peers:        make(map[string]*Peer),
-		allPeers:     make(map[*Peer]struct{}),
-		peerMeta:     make(map[*Peer]*RegisterParams),
-		lastHealth:   make(map[string]extsdk.HealthStatus),
+		handler:         opts.Handler,
+		onConnect:       opts.OnConnect,
+		onHealth:        opts.OnHealth,
+		onDisconnect:    opts.OnDisconnect,
+		peers:           make(map[string]*Peer),
+		allPeers:        make(map[*Peer]struct{}),
+		peerMeta:        make(map[*Peer]*RegisterParams),
+		lastHealth:      make(map[string]extsdk.HealthStatus),
+		approvalOwners:  make(map[string]string),
+		eventPublisher:  opts.EventPublisher,
+		approvalCreator: opts.ApprovalCreator,
 	}
 }
 
@@ -86,6 +97,12 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 		}
 		if norm == MethodPluginHealth {
 			return h.handleHealthReport(peerRef, params)
+		}
+		if norm == MethodEventPublish {
+			return h.handleEventPublish(ctx, peerRef, params)
+		}
+		if norm == MethodApprovalCreate {
+			return h.handleApprovalCreate(ctx, peerRef, params)
 		}
 		if userHandler != nil {
 			return userHandler(ctx, method, params, attachments)
@@ -469,6 +486,7 @@ func (h *Hub) Close() error {
 	h.allPeers = make(map[*Peer]struct{})
 	h.peerMeta = make(map[*Peer]*RegisterParams)
 	h.lastHealth = make(map[string]extsdk.HealthStatus)
+	h.approvalOwners = make(map[string]string)
 	binding := h.binding
 	h.mu.Unlock()
 

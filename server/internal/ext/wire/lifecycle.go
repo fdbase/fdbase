@@ -34,6 +34,10 @@ type BindOptions struct {
 	// /api/v1/ext/routes/<slug> requests before forwarding via http.invoke. When nil or returning
 	// ok=false, the proxy falls back to extsdk.PrincipalFromContext(r.Context()).
 	PrincipalResolver func(r *http.Request) (extsdk.Principal, bool)
+	// EventPublisher optionally receives validated plugin -> host `event.publish` domain events.
+	EventPublisher func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
+	// ApprovalCreator creates persistent L1 `core/approvals` requests for plugin -> host `approval.create`.
+	ApprovalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 }
 
 type runtimeBinding struct {
@@ -43,6 +47,7 @@ type runtimeBinding struct {
 	onMount           func(slug string, scope *extruntime.Scope, params *RegisterParams)
 	onUnmount         func(slug string)
 	principalResolver func(r *http.Request) (extsdk.Principal, bool)
+	hookScope         *extruntime.Scope
 
 	mu     sync.Mutex
 	scopes map[*Peer]*peerScopeEntry
@@ -76,9 +81,25 @@ func (h *Hub) BindRuntime(opts BindOptions) {
 		principalResolver: opts.PrincipalResolver,
 		scopes:            make(map[*Peer]*peerScopeEntry),
 	}
+	if opts.Container != nil {
+		hookScope := opts.Container.RootScope().Fork(fmt.Sprintf("wire-hub-hooks:%p", h), extsdk.ScopeLevelHost)
+		hookScope.RegisterApprovalHook(h)
+		hookScope.RegisterSpaceDeleteHook(h)
+		b.hookScope = hookScope
+	}
 	h.mu.Lock()
+	prevBinding := h.binding
 	h.binding = b
+	if opts.EventPublisher != nil {
+		h.eventPublisher = opts.EventPublisher
+	}
+	if opts.ApprovalCreator != nil {
+		h.approvalCreator = opts.ApprovalCreator
+	}
 	h.mu.Unlock()
+	if prevBinding != nil && prevBinding.hookScope != nil {
+		_ = prevBinding.hookScope.Dispose(context.Background())
+	}
 }
 
 func isAllowedWireProvider(slug, provider string) bool {
@@ -342,6 +363,11 @@ func (b *runtimeBinding) closeAll() error {
 			if b.onUnmount != nil {
 				b.onUnmount(entry.slug)
 			}
+		}
+	}
+	if b.hookScope != nil {
+		if err := b.hookScope.Dispose(context.Background()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

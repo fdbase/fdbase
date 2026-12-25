@@ -3,6 +3,9 @@ package contracts
 import (
 	"context"
 	"encoding/json"
+	"time"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // ProjectSessionSummary holds a minimal read-only conversation summary entry
@@ -61,4 +64,40 @@ type ProjectApprovalBridge interface {
 	// ListPendingProjectApprovals returns up to `limit` pending approval requests in `spaceID`
 	// matching either `payload->>'project_id' = projectID` or `conversation_id IN (conversationIDs)`.
 	ListPendingProjectApprovals(ctx context.Context, spaceID, projectID string, conversationIDs []string, limit int) ([]ProjectPendingApproval, error)
+}
+
+// OntologyInterfaceFilter is a single industry-neutral filter clause for polymorphic Interface queries.
+type OntologyInterfaceFilter struct {
+	Property string
+	Op       string
+	Value    any
+}
+
+// OntologyInterfaceQuery configures a polymorphic query over an Ontology Interface.
+// When Namespace is empty, the host discovers all active namespaces in the space declaring Interface.
+type OntologyInterfaceQuery struct {
+	Namespace string
+	Interface string
+	Filters   []OntologyInterfaceFilter
+	Limit     int
+}
+
+// OntologyInterfaceItem is one OSP-filtered, PSP-masked entity projected onto an Ontology Interface.
+type OntologyInterfaceItem struct {
+	URI         string
+	OntologyURI string
+	Namespace   string
+	ObjectType  string
+	ID          string
+	Title       string
+	BackingKind string
+	Properties  map[string]any
+	UpdatedAt   *time.Time
+}
+
+// OntologyInterfaceQuerier is the industry-neutral Layer 2 SPI contract allowing L3 modules
+// (such as mod-projects Context Pack assembly) to polymorphically query Ontology Interfaces
+// without importing `internal/modules/ontology` or hardcoding any external plugin/domain.
+type OntologyInterfaceQuerier interface {
+	QueryInterface(ctx context.Context, spaceID, spaceSlug string, principal extsdk.Principal, query OntologyInterfaceQuery) ([]OntologyInterfaceItem, error)
 }

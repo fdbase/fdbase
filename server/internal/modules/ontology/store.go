@@ -29,6 +29,7 @@ type ServiceConfig struct {
 	ExternalProjection ExternalProjectionBackend
 	CollabLinks        CollabLinkBackend
 	WireActions        WireActionExecutor
+	WireObjects        WireObjectBackend
 	Approvals          ApprovalBridge
 	Audit              AuditBridge
 	Spaces             SpaceResolver
@@ -49,6 +50,7 @@ type Service struct {
 	externalProjection ExternalProjectionBackend
 	collabLinks        CollabLinkBackend
 	wireActions        WireActionExecutor
+	wireObjects        WireObjectBackend
 	approvals          ApprovalBridge
 	audit              AuditBridge
 	spaces             SpaceResolver
@@ -74,6 +76,7 @@ func NewService(cfg ServiceConfig) *Service {
 		externalProjection: cfg.ExternalProjection,
 		collabLinks:        cfg.CollabLinks,
 		wireActions:        cfg.WireActions,
+		wireObjects:        cfg.WireObjects,
 		approvals:          cfg.Approvals,
 		audit:              cfg.Audit,
 		spaces:             cfg.Spaces,
@@ -123,6 +126,19 @@ func (s *Service) SetWireActionExecutor(w WireActionExecutor) {
 	s.mu.Lock()
 	s.wireActions = w
 	s.mu.Unlock()
+}
+
+// SetWireObjectBackend binds/unbinds the ext/wire v2 `wire_provider` object backend.
+func (s *Service) SetWireObjectBackend(b WireObjectBackend) {
+	s.mu.Lock()
+	s.wireObjects = b
+	s.mu.Unlock()
+}
+
+func (s *Service) getWireObjectBackend() WireObjectBackend {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.wireObjects
 }
 
 // SetApprovalBridge binds/unbinds the L1 core/approvals bridge.

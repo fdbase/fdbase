@@ -19,6 +19,10 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
+// CapOntologyInterfaceQuerier is the Cordis Token[T] injecting a generic polymorphic
+// Ontology Interface querier into mod-projects with zero cross-module Go imports.
+var CapOntologyInterfaceQuerier = extruntime.CapOntologyInterfaceQuerier
+
 // Service implements project CRUD, space_grants ∩ project_members access control,
 // loosely-coupled fdb:///https:// links, propose->approve->supersede memory governance,
 // source-change auto-stale marking, and deterministic 7-section Context Pack assembly.
@@ -26,13 +30,14 @@ type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
 
-	chunkMu        sync.RWMutex
-	chunkIndex     contracts.ChunkIndexStore
-	chunkIndexSet  bool
-	vfsBridge      contracts.ProjectVFSBridge
-	convBridge     contracts.ProjectConversationBridge
-	approvalBridge contracts.ProjectApprovalBridge
-	resolvers      *extruntime.ResolverRegistry
+	chunkMu         sync.RWMutex
+	chunkIndex      contracts.ChunkIndexStore
+	chunkIndexSet   bool
+	vfsBridge       contracts.ProjectVFSBridge
+	convBridge      contracts.ProjectConversationBridge
+	approvalBridge  contracts.ProjectApprovalBridge
+	ontologyQuerier contracts.OntologyInterfaceQuerier
+	resolvers       *extruntime.ResolverRegistry
 }
 
 // NewService constructs a mod-projects Service backed by PG17 and an optional CloudEvents bus.
@@ -157,6 +162,44 @@ func (s *Service) resolveResolverRegistry() *extruntime.ResolverRegistry {
 	r := s.resolvers
 	s.chunkMu.RUnlock()
 	return r
+}
+
+// SetOntologyInterfaceQuerier attaches (or detaches when nil) a generic OntologyInterfaceQuerier
+// used by Context Pack Section 7 ("tasks") to aggregate linked polymorphic work items.
+func (s *Service) SetOntologyInterfaceQuerier(q contracts.OntologyInterfaceQuerier) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.ontologyQuerier = q
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveOntologyInterfaceQuerier() contracts.OntologyInterfaceQuerier {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	q := s.ontologyQuerier
+	s.chunkMu.RUnlock()
+	return q
+}
+
+// BindScope attaches Cordis runtime capabilities (ResolverRegistry and reactive
+// CapOntologyInterfaceQuerier DI) to s with automatic LIFO cleanup on scope disposal.
+func (s *Service) BindScope(sc *extruntime.Scope) {
+	if s == nil || sc == nil {
+		return
+	}
+	if c := sc.Container(); c != nil {
+		s.SetResolverRegistry(c.Resolvers())
+		sc.Defer(func(context.Context) error { s.SetResolverRegistry(nil); return nil })
+	}
+	extruntime.Inject(sc, CapOntologyInterfaceQuerier, func(child *extruntime.Scope, q contracts.OntologyInterfaceQuerier) error {
+		s.SetOntologyInterfaceQuerier(q)
+		child.Defer(func(context.Context) error { s.SetOntologyInterfaceQuerier(nil); return nil })
+		return nil
+	})
 }
 
 type resolvedSpace struct {

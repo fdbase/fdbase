@@ -2970,6 +2970,18 @@
           "pathGlob": {
             "type": "string"
           },
+          "plugin": {
+            "type": "string"
+          },
+          "pluginSlug": {
+            "type": "string"
+          },
+          "resourceKind": {
+            "type": "string"
+          },
+          "resourceType": {
+            "type": "string"
+          },
           "sourceTable": {
             "type": "string"
           },
