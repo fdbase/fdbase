@@ -3486,6 +3486,75 @@
         ],
         "type": "object"
       },
+      "BatchDecideProposalItem": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "proposal_id": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "BatchDecideProposalsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BatchDecideProposalsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BatchDecideProposalItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decision",
+          "succeeded",
+          "failed",
+          "results"
+        ],
+        "type": "object"
+      },
       "BatchDecideResult": {
         "additionalProperties": false,
         "properties": {
@@ -3524,6 +3593,54 @@
           "succeeded",
           "failed",
           "results"
+        ],
+        "type": "object"
+      },
+      "BatchDecideSpaceKBProposalsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BatchDecideSpaceKBProposalsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "approved",
+              "rejected",
+              "approve",
+              "reject"
+            ],
+            "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "proposal_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision"
         ],
         "type": "object"
       },
@@ -4719,6 +4836,48 @@
         ],
         "type": "object"
       },
+      "CaptureToKBRouteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CaptureToKBRouteInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "content": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "source_channel_id": {
+            "type": "string"
+          },
+          "source_message_ref": {
+            "type": "string"
+          },
+          "target_folder": {
+            "type": "string"
+          },
+          "target_rel_path": {
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "content"
+        ],
+        "type": "object"
+      },
       "CardAction": {
         "additionalProperties": false,
         "properties": {
@@ -5495,6 +5654,61 @@
           "body",
           "mentions",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "CommitWashRouteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CommitWashRouteInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cleaned_markdown": {
+            "type": "string"
+          },
+          "source_rel_path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "submit_as_proposal": {
+            "type": "boolean"
+          },
+          "summary_points": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table_plan": {
+            "$ref": "#/components/schemas/TableWashPlan"
+          },
+          "target_mode": {
+            "enum": [
+              "",
+              "markdown",
+              "table",
+              "summary_card"
+            ],
+            "type": "string"
+          },
+          "target_rel_path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_rel_path"
         ],
         "type": "object"
       },
@@ -8294,6 +8508,82 @@
         ],
         "type": "object"
       },
+      "CreateSpaceKBProposalInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateSpaceKBProposalInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_sha256": {
+            "type": "string"
+          },
+          "digest_batch_key": {
+            "type": "string"
+          },
+          "evidence_uris": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "gap_id": {
+            "type": "string"
+          },
+          "proposal_type": {
+            "enum": [
+              "",
+              "update_doc",
+              "create_doc",
+              "update_storefront",
+              "deprecate_doc",
+              "fill_gap",
+              "verify_renew"
+            ],
+            "type": "string"
+          },
+          "proposed_content": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "summary_points": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_rel_path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "trigger_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_rel_path",
+          "title",
+          "proposed_content"
+        ],
+        "type": "object"
+      },
       "CreateSpaceTableInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9636,6 +9926,72 @@
           "id",
           "status",
           "approval"
+        ],
+        "type": "object"
+      },
+      "DecideProposalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DecideProposalResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/KBProposal"
+          },
+          "published_version_no": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "proposal",
+          "applied",
+          "conflict"
+        ],
+        "type": "object"
+      },
+      "DecideSpaceKBProposalInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DecideSpaceKBProposalInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "approved",
+              "rejected",
+              "approve",
+              "reject"
+            ],
+            "type": "string"
+          },
+          "edited_content": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
         ],
         "type": "object"
       },
@@ -11487,6 +11843,40 @@
         ],
         "type": "object"
       },
+      "EvidenceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "type": "object"
+      },
       "ExecuteActionHTTPInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -13059,6 +13449,56 @@
         ],
         "type": "object"
       },
+      "GardenerScanResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/GardenerScanResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_proposals": {
+            "items": {
+              "$ref": "#/components/schemas/KBProposal"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "filtered_restricted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder_path": {
+            "type": "string"
+          },
+          "quarantined_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scanned_sources": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "folder_path",
+          "scanned_sources",
+          "filtered_restricted",
+          "created_proposals",
+          "quarantined_count"
+        ],
+        "type": "object"
+      },
       "GitIssueView": {
         "additionalProperties": false,
         "properties": {
@@ -13932,6 +14372,35 @@
           "heap_alloc_mb",
           "sys_mb",
           "num_gc"
+        ],
+        "type": "object"
+      },
+      "HealthSecurityAlert": {
+        "additionalProperties": false,
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_id",
+          "rel_path",
+          "name",
+          "reason",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -15581,6 +16050,166 @@
           "attempt",
           "max_attempts",
           "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "KBProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/KBProposal.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "applied_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "base_sha256": {
+            "type": "string"
+          },
+          "base_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "confidence_score": {
+            "format": "double",
+            "type": "number"
+          },
+          "conflict_reason": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_by_agent": {
+            "type": "string"
+          },
+          "digest_batch_key": {
+            "type": "string"
+          },
+          "evidence_uris": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "gap_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "origin_actor_id": {
+            "type": "string"
+          },
+          "proposal_type": {
+            "type": "string"
+          },
+          "proposed_content": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "security_alerts": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary_points": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_file_id": {
+            "type": "string"
+          },
+          "target_rel_path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trigger_event_id": {
+            "type": "string"
+          },
+          "trigger_source": {
+            "type": "string"
+          },
+          "unified_diff": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "space_slug",
+          "proposal_type",
+          "target_rel_path",
+          "base_sha256",
+          "title",
+          "rationale",
+          "summary_points",
+          "proposed_content",
+          "unified_diff",
+          "evidence_uris",
+          "confidence_score",
+          "risk_level",
+          "trigger_source",
+          "status",
           "created_at",
           "updated_at"
         ],
@@ -17654,6 +18283,52 @@
         ],
         "type": "object"
       },
+      "ListProposalsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListProposalsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "pending_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/KBProposal"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "quarantined_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_slug",
+          "proposals",
+          "total",
+          "pending_count",
+          "quarantined_count"
+        ],
+        "type": "object"
+      },
       "ListPublicFormsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -19112,6 +19787,31 @@
         ],
         "type": "object"
       },
+      "MarkdownWashPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "cleaned_markdown": {
+            "type": "string"
+          },
+          "numeric_audit": {
+            "$ref": "#/components/schemas/NumericAudit"
+          },
+          "page_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_excerpt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "raw_excerpt",
+          "cleaned_markdown",
+          "page_count",
+          "numeric_audit"
+        ],
+        "type": "object"
+      },
       "MaterializeReport": {
         "additionalProperties": false,
         "properties": {
@@ -20045,6 +20745,58 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "NumericAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "added_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "cleaned_token_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "source_token_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unmatched_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "passed",
+          "source_token_count",
+          "cleaned_token_count",
+          "unmatched_tokens",
+          "added_tokens",
+          "warnings"
+        ],
         "type": "object"
       },
       "OIDCDiscoveryTestResult": {
@@ -21834,6 +22586,44 @@
         },
         "required": [
           "expression"
+        ],
+        "type": "object"
+      },
+      "PreviewWashRouteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PreviewWashRouteInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "rel_path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet_name": {
+            "type": "string"
+          },
+          "target_folder": {
+            "type": "string"
+          },
+          "target_mode": {
+            "enum": [
+              "",
+              "auto",
+              "markdown",
+              "table",
+              "summary_card"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path"
         ],
         "type": "object"
       },
@@ -27798,6 +28588,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "pending_proposals_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "published_docs": {
             "format": "int64",
             "type": "integer"
@@ -27807,6 +28601,19 @@
             "type": "integer"
           },
           "review_overdue_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "security_alerts": {
+            "items": {
+              "$ref": "#/components/schemas/HealthSecurityAlert"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "security_alerts_count": {
             "format": "int64",
             "type": "integer"
           },
@@ -27829,7 +28636,10 @@
           "review_due_count",
           "review_overdue_count",
           "open_gaps_count",
-          "attention_docs"
+          "pending_proposals_count",
+          "security_alerts_count",
+          "attention_docs",
+          "security_alerts"
         ],
         "type": "object"
       },
@@ -29521,6 +30331,135 @@
         ],
         "type": "object"
       },
+      "TableWashColumnPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "field_type": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "normalizer": {
+            "type": "string"
+          },
+          "source_idx": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_idx",
+          "key",
+          "name",
+          "field_type",
+          "normalizer"
+        ],
+        "type": "object"
+      },
+      "TableWashPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/TableWashColumnPlan"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_summary_rows": {
+            "type": "boolean"
+          },
+          "header_row_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "irregular_reason": {
+            "type": "string"
+          },
+          "merged_cell_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "recommended_mode": {
+            "type": "string"
+          },
+          "sample_after": {
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sample_before": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sheet_name": {
+            "type": "string"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skip_rows": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "total_rows_estimate": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sheet_name",
+          "sheets",
+          "table_name",
+          "recommended_mode",
+          "merged_cell_count",
+          "total_rows_estimate",
+          "header_row_index",
+          "skip_rows",
+          "exclude_summary_rows",
+          "columns",
+          "sample_before",
+          "sample_after"
+        ],
+        "type": "object"
+      },
       "TableWithSchema": {
         "additionalProperties": false,
         "properties": {
@@ -30280,6 +31219,36 @@
           "pinned",
           "quota"
         ],
+        "type": "object"
+      },
+      "TriggerGardenerScanInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TriggerGardenerScanInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "folder_path": {
+            "type": "string"
+          },
+          "source_rel_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_rel_path": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "TriggerSyncInputBody": {
@@ -33262,6 +34231,177 @@
           "name",
           "kind",
           "reason"
+        ],
+        "type": "object"
+      },
+      "WashCommitResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WashCommitResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "numeric_audit": {
+            "$ref": "#/components/schemas/NumericAudit"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/KBProposal"
+          },
+          "source_archived": {
+            "type": "boolean"
+          },
+          "source_rel_path": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "table": {
+            "$ref": "#/components/schemas/WashCommitTableSummary"
+          },
+          "target_file_id": {
+            "type": "string"
+          },
+          "target_mode": {
+            "type": "string"
+          },
+          "target_rel_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_mode",
+          "source_rel_path",
+          "source_archived",
+          "source_uri"
+        ],
+        "type": "object"
+      },
+      "WashCommitTableSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "type": "string"
+          },
+          "records_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skipped_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "table_slug",
+          "table_name",
+          "records_count",
+          "skipped_rows"
+        ],
+        "type": "object"
+      },
+      "WashPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/WashPreviewResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "markdown_preview": {
+            "$ref": "#/components/schemas/MarkdownWashPreview"
+          },
+          "recommendation_reason": {
+            "type": "string"
+          },
+          "recommended_mode": {
+            "type": "string"
+          },
+          "source_file_id": {
+            "type": "string"
+          },
+          "source_format": {
+            "type": "string"
+          },
+          "source_rel_path": {
+            "type": "string"
+          },
+          "source_sha256": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "suggested_target_path": {
+            "type": "string"
+          },
+          "suggested_title": {
+            "type": "string"
+          },
+          "summary_points": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "table_plan": {
+            "$ref": "#/components/schemas/TableWashPlan"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "wash_id": {
+            "type": "string"
+          },
+          "wash_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "wash_id",
+          "space_slug",
+          "source_rel_path",
+          "source_sha256",
+          "source_uri",
+          "source_format",
+          "recommended_mode",
+          "recommendation_reason",
+          "wash_mode",
+          "suggested_title",
+          "suggested_target_path",
+          "summary_points",
+          "warnings"
         ],
         "type": "object"
       },
@@ -51100,6 +52240,57 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/kb/capture": {
+      "post": {
+        "operationId": "capture-to-space-kb",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureToKBRouteInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KBProposal"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Explicitly capture a conversation conclusion into a pending Living KB update proposal",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/kb/connectors": {
       "get": {
         "operationId": "list-space-kb-connectors",
@@ -51589,6 +52780,57 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/kb/gardener/scan": {
+      "post": {
+        "operationId": "trigger-space-kb-gardener-scan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerGardenerScanInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GardenerScanResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Immediately run Knowledge Gardener scan (bypassing 5-minute debounce) under S1 Security Lattice",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/kb/governance": {
       "get": {
         "operationId": "list-space-kb-governance",
@@ -51740,6 +52982,318 @@
           }
         },
         "summary": "Get aggregated knowledge base health metrics, freshness rate, and ACL-filtered attention documents",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/proposals": {
+      "get": {
+        "operationId": "list-space-kb-proposals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "",
+                "pending",
+                "approved",
+                "applied",
+                "rejected",
+                "superseded",
+                "conflict",
+                "expired",
+                "quarantined"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "target_path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "trigger_source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "digest_batch_key",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProposalsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List Living KB update proposals filtered by ACL (quarantined visible only to admins)",
+        "tags": [
+          "KB"
+        ]
+      },
+      "post": {
+        "operationId": "create-space-kb-proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSpaceKBProposalInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KBProposal"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a governed Living KB update proposal with S1/S2/S5 physical security gates",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/proposals/batch-decide": {
+      "post": {
+        "operationId": "batch-decide-space-kb-proposals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDecideSpaceKBProposalsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchDecideProposalsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Batch approve or reject low/medium-risk proposals strictly scoped to this space (S2 hardened)",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/proposals/{id}": {
+      "get": {
+        "operationId": "get-space-kb-proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KBProposal"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a single Living KB update proposal with summary points, diff, and evidence",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/proposals/{id}/decide": {
+      "post": {
+        "operationId": "decide-space-kb-proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideSpaceKBProposalInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecideProposalResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve or reject a Living KB update proposal with optimistic locking and anti-self-approval",
         "tags": [
           "KB"
         ]
@@ -51936,6 +53490,108 @@
           }
         },
         "summary": "Create a controlled taxonomy term inside a space (PermAdmin)",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/wash/commit": {
+      "post": {
+        "operationId": "commit-space-kb-wash",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitWashRouteInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashCommitResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stage 3 Wash-on-Ingest commit: materialize confirmed Markdown handbook or Go-normalized native table while archiving original file as read-only evidence",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/wash/preview": {
+      "post": {
+        "operationId": "preview-space-kb-wash",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewWashRouteInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashPreviewResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stage 1 \u0026 2 Wash-on-Ingest preview: extract raw document/sheet, refine or infer deterministic TableWashPlan, and run numeric zero-tampering audit",
         "tags": [
           "KB"
         ]

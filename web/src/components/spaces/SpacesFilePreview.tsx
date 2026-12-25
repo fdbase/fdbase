@@ -94,6 +94,7 @@ export interface SpacesFilePreviewProps {
   onAcceptServerConflict?: () => void;
   onOverwriteLocalConflict?: () => Promise<void>;
   onSaveMergedConflict?: (merged: string) => Promise<void>;
+  onSaveConflictAsSuggestion?: () => Promise<void>;
   onDismissConflict?: () => void;
   onChangeDraft: (next: string) => void;
   onSaveTextFile: () => Promise<void>;
@@ -103,6 +104,7 @@ export interface SpacesFilePreviewProps {
   onOpenVersions: (relPath: string) => void;
   onReindexFile: (relPath: string, tier?: KBReindexRequest["tier"]) => void;
   onAskAiAboutFile: (relPath: string) => void;
+  onWashFile?: (relPath: string) => void;
   onRevealPath?: (dirPath: string) => void;
   onOpenGitRepo?: (repoId: string) => void;
   onNavigateUri?: FdbNavigateHandler;
@@ -120,6 +122,7 @@ export function SpacesFilePreview({
   onAcceptServerConflict,
   onOverwriteLocalConflict,
   onSaveMergedConflict,
+  onSaveConflictAsSuggestion,
   onDismissConflict,
   onChangeDraft,
   onSaveTextFile,
@@ -129,6 +132,7 @@ export function SpacesFilePreview({
   onOpenVersions,
   onReindexFile,
   onAskAiAboutFile,
+  onWashFile,
   onRevealPath,
   onOpenGitRepo,
   onNavigateUri,
@@ -385,6 +389,7 @@ export function SpacesFilePreview({
         onOpenRenameMove={onOpenRenameMove}
         onOpenVersions={onOpenVersions}
         onAskAiAboutFile={onAskAiAboutFile}
+        onWashFile={onWashFile}
         onRevealPath={onRevealPath}
         onOpenGitRepo={onOpenGitRepo}
       />
@@ -411,6 +416,7 @@ export function SpacesFilePreview({
             onAcceptServer={onAcceptServerConflict}
             onOverwriteLocal={onOverwriteLocalConflict}
             onSaveMerged={onSaveMergedConflict}
+            onSaveAsSuggestion={onSaveConflictAsSuggestion}
             onDismiss={onDismissConflict}
           />
         </Suspense>

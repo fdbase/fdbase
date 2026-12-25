@@ -1,4 +1,4 @@
-import { ArrowRight, Check, EyeOff } from "lucide-react";
+import { ArrowRight, Check, EyeOff, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
@@ -174,12 +174,57 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
             )}
           </div>
 
+          {health.security_alerts && health.security_alerts.length > 0 && (
+            <section className="space-y-2.5" data-slot="kb-health-security-alerts">
+              <div className="flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-danger-ink)]">
+                <ShieldAlert
+                  className="h-4 w-4 shrink-0"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <h3>{t("kbLiving.health.securityAlertsTitle")}</h3>
+              </div>
+              <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {t("kbLiving.health.securityAlertsDesc")}
+              </p>
+              <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)]/40">
+                {health.security_alerts.map((alertItem) => (
+                  <button
+                    key={alertItem.file_id || alertItem.rel_path}
+                    type="button"
+                    onClick={() => {
+                      onOpenDocument(alertItem.rel_path);
+                      onClose();
+                    }}
+                    className="tone-focus group flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
+                        {alertItem.name.replace(/\.(md|markdown)$/i, "") || alertItem.name}
+                      </div>
+                      {alertItem.reason && (
+                        <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+                          {alertItem.reason}
+                        </div>
+                      )}
+                    </div>
+                    <ArrowRight
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] transition-colors duration-150 group-hover:text-[var(--tone-ink)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="space-y-2.5">
             <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {t("kbLiving.health.attentionTitle")}
             </h3>
             {health.attention_docs.length === 0 ? (
-              <p className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <p className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                 {t("kbLiving.health.attentionEmpty")}
               </p>
             ) : (
@@ -224,7 +269,7 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
                 {t("kbLiving.health.gapsTitle")}
               </h3>
               {gaps.items.length === 0 ? (
-                <p className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("kbLiving.health.gapsEmpty")}
                 </p>
               ) : (
@@ -281,7 +326,7 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
                 </div>
               )}
               {gaps.suppressed_count > 0 && (
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("kbLiving.health.gapsSuppressedHint", { count: gaps.suppressed_count })}
                 </p>
               )}

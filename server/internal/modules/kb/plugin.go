@@ -19,6 +19,7 @@ import (
 	extcontracts "github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -35,6 +36,9 @@ var (
 	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
+	CapMarkdownExtractor = extruntime.NewToken[extcontracts.MarkdownExtractor](extcontracts.TokenIDMarkdownExtractor, extcontracts.LivingKBTokenVersion)
+	CapTableWashWriter   = extruntime.NewToken[extcontracts.TableWashWriter](extcontracts.TokenIDTableWashWriter, extcontracts.LivingKBTokenVersion)
+	CapWashLLMRunner     = extruntime.NewToken[extcontracts.WashLLMRunner](extcontracts.TokenIDWashLLMRunner, extcontracts.LivingKBTokenVersion)
 )
 
 // PluginConfig configures the self-contained vertical ext-vfs (`kb`) Cordis plugin.
@@ -53,7 +57,13 @@ type PluginConfig struct {
 	Admission  *memory.Admission
 	Approvals  *approvals.Service
 	Auth       *coreauth.Service
+	JobPool    *platformjobs.WorkerPool
 	Now        func() time.Time
+
+	// Optional L2 bridges for Wash-on-Ingest (also reactively injected via Cordis Tokens).
+	MarkdownExtractor extcontracts.MarkdownExtractor
+	TableWashWriter   extcontracts.TableWashWriter
+	WashLLMRunner     extcontracts.WashLLMRunner
 
 	// SkipMigrate skips running embedded SQL migrations during Apply (e.g. when the host already migrated).
 	SkipMigrate bool
@@ -187,14 +197,18 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	ownedVFS := false
 	if vfsSvc == nil && strings.TrimSpace(p.cfg.DataDir) != "" {
 		created, err := NewVFSService(VFSConfig{
-			DataDir:   p.cfg.DataDir,
-			Pool:      p.cfg.Pool,
-			EventBus:  p.cfg.EventBus,
-			Admission: p.cfg.Admission,
-			BlobStore: p.cfg.BlobStore,
-			Approvals: p.cfg.Approvals,
-			Auth:      p.cfg.Auth,
-			Now:       p.cfg.Now,
+			DataDir:           p.cfg.DataDir,
+			Pool:              p.cfg.Pool,
+			EventBus:          p.cfg.EventBus,
+			Admission:         p.cfg.Admission,
+			BlobStore:         p.cfg.BlobStore,
+			Approvals:         p.cfg.Approvals,
+			Auth:              p.cfg.Auth,
+			JobPool:           p.cfg.JobPool,
+			MarkdownExtractor: p.cfg.MarkdownExtractor,
+			TableWashWriter:   p.cfg.TableWashWriter,
+			WashLLMRunner:     p.cfg.WashLLMRunner,
+			Now:               p.cfg.Now,
 		})
 		if err != nil {
 			return fmt.Errorf("kb plugin init VFSService: %w", err)
@@ -207,6 +221,18 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		}
 		if p.cfg.Auth != nil {
 			vfsSvc.SetAuth(p.cfg.Auth)
+		}
+		if p.cfg.JobPool != nil {
+			vfsSvc.SetJobPool(p.cfg.JobPool)
+		}
+		if p.cfg.MarkdownExtractor != nil {
+			vfsSvc.SetMarkdownExtractor(p.cfg.MarkdownExtractor)
+		}
+		if p.cfg.TableWashWriter != nil {
+			vfsSvc.SetTableWashWriter(p.cfg.TableWashWriter)
+		}
+		if p.cfg.WashLLMRunner != nil {
+			vfsSvc.SetWashLLMRunner(p.cfg.WashLLMRunner)
 		}
 		if p.cfg.Now != nil {
 			vfsSvc.SetNow(p.cfg.Now)
@@ -269,12 +295,36 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		})
 	}
 
-	// 2b. Reactive optional CloudAssetFetcher injection (mod-cloud-assets) with LIFO zeroing on unload.
+	// 2b. Reactive optional CloudAssetFetcher & Living KB Wash-on-Ingest L2 bridges with LIFO zeroing on unload.
 	if vfsSvc != nil {
 		extruntime.Inject(s, CapCloudAssetFetcher, func(child *extruntime.Scope, fetcher extcontracts.CloudAssetFetcher) error {
 			vfsSvc.SetCloudAssetFetcher(fetcher)
 			child.Defer(func(context.Context) error {
 				vfsSvc.SetCloudAssetFetcher(nil)
+				return nil
+			})
+			return nil
+		})
+		extruntime.Inject(s, CapMarkdownExtractor, func(child *extruntime.Scope, ext extcontracts.MarkdownExtractor) error {
+			vfsSvc.SetMarkdownExtractor(ext)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetMarkdownExtractor(p.cfg.MarkdownExtractor)
+				return nil
+			})
+			return nil
+		})
+		extruntime.Inject(s, CapTableWashWriter, func(child *extruntime.Scope, w extcontracts.TableWashWriter) error {
+			vfsSvc.SetTableWashWriter(w)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetTableWashWriter(p.cfg.TableWashWriter)
+				return nil
+			})
+			return nil
+		})
+		extruntime.Inject(s, CapWashLLMRunner, func(child *extruntime.Scope, r extcontracts.WashLLMRunner) error {
+			vfsSvc.SetWashLLMRunner(r)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetWashLLMRunner(p.cfg.WashLLMRunner)
 				return nil
 			})
 			return nil
@@ -300,8 +350,35 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			},
 		})
 
-		// Register L1 HITL ApprovalHook as the SOLE source of truth for kb:doc_publish & kb:doc_deprecate.
+		// Register L1 HITL ApprovalHook as the SOLE source of truth for kb:doc_publish, kb:doc_deprecate & kb:proposal_apply.
 		s.RegisterApprovalHook(&kbApprovalHook{vfs: vfsSvc})
+		if p.cfg.Approvals != nil {
+			unregRisk := p.cfg.Approvals.RegisterRiskClassifier(ApprovalKindProposalApply, ProposalRiskClassifier())
+			s.Defer(func(context.Context) error { unregRisk(); return nil })
+		}
+
+		// Register Knowledge Gardener PG17 job handler & EventBus trigger subscriptions (Triggers 1 & 3).
+		if p.cfg.JobPool != nil {
+			vfsSvc.BindGardenerJobHandler(p.cfg.JobPool)
+		}
+		if p.cfg.EventBus != nil {
+			for _, evtType := range []string{extsdk.EventVFSFileUpserted, extsdk.EventResourceUpserted} {
+				et := evtType
+				if sub, subErr := p.cfg.EventBus.Subscribe(et, func(eCtx context.Context, evt drivers.Event) {
+					_ = vfsSvc.HandleSourceUpsertedEvent(eCtx, evt)
+				}); subErr == nil && sub != nil {
+					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
+				}
+			}
+			for _, evtType := range []string{EventKBDocReviewDue, EventKBDocReviewOverdue} {
+				et := evtType
+				if sub, subErr := p.cfg.EventBus.Subscribe(et, func(eCtx context.Context, evt drivers.Event) {
+					_ = vfsSvc.HandleReviewSLAEvent(eCtx, evt)
+				}); subErr == nil && sub != nil {
+					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
+				}
+			}
+		}
 
 		if pgStore, ok := p.cfg.Store.(*storage.PostgresStore); ok && pgStore != nil {
 			unsubGuard := pgStore.RegisterSpaceInUseGuard("kb", vfsSvc.HasSpaceFiles)
@@ -540,6 +617,95 @@ func (p *Plugin) registerTools(
 			}
 			raw, _ := json.Marshal(fc)
 			return &extsdk.ToolResult{Content: fc.Content, Data: raw}, nil
+		})
+
+		s.RegisterTool(extsdk.ToolSpec{
+			Name:           "kb.create_proposal",
+			Title:          "Create KB Update Proposal",
+			Description:    "Create a governed Living KB update proposal (subject to S1 ACL dominance, S2 deterministic risk, and S5 injection guard).",
+			PluginSlug:     p.manifest.Slug,
+			RiskLevel:      extsdk.RiskL1,
+			ReadOnly:       false,
+			RequiredScopes: []string{"space:write"},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"space_slug":       map[string]any{"type": "string"},
+					"proposal_type":    map[string]any{"type": "string"},
+					"target_rel_path":  map[string]any{"type": "string"},
+					"title":            map[string]any{"type": "string"},
+					"rationale":        map[string]any{"type": "string"},
+					"summary_points":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"proposed_content": map[string]any{"type": "string"},
+					"base_sha256":      map[string]any{"type": "string"},
+					"evidence_uris":    map[string]any{"type": "array"},
+					"trigger_source":   map[string]any{"type": "string"},
+					"gap_id":           map[string]any{"type": "string"},
+					"digest_batch_key": map[string]any{"type": "string"},
+				},
+				"required": []string{"target_rel_path", "title", "proposed_content"},
+			},
+		}, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			var args struct {
+				SpaceSlug       string        `json:"space_slug"`
+				ProposalType    string        `json:"proposal_type"`
+				TargetRelPath   string        `json:"target_rel_path"`
+				Title           string        `json:"title"`
+				Rationale       string        `json:"rationale"`
+				SummaryPoints   []string      `json:"summary_points"`
+				ProposedContent string        `json:"proposed_content"`
+				BaseSHA256      string        `json:"base_sha256"`
+				EvidenceURIs    []EvidenceRef `json:"evidence_uris"`
+				TriggerSource   string        `json:"trigger_source"`
+				GapID           string        `json:"gap_id"`
+				DigestBatchKey  string        `json:"digest_batch_key"`
+			}
+			if err := json.Unmarshal(req.Arguments, &args); err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+			}
+			spaceSlug := strings.TrimSpace(args.SpaceSlug)
+			if spaceSlug == "" {
+				spaceSlug = strings.TrimSpace(req.SpaceSlug)
+			}
+			if spaceSlug == "" || strings.TrimSpace(args.TargetRelPath) == "" {
+				return &extsdk.ToolResult{IsError: true, Content: "space_slug and target_rel_path are required"}, nil
+			}
+			space, err := vfsSvc.lookupSpace(ctx, spaceSlug)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			caller := vfsSvc.ResolveCallerIdentity(ctx, req.Principal)
+			l1Perm, err := vfsSvc.ResolveCallerSpacePerm(ctx, space, caller)
+			if err != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermWrite) {
+				return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
+			}
+			if _, aclErr := vfsSvc.EnforcePathACL(ctx, space.ID, args.TargetRelPath, false, caller, l1Perm, ACLPermWrite); aclErr != nil {
+				return &extsdk.ToolResult{IsError: true, Content: aclErr.Error()}, nil
+			}
+			prop, err := vfsSvc.CreateProposal(ctx, spaceSlug, CreateProposalInput{
+				ProposalType:    args.ProposalType,
+				TargetRelPath:   args.TargetRelPath,
+				Title:           args.Title,
+				Rationale:       args.Rationale,
+				SummaryPoints:   args.SummaryPoints,
+				ProposedContent: args.ProposedContent,
+				BaseSHA256:      args.BaseSHA256,
+				EvidenceURIs:    args.EvidenceURIs,
+				TriggerSource:   args.TriggerSource,
+				GapID:           args.GapID,
+				DigestBatchKey:  args.DigestBatchKey,
+				OriginActorID:   caller.UserID,
+				CreatedBy:       caller.UserID,
+				CreatedByAgent:  "tool:kb.create_proposal",
+			})
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			raw, _ := json.Marshal(prop)
+			return &extsdk.ToolResult{
+				Content: fmt.Sprintf("Created proposal %s (%s) for %s [status=%s, risk=%s]", prop.ID, prop.Title, prop.TargetRelPath, prop.Status, prop.RiskLevel),
+				Data:    raw,
+			}, nil
 		})
 	}
 

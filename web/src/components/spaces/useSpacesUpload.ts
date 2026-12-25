@@ -5,6 +5,7 @@ import type { ToneUploadFile } from "@/components/ui/file-dropzone";
 import { toneToast } from "@/components/ui/toaster";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
+import { isWashableSourceFile } from "./living-kb-p1-utils";
 import { formatBytes } from "./space-utils";
 import {
   DEFAULT_UPLOAD_PART_SIZE,
@@ -26,6 +27,7 @@ export interface UseSpacesUploadOptions {
   onExpandDir: (relPath: string) => void;
   onRefreshTree: () => void;
   onError: (msg: string | null) => void;
+  onWashFile?: (relPath: string) => void;
 }
 
 export function useSpacesUpload({
@@ -34,10 +36,17 @@ export function useSpacesUpload({
   onExpandDir,
   onRefreshTree,
   onError,
+  onWashFile,
 }: UseSpacesUploadOptions) {
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadTargetDir, setUploadTargetDir] = useState("");
   const [uploadQueue, setUploadQueue] = useState<QueuedUploadItem[]>([]);
+  const [lastUploadedWashablePath, setLastUploadedWashablePath] = useState<string | null>(null);
+  const [prevSpaceSlug, setPrevSpaceSlug] = useState(spaceSlug);
+  if (prevSpaceSlug !== spaceSlug) {
+    setPrevSpaceSlug(spaceSlug);
+    setLastUploadedWashablePath(null);
+  }
   const [lastFailedUpload, setLastFailedUpload] = useState<{
     files: File[];
     targetDir: string;
@@ -129,7 +138,22 @@ export function useSpacesUpload({
             prev.map((q) => (q.id === itemId ? { ...q, progress: 100, status: "done" } : q)),
           );
           anySucceeded = true;
-          toneToast.success(t("vault.uploadSuccess", { name: file.name }));
+          const washable = isWashableSourceFile(file.name, file.type);
+          if (washable) setLastUploadedWashablePath(relPath);
+          toneToast.success(
+            t("vault.uploadSuccess", { name: file.name }),
+            washable && onWashFile
+              ? {
+                  action: {
+                    label: t("kbLiving.wash.uploadGuide"),
+                    onClick: () => {
+                      setUploadDialogOpen(false);
+                      onWashFile(relPath);
+                    },
+                  },
+                }
+              : undefined,
+          );
         } catch (err) {
           failedFiles.push(file);
           const msg = formatHumanError(err, t, "humanError.unknown").message;
@@ -171,6 +195,7 @@ export function useSpacesUpload({
     lastFailedUpload,
     setLastFailedUpload,
     uploadProgress,
+    lastUploadedWashablePath,
     handleFileSelect,
     handleRetryUploadItem,
     removeUploadItem,

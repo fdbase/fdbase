@@ -60,6 +60,7 @@ export interface SpacesRightCanvasProps {
   onAcceptServerConflict?: () => void;
   onOverwriteLocalConflict?: () => Promise<void>;
   onSaveMergedConflict?: (merged: string) => Promise<void>;
+  onSaveConflictAsSuggestion?: () => Promise<void>;
   onDismissConflict?: () => void;
   onSetRightPanel: (panel: RightPanelMode) => void;
   onSourcesCountChange: () => void;
@@ -80,6 +81,9 @@ export interface SpacesRightCanvasProps {
   onCreateHandbookInFolder?: (folderPath: string) => void;
   onCreateStorefront?: (folderPath: string, defaultTitle: string) => Promise<void>;
   onFolderMetaUpdated?: () => void;
+  onWashFile?: (relPath: string) => void;
+  onOpenProposals?: () => void;
+  onProposalsCreated?: (count: number) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -194,6 +198,7 @@ export function SpacesRightCanvas({
   onAcceptServerConflict,
   onOverwriteLocalConflict,
   onSaveMergedConflict,
+  onSaveConflictAsSuggestion,
   onDismissConflict,
   onSetRightPanel,
   onSourcesCountChange,
@@ -211,6 +216,9 @@ export function SpacesRightCanvas({
   onCreateHandbookInFolder,
   onCreateStorefront,
   onFolderMetaUpdated,
+  onWashFile,
+  onOpenProposals,
+  onProposalsCreated,
   onNavigateUri,
 }: SpacesRightCanvasProps) {
   const { t } = useI18n();
@@ -394,6 +402,9 @@ export function SpacesRightCanvas({
                 onCreateHandbook={onCreateHandbookInFolder}
                 onCreateStorefront={onCreateStorefront}
                 onFolderMetaUpdated={onFolderMetaUpdated}
+                onWashFile={onWashFile}
+                onOpenProposals={onOpenProposals}
+                onProposalsCreated={onProposalsCreated}
                 onNavigateUri={onNavigateUri}
               />
             </Suspense>
@@ -409,6 +420,7 @@ export function SpacesRightCanvas({
               onAcceptServerConflict={onAcceptServerConflict}
               onOverwriteLocalConflict={onOverwriteLocalConflict}
               onSaveMergedConflict={onSaveMergedConflict}
+              onSaveConflictAsSuggestion={onSaveConflictAsSuggestion}
               onDismissConflict={onDismissConflict}
               onChangeDraft={onChangeDraft}
               onSaveTextFile={onSaveTextFile}
@@ -437,6 +449,7 @@ export function SpacesRightCanvas({
               onOpenVersions={onOpenVersions}
               onReindexFile={onReindexFile}
               onAskAiAboutFile={onAskAiAboutFile}
+              onWashFile={onWashFile}
               onRevealPath={onRevealPath}
               onOpenGitRepo={() => onSetRightPanel("git")}
               onNavigateUri={onNavigateUri}

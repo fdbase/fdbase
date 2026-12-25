@@ -36,18 +36,22 @@ func init() {
 			errors.Is(err, modkb.ErrFileNotFound),
 			errors.Is(err, modkb.ErrFolderNotFound),
 			errors.Is(err, modkb.ErrGapNotFound),
+			errors.Is(err, modkb.ErrProposalNotFound),
 			errors.Is(err, modkb.ErrUploadNotFound),
 			errors.Is(err, modkb.ErrSheetNotFound),
 			errors.Is(err, modkb.ErrTermNotFound),
 			errors.Is(err, modkb.ErrPolicyNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
-		case errors.Is(err, modkb.ErrACLForbidden):
+		case errors.Is(err, modkb.ErrACLForbidden),
+			errors.Is(err, modkb.ErrSelfApprovalBlocked):
 			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modkb.ErrPathConflict),
 			errors.Is(err, modkb.ErrVersionConflict),
+			errors.Is(err, modkb.ErrProposalConflict),
 			errors.Is(err, modkb.ErrGovernanceConflict):
 			return http.StatusConflict, "CONFLICT"
-		case errors.Is(err, modkb.ErrApprovalsUnavailable):
+		case errors.Is(err, modkb.ErrApprovalsUnavailable),
+			errors.Is(err, modkb.ErrTableWashUnavailable):
 			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		case errors.Is(err, modkb.ErrDiskFull),
 			errors.Is(err, modkb.ErrQuotaExceeded):
@@ -462,6 +466,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerGovernanceRoutes(api)
 	h.registerStorefrontRoutes(api)
 	h.registerLivingRoutes(api)
+	h.registerProposalRoutes(api)
+	h.registerWashRoutes(api)
 	h.registerScopedTicketRoutes(api)
 }
 

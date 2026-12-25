@@ -1,4 +1,13 @@
-import { ArrowRight, BookOpen, FilePlus2, Lock, Pencil, Upload } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  FileCheck2,
+  FilePlus2,
+  Lock,
+  Pencil,
+  ScanSearch,
+  Upload,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
@@ -25,6 +34,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
+import { isWashableSourceFile } from "./living-kb-p1-utils";
 import { formatBytes } from "./space-utils";
 
 export interface FolderStorefrontViewProps {
@@ -38,6 +48,9 @@ export interface FolderStorefrontViewProps {
   onCreateHandbook: (folderPath: string) => void;
   onCreateStorefront: (folderPath: string, defaultTitle: string) => Promise<void>;
   onFolderMetaUpdated?: () => void;
+  onWashFile?: (relPath: string) => void;
+  onOpenProposals?: () => void;
+  onProposalsCreated?: (count: number) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -56,6 +69,9 @@ export function FolderStorefrontView({
   onCreateHandbook,
   onCreateStorefront,
   onFolderMetaUpdated,
+  onWashFile,
+  onOpenProposals,
+  onProposalsCreated,
   onNavigateUri,
 }: FolderStorefrontViewProps) {
   const { t, toneLocale } = useI18n();
@@ -66,6 +82,7 @@ export function FolderStorefrontView({
   }>({ key: "", data: null, error: null });
   const [reloadTick, setReloadTick] = useState(0);
   const [creatingHome, setCreatingHome] = useState(false);
+  const [scanningGardener, setScanningGardener] = useState(false);
 
   const [metaDialogOpen, setMetaDialogOpen] = useState(false);
   const [metaTitle, setMetaTitle] = useState("");
@@ -174,6 +191,38 @@ export function FolderStorefrontView({
     }
   };
 
+  const handleImmediateScan = async () => {
+    if (scanningGardener) return;
+    setScanningGardener(true);
+    try {
+      const res = await apiKbLiving.scanGardener(spaceSlug, { folder_path: folderPath });
+      const created = res.created_proposals.length;
+      if (created > 0) {
+        onProposalsCreated?.(created);
+        toneToast.success(
+          t("kbLiving.gardener.scanSuccess", {
+            sources: res.scanned_sources,
+            count: created,
+          }),
+          onOpenProposals
+            ? {
+                action: {
+                  label: t("kbLiving.gardener.viewProposals"),
+                  onClick: onOpenProposals,
+                },
+              }
+            : undefined,
+        );
+      } else {
+        toneToast.info(t("kbLiving.gardener.scanNoChanges", { sources: res.scanned_sources }));
+      }
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "kbLiving.gardener.scanFailed").message);
+    } finally {
+      setScanningGardener(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="space-y-4 py-2" data-slot="folder-storefront-loading">
@@ -238,14 +287,18 @@ export function FolderStorefrontView({
   const renderItemCard = (item: StorefrontItem) => {
     const isHandbook = item.item_kind === "handbook";
     const displayName = isHandbook ? formatHandbookDisplayName(item.name) : item.name;
+    const canWash =
+      !isHandbook && Boolean(onWashFile) && isWashableSourceFile(item.name, item.mime_type);
     return (
-      <button
+      <div
         key={item.rel_path}
-        type="button"
-        onClick={() => onOpenFile(item.rel_path)}
-        className="tone-focus group flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 text-left transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
+        className="group flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-2.5 transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => onOpenFile(item.rel_path)}
+          className="tone-focus flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+        >
           {isHandbook ? (
             <BookOpen
               className="h-4 w-4 shrink-0 text-[var(--tone-accent)]"
@@ -255,7 +308,7 @@ export function FolderStorefrontView({
           ) : (
             <FileTypeIcon fileName={item.name} mimeType={item.mime_type} size="sm" />
           )}
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                 {displayName}
@@ -275,13 +328,30 @@ export function FolderStorefrontView({
               )}
             </div>
           </div>
-        </div>
-        <ArrowRight
-          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] transition-colors duration-150 group-hover:text-[var(--tone-ink)]"
-          strokeWidth={TONE_ICON_STROKE}
-          absoluteStrokeWidth
-        />
-      </button>
+        </button>
+        {canWash ? (
+          <ToneButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="shrink-0"
+            onClick={() => onWashFile?.(item.rel_path)}
+          >
+            <FileCheck2
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            {t("kbLiving.wash.action")}
+          </ToneButton>
+        ) : (
+          <ArrowRight
+            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] transition-colors duration-150 group-hover:text-[var(--tone-ink)]"
+            strokeWidth={TONE_ICON_STROKE}
+            absoluteStrokeWidth
+          />
+        )}
+      </div>
     );
   };
 
@@ -338,6 +408,21 @@ export function FolderStorefrontView({
                   {t("kbLiving.storefront.createHome")}
                 </ToneButton>
               ))}
+            {data.can_edit && (
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                loading={scanningGardener}
+                onClick={() => void handleImmediateScan()}
+              >
+                <ScanSearch
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("kbLiving.gardener.scanButton")}
+              </ToneButton>
+            )}
             <ToneButton variant="ghost" size="sm" onClick={() => onUploadToFolder(folderPath)}>
               <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("kbLiving.storefront.uploadSource")}
@@ -360,7 +445,7 @@ export function FolderStorefrontView({
               <div className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                 {t("kbLiving.storefront.emptyGuideTitle")}
               </div>
-              <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                 {t("kbLiving.storefront.emptyGuideDesc")}
               </p>
             </div>

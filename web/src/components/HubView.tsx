@@ -1,5 +1,5 @@
 import { Settings } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tinykeys } from "tinykeys";
 
 import { api } from "@/api";
@@ -8,7 +8,7 @@ import { HubConversationHeader } from "@/components/hub/HubConversationHeader";
 import { HubDialogs } from "@/components/hub/HubDialogs";
 import type { HubInspectorTarget } from "@/components/hub/HubInspectorPane";
 import { HubSessionSidebar } from "@/components/hub/HubSessionSidebar";
-import { HubThreadView } from "@/components/hub/HubThreadView";
+import { type HubCaptureToKbPayload, HubThreadView } from "@/components/hub/HubThreadView";
 import type {
   ChatListItem,
   HubRetryIntent,
@@ -40,6 +40,10 @@ import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { AgentApprovalMode, TaskMode } from "@/types";
 
 export type { HubViewProps };
+
+const LazyCaptureToKbDialog = lazy(() =>
+  import("@/components/spaces/CaptureToKbDialog").then((m) => ({ default: m.CaptureToKbDialog })),
+);
 
 export function HubView({
   spaces,
@@ -121,6 +125,7 @@ export function HubView({
   const [roomPanelOpen, setRoomPanelOpen] = useState(false);
   const [selectedAgentSlugs, setSelectedAgentSlugs] = useState<string[]>([]);
   const [roomMode, setRoomMode] = useState<PrimaryRoomMode>("parallel_synthesis");
+  const [capturePayload, setCapturePayload] = useState<HubCaptureToKbPayload | null>(null);
 
   const selectedSpace = useMemo(
     () => spaces.find((s) => s.slug === selectedSpaceSlug),
@@ -624,6 +629,7 @@ export function HubView({
             onOpenArtifact={actions.handleOpenArtifact}
             onRegenerateFromIndex={handleRegenerateFromIndex}
             onPromoteToKB={(seq) => void actions.handlePromoteToKB(seq)}
+            onCaptureToKB={spaces.length > 0 ? setCapturePayload : undefined}
             onSmartNavigateUri={actions.handleSmartNavigateUri}
             onNavigateUri={onNavigateUri}
             onSelectStarter={(starter) => void handleSubmit(starter)}
@@ -819,6 +825,21 @@ export function HubView({
         onCompactContext={() => void handleCompactContext()}
         onPruneContext={ctxFiles.handlePruneContext}
       />
+
+      {capturePayload && (
+        <Suspense fallback={null}>
+          <LazyCaptureToKbDialog
+            open={true}
+            spaces={spaces}
+            defaultSpaceSlug={activeChat?.spaceSlug || selectedSpaceSlug}
+            initialTitle={capturePayload.title}
+            initialContent={capturePayload.content}
+            sourceChannelId={capturePayload.sourceChannelId}
+            sourceMessageRef={capturePayload.sourceMessageRef}
+            onClose={() => setCapturePayload(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
