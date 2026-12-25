@@ -863,6 +863,17 @@ func TestCatalogLoader_DefaultURL_And_OfflineGuards(t *testing.T) {
 	if got := resolveRegistryIndexURL(catalogEnvFingerprint{registryIndexURL: "https://mirror.example/index.json"}, true); got != "https://mirror.example/index.json" {
 		t.Fatalf("unexpected custom URL resolution: %q", got)
 	}
+	// Default pinned official public key must be valid and enforce fail-closed verification for DefaultRegistryIndexURL.
+	defaultPinnedKeys, defaultReq, defaultErr := resolveRegistryTrustedKeys(DefaultRegistryIndexURL, "", catalogPinnedOfficialPublicKey)
+	if defaultErr != nil || !defaultReq || len(defaultPinnedKeys) != 1 {
+		t.Fatalf("expected default pinned official public key to enforce sig verification for %q, got keys=%d req=%v err=%v",
+			DefaultRegistryIndexURL, len(defaultPinnedKeys), defaultReq, defaultErr)
+	}
+	if nonOfficialKeys, nonOfficialReq, nonOfficialErr := resolveRegistryTrustedKeys("https://mirror.example/index.json", "", catalogPinnedOfficialPublicKey); nonOfficialErr != nil || nonOfficialReq || len(nonOfficialKeys) != 0 {
+		t.Fatalf("expected default pinned official key not to apply to custom mirror URL, got keys=%d req=%v err=%v",
+			len(nonOfficialKeys), nonOfficialReq, nonOfficialErr)
+	}
+
 	// Pinned official key only activates for official https://fdbase.com/registry/* URLs.
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	pemKey := encodeEd25519SPKIPEM(t, pub)

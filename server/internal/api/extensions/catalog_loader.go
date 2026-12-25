@@ -155,9 +155,10 @@ var (
 	catalogNowFn        = time.Now
 	catalogIsTestFn     = testing.Testing
 
-	// catalogPinnedOfficialPublicKey can hold a pinned RFC 8410 SPKI PEM (or hex/base64 raw key)
-	// for the official https://fdbase.com/registry/index.json feed when configured at build/runtime.
-	catalogPinnedOfficialPublicKey = ""
+	// catalogPinnedOfficialPublicKey pins the official FDBase registry RFC 8410 SPKI PEM Ed25519
+	// public key (matching https://fdbase.com/registry/public.key) so DefaultRegistryIndexURL enforces
+	// fail-closed detached signature verification out of the box when FDBASE_REGISTRY_PUBLIC_KEY is unset.
+	catalogPinnedOfficialPublicKey = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAxhBFruGS9/M7uPjR3jxFaMFGpMcl0N7BuRGupbsRelc=\n-----END PUBLIC KEY-----\n"
 
 	catalogHTTPClientMu sync.Mutex
 	catalogHTTPClient   *cachedHTTPClient
