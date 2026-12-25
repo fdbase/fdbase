@@ -92,7 +92,7 @@ export interface TableFieldImpact {
   dependent_views: Array<string | TableViewDependency>;
 }
 
-export type TableViewKindExtended = TableViewKind | "gallery";
+export type TableViewKindExtended = TableViewKind | "gallery" | "gantt" | "dashboard";
 
 export interface TableUpdateInput {
   name?: string;

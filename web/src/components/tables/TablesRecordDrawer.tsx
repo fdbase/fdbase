@@ -748,6 +748,7 @@ export function TablesRecordDrawer({
                         <TableFieldEditor
                           id={`rec-detail-${field.field_key}`}
                           tableId={tableId}
+                          spaceSlug={spaceSlug}
                           field={field}
                           value={value}
                           record={record}

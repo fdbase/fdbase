@@ -58,12 +58,23 @@ const (
 	ActorSystem   = "system"
 )
 
+// Storage tiers and backing modes for hybrid PG17 storage.
+const (
+	StorageTierJSONB    = "jsonb"
+	StorageTierPhysical = "physical"
+
+	BackingModeNativeTable        = "native_table"
+	BackingModeExternalProjection = "external_projection"
+)
+
 // Engine guardrails aligned with ARCHITECTURE.md §3.5 and TECH_STACK.md §2.2-B.
 const (
 	// MaxCellValueBytes hard-forbids stuffing large text/OCR blobs into JSONB to prevent 2KB TOAST write amplification.
 	MaxCellValueBytes = 32 * 1024
 	// MaxIndexedFieldsPerTable caps dynamic CONCURRENTLY partial B-Tree expression indexes per table.
-	MaxIndexedFieldsPerTable = 6
+	MaxIndexedFieldsPerTable = 16
+	// MaxPhysicalColumnsPerTable caps native physical columns on Tier-2 tables before overflowing to _extra JSONB.
+	MaxPhysicalColumnsPerTable = 1000
 	// MaxFormulaASTNodes caps AST node count in the expr-lang/expr formula sandbox.
 	MaxFormulaASTNodes = 200
 	// DefaultFormulaMemoryBudget caps expr VM memory budget per evaluation.
@@ -93,7 +104,7 @@ var (
 	ErrForbidden          = errors.New("tables: forbidden")
 	ErrCellValueTooLarge  = errors.New("tables: cell value exceeds 32KB JSONB limit")
 	ErrFieldHasDependents = errors.New("tables: field has dependent fields or views")
-	ErrIndexLimitExceeded = errors.New("tables: max 6 indexed fields per table exceeded")
+	ErrIndexLimitExceeded = errors.New("tables: max indexed fields per table exceeded")
 	ErrCyclicFormula      = errors.New("tables: cyclic formula dependency detected")
 	ErrFormulaInvalid     = errors.New("tables: invalid formula expression")
 	ErrFormulaTooComplex  = errors.New("tables: formula exceeds AST node limit")
@@ -153,9 +164,17 @@ func IsValidFieldType(t string) bool {
 	return ok
 }
 
-// IsComputedFieldType reports whether a field stores its value in table_records.computed.
+// IsComputedFieldType reports whether a field is synchronously derived by the formula/lookup/rollup
+// engine and stored in table_records.computed.
+// FieldTypeAI values are stored in table_records.data (with provenance in cell_sources) so
+// formula recalculation never overwrites AI outputs.
 func IsComputedFieldType(t string) bool {
 	return t == FieldTypeFormula || t == FieldTypeLookup || t == FieldTypeRollup
+}
+
+// IsAIFieldType reports whether t is the AI-assisted column type.
+func IsAIFieldType(t string) bool {
+	return NormalizeFieldType(t) == FieldTypeAI
 }
 
 // IsValidViewKind reports whether k is a valid view kind.
@@ -198,17 +217,20 @@ func normalizeRevisionActorType(t string) string {
 
 // Table maps to the `tables` kernel table.
 type Table struct {
-	ID                 string    `json:"id"`
-	OrgID              string    `json:"org_id"`
-	SpaceID            string    `json:"space_id"`
-	Slug               string    `json:"slug"`
-	Name               string    `json:"name"`
-	Description        string    `json:"description"`
-	PrimaryFieldID     string    `json:"primary_field_id,omitempty"`
-	ApprovalLockFields []string  `json:"approval_lock_fields"`
-	CreatedBy          string    `json:"created_by,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                  string    `json:"id"`
+	OrgID               string    `json:"org_id"`
+	SpaceID             string    `json:"space_id"`
+	Slug                string    `json:"slug"`
+	Name                string    `json:"name"`
+	Description         string    `json:"description"`
+	PrimaryFieldID      string    `json:"primary_field_id,omitempty"`
+	ApprovalLockFields  []string  `json:"approval_lock_fields"`
+	StorageTier         string    `json:"storage_tier,omitempty"`
+	BackingMode         string    `json:"backing_mode,omitempty"`
+	ReadonlyViewEnabled bool      `json:"readonly_view_enabled,omitempty"`
+	CreatedBy           string    `json:"created_by,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // Field maps to the `table_fields` kernel table.
@@ -223,6 +245,8 @@ type Field struct {
 	Position      int            `json:"position"`
 	Indexed       bool           `json:"indexed"`
 	Sensitive     bool           `json:"sensitive"`
+	PhysicalCol   string         `json:"physical_col,omitempty"`
+	SQLExpr       string         `json:"sql_expr,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
@@ -420,10 +444,12 @@ type UpdateFieldInput struct {
 
 // UpdateTableInput configures UpdateTable.
 type UpdateTableInput struct {
-	Name               *string  `json:"name,omitempty"`
-	Description        *string  `json:"description,omitempty"`
-	PrimaryFieldID     *string  `json:"primary_field_id,omitempty"`
-	ApprovalLockFields []string `json:"approval_lock_fields,omitempty"`
+	Name                *string  `json:"name,omitempty"`
+	Description         *string  `json:"description,omitempty"`
+	PrimaryFieldID      *string  `json:"primary_field_id,omitempty"`
+	ApprovalLockFields  []string `json:"approval_lock_fields,omitempty"`
+	BackingMode         *string  `json:"backing_mode,omitempty"`
+	ReadonlyViewEnabled *bool    `json:"readonly_view_enabled,omitempty"`
 }
 
 // UpdateViewInput configures UpdateView.

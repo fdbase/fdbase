@@ -6,12 +6,100 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
+
+// FieldSQLExprKind classifies the canonical PostgreSQL 17 expression type compiled for a field.
+type FieldSQLExprKind string
+
+const (
+	FieldSQLExprNumeric FieldSQLExprKind = "numeric"
+	FieldSQLExprDate    FieldSQLExprKind = "date"
+	FieldSQLExprText    FieldSQLExprKind = "text"
+)
+
+// CompiledFieldSQLExpr is the single source of truth for dynamic B-Tree index expressions,
+// WHERE filter predicates, and ORDER BY sort clauses so PostgreSQL 17 planner AST matching
+// never silently diverges.
+type CompiledFieldSQLExpr struct {
+	Kind      FieldSQLExprKind
+	Expr      string
+	Collation string
+}
+
+// IndexSQL returns the parenthesized expression fragment for CREATE INDEX ON table_records (...).
+func (c CompiledFieldSQLExpr) IndexSQL() string {
+	if c.Collation != "" {
+		return fmt.Sprintf("(%s) COLLATE %s", c.Expr, c.Collation)
+	}
+	return fmt.Sprintf("(%s)", c.Expr)
+}
+
+// QueryExpr returns the expression fragment for WHERE predicates and ORDER BY clauses,
+// matching IndexSQL() with identical PostgreSQL AST and collation.
+func (c CompiledFieldSQLExpr) QueryExpr() string {
+	if c.Collation != "" {
+		return fmt.Sprintf("%s COLLATE %s", c.Expr, c.Collation)
+	}
+	return c.Expr
+}
+
+// CompileFieldSQLExpr produces the canonical IMMUTABLE PostgreSQL 17 SQL expression for field f.
+// FieldKey must be validated via IsValidFieldKey before embedding into SQL.
+func CompileFieldSQLExpr(f Field) CompiledFieldSQLExpr {
+	col := "data"
+	if IsComputedFieldType(f.Type) {
+		col = "computed"
+	}
+	jsonAccess := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
+	currencyExpr := fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", jsonAccess, jsonAccess)
+	numExpr := fmt.Sprintf("fdbase_jsonb_num(%s)", jsonAccess)
+	isoUTCExpr := fmt.Sprintf("fdbase_jsonb_iso_utc(%s)", jsonAccess)
+	textExpr := fmt.Sprintf("fdbase_jsonb_text(%s)", jsonAccess)
+
+	switch f.Type {
+	case FieldTypeCurrency:
+		return CompiledFieldSQLExpr{Kind: FieldSQLExprNumeric, Expr: currencyExpr}
+	case FieldTypeNumber, FieldTypePercent, FieldTypeAutoNumber:
+		return CompiledFieldSQLExpr{Kind: FieldSQLExprNumeric, Expr: numExpr}
+	case FieldTypeDate, FieldTypeDateTime:
+		return CompiledFieldSQLExpr{Kind: FieldSQLExprDate, Expr: isoUTCExpr, Collation: `"C"`}
+	case FieldTypeFormula, FieldTypeRollup:
+		if f.Options != nil {
+			if rt, ok := f.Options["return_type"].(string); ok {
+				switch NormalizeFieldType(rt) {
+				case FieldTypeCurrency:
+					return CompiledFieldSQLExpr{Kind: FieldSQLExprNumeric, Expr: currencyExpr}
+				case FieldTypeNumber, FieldTypePercent:
+					return CompiledFieldSQLExpr{Kind: FieldSQLExprNumeric, Expr: numExpr}
+				case FieldTypeDate, FieldTypeDateTime:
+					return CompiledFieldSQLExpr{Kind: FieldSQLExprDate, Expr: isoUTCExpr, Collation: `"C"`}
+				case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser, FieldTypeCheckbox:
+					return CompiledFieldSQLExpr{Kind: FieldSQLExprText, Expr: textExpr}
+				}
+			}
+		}
+		return CompiledFieldSQLExpr{Kind: FieldSQLExprNumeric, Expr: numExpr}
+	default:
+		return CompiledFieldSQLExpr{Kind: FieldSQLExprText, Expr: textExpr}
+	}
+}
+
+func normalizeDateFilterValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) == 10 {
+		return s
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC().Format(time.RFC3339Nano)
+	}
+	return s
+}
 
 // --- Filter & Sort SQL Builders (strictly whitelisted against table schema) ---
 
@@ -470,18 +558,16 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 		}
 	}
 
+	compiled := CompileFieldSQLExpr(f)
 	isNumeric := isNumericFilterField(f, flt.Value)
-	isDate := f.Type == FieldTypeDate || f.Type == FieldTypeDateTime
+	isDate := compiled.Kind == FieldSQLExprDate
 
 	if isNumeric && op != "in" && op != "not_in" {
 		num, ok := toFloat64(flt.Value)
 		if !ok {
 			return fmt.Errorf("%w: numeric value required for field %q", ErrInvalid, f.FieldKey)
 		}
-		numExpr := fmt.Sprintf("fdbase_jsonb_num(%s)", jsonExpr)
-		if f.Type == FieldTypeCurrency {
-			numExpr = fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", jsonExpr, jsonExpr)
-		}
+		numExpr := compiled.QueryExpr()
 		if op == "neq" || op == "!=" {
 			b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", numExpr, numExpr)).WriteArg(num).WriteString(") ")
 			return nil
@@ -495,8 +581,8 @@ func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[str
 	}
 
 	if isDate && op != "contains" && op != "not_contains" && op != "starts_with" && op != "in" && op != "not_in" {
-		dateStr := strings.TrimSpace(toStringVal(flt.Value))
-		dateExpr := fmt.Sprintf("COALESCE(fdbase_jsonb_iso_utc(%s), fdbase_jsonb_text(%s))", jsonExpr, jsonExpr)
+		dateStr := normalizeDateFilterValue(toStringVal(flt.Value))
+		dateExpr := compiled.QueryExpr()
 		if op == "neq" || op == "!=" {
 			b.WriteString(fmt.Sprintf(" (%s IS NULL OR %s <> ", dateExpr, dateExpr)).WriteArg(dateStr).WriteString(") ")
 			return nil
@@ -636,34 +722,13 @@ func buildSortClause(srt QuerySort, fieldByKey map[string]Field, canViewSensitiv
 		return "", fmt.Errorf("%w: cannot sort on sensitive field %q", ErrForbidden, f.FieldKey)
 	}
 
-	col := "data"
-	if IsComputedFieldType(f.Type) {
-		col = "computed"
-	}
-	jsonExpr := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
-
-	switch f.Type {
-	case FieldTypeNumber, FieldTypePercent, FieldTypeAutoNumber:
-		return fmt.Sprintf("fdbase_jsonb_num(%s) %s NULLS LAST", jsonExpr, dir), nil
-	case FieldTypeCurrency:
-		return fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount')) %s NULLS LAST", jsonExpr, jsonExpr, dir), nil
-	case FieldTypeDate:
-		return fmt.Sprintf("fdbase_jsonb_iso_utc(%s) COLLATE \"C\" %s NULLS LAST", jsonExpr, dir), nil
-	case FieldTypeFormula, FieldTypeRollup:
-		if f.Options != nil {
-			if rt, ok := f.Options["return_type"].(string); ok && rt == FieldTypeText {
-				return fmt.Sprintf("fdbase_jsonb_text(%s) %s NULLS LAST", jsonExpr, dir), nil
-			}
-		}
-		return fmt.Sprintf("fdbase_jsonb_num(%s) %s NULLS LAST", jsonExpr, dir), nil
-	default:
-		return fmt.Sprintf("fdbase_jsonb_text(%s) %s NULLS LAST", jsonExpr, dir), nil
-	}
+	compiled := CompileFieldSQLExpr(f)
+	return fmt.Sprintf("%s %s NULLS LAST", compiled.QueryExpr(), dir), nil
 }
 
 func isGINStringFieldType(ft string) bool {
 	switch ft {
-	case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser:
+	case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser, FieldTypeAI:
 		return true
 	default:
 		return false
@@ -675,6 +740,9 @@ func isNumericFilterField(f Field, val any) bool {
 	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent, FieldTypeAutoNumber:
 		return true
 	case FieldTypeFormula, FieldTypeRollup:
+		if CompileFieldSQLExpr(f).Kind != FieldSQLExprNumeric {
+			return false
+		}
 		_, ok := toFloat64(val)
 		return ok
 	default:

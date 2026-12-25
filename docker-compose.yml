@@ -138,6 +138,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
     volumes:
+      # Persists StandardDataDirs including /data/trusted-esm (0750 fdbased:fdbased)
       - ./data/fdbase:/data
     ports:
       - "${FDBASE_PORT:-8080}:8080"
@@ -186,6 +187,7 @@ services:
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
     volumes:
+      # Persists StandardDataDirs including /data/trusted-esm (0750 fdbased:fdbased)
       - ./data/fdbase:/data
     networks:
       - fdbase-agent

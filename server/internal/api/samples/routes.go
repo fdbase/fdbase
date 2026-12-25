@@ -299,8 +299,9 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 		}
 
 		rec, err := s.store.UpsertRecord(ctx, created.Table.ID, "import", actorID, contracts.TableBridgeUpsertRecordInput{
-			Data:        r.Data,
-			CellSources: csMap,
+			Data:                 r.Data,
+			CellSources:          csMap,
+			TrustedBootstrapSeed: true,
 		})
 		if err != nil {
 			return modsamples.TableSeedResult{}, err

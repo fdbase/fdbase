@@ -42,6 +42,7 @@ const (
 	EventVFSFileDeleted         = "vfs.file.deleted"
 	EventKBSourceIndexed        = "kb.source.indexed"
 	EventBaseRecordUpserted     = "base.record.upserted"
+	EventBaseRecordDeleted      = "base.record.deleted"
 	EventBaseFieldSchemaChanged = "base.field.schema_changed"
 	EventConvMessageCreated     = "conv.message.created"
 	EventAgentRunFinished       = "agent.run.finished"
@@ -188,18 +189,41 @@ type KBSourceIndexedPayload struct {
 }
 
 // BaseRecordUpsertedPayload is the canonical payload for EventBaseRecordUpserted ("base.record.upserted").
+// BeforeDiff, AfterDiff, ChangedFields, ActorType, ActorID, and BatchID are backward-compatible
+// Phase 3 extensions preserving full compatibility with existing workflow triggers.
 type BaseRecordUpsertedPayload struct {
+	TableID       string         `json:"table_id"`
+	TableSlug     string         `json:"table_slug,omitempty"`
+	SpaceID       string         `json:"space_id"`
+	SpaceSlug     string         `json:"space_slug,omitempty"`
+	RecordID      string         `json:"record_id"`
+	Title         string         `json:"title,omitempty"`
+	Op            string         `json:"op,omitempty"` // "create" | "update" | "upsert"
+	Fields        map[string]any `json:"fields,omitempty"`
+	Data          map[string]any `json:"data,omitempty"`
+	BeforeDiff    map[string]any `json:"before_diff,omitempty"`
+	AfterDiff     map[string]any `json:"after_diff,omitempty"`
+	ChangedFields []string       `json:"changed_fields,omitempty"`
+	ActorType     string         `json:"actor_type,omitempty"`
+	ActorID       string         `json:"actor_id,omitempty"`
+	BatchID       string         `json:"batch_id,omitempty"`
+	AutoNumber    int64          `json:"auto_number,omitempty"`
+	DataVersion   int            `json:"data_version,omitempty"`
+}
+
+// BaseRecordDeletedPayload is the canonical payload for EventBaseRecordDeleted ("base.record.deleted").
+type BaseRecordDeletedPayload struct {
 	TableID     string         `json:"table_id"`
 	TableSlug   string         `json:"table_slug,omitempty"`
 	SpaceID     string         `json:"space_id"`
 	SpaceSlug   string         `json:"space_slug,omitempty"`
 	RecordID    string         `json:"record_id"`
-	Title       string         `json:"title,omitempty"`
-	Op          string         `json:"op,omitempty"` // "create" | "update" | "upsert"
-	Fields      map[string]any `json:"fields,omitempty"`
-	Data        map[string]any `json:"data,omitempty"`
 	AutoNumber  int64          `json:"auto_number,omitempty"`
 	DataVersion int            `json:"data_version,omitempty"`
+	BeforeData  map[string]any `json:"before_data,omitempty"`
+	ActorType   string         `json:"actor_type,omitempty"`
+	ActorID     string         `json:"actor_id,omitempty"`
+	BatchID     string         `json:"batch_id,omitempty"`
 }
 
 // BaseFieldSchemaChangedPayload is the canonical payload for EventBaseFieldSchemaChanged ("base.field.schema_changed").

@@ -524,8 +524,46 @@ export interface CalendarViewConfig {
   end_date_field?: string;
   title_field?: string;
   color_field?: string;
-  sub_view?: "month" | "agenda";
+  sub_view?: "month" | "week" | "agenda";
   week_starts_on?: 0 | 1;
+}
+
+export type ConditionalFormatTone = "danger" | "warning" | "success" | "info" | "accent";
+
+export interface ConditionalFormatRule {
+  id: string;
+  field: string;
+  op: FilterOperator;
+  value: string;
+  scope: "cell" | "row";
+  tone: ConditionalFormatTone;
+}
+
+export interface GalleryViewConfig {
+  cover_field?: string;
+  cover_fit?: "cover" | "contain";
+  title_field?: string;
+  card_fields?: string[];
+}
+
+export type GanttZoomScale = "day" | "week" | "month";
+
+export interface GanttViewConfig {
+  start_date_field?: string;
+  end_date_field?: string;
+  title_field?: string;
+  color_field?: string;
+  zoom?: GanttZoomScale;
+}
+
+export type DashboardChartKind = "bar" | "hbar" | "donut";
+export type DashboardMetricFn = "count" | "sum" | "avg" | "min" | "max";
+
+export interface DashboardViewConfig {
+  group_by?: string;
+  metric?: DashboardMetricFn;
+  metric_field?: string;
+  chart_kind?: DashboardChartKind;
 }
 
 export interface NormalizedTableViewConfig {
@@ -533,6 +571,8 @@ export interface NormalizedTableViewConfig {
   filter_conjunction: "and" | "or";
   sorts: TableSortRule[];
   group_by?: string;
+  conditional_rules?: ConditionalFormatRule[];
+  show_summaries?: boolean;
   anomaly_filter: AnomalyFilterMode;
   hidden_fields: string[];
   field_order: string[];
@@ -542,6 +582,9 @@ export interface NormalizedTableViewConfig {
   summaries: Record<string, ColumnSummaryFn>;
   kanban: KanbanViewConfig;
   calendar: CalendarViewConfig;
+  gallery?: GalleryViewConfig;
+  gantt?: GanttViewConfig;
+  dashboard?: DashboardViewConfig;
   form?: Record<string, unknown>;
 }
 
@@ -722,7 +765,9 @@ export function parseTableViewConfig(
     ...(typeof rawCalendar.color_field === "string" && rawCalendar.color_field
       ? { color_field: rawCalendar.color_field }
       : {}),
-    ...(rawCalendar.sub_view === "month" || rawCalendar.sub_view === "agenda"
+    ...(rawCalendar.sub_view === "month" ||
+    rawCalendar.sub_view === "week" ||
+    rawCalendar.sub_view === "agenda"
       ? { sub_view: rawCalendar.sub_view }
       : {}),
     ...(rawCalendar.week_starts_on === 0 || rawCalendar.week_starts_on === 1
@@ -730,11 +775,120 @@ export function parseTableViewConfig(
       : {}),
   };
 
+  const conditional_rules: ConditionalFormatRule[] = [];
+  if (Array.isArray(raw.conditional_rules)) {
+    raw.conditional_rules.forEach((item, idx) => {
+      if (!item || typeof item !== "object") return;
+      const obj = item as Record<string, unknown>;
+      const field = typeof obj.field === "string" ? obj.field.trim() : "";
+      if (!field) return;
+      const op = (
+        typeof obj.op === "string" && obj.op.trim() ? obj.op.trim() : "eq"
+      ) as FilterOperator;
+      const scope = obj.scope === "row" ? "row" : "cell";
+      const rawTone = obj.tone;
+      const tone: ConditionalFormatTone =
+        rawTone === "danger" ||
+        rawTone === "warning" ||
+        rawTone === "success" ||
+        rawTone === "info" ||
+        rawTone === "accent"
+          ? rawTone
+          : "warning";
+      conditional_rules.push({
+        id: typeof obj.id === "string" && obj.id ? obj.id : `cf-${idx}-${field}`,
+        field,
+        op,
+        value: obj.value === null || obj.value === undefined ? "" : String(obj.value),
+        scope,
+        tone,
+      });
+    });
+  }
+
+  const rawGallery =
+    raw.gallery && typeof raw.gallery === "object" && !Array.isArray(raw.gallery)
+      ? (raw.gallery as Record<string, unknown>)
+      : null;
+  const gallery: GalleryViewConfig | undefined = rawGallery
+    ? {
+        ...(typeof rawGallery.cover_field === "string" && rawGallery.cover_field
+          ? { cover_field: rawGallery.cover_field }
+          : {}),
+        ...(rawGallery.cover_fit === "cover" || rawGallery.cover_fit === "contain"
+          ? { cover_fit: rawGallery.cover_fit }
+          : {}),
+        ...(typeof rawGallery.title_field === "string" && rawGallery.title_field
+          ? { title_field: rawGallery.title_field }
+          : {}),
+        ...(Array.isArray(rawGallery.card_fields)
+          ? {
+              card_fields: rawGallery.card_fields.filter(
+                (x): x is string => typeof x === "string" && x.trim().length > 0,
+              ),
+            }
+          : {}),
+      }
+    : undefined;
+
+  const rawGantt =
+    raw.gantt && typeof raw.gantt === "object" && !Array.isArray(raw.gantt)
+      ? (raw.gantt as Record<string, unknown>)
+      : null;
+  const gantt: GanttViewConfig | undefined = rawGantt
+    ? {
+        ...(typeof rawGantt.start_date_field === "string" && rawGantt.start_date_field
+          ? { start_date_field: rawGantt.start_date_field }
+          : {}),
+        ...(typeof rawGantt.end_date_field === "string" && rawGantt.end_date_field
+          ? { end_date_field: rawGantt.end_date_field }
+          : {}),
+        ...(typeof rawGantt.title_field === "string" && rawGantt.title_field
+          ? { title_field: rawGantt.title_field }
+          : {}),
+        ...(typeof rawGantt.color_field === "string" && rawGantt.color_field
+          ? { color_field: rawGantt.color_field }
+          : {}),
+        ...(rawGantt.zoom === "day" || rawGantt.zoom === "week" || rawGantt.zoom === "month"
+          ? { zoom: rawGantt.zoom }
+          : {}),
+      }
+    : undefined;
+
+  const rawDashboard =
+    raw.dashboard && typeof raw.dashboard === "object" && !Array.isArray(raw.dashboard)
+      ? (raw.dashboard as Record<string, unknown>)
+      : null;
+  const dashboard: DashboardViewConfig | undefined = rawDashboard
+    ? {
+        ...(typeof rawDashboard.group_by === "string" && rawDashboard.group_by
+          ? { group_by: rawDashboard.group_by }
+          : {}),
+        ...(rawDashboard.metric === "count" ||
+        rawDashboard.metric === "sum" ||
+        rawDashboard.metric === "avg" ||
+        rawDashboard.metric === "min" ||
+        rawDashboard.metric === "max"
+          ? { metric: rawDashboard.metric }
+          : {}),
+        ...(typeof rawDashboard.metric_field === "string" && rawDashboard.metric_field
+          ? { metric_field: rawDashboard.metric_field }
+          : {}),
+        ...(rawDashboard.chart_kind === "bar" ||
+        rawDashboard.chart_kind === "hbar" ||
+        rawDashboard.chart_kind === "donut"
+          ? { chart_kind: rawDashboard.chart_kind }
+          : {}),
+      }
+    : undefined;
+
   return {
     filters,
     filter_conjunction: filterConj,
     sorts,
     group_by: typeof raw.group_by === "string" && raw.group_by ? raw.group_by : undefined,
+    ...(conditional_rules.length > 0 ? { conditional_rules } : {}),
+    ...(typeof raw.show_summaries === "boolean" ? { show_summaries: raw.show_summaries } : {}),
     anomaly_filter: anomalyFilter,
     hidden_fields,
     field_order,
@@ -744,6 +898,9 @@ export function parseTableViewConfig(
     summaries,
     kanban,
     calendar,
+    ...(gallery && Object.keys(gallery).length > 0 ? { gallery } : {}),
+    ...(gantt && Object.keys(gantt).length > 0 ? { gantt } : {}),
+    ...(dashboard && Object.keys(dashboard).length > 0 ? { dashboard } : {}),
     ...(raw.form && typeof raw.form === "object" && !Array.isArray(raw.form)
       ? { form: raw.form as Record<string, unknown> }
       : {}),
@@ -752,11 +909,32 @@ export function parseTableViewConfig(
 
 export function serializeTableViewConfig(cfg: NormalizedTableViewConfig): Record<string, unknown> {
   const calendarEntries = Object.entries(cfg.calendar).filter(([, v]) => v !== undefined);
+  const galleryEntries = cfg.gallery
+    ? Object.entries(cfg.gallery).filter(([, v]) => v !== undefined)
+    : [];
+  const ganttEntries = cfg.gantt
+    ? Object.entries(cfg.gantt).filter(([, v]) => v !== undefined)
+    : [];
+  const dashboardEntries = cfg.dashboard
+    ? Object.entries(cfg.dashboard).filter(([, v]) => v !== undefined)
+    : [];
   return {
     filters: cfg.filters.map(({ field, op, value }) => ({ field, op, value })),
     filter_conjunction: cfg.filter_conjunction,
     sorts: cfg.sorts,
     ...(cfg.group_by ? { group_by: cfg.group_by } : {}),
+    ...(cfg.conditional_rules && cfg.conditional_rules.length > 0
+      ? {
+          conditional_rules: cfg.conditional_rules.map(({ field, op, value, scope, tone }) => ({
+            field,
+            op,
+            value,
+            scope,
+            tone,
+          })),
+        }
+      : {}),
+    ...(typeof cfg.show_summaries === "boolean" ? { show_summaries: cfg.show_summaries } : {}),
     anomaly_filter: cfg.anomaly_filter,
     hidden_fields: cfg.hidden_fields,
     field_order: cfg.field_order,
@@ -766,6 +944,9 @@ export function serializeTableViewConfig(cfg: NormalizedTableViewConfig): Record
     summaries: cfg.summaries,
     kanban: cfg.kanban,
     ...(calendarEntries.length > 0 ? { calendar: Object.fromEntries(calendarEntries) } : {}),
+    ...(galleryEntries.length > 0 ? { gallery: Object.fromEntries(galleryEntries) } : {}),
+    ...(ganttEntries.length > 0 ? { gantt: Object.fromEntries(ganttEntries) } : {}),
+    ...(dashboardEntries.length > 0 ? { dashboard: Object.fromEntries(dashboardEntries) } : {}),
     ...(cfg.kanban.card_fields ? { kanban_card_fields: cfg.kanban.card_fields } : {}),
     ...(cfg.kanban.summary_field ? { kanban_summary_field: cfg.kanban.summary_field } : {}),
     ...(cfg.form ? { form: cfg.form } : {}),
@@ -1084,4 +1265,99 @@ export function normalizeGridSelection(range: GridSelectionRange): {
     minCol: Math.min(range.startCol, range.endCol),
     maxCol: Math.max(range.startCol, range.endCol),
   };
+}
+
+function toNumericComparable(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value && typeof value === "object" && "amount" in (value as Record<string, unknown>)) {
+    const n = Number((value as { amount?: unknown }).amount);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof value === "string") {
+    const cleaned = value.trim().replace(/[,%$¥€£]/g, "");
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Evaluates a single conditional formatting rule against a record's field value.
+ */
+export function matchesConditionalRule(
+  rule: ConditionalFormatRule,
+  record: TableRecord,
+  fieldMap: ReadonlyMap<string, TableField>,
+): boolean {
+  const field = fieldMap.get(rule.field);
+  if (!field) return false;
+  const raw = getRecordFieldValue(record, field);
+  const isEmpty =
+    raw === null || raw === undefined || raw === "" || (Array.isArray(raw) && raw.length === 0);
+
+  if (rule.op === "is_empty") return isEmpty;
+  if (rule.op === "is_not_empty") return !isEmpty;
+  if (isEmpty) return false;
+
+  const target = rule.value.trim();
+  const strVal = Array.isArray(raw) ? raw.map((x) => String(x ?? "")).join(", ") : String(raw);
+
+  if (rule.op === "eq") {
+    const numA = toNumericComparable(raw);
+    const numB = toNumericComparable(target);
+    if (numA !== null && numB !== null) return numA === numB;
+    return strVal.trim().toLowerCase() === target.toLowerCase();
+  }
+  if (rule.op === "neq") {
+    const numA = toNumericComparable(raw);
+    const numB = toNumericComparable(target);
+    if (numA !== null && numB !== null) return numA !== numB;
+    return strVal.trim().toLowerCase() !== target.toLowerCase();
+  }
+  if (rule.op === "contains") {
+    return strVal.toLowerCase().includes(target.toLowerCase());
+  }
+  if (rule.op === "not_contains") {
+    return !strVal.toLowerCase().includes(target.toLowerCase());
+  }
+  if (rule.op === "starts_with") {
+    return strVal.toLowerCase().startsWith(target.toLowerCase());
+  }
+
+  const numA = toNumericComparable(raw);
+  const numB = toNumericComparable(target);
+  if (numA !== null && numB !== null) {
+    if (rule.op === "gt") return numA > numB;
+    if (rule.op === "gte") return numA >= numB;
+    if (rule.op === "lt") return numA < numB;
+    if (rule.op === "lte") return numA <= numB;
+  } else {
+    if (rule.op === "gt") return strVal > target;
+    if (rule.op === "gte") return strVal >= target;
+    if (rule.op === "lt") return strVal < target;
+    if (rule.op === "lte") return strVal <= target;
+  }
+  return false;
+}
+
+/**
+ * Evaluates all configured conditional formatting rules for a given cell,
+ * preferring cell-scoped matches over row-scoped matches (first match wins per scope).
+ */
+export function resolveCellConditionalTone(
+  rules: ReadonlyArray<ConditionalFormatRule> | undefined,
+  record: TableRecord,
+  fieldKey: string,
+  fieldMap: ReadonlyMap<string, TableField>,
+): ConditionalFormatTone | null {
+  if (!rules || rules.length === 0) return null;
+  let rowTone: ConditionalFormatTone | null = null;
+  for (const rule of rules) {
+    if (rule.scope === "cell" && rule.field !== fieldKey) continue;
+    if (!matchesConditionalRule(rule, record, fieldMap)) continue;
+    if (rule.scope === "cell") return rule.tone;
+    if (!rowTone) rowTone = rule.tone;
+  }
+  return rowTone;
 }

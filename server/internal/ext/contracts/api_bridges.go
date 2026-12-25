@@ -121,9 +121,12 @@ type TableBridgeCellSource struct {
 }
 
 // TableBridgeUpsertRecordInput configures a record upsert via TablesBridge.
+// TrustedBootstrapSeed is strictly an in-process Go flag (never JSON/HTTP-bindable) reserved for
+// initial declarative sample-kit table seeding immediately after table creation.
 type TableBridgeUpsertRecordInput struct {
-	Data        map[string]any
-	CellSources map[string]TableBridgeCellSource
+	Data                 map[string]any
+	CellSources          map[string]TableBridgeCellSource
+	TrustedBootstrapSeed bool `json:"-"`
 }
 
 // TableBridgeRecordResult returns the persisted record ID and computed formula values.
