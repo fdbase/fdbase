@@ -9,7 +9,7 @@
 ## 一、整体交付形态与架构边界
 
 FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合插件体系、零桌面端内嵌数据库** 的架构原则（详见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)）：核心控制面为静态编译的 Go 二进制（`fdbased` + `fdbase`）与静态前端资源（React 19），状态收敛在 PostgreSQL 17 与宿主机 `/data` 目录树中。
-> 注：**当前 `v0.3.0` 现网构建**仍以 PG17 + `pgvector` 为运行依赖并在 `fdbased` 内静态装配 `core` + 8 个内置模块；按架构宪法 Wave 1–2 路线，`pgvector`、Refinery 与各业务形态正演进为标准 PG17 基线之上的无特权第一方插件与可选下游订阅插件。
+> 注：FDBase 核心控制面已落地**标准 PostgreSQL 17 零硬依赖**（`pgvector` 仅归可选模块 `ext-rag-pgvector`）并在 `fdbased` 内通过统一 `extRegistry` + Cordis `Scope` 装配 19 个可组合内置 L3 模块；桌面端、移动端、云端插件、模板主题、签名源与官网/R2 网关均已在 `github.com/fdbase` 组织下按七仓对称拓扑独立演进。
 
 ### 1. 四种服务端生产交付形态 + 轻桌面端
 
@@ -19,7 +19,8 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 | **2. Linux 裸机原生（`systemd` + Pigsty PG17）** | 追求极致低开销、已有 Pigsty PG17 高可用集群、禁止/不依赖 Docker 的政企内网 | [deploy/systemd/install.sh](../deploy/systemd/install.sh)、[fdbased.service](../deploy/systemd/fdbased.service)、[pigsty-pg17.env.example](../deploy/systemd/pigsty-pg17.env.example) | 纯静态二进制直跑 + `fdbased --init-dirs` 目录初始化 + 双 UID 隔离 + Pooled（PgBouncer `:6432`）/ Direct（PG17 `:5432`）双 DSN |
 | **3. 云原生 Kubernetes（Helm Chart）** | 企业云原生集群、多副本水平扩缩容（HPA） | [deploy/helm/fdbase/](../deploy/helm/fdbase/) | 无状态 `fdbased` 多副本、HPA、Ingress、PVC 与外置 HA PG 双 DSN（支持 Full 与 `-slim` 镜像） |
 | **4. OEM 软硬一体机预装（Cloud-init）** | x86_64 / ARM64 硬件盒子与边缘设备出厂镜像（`.img` / `.iso`） | [deploy/oem/README.md](../deploy/oem/README.md)、[user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)、[first-boot.sh](../deploy/oem/first-boot.sh) | 基于标准 Debian 12 / Ubuntu 24.04 LTS（不自造 Linux 内核），首次开机通过 `fdbased --init-dirs` 建目录、每机唯一生成 `.master.key` 并注入白标 `brand.json` |
-| **5. FDBase Desktop 轻桌面端（Electron）** | macOS / Windows / Linux 桌面安全壳 + 可选本地算力节点 | [github.com/fdbase/desktop](https://github.com/fdbase/desktop) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
+| **5. FDBase Desktop 轻桌面端（Electron + Rust）** | macOS / Windows / Linux 桌面安全壳 + 本地算力节点（`fdbase-edge`/`fdbase-node`） | [github.com/fdbase/desktop](https://github.com/fdbase/desktop) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
+| **6. FDBase Mobile 纯原生双端** | Android（Kotlin 2 + Compose）与 iOS（Swift 6 + SwiftUI）移动客户端 | [github.com/fdbase/mobile](https://github.com/fdbase/mobile) | 共享 Tone UI v1.3 令牌与 14+9 L1 Tone IR；离线 Room / GRDB 缓存与 Outbox，零内嵌 PG |
 
 ### 2. 核心编译产物（4 个独立 Go 二进制 + 1 套 Web 静态包）
 
@@ -31,7 +32,7 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 | `fdbase-updater` | `server/cmd/fdbase-updater` | Linux `systemd` / OEM 一体机按需 socket 激活特权升级守护进程（`CGO_ENABLED=0`、`SO_PEERCRED` 鉴权、Ed25519 + SHA-256 验签、原子切换与 60s `/readyz` 自动回滚） |
 | `web/dist` | `web/` | React 19 + Tone UI 前端生产构建产物（主包 gzip 硬限 ≤ 200 KB） |
 
-> 独立生态产物：官方 7 通道 IM 边车 `fdbase-channel-plugin` 与 3 个 KB 连接器由 [github.com/fdbase/plugins](https://github.com/fdbase/plugins) 独立编译发版（OCI 镜像 `ghcr.io/fdbase/channel-plugin`）；Electron 轻桌面端与 Rust `fdbase-edge` 由 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版。
+> 独立生态产物（七仓对称发版）：官方 7 通道 IM 边车 `fdbase-channel-plugin` 与 3 个 KB 连接器由 [github.com/fdbase/plugins](https://github.com/fdbase/plugins) 独立编译发版（OCI 镜像 `ghcr.io/fdbase/channel-plugin` 等）；零代码业务模板与主题由 [github.com/fdbase/templates](https://github.com/fdbase/templates) 打包发版；Ed25519 签名目录索引由 [github.com/fdbase/registry](https://github.com/fdbase/registry) 自动发布；Electron 轻桌面端与 Rust `fdbase-edge` 由 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版；纯原生 Android/iOS 由 [github.com/fdbase/mobile](https://github.com/fdbase/mobile) 独立发版；官网与 `/releases/*`、`/registry/*` R2 边缘网关由 [github.com/fdbase/site](https://github.com/fdbase/site) 托管部署。
 
 ---
 
@@ -43,10 +44,9 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 - **版本单一真源**：根目录 [VERSION](../VERSION) 文件定义当前语义化版本（如 `0.3.0`）。所有 Go 二进制统一由 [Makefile](../Makefile) / [Dockerfile](../Dockerfile) / [release.yml](../.github/workflows/release.yml) 通过 `-ldflags "-X github.com/fdbase/fdbase/server/internal/config.Version=$(VERSION)"` 注入，部署清单由 [scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 统一同步与校验。
 - **Go**：`1.26+`（以 [server/go.mod](../server/go.mod) 为准），服务端、CLI、认证器与官方通道插件发布二进制统一 `CGO_ENABLED=0` 静态编译（`linux/amd64` + `linux/arm64`）。
 - **Node.js / pnpm**：`Node.js 22 LTS` + `pnpm 12+`（见 [Dockerfile](../Dockerfile) 与 [ci.yml](../.github/workflows/ci.yml)）。
-- **Database**：**当前 `v0.3.0` 现网运行依赖**为 `PostgreSQL 17` + `pgvector`（`pgvector/pgvector:pg17`），仅使用规范双 DSN 环境变量（不再注入冗余 `DATABASE_URL`）：
+- **Database**：**标准 PostgreSQL 17**（仅需 `pgcrypto`，`pgvector` 为可选向量模块 `ext-rag-pgvector` 按需启用），仅使用规范双 DSN 环境变量（不再注入冗余 `DATABASE_URL`）：
   - `FDBASE_DATABASE_URL`：业务查询连接（可指向 PgBouncer 池化端口 `:6432`）
   - `FDBASE_DATABASE_DIRECT_URL`：直连 PG17 主库端口（用于迁移与 HA `LISTEN/NOTIFY` 控制信令；单机留空则自动回退到 `FDBASE_DATABASE_URL`）
-  - *宪法演进注记*：按 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)（Wave 1），`pgvector` 将从微核启动硬阻断（`preflight.go`）降级为可选向量索引插件（`ext-rag-pgvector`）的声明式依赖，使纯微核在标准 PostgreSQL 17（`pgcrypto`）上即可完整启动。
 - **Agent Harness**：`@earendil-works/pi-coding-agent@1.10+`（`pi` CLI，内置于默认 `runtime-full` 镜像；不需要本机 `pi` 时可选用轻量 `runtime-slim` 镜像）。
 - **Document Refinery（可选解析插件边车）**：定位为 `operator`/索引槽位插件的外部运行时（与微核解耦，不装亦可 100% 正常运行原生文件/表格/代码/会议检索）；默认采用 MIT 开源 **Kreuzberg**（`ghcr.io/kreuzberg-dev/kreuzberg:latest`，端口 `8000`，`/extract` + `/health`），也兼容 **Docling Serve**（`ghcr.io/docling-project/docling-serve:latest`，端口 `5001`）；通过 `FDBASE_REFINERY_URL`、`FDBASE_REFINERY_ENGINE`、`FDBASE_REFINERY_API_KEY` 透传配置。
 
@@ -78,13 +78,13 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 
 ### 1. 标准三步起跑（所有命令在 `fdbase/` 根目录执行）
 
-#### Step 1：启动容器化 PostgreSQL 17 + `pgvector`
+#### Step 1：启动容器化标准 PostgreSQL 17
 ```bash
 cd fdbase
 make env-up
 ```
 - 首次执行会自动从 [.env.example](../.env.example) 复制生成 `.env`。
-- 拉起 `fdbase-postgres`（`127.0.0.1:5435`）并在当前 `v0.3.0` 基线下执行 `CREATE EXTENSION IF NOT EXISTS vector;`（Wave 1 落地后 `vector` 将仅在启用可选向量索引插件时按需加载）。
+- 拉起 `fdbase-postgres`（`127.0.0.1:5435`）；标准 PG17 即可完整启动控制面，启用可选 `ext-rag-pgvector` 模块时再按需使用 `pgvector` 扩展。
 
 #### Step 2：本机原生启动 Go 控制面（`:8080`）
 ```bash

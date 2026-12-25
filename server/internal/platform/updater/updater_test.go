@@ -138,7 +138,7 @@ func sampleManifest(seq uint64, expiresAt time.Time, signingKeyID string) Manife
 						"full": {Ref: "ghcr.io/fdbase/fdbase:0.5.0", Digest: "sha256:aaaa"},
 						"slim": {Ref: "ghcr.io/fdbase/fdbase:0.5.0-slim", Digest: "sha256:bbbb"},
 					},
-					Helm: &HelmArtifact{ChartRef: "oci://ghcr.io/realchendahuang/charts/fdbase", Version: "0.5.0"},
+					Helm: &HelmArtifact{ChartRef: "oci://ghcr.io/fdbase/charts/fdbase", Version: "0.5.0"},
 					LinuxTarball: map[string]FileArtifact{
 						"amd64": {Filename: "fdbase_0.5.0_linux_amd64.tar.gz", SHA256: strings.Repeat("a", 64)},
 					},

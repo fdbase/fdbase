@@ -229,7 +229,7 @@ export function buildFallbackUpgradeCommands(status: SystemUpdateStatus): System
   const backupCmd = `fdbase backup create --require-full-dump --label pre-upgrade-${target}`;
   switch (mode) {
     case "docker": {
-      const imageRef = `ghcr.io/realchendahuang/fdbase:${target}${variant === "slim" ? "-slim" : ""}`;
+      const imageRef = `ghcr.io/fdbase/fdbase:${target}${variant === "slim" ? "-slim" : ""}`;
       return [
         {
           label: "Atomic Host Upgrade (Recommended)",
@@ -250,7 +250,7 @@ export function buildFallbackUpgradeCommands(status: SystemUpdateStatus): System
       return [
         {
           label: "Helm Atomic Upgrade",
-          command: `helm upgrade fdbase oci://ghcr.io/realchendahuang/charts/fdbase --version ${target} --namespace fdbase --atomic --wait --reuse-values`,
+          command: `helm upgrade fdbase oci://ghcr.io/fdbase/charts/fdbase --version ${target} --namespace fdbase --atomic --wait --reuse-values`,
         },
       ];
     case "systemd":

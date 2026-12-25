@@ -657,7 +657,7 @@ func GenerateUpgradeCommands(deployMode, imageVariant, arch string, offlineMode 
 			},
 		}
 	case "kubernetes", "helm":
-		chartRef := "oci://ghcr.io/realchendahuang/charts/fdbase"
+		chartRef := "oci://ghcr.io/fdbase/charts/fdbase"
 		if rel != nil && rel.Artifacts != nil && rel.Artifacts.Helm != nil && strings.TrimSpace(rel.Artifacts.Helm.ChartRef) != "" {
 			chartRef = strings.TrimSpace(rel.Artifacts.Helm.ChartRef)
 		}

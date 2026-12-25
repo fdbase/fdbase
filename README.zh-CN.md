@@ -22,6 +22,7 @@
   <a href="https://fdbase.com"><strong>官方网站</strong></a> &middot;
   <a href="https://box.fdbase.com"><strong>在线 Studio</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE 课程中心</strong></a> &middot;
+  <a href="https://github.com/fdbase"><strong>七仓开源生态</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>顶层系统架构</strong></a> &middot;
   <a href="docs/FITOUT_STANDARD.md"><strong>精装交付标准</strong></a> &middot;
   <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>插件协议宪法</strong></a> &middot;
@@ -341,11 +342,11 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 | **FDBase Desktop（可选安全壳）** | 超薄防 RCE Electron 多服壳（`contextIsolation` + `sandbox` + OS 钥匙串，零内嵌 PG17） | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
 | **FDBase Mobile（纯原生双端）** | 纯原生 Android（Kotlin 2 + Jetpack Compose）与 iOS（Swift 6 + SwiftUI），共享 Tone UI v1.3 与 L1 Tone IR | [`fdbase/mobile`](https://github.com/fdbase/mobile) |
 
-### 六仓开源生态矩阵（`github.com/fdbase`）
+### 七仓开源生态矩阵（`github.com/fdbase`）
 
 | 开源仓库 | 定位与核心产物 |
 | :--- | :--- |
-| [`fdbase/fdbase`](https://github.com/fdbase/fdbase) | 核心服务端、L1/L2 协议、17 块内置积木、Web Studio、`server/pkg/extsdk@v0.8.0` 与 `fdbase-conformance` |
+| **`fdbase/fdbase`** *（本仓）* | 核心服务端、L1/L2 协议、19 块内置 L3 模块、Web Studio、`server/pkg/extsdk@v0.8.0`、TS/Python Wire SDK 与 `fdbase-conformance` |
 | [`fdbase/desktop`](https://github.com/fdbase/desktop) | 跨平台轻量 Electron 安全壳（`< 3,000 LOC`）+ 原生 Rust `edge/` 守护进程（严禁内嵌 PG17 / Docker） |
 | [`fdbase/mobile`](https://github.com/fdbase/mobile) | 纯原生 Android（Kotlin 2 + Compose）与 iOS（Swift 6 + SwiftUI），内置 14 块 / 9 图表 L1 Tone IR |
 | [`fdbase/plugins`](https://github.com/fdbase/plugins) | 10 款 Gold 认证云端代码插件（`v0.8.0`）：7 条全渠道 IM 通道（`channel-bundle`）+ 3 款知识库连接器（飞书 / Notion / Confluence） |

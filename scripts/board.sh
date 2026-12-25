@@ -4,7 +4,7 @@
 # Read-only snapshot (default / `make board`):
 #   bash scripts/board.sh [--repo owner/repo] [--area <name>] [--layer L1|L2|L3] [--status <name>] [--md]
 #
-# Multi-AI swimlane transitions (atomically syncs Issue labels + Project #3 swimlane + structured comment):
+# Multi-AI swimlane transitions (atomically syncs Issue labels + Project #1 swimlane + structured comment):
 #   bash scripts/board.sh claim    <issue#> [--agent <id>] [--note "<plan>"]
 #   bash scripts/board.sh review   <issue#> [--agent <id>] [--ref <sha/branch>] [--note "<verification>"]
 #   bash scripts/board.sh block    <issue#> --reason "<upstream blocker>"
@@ -14,8 +14,8 @@
 set -euo pipefail
 
 REPO="${FDBASE_GH_REPO:-fdbase/fdbase}"
-PROJECT_OWNER="${FDBASE_GH_PROJECT_OWNER:-realchendahuang}"
-PROJECT_NUM="${FDBASE_GH_PROJECT_NUM:-3}"
+PROJECT_OWNER="${FDBASE_GH_PROJECT_OWNER:-fdbase}"
+PROJECT_NUM="${FDBASE_GH_PROJECT_NUM:-1}"
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "ERROR: gh CLI is required. Install GitHub CLI and run 'gh auth login'." >&2

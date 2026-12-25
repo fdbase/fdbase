@@ -477,7 +477,7 @@ describe("SystemVersionTab SSR rendering (Tone UI v1.3)", () => {
           urgency: "immediate",
           summary_zh: "修复插件 Webhook 签名时序侧信道风险。",
           summary_en: "Fixes timing side-channel in plugin webhook verification.",
-          url: "https://github.com/realchendahuang/fdbase/security/advisories/GHSA-2026-0001",
+          url: "https://github.com/fdbase/fdbase/security/advisories/GHSA-2026-0001",
         },
       ],
       hops: [
@@ -522,7 +522,7 @@ describe("SystemVersionTab SSR rendering (Tone UI v1.3)", () => {
         },
       ],
       release_notes: {
-        url: "https://github.com/realchendahuang/fdbase/releases/tag/v0.5.0",
+        url: "https://github.com/fdbase/fdbase/releases/tag/v0.5.0",
         highlights_zh: ["新增系统与版本中心"],
         highlights_en: ["Added System & Version Center"],
       },

@@ -29,9 +29,9 @@
 
 | 视野域 | 覆盖界面 | L0 严禁出现的底层词（禁词表） | 允许的专业边界 |
 | :--- | :--- | :--- | :--- |
-| **S0 全员日常区** | Desktop 启动页/托盘/顶栏/速记、Web 登录/初始化/AI 指挥中心/资料库/会议/数据表/项目/审批/老板看板/搜索/协作抽屉/账号安全、`site/` Hero 与 Modules 卡片 | `localhost`、`127.0.0.1`、`http(s)://`、`wss://`、`fdb://`、`SPKI`、`TLS`、`OIDC`、`SSO`、`JWKS`、`PKCE`、`PAT`、`PG17`、`Go Heap`、`goroutines`、`Sidecar`、`边车`、`fdbase-edge`、`Refinery`、`Kreuzberg`、`pgvector`、`Chunk`、`分块`、`Token(s)`、`tok`、`SLA`、`死信队列`、`Harness`、`MCP`、`ACP`、`Slug`、`Cron`、`Misfire`、`Dry-Run`、`Webhook`、`HMAC`、`PWA`、`getUserMedia`、`tsnet`、`OPC`、`反链`、`入链`、`HTTP 4xx/5xx`、`ms` 延迟 | 仅允许人类业务术语与可执行动作描述 |
+| **S0 全员日常区** | Desktop（[`fdbase/desktop`](https://github.com/fdbase/desktop)）启动页/托盘/顶栏/速记、Web 登录/初始化/AI 指挥中心/资料库/会议/数据表/项目/审批/老板看板/搜索/协作抽屉/账号安全、官网（[`fdbase/site`](https://github.com/fdbase/site)）Hero 与 Modules 卡片 | `localhost`、`127.0.0.1`、`http(s)://`、`wss://`、`fdb://`、`SPKI`、`TLS`、`OIDC`、`SSO`、`JWKS`、`PKCE`、`PAT`、`PG17`、`Go Heap`、`goroutines`、`Sidecar`、`边车`、`fdbase-edge`、`Refinery`、`Kreuzberg`、`pgvector`、`Chunk`、`分块`、`Token(s)`、`tok`、`SLA`、`死信队列`、`Harness`、`MCP`、`ACP`、`Slug`、`Cron`、`Misfire`、`Dry-Run`、`Webhook`、`HMAC`、`PWA`、`getUserMedia`、`tsnet`、`OPC`、`反链`、`入链`、`HTTP 4xx/5xx`、`ms` 延迟 | 仅允许人类业务术语与可执行动作描述 |
 | **S1 团队日常设置** | Web 设置中心「日常管理」分组（工作区/成员与登录/AI 助手/用量/系统更新）、Desktop 偏好设置（通用/工作台/本地同步） | 底层基础设施与协议细节（PG17 延迟、Go 内存、Linux UID、Commit 哈希、JWKS/PKCE 探活、Driver/Transport、Base URL 实时端点预览、CLI 升级命令） | 允许通用管理词（API 密钥、企业登录、消息通道、版本更新），协议与参数细节统一折入 L2 |
-| **S2 专业开发与运维区** | `DevStudio` 开发者工具箱（API/MCP/Webhook/L2-L3/ERP/SQPKG）、`SettingsOps` L2 系统诊断、Desktop「高级/本地引擎」L2、`site/` 架构与部署章节 | 仍严禁**原始未翻译堆栈直接替代人话标题**、严禁**3 段以上无结构点号串烧**、严禁**品牌站与实测包体/架构事实漂移** | **完整放行**全部协议、开发与运维专业术语和参数 |
+| **S2 专业开发与运维区** | `DevStudio` 开发者工具箱（API/MCP/Webhook/L2-L3/ERP/SQPKG）、`SettingsOps` L2 系统诊断、Desktop「高级/本地引擎」L2、官网（[`fdbase/site`](https://github.com/fdbase/site)）架构与部署章节 | 仍严禁**原始未翻译堆栈直接替代人话标题**、严禁**3 段以上无结构点号串烧**、严禁**品牌站与实测包体/架构事实漂移** | **完整放行**全部协议、开发与运维专业术语和参数 |
 
 **统一术语真源（中英词典强制对齐，消除同义分裂）**：
 - `OPC 极速单人` → **个人使用**；`空间标识 (Slug)` → **L0 隐身**（L2 称「自定义短链接标识」）
@@ -43,7 +43,7 @@
 
 **信息架构分层纪律**：
 - Web 设置中心按心智分为「日常管理」与可折叠「高级运维与开发」；`DevStudioView` 将全员可用的「插件市场」与开发者专用工具箱清晰隔离；Desktop 偏好设置将本地引擎与外部 CLI 同步收拢至「高级」分组。
-- 品牌站 `site/src/content.ts` 面向访客的 `hero` / `modulesSection` 说业务价值，面向技术决策者的 `architectureSection` / `deploySection` 保留工程深度且**核心指标必须与实测产物一致**（禁止过期数据漂移）。
+- 品牌站（独立仓 [`fdbase/site`](https://github.com/fdbase/site) `src/content.ts`）面向访客的 `hero` / `modulesSection` 说业务价值，面向技术决策者的 `architectureSection` / `deploySection` 保留工程深度且**核心指标必须与实测产物一致**（禁止过期数据漂移）。
 
 ---
 

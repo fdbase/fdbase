@@ -2,11 +2,13 @@
 
 > **Architectural Constitution**: See [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) and [ADR-0005](../docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md) for the authoritative FDBase Open Microkernel, Four-Species Extensibility, and Multi-Repo Topology Constitution.
 
-Per ADR-0005, official production plugins, templates, themes, and the signed registry live in dedicated public repositories:
+Per ADR-0005 and `DECISIONS.md #22`, the FDBase open-source ecosystem is organized as a symmetric 7-repository matrix under `github.com/fdbase`:
 - **Official Code Plugins (7 IM Channels + 3 KB Connectors)** → [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)
 - **Official Zero-Code Templates & Tone UI Themes** → [`github.com/fdbase/templates`](https://github.com/fdbase/templates)
 - **Signed Registry Index** → [`github.com/fdbase/registry`](https://github.com/fdbase/registry)
 - **Electron Thin Desktop + Rust Edge Daemon** → [`github.com/fdbase/desktop`](https://github.com/fdbase/desktop)
+- **Pure-Native Mobile Clients (Android & iOS)** → [`github.com/fdbase/mobile`](https://github.com/fdbase/mobile)
+- **Official Website (`fdbase.com`) & R2 Edge Gateway** → [`github.com/fdbase/site`](https://github.com/fdbase/site)
 
 This `plugins/` directory retains **ONLY the 3 minimal in-repo protocol conformance regression baselines** (`ext-reference`, `ext-fitout-acme`, and `packs/fitout-starter-acme`), all certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
 
@@ -16,7 +18,7 @@ This `plugins/` directory retains **ONLY the 3 minimal in-repo protocol conforma
 
 Under [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md), FDBase enforces **zero-privilege parity between first-party and third-party plugins**: official capabilities and external extensions share the same open contract (`fdbase.ext`), `fdb://` addressing, permission intersection engine, CloudEvents bus, and UI Shell slot model—with no privileged bypass around the immutable security microkernel (Auth/RBAC, Space ACL, `.master.key` Vault, Dual-UID isolation, HITL Approvals, Audit Ledger).
 
-> **v0.3.0 Honest Baseline**: The 3 conformance baselines in this directory (`ext-reference`, `ext-fitout-acme`, `packs/fitout-starter-acme`) and the 7 official out-of-process channel plugins in [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins) run cleanly on `fdbase.ext/v1` / `ext/wire` v2 with zero `internal/*` or DB coupling. First-party capabilities in `server/internal/modules/` are registered onto the unified `extRegistry` and Cordis-style `Scope` lifecycle.
+> **Verified Baseline**: The 3 conformance baselines in this directory (`ext-reference`, `ext-fitout-acme`, `packs/fitout-starter-acme`) and the 10 Gold-certified official out-of-process plugins in [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins) run cleanly on `fdbase.ext/v1` / `ext/wire` v2 with zero `internal/*` or DB coupling. All 19 first-party L3 modules in `server/internal/modules/` are registered onto the unified `extRegistry` and Cordis-style `Scope` lifecycle.
 
 | Runtime Tier | Transport | Primary Use Cases | Boundary & Isolation Rules |
 | :--- | :--- | :--- | :--- |

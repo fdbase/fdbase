@@ -14,5 +14,11 @@ dependencies = []
 [project.optional-dependencies]
 ws = ["websockets>=12.0"]
 
+[project.urls]
+Homepage = "https://fdbase.com"
+Repository = "https://github.com/fdbase/fdbase"
+Issues = "https://github.com/fdbase/fdbase/issues"
+Documentation = "https://github.com/fdbase/fdbase/tree/main/sdk/python"
+
 [tool.setuptools.packages.find]
 include = ["fdbase_wireclient*"]
