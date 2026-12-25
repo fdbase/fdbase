@@ -17,11 +17,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -40,10 +40,9 @@ type Deps struct {
 	DataDir        string
 	GatewayStore   *gateway.Store
 	GatewayClient  *gateway.Client
-	ConvStore      conversations.Store
-	ConvHub        *conversations.Hub
-	PiRunner       conversations.Runner
-	RunnerRegistry *conversations.RunnerRegistry
+	ConvStore      contracts.ConversationContextStore
+	PiRunner       contracts.Runner
+	RunnerRegistry *agent.RunnerRegistry
 	KBVFS          *kb.VFSService
 	KBSearch       *kb.SearchService
 	KBEmbedder     *refinery.GatewayEmbedder
@@ -65,6 +64,35 @@ func (d *Deps) runtimeToolRegistry() *extruntime.ToolRegistry {
 	}
 	if d.Container != nil {
 		return d.Container.Tools()
+	}
+	return nil
+}
+
+// SetConvStore attaches or replaces the optional ConversationContextStore safely after construction.
+func (d *Deps) SetConvStore(store contracts.ConversationContextStore) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ConvStore = store
+	d.mu.Unlock()
+}
+
+func (d *Deps) convStore() contracts.ConversationContextStore {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	s := d.ConvStore
+	d.mu.RUnlock()
+	return s
+}
+
+type dynamicConvSummaryStore struct{ deps *Deps }
+
+func (s dynamicConvSummaryStore) UpdateConversationSummary(ctx context.Context, id, summaryText string) error {
+	if cs := s.deps.convStore(); cs != nil {
+		return cs.UpdateConversationSummary(ctx, id, summaryText)
 	}
 	return nil
 }
@@ -128,19 +156,19 @@ func BuildKBEmbedder(deps *Deps) *refinery.GatewayEmbedder {
 // the CompositeToolRegistry, multi-turn ContextProvider (history + dynamic ContextPackContributor
 // + dynamic SkillCatalogReader + workspace summary), grounded zero-key local fallback, auto-summary
 // persistence, and optional PiRPCRunner delegation for explicit engine="pi_rpc".
-func BuildSmartConversationRunner(deps *Deps) conversations.Runner {
+func BuildSmartConversationRunner(deps *Deps) contracts.Runner {
 	if deps == nil {
-		return conversations.NewGatewayRunner(conversations.GatewayRunnerConfig{})
+		return agent.NewGatewayRunner(agent.GatewayRunnerConfig{})
 	}
 	sessionBase := ""
 	if strings.TrimSpace(deps.DataDir) != "" {
 		sessionBase = filepath.Join(deps.DataDir, "runtime", "sessions")
 	}
-	return conversations.NewGatewayRunner(conversations.GatewayRunnerConfig{
+	return agent.NewGatewayRunner(agent.GatewayRunnerConfig{
 		Client:         deps.gatewayClient(),
 		Tools:          BuildToolRegistry(deps),
 		Context:        &fdbaseContextProvider{deps: deps},
-		Store:          deps.ConvStore,
+		Store:          dynamicConvSummaryStore{deps: deps},
 		PiRunner:       deps.PiRunner,
 		SessionBaseDir: sessionBase,
 	})
@@ -150,16 +178,16 @@ func BuildSmartConversationRunner(deps *Deps) conversations.Runner {
 // so requests targeting a remote compute node or an explicit ACP/CLI engine route through
 // RunnerRegistry (with space local_only enforcement), while default/native turns keep the full
 // Go GatewayRunner + CompositeToolRegistry + zero-key local fallback behavior.
-func BuildUnifiedConversationRunner(deps *Deps) conversations.Runner {
+func BuildUnifiedConversationRunner(deps *Deps) contracts.Runner {
 	smart := BuildSmartConversationRunner(deps)
 	if deps == nil || deps.RunnerRegistry == nil {
 		return smart
 	}
 	reg := deps.RunnerRegistry
 	approver := BuildTierAHITLApprover(deps.ApprovalsSvc, deps.EventBus)
-	return conversations.RunnerFunc(func(ctx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
-		if approver != nil && conversations.HITLApprovalFromContext(ctx) == nil {
-			ctx = conversations.WithHITLApproval(ctx, approver)
+	return contracts.RunnerFunc(func(ctx context.Context, req contracts.RunRequest, emit func(contracts.RunEvent)) (contracts.RunResult, error) {
+		if approver != nil && contracts.HITLApprovalFromContext(ctx) == nil {
+			ctx = contracts.WithHITLApproval(ctx, approver)
 		}
 		nodeSlug := strings.TrimSpace(req.ComputeNodeSlug)
 		if nodeSlug == "" {
@@ -194,7 +222,7 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 	if deps.PublicChannelAttrsResolver != nil {
 		reg.SetPublicChannelAttrsResolver(deps.PublicChannelAttrsResolver)
 	}
-	resolveSpaceSlug := func(ctx context.Context, inv conversations.ToolInvocation) string {
+	resolveSpaceSlug := func(ctx context.Context, inv contracts.ToolInvocation) string {
 		if s := strings.TrimSpace(inv.SpaceSlug); s != "" {
 			return s
 		}
@@ -297,11 +325,11 @@ func (p *cordisResourceResolveProvider) Name() string { return "resource_resolve
 func (p *cordisResourceResolveProvider) Handles(toolName string) bool {
 	return toolName == "resource_resolve"
 }
-func (p *cordisResourceResolveProvider) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
+func (p *cordisResourceResolveProvider) ListTools(ctx context.Context, req contracts.RunRequest) []contracts.ToolDef {
 	return p.core.ListTools(ctx, req)
 }
 
-func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.container != nil && p.container.Resolvers() != nil {
 		var args struct {
 			URI string `json:"uri"`
@@ -330,7 +358,7 @@ func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv convers
 					}
 					res, rErr := p.container.Resolvers().Resolve(resolveCtx, principal, parsed)
 					if rErr != nil && rErr != extruntime.ErrResolverNotFound {
-						return conversations.ToolResult{IsError: true, Content: rErr.Error()}, nil
+						return contracts.ToolResult{IsError: true, Content: rErr.Error()}, nil
 					}
 					if res != nil {
 						meta := map[string]any{
@@ -356,10 +384,10 @@ func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv convers
 						if snip := strings.TrimSpace(res.Summary); snip != "" {
 							summary = fmt.Sprintf("%s: %s", summary, snip)
 						}
-						return conversations.ToolResult{
+						return contracts.ToolResult{
 							Content:   summary,
-							Citations: []conversations.CitationRef{{URI: rawURI, Title: res.Title, Kind: res.Kind, Snippet: summary}},
-							Data:      conversations.FormatJSON(meta),
+							Citations: []contracts.CitationRef{{URI: rawURI, Title: res.Title, Kind: res.Kind, Snippet: summary}},
+							Data:      contracts.FormatJSON(meta),
 						}, nil
 					}
 				}

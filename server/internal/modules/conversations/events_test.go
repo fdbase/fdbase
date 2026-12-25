@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -197,7 +198,7 @@ func TestConversations_EmitsAgentRunFinishedAndConvMessageCreated_PG17(t *testin
 	extSend, err := svc.SendUserMessage(ctx, Actor{
 		UserID:            tk.Owner.User.ID,
 		OrgID:             tk.Org.ID,
-		ExecutionLocality: LocalityDesktopLocal,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
 		ModelAlias:        "local-qwen",
 	}, conv.ID, "Run desktop task", RunModeExecute)
 	if err != nil || extSend.Run == nil {

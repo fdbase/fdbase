@@ -28,13 +28,13 @@ import (
 
 func TestSharedHelpers(t *testing.T) {
 	ctx := context.Background()
-	if got := resolveSlug(ctx, nil, conversations.ToolInvocation{SpaceSlug: "custom"}); got != "custom" {
+	if got := resolveSlug(ctx, nil, contracts.ToolInvocation{SpaceSlug: "custom"}); got != "custom" {
 		t.Fatalf("resolveSlug explicit: got %q", got)
 	}
-	if got := resolveSlug(ctx, func(context.Context, conversations.ToolInvocation) string { return "from-fn" }, conversations.ToolInvocation{}); got != "from-fn" {
+	if got := resolveSlug(ctx, func(context.Context, contracts.ToolInvocation) string { return "from-fn" }, contracts.ToolInvocation{}); got != "from-fn" {
 		t.Fatalf("resolveSlug fn: got %q", got)
 	}
-	if got := resolveSlug(ctx, nil, conversations.ToolInvocation{}); got != "org-all" {
+	if got := resolveSlug(ctx, nil, contracts.ToolInvocation{}); got != "org-all" {
 		t.Fatalf("resolveSlug default: got %q", got)
 	}
 	if got := normalizeCitation(ctx, nil, "fdb://a/b/c/d", nil); got != "fdb://a/b/c/d" {
@@ -261,7 +261,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		t.Fatalf("gitkb.NewService: %v", err)
 	}
 
-	baseInv := conversations.ToolInvocation{
+	baseInv := contracts.ToolInvocation{
 		OrgID:     k.Org.ID,
 		SpaceID:   sp.ID,
 		SpaceSlug: sp.Slug,
@@ -281,7 +281,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		if ap.Name() != "approvals" || !ap.Handles("approval_request") || ap.Handles("other") || len(ap.ListTools(ctx, conversations.RunRequest{})) != 1 {
 			t.Fatal("ApprovalsProvider metadata mismatch")
 		}
-		if res, _ := ap.Execute(ctx, conversations.ToolInvocation{OrgID: k.Org.ID, SpaceID: sp.ID, Arguments: json.RawMessage(`{}`)}); !res.IsError {
+		if res, _ := ap.Execute(ctx, contracts.ToolInvocation{OrgID: k.Org.ID, SpaceID: sp.ID, Arguments: json.RawMessage(`{}`)}); !res.IsError {
 			t.Fatal("missing summary should fail")
 		}
 		inv := baseInv
@@ -430,13 +430,13 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		if kp.Name() != "kb" || !kp.Handles("kb_search") || !kp.Handles("space_read_file") || kp.Handles("x") || len(kp.ListTools(ctx, conversations.RunRequest{})) != 2 {
 			t.Fatal("KBProvider metadata mismatch")
 		}
-		if res, _ := (&KBProvider{}).Execute(ctx, conversations.ToolInvocation{ToolName: "kb_search"}); !res.IsError {
+		if res, _ := (&KBProvider{}).Execute(ctx, contracts.ToolInvocation{ToolName: "kb_search"}); !res.IsError {
 			t.Fatal("nil Search should fail")
 		}
-		if res, _ := (&KBProvider{}).Execute(ctx, conversations.ToolInvocation{ToolName: "space_read_file"}); !res.IsError {
+		if res, _ := (&KBProvider{}).Execute(ctx, contracts.ToolInvocation{ToolName: "space_read_file"}); !res.IsError {
 			t.Fatal("nil VFS should fail")
 		}
-		if res, _ := kp.Execute(ctx, conversations.ToolInvocation{ToolName: "kb_other"}); !res.IsError {
+		if res, _ := kp.Execute(ctx, contracts.ToolInvocation{ToolName: "kb_other"}); !res.IsError {
 			t.Fatal("unknown kb tool should fail")
 		}
 
@@ -697,10 +697,10 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		if res, _ := pp.Execute(ctx, memInv); !res.IsError || !strings.Contains(res.Content, "insufficient permission") {
 			t.Fatalf("private project must deny non-member: %+v", res)
 		}
-		if err := CheckToolProjectReadAccess(ctx, projSvc, conversations.ToolInvocation{SpaceID: sp.ID}, privProj); err == nil {
+		if err := CheckToolProjectReadAccess(ctx, projSvc, contracts.ToolInvocation{SpaceID: sp.ID}, privProj); err == nil {
 			t.Fatal("empty userID must be denied on private project")
 		}
-		if err := CheckToolProjectReadAccess(ctx, projSvc, conversations.ToolInvocation{SpaceID: spOther.ID}, pubProj); err == nil {
+		if err := CheckToolProjectReadAccess(ctx, projSvc, contracts.ToolInvocation{SpaceID: spOther.ID}, pubProj); err == nil {
 			t.Fatal("cross-space project must be denied")
 		}
 		if err := CheckToolProjectReadAccess(ctx, projSvc, baseInv, nil); err == nil {
@@ -984,7 +984,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 			t.Fatal("ResourceResolveProvider metadata mismatch")
 		}
 
-		runResolve := func(inv conversations.ToolInvocation, uri string) conversations.ToolResult {
+		runResolve := func(inv contracts.ToolInvocation, uri string) contracts.ToolResult {
 			inv.ToolName = "resource_resolve"
 			inv.Arguments = json.RawMessage(`{"uri":"` + uri + `"}`)
 			res, err := rp.Execute(ctx, inv)

@@ -28,6 +28,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
@@ -216,7 +217,7 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		t.Fatalf("BuildPiRPCRunner: runner=%v err=%v", piRunner, err)
 	}
 	RegisterServerACPRunners(nil, config.Config{DataDir: tk.DataDir}, drv, nil)
-	runnerReg := conversations.NewRunnerRegistry()
+	runnerReg := agent.NewRunnerRegistry()
 	RegisterServerACPRunners(runnerReg, config.Config{DataDir: tk.DataDir}, drv, nil)
 
 	// 2. RegisterJobHandlers on a live WorkerPool (plus nil guard).
@@ -275,7 +276,7 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		return conversations.RunResult{ContentMD: "ack"}, nil
 	}))
 
-	inbound := &ChannelInboundAdapter{VFS: vfs, Convs: convSvc}
+	inbound := &ChannelInboundAdapter{VFS: vfs, Sink: conversations.NewChannelConversationSink(convSvc)}
 	inRes, err := inbound.RecordInbound(ctx, channels.InboundRecordInput{
 		OrgID:             tk.Org.ID,
 		ChannelSlug:       "slack",
@@ -475,7 +476,6 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 		DataDir:      tk.DataDir,
 		GatewayStore: tk.GatewayStore,
 		ConvStore:    convStore,
-		ConvHub:      convHub,
 		KBVFS:        vfs,
 		KBSearch:     kbSearch,
 		TablesStore:  tblStore,

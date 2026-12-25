@@ -14,6 +14,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -348,7 +349,7 @@ func TestChannelsAPI_Groups_ResidentAgentsLocalOnly_AndConcurrentReadCursor_PG17
 	tk, _, _, _, arSvc := setupChannelsAPITest(t)
 	ctx := context.Background()
 
-	localSp := tk.CreateSpace(t, "c1-local-space", "C1 Local Only Space", testkernel.WithSpaceModelPolicy(coreconv.SpaceModelPolicyLocalOnly))
+	localSp := tk.CreateSpace(t, "c1-local-space", "C1 Local Only Space", testkernel.WithSpaceModelPolicy(contracts.SpaceModelPolicyLocalOnly))
 	otherSp := tk.CreateSpace(t, "c1-other-space", "C1 Other Space")
 
 	alice := tk.CreateUser(t, "c1grp-alice", "c1grp-alice@testkernel.local", "AlicePass!2026", "member")

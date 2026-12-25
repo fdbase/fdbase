@@ -19,6 +19,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
@@ -226,12 +227,12 @@ func TestDashboardService_UnitAndPG17Integration(t *testing.T) {
 
 type mockToolProvider struct {
 	name    string
-	tools   []conversations.ToolDef
-	dynamic map[string]func(context.Context, conversations.ToolInvocation) (conversations.ToolResult, error)
+	tools   []contracts.ToolDef
+	dynamic map[string]func(context.Context, contracts.ToolInvocation) (contracts.ToolResult, error)
 }
 
 func (m *mockToolProvider) Name() string { return m.name }
-func (m *mockToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (m *mockToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
 	return m.tools
 }
 func (m *mockToolProvider) Handles(toolName string) bool {
@@ -245,11 +246,11 @@ func (m *mockToolProvider) Handles(toolName string) bool {
 	}
 	return false
 }
-func (m *mockToolProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (m *mockToolProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if fn, ok := m.dynamic[inv.ToolName]; ok {
 		return fn(ctx, inv)
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: m.name + ":" + inv.ToolName,
 		Data:    json.RawMessage(`{"ok":true}`),
 	}, nil
@@ -265,7 +266,7 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	if nilReg.RuntimeTools() != nil {
 		t.Fatal("nil registry RuntimeTools should be nil")
 	}
-	res, err := nilReg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "x"})
+	res, err := nilReg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "x"})
 	if err != nil || !res.IsError {
 		t.Fatalf("nil ExecuteTool should return IsError=true, got %+v %v", res, err)
 	}
@@ -275,13 +276,13 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 
 	p1 := &mockToolProvider{
 		name: "alpha",
-		tools: []conversations.ToolDef{
+		tools: []contracts.ToolDef{
 			{Name: "", Description: "ignored empty"},
 			{Name: "alpha_ping", Description: "Ping alpha", Parameters: json.RawMessage(`{"type":"object","properties":{"msg":{"type":"string"}}}`)},
 		},
-		dynamic: map[string]func(context.Context, conversations.ToolInvocation) (conversations.ToolResult, error){
-			"alpha_dyn": func(_ context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
-				return conversations.ToolResult{Content: "dyn:" + string(inv.Arguments)}, nil
+		dynamic: map[string]func(context.Context, contracts.ToolInvocation) (contracts.ToolResult, error){
+			"alpha_dyn": func(_ context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
+				return contracts.ToolResult{Content: "dyn:" + string(inv.Arguments)}, nil
 			},
 		},
 	}
@@ -294,7 +295,7 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	// Replace same provider name updates snapshot & preserves single entry.
 	p1v2 := &mockToolProvider{
 		name: "alpha",
-		tools: []conversations.ToolDef{
+		tools: []contracts.ToolDef{
 			{Name: "alpha_ping", Description: "Ping alpha v2", Parameters: json.RawMessage(`{"type":"object"}`)},
 		},
 		dynamic: p1.dynamic,
@@ -338,23 +339,23 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	}
 
 	// ExecuteTool: fast path, dynamic Handles path, runtime plugin success, runtime plugin error, unknown tool.
-	rFast, err := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "alpha_ping"})
+	rFast, err := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "alpha_ping"})
 	if err != nil || rFast.IsError || rFast.Content != "alpha:alpha_ping" {
 		t.Fatalf("fast path execute failed: %+v %v", rFast, err)
 	}
-	rDyn, err := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "alpha_dyn", Arguments: json.RawMessage(`{"k":1}`)})
+	rDyn, err := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "alpha_dyn", Arguments: json.RawMessage(`{"k":1}`)})
 	if err != nil || rDyn.IsError || rDyn.Content != `dyn:{"k":1}` {
 		t.Fatalf("dynamic path execute failed: %+v %v", rDyn, err)
 	}
-	rPlug, err := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "plugin_echo", Arguments: json.RawMessage(`{"text":"hi"}`)})
+	rPlug, err := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "plugin_echo", Arguments: json.RawMessage(`{"text":"hi"}`)})
 	if err != nil || rPlug.IsError || rPlug.Content != `echo:{"text":"hi"}` {
 		t.Fatalf("runtime fallback execute failed: %+v %v", rPlug, err)
 	}
-	rPlugErr, err := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "plugin_echo", Arguments: json.RawMessage(`{"fail":true}`)})
+	rPlugErr, err := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "plugin_echo", Arguments: json.RawMessage(`{"fail":true}`)})
 	if err != nil || !rPlugErr.IsError || !strings.Contains(rPlugErr.Content, "plugin boom") {
 		t.Fatalf("runtime fallback error path failed: %+v %v", rPlugErr, err)
 	}
-	rUnknown, err := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "no_such_tool"})
+	rUnknown, err := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "no_such_tool"})
 	if err != nil || !rUnknown.IsError || !strings.Contains(rUnknown.Content, "unknown tool") {
 		t.Fatalf("unknown tool should return IsError, got %+v %v", rUnknown, err)
 	}
@@ -368,13 +369,13 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	// RegisterInScope with nil scope returns working disposer.
 	nilScopeDisp := reg.RegisterInScope(nil, &mockToolProvider{
 		name:  "temp",
-		tools: []conversations.ToolDef{{Name: "temp_tool", Description: "tmp"}},
+		tools: []contracts.ToolDef{{Name: "temp_tool", Description: "tmp"}},
 	})
-	if r, _ := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "temp_tool"}); r.IsError {
+	if r, _ := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "temp_tool"}); r.IsError {
 		t.Fatalf("expected temp_tool active before dispose, got %+v", r)
 	}
 	nilScopeDisp()
-	if r, _ := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "temp_tool"}); !r.IsError {
+	if r, _ := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "temp_tool"}); !r.IsError {
 		t.Fatalf("expected temp_tool gone after dispose, got %+v", r)
 	}
 
@@ -382,16 +383,16 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	subScope := c.RootScope().Fork("plugin:scoped-mod", extsdk.ScopeLevelHost)
 	scopedProv := &mockToolProvider{
 		name: "scoped",
-		tools: []conversations.ToolDef{
+		tools: []contracts.ToolDef{
 			{Name: "", Description: "skip empty"},
 			{Name: "scoped_op", Description: "Scoped op", Parameters: json.RawMessage(`{"type":"object"}`)},
 		},
-		dynamic: map[string]func(context.Context, conversations.ToolInvocation) (conversations.ToolResult, error){
-			"scoped_op": func(_ context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+		dynamic: map[string]func(context.Context, contracts.ToolInvocation) (contracts.ToolResult, error){
+			"scoped_op": func(_ context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 				if string(inv.Arguments) == `{"err":1}` {
-					return conversations.ToolResult{}, errors.New("scoped fail")
+					return contracts.ToolResult{}, errors.New("scoped fail")
 				}
-				return conversations.ToolResult{Content: "scoped-ok:" + inv.UserID}, nil
+				return contracts.ToolResult{Content: "scoped-ok:" + inv.UserID}, nil
 			},
 		},
 	}
@@ -419,7 +420,7 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	if _, exists := rt.Lookup("scoped_op"); exists {
 		t.Fatal("scoped_op should be removed from ToolRegistry after Scope.Dispose")
 	}
-	if r, _ := reg.ExecuteTool(context.Background(), conversations.ToolInvocation{ToolName: "scoped_op"}); !r.IsError {
+	if r, _ := reg.ExecuteTool(context.Background(), contracts.ToolInvocation{ToolName: "scoped_op"}); !r.IsError {
 		t.Fatalf("scoped_op should be unregistered after Scope.Dispose, got %+v", r)
 	}
 }

@@ -1,5 +1,6 @@
--- 0001_mod_conversations.sql: Layer 3 Unified Conversations, Participants, Agent Runs & Messages (4 tables).
+-- 0001_mod_conversations.sql: Layer 3 Unified Conversations, Participants & Messages (3 tables).
 -- Owned exclusively by internal/modules/conversations. Strictly idempotent Expand-and-Contract DDL.
+-- Note: `agent_runs` lives in Layer 1 core storage (`0013_core_agent_runs.sql`, owned by internal/runtime/agent).
 -- fdbase:risk=safe
 
 -- 1. conversations (soft nullable channel_id — zero cross-L3 FK to im_channels)
@@ -92,46 +93,7 @@ CREATE INDEX IF NOT EXISTS idx_conv_participants_handle
     ON conversation_participants (external_handle)
     WHERE external_handle IS NOT NULL;
 
--- 3. agent_runs
-CREATE TABLE IF NOT EXISTS agent_runs (
-    id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id               UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    space_id             UUID NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-    conversation_id      UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    participant_id       UUID REFERENCES conversation_participants(id) ON DELETE SET NULL,
-    triggered_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    owner_node           TEXT NOT NULL DEFAULT '',
-    compute_node_id      UUID,
-    engine               TEXT NOT NULL DEFAULT 'pi',
-    model_alias          TEXT NOT NULL DEFAULT 'default',
-    mode                 TEXT NOT NULL DEFAULT 'execute' CHECK (mode IN ('execute', 'plan', 'deep_plan')),
-    status               TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'waiting_approval', 'completed', 'aborted', 'failed')),
-    execution_locality   TEXT NOT NULL DEFAULT 'server_process'
-                         CONSTRAINT chk_agent_runs_locality
-                         CHECK (execution_locality IN ('server_process', 'server_container', 'desktop_local', 'remote_node')),
-    billing_mode         TEXT NOT NULL DEFAULT 'byok_api'
-                         CONSTRAINT chk_agent_runs_billing_mode
-                         CHECK (billing_mode IN ('byok_api', 'byos_subscription', 'local_free')),
-    external_session_id  TEXT NOT NULL DEFAULT '',
-    runner_meta          JSONB NOT NULL DEFAULT '{}'::jsonb,
-    session_dir          TEXT NOT NULL DEFAULT '',
-    parent_run_id        UUID REFERENCES agent_runs(id) ON DELETE SET NULL,
-    context_manifest     JSONB,
-    started_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    finished_at          TIMESTAMPTZ,
-    error                TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_agent_runs_conv
-    ON agent_runs (conversation_id, started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_active
-    ON agent_runs (status, started_at DESC)
-    WHERE status IN ('queued', 'running', 'waiting_approval');
-CREATE INDEX IF NOT EXISTS idx_agent_runs_compute_node
-    ON agent_runs (compute_node_id, started_at DESC)
-    WHERE compute_node_id IS NOT NULL;
-
--- 4. conversation_messages (append-only)
+-- 3. conversation_messages (append-only; soft nullable run_id referencing core agent_runs)
 CREATE TABLE IF NOT EXISTS conversation_messages (
     id                    BIGSERIAL PRIMARY KEY,
     conversation_id       UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -152,7 +114,7 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     citations             JSONB NOT NULL DEFAULT '[]'::jsonb,
     reactions             JSONB NOT NULL DEFAULT '{}'::jsonb,
     tool_meta             JSONB NOT NULL DEFAULT '{}'::jsonb,
-    run_id                UUID REFERENCES agent_runs(id) ON DELETE SET NULL,
+    run_id                UUID,
     status                TEXT NOT NULL DEFAULT 'streaming' CHECK (status IN ('streaming', 'complete', 'failed', 'redacted')),
     token_usage           JSONB NOT NULL DEFAULT '{}'::jsonb,
     error                 TEXT,

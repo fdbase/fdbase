@@ -866,6 +866,7 @@ var allowedLayer1CoreTables = map[string]bool{
 	"audit_logs_default":       true,
 	"audit_log_chain_heads":    true,
 	"compute_nodes":            true,
+	"agent_runs":               true,
 	"fdbase_jobs":              true,
 	"webhook_endpoints":        true,
 	"webhook_deliveries":       true,
@@ -875,10 +876,7 @@ var allowedLayer1CoreTables = map[string]bool{
 }
 
 func isAllowedLayer1Table(name string) bool {
-	if allowedLayer1CoreTables[name] {
-		return true
-	}
-	return strings.HasPrefix(name, "audit_logs_") || strings.HasPrefix(name, "llm_usage_logs_")
+	return allowedLayer1CoreTables[name] || strings.HasPrefix(name, "audit_logs_") || strings.HasPrefix(name, "llm_usage_logs_")
 }
 
 // AssertZeroL3Tables verifies that the TestKernel PostgreSQL database contains ONLY Layer 1

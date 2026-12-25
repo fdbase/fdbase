@@ -13,21 +13,22 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 )
 
 // BuildAgentRoomMessagePublisher adapts neutral AgentRoomMessage appends into live
-// conversations.EventMessageCreated broadcasts on conversations.Hub with zero agentrooms import.
-func BuildAgentRoomMessagePublisher(hub *conversations.Hub) contracts.AgentRoomMessagePublisher {
-	if hub == nil {
+// `message.created` broadcasts on an optional conversation event publisher with zero
+// compile-time dependency on internal/modules/conversations or internal/modules/agentrooms.
+func BuildAgentRoomMessagePublisher(publish contracts.ConversationEventPublishFunc) contracts.AgentRoomMessagePublisher {
+	if publish == nil {
 		return nil
 	}
 	return func(_ context.Context, rm contracts.AgentRoomMessage) {
 		if strings.TrimSpace(rm.ConversationID) == "" {
 			return
 		}
-		msg := conversations.Message{
+		msg := contracts.Message{
 			ID:                  rm.ID,
 			ConversationID:      rm.ConversationID,
 			Seq:                 rm.Seq,
@@ -41,13 +42,13 @@ func BuildAgentRoomMessagePublisher(hub *conversations.Hub) contracts.AgentRoomM
 			Mentions:            rm.Mentions,
 			TokenUsage:          rm.TokenUsage,
 			RunID:               rm.RunID,
-			Status:              conversations.MessageStatusComplete,
+			Status:              contracts.MessageStatusComplete,
 			CreatedAt:           rm.SentAt,
 		}
 		if msg.Mentions == nil {
 			msg.Mentions = []string{}
 		}
-		hub.Publish(rm.ConversationID, conversations.EventMessageCreated, msg)
+		publish(rm.ConversationID, contracts.EventMessageCreated, msg)
 	}
 }
 
@@ -80,42 +81,42 @@ func (b *agentRoomRunnerBridge) RunWithRunner(ctx context.Context, req contracts
 	if orgID == "" {
 		orgID = strings.TrimSpace(req.Agent.OrgID)
 	}
-	runReq := conversations.RunRequest{
+	runReq := contracts.RunRequest{
 		OrgID:           orgID,
 		SpaceID:         req.SpaceID,
 		ComputeNodeSlug: targetNode,
-		Conversation: conversations.Conversation{
+		Conversation: contracts.Conversation{
 			ID:      req.ConversationID,
 			OrgID:   orgID,
 			SpaceID: req.SpaceID,
 		},
-		Run: conversations.AgentRun{
+		Run: contracts.AgentRun{
 			ID:             uuid.NewString(),
 			OrgID:          orgID,
 			SpaceID:        req.SpaceID,
 			ConversationID: req.ConversationID,
 			Engine:         engine,
 			ModelAlias:     strings.TrimSpace(req.Agent.ModelAlias),
-			Mode:           conversations.RunModeExecute,
+			Mode:           contracts.RunModeExecute,
 		},
-		UserMessage: conversations.Message{
+		UserMessage: contracts.Message{
 			ContentMD: prompt,
 		},
-		Actor: conversations.Actor{
+		Actor: contracts.Actor{
 			OrgID:           orgID,
 			Engine:          engine,
 			ModelAlias:      strings.TrimSpace(req.Agent.ModelAlias),
 			ComputeNodeSlug: targetNode,
 		},
-		Mode:       conversations.RunModeExecute,
+		Mode:       contracts.RunModeExecute,
 		ModelAlias: strings.TrimSpace(req.Agent.ModelAlias),
 	}
-	if approver := BuildTierAHITLApprover(deps.ApprovalsSvc, deps.EventBus); approver != nil && conversations.HITLApprovalFromContext(ctx) == nil {
-		ctx = conversations.WithHITLApproval(ctx, approver)
+	if approver := BuildTierAHITLApprover(deps.ApprovalsSvc, deps.EventBus); approver != nil && contracts.HITLApprovalFromContext(ctx) == nil {
+		ctx = contracts.WithHITLApproval(ctx, approver)
 	}
 	res, err := deps.RunnerRegistry.Run(ctx, runReq, nil)
 	if err != nil {
-		if errors.Is(err, conversations.ErrRunnerUnavailable) {
+		if errors.Is(err, contracts.ErrRunnerUnavailable) {
 			return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
 		}
 		return contracts.AgentRoomTurnResponse{}, err
@@ -168,11 +169,11 @@ func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req con
 	messages := buildAgentRoomMessagesWithSkills(ctx, deps, req, agentPolicy)
 
 	toolReg := BuildToolRegistry(deps)
-	toolReq := conversations.RunRequest{
+	toolReq := contracts.RunRequest{
 		OrgID:          orgID,
 		SpaceID:        req.SpaceID,
-		Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID, SpaceSlug: convSpaceSlug, Visibility: convVisibility},
-		Mode:           conversations.RunModeExecute,
+		Conversation:   contracts.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID, SpaceSlug: convSpaceSlug, Visibility: convVisibility},
+		Mode:           contracts.RunModeExecute,
 		ModelAlias:     modelAlias,
 		AgentProfileID: req.Agent.ID,
 		AgentPolicy:    agentPolicy,
@@ -250,8 +251,8 @@ func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req con
 			if _, ok := allowedRoomTools[tc.Function.Name]; !ok {
 				outStr = fmt.Sprintf("Tool %q is not permitted by this agent's tool_scope.", tc.Function.Name)
 			} else {
-				tCtx, tCancel := context.WithTimeout(ctx, conversations.DefaultGatewayToolTimeout)
-				tRes, tErr := toolReg.ExecuteTool(tCtx, conversations.ToolInvocation{
+				tCtx, tCancel := context.WithTimeout(ctx, agent.DefaultGatewayToolTimeout)
+				tRes, tErr := toolReg.ExecuteTool(tCtx, contracts.ToolInvocation{
 					OrgID:                  orgID,
 					SpaceID:                req.SpaceID,
 					SpaceSlug:              convSpaceSlug,
@@ -316,8 +317,8 @@ func extractTargetNodeSlugFromJSON(nodeSelector json.RawMessage) string {
 	return ""
 }
 
-func buildAgentPolicyFromRoomProfile(prof contracts.AgentProfileBridgeSnapshot) *conversations.AgentPolicy {
-	policy := &conversations.AgentPolicy{
+func buildAgentPolicyFromRoomProfile(prof contracts.AgentProfileBridgeSnapshot) *contracts.AgentPolicy {
+	policy := &contracts.AgentPolicy{
 		ProfileID:   prof.ID,
 		ProfileSlug: prof.Slug,
 		ProfileName: prof.Name,
@@ -354,12 +355,12 @@ func buildAgentPolicyFromRoomProfile(prof contracts.AgentProfileBridgeSnapshot) 
 	return policy
 }
 
-func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPolicy) []conversations.ToolDef {
+func filterRoomTools(defs []contracts.ToolDef, policy *contracts.AgentPolicy) []contracts.ToolDef {
 	if len(defs) == 0 {
 		return nil
 	}
 	if policy == nil || (len(policy.AllowedTools) == 0 && len(policy.DeniedTools) == 0) {
-		out := make([]conversations.ToolDef, 0, len(defs))
+		out := make([]contracts.ToolDef, 0, len(defs))
 		for _, d := range defs {
 			if strings.EqualFold(strings.TrimSpace(d.Name), "workflow_trigger") {
 				continue
@@ -392,7 +393,7 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 	if len(allow) > 0 && len(allow) < outCap {
 		outCap = len(allow)
 	}
-	out := make([]conversations.ToolDef, 0, outCap)
+	out := make([]contracts.ToolDef, 0, outCap)
 	for _, d := range defs {
 		k := normalizeLowerTrim(d.Name)
 		if k == "workflow_trigger" {
@@ -419,7 +420,7 @@ func buildAgentRoomMessagesWithSkills(
 	ctx context.Context,
 	deps *Deps,
 	req contracts.AgentRoomTurnRequest,
-	policy *conversations.AgentPolicy,
+	policy *contracts.AgentPolicy,
 ) []gateway.ChatMessage {
 	msgs := buildAgentRoomMessages(req)
 	if len(msgs) == 0 || deps == nil || deps.Container == nil {

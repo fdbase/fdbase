@@ -141,6 +141,9 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 			pctx = built
 		}
 	}
+	if len(pctx.History) == 0 && len(req.History) > 0 {
+		pctx.History = append([]Message(nil), req.History...)
+	}
 
 	// Step 2: Gather available tools and apply mode/profile allow/deny guardrails.
 	var toolDefs []ToolDef

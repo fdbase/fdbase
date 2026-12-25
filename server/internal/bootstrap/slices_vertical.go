@@ -58,7 +58,7 @@ func sliceAgentRooms() BuiltinSlice {
 				st.DBMgr.Pooled(),
 				agentrooms.WithEventBus(st.EventBus),
 				agentrooms.WithTurnExecutor(apibridge.NewAgentRoomTurnExecutor(aiwiring.BuildAgentRoomRunnerBridge(st.AIDeps))),
-				agentrooms.WithMessageObserver(apibridge.NewAgentRoomMessageObserver(aiwiring.BuildAgentRoomMessagePublisher(resolveService(st, CapConversationsHub)))),
+				agentrooms.WithMessageObserver(apibridge.NewAgentRoomMessageObserver(aiwiring.BuildAgentRoomMessagePublisher(resolveService(st, CapConversationEventPub)))),
 			)
 			mod.SetMigrationPool(st.DBMgr.Direct())
 			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
@@ -82,7 +82,7 @@ func sliceAgentRooms() BuiltinSlice {
 				Auth:          st.AuthSvc,
 				Store:         st.Store,
 				AgentRooms:    svc,
-				Conversations: apibridge.NewRoomConversations(resolveService(st, CapConversationsService)),
+				Conversations: apibridge.NewRoomConversations(resolveService(st, CapConversationReadStore)),
 			}))
 			return nil
 		},
@@ -112,7 +112,7 @@ func sliceWorkflows() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiworkflows.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			wfExecutor := workflowexec.BuildHardenedV2Executor(workflowexec.Deps{
-				Approvals: st.ApprovalSvc, Tables: resolveService(st, CapTablesStore), Conversations: resolveService(st, CapConversationsService),
+				Approvals: st.ApprovalSvc, Tables: resolveService(st, CapTablesStore), AgentRuns: resolveService(st, CapAgentRunService),
 				Container: st.Container, KBSearch: resolveService(st, CapKBSearch), EventBus: st.EventBus,
 				GatewayClient: resolveGatewayClient(st), ToolRegistry: st.ToolRegistry, ExtToolRegistry: resolveExtToolRegistry(st),
 				Auth: st.AuthSvc, Store: st.Store, BlobStore: resolveService(st, CapBlobStore), PublicURL: st.Cfg.PublicURL,

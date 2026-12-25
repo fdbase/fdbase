@@ -105,15 +105,8 @@ CREATE INDEX IF NOT EXISTS idx_conv_messages_mentions_gin
     ON conversation_messages USING gin (mentions)
     WHERE deleted_at IS NULL AND cardinality(mentions) > 0;
 
--- 5. Extend agent_runs idempotently with thread linkage (for C3)
-ALTER TABLE agent_runs
-    ADD COLUMN IF NOT EXISTS thread_root_message_id BIGINT;
-
-CREATE INDEX IF NOT EXISTS idx_agent_runs_thread
-    ON agent_runs (conversation_id, thread_root_message_id, started_at DESC)
-    WHERE thread_root_message_id IS NOT NULL;
-
--- 6. Per-user thread read cursors and follow/mute preferences
+-- 5. Per-user thread read cursors and follow/mute preferences
+-- (Note: `agent_runs.thread_root_message_id` and `idx_agent_runs_thread` live in core `0013_core_agent_runs.sql`.)
 CREATE TABLE IF NOT EXISTS conversation_thread_reads (
     conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     root_message_id BIGINT NOT NULL REFERENCES conversation_messages(id) ON DELETE CASCADE,

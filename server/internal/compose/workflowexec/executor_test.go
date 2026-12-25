@@ -20,6 +20,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -218,33 +219,28 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 	arSvc := agentrooms.NewService(tk.Pool, agentrooms.WithEventBus(tk.EventBus))
 
 	var runnerDelay atomic.Int64
-	convStore := conversations.NewPGStore(tk.Pool)
-	convHub := conversations.NewHub(0)
 	memAdm := platformmem.NewAdmission(platformmem.Config{})
-	convSvc := conversations.NewService(
-		convStore,
-		convHub,
-		memAdm,
-		conversations.RunnerFunc(func(rCtx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
-			if d := time.Duration(runnerDelay.Load()); d > 0 {
-				select {
-				case <-time.After(d):
-				case <-rCtx.Done():
-					return conversations.RunResult{}, rCtx.Err()
-				}
+	testRunner := agent.RunnerFunc(func(rCtx context.Context, req agent.RunRequest, emit func(agent.RunEvent)) (agent.RunResult, error) {
+		if d := time.Duration(runnerDelay.Load()); d > 0 {
+			select {
+			case <-time.After(d):
+			case <-rCtx.Done():
+				return agent.RunResult{}, rCtx.Err()
 			}
-			reply := "Workflow agent reply for: " + req.UserMessage.ContentMD
-			if emit != nil {
-				emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: reply})
-			}
-			return conversations.RunResult{ContentMD: reply}, nil
-		}),
-	)
+		}
+		reply := "Workflow agent reply for: " + req.UserMessage.ContentMD
+		if emit != nil {
+			emit(agent.RunEvent{Type: agent.RunEventTextDelta, Delta: reply})
+		}
+		return agent.RunResult{ContentMD: reply}, nil
+	})
+	runSvc := agent.NewRunService(agent.NewPGRunStore(tk.Pool), memAdm, testRunner)
+	t.Cleanup(func() { runSvc.Close(context.Background()) })
 
 	exec := BuildHardenedExecutor(Deps{
 		Approvals:            tk.Approvals,
 		Tables:               tblStore,
-		Conversations:        convSvc,
+		AgentRuns:            runSvc,
 		AgentProfiles:        apibridge.NewAgentProfiles(arSvc),
 		KBSearch:             kbSearch,
 		EventBus:             tk.EventBus,
@@ -393,7 +389,7 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		t.Fatalf("AgentPrompt wait=false failed: %v", err)
 	}
 	var noWaitOut map[string]any
-	if err := json.Unmarshal(noWaitRaw, &noWaitOut); err != nil || noWaitOut["conversation_id"] == "" {
+	if err := json.Unmarshal(noWaitRaw, &noWaitOut); err != nil || noWaitOut["agent_run_id"] == "" {
 		t.Fatalf("unexpected AgentPrompt wait=false output: %s", noWaitRaw)
 	}
 
@@ -415,7 +411,6 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 	}
 
 	waitCfg, _ := json.Marshal(map[string]any{
-		"conversation_id": noWaitOut["conversation_id"],
 		"prompt":          "Confirm readiness",
 		"wait":            true,
 		"timeout_seconds": 300, // exercises clamp to maxAgentPromptWaitTimeout
@@ -429,17 +424,22 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		t.Fatalf("unexpected AgentPrompt wait=true output: %s", waitRaw)
 	}
 
-	// Timeout branch of waitForAgentPromptOutput.
+	// Timeout branch of headless RunService.StartRun(Wait: true).
 	runnerDelay.Store(int64(2 * time.Second))
 	timeoutCtx, tCancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer tCancel()
-	sendRes, err := convSvc.SendUserMessage(ctx, conversations.Actor{OrgID: tk.Org.ID, DisplayName: "wf"}, noWaitOut["conversation_id"].(string), "Slow prompt", conversations.RunModeExecute)
+	slowCfg, _ := json.Marshal(map[string]any{
+		"prompt":          "Slow prompt",
+		"wait":            true,
+		"timeout_seconds": 1,
+	})
+	slowRaw, err := exec.AgentPrompt(timeoutCtx, sc, slowCfg)
 	if err != nil {
-		t.Fatalf("SendUserMessage slow: %v", err)
+		t.Fatalf("AgentPrompt slow failed: %v", err)
 	}
-	_, _, timedOut := waitForAgentPromptOutput(timeoutCtx, convSvc, noWaitOut["conversation_id"].(string), sendRes.Run.ID, sendRes.UserMessage.Seq, 80*time.Millisecond)
-	if !timedOut {
-		t.Fatalf("expected waitForAgentPromptOutput to report timedOut=true")
+	var slowOut map[string]any
+	if err := json.Unmarshal(slowRaw, &slowOut); err != nil || slowOut["timed_out"] != true {
+		t.Fatalf("expected AgentPrompt slow to report timed_out=true, got %s", slowRaw)
 	}
 }
 
@@ -467,10 +467,20 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 		}),
 	)
 
+	runSvc := agent.NewRunService(
+		agent.NewPGRunStore(tk.Pool),
+		memAdm,
+		agent.RunnerFunc(func(_ context.Context, req agent.RunRequest, _ func(agent.RunEvent)) (agent.RunResult, error) {
+			return agent.RunResult{ContentMD: "reply: " + req.UserMessage.ContentMD}, nil
+		}),
+	)
+	t.Cleanup(func() { runSvc.Close(context.Background()) })
+
 	exec := BuildHardenedExecutor(Deps{
-		Tables:        tblStore,
-		Conversations: convSvc,
-		EventBus:      tk.EventBus,
+		Tables:             tblStore,
+		AgentRuns:          runSvc,
+		ConversationLookup: convStore,
+		EventBus:           tk.EventBus,
 	})
 
 	spA := tk.CreateSpace(t, "wf-space-a", "Workflow Space A")

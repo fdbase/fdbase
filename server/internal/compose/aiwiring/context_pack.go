@@ -45,9 +45,9 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req contracts.
 	g, gCtx := errgroup.WithContext(ctx)
 
 	// 1. Recent 80 conversation messages.
-	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
+	if cs := p.deps.convStore(); cs != nil && strings.TrimSpace(req.Conversation.ID) != "" {
 		g.Go(func() error {
-			if recentStore, ok := p.deps.ConvStore.(interface {
+			if recentStore, ok := cs.(interface {
 				ListRecentMessages(ctx context.Context, convID string, limit int) ([]contracts.Message, error)
 			}); ok {
 				if msgs, err := recentStore.ListRecentMessages(gCtx, req.Conversation.ID, 80); err == nil {
@@ -55,7 +55,7 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req contracts.
 				}
 				return nil
 			}
-			if msgs, err := p.deps.ConvStore.ListMessages(gCtx, req.Conversation.ID, 0, 80); err == nil {
+			if msgs, err := cs.ListMessages(gCtx, req.Conversation.ID, 0, 80); err == nil {
 				history = msgs
 			}
 			return nil

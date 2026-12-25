@@ -49,6 +49,7 @@ import (
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
@@ -66,6 +67,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -86,10 +88,10 @@ type TestDeps struct {
 	RunTokens           *gateway.RunTokenManager
 	GatewayProxy        *gateway.ProxyHandler
 	Conversations       *conversations.Service
-	RunnerRegistry      *conversations.RunnerRegistry
+	RunnerRegistry      *agent.RunnerRegistry
 	Compute             *compute.Service
 	ComputeNodeHub      *bridge.ComputeNodeWSHub
-	LocalModelProbe     func(ctx context.Context) []conversations.RemoteLocalModel
+	LocalModelProbe     func(ctx context.Context) []contracts.RemoteLocalModel
 	KBVFS               *kb.VFSService
 	KBRefinery          *refinery.RefineryService
 	KBSearch            *kb.SearchService

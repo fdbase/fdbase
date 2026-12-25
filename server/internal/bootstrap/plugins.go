@@ -11,16 +11,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	apiapprovals "github.com/fdbase/fdbase/server/internal/api/approvals"
+	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/synergy"
+	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -42,7 +46,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
-	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -53,6 +56,7 @@ import (
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -75,6 +79,10 @@ var (
 	CapTablesStore               = extruntime.NewToken[*tables.Store]("mod.svc.tables", "v2")
 	CapConversationsService      = conversations.CapService
 	CapConversationsHub          = conversations.CapHub
+	CapConversationReadStore     = conversations.CapConversationReadStore
+	CapConversationEventPub      = conversations.CapConversationEventPub
+	CapChannelConversationSink   = conversations.CapChannelConversationSink
+	CapAgentRunService           = extruntime.NewToken[*agent.RunService]("core.svc.agent_run_service", "v2")
 	CapRunnerRegistry            = conversations.CapRunnerRegistry
 	CapRuntimeLister             = conversations.CapRuntimeLister
 	CapChannelsService           = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
@@ -364,96 +372,96 @@ func RegisterSpaceDeleteHookInScope(s *extruntime.Scope, st storage.Store, name 
 	s.Defer(func(context.Context) error { unsub(); return nil })
 }
 
-// ActivateRAGPluginIfEnabled activates the optional first-party ext-rag-pgvector plugin inside
-// its own Cordis Scope when enabled by Profile/Patch & PG capabilities, loading its manifest
-// directly from ragpgvector.ManifestV2().
-func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RAGEnabled || st.DBMgr == nil {
-		return nil
-	}
-	ragPlugin := builtinPlugin{
-		manifest: ragpgvector.ManifestV2(),
-		apply: func(s *extruntime.Scope) error {
-			mod := ragpgvector.NewModule(ragpgvector.Config{
-				Pool:       st.DBMgr.Pooled(),
-				DirectPool: st.DBMgr.Direct(),
-				EventBus:   st.EventBus,
-				Admission:  st.MemAdmission,
-			})
-			if err := mod.Init(ctx, nil); err != nil {
-				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
-			}
-			if err := mod.Start(ctx); err != nil {
-				return fmt.Errorf("start %s: %w", ragpgvector.ModuleSlug, err)
-			}
-			if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
-				_ = mod.Stop(ctx)
-				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
-			}
-			s.Defer(func(dCtx context.Context) error { return mod.Stop(dCtx) })
-			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
+type convRunControlAdapter struct{ svc *conversations.Service }
 
-			chunkStore := mod.Store()
-			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))
-			if st.Store != nil {
-				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.Store, ChunkIndex: chunkStore})
-			}
-			return nil
-		},
-	}
-	if err := st.Container.Register(ragPlugin); err != nil {
-		return err
-	}
-	return st.Container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
+func (a convRunControlAdapter) AbortConversation(ctx context.Context, convID string) error {
+	return a.svc.AbortConversation(ctx, convID)
 }
 
-// ActivateRefineryPluginIfEnabled registers the optional first-party document refinery plugin
-// ("ext-refinery") via its vertical refinery.NewPlugin() entrypoint and activates it only when
-// RefineryActive is true.
-func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RefineryActive {
-		return nil
-	}
-	kbRefinery, _ := GetService(st.Services, CapRefineryService)
-	if kbRefinery == nil {
-		return nil
-	}
-	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
-	var qEmb contracts.QueryEmbedder
-	if kbEmbedder != nil {
-		qEmb = kbEmbedder
-	}
-	kbVFS, _ := GetService(st.Services, CapKBVFS)
-	var vfsBridge contracts.VFSRefineryBridge
-	if kbVFS != nil {
-		vfsBridge = kbVFS
-	}
-	refPlugin := refinery.NewPlugin(refinery.PluginConfig{
-		Version:       config.Version,
-		DataDir:       st.Cfg.DataDir,
-		VFS:           vfsBridge,
-		EventBus:      st.EventBus,
-		Admission:     st.MemAdmission,
-		Embedder:      kbEmbedder,
-		QueryEmbedder: qEmb,
-		Service:       kbRefinery,
-		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
-			RegisterRefineryJobHandlers(st.JobPool, svc)
-			h := &apirefinery.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Refinery: svc,
-				Jobs:     st.JobPool,
+func (a convRunControlAdapter) KillSwitchAll(ctx context.Context, orgID string) error {
+	_, err := a.svc.KillSwitchAll(ctx, orgID)
+	return err
+}
+
+func sliceConversations() BuiltinSlice {
+	return BuiltinSlice{
+		Slug: conversations.ModuleSlug, Manifest: conversations.ManifestV2,
+		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiconv.Handler{} },
+		BuildPlugin: func(_ context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
+			var pool *pgxpool.Pool
+			if st.DBMgr != nil {
+				pool = st.DBMgr.Pooled()
 			}
-			s.Defer(func(context.Context) error { h.SetRefinery(nil); return nil })
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(h))
-			return nil
+			convSvc, _ := GetService(st.Services, CapConversationsService)
+			convHub, _ := GetService(st.Services, CapConversationsHub)
+			runnerReg := resolveService(st, CapRunnerRegistry)
+			ownedSvc := false
+			var convStore *conversations.PGStore
+
+			if convSvc == nil && pool != nil {
+				nodeID, _ := GetService(st.Services, capNodeID)
+				convStore = conversations.NewPGStore(pool)
+				if convHub == nil {
+					convHub = conversations.NewHub(0)
+				}
+				if st.AIDeps != nil {
+					st.AIDeps.SetConvStore(convStore)
+				}
+				convSvc = conversations.NewService(convStore, convHub, st.MemAdmission, aiwiring.BuildUnifiedConversationRunner(st.AIDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(st.EventBus))
+				ownedSvc = true
+			}
+			return conversations.NewPlugin(conversations.PluginConfig{
+				Pool: pool, Service: convSvc, Hub: convHub, RunnerRegistry: runnerReg,
+				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *agent.RunnerRegistry) error {
+					if ownedSvc && svc != nil {
+						s.Defer(func(dCtx context.Context) error { return svc.Close(dCtx) })
+					}
+					if convStore != nil && st.ToolRegistry != nil {
+						st.ToolRegistry.RegisterInScope(s, &toolproviders.ConversationsProvider{Store: convStore, ResolveSpaceSlug: resolveToolSpaceSlug(st)})
+					}
+					if svc != nil {
+						extruntime.Provide(s, CapConversationsRunCtrl, ConversationsRunControl(convRunControlAdapter{svc: svc}))
+						extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Conversations = svc }))
+						RegisterSpaceInUseGuardInScope(s, st.Store, "conversations", svc.HasSpaceConversations)
+						s.RegisterSearchProvider(&providers.ConversationsSearchProvider{Conversations: svc}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
+						s.RegisterResolver([]string{"conversations", "chat", "conv"}, &providers.ConversationsResolver{
+							Store: st.Store, Conversations: svc,
+							CheckProjectAccess: func(cCtx context.Context, projectID string) error {
+								projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
+								return providers.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, false)
+							},
+						})
+					}
+					if reg != nil {
+						providers.RegisterMCPRuntimeToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, RunnerRegistry: reg})
+					}
+					if st.GDPRSvc != nil && pool != nil {
+						unsub := st.GDPRSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
+						s.Defer(func(context.Context) error { unsub(); return nil })
+					}
+					convHandler := &apiconv.Handler{
+						Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, Audit: st.AuditSvc,
+						Conversations: svc, Compute: st.ComputeSvc, HA: st.HABus,
+						CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
+							projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
+							if err := providers.CheckProjectIDAccessInSpace(cCtx, st.AuthSvc, projSvc, projectID, spaceID); err != nil {
+								return httpx.MapErr(err)
+							}
+							return nil
+						},
+					}
+					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
+						convHandler.SetAgentRooms(apibridge.NewAgentProfiles(ar))
+						child.Defer(func(context.Context) error { convHandler.SetAgentRooms(nil); return nil })
+						return nil
+					})
+					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(convHandler))
+					s.MountRoute("/api/v1/ext/routes/"+conversations.ModuleSlug, PluginStatusHandler(conversations.ModuleSlug))
+					return nil
+				},
+			})
 		},
-	})
-	if err := st.Container.Register(refPlugin); err != nil {
-		return err
 	}
-	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }
 
 func resolveService[T any](st *BuiltinBootstrapState, tok extruntime.Token[T]) T {

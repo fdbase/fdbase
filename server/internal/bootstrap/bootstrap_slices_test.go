@@ -19,6 +19,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
@@ -32,6 +33,7 @@ import (
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -170,7 +172,7 @@ func TestActivateCoreCapabilities_BareKernelPurity(t *testing.T) {
 	SetService(bag, CapKBSearch, kb.NewSearchService(nil))
 	SetService(bag, CapTablesStore, tables.NewStore(nil))
 	SetService(bag, CapConversationsService, conversations.NewService(conversations.NewPGStore(nil), conversations.NewHub(0), nil, nil))
-	SetService(bag, CapRunnerRegistry, conversations.NewRunnerRegistry())
+	SetService(bag, CapRunnerRegistry, agent.NewRunnerRegistry())
 
 	if err := RegisterAndBootBuiltinModules(ctx, &BuiltinBootstrapState{
 		Cfg:       config.Config{DataDir: t.TempDir()},
@@ -215,12 +217,12 @@ func (d dummySearchProvider) Search(_ context.Context, _ extsdk.Principal, _ ext
 type dummyToolProvider struct{}
 
 func (dummyToolProvider) Name() string { return "dummy-tp" }
-func (dummyToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (dummyToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
 	return nil
 }
 func (dummyToolProvider) Handles(_ string) bool { return false }
-func (dummyToolProvider) Execute(_ context.Context, _ conversations.ToolInvocation) (conversations.ToolResult, error) {
-	return conversations.ToolResult{}, nil
+func (dummyToolProvider) Execute(_ context.Context, _ contracts.ToolInvocation) (contracts.ToolResult, error) {
+	return contracts.ToolResult{}, nil
 }
 
 // TestServiceBagAndModuleRegistrar_DeclarativeSliceHooks exercises ServiceBag type safety and

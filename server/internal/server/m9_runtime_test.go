@@ -32,6 +32,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -637,7 +638,7 @@ func TestM9_PiRPCRunnerWiring_PG17(t *testing.T) {
 	env := setupM9TestEnv(t, func(srvURL string, runTokens *gateway.RunTokenManager, mem *platformmem.Admission, dataDir string) conversations.Runner {
 		tokenDir := filepath.Join(dataDir, "runtime", "tokens")
 		tokenDirSaved = tokenDir
-		runner, err := conversations.NewPiRPCRunner(conversations.PiRunnerConfig{
+		runner, err := agent.NewPiRPCRunner(agent.PiRunnerConfig{
 			Driver:         drivers.NewProcessRuntime(0, 0),
 			Binary:         os.Args[0],
 			ExtraArgs:      []string{"-test.run=^TestHelperM9PiRPC$", "--"},

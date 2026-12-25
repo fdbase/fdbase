@@ -176,11 +176,13 @@ var knownDomainTables = map[string]string{
 	"table_calc_jobs":        "internal/modules/tables",
 	"table_public_forms":     "internal/modules/tables",
 
+	// Core Agent Execution Kernel (`internal/runtime/agent`)
+	"agent_runs": "internal/runtime/agent",
+
 	// Module: conversations
 	"conversations":             "internal/modules/conversations",
 	"conversation_participants": "internal/modules/conversations",
 	"conversation_messages":     "internal/modules/conversations",
-	"agent_runs":                "internal/modules/conversations",
 	"conversation_groups":       "internal/modules/conversations",
 	"conversation_thread_reads": "internal/modules/conversations",
 
@@ -282,7 +284,7 @@ var perFileForbiddenTables = map[string]map[string]bool{
 func packageOwnershipKey(relFile string) string {
 	slashed := filepath.ToSlash(relFile)
 	parts := strings.Split(slashed, "/")
-	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules" || parts[1] == "platform" || parts[1] == "ext" || parts[1] == "api") {
+	if len(parts) >= 3 && parts[0] == "internal" && (parts[1] == "core" || parts[1] == "modules" || parts[1] == "platform" || parts[1] == "ext" || parts[1] == "api" || parts[1] == "runtime") {
 		return strings.Join(parts[:3], "/")
 	}
 	if len(parts) >= 2 && (parts[0] == "internal" || parts[0] == "cmd") {

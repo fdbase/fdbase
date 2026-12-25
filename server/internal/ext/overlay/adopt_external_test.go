@@ -473,9 +473,10 @@ func TestAdoptExternal_HubChatPreservesRetainedAgentRunsPG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	// Create conversations (adopted) AND agent_runs (retained core table with FK to conversations)
+	// Create conversations (adopted) AND legacy agent_runs (retained core table with FK to conversations)
 	// plus conversation_messages (adopted with FK to agent_runs).
 	ddl := `
+		DROP TABLE IF EXISTS public.agent_runs CASCADE;
 		CREATE TABLE public.conversations (
 			id UUID PRIMARY KEY,
 			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,

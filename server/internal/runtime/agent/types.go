@@ -46,6 +46,21 @@ const (
 	SenderContact = contracts.SenderContact
 	SenderSystem  = contracts.SenderSystem
 
+	MessageStatusStreaming = contracts.MessageStatusStreaming
+	MessageStatusComplete  = contracts.MessageStatusComplete
+	MessageStatusFailed    = contracts.MessageStatusFailed
+	MessageStatusRedacted  = contracts.MessageStatusRedacted
+
+	SyncPhaseCheckpoint = contracts.SyncPhaseCheckpoint
+	SyncPhaseFinal      = contracts.SyncPhaseFinal
+
+	EventMessageCreated   = contracts.EventMessageCreated
+	EventRunStarted       = contracts.EventRunStarted
+	EventRunCompleted     = contracts.EventRunCompleted
+	EventRunFailed        = contracts.EventRunFailed
+	EventRunAborted       = contracts.EventRunAborted
+	EventKillSwitch       = contracts.EventKillSwitch
+	EventStatus           = contracts.EventStatus
 	EventContextCompacted = contracts.EventContextCompacted
 
 	RunEventThinkingDelta = contracts.RunEventThinkingDelta
@@ -58,10 +73,14 @@ const (
 
 // Sentinel errors shared with internal/ext/contracts and internal/modules/conversations.
 var (
+	ErrNotFound           = contracts.ErrNotFound
+	ErrConflict           = contracts.ErrConflict
 	ErrInvalid            = contracts.ErrInvalid
+	ErrAdmissionDenied    = contracts.ErrAdmissionDenied
 	ErrRunnerUnavailable  = contracts.ErrRunnerUnavailable
 	ErrLocalOnlyViolation = contracts.ErrLocalOnlyViolation
 	ErrHITLTimeout        = contracts.ErrHITLTimeout
+	ErrLeaseStale         = contracts.ErrLeaseStale
 )
 
 // Pure protocol type aliases re-exported from internal/ext/contracts.
@@ -105,6 +124,13 @@ type (
 	ProbeResult              = contracts.ProbeResult
 	AgentRunner              = contracts.AgentRunner
 	ConversationSummaryStore = contracts.ConversationSummaryStore
+	ConversationReadStore    = contracts.ConversationReadStore
+	ConversationContextStore = contracts.ConversationContextStore
+	CreateRunInput           = contracts.CreateRunInput
+	UpdateRunSyncInput       = contracts.UpdateRunSyncInput
+	ListRunsFilter           = contracts.ListRunsFilter
+	AbortedRunRef            = contracts.AbortedRunRef
+	KillSwitchResult         = contracts.KillSwitchResult
 )
 
 // WithHITLApproval attaches a HITLApprovalFunc callback to ctx.

@@ -80,10 +80,9 @@ var forbiddenCoreL3Tables = []string{
 	"kb_proposals",
 	// channels (1)
 	"im_channels",
-	// conversations (6)
+	// conversations (5 — agent_runs belongs to core internal/runtime/agent)
 	"conversations",
 	"conversation_participants",
-	"agent_runs",
 	"conversation_messages",
 	"conversation_groups",
 	"conversation_thread_reads",

@@ -893,7 +893,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if existingRun.ConversationID != conv.ID {
 			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "run not found")
 		}
-		if existingRun.ExecutionLocality != coreconv.LocalityDesktopLocal {
+		if existingRun.ExecutionLocality != contracts.LocalityDesktopLocal {
 			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "external run sync is only permitted for desktop_local runs")
 		}
 		if access.HasAuth {

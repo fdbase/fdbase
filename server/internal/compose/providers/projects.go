@@ -200,6 +200,23 @@ func CheckProjectIDAccess(ctx context.Context, authSvc *auth.Service, projSvc *p
 	return CheckProjectAccess(ctx, authSvc, projSvc, proj, write)
 }
 
+// CheckProjectIDAccessInSpace loads a project by ID, optionally verifies its space ownership,
+// and enforces read access without requiring bootstrap to import internal/api/projects.
+func CheckProjectIDAccessInSpace(ctx context.Context, authSvc *auth.Service, projSvc *projects.Service, projectID, spaceID string) error {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" || projSvc == nil {
+		return nil
+	}
+	proj, err := projSvc.GetProject(ctx, pid)
+	if err != nil {
+		return err
+	}
+	if spaceID != "" && proj.SpaceID != spaceID {
+		return fmt.Errorf("%w: project does not belong to target space", auth.ErrForbidden)
+	}
+	return CheckProjectAccess(ctx, authSvc, projSvc, proj, false)
+}
+
 // CheckCollabURIProjectAccess enforces project ACL when a comment target URI points to a project/memory.
 func CheckCollabURIProjectAccess(ctx context.Context, authSvc *auth.Service, projSvc *projects.Service, rawURI string, write bool) error {
 	if projSvc == nil || strings.TrimSpace(rawURI) == "" {

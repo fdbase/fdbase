@@ -10,6 +10,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -17,10 +18,13 @@ import (
 var (
 	CapService                   = extruntime.NewToken[*Service]("mod.svc.conversations", "v2")
 	CapHub                       = extruntime.NewToken[*Hub]("mod.svc.conversations_hub", "v2")
-	CapRunnerRegistry            = extruntime.NewToken[*RunnerRegistry]("mod.svc.runner_registry", "v2")
+	CapRunnerRegistry            = extruntime.NewToken[*agent.RunnerRegistry]("mod.svc.runner_registry", "v2")
 	CapRuntimeLister             = extruntime.NewToken[drivers.RuntimeLister]("mod.svc.runtime_lister", "v2")
 	CapConversationRoomBridge    = extruntime.NewToken[contracts.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
 	CapProjectConversationBridge = extruntime.NewToken[contracts.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
+	CapConversationReadStore     = extruntime.NewToken[contracts.ConversationReadStore]("mod.svc.conversation_read_store", "v2")
+	CapConversationEventPub      = extruntime.NewToken[contracts.ConversationEventPublishFunc]("mod.svc.conversation_event_pub", "v2")
+	CapChannelConversationSink   = extruntime.NewToken[contracts.ChannelConversationSink]("mod.svc.channel_conversation_sink", "v2")
 )
 
 // Manifest returns the authoritative v1 extension manifest for mod-conversations.
@@ -72,8 +76,8 @@ type PluginConfig struct {
 	Pool           *pgxpool.Pool
 	Service        *Service
 	Hub            *Hub
-	RunnerRegistry *RunnerRegistry
-	MountExtra     func(s *extruntime.Scope, svc *Service, runnerReg *RunnerRegistry) error
+	RunnerRegistry *agent.RunnerRegistry
+	MountExtra     func(s *extruntime.Scope, svc *Service, runnerReg *agent.RunnerRegistry) error
 }
 
 // Plugin is the first-party Cordis plugin for mod-conversations.
@@ -103,10 +107,16 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	if p.cfg.Service != nil {
 		svc := p.cfg.Service
 		extruntime.Provide(s, CapService, svc)
+		extruntime.Provide(s, CapConversationReadStore, contracts.ConversationReadStore(svc))
+		extruntime.Provide(s, CapChannelConversationSink, NewChannelConversationSink(svc))
 		SubscribeAuthRevoked(s, svc)
 	}
 	if p.cfg.Hub != nil {
-		extruntime.Provide(s, CapHub, p.cfg.Hub)
+		hub := p.cfg.Hub
+		extruntime.Provide(s, CapHub, hub)
+		extruntime.Provide(s, CapConversationEventPub, contracts.ConversationEventPublishFunc(func(convID, eventType string, payload any) {
+			hub.Publish(convID, eventType, payload)
+		}))
 	}
 	if p.cfg.RunnerRegistry != nil {
 		extruntime.Provide(s, CapRunnerRegistry, p.cfg.RunnerRegistry)
@@ -149,4 +159,60 @@ func SubscribeAuthRevoked(s *extruntime.Scope, svc *Service) extsdk.Disposer {
 		return nil
 	})
 	return disp
+}
+
+type channelConvSinkAdapter struct {
+	svc *Service
+}
+
+// NewChannelConversationSink adapts *Service into contracts.ChannelConversationSink so
+// bootstrap/slices_foundation.go's channel inbound adapter has zero dependency on modules/conversations.
+func NewChannelConversationSink(svc *Service) contracts.ChannelConversationSink {
+	if svc == nil {
+		return nil
+	}
+	return &channelConvSinkAdapter{svc: svc}
+}
+
+func (a *channelConvSinkAdapter) RecordChannelInbound(ctx context.Context, in contracts.ChannelInboundConversationInput) (contracts.ChannelInboundConversationResult, error) {
+	title := strings.TrimSpace(in.SenderName)
+	if title == "" {
+		title = strings.TrimSpace(in.ExternalThreadKey)
+	}
+	if title == "" {
+		title = "Channel Thread"
+	}
+	conv, err := a.svc.EnsureExternalThreadConversation(ctx, CreateConversationInput{
+		OrgID:             in.OrgID,
+		SpaceSlug:         in.SpaceSlug,
+		Origin:            OriginChannel,
+		SourceDriver:      in.SourceDriver,
+		ChannelID:         in.ChannelID,
+		ExternalThreadKey: in.ExternalThreadKey,
+		ContactKey:        in.SenderHandle,
+		Title:             title,
+		Kind:              KindChannel,
+		Mode:              ModeDirect,
+	})
+	if err != nil {
+		return contracts.ChannelInboundConversationResult{}, err
+	}
+	res := contracts.ChannelInboundConversationResult{ConversationID: conv.ID}
+	if strings.TrimSpace(in.ContentMarkdown) != "" {
+		actorOrgID := strings.TrimSpace(in.OrgID)
+		if actorOrgID == "" {
+			actorOrgID = conv.OrgID
+		}
+		sendRes, sendErr := a.svc.SendUserMessage(ctx, Actor{
+			OrgID:             actorOrgID,
+			DisplayName:       in.SenderName,
+			ExternalMessageID: in.ExternalMessageID,
+		}, conv.ID, in.ContentMarkdown, RunModeExecute)
+		if sendErr != nil {
+			return res, sendErr
+		}
+		res.MessageSeq = sendRes.UserMessage.Seq
+		res.Deduplicated = sendRes.UserMessage.Deduplicated
+	}
+	return res, nil
 }

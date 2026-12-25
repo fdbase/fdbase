@@ -241,11 +241,11 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 		t.Fatalf("seed blocked project conv: %v", err)
 	}
 	// ResolveSpaceModelPolicy coverage: empty spaceID & Store fallback (Gateway=nil)
-	if pol := h.resolveSpaceModelPolicy(ctx, ""); pol != coreconv.SpaceModelPolicyAny {
+	if pol := h.resolveSpaceModelPolicy(ctx, ""); pol != contracts.SpaceModelPolicyAny {
 		t.Fatalf("expected any for empty spaceID, got %q", pol)
 	}
 	hNoGW := &Handler{Store: tk.Store}
-	if pol := hNoGW.resolveSpaceModelPolicy(ctx, sp.ID); pol != coreconv.SpaceModelPolicyAny {
+	if pol := hNoGW.resolveSpaceModelPolicy(ctx, sp.ID); pol != contracts.SpaceModelPolicyAny {
 		t.Fatalf("expected store fallback space policy 'any', got %q", pol)
 	}
 
@@ -359,8 +359,8 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	// Create a desktop_local run to exercise /runs/{run_id}/sync (initiator auth, stale lease 409, checkpoint, final + Gateway usage!)
 	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/messages", map[string]any{
 		"content":            "Run on my desktop",
-		"execution_locality": coreconv.LocalityDesktopLocal,
-		"billing_mode":       coreconv.BillingModeBYOS,
+		"execution_locality": contracts.LocalityDesktopLocal,
+		"billing_mode":       contracts.BillingModeBYOS,
 	})
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("writer POST desktop_local message expected 202, got %d: %s", resp.StatusCode, raw)

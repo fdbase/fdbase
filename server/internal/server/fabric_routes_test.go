@@ -24,10 +24,12 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -38,19 +40,19 @@ type stubFabricRunner struct {
 }
 
 func (r stubFabricRunner) Engine() string { return r.engine }
-func (r stubFabricRunner) Capabilities() conversations.RunnerCapabilities {
-	return conversations.RunnerCapabilities{
+func (r stubFabricRunner) Capabilities() contracts.RunnerCapabilities {
+	return contracts.RunnerCapabilities{
 		Engine:            r.engine,
 		DisplayName:       r.engine,
 		Protocol:          "pi-rpc",
-		BillingMode:       conversations.BillingModeBYOK,
+		BillingMode:       contracts.BillingModeBYOK,
 		SupportsStreaming: true,
 		SupportsLocalOnly: r.supportsLocalOnly,
-		Locality:          conversations.LocalityServerProcess,
+		Locality:          contracts.LocalityServerProcess,
 	}
 }
-func (r stubFabricRunner) Probe(_ context.Context) conversations.ProbeResult {
-	return conversations.ProbeResult{
+func (r stubFabricRunner) Probe(_ context.Context) contracts.ProbeResult {
+	return contracts.ProbeResult{
 		Available: true,
 		AuthReady: true,
 		Version:   "test-1.0",
@@ -95,16 +97,16 @@ func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 	}))
 	defer mockUpstream.Close()
 
-	reg := conversations.NewRunnerRegistry(
-		conversations.WithLocalDiscovery(func(context.Context) []conversations.ProbeResult { return nil }),
+	reg := agent.NewRunnerRegistry(
+		agent.WithLocalDiscovery(func(context.Context) []contracts.ProbeResult { return nil }),
 	)
 	_ = reg.Register(stubFabricRunner{engine: "pi", supportsLocalOnly: true})
 
 	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:         config.Config{Port: "18080", DataDir: dir, WebDistDir: distDir},
 		RunnerRegistry: reg,
-		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
-			return []conversations.RemoteLocalModel{
+		LocalModelProbe: func(context.Context) []contracts.RemoteLocalModel {
+			return []contracts.RemoteLocalModel{
 				{
 					Engine:   "ollama",
 					BaseURL:  "http://127.0.0.1:11434/v1",
@@ -259,8 +261,8 @@ func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 	}
 	var rtResp struct {
 		ModelPolicy string                           `json:"model_policy"`
-		Items       []conversations.RuntimeInfo      `json:"items"`
-		LocalModels []conversations.RemoteLocalModel `json:"local_models"`
+		Items       []contracts.RuntimeInfo      `json:"items"`
+		LocalModels []contracts.RemoteLocalModel `json:"local_models"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &rtResp)
 	if len(rtResp.Items) == 0 || rtResp.Items[0].Engine != "pi" || len(rtResp.LocalModels) != 1 || rtResp.LocalModels[0].Engine != "ollama" {
@@ -378,7 +380,7 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 
 	var nodeHub *bridge.ComputeNodeWSHub
 	nodeHub = bridge.NewComputeNodeWSHub(
-		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node conversations.OnlineComputeNode) {
+		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node contracts.OnlineComputeNode) {
 			agents := make([]devstudio.InstalledAgentInfo, 0, len(node.InstalledAgents))
 			for _, a := range node.InstalledAgents {
 				agents = append(agents, devstudio.InstalledAgentInfo{
@@ -412,10 +414,10 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	)
 	defer func() { _ = nodeHub.Close() }()
 
-	reg := conversations.NewRunnerRegistry(
-		conversations.WithNodeBridge(nodeHub),
-		conversations.WithLocalDiscovery(func(context.Context) []conversations.ProbeResult { return nil }),
-		conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
+	reg := agent.NewRunnerRegistry(
+		agent.WithNodeBridge(nodeHub),
+		agent.WithLocalDiscovery(func(context.Context) []contracts.ProbeResult { return nil }),
+		agent.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
 			if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" {
 				return gwStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
 			}
@@ -460,8 +462,8 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 		RunnerRegistry: reg,
 		ComputeNodeHub: nodeHub,
 		DevStudio:      devSvc,
-		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
-			return []conversations.RemoteLocalModel{}
+		LocalModelProbe: func(context.Context) []contracts.RemoteLocalModel {
+			return []contracts.RemoteLocalModel{}
 		},
 	})
 
@@ -701,7 +703,7 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	}
 	var rtLocalResp struct {
 		ModelPolicy string                      `json:"model_policy"`
-		Items       []conversations.RuntimeInfo `json:"items"`
+		Items       []contracts.RuntimeInfo `json:"items"`
 	}
 	_ = json.Unmarshal(raw, &rtLocalResp)
 	if rtLocalResp.ModelPolicy != "local_only" {

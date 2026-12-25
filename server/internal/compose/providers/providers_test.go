@@ -21,6 +21,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -731,7 +732,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 		KBSearch:       kbSearch,
 		Tables:         tblStore,
 		Approvals:      k.Approvals,
-		RunnerRegistry: conversations.NewRunnerRegistry(),
+		RunnerRegistry: agent.NewRunnerRegistry(),
 	}
 	RegisterMCPBuiltinToolsInScope(mcpScope, deps)
 	// Also test idempotent RegisterMCPBuiltinTools
@@ -1061,10 +1062,10 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	if spList, err := listAccessibleSpacesMCP(ctx, nil, k.Store, ""); err != nil || len(spList) == 0 {
 		t.Fatalf("nil auth live store listAccessibleSpacesMCP mismatch: %v %v", spList, err)
 	}
-	if (MCPBuiltinDeps{}).resolveSpaceModelPolicy(ctx, "") != conversations.SpaceModelPolicyAny {
+	if (MCPBuiltinDeps{}).resolveSpaceModelPolicy(ctx, "") != contracts.SpaceModelPolicyAny {
 		t.Fatal("empty spaceID resolveSpaceModelPolicy should return any")
 	}
-	if (MCPBuiltinDeps{Store: k.Store}).resolveSpaceModelPolicy(ctx, spA.ID) != conversations.SpaceModelPolicyAny {
+	if (MCPBuiltinDeps{Store: k.Store}).resolveSpaceModelPolicy(ctx, spA.ID) != contracts.SpaceModelPolicyAny {
 		t.Fatal("default space resolveSpaceModelPolicy should return any")
 	}
 	// Malformed JSON on remaining MCP handlers

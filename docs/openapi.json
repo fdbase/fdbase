@@ -1435,6 +1435,15 @@
       "AgentRun": {
         "additionalProperties": false,
         "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AgentRun.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
           "billing_mode": {
             "type": "string"
           },
@@ -4894,6 +4903,49 @@
         ],
         "type": "object"
       },
+      "CancelAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CancelAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CancelAgentRunOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CancelAgentRunOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "canceled": {
+            "type": "boolean"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          }
+        },
+        "required": [
+          "canceled",
+          "run"
+        ],
+        "type": "object"
+      },
       "CanonicalIR": {
         "additionalProperties": false,
         "properties": {
@@ -7593,6 +7645,133 @@
           "name",
           "kind"
         ],
+        "type": "object"
+      },
+      "CreateAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "agent_profile_id": {
+            "type": "string"
+          },
+          "approval_mode": {
+            "enum": [
+              "",
+              "auto",
+              "confirm_write",
+              "confirm_all"
+            ],
+            "type": "string"
+          },
+          "billing_mode": {
+            "enum": [
+              "",
+              "byok_api",
+              "byos_subscription",
+              "local_free"
+            ],
+            "type": "string"
+          },
+          "compute_node_id": {
+            "type": "string"
+          },
+          "compute_node_slug": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "execution_locality": {
+            "enum": [
+              "",
+              "server_process",
+              "server_container",
+              "desktop_local",
+              "remote_node"
+            ],
+            "type": "string"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "default": "execute",
+            "enum": [
+              "",
+              "execute",
+              "plan",
+              "deep_plan"
+            ],
+            "type": "string"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "parent_run_id": {
+            "type": "string"
+          },
+          "persona_md": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "streaming_behavior": {
+            "type": "string"
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "temperature": {
+            "format": "double",
+            "type": "number"
+          },
+          "timeout_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait": {
+            "type": "boolean"
+          },
+          "work_dir": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "CreateAppBodyInputBody": {
@@ -18076,6 +18255,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/AgentProfile"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListAgentRunsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListAgentRunsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRun"
             },
             "type": [
               "array",
@@ -30665,6 +30871,41 @@
         ],
         "type": "object"
       },
+      "StartRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/StartRunResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "citations": {},
+          "content_json": {},
+          "content_md": {
+            "type": "string"
+          },
+          "context_manifest": {},
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          },
+          "summary_text": {
+            "type": "string"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "token_usage": {},
+          "tool_meta": {}
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
       "StopRoomResult": {
         "additionalProperties": false,
         "properties": {
@@ -30969,6 +31210,75 @@
         ],
         "type": "object"
       },
+      "SyncAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "billing_mode": {
+            "enum": [
+              "",
+              "byok_api",
+              "byos_subscription",
+              "local_free"
+            ],
+            "type": "string"
+          },
+          "citations": {},
+          "content_json": {},
+          "content_md": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "external_message_id": {
+            "type": "string"
+          },
+          "external_session_id": {
+            "type": "string"
+          },
+          "lease_epoch": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "checkpoint",
+              "final"
+            ],
+            "type": "string"
+          },
+          "runner_meta": {},
+          "status": {
+            "enum": [
+              "",
+              "queued",
+              "running",
+              "waiting_approval",
+              "completed",
+              "aborted",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "token_usage": {},
+          "tool_meta": {}
+        },
+        "required": [
+          "lease_epoch",
+          "phase"
+        ],
+        "type": "object"
+      },
       "SyncAssetStoreBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -31203,6 +31513,31 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SyncExternalRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncExternalRunResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deduplicated": {
+            "type": "boolean"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          }
+        },
+        "required": [
+          "run",
+          "deduplicated"
+        ],
         "type": "object"
       },
       "SyncGitRepositoryBodyInputBody": {
@@ -37536,6 +37871,313 @@
         "summary": "Update an agent profile (re-enforcing local_only space policies)",
         "tags": [
           "AgentRooms"
+        ]
+      }
+    },
+    "/api/v1/agent/runs": {
+      "get": {
+        "operationId": "list-agent-runs",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "",
+                "queued",
+                "running",
+                "waiting_approval",
+                "completed",
+                "aborted",
+                "failed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAgentRunsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List headless agent runs accessible to the authenticated caller",
+        "tags": [
+          "Agent Runs"
+        ]
+      },
+      "post": {
+        "operationId": "create-agent-run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartRunResult"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a headless Agent Execution Kernel run (server or desktop_local)",
+        "tags": [
+          "Agent Runs"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/kill-switch": {
+      "post": {
+        "operationId": "kill-switch-agent-runs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillSwitchResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Emergency org-wide Kill Switch aborting all active agent runs",
+        "tags": [
+          "Agent Runs"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}": {
+      "get": {
+        "operationId": "get-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRun"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get status and metadata for a headless agent run",
+        "tags": [
+          "Agent Runs"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel/abort a headless agent run",
+        "tags": [
+          "Agent Runs"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/sync": {
+      "post": {
+        "operationId": "sync-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncExternalRunResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sync checkpoint or terminal state for an externally executed run (desktop_local offline sync)",
+        "tags": [
+          "Agent Runs"
         ]
       }
     },

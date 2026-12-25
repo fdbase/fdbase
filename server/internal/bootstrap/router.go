@@ -342,6 +342,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
+		buildAgentHandler(rt, auditSvc, computeSvc),
 	}
 
 	if rt.CordisContainer != nil {
@@ -475,15 +476,23 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			}(sig.ConvID)
 		},
 		OnKillSwitch: func(sig ha.ControlSignal) {
-			ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
-			if !ok || ctrl == nil {
+			ctrl, _ := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
+			runSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapAgentRunService)
+			if ctrl == nil && runSvc == nil {
 				return
 			}
 			go func(orgID string) {
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if err := ctrl.KillSwitchAll(ksCtx, orgID); err != nil {
-					slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
+				if runSvc != nil {
+					if _, err := runSvc.KillSwitchAll(ksCtx, orgID); err != nil {
+						slog.Warn("ha remote kill_switch agent kernel failed", "org_id", orgID, "error", err)
+					}
+				}
+				if ctrl != nil {
+					if err := ctrl.KillSwitchAll(ksCtx, orgID); err != nil {
+						slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
+					}
 				}
 			}(sig.OrgID)
 		},

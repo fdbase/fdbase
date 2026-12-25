@@ -17,12 +17,12 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -36,13 +36,22 @@ const (
 // ErrScopeForbidden indicates a workflow step attempted to access a resource outside its org or space scope.
 var ErrScopeForbidden = errors.New("workflows: cross-scope access forbidden")
 
+// CapAgentRunServiceToken is the canonical Cordis capability token key for core *agent.RunService.
+var (
+	capAgentRunService       = extruntime.NewToken[*agent.RunService]("core.svc.agent_run_service", "v2")
+	capConversationReadStore = extruntime.NewToken[contracts.ConversationReadStore]("mod.svc.conversation_read_store", "v2")
+)
+
 // Deps supplies kernel and optional module services to BuildHardenedExecutor.
-// Optional agentrooms/channels bridges are consumed exclusively through Layer 2 contracts
-// (or discovered dynamically from Container when active), with zero compile-time module imports.
+// Agent prompt steps run directly on the core Agent Execution Kernel (`runtime/agent.RunService`)
+// with zero compile-time dependency on optional `internal/modules/conversations`.
+// Optional agentrooms/channels/conversation-scope bridges are consumed exclusively through
+// Layer 2 contracts (or discovered dynamically from Container when active).
 type Deps struct {
 	Approvals            *approvals.Service
 	Tables               *tables.Store
-	Conversations        *conversations.Service
+	AgentRuns            *agent.RunService
+	ConversationLookup   contracts.ConversationReadStore
 	AgentProfiles        contracts.AgentProfileReader
 	ChannelCards         contracts.IMChannelCardPoster
 	Container            *extruntime.Container
@@ -57,6 +66,30 @@ type Deps struct {
 	Credentials          CredentialResolver
 	PublicURL            string
 	AllowPrivateWebhooks bool
+}
+
+func (d Deps) resolveAgentRuns() *agent.RunService {
+	if d.AgentRuns != nil {
+		return d.AgentRuns
+	}
+	if d.Container != nil {
+		if svc, ok := extruntime.LookupOne(d.Container, capAgentRunService); ok {
+			return svc
+		}
+	}
+	return nil
+}
+
+func (d Deps) resolveConversationLookup() contracts.ConversationReadStore {
+	if d.ConversationLookup != nil {
+		return d.ConversationLookup
+	}
+	if d.Container != nil {
+		if r, ok := extruntime.LookupOne(d.Container, capConversationReadStore); ok {
+			return r
+		}
+	}
+	return nil
 }
 
 func (d Deps) resolveAgentProfiles() contracts.AgentProfileReader {
@@ -535,8 +568,9 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 		},
 
 		AgentPromptFunc: func(pCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			if deps.Conversations == nil {
-				return nil, fmt.Errorf("workflows: conversations service unavailable")
+			runSvc := deps.resolveAgentRuns()
+			if runSvc == nil {
+				return nil, fmt.Errorf("workflows: agent run service unavailable")
 			}
 			var cfg struct {
 				ConversationID  string `json:"conversation_id"`
@@ -575,6 +609,7 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 				profileID = strings.TrimSpace(cfg.AgentID)
 			}
 			profileName := ""
+			personaMD := ""
 
 			if profileID != "" {
 				if profileReader := deps.resolveAgentProfiles(); profileReader != nil {
@@ -590,109 +625,88 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 							computeNodeSlug = strings.TrimSpace(prof.TargetNodeSlug)
 						}
 						if strings.TrimSpace(prof.PersonaMD) != "" {
-							prompt = fmt.Sprintf("[AI 员工角色设定 · %s]\n%s\n\n---\n%s", prof.Name, strings.TrimSpace(prof.PersonaMD), prompt)
+							personaMD = strings.TrimSpace(prof.PersonaMD)
+							prompt = fmt.Sprintf("[AI 员工角色设定 · %s]\n%s\n\n---\n%s", prof.Name, personaMD, prompt)
 						}
 					}
 				}
 			}
 
 			convID := strings.TrimSpace(cfg.ConversationID)
-			if convID == "" {
-				title := strings.TrimSpace(cfg.Title)
-				if title == "" {
-					if profileName != "" {
-						title = fmt.Sprintf("%s · %s", sc.WorkflowName, profileName)
-					} else {
-						title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
+			if convID != "" {
+				if convLookup := deps.resolveConversationLookup(); convLookup != nil {
+					conv, err := convLookup.GetConversation(pCtx, convID)
+					if err != nil {
+						return nil, fmt.Errorf("workflows agent_prompt: load conversation %q: %w", convID, err)
 					}
-				}
-				conv, err := deps.Conversations.CreateConversation(pCtx, conversations.CreateConversationInput{
-					OrgID:        sc.OrgID,
-					SpaceID:      sc.SpaceID,
-					SpaceSlug:    sc.SpaceSlug,
-					Origin:       conversations.OriginNative,
-					SourceDriver: conversations.SourceDriverFDBase,
-					Title:        title,
-					Kind:         conversations.KindDM,
-					Mode:         conversations.ModeDirect,
-				})
-				if err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: create conversation: %w", err)
-				}
-				convID = conv.ID
-			} else {
-				conv, err := deps.Conversations.GetConversation(pCtx, convID)
-				if err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: load conversation %q: %w", convID, err)
-				}
-				expectedOrg := strings.TrimSpace(sc.OrgID)
-				if expectedOrg == "" || conv.OrgID != expectedOrg {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow org", ErrScopeForbidden, convID)
-				}
-				expectedSpace := strings.TrimSpace(sc.SpaceID)
-				convSpace := strings.TrimSpace(conv.SpaceID)
-				if expectedSpace != "" && convSpace != expectedSpace {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow space", ErrScopeForbidden, convID)
-				}
-				if expectedSpace == "" && convSpace != "" {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: unscoped workflow cannot target space-scoped conversation %q", ErrScopeForbidden, convID)
+					expectedOrg := strings.TrimSpace(sc.OrgID)
+					if expectedOrg == "" || conv.OrgID != expectedOrg {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow org", ErrScopeForbidden, convID)
+					}
+					expectedSpace := strings.TrimSpace(sc.SpaceID)
+					convSpace := strings.TrimSpace(conv.SpaceID)
+					if expectedSpace != "" && convSpace != expectedSpace {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow space", ErrScopeForbidden, convID)
+					}
+					if expectedSpace == "" && convSpace != "" {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: unscoped workflow cannot target space-scoped conversation %q", ErrScopeForbidden, convID)
+					}
 				}
 			}
 
 			runMode := strings.TrimSpace(cfg.Mode)
 			if runMode == "" {
-				runMode = conversations.RunModeExecute
+				runMode = agent.RunModeExecute
 			}
-			sendRes, err := deps.Conversations.SendUserMessage(pCtx, conversations.Actor{
-				OrgID:           sc.OrgID,
-				DisplayName:     fmt.Sprintf("Workflow %s", sc.WorkflowName),
-				Engine:          engine,
-				ModelAlias:      modelAlias,
-				ComputeNodeSlug: computeNodeSlug,
-			}, convID, prompt, runMode)
-			if err != nil {
-				return nil, fmt.Errorf("workflows agent_prompt: send message: %w", err)
-			}
-
-			runID := ""
-			runStatus := "sent"
-			if sendRes.Run != nil {
-				runID = sendRes.Run.ID
-				runStatus = sendRes.Run.Status
-			}
-
 			waitForReply := true
 			if cfg.Wait != nil {
 				waitForReply = *cfg.Wait
 			}
-
-			assistantOutput := ""
-			timedOut := false
-			if waitForReply && runID != "" {
-				waitDur := defaultAgentPromptWaitTimeout
-				if cfg.TimeoutSeconds > 0 {
-					waitDur = time.Duration(cfg.TimeoutSeconds) * time.Second
-					if waitDur > maxAgentPromptWaitTimeout {
-						waitDur = maxAgentPromptWaitTimeout
-					}
+			waitDur := defaultAgentPromptWaitTimeout
+			if cfg.TimeoutSeconds > 0 {
+				waitDur = time.Duration(cfg.TimeoutSeconds) * time.Second
+				if waitDur > maxAgentPromptWaitTimeout {
+					waitDur = maxAgentPromptWaitTimeout
 				}
-				runStatus, assistantOutput, timedOut = waitForAgentPromptOutput(
-					pCtx, deps.Conversations, convID, runID, sendRes.UserMessage.Seq, waitDur,
-				)
+			}
+
+			startRes, err := runSvc.StartRun(pCtx, agent.StartRunInput{
+				OrgID:           sc.OrgID,
+				SpaceID:         sc.SpaceID,
+				SpaceSlug:       sc.SpaceSlug,
+				ConversationID:  convID,
+				Prompt:          prompt,
+				PersonaMD:       personaMD,
+				Mode:            runMode,
+				Engine:          engine,
+				ModelAlias:      modelAlias,
+				ComputeNodeSlug: computeNodeSlug,
+				AgentProfileID:  profileID,
+				Actor: agent.Actor{
+					OrgID:           sc.OrgID,
+					DisplayName:     fmt.Sprintf("Workflow %s", sc.WorkflowName),
+					Engine:          engine,
+					ModelAlias:      modelAlias,
+					ComputeNodeSlug: computeNodeSlug,
+				},
+				Wait:        waitForReply,
+				WaitTimeout: waitDur,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("workflows agent_prompt: start agent run: %w", err)
 			}
 
 			out, _ := json.Marshal(map[string]any{
 				"conversation_id":    convID,
-				"agent_run_id":       runID,
+				"agent_run_id":       startRes.Run.ID,
 				"agent_profile_id":   profileID,
 				"agent_id":           profileID,
 				"agent_profile_name": profileName,
-				"engine":             engine,
-				"model_alias":        modelAlias,
-				"message_seq":        sendRes.UserMessage.Seq,
-				"status":             runStatus,
-				"assistant_output":   assistantOutput,
-				"timed_out":          timedOut,
+				"engine":             startRes.Run.Engine,
+				"model_alias":        startRes.Run.ModelAlias,
+				"status":             startRes.Run.Status,
+				"assistant_output":   startRes.ContentMD,
+				"timed_out":          startRes.TimedOut,
 				"mode":               "kernel",
 			})
 			return out, nil
@@ -709,77 +723,6 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 		tools:               toolBridge,
 		llm:                 llmExec,
 		creds:               deps.Credentials,
-	}
-}
-
-func waitForAgentPromptOutput(
-	ctx context.Context,
-	convSvc *conversations.Service,
-	convID, runID string,
-	afterSeq int64,
-	timeout time.Duration,
-) (status string, output string, timedOut bool) {
-	status = conversations.RunStatusRunning
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-
-	checkOnce := func() (done bool) {
-		if runs, err := convSvc.ListRuns(waitCtx, convID); err == nil {
-			for _, r := range runs {
-				if r.ID == runID {
-					status = r.Status
-					if r.Status == conversations.RunStatusCompleted ||
-						r.Status == conversations.RunStatusFailed ||
-						r.Status == conversations.RunStatusAborted {
-						done = true
-					}
-					break
-				}
-			}
-		}
-		if msgs, err := convSvc.ListMessages(waitCtx, convID, afterSeq, 20); err == nil {
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
-					(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
-					output = msgs[i].ContentMD
-					if done {
-						return true
-					}
-					break
-				}
-			}
-		}
-		return done
-	}
-
-	if checkOnce() {
-		return status, output, false
-	}
-	for {
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() == nil {
-				finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				if msgs, err := convSvc.ListMessages(finalCtx, convID, afterSeq, 20); err == nil {
-					for i := len(msgs) - 1; i >= 0; i-- {
-						if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
-							(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
-							output = msgs[i].ContentMD
-							break
-						}
-					}
-				}
-				finalCancel()
-			}
-			return status, output, true
-		case <-ticker.C:
-			if checkOnce() {
-				return status, output, false
-			}
-		}
 	}
 }
 
