@@ -71,6 +71,41 @@ func doAuthedJSON(t *testing.T, ctx context.Context, client *http.Client, method
 	return resp.StatusCode, rawResp
 }
 
+func doCookieJSON(t *testing.T, ctx context.Context, client *http.Client, method, targetURL, origin string, cookie *http.Cookie, body any) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request body: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, reader)
+	if err != nil {
+		t.Fatalf("new request %s %s: %v", method, targetURL, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, targetURL, err)
+	}
+	defer resp.Body.Close()
+	rawResp, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response %s %s: %v", method, targetURL, err)
+	}
+	return resp.StatusCode, rawResp
+}
+
 func nestedMap(t *testing.T, m map[string]any, key string) map[string]any {
 	t.Helper()
 	v, ok := m[key]
@@ -240,9 +275,9 @@ func TestFitout_ExternalPlugin_OverlayUpgrade_SchemaIsolation_LIFO_E2E(t *testin
 	})
 
 	t.Run("WireV2_ExternalPlugin_SchemaIsolation_CRUD_And_LIFOUnwind", func(t *testing.T) {
-		// 0. Provision kernel-enforced least-privilege LOGIN credentials for app_acme_fitout.
-		credStatus, credBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/extensions/fitouts/acme-fitout/schema-credentials/rotate", h.conformancePAT, nil)
+		// 0. Provision kernel-enforced least-privilege LOGIN credentials for app_acme_fitout (cookie-gated high-risk endpoint).
+		credStatus, credBody := doCookieJSON(t, ctx, h.httpClient, http.MethodPost,
+			h.baseURL+"/api/v1/extensions/fitouts/acme-fitout/schema-credentials/rotate", h.baseURL, h.ownerCookie, nil)
 		if credStatus != http.StatusOK {
 			t.Fatalf("rotate schema credentials expected 200, got %d: %s", credStatus, string(credBody))
 		}

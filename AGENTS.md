@@ -11,12 +11,11 @@
 
 ## 0. 人机权责最高铁律：人类只管「入」与「出」，AI 全自动闭环
 
-**人类 Maintainer 只负责用自然语言提需求/纠偏（入），以及在重大选项间拍板和验收最终结果（出）。严禁教人类敲流程命令，严禁让人类手工建卡、切泳道或搬运审查！** 收到需求后，AI 必须静默自主跑完以下 5 步闭环：
-1. **自动查态与立卡锁卡**：自动扫读 `docs/DECISIONS.md` 与 `make board`；无现成卡的非微小任务自动按 L1/L2/L3 边界 `gh issue create` 建卡（大任务用 `bash scripts/board.sh subissue <父> <子>` 拆子卡并行派子代理），立即执行 `bash scripts/board.sh claim <id> --agent <self> --note "<计划>"` 锁入 `In Progress` 防撞车。
-2. **自底向上 TDD 施工**：先写红灯契约/回归测试再写实现，自主跑绿第 4 节全部必跑门禁。
-3. **自动唤起独立 AI 交叉挑刺（写代码的 AI 绝不自审）**：非微小改动或触碰 L1/L2（`CODEOWNERS` 路径）时，自动执行 `bash scripts/board.sh review <id> --agent <self> --ref HEAD`，并**主动调起全新独立上下文 AI**（如本机 GeminiDock 独立审查任务或全新子代理，仅提供 Issue 验收标准、宪法红线与 `git diff`）挑刺复核、修净 `Blocker`。
-4. **熔断上报（唯一中途请示人类的时刻）**：触碰 L1 安全微核红线/CI 工作流/发版，或施工 AI 与审查 AI **来回超 2 轮未决**时，自动执行 `bash scripts/board.sh escalate <id> --reason "..."` 推入 `Needs Human` 泳道，**只向人类端出大白话分歧与 2–3 个选项请拍板**（拍板后 AI 自动追加 `DECISIONS.md`/`ADR`）。
-5. **全绿交付收口**：审查与门禁全过，AI 自动 `git commit` & `git push`（关联 `Refs #<id>`）→ 自动 `bash scripts/board.sh done <id> --ref <sha> --note "<证据>" --close` 关单 → 只向人类汇报精炼人话结果供验收。
+**人类 Maintainer 只负责用自然语言提需求/纠偏（入），以及在重大选项间拍板和验收最终结果（出）。严禁教人类敲流程命令，严禁让人类手工建卡或切泳道！** 收到需求后，AI 必须静默自主跑完以下 4 步闭环：
+1. **自动查态与立卡**：按需核对 `docs/DECISIONS.md` 与 `make board`；非微小任务可建卡/拆子卡并发施工，防多 Agent 撞车。
+2. **自底向上 TDD 施工**：先写红灯契约/回归测试再写实现，自主跑绿第 4 节全部确定性自动化门禁（**不再要求常驻 AI Code Review，详见 `DECISIONS.md` #23**；高危安全微核变更或正式发版前仅按需深审）。
+3. **关键边界上报**：触碰 L1 安全微核红线、CI 工作流或正式发版前，只向人类端出大白话分歧与 2–3 个选项请拍板（拍板后 AI 自动追加 `DECISIONS.md`/`ADR`）。
+4. **全绿交付收口**：确定性门禁全过，AI 自动 `git commit` & `git push`（关联 `Refs #<id>`）并按需更新 Issue/上线 → 只向人类汇报精炼人话结果供验收。
 
 ---
 

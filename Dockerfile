@@ -5,7 +5,7 @@
 # ==============================================================================
 # Build targets:
 #   - Default (runtime-full): Node 22 + @earendil-works/pi-coding-agent + git/ripgrep/jq
-#       docker build -t fdbase:full .
+#       docker build --target runtime-full -t fdbase:full .
 #   - Slim (runtime-slim): Lightweight debian:bookworm-slim (~60MB, no Node/pi)
 #       docker build --target runtime-slim -t fdbase:slim .
 #
@@ -17,23 +17,19 @@
 #     independently from https://github.com/fdbase/plugins (enable via `docker compose --profile channels`).
 # ==============================================================================
 
-# 1. Build React 19 Web OS assets (platform-independent static bundle; run on native BUILDPLATFORM to avoid slow QEMU emulation)
+# 1. Build React 19 Web OS assets (platform-independent static bundle; native BUILDPLATFORM)
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
+ARG SKIP_TYPECHECK=false
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml* ./
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --prefer-offline
 COPY web/ ./
-RUN pnpm build
+RUN if [ "${SKIP_TYPECHECK}" = "true" ]; then pnpm exec vite build; else pnpm build; fi
 
-# 2. Build static Go binaries: fdbased (slim + full variants), fdbase
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
-ARG TARGETOS
-ARG TARGETARCH
-ARG VERSION
-ARG COMMIT=unknown
-ARG BUILD_TIME=""
+# 2. Shared Go module & source staging layer (BuildKit skips unreachable slim/full stages)
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder-base
 WORKDIR /app
 COPY VERSION /app/VERSION
 COPY server/go.mod server/go.sum* /app/server/
@@ -41,6 +37,14 @@ COPY server/pkg/extsdk/go.mod server/pkg/extsdk/go.sum* /app/server/pkg/extsdk/
 RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
     cd /app/server && go mod download
 COPY server/ /app/server/
+
+# 2a. Slim Go binaries (only compiled when building --target runtime-slim)
+FROM go-builder-base AS go-builder-slim
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION
+ARG COMMIT=unknown
+ARG BUILD_TIME=""
 RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=go-build,target=/root/.cache/go-build \
     set -eu; \
@@ -48,15 +52,35 @@ RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
     BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
     BASE_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VER} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
     SLIM_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=slim"; \
-    FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=full"; \
     TARGET_OS="${TARGETOS:-linux}"; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
     mkdir -p /out; \
     cd /app/server; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${SLIM_LDFLAGS}" -o /out/fdbased-slim ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
+    chmod 0755 /out/fdbased-slim /out/fdbase
+
+# 2b. Full Go binaries (only compiled when building --target runtime-full / default)
+FROM go-builder-base AS go-builder-full
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION
+ARG COMMIT=unknown
+ARG BUILD_TIME=""
+RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=go-build,target=/root/.cache/go-build \
+    set -eu; \
+    VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
+    BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
+    BASE_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VER} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
+    FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=full"; \
+    TARGET_OS="${TARGETOS:-linux}"; \
+    TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
+    mkdir -p /out; \
+    cd /app/server; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
-    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase
+    chmod 0755 /out/fdbased-full /out/fdbase
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
 FROM debian:bookworm-slim AS runtime-slim
@@ -95,8 +119,8 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && usermod -aG fdbase-agent fdbased
 
 WORKDIR /app
-COPY --chmod=0755 --from=go-builder /out/fdbased-slim /usr/local/bin/fdbased
-COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --chmod=0755 --from=go-builder-slim /out/fdbased-slim /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder-slim /out/fdbase /usr/local/bin/fdbase
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
@@ -130,7 +154,7 @@ ENV FDBASE_PORT=8080 \
 VOLUME ["/data"]
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
     CMD /usr/local/bin/fdbase health || exit 1
 
 USER fdbased
@@ -180,8 +204,8 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && usermod -aG fdbase-agent fdbased
 
 WORKDIR /app
-COPY --chmod=0755 --from=go-builder /out/fdbased-full /usr/local/bin/fdbased
-COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --chmod=0755 --from=go-builder-full /out/fdbased-full /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder-full /out/fdbase /usr/local/bin/fdbase
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
@@ -216,7 +240,7 @@ ENV FDBASE_PORT=8080 \
 VOLUME ["/data"]
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
     CMD /usr/local/bin/fdbase health || exit 1
 
 USER fdbased

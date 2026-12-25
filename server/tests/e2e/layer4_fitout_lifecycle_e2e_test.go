@@ -19,14 +19,15 @@ import (
 )
 
 type layer4DaemonHarness struct {
-	baseURL    string
-	tempDSN    string
-	ownerPAT   string
-	httpClient *http.Client
-	proc       *exec.Cmd
-	stdout     *lockedBuffer
-	stderr     *lockedBuffer
-	stopped    bool
+	baseURL     string
+	tempDSN     string
+	ownerPAT    string
+	ownerCookie *http.Cookie
+	httpClient  *http.Client
+	proc        *exec.Cmd
+	stdout      *lockedBuffer
+	stderr      *lockedBuffer
+	stopped     bool
 }
 
 func (h *layer4DaemonHarness) shutdownAndAssertClean(t *testing.T) {
@@ -196,6 +197,7 @@ func bootLayer4DaemonWithTrustRoot(
 		t.Fatalf("decode owner PAT: %v (%s)", err, string(tokRaw))
 	}
 	h.ownerPAT = tokOut.RawToken
+	h.ownerCookie = ownerCookie
 
 	return h
 }
@@ -621,6 +623,7 @@ Assist workspace members with order inspection and margin compliance checks.
 		"FDBASE_GATEWAY_URL=" + h.baseURL,
 		"FDBASE_URL=" + h.baseURL,
 		"FDBASE_API_TOKEN=" + h.ownerPAT,
+		"FDBASE_SESSION_COOKIE=" + h.ownerCookie.Value,
 	}
 
 	getEffective := func(t *testing.T) effectiveResponse {

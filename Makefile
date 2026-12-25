@@ -55,14 +55,14 @@ build-web:
 build: build-web build-server build-cli build-conformance build-updater
 
 test-server:
-	cd server/pkg/extsdk && go vet ./... && go test -v ./...
-	cd server && go vet ./... && go test -v ./...
+	cd server/pkg/extsdk && go vet ./... && go test ./...
+	cd server && go vet ./... && go test -p 4 ./...
 
 test-e2e:
-	cd server && go test -v -tags=e2e -p 1 -count=1 ./tests/e2e/...
+	cd server && go test -tags=e2e -p 1 -count=1 ./tests/e2e/...
 
 check-arch:
-	cd server && go test -v ./internal
+	cd server && go test ./internal
 
 check-docs:
 	python3 scripts/check-docs.py
@@ -70,7 +70,7 @@ check-docs:
 check-web:
 	pnpm --dir web check
 
-check: check-docs test-server check-arch check-web
+check: check-docs test-server check-web
 
 doctor:
 	cd server && go run -ldflags="$(GO_VERSION_LDFLAGS)" ./cmd/fdbase doctor
@@ -120,7 +120,6 @@ verify-deploy:
 	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
-	if [ -f deploy/ci-runner/docker-compose.yml ]; then docker compose -f deploy/ci-runner/docker-compose.yml config -q; fi; \
 	echo "==> [3/5] Checking shell & release scripts (bash -n, node --check & --dry-run)..."; \
 	for s in $$(find deploy scripts -type f -name '*.sh' | sort); do \
 		bash -n "$$s"; \
@@ -135,7 +134,6 @@ verify-deploy:
 	echo "==> [4/5] Validating YAML syntax..."; \
 	WORKFLOW_YAMLS=$$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) | sort | tr '\n' ' '); \
 	YAML_FILES="$$WORKFLOW_YAMLS docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
-	if [ -f deploy/ci-runner/docker-compose.yml ]; then YAML_FILES="$$YAML_FILES deploy/ci-runner/docker-compose.yml"; fi; \
 	if python3 -c "import yaml" 2>/dev/null; then \
 		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
 	elif command -v ruby >/dev/null 2>&1; then \

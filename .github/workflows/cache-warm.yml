@@ -1,8 +1,16 @@
-name: Cache Warm (Main Base Caches)
+name: Cache Warm (Dependency Lockfiles)
 
 on:
   push:
     branches: [main]
+    paths:
+      - "server/go.sum"
+      - "server/pkg/extsdk/go.sum"
+      - "plugins/go.sum"
+      - "web/pnpm-lock.yaml"
+      - ".github/workflows/cache-warm.yml"
+  schedule:
+    - cron: "0 4 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +22,7 @@ permissions:
 
 jobs:
   warm-go:
-    name: Warm Go Race & Module Cache
+    name: Warm Go Build & Race Cache
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,22 +39,22 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
+          key: go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
-            go-v2-${{ runner.os }}-${{ runner.arch }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Pre-compile Go stdlib & packages with -race into GOCACHE
+      - name: Pre-compile Go packages (standard + -race)
         run: |
           set -euo pipefail
-          (cd server/pkg/extsdk && go test -race -run='^$' ./...)
-          (cd server && go vet ./... && go test -race -run='^$' ./...)
-          (cd plugins && go test -race -run='^$' ./...)
+          (cd server/pkg/extsdk && go test -run='^$' ./... && go test -race -run='^$' ./...)
+          (cd server && go vet ./... && go test -run='^$' ./... && go test -race -run='^$' ./...)
+          (cd plugins && go test -run='^$' ./... && go test -race -run='^$' ./...)
 
   warm-web:
     name: Warm Web pnpm Store Cache
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -63,27 +71,3 @@ jobs:
       - name: Populate pnpm store
         working-directory: web
         run: pnpm install --frozen-lockfile
-
-  warm-pi-cli:
-    name: Warm Pinned pi CLI Cache
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-
-      - name: Cache pinned pi CLI installation prefix
-        id: pi-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.pi-cli
-          key: pi-cli-${{ runner.os }}-1.10.0-v2
-
-      - name: Install pinned @earendil-works/pi-coding-agent@1.10.0
-        if: steps.pi-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "${HOME}/.pi-cli"
-          NPM_CONFIG_PREFIX="${HOME}/.pi-cli" npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@1.10.0"
-          "${HOME}/.pi-cli/bin/pi" --version

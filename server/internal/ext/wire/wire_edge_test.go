@@ -374,7 +374,6 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 	blockHandler := make(chan struct{})
 	var unblockOnce sync.Once
 	unblockHandlers := func() { unblockOnce.Do(func() { close(blockHandler) }) }
-	defer unblockHandlers()
 	handlerStarted := make(chan struct{}, 4)
 	notifDone := make(chan struct{}, 2)
 	mtReq := newMockTransport(extsdk.TransportUnixSocket)
@@ -394,7 +393,10 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 			switch method {
 			case MethodToolInvoke:
 				handlerStarted <- struct{}{}
-				<-blockHandler
+				select {
+				case <-blockHandler:
+				case <-ctx.Done():
+				}
 				return nil, nil, context.Canceled
 			case MethodSearchQuery:
 				panic("search exploded")
@@ -410,6 +412,7 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 		},
 	})
 	defer pReq.Close()
+	defer unblockHandlers()
 
 	// Malformed JSON -> CodeParseError
 	mtReq.readCh <- []byte(`{broken`)
@@ -454,10 +457,14 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for notification handler")
 	}
-	// Ensure notification goroutine has released its reqSem slot before testing duplicate ID + reqSem=2
+	// Ensure notification & syncReq goroutines have released their reqSem slots before testing duplicate ID + reqSem=2
 	syncReq, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 13, Method: MethodPluginHealth})
 	mtReq.readCh <- syncReq
 	<-frameWritten
+	drainDeadline := time.Now().Add(time.Second)
+	for len(pReq.reqSem) > 0 && time.Now().Before(drainDeadline) {
+		time.Sleep(time.Millisecond)
+	}
 
 	// Duplicate in-flight ID + reqSem saturation + context.Canceled
 	inFlight1, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: 20, Method: MethodToolInvoke})

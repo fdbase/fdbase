@@ -153,9 +153,9 @@ make conformance
 ```
 
 ### CI 自动阻断的硬红线（参考 [ci.yml](../.github/workflows/ci.yml)）
-- **Go 控制面（4 路并行分片）**：`go vet ./...` + 3 路分片 `go test -p 4 -race -count=1`（含 `TestArchitectureBoundaryScan` 9 条 AST 依赖守卫、SQL 表归属静态 Lint 与独立 `testkernel`）+ `server-e2e-conformance`（`extsdk`、编译二进制 `-tags e2e`、`docs/openapi.json` 零漂移校验、真实拉起 `fdbased` 跑 `fdbase-conformance host --min-extensions 0` 及 `plugins/` 基准测试）。
+- **Go 控制面（快慢双轨，全 GitHub 云端零排队）**：PR 阶段走单 Runner `server-pr` 快轨（`go vet` + 全量 99 包单测 + `extsdk`/`plugins` + `docs/openapi.json` 零漂移 + manifest 校验，~1 分钟完成）；合入 `main` 后自动触发 2 路平衡 `-race -count=1` 分片（含 `TestArchitectureBoundaryScan` 9 条 AST 守卫、SQL 表归属静态 Lint 与独立 `testkernel`）+ `server-e2e`（编译态 `-tags e2e`、多架构静态二进制与真实 `fdbase-conformance host`）。
 - **Web 前端**：并行执行 `pnpm check` + `pnpm test` + `vite build` + 主 JS bundle gzip **≤ 200 KB** + **零 `@radix-ui`** + **零 `transition-all`**。
-- **SDK 与 Deploy 交付物**：`sdk/ts` 严格 `tsc --noEmit` + 单测、`sdk/python` 单测、`scripts/test_ai_audit.py`、`scripts/sync-deploy-manifests.sh --check`（版本单一真源 + 4 态联动 + 零死配置/零幽灵边车校验）+ 全部 Compose 文件与 Profiles 配置语法校验 + 全部 `deploy/**/*.sh` / `scripts/**/*.sh` 的 `bash -n` 与 `--dry-run` + 全部 YAML 语法校验 + Helm `lint` 及单机/HA 模板渲染。
+- **SDK 与 Deploy 交付物**：`sdk/ts` 严格 `tsc --noEmit` + 单测、`sdk/python` 单测、`scripts/sync-deploy-manifests.sh --check`（版本单一真源 + 4 态联动 + 零死配置/零幽灵边车校验）+ 全部 Compose 文件与 Profiles 配置语法校验 + 全部 `deploy/**/*.sh` / `scripts/**/*.sh` 的 `bash -n` 与 `--dry-run` + 全部 YAML 语法校验 + Helm `lint` 及单机/HA 模板渲染 + `docker buildx build --check`。
 
 ---
 
@@ -199,7 +199,7 @@ make build
 make verify-deploy
 make conformance
 ```
-确认 `git status` 干净，且 GitHub Actions `CI` 工作流在目标提交上 `CI Gate` 与 `AI Independent Audit` 全绿。
+确认 `git status` 干净，且 GitHub Actions `CI` 工作流在目标提交上 `CI Gate` 全绿。
 
 #### Step 2：打 Tag 触发自动构建与发布（或手动 `workflow_dispatch`）
 ```bash

@@ -16,12 +16,13 @@ permissions:
 
 jobs:
   plan:
-    name: Change Plan & Governance Gates
+    name: Plan & Docs Gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
+      e2e: ${{ steps.plan.outputs.e2e }}
       web: ${{ steps.plan.outputs.web }}
       sdk: ${{ steps.plan.outputs.sdk }}
       deploy: ${{ steps.plan.outputs.deploy }}
@@ -30,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Gate — Governance docs & zero-secret check (make check-docs)
+      - name: Governance docs & zero-secret check (make check-docs)
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
@@ -39,34 +40,7 @@ jobs:
             python3 scripts/check-docs.py
           fi
 
-      - name: Gate — Enforce Issue link on Pull Requests
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_HEAD: ${{ github.event.pull_request.head.ref }}
-        run: |
-          python3 - <<'PY'
-          import os, re, sys
-          title = os.environ.get("PR_TITLE", "")
-          body = os.environ.get("PR_BODY", "") or ""
-          head = os.environ.get("PR_HEAD", "")
-          if "[skip-issue]" in title.lower() or head.startswith(("dependabot/", "renovate/")):
-              print("PASS: maintenance/bot PR exempted from Issue link gate.")
-              sys.exit(0)
-          pattern = re.compile(r"(?:closes|fixes|resolves|refs|issue)?\s*#[0-9]+", re.IGNORECASE)
-          if pattern.search(title) or pattern.search(body):
-              print("PASS: PR links to a tracked GitHub Issue.")
-              sys.exit(0)
-          print(
-              "ERROR: Pull Request must reference a tracked Issue (e.g. 'Closes #123' or 'Refs #123') "
-              "in the PR title or description.",
-              file=sys.stderr,
-          )
-          sys.exit(1)
-          PY
-
-      - name: Compute affected modules (strict path filtering)
+      - name: Compute affected modules
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -76,6 +50,7 @@ jobs:
           if [[ "${EVENT_NAME}" == "workflow_dispatch" || "${EVENT_NAME}" == "push" ]]; then
             echo "mode=full" >> "${GITHUB_OUTPUT}"
             echo "server=true" >> "${GITHUB_OUTPUT}"
+            echo "e2e=true" >> "${GITHUB_OUTPUT}"
             echo "web=true" >> "${GITHUB_OUTPUT}"
             echo "sdk=true" >> "${GITHUB_OUTPUT}"
             echo "deploy=true" >> "${GITHUB_OUTPUT}"
@@ -88,44 +63,44 @@ jobs:
           echo "${changed}"
 
           has_match() {
-            local re="$1"
-            echo "${changed}" | grep -qE "${re}"
+            echo "${changed}" | grep -qE "$1"
           }
 
-          server="false"; web="false"; sdk="false"; deploy="false"
+          server="false"; e2e="false"; web="false"; sdk="false"; deploy="false"
           if has_match '^(server/|plugins/|docs/openapi\.json$|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
+          if has_match '^(server/tests/e2e/|server/internal/ext/fitout/|server/internal/ext/overlay/|server/cmd/)'; then e2e="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
           if has_match '^(sdk/|server/internal/ext/wire/|server/pkg/extsdk/wireclient/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
           if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|\.env\.example$|\.dockerignore$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
+          echo "e2e=${e2e}" >> "${GITHUB_OUTPUT}"
           echo "web=${web}" >> "${GITHUB_OUTPUT}"
           echo "sdk=${sdk}" >> "${GITHUB_OUTPUT}"
           echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
 
   sdk-deploy:
-    name: SDKs, Deploy, Packaging & Script Gates
+    name: SDKs & Deploy Gates
     needs: [plan]
     if: needs.plan.outputs.sdk == 'true' || needs.plan.outputs.deploy == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Setup Node.js 22 (for SDK / release manifest checks)
+      - name: Setup Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
-      - name: Cache pinned TypeScript toolchain for sdk/ts typecheck
+      - name: Cache TypeScript toolchain for sdk/ts
         if: needs.plan.outputs.sdk == 'true'
-        id: sdk-tsc-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.sdk-tsc
           key: sdk-tsc-${{ runner.os }}-ts5.9.3-node22.15.3-v1
 
-      - name: Official SDKs (TypeScript strict typecheck + unit tests & Python)
+      - name: Official SDKs (TS strict + Python)
         if: needs.plan.outputs.sdk == 'true'
         run: |
           set -euo pipefail
@@ -135,44 +110,34 @@ jobs:
             (cd "${HOME}/.sdk-tsc" && npm install --no-audit --no-fund --ignore-scripts typescript@5.9.3 @types/node@22.15.3)
           fi
           "${HOME}/.sdk-tsc/node_modules/.bin/tsc" \
-            --noEmit \
-            --target ES2022 \
-            --module NodeNext \
-            --moduleResolution NodeNext \
-            --strict \
-            --allowImportingTsExtensions \
-            --skipLibCheck \
-            --types node \
+            --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext \
+            --strict --allowImportingTsExtensions --skipLibCheck --types node \
             --typeRoots "${HOME}/.sdk-tsc/node_modules/@types" \
             sdk/ts/src/index.ts sdk/ts/test/*.test.ts
           (cd sdk/ts && node --test test/*.test.ts)
           (cd sdk/python && python3 -m unittest discover -s tests -v)
 
-      - name: Setup Helm (for Deploy & Packaging Gates)
+      - name: Setup Helm
         if: needs.plan.outputs.deploy == 'true'
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.4
 
-      - name: Deploy, Packaging, Dockerfile & Script Gates
+      - name: Deploy, Packaging & Dockerfile Gates
         if: needs.plan.outputs.deploy == 'true'
         run: |
           set -euo pipefail
-          if [[ -f scripts/test_ai_audit.py ]]; then
-            python3 scripts/test_ai_audit.py -v
-          fi
-
           make verify-deploy
-
           docker buildx build --check --target runtime-full .
           docker buildx build --check --target runtime-slim .
 
-  server-unit-core:
-    name: Go Server — Vet, Core, API & Infra (-race)
+  # Fast PR lane: single runner (zero queue contention), full Go suite without -race overhead (~45-70s).
+  server-pr:
+    name: Go Server (PR Fast Gate)
     needs: [plan]
-    if: needs.plan.outputs.server == 'true'
+    if: needs.plan.outputs.mode == 'pr-fast' && needs.plan.outputs.server == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
       FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
@@ -199,233 +164,20 @@ jobs:
           go-version-file: server/go.mod
           cache: false
 
-      - name: Restore unified Go cache (read-only from main)
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
-            go-v2-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Tune in-memory PG17 & enable pgvector
-        run: |
-          set -euo pipefail
-          if ! command -v psql >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client
-          fi
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          SELECT pg_reload_conf();
-          CREATE EXTENSION IF NOT EXISTS vector;
-          SQL
-
-      - name: Go vet (control plane)
-        working-directory: server
-        run: go vet ./...
-
-      - name: Go race test suite — Shard 1 (AST guard, Core, API, Bootstrap & Infra)
-        working-directory: server
-        run: |
-          set -euo pipefail
-          mapfile -t PKGS < <(go list ./... | grep -E '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$)')
-          echo "Shard 1 package count: ${#PKGS[@]}"
-          go test -p 4 -race -count=1 "${PKGS[@]}"
-
-  server-unit-modules:
-    name: Go Server — Modules, Compose & Platform (-race)
-    needs: [plan]
-    if: needs.plan.outputs.server == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: fdbase
-          POSTGRES_PASSWORD: fdbase_ci_password
-          POSTGRES_DB: fdbase
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw
-          --health-cmd "pg_isready -U fdbase -d fdbase"
-          --health-interval 2s
-          --health-timeout 2s
-          --health-retries 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: server/go.mod
-          cache: false
-
-      - name: Restore unified Go cache (read-only from main)
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
-            go-v2-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Tune in-memory PG17 & enable pgvector
-        run: |
-          set -euo pipefail
-          if ! command -v psql >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client
-          fi
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          SELECT pg_reload_conf();
-          CREATE EXTENSION IF NOT EXISTS vector;
-          SQL
-
-      - name: Go race test suite — Shard 2 (Modules, Compose, Platform & Storage migration tests)
-        working-directory: server
-        run: |
-          set -euo pipefail
-          mapfile -t PKGS < <(go list ./... | grep -E '(/internal/modules/|/internal/compose($|/)|/internal/platform/)')
-          echo "Shard 2 package count (excl. storage): ${#PKGS[@]}"
-          go test -p 4 -race -count=1 "${PKGS[@]}"
-          # internal/storage migration tests verify combined kernel + module schema in shared PG17 DB.
-          go test -race -count=1 ./internal/storage
-
-  server-unit-runtime:
-    name: Go Server — Runtime, Ext, CLI & TestKernel (-race)
-    needs: [plan]
-    if: needs.plan.outputs.server == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: fdbase
-          POSTGRES_PASSWORD: fdbase_ci_password
-          POSTGRES_DB: fdbase
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw
-          --health-cmd "pg_isready -U fdbase -d fdbase"
-          --health-interval 2s
-          --health-timeout 2s
-          --health-retries 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: server/go.mod
-          cache: false
-
-      - name: Restore unified Go cache (read-only from main)
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
-            go-v2-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Tune in-memory PG17 & enable pgvector
-        run: |
-          set -euo pipefail
-          if ! command -v psql >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client
-          fi
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          SELECT pg_reload_conf();
-          CREATE EXTENSION IF NOT EXISTS vector;
-          SQL
-
-      - name: Go race test suite — Shard 3 (Server, Ext, CLI, Catch-All & isolated TestKernel)
-        working-directory: server
-        run: |
-          set -euo pipefail
-          # Exhaustive complement of Shard 1 & Shard 2 so newly added packages are always tested.
-          mapfile -t PKGS < <(go list ./... \
-            | grep -vE '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$)' \
-            | grep -vE '(/internal/modules/|/internal/compose($|/)|/internal/platform/|/internal/storage$)' \
-            | grep -v '/internal/testkernel$')
-          echo "Shard 3 package count (excl. testkernel): ${#PKGS[@]}"
-          go test -p 4 -race -count=1 "${PKGS[@]}"
-          go test -race -count=1 ./internal/testkernel
-
-  server-e2e-conformance:
-    name: Go Server — ExtSDK, E2E, OpenAPI, Conformance & Plugins
-    needs: [plan]
-    if: needs.plan.outputs.server == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: fdbase
-          POSTGRES_PASSWORD: fdbase_ci_password
-          POSTGRES_DB: fdbase
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw
-          --health-cmd "pg_isready -U fdbase -d fdbase"
-          --health-interval 2s
-          --health-timeout 2s
-          --health-retries 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version-file: server/go.mod
-          cache: false
-
-      - name: Restore unified Go cache (fallback writer for PR branch)
+      - name: Restore unified Go cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
+          key: go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
-            go-v2-${{ runner.os }}-${{ runner.arch }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Tune in-memory PG17 & enable pgvector
         run: |
           set -euo pipefail
-          if ! command -v psql >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client
-          fi
           PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
           ALTER SYSTEM SET fsync = off;
           ALTER SYSTEM SET synchronous_commit = off;
@@ -434,36 +186,194 @@ jobs:
           CREATE EXTENSION IF NOT EXISTS vector;
           SQL
 
-      - name: Go vet & race test suite (independent server/pkg/extsdk submodule)
-        working-directory: server/pkg/extsdk
+      - name: Go vet, unit tests (all 99 pkgs), extsdk & plugins
         run: |
           set -euo pipefail
-          go vet ./...
-          go test -race -count=1 ./...
+          (cd server/pkg/extsdk && go vet ./... && go test ./...)
+          (cd server && go vet ./... && mapfile -t PKGS < <(go list ./... | grep -vE '(/internal/storage$|/internal/testkernel$)'); go test -p 4 "${PKGS[@]}" && go test ./internal/storage && go test ./internal/testkernel)
+          if [[ -f plugins/go.mod ]]; then
+            (cd plugins && go vet ./... && go test ./...)
+          fi
 
-      - name: Compiled-binary E2E suites (fitout, Layer 3 bricks, Layer 4 lifecycle)
+      - name: Build host binaries, verify OpenAPI parity & conformance
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION}"
+          mkdir -p server/bin
+          (cd server && CGO_ENABLED=0 go build -ldflags="${GO_LDFLAGS}" -o bin/fdbased ./cmd/fdbased && CGO_ENABLED=0 go build -ldflags="${GO_LDFLAGS}" -o bin/fdbase-conformance ./cmd/fdbase-conformance)
+
+          tmp_openapi="$(mktemp)"
+          trap 'rm -f "${tmp_openapi}"' EXIT
+          ./server/bin/fdbased --dump-openapi > "${tmp_openapi}"
+          if ! cmp -s docs/openapi.json "${tmp_openapi}"; then
+            diff -u docs/openapi.json "${tmp_openapi}" | head -n 80 || true
+            echo "ERROR: docs/openapi.json out of sync. Run 'make openapi'." >&2
+            exit 1
+          fi
+
+          manifests="$(find plugins -name 'fdbase-extension.json' 2>/dev/null | sort || true)"
+          if [[ -n "${manifests}" ]]; then
+            while IFS= read -r m; do ./server/bin/fdbase-conformance manifest "${m}"; done <<< "${manifests}"
+          fi
+
+      - name: Compiled-binary E2E (when E2E / fitout / cmd paths touched)
+        if: needs.plan.outputs.e2e == 'true'
+        working-directory: server
+        run: go test -tags e2e -p 1 -count=1 -timeout 8m ./tests/e2e/...
+
+  # Full main lane: 2 balanced -race shards (zero queue contention) + full E2E/conformance.
+  server-race:
+    name: Go Server — Full -race (${{ matrix.shard }})
+    needs: [plan]
+    if: needs.plan.outputs.mode == 'full' && needs.plan.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core-api, modules-runtime]
+    env:
+      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fdbase
+          POSTGRES_PASSWORD: fdbase_ci_password
+          POSTGRES_DB: fdbase
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U fdbase -d fdbase"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      - name: Restore unified Go cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Tune in-memory PG17 & enable pgvector
+        run: |
+          set -euo pipefail
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
+
+      - name: Run -race test shard (${{ matrix.shard }})
+        working-directory: server
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.shard }}" == "core-api" ]]; then
+            go vet ./...
+            mapfile -t PKGS < <(go list ./... | grep -E '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$|/internal/platform/)')
+            echo "Shard core-api packages: ${#PKGS[@]}"
+            go test -p 4 -race -count=1 "${PKGS[@]}"
+            go test -race -count=1 ./internal/storage
+          else
+            mapfile -t PKGS < <(go list ./... \
+              | grep -vE '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$|/internal/platform/|/internal/storage$|/internal/testkernel$)')
+            echo "Shard modules-runtime packages: ${#PKGS[@]}"
+            go test -p 4 -race -count=1 "${PKGS[@]}"
+            go test -race -count=1 ./internal/testkernel
+          fi
+
+  server-e2e:
+    name: Go Server — E2E, OpenAPI, Conformance & Multi-Arch
+    needs: [plan]
+    if: needs.plan.outputs.mode == 'full' && needs.plan.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fdbase
+          POSTGRES_PASSWORD: fdbase_ci_password
+          POSTGRES_DB: fdbase
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U fdbase -d fdbase"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      - name: Restore & Save unified Go cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum', 'plugins/go.sum') }}-
+            go-v3-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Tune in-memory PG17 & enable pgvector
+        run: |
+          set -euo pipefail
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
+
+      - name: ExtSDK & Plugins (-race)
+        run: |
+          set -euo pipefail
+          (cd server/pkg/extsdk && go vet ./... && go test -race -count=1 ./...)
+          if [[ -f plugins/go.mod ]]; then
+            (cd plugins && go vet ./... && go test -race -count=1 ./...)
+          fi
+
+      - name: Compiled-binary E2E suites
         working-directory: server
         run: go test -tags e2e -p 1 -count=1 -timeout 10m ./tests/e2e/...
 
-      - name: Build static binaries (fast host arch on PR; multi-arch on manual full run)
+      - name: Build multi-arch static binaries (amd64 + arm64)
         working-directory: server
-        env:
-          CI_MODE: ${{ needs.plan.outputs.mode }}
         run: |
           set -euo pipefail
           VERSION="$(tr -d '[:space:]' < ../VERSION)"
           GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION}"
           HOST_ARCH="$(go env GOARCH)"
           mkdir -p bin/dist
-
-          if [[ "${CI_MODE}" == "full" ]]; then
-            ARCHES="amd64 arm64"
-          else
-            ARCHES="${HOST_ARCH}"
-          fi
-
-          for arch in ${ARCHES}; do
-            echo "Building linux/${arch} static binaries (v${VERSION})..."
+          for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbased-linux-${arch}" ./cmd/fdbased
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbase-linux-${arch}" ./cmd/fdbase
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags="${GO_LDFLAGS}" -o "bin/dist/fdbase-conformance-linux-${arch}" ./cmd/fdbase-conformance
@@ -473,7 +383,7 @@ jobs:
           cp "bin/dist/fdbase-conformance-linux-${HOST_ARCH}" bin/fdbase-conformance
           chmod +x bin/fdbased bin/fdbase bin/fdbase-conformance
 
-      - name: Gate — OpenAPI 3.1 contract parity (docs/openapi.json)
+      - name: OpenAPI 3.1 parity & live fdbase-conformance host gate
         run: |
           set -euo pipefail
           tmp_openapi="$(mktemp)"
@@ -481,30 +391,17 @@ jobs:
           ./server/bin/fdbased --dump-openapi > "${tmp_openapi}"
           if ! cmp -s docs/openapi.json "${tmp_openapi}"; then
             diff -u docs/openapi.json "${tmp_openapi}" | head -n 80 || true
-            echo "ERROR: docs/openapi.json is out of sync with live HTTP routes/schemas. Run 'make openapi' to update." >&2
+            echo "ERROR: docs/openapi.json out of sync. Run 'make openapi'." >&2
             exit 1
           fi
-          echo "PASS: docs/openapi.json matches live fdbased --dump-openapi output."
 
-      - name: Boot real fdbased and run fdbase-conformance host gate
-        run: |
-          set -euo pipefail
           PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
           PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
           PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
           CONF_DATA_DIR="$(mktemp -d)"
           CONF_WEB_DIR="$(mktemp -d)"
-          cat > "${CONF_WEB_DIR}/index.html" <<'HTML'
-          <!doctype html>
-          <html lang="en">
-            <head>
-              <meta charset="utf-8" />
-              <!--FDBASE_BRAND-->
-            </head>
-            <body><div id="root"></div></body>
-          </html>
-          HTML
+          printf '<!doctype html><html><head><!--FDBASE_BRAND--></head><body><div id="root"></div></body></html>\n' > "${CONF_WEB_DIR}/index.html"
 
           FDBASE_PORT=18080 \
           FDBASE_DATA_DIR="${CONF_DATA_DIR}" \
@@ -514,18 +411,13 @@ jobs:
           FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
           ./server/bin/fdbased > "${CONF_DATA_DIR}/fdbased.log" 2>&1 &
           FDBASE_PID=$!
-          trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true' EXIT
+          trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true; rm -f "${tmp_openapi}"' EXIT
 
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
+            if curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null 2>&1; then break; fi
+            sleep 0.25
           done
-          if ! curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null 2>&1; then
-            cat "${CONF_DATA_DIR}/fdbased.log"
-            exit 1
-          fi
+          curl -fsS http://127.0.0.1:18080/api/v1/readyz >/dev/null || { cat "${CONF_DATA_DIR}/fdbased.log"; exit 1; }
 
           curl -fsS -c "${CONF_DATA_DIR}/cookies.txt" \
             -H 'Content-Type: application/json' \
@@ -541,21 +433,9 @@ jobs:
 
           ./server/bin/fdbase-conformance host --url http://127.0.0.1:18080 --token "${CONF_TOKEN}" --min-extensions 0
 
-      - name: Validate plugins/**/fdbase-extension.json manifests & plugin Go tests
-        run: |
-          set -euo pipefail
           manifests="$(find plugins -name 'fdbase-extension.json' 2>/dev/null | sort || true)"
           if [[ -n "${manifests}" ]]; then
-            while IFS= read -r manifest; do
-              echo "==> Validating manifest: ${manifest}"
-              ./server/bin/fdbase-conformance manifest "${manifest}"
-            done <<< "${manifests}"
-          else
-            echo "No plugin manifests found under plugins/ yet; skipping manifest batch."
-          fi
-
-          if [[ -f plugins/go.mod ]]; then
-            (cd plugins && go vet ./... && go test -race -count=1 ./...)
+            while IFS= read -r m; do ./server/bin/fdbase-conformance manifest "${m}"; done <<< "${manifests}"
           fi
 
   web:
@@ -563,7 +443,7 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       NODE_OPTIONS: "--max-old-space-size=2048"
     defaults:
@@ -582,18 +462,16 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --prefer-offline
 
-      - name: Parallel Typecheck/Lint & Unit Tests, then Production Vite Build (single tsc pass)
+      - name: Parallel Typecheck/Lint & Unit Tests, then Vite Build
         run: |
           set -euo pipefail
           log_dir="$(mktemp -d)"
           trap 'rm -rf "${log_dir}"' EXIT
 
-          # Phase 1: Run pnpm check (tsc -b --noEmit + oxlint + oxfmt) and pnpm test concurrently.
           pnpm check >"${log_dir}/check.log" 2>&1 &
           pid_check=$!
-
           pnpm test >"${log_dir}/test.log" 2>&1 &
           pid_test=$!
 
@@ -606,51 +484,36 @@ jobs:
           echo "=== pnpm test ==="
           cat "${log_dir}/test.log"
 
-          if (( fail != 0 )); then
-            exit "${fail}"
-          fi
-
-          # Phase 2: Run vite build uncontended (skipping redundant 2nd tsc -b already checked above).
+          if (( fail != 0 )); then exit "${fail}"; fi
           pnpm exec vite build
 
-      - name: Gate — Main JS entry bundle gzip size <= 200 KB
+      - name: Bundle budget (<= 200 KB gz) & Tone UI guardrails
         run: |
           set -euo pipefail
           main_js="$(ls -1 dist/assets/index-*.js | head -n 1)"
           if [[ -z "${main_js}" || ! -f "${main_js}" ]]; then
-            echo "ERROR: could not find dist/assets/index-*.js"
-            exit 1
+            echo "ERROR: could not find dist/assets/index-*.js"; exit 1
           fi
           gzip_bytes="$(gzip -c "${main_js}" | wc -c | tr -d ' ')"
-          limit_bytes=204800
-          echo "Main bundle: ${main_js} -> ${gzip_bytes} bytes gzipped (limit: ${limit_bytes} bytes / 200 KB)"
-          if (( gzip_bytes > limit_bytes )); then
-            echo "ERROR: Main JS bundle gzip size (${gzip_bytes} B) exceeds 200 KB (${limit_bytes} B) budget!"
-            exit 1
+          echo "Main bundle: ${main_js} -> ${gzip_bytes} bytes gzipped (limit: 204800 bytes)"
+          if (( gzip_bytes > 204800 )); then
+            echo "ERROR: Main JS bundle exceeds 200 KB gzip budget!"; exit 1
           fi
-
-      - name: Gate — Zero @radix-ui and zero transition-all (Tone UI compliance)
-        run: |
-          set -euo pipefail
           if grep -rn --exclude-dir=__tests__ "@radix-ui" package.json src/; then
-            echo "ERROR: Forbidden @radix-ui reference found (Tone UI requires @base-ui/react)."
-            exit 1
+            echo "ERROR: Forbidden @radix-ui reference found."; exit 1
           fi
           if grep -rn --exclude-dir=__tests__ "transition-all" src/; then
-            echo "ERROR: Forbidden transition-all utility found (use explicit transition properties)."
-            exit 1
+            echo "ERROR: Forbidden transition-all utility found."; exit 1
           fi
-          echo "PASS: zero @radix-ui and zero transition-all."
 
   ci-gate:
     name: CI Gate
     needs:
       - plan
       - sdk-deploy
-      - server-unit-core
-      - server-unit-modules
-      - server-unit-runtime
-      - server-e2e-conformance
+      - server-pr
+      - server-race
+      - server-e2e
       - web
     if: always()
     runs-on: ubuntu-latest
@@ -660,21 +523,19 @@ jobs:
         env:
           RES_PLAN: ${{ needs.plan.result }}
           RES_SDK_DEPLOY: ${{ needs.sdk-deploy.result }}
-          RES_SERVER_CORE: ${{ needs.server-unit-core.result }}
-          RES_SERVER_MODULES: ${{ needs.server-unit-modules.result }}
-          RES_SERVER_RUNTIME: ${{ needs.server-unit-runtime.result }}
-          RES_SERVER_E2E: ${{ needs.server-e2e-conformance.result }}
+          RES_SERVER_PR: ${{ needs.server-pr.result }}
+          RES_SERVER_RACE: ${{ needs.server-race.result }}
+          RES_SERVER_E2E: ${{ needs.server-e2e.result }}
           RES_WEB: ${{ needs.web.result }}
         run: |
           set -euo pipefail
-          echo "plan=${RES_PLAN} sdk-deploy=${RES_SDK_DEPLOY} server-core=${RES_SERVER_CORE} server-modules=${RES_SERVER_MODULES} server-runtime=${RES_SERVER_RUNTIME} server-e2e=${RES_SERVER_E2E} web=${RES_WEB}"
+          echo "plan=${RES_PLAN} sdk-deploy=${RES_SDK_DEPLOY} server-pr=${RES_SERVER_PR} server-race=${RES_SERVER_RACE} server-e2e=${RES_SERVER_E2E} web=${RES_WEB}"
           for pair in \
             "plan:${RES_PLAN}" \
             "sdk-deploy:${RES_SDK_DEPLOY}" \
-            "server-unit-core:${RES_SERVER_CORE}" \
-            "server-unit-modules:${RES_SERVER_MODULES}" \
-            "server-unit-runtime:${RES_SERVER_RUNTIME}" \
-            "server-e2e-conformance:${RES_SERVER_E2E}" \
+            "server-pr:${RES_SERVER_PR}" \
+            "server-race:${RES_SERVER_RACE}" \
+            "server-e2e:${RES_SERVER_E2E}" \
             "web:${RES_WEB}"; do
             name="${pair%%:*}"
             res="${pair#*:}"

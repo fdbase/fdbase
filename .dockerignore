@@ -19,8 +19,13 @@ server/bin
 *.log
 coverage/
 
-# Non-image repository directories
+# Non-image repository directories & Go tests (keep Docker BuildKit cache hot)
 docs/
 deploy/
 brand/
+plugins/
+sdk/
+scripts/
 .github/
+server/tests/
+server/**/*_test.go

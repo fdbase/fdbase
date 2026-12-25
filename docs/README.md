@@ -30,7 +30,7 @@
 | **改 Web / Desktop / 官网界面、文案或后端对外报错** | [docs/FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md) | `make check-web` |
 | **改 Dockerfile / Compose / systemd / Helm / OEM 部署配置** | [AGENTS.md](../AGENTS.md) §3.3、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) | `make verify-deploy` |
 | **改安全升级、离线 `.fdbpkg` 或签名发布流水线** | [docs/UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) §5 | `make verify-deploy` |
-| **领任务、开 Issue、多 AI 接力协作或交叉 Code Review** | [docs/COLLABORATION.md](COLLABORATION.md) | `make board` |
+| **领任务、开 Issue 或多 AI 并行协作** | [docs/COLLABORATION.md](COLLABORATION.md) | `make board` |
 
 ---
 
