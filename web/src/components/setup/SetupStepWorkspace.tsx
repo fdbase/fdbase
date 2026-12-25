@@ -1,6 +1,7 @@
 import { ArrowRight, Building2, Globe2, User } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import type { ExtensionPreset } from "@/api/extensions-control";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
@@ -14,6 +15,8 @@ import type { ToneLocale } from "@/lib/tone-format";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { OrgMode } from "@/types";
 
+import { SetupStepPreset } from "./SetupStepPreset";
+
 const CURRENCY_OPTIONS: ReadonlyArray<ToneSelectOption> = [
   { value: "CNY", label: "CNY (¥)" },
   { value: "USD", label: "USD ($)" },
@@ -25,6 +28,9 @@ const CURRENCY_OPTIONS: ReadonlyArray<ToneSelectOption> = [
 export function SetupStepWorkspace({
   mode,
   onModeChange,
+  presets,
+  selectedPresetId,
+  onSelectPreset,
   orgName,
   onOrgNameChange,
   baseCurrency,
@@ -41,6 +47,9 @@ export function SetupStepWorkspace({
 }: {
   mode: OrgMode;
   onModeChange: (next: OrgMode) => void;
+  presets?: ReadonlyArray<ExtensionPreset>;
+  selectedPresetId?: string;
+  onSelectPreset?: (presetId: string) => void;
   orgName: string;
   onOrgNameChange: (val: string) => void;
   baseCurrency: string;
@@ -115,6 +124,15 @@ export function SetupStepWorkspace({
           />
         </ToneField>
       </ToneCollapse>
+
+      {presets && selectedPresetId !== undefined && onSelectPreset && (
+        <SetupStepPreset
+          mode={mode}
+          presets={presets}
+          selectedPresetId={selectedPresetId}
+          onSelectPreset={onSelectPreset}
+        />
+      )}
 
       {/* Collapsible Currency & Timezone Confirmation */}
       <ToneCard variant="subtle" radius="md" className="px-3 py-2">

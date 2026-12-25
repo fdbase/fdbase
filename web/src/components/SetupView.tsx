@@ -48,6 +48,7 @@ import { ProviderLogo } from "./ProviderLogo";
 import { SetupBrandSidebar, SetupTopChrome } from "./setup/SetupBrandSidebar";
 import { SetupStepAccount } from "./setup/SetupStepAccount";
 import { SetupStepModelBody } from "./setup/SetupStepModelBody";
+import { useSetupPresets } from "./setup/SetupStepPreset";
 import { SetupStepWorkspace } from "./setup/SetupStepWorkspace";
 import {
   MIN_PASSWORD_LENGTH,
@@ -132,8 +133,15 @@ export function SetupView({
     };
   }, []);
 
-  // Step 1: Workspace mode & configurable currency/timezone
+  // Step 1: Workspace mode, initial preset & configurable currency/timezone
   const [mode, setMode] = useState<OrgMode>(initialMode ?? "opc");
+  const {
+    presets: extensionPresets,
+    selectedPresetId,
+    setSelectedPresetId,
+    syncModeDefaultPreset,
+    applyAfterBootstrap,
+  } = useSetupPresets(initialMode ?? "opc");
   const [orgName, setOrgName] = useState("");
   const [timezone, setTimezone] = useState<string>(detectBrowserTimezone);
   const [baseCurrency, setBaseCurrency] = useState<string>(
@@ -669,6 +677,7 @@ export function SetupView({
           // ignore
         }
       }
+      await applyAfterBootstrap(locale, t);
       setFinishStatus("success");
       toneToast.success(t("setup.completedToast"));
       onCompleted({ demoMode: skipKey && !useLocalHarness, response });
@@ -820,8 +829,12 @@ export function SetupView({
                   mode={mode}
                   onModeChange={(next) => {
                     setMode(next);
+                    syncModeDefaultPreset(next);
                     if (error) setError(null);
                   }}
+                  presets={extensionPresets}
+                  selectedPresetId={selectedPresetId}
+                  onSelectPreset={setSelectedPresetId}
                   orgName={orgName}
                   onOrgNameChange={(val) => {
                     setOrgName(val);

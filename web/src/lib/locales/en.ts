@@ -885,6 +885,16 @@ export const en: TranslationDict = {
   "setup.mode.enterprise.title": "Enterprise Governance",
   "setup.mode.enterprise.desc":
     "Role-based vault access, team spaces, approval gates, and multi-currency tracking.",
+  "setup.preset.title": "Choose a starter setup",
+  "setup.preset.hint":
+    "You can enable, disable, or swap modules anytime in the Extension Center without losing data.",
+  "setup.preset.recommended": "Recommended",
+  "setup.preset.minimalTitle": "Minimal Base",
+  "setup.preset.minimalDesc":
+    "Keep only core essentials now and add modules whenever you need them.",
+  "setup.preset.appliedToast": "Applied starter setup “{{name}}”.",
+  "setup.preset.applyFailedFallback":
+    "Could not apply the starter setup right away. You can apply it anytime in the Extension Center.",
   "setup.adminSection": "Administrator Account",
   "setup.username": "Username",
   "setup.usernamePlaceholder": "e.g. admin",
@@ -2330,6 +2340,18 @@ export const en: TranslationDict = {
     "This is a high-risk action. Complete the secondary confirmation before approving.",
   "humanError.code.orgDowngradeRequiresSingleMember":
     "Other active members still exist in this workspace. Disable extra members before switching to Personal mode.",
+  "humanError.code.moduleDisabled":
+    "This feature module is currently disabled. Enable it in the Extension Center to continue.",
+  "humanError.code.moduleCoreLocked":
+    "This module is essential to the core workspace and cannot be disabled.",
+  "humanError.code.presetNotFound":
+    "The selected preset could not be found. Refresh and try again.",
+  "humanError.code.pluginDependencyCycle":
+    "These plugins have a circular dependency and cannot be installed automatically.",
+  "humanError.code.pluginSignatureInvalid":
+    "Plugin security verification failed. Installation was canceled to keep your workspace safe.",
+  "humanError.code.pluginHostingDisabled":
+    "Online code plugin installation is disabled in this environment. Contact your administrator to deploy it.",
   "humanError.code.versionConflict":
     "This item was updated by someone else. Refresh to get the latest version before saving.",
   "humanError.code.fieldHasDependents":

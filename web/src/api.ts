@@ -1,5 +1,6 @@
 import { channelsApi } from "./api/channels.ts";
 import { devstudioApi } from "./api/devstudio.ts";
+import { extensionsControlApi } from "./api/extensions-control.ts";
 import { kbApi } from "./api/kb.ts";
 import { meetingsApi } from "./api/meetings.ts";
 import { settingsApi } from "./api/settings.ts";
@@ -14,7 +15,16 @@ export {
   type ApiRequestOptions,
   type ApprovalRequiredInfo,
 } from "./lib/http.ts";
-export { channelsApi, devstudioApi, kbApi, meetingsApi, settingsApi, shellApi, tablesApi };
+export {
+  channelsApi,
+  devstudioApi,
+  extensionsControlApi,
+  kbApi,
+  meetingsApi,
+  settingsApi,
+  shellApi,
+  tablesApi,
+};
 
 /**
  * Backward-compatible unified API facade aggregating all domain API modules.
