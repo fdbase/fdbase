@@ -105,7 +105,7 @@ func BenchmarkPeerUDSRoundTrip_64KB(b *testing.B) {
 }
 
 func BenchmarkIsSupportedMethod(b *testing.B) {
-	methods := []string{MethodToolInvoke, MethodSearchQuery, MethodEventDeliver, MethodChannelInbound, "unknown.method"}
+	methods := []string{MethodToolInvoke, MethodSearchQuery, MethodEventDeliver, MethodHTTPInvoke, "unknown.method"}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -196,14 +196,14 @@ func BenchmarkWireV2_HTTPStream_1KB(b *testing.B) {
 	}
 
 	payload := json.RawMessage(`{"data":"` + strings.Repeat("x", 1012) + `"}`)
-	if _, _, err := hub.Call(ctx, "bench-http", MethodToolCall, payload); err != nil {
+	if _, _, err := hub.Call(ctx, "bench-http", MethodToolInvoke, payload); err != nil {
 		b.Fatalf("warmup: %v", err)
 	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, _, err := hub.Call(ctx, "bench-http", MethodToolCall, payload); err != nil {
+		if _, _, err := hub.Call(ctx, "bench-http", MethodToolInvoke, payload); err != nil {
 			b.Fatalf("call: %v", err)
 		}
 	}

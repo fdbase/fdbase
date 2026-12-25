@@ -60,7 +60,7 @@ type peerScopeEntry struct {
 
 // BindRuntime attaches Cordis Scope and ext/registry lifecycle management to Hub.
 // When any external plugin completes `plugin.register` (over UDS or Reverse WS),
-// Hub forks a dedicated Cordis Scope, mounts its manifest, tools (`tool.invoke` / `tool.call`),
+// Hub forks a dedicated Cordis Scope, mounts its ManifestV2, tools (`tool.invoke`),
 // search provider (`search.query`), resource resolver (`resource.resolve`), UI slots,
 // and event subscriptions (`event.deliver`).
 // On disconnect or Hub.Close, the peer's Scope is immediately disposed in strict LIFO order.
@@ -128,16 +128,8 @@ func validateRegisterParams(slug string, params *RegisterParams, requireManifest
 			return fmt.Errorf("manifest slug %q does not match plugin_slug %q", params.Manifest.Slug, slug)
 		}
 	}
-	if params.LegacyManifest != nil {
-		if err := params.LegacyManifest.Validate(); err != nil {
-			return fmt.Errorf("invalid legacy manifest: %w", err)
-		}
-		if params.LegacyManifest.Slug != slug {
-			return fmt.Errorf("legacy manifest slug %q does not match plugin_slug %q", params.LegacyManifest.Slug, slug)
-		}
-	}
-	if requireManifest && params.Manifest == nil && params.LegacyManifest == nil {
-		return errors.New("validated manifest is required for runtime mounting")
+	if requireManifest && params.Manifest == nil {
+		return errors.New("validated manifest (fdbase.ext/v2) is required for runtime mounting")
 	}
 
 	if sp := strings.TrimSpace(params.SearchProvider); sp != "" {
@@ -148,13 +140,6 @@ func validateRegisterParams(slug string, params *RegisterParams, requireManifest
 	for _, rp := range params.ResourceProviders {
 		if k := strings.ToLower(strings.TrimSpace(rp)); k != "" && !isAllowedWireProvider(slug, k) {
 			return fmt.Errorf("resource_provider %q is outside allowed ext:%s namespace", rp, slug)
-		}
-	}
-	if params.LegacyManifest != nil {
-		for _, src := range params.LegacyManifest.Contributes.Sources {
-			if k := strings.ToLower(strings.TrimSpace(src.Provider)); k != "" && !isAllowedWireProvider(slug, k) {
-				return fmt.Errorf("legacy manifest source provider %q is outside allowed ext:%s namespace", src.Provider, slug)
-			}
 		}
 	}
 	for i, spec := range params.Tools {
@@ -241,7 +226,7 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 		}
 	}
 
-	// 3. Register remote tools (`tool.invoke` with automatic fallback to `tool.call`).
+	// 3. Register remote tools (`tool.invoke`).
 	for _, spec := range tools {
 		toolSpec := spec
 		toolSpec.PluginSlug = slug
@@ -384,7 +369,7 @@ func (h *Hub) ListTools(ctx context.Context, slug string) ([]extsdk.ToolSpec, er
 	return listPeerTools(ctx, p)
 }
 
-// InvokeTool invokes a tool on slug via `tool.invoke` (falling back to `tool.call` if the peer
+// InvokeTool invokes a tool on slug via canonical `tool.invoke`.
 // only implements the legacy alias).
 func (h *Hub) InvokeTool(ctx context.Context, slug string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 	p, ok := h.GetPeer(slug)
@@ -484,12 +469,6 @@ func invokePeerTool(ctx context.Context, peer *Peer, req extsdk.ToolInvocation) 
 		return nil, fmt.Errorf("wire: marshal tool invocation: %w", err)
 	}
 	raw, _, err := peer.Call(ctx, MethodToolInvoke, payload)
-	if err != nil {
-		var rpcErr *RPCError
-		if errors.As(err, &rpcErr) && rpcErr.Code == CodeMethodNotFound {
-			raw, _, err = peer.Call(ctx, MethodToolCall, payload)
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -728,15 +707,10 @@ func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
 }
 
 func resolveV1Manifest(slug string, peer *Peer, params *RegisterParams) *extsdk.Manifest {
-	if params != nil {
-		if params.LegacyManifest != nil {
-			return params.LegacyManifest
-		}
-		if params.Manifest != nil {
-			m := params.Manifest.ToManifestV1()
-			if m != nil {
-				return m
-			}
+	if params != nil && params.Manifest != nil {
+		m := params.Manifest.ToManifestV1()
+		if m != nil {
+			return m
 		}
 	}
 	version := "0.1.0"
@@ -761,7 +735,7 @@ func collectPeerTools(parentCtx context.Context, peer *Peer, params *RegisterPar
 	if params != nil && len(params.Tools) > 0 {
 		return params.Tools
 	}
-	if !hasCapTag(params, MethodToolList, MethodToolInvoke, MethodToolCall, "tools", "tool") {
+	if !hasCapTag(params, MethodToolList, MethodToolInvoke, "tools", "tool") {
 		return nil
 	}
 	if parentCtx == nil {
@@ -796,13 +770,6 @@ func collectResourceProviders(slug string, params *RegisterParams) map[string]bo
 			out[k] = true
 		}
 	}
-	if params.LegacyManifest != nil {
-		for _, src := range params.LegacyManifest.Contributes.Sources {
-			if k := strings.ToLower(strings.TrimSpace(src.Provider)); k != "" {
-				out[k] = true
-			}
-		}
-	}
 	if len(out) == 0 && hasCapTag(params, MethodResourceResolve, "resource.resolver", "resolver") {
 		if strings.HasPrefix(slug, "ext-") {
 			out[strings.ToLower(strings.TrimSpace(slug))] = true
@@ -819,9 +786,6 @@ func collectEventSubscriptions(params *RegisterParams) []string {
 	}
 	if params.Manifest != nil && params.Manifest.Events != nil {
 		return params.Manifest.Events.Subscribes
-	}
-	if params.LegacyManifest != nil && params.LegacyManifest.Events != nil {
-		return params.LegacyManifest.Events.Subscribes
 	}
 	return nil
 }

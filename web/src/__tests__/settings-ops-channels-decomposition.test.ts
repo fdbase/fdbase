@@ -187,10 +187,10 @@ describe("SettingsChannelsTab pure helpers (channels-utils.ts)", () => {
 
   it("computes plugin WebSocket & Webhook URLs for SSR, HTTP, and HTTPS origins", () => {
     const ssrUrls = getPluginUrls("channel-slack", null);
-    assert.equal(ssrUrls.wsUrl, "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-slack/ws");
+    assert.equal(ssrUrls.wsUrl, "ws://127.0.0.1:8080/api/v1/ext/wire/ws");
     assert.equal(
       ssrUrls.webhookUrl,
-      "http://127.0.0.1:8080/api/v1/channels/plugins/channel-slack/events",
+      "http://127.0.0.1:8080/api/v1/ext/channels/channel-slack/events",
     );
 
     const httpUrls = getPluginUrls("bot-1", {
@@ -198,19 +198,16 @@ describe("SettingsChannelsTab pure helpers (channels-utils.ts)", () => {
       host: "10.0.0.5:3000",
       origin: "http://10.0.0.5:3000",
     });
-    assert.equal(httpUrls.wsUrl, "ws://10.0.0.5:3000/api/v1/channels/plugins/bot-1/ws");
-    assert.equal(httpUrls.webhookUrl, "http://10.0.0.5:3000/api/v1/channels/plugins/bot-1/events");
+    assert.equal(httpUrls.wsUrl, "ws://10.0.0.5:3000/api/v1/ext/wire/ws");
+    assert.equal(httpUrls.webhookUrl, "http://10.0.0.5:3000/api/v1/ext/channels/bot-1/events");
 
     const httpsUrls = getPluginUrls("bot-2", {
       protocol: "https:",
       host: "app.fdbase.io",
       origin: "https://app.fdbase.io",
     });
-    assert.equal(httpsUrls.wsUrl, "wss://app.fdbase.io/api/v1/channels/plugins/bot-2/ws");
-    assert.equal(
-      httpsUrls.webhookUrl,
-      "https://app.fdbase.io/api/v1/channels/plugins/bot-2/events",
-    );
+    assert.equal(httpsUrls.wsUrl, "wss://app.fdbase.io/api/v1/ext/wire/ws");
+    assert.equal(httpsUrls.webhookUrl, "https://app.fdbase.io/api/v1/ext/channels/bot-2/events");
   });
 
   it("synthesizes fallback JSON schema and resolves active plugin schemas in precedence order", () => {

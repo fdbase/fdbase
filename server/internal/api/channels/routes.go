@@ -13,7 +13,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	corechannels "github.com/fdbase/fdbase/server/internal/modules/channels"
 )
 
@@ -91,11 +91,8 @@ type ChannelTestOutput struct {
 }
 
 func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
-	// Canonical JSON-RPC 2.0 Reverse WebSocket control plane endpoint for independent channel plugins.
+	// Canonical JSON-RPC 2.0 Reverse WebSocket & Mode B HMAC Webhook endpoints for external channel plugins.
 	r.Get("/api/v1/ext/channels/{slug}/ws", h.handleChannelPluginWS)
-	// Legacy path alias + Mode B HMAC Webhook endpoint.
-	r.Get("/api/v1/channels/plugins/{slug}/ws", h.handleChannelPluginWS)
-	r.Post("/api/v1/channels/plugins/{slug}/events", h.handleChannelPluginWebhook)
 	r.Post("/api/v1/ext/channels/{slug}/events", h.handleChannelPluginWebhook)
 }
 
@@ -104,7 +101,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		OperationID: "list-channels",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/channels",
-		Summary:     "List 3 builtin channels and v1.0 plugin channels with redacted credential masks",
+		Summary:     "List configured external plugin channels with redacted credential masks",
 		Tags:        []string{"Channels"},
 	}, func(ctx context.Context, _ *struct{}) (*ListChannelsOutput, error) {
 		if h.Channels == nil {
@@ -133,7 +130,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		OperationID:   "create-channel",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/channels",
-		Summary:       "Register a builtin or external Channel Plugin Protocol v1.0 channel",
+		Summary:       "Register an external channel plugin (Reverse WS or Mode B HMAC Webhook)",
 		Tags:          []string{"Channels"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateChannelBodyInput) (*ChannelOutput, error) {
@@ -263,9 +260,9 @@ func (h *Handler) handleChannelPluginWebhook(w http.ResponseWriter, r *http.Requ
 		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "failed to read webhook body")
 		return
 	}
-	tsHeader := r.Header.Get(bridge.HeaderTimestamp)
-	sigHeader := r.Header.Get(bridge.HeaderSignature)
-	deliveryID := r.Header.Get(bridge.HeaderDeliveryID)
+	tsHeader := r.Header.Get(imcard.HeaderTimestamp)
+	sigHeader := r.Header.Get(imcard.HeaderSignature)
+	deliveryID := r.Header.Get(imcard.HeaderDeliveryID)
 
 	ack, err := h.Channels.VerifyAndHandleWebhook(r.Context(), slug, tsHeader, sigHeader, deliveryID, body)
 	if err != nil {

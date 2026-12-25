@@ -9,7 +9,7 @@ data:
   FDBASE_DATA_DIR: {{ .Values.config.dataDir | quote }}
   FDBASE_WEB_DIST_DIR: {{ .Values.config.webDistDir | quote }}
   FDBASE_PI_BIN: {{ .Values.config.piBin | quote }}
-  FDBASE_PROFILE: {{ .Values.config.profile | default "enterprise" | quote }}
+  FDBASE_PROFILE: {{ .Values.config.profile | default "fde" | quote }}
   {{- if .Values.config.patchFile }}
   FDBASE_PATCH_FILE: {{ .Values.config.patchFile | quote }}
   {{- end }}

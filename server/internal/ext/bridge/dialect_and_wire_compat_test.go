@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 )
 
@@ -51,15 +52,15 @@ func TestReverseWSHub_WireV2CompatAndDynamicAdapterCaps(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		UnregisterAdapterCardCapability("matrix")
-		UnregisterAdapterCardCapability("sms-gateway")
+		imcard.UnregisterAdapterCardCapability("matrix")
+		imcard.UnregisterAdapterCardCapability("sms-gateway")
 	})
 
 	// Dynamic per-adapter capability resolution without any hardcoded list.
-	if cap, ok := hub.PluginCapability("channel-matrix"); !ok || cap.ResolveTier() != TierNativeCard {
+	if cap, ok := hub.PluginCapability("channel-matrix"); !ok || cap.ResolveTier() != imcard.TierNativeCard {
 		t.Fatalf("expected dynamic matrix TierNativeCard, got ok=%v cap=%+v", ok, cap)
 	}
-	if cap, ok := hub.PluginCapability("channel-sms-gateway"); !ok || cap.ResolveTier() != TierPlaintextCommand {
+	if cap, ok := hub.PluginCapability("channel-sms-gateway"); !ok || cap.ResolveTier() != imcard.TierPlaintextCommand {
 		t.Fatalf("expected dynamic sms-gateway TierPlaintextCommand, got ok=%v cap=%+v", ok, cap)
 	}
 

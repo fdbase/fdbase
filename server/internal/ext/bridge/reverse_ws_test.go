@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -121,7 +122,7 @@ func TestReverseWSHub_All5Methods_AuthModes_Timeout_AndDisconnectCleanup(t *test
 	}
 
 	info, ok := hub.PluginInfo("channel-slack")
-	if !ok || info.Version != "0.3.0" || len(info.Adapters) != 1 || info.Adapters[0] != "slack" || info.CardCap.ResolveTier() != TierNativeCard {
+	if !ok || info.Version != "0.3.0" || len(info.Adapters) != 1 || info.Adapters[0] != "slack" || info.CardCap.ResolveTier() != imcard.TierNativeCard {
 		t.Fatalf("unexpected PluginInfo: ok=%v info=%+v", ok, info)
 	}
 
@@ -325,17 +326,17 @@ func TestReverseWSHub_MultiAdapterRouting_AuthModes_4401_AndSyncRegister(t *test
 	}
 
 	// 3. Multi-adapter resolution: IsConnected & per-adapter 3-tier PluginCapability!
-	tierExpect := map[string]CardTier{
-		"channel-dingtalk":       TierNativeCard,
-		"channel-discord":        TierNativeCard,
-		"channel-slack":          TierNativeCard,
-		"channel-teams":          TierNativeCard,
-		"ms_teams":               TierNativeCard,
-		"channel-telegram":       TierInlineButtons,
-		"channel-whatsapp-cloud": TierInlineButtons,
-		"whatsapp_cloud":         TierInlineButtons,
-		"channel-wechat-clawbot": TierPlaintextCommand,
-		"wechat_clawbot":         TierPlaintextCommand,
+	tierExpect := map[string]imcard.CardTier{
+		"channel-dingtalk":       imcard.TierNativeCard,
+		"channel-discord":        imcard.TierNativeCard,
+		"channel-slack":          imcard.TierNativeCard,
+		"channel-teams":          imcard.TierNativeCard,
+		"ms_teams":               imcard.TierNativeCard,
+		"channel-telegram":       imcard.TierInlineButtons,
+		"channel-whatsapp-cloud": imcard.TierInlineButtons,
+		"whatsapp_cloud":         imcard.TierInlineButtons,
+		"channel-wechat-clawbot": imcard.TierPlaintextCommand,
+		"wechat_clawbot":         imcard.TierPlaintextCommand,
 	}
 	for slug, wantTier := range tierExpect {
 		if !hub.IsConnected(slug) {

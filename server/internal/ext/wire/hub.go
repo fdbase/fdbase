@@ -34,7 +34,7 @@ type HubOptions struct {
 	HostRPC *HostRPCGateway
 	// OnConnect is invoked whenever a plugin completes registration (or connects with an authenticated slug).
 	OnConnect func(slug string, peer *Peer, params *RegisterParams)
-	// OnHealth is invoked whenever a plugin sends a `plugin.health` (or channel.health/node.health) heartbeat.
+	// OnHealth is invoked whenever a plugin sends a `plugin.health` heartbeat.
 	OnHealth func(slug string, peer *Peer, status extsdk.HealthStatus)
 	// OnDisconnect is invoked when a registered plugin peer disconnects.
 	OnDisconnect func(slug string, peer *Peer)
@@ -107,25 +107,24 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 
 	peerOpts := opts
 	peerOpts.Handler = func(ctx context.Context, method string, params json.RawMessage, attachments []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
-		norm := NormalizeMethod(method)
-		if norm == MethodPluginRegister {
+		if method == MethodPluginRegister {
 			return h.handleRegister(ctx, peerRef, params)
 		}
-		if norm == MethodPluginHealth {
+		if method == MethodPluginHealth {
 			return h.handleHealthReport(peerRef, params)
 		}
-		if norm == MethodEventPublish {
+		if method == MethodEventPublish {
 			return h.handleEventPublish(ctx, peerRef, params)
 		}
-		if norm == MethodApprovalCreate {
+		if method == MethodApprovalCreate {
 			return h.handleApprovalCreate(ctx, peerRef, params)
 		}
-		if IsHostRPCMethod(norm) {
+		if IsHostRPCMethod(method) {
 			h.mu.RLock()
 			gw := h.hostRPC
 			h.mu.RUnlock()
 			if gw != nil {
-				return gw.HandlePeerRPC(ctx, h, peerRef, norm, params, attachments)
+				return gw.HandlePeerRPC(ctx, h, peerRef, method, params, attachments)
 			}
 		}
 		if userHandler != nil {

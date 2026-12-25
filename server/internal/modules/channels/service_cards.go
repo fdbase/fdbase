@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -25,7 +26,7 @@ import (
 // target channel's CardCapability.
 func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.AbstractCardIR) ([]BroadcastResult, error) {
 	if card == nil {
-		return nil, bridge.ErrNilCard
+		return nil, imcard.ErrNilCard
 	}
 	if err := card.Validate(); err != nil {
 		return nil, err
@@ -40,7 +41,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 		resultSlug string
 		channelID  string
 		threadKey  string
-		cap        bridge.CardCapability
+		cap        imcard.CardCapability
 	}
 
 	s.mu.RLock()
@@ -56,9 +57,9 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	for _, slug := range connectedSlugs {
 		info, ok := s.hub.PluginInfo(slug)
 		if !ok || len(info.Adapters) <= 1 {
-			dedicatedAdapters[bridge.NormalizeAdapterRouteKey(slug)] = true
+			dedicatedAdapters[imcard.NormalizeAdapterRouteKey(slug)] = true
 			if ok && len(info.Adapters) == 1 {
-				dedicatedAdapters[bridge.NormalizeAdapterRouteKey(info.Adapters[0])] = true
+				dedicatedAdapters[imcard.NormalizeAdapterRouteKey(info.Adapters[0])] = true
 			}
 		}
 	}
@@ -67,7 +68,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 		info, hasInfo := s.hub.PluginInfo(slug)
 		if hasInfo && len(info.Adapters) > 1 {
 			for _, adp := range info.Adapters {
-				norm := bridge.NormalizeAdapterRouteKey(adp)
+				norm := imcard.NormalizeAdapterRouteKey(adp)
 				if dedicatedAdapters[norm] {
 					continue
 				}
@@ -122,7 +123,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				}
 			}()
 
-			rendered, err := bridge.RenderCard(card, t.cap)
+			rendered, err := imcard.RenderCard(card, t.cap)
 			if err != nil {
 				results[idx] = BroadcastResult{
 					Slug:      t.resultSlug,
@@ -183,7 +184,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 // It dispatches via live Mode A Reverse WS plugins first, then falls back to Mode B HMAC HTTP Webhooks.
 func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, threadKey string, card *extsdk.AbstractCardIR) (BroadcastResult, error) {
 	if card == nil {
-		return BroadcastResult{}, bridge.ErrNilCard
+		return BroadcastResult{}, imcard.ErrNilCard
 	}
 	if err := card.Validate(); err != nil {
 		return BroadcastResult{}, err
@@ -204,7 +205,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 	if s.hub != nil && s.hub.IsConnected(slug) {
 		cap, _ := s.hub.PluginCapability(slug)
 		cap = s.enrichCapability(cap)
-		rendered, err := bridge.RenderCard(card, cap)
+		rendered, err := imcard.RenderCard(card, cap)
 		if err != nil {
 			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: cap.ResolveTier(), OK: false, Error: err.Error()}, nil
 		}
@@ -287,11 +288,11 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 				Error:     "webhook channel has no plugin_endpoint_url configured",
 			}, nil
 		}
-		cap := s.enrichCapability(bridge.CardCapability{
-			Tier:             bridge.TierPlaintextCommand,
+		cap := s.enrichCapability(imcard.CardCapability{
+			Tier:             imcard.TierPlaintextCommand,
 			MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
 		})
-		rendered, rErr := bridge.RenderCard(card, cap)
+		rendered, rErr := imcard.RenderCard(card, cap)
 		if rErr != nil {
 			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: cap.ResolveTier(), OK: false, Error: rErr.Error()}, nil
 		}
@@ -313,10 +314,10 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		req.Header.Set("Content-Type", "application/json")
 		if sec.WebhookSecret != "" {
 			ts := fmt.Sprintf("%d", time.Now().UTC().Unix())
-			sig := bridge.SignWebhook(sec.WebhookSecret, ts, bodyBytes)
-			req.Header.Set(bridge.HeaderTimestamp, ts)
-			req.Header.Set(bridge.HeaderSignature, sig)
-			req.Header.Set(bridge.HeaderDeliveryID, uuid.NewString())
+			sig := imcard.SignWebhook(sec.WebhookSecret, ts, bodyBytes)
+			req.Header.Set(imcard.HeaderTimestamp, ts)
+			req.Header.Set(imcard.HeaderSignature, sig)
+			req.Header.Set(imcard.HeaderDeliveryID, uuid.NewString())
 		}
 		httpClient := netsec.NewSafeHTTPClient(policy, 10*time.Second)
 		resp, doErr := httpClient.Do(req)
@@ -360,7 +361,7 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 	seenOrigin := false
 	for _, ref := range refs {
 		if ref.Slug == originSlug && (originChannelHint == "" || ref.ChannelID == "" ||
-			bridge.NormalizeAdapterRouteKey(ref.ChannelID) == bridge.NormalizeAdapterRouteKey(originChannelHint)) {
+			imcard.NormalizeAdapterRouteKey(ref.ChannelID) == imcard.NormalizeAdapterRouteKey(originChannelHint)) {
 			seenOrigin = true
 		}
 		s.sendSingleCardUpdate(ctx, ref, card)
@@ -405,7 +406,7 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref CardDeliveryRef,
 		cap, _ = s.hub.PluginCapability(ref.Slug)
 	}
 	cap = s.enrichCapability(cap)
-	rendered, _ := bridge.RenderCard(card, cap)
+	rendered, _ := imcard.RenderCard(card, cap)
 	text := card.Title
 	if rendered != nil && strings.TrimSpace(rendered.Text) != "" {
 		text = rendered.Text
@@ -420,14 +421,14 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref CardDeliveryRef,
 	})
 }
 
-func (s *Service) enrichCapability(cap bridge.CardCapability) bridge.CardCapability {
+func (s *Service) enrichCapability(cap imcard.CardCapability) imcard.CardCapability {
 	if cap.PWABaseURL == "" && s.publicBaseURL != "" {
 		cap.PWABaseURL = s.publicBaseURL
 	}
 	if cap.LinkSigner == nil && s.pwaSignSecret != "" {
 		secret := s.pwaSignSecret
 		cap.LinkSigner = func(shortID, rawURL string) string {
-			return bridge.SignPWALink(secret, rawURL, shortID, time.Now().UTC(), 24*time.Hour)
+			return imcard.SignPWALink(secret, rawURL, shortID, time.Now().UTC(), 24*time.Hour)
 		}
 	}
 	return cap

@@ -139,7 +139,7 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
+    && chmod 0700 /data/backups /data/blobs /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
     && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 
@@ -227,7 +227,7 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
+    && chmod 0700 /data/backups /data/blobs /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
     && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 

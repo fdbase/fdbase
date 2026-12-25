@@ -29,6 +29,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
@@ -1422,7 +1423,7 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 	chSvc := channels.NewService(channels.ServiceConfig{
 		Store:           channels.NewStore(pool, vault),
 		Hub:             wsHub,
-		WebhookVerifier: bridge.NewWebhookVerifier(),
+		WebhookVerifier: imcard.NewWebhookVerifier(),
 		EventBus:        bus,
 		Locker:          drivers.NewMemoryLocker(),
 		ApprovalDecider: &testChannelApprovalDecider{approvals: approvalSvc},
@@ -1556,12 +1557,12 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 		"note":           "Approved via HMAC webhook",
 	})
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
-	sig := bridge.SignWebhook("whsec_super_secret_plugin_999", ts, whBody)
-	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/channels/plugins/comm-bridge/events", bytes.NewReader(whBody))
+	sig := imcard.SignWebhook("whsec_super_secret_plugin_999", ts, whBody)
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/ext/channels/comm-bridge/events", bytes.NewReader(whBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(bridge.HeaderTimestamp, ts)
-	req.Header.Set(bridge.HeaderSignature, sig)
-	req.Header.Set(bridge.HeaderDeliveryID, "dlv-001")
+	req.Header.Set(imcard.HeaderTimestamp, ts)
+	req.Header.Set(imcard.HeaderSignature, sig)
+	req.Header.Set(imcard.HeaderDeliveryID, "dlv-001")
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decided"`) {

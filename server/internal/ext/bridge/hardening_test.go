@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 )
 
 func TestWSRPCSession_TransportPongDoesNotResetAppStaleTimeout(t *testing.T) {
@@ -90,11 +92,11 @@ func TestReverseWSHub_AdapterCapabilitiesScopedToConnectionLifetime(t *testing.T
 	}
 
 	// While connected, hub resolves per-connection adapter capability.
-	if cap, ok := hub.PluginCapability("channel-" + uniqueAdapter); !ok || cap.ResolveTier() != TierNativeCard {
+	if cap, ok := hub.PluginCapability("channel-" + uniqueAdapter); !ok || cap.ResolveTier() != imcard.TierNativeCard {
 		t.Fatalf("expected TierNativeCard while connected, got ok=%v cap=%+v", ok, cap)
 	}
 	// Global registry MUST NOT have been polluted!
-	if _, leaked := ResolveAdapterCardCapability(uniqueAdapter); leaked {
+	if _, leaked := imcard.ResolveAdapterCardCapability(uniqueAdapter); leaked {
 		t.Fatalf("RegisterAdapterCardCapability leaked %q into global defaultAdapterRegistry", uniqueAdapter)
 	}
 

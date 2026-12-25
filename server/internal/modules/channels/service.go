@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
@@ -133,7 +134,7 @@ type HandleEventAck struct {
 type BroadcastResult struct {
 	Slug          string          `json:"slug"`
 	Transport     string          `json:"transport"` // "reverse_ws" | "webhook"
-	Tier          bridge.CardTier `json:"tier"`
+	Tier          imcard.CardTier `json:"tier"`
 	ExternalMsgID string          `json:"external_msg_id,omitempty"`
 	OK            bool            `json:"ok"`
 	Error         string          `json:"error,omitempty"`
@@ -165,7 +166,7 @@ type ControlBus interface {
 type ServiceConfig struct {
 	Store             *Store
 	Hub               *bridge.ReverseWSHub
-	WebhookVerifier   *bridge.WebhookVerifier
+	WebhookVerifier   *imcard.WebhookVerifier
 	EventBus          drivers.EventBus
 	Locker            drivers.Locker
 	InboundSink       InboundSink
@@ -201,7 +202,7 @@ type haCardUpdatePayload struct {
 type Service struct {
 	store             *Store
 	hub               *bridge.ReverseWSHub
-	webhookVerifier   *bridge.WebhookVerifier
+	webhookVerifier   *imcard.WebhookVerifier
 	bus               drivers.EventBus
 	locker            drivers.Locker
 	inboundSink       InboundSink
@@ -233,7 +234,7 @@ type Service struct {
 func NewService(cfg ServiceConfig) *Service {
 	verifier := cfg.WebhookVerifier
 	if verifier == nil {
-		verifier = bridge.NewWebhookVerifier()
+		verifier = imcard.NewWebhookVerifier()
 	}
 	hub := cfg.Hub
 	if hub == nil {

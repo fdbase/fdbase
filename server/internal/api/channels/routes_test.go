@@ -17,7 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	corechannels "github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
@@ -198,22 +198,33 @@ func TestChannelsAPI_TestKernel_CRUD_RBAC_Webhook_AndReverseWS(t *testing.T) {
 	ts := fmt.Sprintf("%d", time.Now().UTC().Unix())
 
 	badResp, _ := tk.DoRequest(t, http.MethodPost, "/api/v1/ext/channels/api-hook/events", nil, "", map[string]string{
-		bridge.HeaderTimestamp:  ts,
-		bridge.HeaderSignature:  "sha256=deadbeef",
-		bridge.HeaderDeliveryID: "dlv-api-bad",
+		imcard.HeaderTimestamp:  ts,
+		imcard.HeaderSignature:  "sha256=deadbeef",
+		imcard.HeaderDeliveryID: "dlv-api-bad",
 	}, json.RawMessage(evPayload))
 	if badResp.StatusCode < 400 {
 		t.Fatalf("expected bad HMAC signature to be rejected, got %d", badResp.StatusCode)
 	}
 
-	sig := bridge.SignWebhook(whSecret, ts, evPayload)
-	okResp, okRaw := tk.DoRequest(t, http.MethodPost, "/api/v1/channels/plugins/api-hook/events", nil, "", map[string]string{
-		bridge.HeaderTimestamp:  ts,
-		bridge.HeaderSignature:  sig,
-		bridge.HeaderDeliveryID: "dlv-api-1",
+	sig := imcard.SignWebhook(whSecret, ts, evPayload)
+	okResp, okRaw := tk.DoRequest(t, http.MethodPost, "/api/v1/ext/channels/api-hook/events", nil, "", map[string]string{
+		imcard.HeaderTimestamp:  ts,
+		imcard.HeaderSignature:  sig,
+		imcard.HeaderDeliveryID: "dlv-api-1",
 	}, json.RawMessage(evPayload))
 	if okResp.StatusCode != http.StatusOK || !strings.Contains(string(okRaw), `"ok":true`) {
 		t.Fatalf("valid HMAC webhook expected 200 ok, got %d: %s", okResp.StatusCode, okRaw)
+	}
+	// Retired legacy /api/v1/channels/plugins/* path aliases must return 404.
+	if legacyEventsResp, _ := tk.DoRequest(t, http.MethodPost, "/api/v1/channels/plugins/api-hook/events", nil, "", map[string]string{
+		imcard.HeaderTimestamp:  ts,
+		imcard.HeaderSignature:  sig,
+		imcard.HeaderDeliveryID: "dlv-api-legacy",
+	}, json.RawMessage(evPayload)); legacyEventsResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("retired legacy POST /api/v1/channels/plugins/{slug}/events expected 404, got %d", legacyEventsResp.StatusCode)
+	}
+	if legacyWSResp, _ := tk.DoRequest(t, http.MethodGet, "/api/v1/channels/plugins/api-hook/ws", nil, "", nil, nil); legacyWSResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("retired legacy GET /api/v1/channels/plugins/{slug}/ws expected 404, got %d", legacyWSResp.StatusCode)
 	}
 	sink.mu.Lock()
 	gotIn := len(sink.inbound)

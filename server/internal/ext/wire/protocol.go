@@ -35,12 +35,11 @@ const (
 
 // The canonical universal ext/wire v2 RPC primitives.
 const (
-	MethodPluginRegister     = "plugin.register"
-	MethodPluginHealth       = "plugin.health"
-	MethodToolList           = "tool.list"
-	MethodToolInvoke         = "tool.invoke"
-	MethodToolCall           = "tool.call"
-	MethodToolOptions        = extsdk.WireMethodToolOptions
+	MethodPluginRegister          = "plugin.register"
+	MethodPluginHealth            = "plugin.health"
+	MethodToolList                = "tool.list"
+	MethodToolInvoke              = "tool.invoke"
+	MethodToolOptions             = extsdk.WireMethodToolOptions
 	MethodResourceResolve    = "resource.resolve"
 	MethodSearchQuery        = "search.query"
 	MethodEventDeliver       = "event.deliver"
@@ -73,20 +72,6 @@ const (
 	MethodHostCredentialRefresh = extsdk.WireMethodHostCredentialRefresh
 )
 
-// Backward-compatible channel.* and node.* namespace methods supported natively on wire v2.
-const (
-	MethodChannelRegister = "channel.register"
-	MethodChannelInbound  = "channel.inbound"
-	MethodChannelOutbound = "channel.outbound"
-	MethodChannelHealth   = "channel.health"
-	MethodChannelPing     = "channel.ping"
-
-	MethodNodeRegister  = "node.register"
-	MethodNodeHealth    = "node.health"
-	MethodNodeExec      = "node.exec"
-	MethodNodeHeartbeat = "node.heartbeat"
-)
-
 // Standard JSON-RPC 2.0 error codes plus cancellation code.
 const (
 	CodeParseError     = -32700
@@ -104,7 +89,6 @@ func CanonicalPrimitives() []string {
 		MethodPluginHealth,
 		MethodToolList,
 		MethodToolInvoke,
-		MethodToolCall,
 		MethodToolOptions,
 		MethodResourceResolve,
 		MethodSearchQuery,
@@ -162,15 +146,13 @@ func IsHostRPCMethod(method string) bool {
 	}
 }
 
-// IsSupportedMethod reports whether method is one of the canonical wire v2 primitives
-// or belongs to the backward-compatible `channel.*` or `node.*` namespaces.
+// IsSupportedMethod reports whether method is one of the canonical wire v2 primitives.
 func IsSupportedMethod(method string) bool {
 	switch method {
 	case MethodPluginRegister,
 		MethodPluginHealth,
 		MethodToolList,
 		MethodToolInvoke,
-		MethodToolCall,
 		MethodToolOptions,
 		MethodResourceResolve,
 		MethodSearchQuery,
@@ -203,26 +185,7 @@ func IsSupportedMethod(method string) bool {
 		MethodHostCredentialRefresh:
 		return true
 	}
-	if strings.HasPrefix(method, "channel.") && len(method) > len("channel.") {
-		return true
-	}
-	if strings.HasPrefix(method, "node.") && len(method) > len("node.") {
-		return true
-	}
 	return false
-}
-
-// NormalizeMethod maps legacy channel.*/node.* lifecycle aliases onto canonical wire v2 primitives
-// while preserving domain-specific namespace methods unchanged.
-func NormalizeMethod(method string) string {
-	switch method {
-	case MethodChannelRegister, MethodNodeRegister:
-		return MethodPluginRegister
-	case MethodChannelHealth, MethodNodeHealth:
-		return MethodPluginHealth
-	default:
-		return method
-	}
 }
 
 var (
@@ -503,8 +466,6 @@ func internWireString(b []byte) string {
 		return MethodToolList
 	case MethodToolInvoke:
 		return MethodToolInvoke
-	case MethodToolCall:
-		return MethodToolCall
 	case MethodResourceResolve:
 		return MethodResourceResolve
 	case MethodSearchQuery:
@@ -983,10 +944,9 @@ func unmarshalFrameFast(raw []byte, dst *Frame) bool {
 	}
 }
 
-// RegisterParams is the payload for `plugin.register` (and `channel.register`/`node.register`).
+// RegisterParams is the payload for canonical `plugin.register` (fdbase.ext/v2).
 type RegisterParams struct {
 	PluginSlug          string              `json:"plugin_slug,omitempty"`
-	Slug                string              `json:"slug,omitempty"` // Backward-compat alias for legacy channel.register.
 	Version             string              `json:"version,omitempty"`
 	Transport           string              `json:"transport,omitempty"`
 	Capabilities        []string            `json:"capabilities,omitempty"`
@@ -996,16 +956,12 @@ type RegisterParams struct {
 	SearchProvider      string              `json:"search_provider,omitempty"`
 	ResourceProviders   []string            `json:"resource_providers,omitempty"`
 	Manifest            *extsdk.ManifestV2  `json:"manifest,omitempty"`
-	LegacyManifest      *extsdk.Manifest    `json:"legacy_manifest,omitempty"`
 	Metadata            map[string]string   `json:"metadata,omitempty"`
 }
 
-// ResolvedSlug returns the normalized plugin slug from PluginSlug or legacy Slug.
+// ResolvedSlug returns the normalized canonical plugin_slug.
 func (p RegisterParams) ResolvedSlug() string {
-	if s := strings.TrimSpace(p.PluginSlug); s != "" {
-		return s
-	}
-	return strings.TrimSpace(p.Slug)
+	return strings.TrimSpace(p.PluginSlug)
 }
 
 // SearchQueryParams is the wire v2 RPC payload for `search.query`.

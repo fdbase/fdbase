@@ -240,14 +240,14 @@ export function getPluginUrls(
         : null;
   if (!loc) {
     return {
-      wsUrl: `ws://127.0.0.1:8080/api/v1/channels/plugins/${slug}/ws`,
-      webhookUrl: `http://127.0.0.1:8080/api/v1/channels/plugins/${slug}/events`,
+      wsUrl: "ws://127.0.0.1:8080/api/v1/ext/wire/ws",
+      webhookUrl: `http://127.0.0.1:8080/api/v1/ext/channels/${slug}/events`,
     };
   }
   const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
   return {
-    wsUrl: `${wsProto}//${loc.host}/api/v1/channels/plugins/${slug}/ws`,
-    webhookUrl: `${loc.origin}/api/v1/channels/plugins/${slug}/events`,
+    wsUrl: `${wsProto}//${loc.host}/api/v1/ext/wire/ws`,
+    webhookUrl: `${loc.origin}/api/v1/ext/channels/${slug}/events`,
   };
 }
 

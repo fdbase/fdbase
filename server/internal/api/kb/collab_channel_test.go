@@ -230,11 +230,37 @@ func TestCollabChannel_PermissionIntersectionRoomRelayAndLiveRevocation(t *testi
 	defer vwConn.Close(websocket.StatusNormalClosure, "")
 
 	binFrame := []byte{0x00, 0x01, 0xde, 0xad, 0xbe, 0xef, 0x42}
-	if err := edConn.Write(ctx, websocket.MessageBinary, binFrame); err != nil {
-		t.Fatalf("editor write binary frame: %v", err)
-	}
+	// Periodically re-send until vwConn finishes server-side hub.join (eliminates CI Dial-vs-join race).
+	sendDone := make(chan struct{})
+	sendErrCh := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if err := edConn.Write(ctx, websocket.MessageBinary, binFrame); err != nil {
+				select {
+				case sendErrCh <- err:
+				default:
+				}
+				return
+			}
+			select {
+			case <-sendDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	gotType, gotData, err := vwConn.Read(ctx)
+	close(sendDone)
 	if err != nil {
+		select {
+		case wErr := <-sendErrCh:
+			t.Fatalf("editor write binary frame: %v (viewer read: %v)", wErr, err)
+		default:
+		}
 		t.Fatalf("viewer read relayed binary frame: %v", err)
 	}
 	if gotType != websocket.MessageBinary || !bytes.Equal(gotData, binFrame) {

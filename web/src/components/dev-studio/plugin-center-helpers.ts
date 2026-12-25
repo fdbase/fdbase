@@ -71,10 +71,10 @@ export function categoryIcon(category: string) {
   }
 }
 
-export function getWsEndpoint(slug: string): string {
+export function getWsEndpoint(_slug?: string): string {
   if (typeof window === "undefined") {
-    return `ws://127.0.0.1:8080/api/v1/channels/plugins/${slug}/ws`;
+    return "ws://127.0.0.1:8080/api/v1/ext/wire/ws";
   }
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${wsProto}//${window.location.host}/api/v1/channels/plugins/${slug}/ws`;
+  return `${wsProto}//${window.location.host}/api/v1/ext/wire/ws`;
 }

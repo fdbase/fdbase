@@ -25,7 +25,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -177,7 +177,7 @@ func TestMapErrCode_CoreSentinelsAndStatusFallback(t *testing.T) {
 		{"invalid_credentials", fmt.Errorf("login: %w", auth.ErrInvalidCredentials), http.StatusUnauthorized, "AUTH_INVALID_CREDENTIALS"},
 		{"user_disabled", auth.ErrUserDisabled, http.StatusUnauthorized, "AUTH_USER_DISABLED"},
 		{"unauthorized", auth.ErrUnauthorized, http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
-		{"bridge_invalid_sig", bridge.ErrInvalidSignature, http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
+		{"bridge_invalid_sig", imcard.ErrInvalidSignature, http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
 		{"forbidden", auth.ErrForbidden, http.StatusForbidden, "FORBIDDEN"},
 		{"csrf_mismatch", auth.ErrCSRFMismatch, http.StatusForbidden, "AUTH_CSRF_MISMATCH"},
 		{"password_change_required", auth.ErrPasswordChangeRequired, http.StatusForbidden, "AUTH_PASSWORD_CHANGE_REQUIRED"},

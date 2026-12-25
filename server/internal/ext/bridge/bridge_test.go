@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -134,7 +135,7 @@ func TestReverseWSHub_EndToEnd_JSONRPC_Outbound_Inbound_AndHealth(t *testing.T) 
 		t.Fatalf("expected connected slugs [channel-telegram], got %v", slugs)
 	}
 	cap, ok := hub.PluginCapability("channel-telegram")
-	if !ok || cap.ResolveTier() != TierInlineButtons || !cap.SupportsUpdate {
+	if !ok || cap.ResolveTier() != imcard.TierInlineButtons || !cap.SupportsUpdate {
 		t.Fatalf("expected TierInlineButtons+SupportsUpdate capability, got ok=%v cap=%+v", ok, cap)
 	}
 

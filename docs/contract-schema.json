@@ -291,7 +291,6 @@
     "rpc.cancel",
     "search.query",
     "space.lifecycle",
-    "tool.call",
     "tool.invoke",
     "tool.list",
     "tool.options",

@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
@@ -287,10 +288,10 @@ func TestReverseWSHubEdgeCasesAndWSRPCSession(t *testing.T) {
 	}
 
 	// ResolveCardCapabilityFromTags edge cases
-	if c := ResolveCardCapabilityFromTags([]string{"plaintext_command", "update"}); c.Tier != TierPlaintextCommand || !c.SupportsUpdate {
+	if c := ResolveCardCapabilityFromTags([]string{"plaintext_command", "update"}); c.Tier != imcard.TierPlaintextCommand || !c.SupportsUpdate {
 		t.Fatalf("unexpected plaintext tags cap: %+v", c)
 	}
-	if c := ResolveCardCapabilityFromTags([]string{"unknown_tag"}); c.Tier != TierInlineButtons {
+	if c := ResolveCardCapabilityFromTags([]string{"unknown_tag"}); c.Tier != imcard.TierInlineButtons {
 		t.Fatalf("unexpected default fallback cap: %+v", c)
 	}
 

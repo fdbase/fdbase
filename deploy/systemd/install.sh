@@ -739,7 +739,6 @@ prepare_directories_and_master_key() {
   run_cmd chmod 0700 \
     "${DATA_DIR}/backups" \
     "${DATA_DIR}/blobs" \
-    "${DATA_DIR}/meetings" \
     "${DATA_DIR}/agents" \
     "${DATA_DIR}/refinery" \
     "${DATA_DIR}/refinery/.cache" \

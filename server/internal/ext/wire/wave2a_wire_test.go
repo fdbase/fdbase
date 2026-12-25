@@ -32,7 +32,7 @@ func TestPeerInboundRequestTimeout_ReleasesSemaphoreSlot(t *testing.T) {
 	var handlerTimeouts atomic.Int32
 	hub := NewHub(HubOptions{
 		Handler: func(reqCtx context.Context, method string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
-			if method == MethodToolCall && string(params) == `{"stall":true}` {
+			if method == MethodToolInvoke && string(params) == `{"stall":true}` {
 				started <- struct{}{}
 				<-reqCtx.Done()
 				if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
@@ -65,7 +65,7 @@ func TestPeerInboundRequestTimeout_ReleasesSemaphoreSlot(t *testing.T) {
 	errCh := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			_, _, callErr := client.Call(ctx, MethodToolCall, json.RawMessage(`{"stall":true}`))
+			_, _, callErr := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"stall":true}`))
 			errCh <- callErr
 		}()
 	}
@@ -73,7 +73,7 @@ func TestPeerInboundRequestTimeout_ReleasesSemaphoreSlot(t *testing.T) {
 	<-started
 
 	// While both slots are occupied, a 3rd concurrent request immediately hits overload error.
-	if _, _, overloadErr := client.Call(ctx, MethodToolCall, json.RawMessage(`{"fast":true}`)); overloadErr == nil || !strings.Contains(overloadErr.Error(), "too many concurrent requests") {
+	if _, _, overloadErr := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"fast":true}`)); overloadErr == nil || !strings.Contains(overloadErr.Error(), "too many concurrent requests") {
 		t.Fatalf("expected semaphore overload error while slots occupied, got %v", overloadErr)
 	}
 
@@ -95,7 +95,7 @@ func TestPeerInboundRequestTimeout_ReleasesSemaphoreSlot(t *testing.T) {
 
 	// Semaphore slots must now be fully released so fresh requests succeed immediately.
 	for i := 0; i < 2; i++ {
-		res, _, err := client.Call(ctx, MethodToolCall, json.RawMessage(`{"fast":true}`))
+		res, _, err := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"fast":true}`))
 		if err != nil || string(res) != `{"ok":true}` {
 			t.Fatalf("expected fresh request %d to succeed after timeout release, got res=%s err=%v", i, res, err)
 		}
@@ -135,7 +135,7 @@ func TestPeerPingLoop_IdleHealthyWSAndHTTPStreamNotEvicted(t *testing.T) {
 			t.Fatalf("idle healthy WS peer was falsely evicted (closed=%d)", serverClosed.Load())
 		}
 		// Verify RPC still succeeds after idle period.
-		res, _, err := client.Call(ctx, MethodToolCall, json.RawMessage(`{"still":"alive"}`))
+		res, _, err := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"still":"alive"}`))
 		if err != nil || string(res) != `{"still":"alive"}` {
 			t.Fatalf("expected RPC after idle period to succeed, got res=%s err=%v", res, err)
 		}
@@ -180,7 +180,7 @@ func TestPeerPingLoop_IdleHealthyWSAndHTTPStreamNotEvicted(t *testing.T) {
 		}
 
 		// Verify RPC still succeeds after idle period.
-		res, _, err := client.Call(ctx, MethodToolCall, json.RawMessage(`{"sse":"alive"}`))
+		res, _, err := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"sse":"alive"}`))
 		if err != nil || string(res) != `{"sse":"alive"}` {
 			t.Fatalf("expected HTTPStream RPC after idle period to succeed, got res=%s err=%v", res, err)
 		}
@@ -219,7 +219,7 @@ func TestUDSServer_SecurePermissionsAndPeerUIDVerification(t *testing.T) {
 	}
 	defer func() { _ = clientOK.Close() }()
 
-	res, _, err := clientOK.Call(ctx, MethodToolCall, json.RawMessage(`{"uid":"matched"}`))
+	res, _, err := clientOK.Call(ctx, MethodToolInvoke, json.RawMessage(`{"uid":"matched"}`))
 	if err != nil || string(res) != `{"uid":"matched"}` {
 		t.Fatalf("expected same-UID UDS RPC to succeed, got res=%s err=%v", res, err)
 	}

@@ -84,7 +84,7 @@ func TestWireV2_Security_CrossSlugHijackAndManifestEnforcement(t *testing.T) {
 	}
 
 	// Victim peer must remain connected and callable.
-	if res, _, err := hub.Call(ctx, "ext-victim", wire.MethodToolCall, json.RawMessage(`{"ok":true}`)); err != nil || string(res) != `{"ok":true}` {
+	if res, _, err := hub.Call(ctx, "ext-victim", wire.MethodToolInvoke, json.RawMessage(`{"ok":true}`)); err != nil || string(res) != `{"ok":true}` {
 		t.Fatalf("victim peer should remain intact after hijack attempt: res=%s err=%v", res, err)
 	}
 
@@ -147,7 +147,7 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		sock := shortUDSSocketPath(t)
 		hub := wire.NewHub(wire.HubOptions{
 			Handler: func(_ context.Context, method string, _ json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
-				if method == wire.MethodToolCall {
+				if method == wire.MethodToolInvoke {
 					panic("boom inside host handler")
 				}
 				return json.RawMessage(`{"ok":true}`), nil, nil
@@ -168,7 +168,7 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		defer func() { _ = client.Close() }()
 
 		// Trigger panic in host handler -> must return RPCError instead of crashing process.
-		_, _, err = client.Call(ctx, wire.MethodToolCall, json.RawMessage(`{}`))
+		_, _, err = client.Call(ctx, wire.MethodToolInvoke, json.RawMessage(`{}`))
 		if err == nil {
 			t.Fatal("expected RPC error from panicking handler")
 		}
@@ -234,7 +234,7 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 
 		hub := wire.NewHub(wire.HubOptions{
 			Handler: func(reqCtx context.Context, method string, _ json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
-				if method == wire.MethodToolCall {
+				if method == wire.MethodToolInvoke {
 					select {
 					case <-started:
 					default:
@@ -296,11 +296,11 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		}
 
 		// Send request ID=77, wait until handler starts.
-		writeFrame(wire.Frame{JSONRPC: wire.JSONRPCVersion, ID: 77, Method: wire.MethodToolCall, Params: json.RawMessage(`{}`)})
+		writeFrame(wire.Frame{JSONRPC: wire.JSONRPCVersion, ID: 77, Method: wire.MethodToolInvoke, Params: json.RawMessage(`{}`)})
 		<-started
 
 		// Send duplicate request ID=77 while first is still in flight -> must receive CodeInvalidRequest.
-		writeFrame(wire.Frame{JSONRPC: wire.JSONRPCVersion, ID: 77, Method: wire.MethodToolCall, Params: json.RawMessage(`{}`)})
+		writeFrame(wire.Frame{JSONRPC: wire.JSONRPCVersion, ID: 77, Method: wire.MethodToolInvoke, Params: json.RawMessage(`{}`)})
 		dupResp := readFrame()
 		if dupResp.ID != 77 || dupResp.Error == nil || dupResp.Error.Code != wire.CodeInvalidRequest {
 			t.Fatalf("expected CodeInvalidRequest for duplicate in-flight id=77, got %+v", dupResp)
@@ -320,7 +320,7 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		started := make(chan struct{}, 4)
 		hub := wire.NewHub(wire.HubOptions{
 			Handler: func(reqCtx context.Context, method string, _ json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
-				if method == wire.MethodToolCall {
+				if method == wire.MethodToolInvoke {
 					started <- struct{}{}
 					<-reqCtx.Done()
 					return nil, nil, reqCtx.Err()
@@ -349,13 +349,13 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 
 		done1 := make(chan error, 1)
 		done2 := make(chan error, 1)
-		go func() { _, _, err := client.Call(c1, wire.MethodToolCall, json.RawMessage(`{}`)); done1 <- err }()
-		go func() { _, _, err := client.Call(c2, wire.MethodToolCall, json.RawMessage(`{}`)); done2 <- err }()
+		go func() { _, _, err := client.Call(c1, wire.MethodToolInvoke, json.RawMessage(`{}`)); done1 <- err }()
+		go func() { _, _, err := client.Call(c2, wire.MethodToolInvoke, json.RawMessage(`{}`)); done2 <- err }()
 		<-started
 		<-started
 
 		// 3rd concurrent request hits semaphore bound and returns an RPC error immediately without blocking readerLoop.
-		if _, _, err := client.Call(ctx, wire.MethodToolCall, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "too many concurrent requests") {
+		if _, _, err := client.Call(ctx, wire.MethodToolInvoke, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "too many concurrent requests") {
 			t.Fatalf("expected overload error for 3rd concurrent request, got %v", err)
 		}
 
