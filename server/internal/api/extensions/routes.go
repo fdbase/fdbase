@@ -194,6 +194,7 @@ type Handler struct {
 	ThemeApplier            func(ctx context.Context, orgID, themeSlug string) error
 	OnUIManifestChanged     func(ctx context.Context, reason string, slugs []string)
 	FitoutTrustedPublicKeys []ed25519.PublicKey
+	TrustedESMRootKeys      []ed25519.PublicKey
 	TrustedESM              *TrustedESMStore
 	TrustedESMDir           string
 	DeployMode              string
@@ -233,6 +234,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerFederatedOpenAPIRoutes(api)
 	h.registerFitoutOverlayRoutes(api)
 	h.registerFitoutLifecycleRoutes(api)
+	h.registerTrustedESMLifecycleRoutes(api)
 	h.registerSupervisorHumaRoutes(api)
 	h.registerRegistryInstallAndPresetRoutes(api)
 	h.registerRawOpenAPIOperations(api)
@@ -250,6 +252,7 @@ func (h *Handler) handleUIManifest(w http.ResponseWriter, r *http.Request) {
 		Principal:           extPrincipal,
 		AllowedEntryOrigins: httpx.ResolveAllowedEntryOrigins(h.AllowedEntryOrigins),
 		StrictSlots:         h.StrictSlots,
+		TrustedESM:          h.listTrustedESMDescriptors(),
 	})
 
 	w.Header().Set("ETag", manifest.ETag)

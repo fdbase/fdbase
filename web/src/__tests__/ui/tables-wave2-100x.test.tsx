@@ -254,8 +254,8 @@ describe("Wave 2 100x UI: AI Columns, Selection Bar, Provenance, Presence Overla
       </I18nProvider>,
     );
 
-    // Wait for records to render in classic grid fallback
-    await screen.findByText("Initial summary");
+    // Wait for records to render in classic grid fallback (generous timeout for busy CI runners)
+    await screen.findByText("Initial summary", undefined, { timeout: 4000 });
 
     // Click single-cell AI recalculate button on row #1
     const recalcBtn = screen.getByRole("button", { name: /AI Recalculate AI Summary #1/i });

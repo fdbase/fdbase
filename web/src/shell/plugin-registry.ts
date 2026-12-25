@@ -12,7 +12,9 @@ import type {
   PreviewTabSlotMeta,
   UIManifestResponse,
   UIManifestSlotContribution,
+  UIManifestTrustedEsmDescriptor,
 } from "../api/shell.ts";
+import type { TrustedEsmLoadResult, TrustedEsmPluginModule } from "./trusted-esm-loader.ts";
 import type { TranslationKey } from "../lib/locales/zh-CN.ts";
 import type {
   FdbNavigateHandler,
@@ -816,6 +818,11 @@ export class ShellPluginRegistry {
   private baseCapabilitiesMap: Record<string, boolean> = {};
   private capabilitiesMap: Record<string, boolean> = {};
   private allowedEntryOrigins: ReadonlyArray<string> = Object.freeze([]);
+  private trustedEsmDescriptors: ReadonlyArray<UIManifestTrustedEsmDescriptor> = Object.freeze([]);
+  private trustedEsmLoadResults = new Map<string, TrustedEsmLoadResult>();
+  private trustedEsmImporter?: (entryUrl: string) => Promise<TrustedEsmPluginModule>;
+  private pendingTrustedEsmLoad: Promise<ReadonlyArray<TrustedEsmLoadResult>> | null = null;
+  private trustedEsmEpoch = 0;
   private enabledExtensions = new Set<string>();
   private disabledExtensions = new Set<string>();
   private manifestHasExtensionsList = false;
@@ -1443,6 +1450,10 @@ export class ShellPluginRegistry {
         this.manifestHasExtensionsList = false;
         this.manifestNavKeys = null;
         this.manifestPreferRemoteViews = null;
+        this.trustedEsmEpoch += 1;
+        this.trustedEsmDescriptors = Object.freeze([]);
+        this.trustedEsmLoadResults.clear();
+        this.pendingTrustedEsmLoad = null;
         this.emit();
         return;
       }
@@ -1618,8 +1629,50 @@ export class ShellPluginRegistry {
       }
 
       this.manifestNavKeys = hasNavDeclaration ? navKeys : null;
+      const nextTrustedEsm = Array.isArray(manifest.trusted_esm)
+        ? Object.freeze(manifest.trusted_esm.filter((item) => Boolean(item?.plugin_id)))
+        : Object.freeze([]);
+      this.trustedEsmEpoch += 1;
+      const loadEpoch = this.trustedEsmEpoch;
+      this.trustedEsmDescriptors = nextTrustedEsm;
+      this.trustedEsmLoadResults.clear();
+      if (nextTrustedEsm.length > 0) {
+        const importer = this.trustedEsmImporter;
+        this.pendingTrustedEsmLoad = import("./trusted-esm-loader.ts")
+          .then((mod) => mod.hydrateTrustedEsmPluginsFromManifest(nextTrustedEsm, { importer }))
+          .then((results) => {
+            if (this.trustedEsmEpoch === loadEpoch) {
+              for (const res of results) {
+                this.trustedEsmLoadResults.set(res.pluginId, res);
+              }
+            }
+            return results;
+          })
+          .catch(() => Object.freeze([]));
+      } else {
+        this.pendingTrustedEsmLoad = null;
+      }
       this.emit();
     });
+  }
+
+  getTrustedEsmDescriptors(): ReadonlyArray<UIManifestTrustedEsmDescriptor> {
+    return this.trustedEsmDescriptors;
+  }
+
+  getTrustedEsmLoadResults(): ReadonlyMap<string, TrustedEsmLoadResult> {
+    return this.trustedEsmLoadResults;
+  }
+
+  setTrustedEsmImporter(importer?: (entryUrl: string) => Promise<TrustedEsmPluginModule>): void {
+    this.trustedEsmImporter = importer;
+  }
+
+  async waitForTrustedEsmLoads(): Promise<ReadonlyArray<TrustedEsmLoadResult>> {
+    if (!this.pendingTrustedEsmLoad) {
+      return Object.freeze([]);
+    }
+    return this.pendingTrustedEsmLoad;
   }
 
   private hasSlot(slot: AnyShellSlotKind, predicate?: (entry: ShellSlotEntry) => boolean): boolean {

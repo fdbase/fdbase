@@ -75,6 +75,21 @@ type UIManifestExtension struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
+// UIManifestTrustedESMPlugin describes an installed, official Ed25519-signed Tier 1.5 Trusted ESM
+// plugin served from the host's immutable content-addressed store.
+type UIManifestTrustedESMPlugin struct {
+	PluginID       string   `json:"plugin_id"`
+	Version        string   `json:"version"`
+	SHA256         string   `json:"sha256"`
+	Entry          string   `json:"entry"`
+	EntryURL       string   `json:"entry_url"`
+	Slots          []string `json:"slots"`
+	SDKVersion     string   `json:"sdk_version"`
+	MobileFallback string   `json:"mobile_fallback,omitempty"`
+	OfficialSigned bool     `json:"official_signed"`
+	RenderMode     string   `json:"render_mode"`
+}
+
 // UIManifestPayload is returned by GET /api/v1/extensions/ui-manifest and embedded in /api/v1/shell/bootstrap.
 type UIManifestPayload struct {
 	Version             uint64                       `json:"version"`
@@ -84,6 +99,7 @@ type UIManifestPayload struct {
 	AllowedEntryOrigins []string                     `json:"allowed_entry_origins,omitempty"`
 	Extensions          []UIManifestExtension        `json:"extensions"`
 	Slots               []UIManifestSlotContribution `json:"slots"`
+	TrustedESM          []UIManifestTrustedESMPlugin `json:"trusted_esm"`
 }
 
 // ResolveAllowedEntryOrigins returns configured origins when provided, or parses comma-separated
@@ -123,6 +139,8 @@ type UIManifestOptions struct {
 	AllowedEntryOrigins []string
 	// StrictSlots rejects even deprecated legacy aliases (e.g. "sidebar.nav"), admitting only the exact 12 standard slots.
 	StrictSlots bool
+	// TrustedESM lists installed, Ed25519-verified official Tier 1.5 Trusted ESM plugins.
+	TrustedESM []UIManifestTrustedESMPlugin
 }
 
 // ValidateUIEntryURL delegates to extsdk.ValidateUIEntryURL (SSOT with Web Shell & conformance).
@@ -357,7 +375,15 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		slots = make([]UIManifestSlotContribution, 0)
 	}
 
-	etag := computeUIManifestETag(version, profile, hasPGVector, refineryActive, ragActive, opts.Container != nil, normAllowedOrigins, extensions, slots)
+	trustedESM := make([]UIManifestTrustedESMPlugin, len(opts.TrustedESM))
+	copy(trustedESM, opts.TrustedESM)
+	if len(trustedESM) > 1 {
+		sort.Slice(trustedESM, func(i, j int) bool {
+			return trustedESM[i].PluginID < trustedESM[j].PluginID
+		})
+	}
+
+	etag := computeUIManifestETag(version, profile, hasPGVector, refineryActive, ragActive, opts.Container != nil, normAllowedOrigins, extensions, slots, trustedESM...)
 
 	return UIManifestPayload{
 		Version:             version,
@@ -367,6 +393,7 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		AllowedEntryOrigins: normAllowedOrigins,
 		Extensions:          extensions,
 		Slots:               slots,
+		TrustedESM:          trustedESM,
 	}
 }
 
@@ -377,6 +404,7 @@ func computeUIManifestETag(
 	allowedEntryOrigins []string,
 	extensions []UIManifestExtension,
 	slots []UIManifestSlotContribution,
+	trustedESM ...UIManifestTrustedESMPlugin,
 ) string {
 	buf := etagBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -452,6 +480,33 @@ func computeUIManifestETag(
 			writeETagAnyDeterministic(buf, s.Meta)
 		} else {
 			buf.WriteByte(0)
+		}
+	}
+
+	if len(trustedESM) > 0 {
+		buf.WriteString("TESM:")
+		binary.LittleEndian.PutUint64(numBuf[:], uint64(len(trustedESM)))
+		buf.Write(numBuf[:])
+		for i := range trustedESM {
+			p := &trustedESM[i]
+			writeETagString(buf, p.PluginID)
+			writeETagString(buf, p.Version)
+			writeETagString(buf, p.SHA256)
+			writeETagString(buf, p.Entry)
+			writeETagString(buf, p.EntryURL)
+			writeETagString(buf, p.SDKVersion)
+			writeETagString(buf, p.MobileFallback)
+			writeETagString(buf, p.RenderMode)
+			if p.OfficialSigned {
+				buf.WriteByte(1)
+			} else {
+				buf.WriteByte(0)
+			}
+			binary.LittleEndian.PutUint64(numBuf[:], uint64(len(p.Slots)))
+			buf.Write(numBuf[:])
+			for _, sl := range p.Slots {
+				writeETagString(buf, sl)
+			}
 		}
 	}
 

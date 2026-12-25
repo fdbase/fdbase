@@ -16,6 +16,7 @@ import type { NormalizedTableViewConfig } from "@/lib/tables-ux";
 import type { TableField, TableRecord, TableSummary, TableView } from "@/types";
 
 import { TABLE_PAGE_SIZE } from "./table-diff-utils";
+import { TablePluginSlotHost, useTablePluginViewSelection } from "./TablePluginSlotHost";
 import { TablesActionStrip } from "./TablesActionStrip";
 import { TablesRowSelectionBar } from "./TablesAiSelectionBar";
 import type { TableSortState } from "./TablesGrid";
@@ -84,59 +85,41 @@ export interface TablesWorkspaceBodyProps {
   sm: TableSchemaMutationsSlice;
   rc: TableRecordsAndBatchesSlice;
   ai: TableAiDiffBatchesSlice;
+  onRefreshTable?: () => void;
   onFormSubmitted: () => void;
 }
 
-export function TablesWorkspaceBody({
-  selectedSpaceSlug,
-  selectedTableId,
-  tableDetail,
-  fields,
-  orderedFields,
-  visibleFields,
-  savedViews,
-  activeSavedViewId,
-  setActiveSavedViewId,
-  activeSavedView,
-  isViewDirty,
-  viewMode,
-  setViewMode,
-  viewConfig,
-  setViewConfig,
-  primarySortState,
-  records,
-  displayRecords,
-  totalRecords,
-  hasMoreRecords = false,
-  loadingMore = false,
-  onLoadMore,
-  page,
-  setPage,
-  effectiveOffset,
-  rowSearch,
-  setRowSearch,
-  debouncedSearch,
-  setDebouncedSearch,
-  hasActiveServerFilters,
-  serverFilters,
-  filterKey,
-  loadingData,
-  calendarCursor,
-  onChangeCalendarMonth,
-  recordAnomalyStats,
-  selectedRowIds,
-  setSelectedRowIds,
-  serverColumnSummaries,
-  realtimeSync,
-  hybridSearch,
-  aiFill,
-  sv,
-  sm,
-  rc,
-  ai,
-  onFormSubmitted,
-}: TablesWorkspaceBodyProps) {
+export function TablesWorkspaceBody(props: TablesWorkspaceBodyProps) {
+  const {
+    selectedSpaceSlug,
+    selectedTableId,
+    tableDetail,
+    visibleFields,
+    viewMode,
+    setViewMode,
+    viewConfig,
+    setViewConfig,
+    records,
+    displayRecords,
+    totalRecords,
+    page,
+    setPage,
+    debouncedSearch,
+    setDebouncedSearch,
+    hasActiveServerFilters,
+    selectedRowIds,
+    setSelectedRowIds,
+    realtimeSync,
+    aiFill,
+    sv,
+    sm,
+    rc,
+    ai,
+  } = props;
   const { toneLocale, t } = useI18n();
+  const { activePluginViewId, setActivePluginViewId } =
+    useTablePluginViewSelection(selectedTableId);
+  const openTakeover = () => ai.setTakeoverOpen(true);
 
   const openFieldEditor = (field: TableField | null) => {
     sm.setEditingField(field);
@@ -150,7 +133,7 @@ export function TablesWorkspaceBody({
   const hasAnyActiveFilter =
     Boolean(debouncedSearch) || hasActiveServerFilters || viewConfig.anomaly_filter !== "all";
   const resetAllFilters = () => {
-    setRowSearch("");
+    props.setRowSearch("");
     setDebouncedSearch("");
     setViewConfig((prev) => ({ ...prev, filters: [], anomaly_filter: "all" }));
   };
@@ -173,8 +156,8 @@ export function TablesWorkspaceBody({
                 total: totalRecords,
               })
             : t("tables.ext.pageRange", {
-                start: totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
-                end: Math.min(totalRecords, effectiveOffset + records.length),
+                start: totalRecords === 0 ? 0 : Math.min(totalRecords, props.effectiveOffset + 1),
+                end: Math.min(totalRecords, props.effectiveOffset + records.length),
                 total: totalRecords,
               })}
         </span>
@@ -203,19 +186,121 @@ export function TablesWorkspaceBody({
     }
   };
 
+  const builtinGridCard = (
+    <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
+      <Suspense fallback={lazyViewFallback}>
+        <TablesVTableGrid
+          tableId={selectedTableId}
+          spaceSlug={selectedSpaceSlug}
+          fields={visibleFields}
+          records={displayRecords}
+          hasSearchQuery={Boolean(debouncedSearch)}
+          hasActiveFilters={hasActiveServerFilters}
+          resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${props.filterKey}`}
+          anomalyFilter={viewConfig.anomaly_filter}
+          sortState={props.primarySortState}
+          groupBy={viewConfig.group_by}
+          conditionalRules={viewConfig.conditional_rules}
+          selectedRowIds={selectedRowIds}
+          savingCellKey={rc.savingCellKey}
+          rowDensity={viewConfig.row_density}
+          freezePrimary={viewConfig.freeze_primary}
+          columnWidths={viewConfig.column_widths}
+          summaries={viewConfig.summaries}
+          showSummaries={viewConfig.show_summaries}
+          serverColumnSummaries={props.serverColumnSummaries}
+          totalRecords={totalRecords}
+          hasMoreRecords={props.hasMoreRecords ?? false}
+          loadingMore={props.loadingMore ?? false}
+          onLoadMore={props.onLoadMore}
+          peers={realtimeSync?.peers}
+          onChangeSort={(next) => {
+            setViewConfig((prev) => ({
+              ...prev,
+              sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
+            }));
+            setPage(1);
+          }}
+          onChangeColumnWidth={sm.handleChangeColumnWidth}
+          onChangeColumnSummary={sm.handleChangeColumnSummary}
+          onHideField={(fieldKey) =>
+            setViewConfig((prev) => ({
+              ...prev,
+              hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
+            }))
+          }
+          onToggleSelectRow={(id, checked) =>
+            setSelectedRowIds((prev) => {
+              const next = new Set(prev);
+              if (checked) next.add(id);
+              else next.delete(id);
+              return next;
+            })
+          }
+          onToggleSelectAll={(checked) =>
+            setSelectedRowIds(checked ? new Set(displayRecords.map((r) => r.id)) : new Set())
+          }
+          onCommitCell={rc.commitInlineCell}
+          onCommitCellValue={rc.commitInlineCellValue}
+          onCommitMultiSelect={rc.commitInlineMultiSelect}
+          onPasteMatrix={rc.handlePasteMatrix}
+          onClearRange={rc.handleClearRange}
+          onToggleCheckbox={rc.handleToggleCheckbox}
+          onOpenRecordDetail={openRecordDetail}
+          onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
+          onCopyRecordRef={copyRecordRef}
+          onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
+          onOpenSourceInspector={ai.openSourceInspector}
+          onOpenDiffSheetForException={() => {
+            ai.setExceptionOnly(true);
+            ai.setDiffSheetOpen(true);
+          }}
+          onEditField={(field) => openFieldEditor(field)}
+          onDeleteField={(field) => sm.setPendingDeleteField(field)}
+          onQuickCreateField={sm.handleCreateField}
+          onOpenAdvancedAddField={() => openFieldEditor(null)}
+          onResetAnomalyFilter={() => setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))}
+          onClearSearch={() => {
+            props.setRowSearch("");
+            setDebouncedSearch("");
+          }}
+          onClearFilters={() => {
+            setViewConfig((prev) => ({ ...prev, filters: [] }));
+            setPage(1);
+          }}
+          onQuickAddRow={() => rc.handleQuickAddRow()}
+          onFocusedCellChange={realtimeSync?.reportFocusedCell}
+          onActiveDraftChange={realtimeSync?.reportActiveDraft}
+          aiRunningCells={aiFill?.aiRunningCells}
+          onRunAiColumn={aiFill?.handleRunAiColumn}
+          onRunAiSelection={aiFill?.handleRunAiSelection}
+          onRunAiCell={aiFill?.handleRunAiCell}
+        />
+      </Suspense>
+    </ToneCard>
+  );
+
   return (
     <div className="space-y-2.5">
       <TableViewBar
-        savedViews={savedViews}
-        activeSavedViewId={activeSavedViewId}
+        savedViews={props.savedViews}
+        activeSavedViewId={props.activeSavedViewId}
+        activePluginViewId={activePluginViewId}
         viewMode={viewMode}
-        isDirty={isViewDirty}
+        isDirty={props.isViewDirty}
         savingView={sv.savingView}
-        onSelectSavedView={(view) => sv.applySavedView(view, selectedTableId)}
+        onSelectSavedView={(view) => {
+          setActivePluginViewId(null);
+          sv.applySavedView(view, selectedTableId);
+        }}
         onSelectBuiltInMode={(mode) => {
-          setActiveSavedViewId(null);
+          setActivePluginViewId(null);
+          props.setActiveSavedViewId(null);
           setViewMode(mode);
           setPage(1);
+        }}
+        onSelectPluginView={(contributionId) => {
+          setActivePluginViewId(contributionId);
         }}
         onCreateView={sv.handleCreateView}
         onSaveCurrentView={sv.handleSaveCurrentView}
@@ -228,16 +313,27 @@ export function TablesWorkspaceBody({
         onDeleteView={(view) => sv.setPendingDeleteView(view)}
       />
 
-      <TablesRealtimeBanner fields={fields} realtimeSync={realtimeSync} />
+      <TablesRealtimeBanner fields={props.fields} realtimeSync={realtimeSync} />
+
+      <TablePluginSlotHost
+        slot="table.dataSource"
+        context={{
+          tableId: selectedTableId,
+          spaceSlug: selectedSpaceSlug,
+          tableDetail,
+          onRefreshTable: props.onRefreshTable,
+          onOpenTakeover: openTakeover,
+        }}
+      />
 
       <TablesActionStrip
         viewMode={viewMode}
-        fields={fields}
-        orderedFields={orderedFields}
+        fields={props.fields}
+        orderedFields={props.orderedFields}
         viewConfig={viewConfig}
-        rowSearch={rowSearch}
+        rowSearch={props.rowSearch}
         hasStagedBatch={Boolean(ai.stagedBatch)}
-        recordAnomalyStats={recordAnomalyStats}
+        recordAnomalyStats={props.recordAnomalyStats}
         onChangeFilters={(next) => {
           setViewConfig((prev) => ({ ...prev, filters: next }));
           setPage(1);
@@ -270,17 +366,18 @@ export function TablesWorkspaceBody({
           setViewConfig((prev) => ({ ...prev, anomaly_filter: next }))
         }
         onChangeRowSearch={(q) => {
-          setRowSearch(q);
+          props.setRowSearch(q);
           setPage(1);
         }}
         onQuickAddRow={() => void rc.handleQuickAddRow()}
+        onOpenTakeover={openTakeover}
       />
 
-      {debouncedSearch && hybridSearch && hybridSearch.hits.length > 0 && (
+      {debouncedSearch && props.hybridSearch && props.hybridSearch.hits.length > 0 && (
         <TablesHybridSearchBar
           query={debouncedSearch}
-          hits={hybridSearch.hits}
-          total={hybridSearch.total}
+          hits={props.hybridSearch.hits}
+          total={props.hybridSearch.total}
           onSelectHitRecord={(recordId) => {
             ai.setDetailError(null);
             ai.setDetailRecordId(recordId);
@@ -288,17 +385,31 @@ export function TablesWorkspaceBody({
         />
       )}
 
-      {loadingData && !(viewMode === "calendar" && orderedFields.length > 0) ? (
+      {props.loadingData && !(viewMode === "calendar" && props.orderedFields.length > 0) ? (
         <div className="space-y-3 py-6">
           <ToneSkeleton className="h-8 w-full" />
           <ToneSkeleton variant="text" lines={6} />
         </div>
       ) : (
         <ToneTransitionPanel
-          activeKey={viewMode}
+          activeKey={activePluginViewId ? `plugin:${activePluginViewId}` : viewMode}
           direction={viewMode === "grid" ? -1 : viewMode === "form" ? 1 : 0}
         >
-          {viewMode === "grid" ? (
+          {activePluginViewId ? (
+            <TablePluginSlotHost
+              slot="table.view"
+              contributionId={activePluginViewId}
+              context={{
+                tableId: selectedTableId,
+                spaceSlug: selectedSpaceSlug,
+                tableDetail,
+                fields: visibleFields,
+                records: displayRecords,
+                onOpenRecordDetail: openRecordDetail,
+              }}
+              fallback={builtinGridCard}
+            />
+          ) : viewMode === "grid" ? (
             <div
               className={
                 selectedRowIds.size > 0
@@ -306,108 +417,14 @@ export function TablesWorkspaceBody({
                   : "min-w-0 max-w-full space-y-3"
               }
             >
-              <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
-                <Suspense fallback={lazyViewFallback}>
-                  <TablesVTableGrid
-                    tableId={selectedTableId}
-                    spaceSlug={selectedSpaceSlug}
-                    fields={visibleFields}
-                    records={displayRecords}
-                    hasSearchQuery={Boolean(debouncedSearch)}
-                    hasActiveFilters={hasActiveServerFilters}
-                    resetScrollKey={`${selectedTableId}:${page}:${viewConfig.anomaly_filter}:${debouncedSearch}:${filterKey}`}
-                    anomalyFilter={viewConfig.anomaly_filter}
-                    sortState={primarySortState}
-                    groupBy={viewConfig.group_by}
-                    conditionalRules={viewConfig.conditional_rules}
-                    selectedRowIds={selectedRowIds}
-                    savingCellKey={rc.savingCellKey}
-                    rowDensity={viewConfig.row_density}
-                    freezePrimary={viewConfig.freeze_primary}
-                    columnWidths={viewConfig.column_widths}
-                    summaries={viewConfig.summaries}
-                    showSummaries={viewConfig.show_summaries}
-                    serverColumnSummaries={serverColumnSummaries}
-                    totalRecords={totalRecords}
-                    hasMoreRecords={hasMoreRecords}
-                    loadingMore={loadingMore}
-                    onLoadMore={onLoadMore}
-                    peers={realtimeSync?.peers}
-                    onChangeSort={(next) => {
-                      setViewConfig((prev) => ({
-                        ...prev,
-                        sorts: next ? [{ field: next.fieldKey, dir: next.dir }] : [],
-                      }));
-                      setPage(1);
-                    }}
-                    onChangeColumnWidth={sm.handleChangeColumnWidth}
-                    onChangeColumnSummary={sm.handleChangeColumnSummary}
-                    onHideField={(fieldKey) =>
-                      setViewConfig((prev) => ({
-                        ...prev,
-                        hidden_fields: Array.from(new Set([...prev.hidden_fields, fieldKey])),
-                      }))
-                    }
-                    onToggleSelectRow={(id, checked) =>
-                      setSelectedRowIds((prev) => {
-                        const next = new Set(prev);
-                        if (checked) next.add(id);
-                        else next.delete(id);
-                        return next;
-                      })
-                    }
-                    onToggleSelectAll={(checked) =>
-                      setSelectedRowIds(
-                        checked ? new Set(displayRecords.map((r) => r.id)) : new Set(),
-                      )
-                    }
-                    onCommitCell={rc.commitInlineCell}
-                    onCommitCellValue={rc.commitInlineCellValue}
-                    onCommitMultiSelect={rc.commitInlineMultiSelect}
-                    onPasteMatrix={rc.handlePasteMatrix}
-                    onClearRange={rc.handleClearRange}
-                    onToggleCheckbox={rc.handleToggleCheckbox}
-                    onOpenRecordDetail={openRecordDetail}
-                    onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
-                    onCopyRecordRef={copyRecordRef}
-                    onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
-                    onOpenSourceInspector={ai.openSourceInspector}
-                    onOpenDiffSheetForException={() => {
-                      ai.setExceptionOnly(true);
-                      ai.setDiffSheetOpen(true);
-                    }}
-                    onEditField={(field) => openFieldEditor(field)}
-                    onDeleteField={(field) => sm.setPendingDeleteField(field)}
-                    onQuickCreateField={sm.handleCreateField}
-                    onOpenAdvancedAddField={() => openFieldEditor(null)}
-                    onResetAnomalyFilter={() =>
-                      setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
-                    }
-                    onClearSearch={() => {
-                      setRowSearch("");
-                      setDebouncedSearch("");
-                    }}
-                    onClearFilters={() => {
-                      setViewConfig((prev) => ({ ...prev, filters: [] }));
-                      setPage(1);
-                    }}
-                    onQuickAddRow={() => rc.handleQuickAddRow()}
-                    onFocusedCellChange={realtimeSync?.reportFocusedCell}
-                    onActiveDraftChange={realtimeSync?.reportActiveDraft}
-                    aiRunningCells={aiFill?.aiRunningCells}
-                    onRunAiColumn={aiFill?.handleRunAiColumn}
-                    onRunAiSelection={aiFill?.handleRunAiSelection}
-                    onRunAiCell={aiFill?.handleRunAiCell}
-                  />
-                </Suspense>
-              </ToneCard>
+              {builtinGridCard}
             </div>
           ) : viewMode === "gallery" ? (
             <div className="min-w-0 max-w-full space-y-3">
               <Suspense fallback={lazyViewFallback}>
                 <TablesGalleryView
                   spaceSlug={selectedSpaceSlug}
-                  fields={orderedFields}
+                  fields={props.orderedFields}
                   visibleFields={visibleFields}
                   records={displayRecords}
                   hasActiveFilters={hasAnyActiveFilter}
@@ -431,8 +448,8 @@ export function TablesWorkspaceBody({
               selectedSpaceSlug={selectedSpaceSlug}
               selectedTableId={selectedTableId}
               tableDetail={tableDetail}
-              orderedFields={orderedFields}
-              activeSavedView={activeSavedView}
+              orderedFields={props.orderedFields}
+              activeSavedView={props.activeSavedView}
               viewConfig={viewConfig}
               setViewConfig={setViewConfig}
               setViewMode={setViewMode}
@@ -440,18 +457,18 @@ export function TablesWorkspaceBody({
               displayRecords={displayRecords}
               totalRecords={totalRecords}
               debouncedSearch={debouncedSearch}
-              serverFilters={serverFilters}
+              serverFilters={props.serverFilters}
               hasAnyActiveFilter={hasAnyActiveFilter}
-              loadingData={loadingData}
-              calendarCursor={calendarCursor}
-              onChangeCalendarMonth={onChangeCalendarMonth}
+              loadingData={props.loadingData}
+              calendarCursor={props.calendarCursor}
+              onChangeCalendarMonth={props.onChangeCalendarMonth}
               sv={sv}
               rc={rc}
               onOpenRecordDetail={openRecordDetail}
               onCopyRecordRef={copyRecordRef}
               onResetAllFilters={resetAllFilters}
               onOpenAddField={() => openFieldEditor(null)}
-              onFormSubmitted={onFormSubmitted}
+              onFormSubmitted={props.onFormSubmitted}
             />
           )}
         </ToneTransitionPanel>
@@ -460,7 +477,7 @@ export function TablesWorkspaceBody({
       <TablesRowSelectionBar
         open={selectedRowIds.size > 0 && viewMode === "grid"}
         selectedRowIds={selectedRowIds}
-        fields={fields}
+        fields={props.fields}
         aiFill={aiFill}
         onClear={() => setSelectedRowIds(new Set())}
         onDuplicate={() => void rc.handleBulkDuplicateSelected()}

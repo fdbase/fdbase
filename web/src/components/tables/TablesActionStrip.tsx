@@ -1,4 +1,4 @@
-import { AlertTriangle, Plus, Search, Sigma, X } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, Plus, Search, Sigma, X } from "lucide-react";
 import { useMemo } from "react";
 
 import { ToneButton } from "@/components/ui/button";
@@ -56,6 +56,7 @@ export interface TablesActionStripProps {
   onChangeAnomalyFilter: (next: NormalizedTableViewConfig["anomaly_filter"]) => void;
   onChangeRowSearch: (q: string) => void;
   onQuickAddRow: () => void;
+  onOpenTakeover?: () => void;
 }
 
 export function TablesActionStrip({
@@ -80,6 +81,7 @@ export function TablesActionStrip({
   onChangeAnomalyFilter,
   onChangeRowSearch,
   onQuickAddRow,
+  onOpenTakeover,
 }: TablesActionStripProps) {
   const { toneLocale, t } = useI18n();
 
@@ -289,6 +291,23 @@ export function TablesActionStrip({
             )}
           </ToneInputGroup>
         </div>
+
+        {onOpenTakeover && (
+          <ToneButton
+            variant="secondary"
+            size="sm"
+            onClick={onOpenTakeover}
+            data-action="feishu-takeover"
+            className="shrink-0"
+          >
+            <ArrowRightLeft
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <span className="hidden md:inline">{t("tables.takeover.openBtn")}</span>
+          </ToneButton>
+        )}
 
         <ToneButton
           variant={hasStagedBatch ? "secondary" : "primary"}

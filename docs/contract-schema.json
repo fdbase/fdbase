@@ -1,0 +1,371 @@
+{
+  "schema_version": "fdbase.contract-schema/v1",
+  "core_version": "0.3.0",
+  "host_sdk_version": "1.0.0",
+  "table_field_types": {
+    "canonical": [
+      "text",
+      "long_text",
+      "number",
+      "currency",
+      "percent",
+      "date",
+      "datetime",
+      "checkbox",
+      "single_select",
+      "multi_select",
+      "url",
+      "email",
+      "user",
+      "attachment",
+      "auto_number",
+      "link",
+      "lookup",
+      "rollup",
+      "formula",
+      "ai"
+    ],
+    "aliases": {
+      "bool": "checkbox",
+      "boolean": "checkbox",
+      "button": "text",
+      "created_by": "user",
+      "created_time": "datetime",
+      "float": "number",
+      "int": "number",
+      "integer": "number",
+      "json": "long_text",
+      "object_ref": "link",
+      "phone": "text",
+      "rating": "number",
+      "relation": "link",
+      "select": "single_select",
+      "string": "text",
+      "timestamp": "datetime",
+      "timestamptz": "datetime",
+      "updated_by": "user",
+      "updated_time": "datetime",
+      "uri": "url"
+    }
+  },
+  "table_view_kinds": [
+    "grid",
+    "kanban",
+    "calendar",
+    "gallery",
+    "form",
+    "gantt",
+    "dashboard"
+  ],
+  "formula_functions": [
+    {
+      "name": "FX",
+      "min_args": 3,
+      "max_args": 4,
+      "signature": "FX(amount, from, to[, lockDate])",
+      "category": "finance"
+    },
+    {
+      "name": "ROUND",
+      "min_args": 1,
+      "max_args": 2,
+      "signature": "ROUND(num[, places])",
+      "category": "math"
+    },
+    {
+      "name": "ABS",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "ABS(num)",
+      "category": "math"
+    },
+    {
+      "name": "CEIL",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "CEIL(num)",
+      "category": "math"
+    },
+    {
+      "name": "FLOOR",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "FLOOR(num)",
+      "category": "math"
+    },
+    {
+      "name": "MIN",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "MIN(a, b, ...)",
+      "category": "math"
+    },
+    {
+      "name": "MAX",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "MAX(a, b, ...)",
+      "category": "math"
+    },
+    {
+      "name": "SUM",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "SUM(a, b, ...)",
+      "category": "math"
+    },
+    {
+      "name": "AVG",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "AVG(a, b, ...)",
+      "category": "math"
+    },
+    {
+      "name": "COUNT",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "COUNT(a, ...)",
+      "category": "logic"
+    },
+    {
+      "name": "IF",
+      "min_args": 3,
+      "max_args": 3,
+      "signature": "IF(cond, thenVal, elseVal)",
+      "category": "logic"
+    },
+    {
+      "name": "COALESCE",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "COALESCE(a, b, ...)",
+      "category": "logic"
+    },
+    {
+      "name": "EMPTY",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "EMPTY(val)",
+      "category": "logic"
+    },
+    {
+      "name": "CONCAT",
+      "min_args": 1,
+      "max_args": -1,
+      "signature": "CONCAT(a, b, ...)",
+      "category": "text"
+    },
+    {
+      "name": "LEN",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "LEN(val)",
+      "category": "text"
+    },
+    {
+      "name": "UPPER",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "UPPER(str)",
+      "category": "text"
+    },
+    {
+      "name": "LOWER",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "LOWER(str)",
+      "category": "text"
+    },
+    {
+      "name": "TRIM",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "TRIM(str)",
+      "category": "text"
+    },
+    {
+      "name": "CONTAINS",
+      "min_args": 2,
+      "max_args": 2,
+      "signature": "CONTAINS(haystack, needle)",
+      "category": "text"
+    },
+    {
+      "name": "REPLACE",
+      "min_args": 3,
+      "max_args": 3,
+      "signature": "REPLACE(str, old, new)",
+      "category": "text"
+    },
+    {
+      "name": "LEFT",
+      "min_args": 2,
+      "max_args": 2,
+      "signature": "LEFT(str, n)",
+      "category": "text"
+    },
+    {
+      "name": "RIGHT",
+      "min_args": 2,
+      "max_args": 2,
+      "signature": "RIGHT(str, n)",
+      "category": "text"
+    },
+    {
+      "name": "TODAY",
+      "min_args": 0,
+      "max_args": 0,
+      "signature": "TODAY()",
+      "category": "date"
+    },
+    {
+      "name": "NOW",
+      "min_args": 0,
+      "max_args": 0,
+      "signature": "NOW()",
+      "category": "date"
+    },
+    {
+      "name": "DATEDIFF",
+      "min_args": 2,
+      "max_args": 3,
+      "signature": "DATEDIFF(start, end[, unit])",
+      "category": "date"
+    },
+    {
+      "name": "DATEADD",
+      "min_args": 2,
+      "max_args": 3,
+      "signature": "DATEADD(date, amount[, unit])",
+      "category": "date"
+    },
+    {
+      "name": "YEAR",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "YEAR(date)",
+      "category": "date"
+    },
+    {
+      "name": "MONTH",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "MONTH(date)",
+      "category": "date"
+    },
+    {
+      "name": "DAY",
+      "min_args": 1,
+      "max_args": 1,
+      "signature": "DAY(date)",
+      "category": "date"
+    }
+  ],
+  "wire_rpc_methods": [
+    "action.execute",
+    "approval.create",
+    "approval.decided",
+    "connector.discover_schema",
+    "connector.ingest_webhook",
+    "connector.sync_batch",
+    "connector.writeback",
+    "event.deliver",
+    "event.emit",
+    "event.publish",
+    "host.credential.refresh",
+    "host.file.commit",
+    "host.file.presign_upload",
+    "host.file.upload_inline",
+    "host.kv.delete",
+    "host.kv.get",
+    "host.kv.set",
+    "host.llm.invoke",
+    "http.invoke",
+    "ontology.get",
+    "ontology.mutate",
+    "ontology.query",
+    "plugin.health",
+    "plugin.register",
+    "resource.resolve",
+    "rpc.cancel",
+    "search.query",
+    "space.lifecycle",
+    "tool.call",
+    "tool.invoke",
+    "tool.list",
+    "tool.options",
+    "trigger.disable",
+    "trigger.enable",
+    "trigger.poll"
+  ],
+  "scopes": [
+    "approval:create",
+    "approval:decide",
+    "conv:read",
+    "conv:write",
+    "events:emit",
+    "events:read",
+    "ext:manage",
+    "kb:read",
+    "kb:write_own_provider",
+    "org:admin",
+    "space:admin",
+    "space:delete",
+    "space:read",
+    "space:write",
+    "table:read",
+    "table:schema",
+    "table:write"
+  ],
+  "events": [
+    "agent.run.finished",
+    "approval.created",
+    "approval.decided",
+    "base.field.schema_changed",
+    "base.record.deleted",
+    "base.record.upserted",
+    "conv.agent.mentioned",
+    "conv.channel.created",
+    "conv.mention.created",
+    "conv.message.created",
+    "conv.thread.created",
+    "conv.thread.resolved",
+    "core.auth.user_revoked",
+    "kb.doc.acl_changed",
+    "kb.doc.deprecated",
+    "kb.doc.draft_created",
+    "kb.doc.published",
+    "kb.doc.review_due",
+    "kb.doc.review_overdue",
+    "kb.doc.review_requested",
+    "kb.gap.detected",
+    "kb.security.injection_flagged",
+    "kb.source.indexed",
+    "resource.deleted",
+    "resource.upserted",
+    "space.deleted",
+    "vfs.file.deleted",
+    "vfs.file.upserted"
+  ],
+  "trusted_esm_slots": [
+    "table.fieldRenderer",
+    "table.view",
+    "table.recordSidebar",
+    "table.dataSource"
+  ],
+  "standard_ui_slots": [
+    "nav.workspace",
+    "nav.operations",
+    "view.route",
+    "space.rightPanel",
+    "space.previewTab",
+    "space.fileBadge",
+    "space.fileAction",
+    "resource.drawer",
+    "hub.toolRenderer",
+    "hub.contextProvider",
+    "command.provider",
+    "settings.opsSection"
+  ]
+}

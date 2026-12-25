@@ -34,6 +34,9 @@ const DeleteFieldImpactModal = lazy(() =>
 const SourceBboxViewer = lazy(() =>
   import("../SourceBboxViewer").then((m) => ({ default: m.SourceBboxViewer })),
 );
+const FeishuTakeoverWizard = lazy(() =>
+  import("./FeishuTakeoverWizard").then((m) => ({ default: m.FeishuTakeoverWizard })),
+);
 
 export interface TablesLazyOverlaysProps {
   selectedSpaceSlug: string;
@@ -57,6 +60,7 @@ export interface TablesLazyOverlaysProps {
   aiFill?: TableAiColumnFillSlice;
   rc: TableRecordsAndBatchesSlice;
   sm: TableSchemaMutationsSlice;
+  onTakeoverCompleted?: (spaceSlug: string) => void;
 }
 
 export function TablesLazyOverlays({
@@ -81,6 +85,7 @@ export function TablesLazyOverlays({
   aiFill,
   rc,
   sm,
+  onTakeoverCompleted,
 }: TablesLazyOverlaysProps) {
   const { t } = useI18n();
 
@@ -310,6 +315,24 @@ export function TablesLazyOverlays({
               loadSelectedTableData(selectedTableId);
             }}
             onUndoBatch={ai.handleUndoBatch}
+          />
+        </Suspense>
+      )}
+      {ai.takeoverOpen && (
+        <Suspense fallback={null}>
+          <FeishuTakeoverWizard
+            open={ai.takeoverOpen}
+            spaceSlug={selectedSpaceSlug}
+            tableId={selectedTableId}
+            tableName={tableDetail?.name}
+            onClose={() => ai.setTakeoverOpen(false)}
+            onCompleted={() => {
+              if (selectedTableId) {
+                loadSelectedTableData(selectedTableId);
+              } else if (selectedSpaceSlug) {
+                onTakeoverCompleted?.(selectedSpaceSlug);
+              }
+            }}
           />
         </Suspense>
       )}

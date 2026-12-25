@@ -1,3 +1,4 @@
+import type { UIManifestTrustedEsmDescriptor } from "../api/shell.ts";
 import { classifyHumanError } from "../lib/human-error.ts";
 import { HOST_SDK_VERSION, type HostSDKFacade, getHostSDKFacade } from "./plugin-host-facade.ts";
 
@@ -413,4 +414,51 @@ export async function loadTrustedEsmPlugin<
 
 export function clearTrustedEsmModuleCache(): void {
   defaultModuleCache.clear();
+}
+
+/**
+ * Normalizes a server `/api/v1/extensions/ui-manifest` `trusted_esm` item into a strict
+ * `TrustedEsmPluginDescriptor` validated by `loadTrustedEsmPlugin`.
+ */
+export function toTrustedEsmPluginDescriptor(
+  item: UIManifestTrustedEsmDescriptor,
+): TrustedEsmPluginDescriptor {
+  const renderModeRaw = (item.render_mode ?? "trusted_esm").trim();
+  const renderMode: PluginRenderMode =
+    renderModeRaw === "trusted_esm" ||
+    renderModeRaw === "tone_ir" ||
+    renderModeRaw === "sandboxed_iframe" ||
+    renderModeRaw === "builtin"
+      ? renderModeRaw
+      : "trusted_esm";
+
+  return {
+    pluginId: (item.plugin_id ?? "").trim(),
+    version: (item.version ?? "").trim(),
+    renderMode,
+    entryUrl: (item.entry_url ?? "").trim(),
+    hostSdkRange: (item.host_sdk_range ?? item.sdk_version ?? "").trim(),
+    officialSigned: item.official_signed === true,
+    fallbackViewId: item.fallback_view_id?.trim() || item.mobile_fallback?.trim() || undefined,
+  };
+}
+
+/**
+ * Loads all official Ed25519-signed Tier 1.5 Trusted ESM descriptors declared in `ui-manifest`.
+ * Never throws; every invalid, unsigned, incompatible, or failing bundle cleanly resolves
+ * to a `{ status: "fallback" }` entry.
+ */
+export async function hydrateTrustedEsmPluginsFromManifest<
+  TModule extends TrustedEsmPluginModule = TrustedEsmPluginModule,
+>(
+  items: ReadonlyArray<UIManifestTrustedEsmDescriptor>,
+  options: TrustedEsmLoadOptions<TModule> = {},
+): Promise<ReadonlyArray<TrustedEsmLoadResult<TModule>>> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return Object.freeze([]);
+  }
+  const results = await Promise.all(
+    items.map((item) => loadTrustedEsmPlugin<TModule>(toTrustedEsmPluginDescriptor(item), options)),
+  );
+  return Object.freeze(results);
 }

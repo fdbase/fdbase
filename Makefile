@@ -1,4 +1,4 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-web build test-server test-e2e check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-web build test-server test-e2e check-arch check-docs check-web check doctor openapi contract-schema contract-schema-update conformance sync-deploy verify-deploy release yank docker-up docker-down board
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -77,6 +77,12 @@ doctor:
 
 openapi:
 	cd server && go run -ldflags="$(GO_VERSION_LDFLAGS)" ./cmd/fdbased --dump-openapi > ../docs/openapi.json
+
+contract-schema:
+	cd server && go test -count=1 -ldflags="$(GO_VERSION_LDFLAGS)" -run TestContractSchemaDrift ./internal/ext/contract
+
+contract-schema-update:
+	cd server && UPDATE_CONTRACT_SCHEMA=1 go test -count=1 -ldflags="$(GO_VERSION_LDFLAGS)" -run TestContractSchemaDrift ./internal/ext/contract
 
 conformance: build-conformance
 	@set -eu; \

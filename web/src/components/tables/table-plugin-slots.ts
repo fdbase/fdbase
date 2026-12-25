@@ -5,7 +5,13 @@ import {
   checkHostSdkCompatibility,
   validateTrustedEsmEntryUrl,
 } from "../../shell/trusted-esm-loader.ts";
-import type { TableField, TableFieldType, TableRecord, TableViewKind } from "../../types/tables.ts";
+import type {
+  TableField,
+  TableFieldType,
+  TableRecord,
+  TableSummary,
+  TableViewKind,
+} from "../../types/tables.ts";
 
 /**
  * The 4 canonical in-table plugin extension slots defined by the FDBase 100x Bitable spec:
@@ -40,6 +46,8 @@ export interface TableSlotBaseContribution {
   readonly toneIrKind?: string;
   /** Allowed external iframe origins (empty by default, same-origin only). */
   readonly allowedIframeOrigins?: ReadonlyArray<string>;
+  /** Optional mobile fallback mode identifier for `<768px` viewports (e.g. `tone_ir_compact`). */
+  readonly mobileFallback?: string;
 }
 
 export interface TableFieldRendererContribution extends TableSlotBaseContribution {
@@ -58,6 +66,14 @@ export interface TableViewSlotContribution extends TableSlotBaseContribution {
   readonly viewKind: TableViewKind | string;
   readonly icon?: string;
   readonly supportsGroupBy?: boolean;
+  readonly renderView?: (ctx: {
+    tableId: string;
+    spaceSlug: string;
+    tableDetail: TableSummary | null;
+    fields: TableField[];
+    records: TableRecord[];
+    onOpenRecordDetail?: (record: TableRecord) => void;
+  }) => unknown;
 }
 
 export interface TableRecordSidebarContribution extends TableSlotBaseContribution {
@@ -65,6 +81,12 @@ export interface TableRecordSidebarContribution extends TableSlotBaseContributio
   readonly title: string;
   readonly position?: "right" | "bottom";
   readonly requiresCellSources?: boolean;
+  readonly renderSidebar?: (ctx: {
+    tableId: string;
+    spaceSlug: string;
+    record: TableRecord;
+    fields: TableField[];
+  }) => unknown;
 }
 
 export interface TableDataSourceContribution extends TableSlotBaseContribution {
@@ -73,6 +95,13 @@ export interface TableDataSourceContribution extends TableSlotBaseContribution {
   readonly supportsDiscoverSchema?: boolean;
   readonly supportsWriteback?: boolean;
   readonly backingMode?: "external_projection" | "native_table";
+  readonly renderDataSource?: (ctx: {
+    tableId: string;
+    spaceSlug: string;
+    tableDetail: TableSummary | null;
+    onRefreshTable?: () => void;
+    onOpenTakeover?: () => void;
+  }) => unknown;
 }
 
 export type TablePluginSlotContribution =
@@ -335,3 +364,25 @@ export class TablePluginSlotRegistry {
 }
 
 export const tablePluginSlotRegistry = new TablePluginSlotRegistry();
+
+export const HOST_TABLE_SLOTS_GLOBAL_KEY = "__FDBASE_TABLE_SLOTS__" as const;
+
+/**
+ * Exposes `tablePluginSlotRegistry` on a target global object as a non-writable property
+ * so Tier 1.5 Trusted ESM plugins loaded via `@fdbase/shell-sdk` can register into the
+ * 4 canonical in-table slots (`table.fieldRenderer`, `table.view`, `table.recordSidebar`,
+ * `table.dataSource`) without circular imports.
+ */
+export function installTablePluginSlotsGlobal(
+  target: Record<string, unknown> = globalThis,
+): TablePluginSlotRegistry {
+  if (!(HOST_TABLE_SLOTS_GLOBAL_KEY in target)) {
+    Object.defineProperty(target, HOST_TABLE_SLOTS_GLOBAL_KEY, {
+      value: tablePluginSlotRegistry,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+  }
+  return tablePluginSlotRegistry;
+}

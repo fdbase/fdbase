@@ -1,4 +1,5 @@
 import {
+  ArrowRightLeft,
   BookmarkPlus,
   Cpu,
   Download,
@@ -189,6 +190,18 @@ export function TablesTopHeaderAndBanners({
                 />
               ),
               onSelect: () => ai.setImportWizardOpen(true),
+            },
+            {
+              id: "feishu-takeover",
+              label: t("tables.takeover.openBtn"),
+              icon: (
+                <ArrowRightLeft
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              ),
+              onSelect: () => ai.setTakeoverOpen(true),
             },
             {
               id: "export-csv",
@@ -449,6 +462,14 @@ export function TablesTopHeaderAndBanners({
                     absoluteStrokeWidth
                   />
                   {t("tables.newTable")}
+                </ToneButton>
+                <ToneButton variant="secondary" size="sm" onClick={() => ai.setTakeoverOpen(true)}>
+                  <ArrowRightLeft
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {t("tables.takeover.openBtn")}
                 </ToneButton>
               </div>
             }

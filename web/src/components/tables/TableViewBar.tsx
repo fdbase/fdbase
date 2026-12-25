@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Blocks,
   BookmarkPlus,
   CalendarDays,
   Check,
@@ -32,6 +33,8 @@ import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableView } from "@/types";
 
+import { useTablePluginSlots } from "./TablePluginSlotHost";
+
 export type ActiveTableViewMode =
   | "grid"
   | "kanban"
@@ -44,11 +47,13 @@ export type ActiveTableViewMode =
 interface TableViewBarProps {
   savedViews: ReadonlyArray<TableView>;
   activeSavedViewId: string | null;
+  activePluginViewId?: string | null;
   viewMode: ActiveTableViewMode;
   isDirty: boolean;
   savingView: boolean;
   onSelectSavedView: (view: TableView) => void;
   onSelectBuiltInMode: (mode: ActiveTableViewMode) => void;
+  onSelectPluginView?: (contributionId: string) => void;
   onCreateView: (input: { name: string; kind: ActiveTableViewMode }) => Promise<void>;
   onSaveCurrentView: () => Promise<void>;
   onOpenSaveAsDialog: () => void;
@@ -83,11 +88,13 @@ function ViewKindIcon({ kind, className }: { kind: string; className?: string })
 export function TableViewBar({
   savedViews,
   activeSavedViewId,
+  activePluginViewId = null,
   viewMode,
   isDirty,
   savingView,
   onSelectSavedView,
   onSelectBuiltInMode,
+  onSelectPluginView,
   onCreateView,
   onSaveCurrentView,
   onOpenSaveAsDialog,
@@ -96,6 +103,7 @@ export function TableViewBar({
   onDeleteView,
 }: TableViewBarProps) {
   const { toneLocale, t } = useI18n();
+  const pluginViews = useTablePluginSlots("table.view");
 
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -173,7 +181,7 @@ export function TableViewBar({
           className="flex items-center gap-1"
         >
           {savedViews.map((view) => {
-            const isActive = activeSavedViewId === view.id;
+            const isActive = !activePluginViewId && activeSavedViewId === view.id;
             const isRenaming = renamingId === view.id;
             const viewMenuItems: ToneDropdownMenuItem[] = [
               ...(isActive && isDirty
@@ -342,7 +350,8 @@ export function TableViewBar({
           )}
 
           {builtInFallbacks.map((item) => {
-            const isActive = activeSavedViewId === null && viewMode === item.mode;
+            const isActive =
+              !activePluginViewId && activeSavedViewId === null && viewMode === item.mode;
             return (
               <ToneButton
                 key={item.mode}
@@ -366,6 +375,42 @@ export function TableViewBar({
               </ToneButton>
             );
           })}
+
+          {pluginViews.length > 0 && (
+            <>
+              <ToneSeparator orientation="vertical" className="mx-1 h-4 shrink-0" />
+              {pluginViews.map((pluginView) => {
+                const isActive = activePluginViewId === pluginView.id;
+                return (
+                  <ToneButton
+                    key={pluginView.id}
+                    variant="ghost"
+                    size="xs"
+                    role="tab"
+                    aria-selected={isActive}
+                    data-table-plugin-view-tab={pluginView.id}
+                    onClick={() => onSelectPluginView?.(pluginView.id)}
+                    className={toneCn(
+                      "tone-touch-target h-8 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap sm:h-7",
+                      isActive
+                        ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
+                        : "text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
+                    )}
+                  >
+                    <Blocks
+                      className={toneCn(
+                        "h-3.5 w-3.5 shrink-0",
+                        isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
+                      )}
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span className="max-w-[140px] truncate">{pluginView.label}</span>
+                  </ToneButton>
+                );
+              })}
+            </>
+          )}
 
           <TonePopover
             open={newOpen}

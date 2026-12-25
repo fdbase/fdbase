@@ -77,6 +77,21 @@ export interface UIManifestSlotContribution {
   meta?: PreviewTabSlotMeta | Record<string, unknown>;
 }
 
+export interface UIManifestTrustedEsmDescriptor {
+  plugin_id: string;
+  version: string;
+  sha256: string;
+  entry: string;
+  entry_url: string;
+  slots?: string[];
+  sdk_version?: string;
+  host_sdk_range?: string;
+  mobile_fallback?: string;
+  official_signed?: boolean;
+  render_mode?: string;
+  fallback_view_id?: string;
+}
+
 export interface UIManifestResponse {
   profile?: string;
   etag?: string;
@@ -90,6 +105,7 @@ export interface UIManifestResponse {
     capabilities?: string[];
   }>;
   slots?: UIManifestSlotContribution[];
+  trusted_esm?: UIManifestTrustedEsmDescriptor[];
 }
 
 export interface ShellBootstrapResponse {

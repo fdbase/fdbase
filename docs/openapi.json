@@ -8915,6 +8915,77 @@
         ],
         "type": "object"
       },
+      "CutoverTableInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CutoverTableInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connector_slug": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source_stats": {
+            "$ref": "#/components/schemas/TakeoverSourceStats"
+          }
+        },
+        "type": "object"
+      },
+      "CutoverTableResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CutoverTableResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "already_native": {
+            "type": "boolean"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/TakeoverAuditSnapshot"
+          },
+          "backing_mode": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "table": {
+            "$ref": "#/components/schemas/Table"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "status",
+          "already_native",
+          "backing_mode",
+          "table",
+          "message"
+        ],
+        "type": "object"
+      },
       "DSARAPIToken": {
         "additionalProperties": false,
         "properties": {
@@ -10865,6 +10936,130 @@
           "latency_ms",
           "models"
         ],
+        "type": "object"
+      },
+      "DiscoverTakeoverResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiscoverTakeoverResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connector_instance_id": {
+            "type": "string"
+          },
+          "connector_slug": {
+            "type": "string"
+          },
+          "discovered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/TakeoverDiscoveredField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "parsed_ref": {
+            "$ref": "#/components/schemas/ParsedFeishuURLRef"
+          },
+          "shadow_stats": {
+            "$ref": "#/components/schemas/TakeoverSourceStats"
+          },
+          "sidecar_available": {
+            "type": "boolean"
+          },
+          "sidecar_error": {
+            "type": "string"
+          },
+          "source_app_id": {
+            "type": "string"
+          },
+          "source_system": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "suggested_views": {
+            "items": {
+              "$ref": "#/components/schemas/TakeoverSuggestedView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/TakeoverDiscoveredTable"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "source_system",
+          "sidecar_available",
+          "tables",
+          "fields",
+          "suggested_views",
+          "estimated_rows",
+          "discovered_at"
+        ],
+        "type": "object"
+      },
+      "DiscoverTakeoverSchemaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DiscoverTakeoverSchemaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "connector_instance_id": {
+            "type": "string"
+          },
+          "connector_slug": {
+            "type": "string"
+          },
+          "include_views": {
+            "type": "boolean"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "DiscoveredModel": {
@@ -13135,6 +13330,48 @@
           "has_impact",
           "dependent_fields",
           "dependent_views"
+        ],
+        "type": "object"
+      },
+      "FieldOptionDescriptor": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "FieldRelationMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "multiple": {
+            "type": "boolean"
+          },
+          "target_field_key": {
+            "type": "string"
+          },
+          "target_table_id": {
+            "type": "string"
+          },
+          "target_table_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_table_id"
         ],
         "type": "object"
       },
@@ -16699,6 +16936,80 @@
           "records_seeded",
           "approval_id",
           "low_margin_highlight"
+        ],
+        "type": "object"
+      },
+      "InstallTrustedESMInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/InstallTrustedESMInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "archive_b64": {
+            "description": "Base64-encoded .fdbpkg tar.gz archive containing fdbase-extension.json, checksums.json, signature.ed25519, and flat ESM assets",
+            "type": "string"
+          },
+          "assets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Map of single-segment asset filename (.js/.mjs/.css/.map) to UTF-8 text content",
+            "type": "object"
+          },
+          "assets_b64": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Map of single-segment asset filename (.js/.mjs/.css/.map) to base64-encoded content",
+            "type": "object"
+          },
+          "manifest": {
+            "description": "Optional inline JSON ManifestV2 object (alternative to manifest_json)"
+          },
+          "manifest_json": {
+            "description": "Raw fdbase-extension.json ManifestV2 payload (when installing without archive_b64)",
+            "type": "string"
+          },
+          "signature": {
+            "description": "Ed25519 signature (OfficialSignatureDocument JSON, base64, or hex) produced by an official root key",
+            "type": "string"
+          },
+          "signed_payload_b64": {
+            "description": "Optional base64-encoded signed payload (e.g. checksums.json) covered by signature",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InstallTrustedESMOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/InstallTrustedESMOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "asset_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "plugin": {
+            "$ref": "#/components/schemas/TrustedESMPluginRecord"
+          }
+        },
+        "required": [
+          "plugin",
+          "asset_count"
         ],
         "type": "object"
       },
@@ -23207,6 +23518,33 @@
         },
         "type": "object"
       },
+      "ParsedFeishuURLRef": {
+        "additionalProperties": false,
+        "properties": {
+          "app_token": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "view_id": {
+            "type": "string"
+          },
+          "wiki_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "PartialRunInput": {
         "additionalProperties": false,
         "properties": {
@@ -26101,6 +26439,32 @@
           "proposed_rows",
           "summary_md"
         ],
+        "type": "object"
+      },
+      "ReconcileTakeoverInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ReconcileTakeoverInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "max_sample_diffs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sample_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_stats": {
+            "$ref": "#/components/schemas/TakeoverSourceStats"
+          }
+        },
         "type": "object"
       },
       "Record": {
@@ -29256,6 +29620,129 @@
         ],
         "type": "object"
       },
+      "ShadowDiffCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dimension": {
+            "type": "string"
+          },
+          "expected": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "sample_diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowDiffSample"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "score": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dimension",
+          "status",
+          "score",
+          "expected",
+          "actual",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ShadowDiffReport": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ShadowDiffReport.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "backing_mode": {
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowDiffCheck"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "readiness_score": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ready_for_cutover": {
+            "type": "boolean"
+          },
+          "source_stats": {
+            "$ref": "#/components/schemas/TakeoverSourceStats"
+          },
+          "storage_tier": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "backing_mode",
+          "readiness_score",
+          "ready_for_cutover",
+          "checked_at",
+          "checks",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "ShadowDiffSample": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {},
+          "expected": {},
+          "field_key": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
       "SheetPreviewOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -32030,6 +32517,234 @@
         ],
         "type": "object"
       },
+      "TakeoverAuditSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_type": {
+            "type": "string"
+          },
+          "cutover_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "force_reason": {
+            "type": "string"
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "previous_backing_mode": {
+            "type": "string"
+          },
+          "previous_connector_slug": {
+            "type": "string"
+          },
+          "ready_for_cutover": {
+            "type": "boolean"
+          },
+          "reconcile_score": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cutover_at",
+          "previous_backing_mode",
+          "previous_connector_slug",
+          "reconcile_score",
+          "ready_for_cutover",
+          "actor_id"
+        ],
+        "type": "object"
+      },
+      "TakeoverDiscoveredField": {
+        "additionalProperties": false,
+        "properties": {
+          "currency_code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/FieldOptionDescriptor"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "precision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "primary": {
+            "type": "boolean"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/FieldRelationMeta"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "source_field_id": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field_key",
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "TakeoverDiscoveredTable": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor_field": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "estimated_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/TakeoverDiscoveredField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "primary_key_field": {
+            "type": "string"
+          },
+          "shadow_stats": {
+            "$ref": "#/components/schemas/TakeoverSourceStats"
+          },
+          "source_app_id": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "suggested_views": {
+            "items": {
+              "$ref": "#/components/schemas/TakeoverSuggestedView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source_table",
+          "name",
+          "estimated_rows",
+          "fields",
+          "suggested_views"
+        ],
+        "type": "object"
+      },
+      "TakeoverSourceStats": {
+        "additionalProperties": false,
+        "properties": {
+          "attachment_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "collected_at": {
+            "type": "string"
+          },
+          "field_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "formula_field_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "relation_field_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sample_checksum_sha256": {
+            "type": "string"
+          },
+          "sampled_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_app_token": {
+            "type": "string"
+          },
+          "source_table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_count"
+        ],
+        "type": "object"
+      },
+      "TakeoverSuggestedView": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "recommended"
+        ],
+        "type": "object"
+      },
       "TaxonomyTerm": {
         "additionalProperties": false,
         "properties": {
@@ -32894,6 +33609,65 @@
         },
         "type": "object"
       },
+      "TrustedESMPluginRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "type": "string"
+          },
+          "entry_url": {
+            "type": "string"
+          },
+          "installed_at": {
+            "type": "string"
+          },
+          "mobile_fallback": {
+            "type": "string"
+          },
+          "official_signed": {
+            "type": "boolean"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "render_mode": {
+            "type": "string"
+          },
+          "sdk_version": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "signer_key_id": {
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_id",
+          "version",
+          "sha256",
+          "entry",
+          "entry_url",
+          "slots",
+          "sdk_version",
+          "official_signed",
+          "render_mode"
+        ],
+        "type": "object"
+      },
       "UIActionContribution": {
         "additionalProperties": false,
         "properties": {
@@ -33207,6 +33981,31 @@
           "slug",
           "uninstalled",
           "schema_preserved"
+        ],
+        "type": "object"
+      },
+      "UninstallTrustedESMOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UninstallTrustedESMOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "plugin_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "plugin_id"
         ],
         "type": "object"
       },
@@ -43864,6 +44663,90 @@
           }
         },
         "summary": "Generate a validated fdbase.ext/v2 or fdbase.ext/v1 manifest scaffold and conformance checklist",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/trusted-esm/install": {
+      "post": {
+        "operationId": "install-trusted-esm-plugin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallTrustedESMInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallTrustedESMOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Verify official Ed25519 signature and atomically install a Tier 1.5 Trusted ESM plugin bundle",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/trusted-esm/{plugin_id}": {
+      "delete": {
+        "operationId": "uninstall-trusted-esm-plugin",
+        "parameters": [
+          {
+            "description": "Trusted ESM plugin identifier / slug",
+            "in": "path",
+            "name": "plugin_id",
+            "required": true,
+            "schema": {
+              "description": "Trusted ESM plugin identifier / slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UninstallTrustedESMOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Uninstall a Tier 1.5 Trusted ESM plugin and purge its content-addressed bundles",
         "tags": [
           "Extensions"
         ]
@@ -55924,6 +56807,47 @@
         ]
       }
     },
+    "/api/v1/tables/takeover/discover": {
+      "post": {
+        "operationId": "discover-takeover-schema",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverTakeoverSchemaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverTakeoverResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Discover external Feishu Bitable/Wiki or connector schema with normalized FDBase fields and 7-view suggestions",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}": {
       "delete": {
         "operationId": "delete-table",
@@ -57980,6 +58904,108 @@
           }
         },
         "summary": "List record change revisions with actor display names and server-side sensitive stripping",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/takeover/cutover": {
+      "post": {
+        "operationId": "cutover-table-to-native",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutoverTableInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutoverTableResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Atomically cut over an external_projection table to native_table with readiness gating, audit snapshot, and idempotency",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/takeover/reconcile": {
+      "post": {
+        "operationId": "reconcile-table-takeover",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileTakeoverInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShadowDiffReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run 4-dimension Shadow Diff reconciliation (row parity, relation integrity, formula health, attachment VFS persistence)",
         "tags": [
           "Tables"
         ]

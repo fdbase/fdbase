@@ -230,9 +230,10 @@ func runFitoutCommand(ctx context.Context, args []string, globalJSON, globalMD b
 	fs.SetOutput(env.stderr)
 
 	var (
-		pubKey     string
-		requireSig bool
-		liveVerify bool
+		pubKey      string
+		requireSig  bool
+		coreVersion string
+		liveVerify  bool
 		rawURL     string
 		token      string
 		cookie     string
@@ -243,6 +244,7 @@ func runFitoutCommand(ctx context.Context, args []string, globalJSON, globalMD b
 	)
 	fs.StringVar(&pubKey, "pubkey", "", "Ed25519 public key file path or raw base64 string for .fdbpkg signature verification")
 	fs.BoolVar(&requireSig, "require-signature", false, "Require valid Ed25519 signature when certifying a .fdbpkg archive")
+	fs.StringVar(&coreVersion, "core-version", "", "Optional host core SemVer (e.g. 0.3.0) to enforce fitout.json requires_core_version compatibility")
 	fs.BoolVar(&liveVerify, "live-verify", false, "Verify fit-out compatibility and dry-run transition plan against a live FDBase control plane")
 	fs.StringVar(&rawURL, "url", "", "Target FDBase host base URL for --live-verify (e.g. http://127.0.0.1:8080)")
 	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for --live-verify")
@@ -255,6 +257,7 @@ func runFitoutCommand(ctx context.Context, args []string, globalJSON, globalMD b
 
 	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
 		"--pubkey": true, "-pubkey": true,
+		"--core-version": true, "-core-version": true,
 		"--url": true, "-url": true,
 		"--token": true, "-token": true,
 		"--cookie": true, "-cookie": true,
@@ -283,6 +286,7 @@ func runFitoutCommand(ctx context.Context, args []string, globalJSON, globalMD b
 		Context:          ctx,
 		PubKey:           pubKey,
 		RequireSignature: requireSig,
+		CoreVersion:      coreVersion,
 		LiveVerify:       liveVerify,
 		BaseURL:          rawURL,
 		Token:            token,

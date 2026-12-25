@@ -1399,7 +1399,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 		} else {
 			rendered = brand.InjectHTMLWithNonce(brand.DefaultConfig(), rawHTML, locale, nonce)
 		}
-		rendered = injectTrustedESMImportMap(rendered, nonce)
+		rendered = injectTrustedESMImportMapForDist(rendered, nonce, absDist)
 		setSPASecurityHeaders(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
