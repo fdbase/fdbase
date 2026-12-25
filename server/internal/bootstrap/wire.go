@@ -22,24 +22,17 @@ func NewCordisWireHub(container *extruntime.Container, extRegistry *registry.Reg
 		OnHealth: func(slug string, _ *extwire.Peer, st extsdk.HealthStatus) {
 			slog.Debug("ext/wire v2 plugin health heartbeat", "slug", slug, "healthy", st.Healthy, "state", st.State)
 		},
-		OnDisconnect: func(slug string, _ *extwire.Peer) {
-			slog.Info("ext/wire v2 plugin disconnected", "slug", slug)
-		},
+		OnDisconnect: func(slug string, _ *extwire.Peer) { slog.Info("ext/wire v2 plugin disconnected", "slug", slug) },
 	})
 	if container != nil {
-		hub.BindRuntime(extwire.BindOptions{
-			Container: container,
-			Registry:  extRegistry,
-		})
+		hub.BindRuntime(extwire.BindOptions{Container: container, Registry: extRegistry})
 	}
 	return hub
 }
 
-// BindCordisWireApprovals connects the host L1 approvals service to hub so plugins
-// calling `approval.create` over Cordis Wire create scoped L1 approval records.
+// BindCordisWireApprovals connects host L1 approvals to hub for `approval.create` RPCs.
 func BindCordisWireApprovals(hub *extwire.Hub, approvalSvc *approvals.Service, authSvc *auth.Service, store storage.Store) {
-	if hub == nil || approvalSvc == nil {
-		return
+	if hub != nil && approvalSvc != nil {
+		hub.SetApprovalCreator(providers.NewWireApprovalCreator(approvalSvc, authSvc, store))
 	}
-	hub.SetApprovalCreator(providers.NewWireApprovalCreator(approvalSvc, authSvc, store))
 }
