@@ -320,9 +320,10 @@ func sliceMeetings() BuiltinSlice {
 			if st.GWStore != nil {
 				meetingOpts = append(meetingOpts, meetings.WithASRResolver(meetingswire.BuildASRResolver(st.GWStore)))
 			}
-			if kbVFS != nil {
-				meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(meetingswire.BuildAudioDeleter(kbVFS)))
-			}
+			meetingOpts = append(meetingOpts, meetingswire.BuildVoiceServiceOptions(meetingswire.VoiceServiceDeps{
+				Auth: st.AuthSvc, Store: st.Store, VFS: kbVFS, Vault: st.Vault, Audit: st.AuditSvc,
+				ExtRegistry: st.ExtRegistry, Container: st.Container, WireHub: resolveService(st, CapWireHub), PublicBaseURL: st.Cfg.PublicURL,
+			})...)
 			if strings.TrimSpace(st.Cfg.ASRURL) != "" {
 				asrClient, err := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
 					BaseURL: st.Cfg.ASRURL,
@@ -344,6 +345,12 @@ func sliceMeetings() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
+			svc.RegisterTranscriptionJobHandler(st.JobPool)
+			extruntime.Inject(s, CapCalendarService, func(child *extruntime.Scope, calSvc *calendar.Service) error {
+				svc.SetCalendarPriorProvider(meetingswire.BuildCalendarPriorProvider(calSvc))
+				child.Defer(func(context.Context) error { svc.SetCalendarPriorProvider(nil); return nil })
+				return nil
+			})
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })

@@ -76,6 +76,7 @@ func (s *Service) UpdateMeeting(ctx context.Context, id string, in UpdateMeeting
 	}
 
 	now := time.Now().UTC()
+	tokenSrc := BuildMeetingSearchTokenSource(title, m.EnhancedMD, m.UserNotesMD, m.TranscriptMD)
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE meetings
 		SET title = $2,
@@ -83,9 +84,10 @@ func (s *Service) UpdateMeeting(ctx context.Context, id string, in UpdateMeeting
 		    purge_raw_at = $4,
 		    template_key = $5,
 		    project_id = $6::uuid,
-		    updated_at = $7
+		    search_tokens = to_tsvector('simple', $7),
+		    updated_at = $8
 		WHERE id = $1::uuid
-	`, m.ID, title, retention, purgeRawAt, templateKey, projectIDArg, now); err != nil {
+	`, m.ID, title, retention, purgeRawAt, templateKey, projectIDArg, tokenSrc, now); err != nil {
 		return nil, fmt.Errorf("meetings: update meeting: %w", err)
 	}
 
@@ -257,6 +259,23 @@ func (s *Service) ApplyTranscriptionResult(ctx context.Context, id string, res *
 	kwBytes, _ := json.Marshal(keywords)
 	sumBytes, _ := json.Marshal(summary)
 
+	rawSegs := res.RawSegments
+	if rawSegs == nil {
+		rawSegs = []ASRPluginSegment{}
+	}
+	rawSegBytes, _ := json.Marshal(rawSegs)
+	centroids := res.SpeakerCentroids
+	if centroids == nil {
+		centroids = map[string][]float32{}
+	}
+	centroidBytes, _ := json.Marshal(centroids)
+	matches := res.SpeakerMatches
+	if matches == nil {
+		matches = map[string]ASRPluginSpeakerMatch{}
+	}
+	matchBytes, _ := json.Marshal(matches)
+	tokenSrc := BuildMeetingSearchTokenSource(m.Title, m.EnhancedMD, m.UserNotesMD, parsed.Markdown)
+
 	now := time.Now().UTC()
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE meetings
@@ -265,6 +284,10 @@ func (s *Service) ApplyTranscriptionResult(ctx context.Context, id string, res *
 		    chapters_json = $4::jsonb,
 		    keywords_json = $5::jsonb,
 		    summary_json = $6::jsonb,
+		    raw_segments_json = $13::jsonb,
+		    speaker_centroids_json = $14::jsonb,
+		    speaker_matches_json = $15::jsonb,
+		    search_tokens = to_tsvector('simple', $16),
 		    duration_sec = $7,
 		    asr_model = $8,
 		    template_key = $9,
@@ -274,7 +297,7 @@ func (s *Service) ApplyTranscriptionResult(ctx context.Context, id string, res *
 		    error_message = '',
 		    updated_at = $12
 		WHERE id = $1::uuid
-	`, m.ID, parsed.Markdown, string(segBytes), string(chapBytes), string(kwBytes), string(sumBytes), durSec, strings.TrimSpace(res.Model), tk, StatusReady, "转写完成", now); err != nil {
+	`, m.ID, parsed.Markdown, string(segBytes), string(chapBytes), string(kwBytes), string(sumBytes), durSec, strings.TrimSpace(res.Model), tk, StatusReady, "转写完成", now, string(rawSegBytes), string(centroidBytes), string(matchBytes), tokenSrc); err != nil {
 		return nil, fmt.Errorf("meetings: apply transcription result: %w", err)
 	}
 
@@ -420,6 +443,10 @@ func (s *Service) GetSpeakers(ctx context.Context, meetingID string) ([]SpeakerS
 }
 
 func (s *Service) persistSegmentsAndReindex(ctx context.Context, m *Meeting, segs []TranscriptSegment, actions []ActionItem) (*Meeting, error) {
+	return s.persistSegmentsAndMatchesReindex(ctx, m, segs, actions, m.SpeakerMatches)
+}
+
+func (s *Service) persistSegmentsAndMatchesReindex(ctx context.Context, m *Meeting, segs []TranscriptSegment, actions []ActionItem, matches map[string]ASRPluginSpeakerMatch) (*Meeting, error) {
 	md := renderSegmentsMarkdown(segs)
 	summary := m.SummaryJSON
 	summary.Speakers = collectSpeakers(segs)
@@ -430,6 +457,11 @@ func (s *Service) persistSegmentsAndReindex(ctx context.Context, m *Meeting, seg
 	sumBytes, _ := json.Marshal(summary)
 	actBytes, _ := json.Marshal(actions)
 	kwBytes, _ := json.Marshal(keywords)
+	if matches == nil {
+		matches = map[string]ASRPluginSpeakerMatch{}
+	}
+	matchBytes, _ := json.Marshal(matches)
+	tokenSrc := BuildMeetingSearchTokenSource(m.Title, m.EnhancedMD, m.UserNotesMD, md)
 
 	now := time.Now().UTC()
 	if _, err := s.pool.Exec(ctx, `
@@ -439,9 +471,11 @@ func (s *Service) persistSegmentsAndReindex(ctx context.Context, m *Meeting, seg
 		    summary_json = $4::jsonb,
 		    action_items = $5::jsonb,
 		    keywords_json = $6::jsonb,
+		    speaker_matches_json = $8::jsonb,
+		    search_tokens = to_tsvector('simple', $9),
 		    updated_at = $7
 		WHERE id = $1::uuid
-	`, m.ID, md, string(segBytes), string(sumBytes), string(actBytes), string(kwBytes), now); err != nil {
+	`, m.ID, md, string(segBytes), string(sumBytes), string(actBytes), string(kwBytes), now, string(matchBytes), tokenSrc); err != nil {
 		return nil, fmt.Errorf("meetings: persist updated segments: %w", err)
 	}
 
