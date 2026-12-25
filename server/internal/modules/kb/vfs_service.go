@@ -84,6 +84,8 @@ type spaceRecord struct {
 	ID                string
 	OrgID             string
 	Slug              string
+	Name              string
+	Description       string
 	Kind              string
 	MountPath         string
 	StorageQuotaBytes *int64
@@ -447,19 +449,19 @@ func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRe
 	var err error
 	if orgID := orgIDFromContext(ctx); orgID != "" {
 		err = s.pool.QueryRow(ctx, `
-			SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
+			SELECT id::text, org_id::text, slug, COALESCE(name, ''), COALESCE(description, ''), COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 			FROM spaces
 			WHERE org_id = $1::uuid AND slug = $2
 			LIMIT 1
-		`, orgID, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
+		`, orgID, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Name, &rec.Description, &rec.Kind, &rec.MountPath, &quota)
 	} else {
 		err = s.pool.QueryRow(ctx, `
-			SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
+			SELECT id::text, org_id::text, slug, COALESCE(name, ''), COALESCE(description, ''), COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 			FROM spaces
 			WHERE slug = $1
 			ORDER BY (org_id = '00000000-0000-0000-0000-000000000010'::uuid) DESC, created_at ASC
 			LIMIT 1
-		`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
+		`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Name, &rec.Description, &rec.Kind, &rec.MountPath, &quota)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -482,11 +484,11 @@ func (s *VFSService) lookupSpaceByID(ctx context.Context, spaceID string) (space
 	var rec spaceRecord
 	var quota sql.NullInt64
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
+		SELECT id::text, org_id::text, slug, COALESCE(name, ''), COALESCE(description, ''), COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 		FROM spaces
 		WHERE id = $1::uuid
 		LIMIT 1
-	`, spaceID).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
+	`, spaceID).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Name, &rec.Description, &rec.Kind, &rec.MountPath, &quota)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return spaceRecord{}, fmt.Errorf("%w: %s", ErrSpaceNotFound, spaceID)

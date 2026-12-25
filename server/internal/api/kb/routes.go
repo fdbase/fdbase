@@ -34,6 +34,8 @@ func init() {
 		switch {
 		case errors.Is(err, modkb.ErrSpaceNotFound),
 			errors.Is(err, modkb.ErrFileNotFound),
+			errors.Is(err, modkb.ErrFolderNotFound),
+			errors.Is(err, modkb.ErrGapNotFound),
 			errors.Is(err, modkb.ErrUploadNotFound),
 			errors.Is(err, modkb.ErrSheetNotFound),
 			errors.Is(err, modkb.ErrTermNotFound),
@@ -222,6 +224,7 @@ type SpaceKBSearchInput struct {
 		Limit           int      `json:"limit,omitempty"`
 		SourceProviders []string `json:"source_providers,omitempty"`
 		SourceKinds     []string `json:"source_kinds,omitempty"`
+		ContextScope    string   `json:"context_scope,omitempty" enum:",public,private,dm"`
 	}
 }
 
@@ -457,6 +460,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerKBRoutes(api)
 	h.registerSpaceRoutes(api)
 	h.registerGovernanceRoutes(api)
+	h.registerStorefrontRoutes(api)
+	h.registerLivingRoutes(api)
 	h.registerScopedTicketRoutes(api)
 }
 
@@ -690,6 +695,23 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		hits = h.filterSearchHitsForCaller(ctx, hits)
 		if hits == nil {
 			hits = []modkb.SearchHit{}
+		}
+		// Red Team S3: record zero-hit search gaps ONLY in public space contexts
+		// (never in personal spaces, DMs, or private contexts) and NEVER probe restricted docs.
+		if len(hits) == 0 && q != "" && h.KBVFS != nil {
+			scope := strings.ToLower(strings.TrimSpace(in.Body.ContextScope))
+			isPublicContext := !strings.EqualFold(sp.Kind, "personal") && scope != "private" && scope != "dm"
+			if isPublicContext {
+				_, _ = h.KBVFS.RecordKnowledgeGap(ctx, modkb.RecordKnowledgeGapInput{
+					OrgID:           sp.OrgID,
+					SpaceID:         sp.ID,
+					SpaceSlug:       sp.Slug,
+					UserID:          httpx.CurrentUserID(ctx),
+					Query:           q,
+					Reason:          modkb.GapReasonZeroHit,
+					IsPublicContext: true,
+				})
+			}
 		}
 		out := &KBSearchOutput{}
 		out.Body.Query = q

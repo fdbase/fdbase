@@ -437,8 +437,8 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
       assert.match(enabledHtml, /scanned-contract\.pdf/);
       assert.match(
         enabledHtml,
-        /纯文本内容|Extracted text/,
-        "Refinery enabled must render Extracted Text preview tab",
+        /AI 提要|AI Summary/,
+        "Refinery enabled must render AI Summary preview tab",
       );
       assert.match(
         enabledHtml,
@@ -473,14 +473,14 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
       );
       // Refinery UI MUST be completely absent even though preview.refineryStatus === "failed"
       assert.equal(
-        /纯文本内容|Extracted text/.test(degradedHtml),
+        /AI 提要|AI Summary/.test(degradedHtml),
         false,
-        "Disabled refinery must hide Extracted text tab",
+        "Disabled refinery must hide AI Summary tab",
       );
       assert.equal(
         /索引片段|Segments/.test(degradedHtml),
         false,
-        "Disabled rag must hide Segments tab",
+        "Disabled rag must hide Segments entry",
       );
       assert.equal(
         /重新解析|Reindex/.test(degradedHtml),
@@ -498,7 +498,7 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
         "Disabled refinery must hide L2 diagnostics",
       );
 
-      // 3. rag_pgvector ENABLED while ext-refinery DISABLED -> shows Segments tab only, zero Reindex button
+      // 3. rag_pgvector ENABLED while ext-refinery DISABLED -> chunks stays in L2 disclosure (not L0 tab), zero Reindex button
       reg.applyUIManifest({
         profile: "workspace",
         capabilities: { fts: true, refinery: false, rag_pgvector: true },
@@ -509,8 +509,13 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
         slots: [],
       });
       const ragOnlyHtml = renderPreview({ ...baseProps, preview: failedPdfPreview });
-      assert.match(ragOnlyHtml, /索引片段|Segments/, "RAG-only mode must offer Segments tab");
-      assert.equal(/纯文本内容|Extracted text/.test(ragOnlyHtml), false);
+      assert.match(
+        ragOnlyHtml,
+        /data-slot="tone-l2-disclosure"/,
+        "RAG-only mode must tuck chunks behind L2 disclosure instead of exposing L0 tab",
+      );
+      assert.equal(/role="radio"[^>]*>(?:索引片段|Segments)</.test(ragOnlyHtml), false);
+      assert.equal(/AI 提要|AI Summary/.test(ragOnlyHtml), false);
       assert.equal(/重新解析|Reindex/.test(ragOnlyHtml), false);
 
       // 4. Pure VFS preview kinds (text markdown, image, sheet, git-blob) render cleanly with refinery disabled

@@ -24,6 +24,7 @@
 | :--- | :--- | :--- |
 | **1 分钟看懂 FDBase 整体架构、什么锁死/什么自由、积木怎么划界** | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | `make check-arch` |
 | **搞清插件（代码）vs 模板（表/流程/Skill）vs 主题 vs 无头的边界与多仓规划** | [docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md](adr/ADR-0005-four-species-extensibility-and-repo-topology.md)、[docs/ARCHITECTURE.md](ARCHITECTURE.md) §2.4 | `make check-docs` |
+| **开发或演进可生长企业知识库（入库即洗、L0 词典、AI 园丁 S1–S5 安全铁闸、对外阅读门户）** | [docs/adr/ADR-0006-living-enterprise-kb.md](adr/ADR-0006-living-enterprise-kb.md)、[docs/FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md) | `make check-docs`、`make check` |
 | **查某个方向之前为什么这么定、有没有现成规矩** | [docs/DECISIONS.md](DECISIONS.md) → 对应 [docs/adr/](adr/README.md) | `make check-docs` |
 | **开发或上架一个 FDBase 插件、行业模板或主题** | [docs/EXTENSION_STANDARD.md](EXTENSION_STANDARD.md)、[docs/ARCHITECTURE.md](ARCHITECTURE.md) §2–§3（深水区查 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)） | `make conformance`、`make check-docs` |
 | **构建、验签、安装、升级或回滚 Layer 4 行业精装包（`.fdbpkg`）** | [docs/FITOUT_STANDARD.md](FITOUT_STANDARD.md)、[docs/adr/ADR-0003-layer4-turnkey-fitout-standard.md](adr/ADR-0003-layer4-turnkey-fitout-standard.md)、[docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md](adr/ADR-0005-four-species-extensibility-and-repo-topology.md) | `make conformance`、`make check-docs` |

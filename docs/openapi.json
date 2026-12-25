@@ -12293,6 +12293,168 @@
         ],
         "type": "object"
       },
+      "FolderMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FolderMeta.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_path": {
+            "type": "string"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "space_slug",
+          "rel_path",
+          "parent_path",
+          "display_title",
+          "summary",
+          "storefront_file_path",
+          "portal_visible",
+          "portal_sort_order",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "FolderStorefront": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FolderStorefront.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "content_md": {
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "folder_name": {
+            "type": "string"
+          },
+          "folder_path": {
+            "type": "string"
+          },
+          "handbooks": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_storefront": {
+            "type": "boolean"
+          },
+          "is_root": {
+            "type": "boolean"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "source_files": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "storefront_file": {
+            "$ref": "#/components/schemas/StorefrontFileInfo"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "subfolders": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontSubfolder"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "folder_path",
+          "folder_name",
+          "is_root",
+          "view",
+          "can_edit",
+          "display_title",
+          "summary",
+          "storefront_file_path",
+          "portal_visible",
+          "portal_sort_order",
+          "has_storefront",
+          "content_md",
+          "subfolders",
+          "handbooks",
+          "source_files"
+        ],
+        "type": "object"
+      },
       "FormulaFunctionInfo": {
         "additionalProperties": false,
         "properties": {
@@ -13153,6 +13315,50 @@
         "required": [
           "engine",
           "available"
+        ],
+        "type": "object"
+      },
+      "HealthAttentionDoc": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_review_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_id",
+          "rel_path",
+          "name",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -15090,6 +15296,78 @@
         ],
         "type": "object"
       },
+      "KnowledgeGap": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/KnowledgeGap.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "hit_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "pinned_answer_md": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resolved_by": {
+            "type": "string"
+          },
+          "resolved_target_uri": {
+            "type": "string"
+          },
+          "sample_query": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "unique_askers": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "sample_query",
+          "reason",
+          "hit_count",
+          "unique_askers",
+          "status",
+          "resolved_target_uri",
+          "pinned_answer_md",
+          "last_seen_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "L2BuildResult": {
         "additionalProperties": false,
         "properties": {
@@ -16555,6 +16833,47 @@
           }
         },
         "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListKnowledgeGapsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListKnowledgeGapsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeGap"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "k_threshold": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "suppressed_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_slug",
+          "k_threshold",
+          "suppressed_count",
           "items"
         ],
         "type": "object"
@@ -20541,6 +20860,75 @@
               "array",
               "null"
             ]
+          }
+        },
+        "type": "object"
+      },
+      "PatchFolderMetaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PatchFolderMetaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "PatchSpaceKBGapInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PatchSpaceKBGapInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "pinned_answer_md": {
+            "type": "string"
+          },
+          "resolved_target_uri": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "",
+              "open",
+              "resolved",
+              "dismissed",
+              "in_progress",
+              "ignored"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -26440,6 +26828,82 @@
         ],
         "type": "object"
       },
+      "SpaceKBHealth": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpaceKBHealth.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attention_docs": {
+            "items": {
+              "$ref": "#/components/schemas/HealthAttentionDoc"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "deprecated_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "draft_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "freshness_rate": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "in_review_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "open_gaps_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "published_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "review_due_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "review_overdue_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "total_docs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_slug",
+          "total_docs",
+          "published_docs",
+          "draft_docs",
+          "in_review_docs",
+          "deprecated_docs",
+          "freshness_rate",
+          "review_due_count",
+          "review_overdue_count",
+          "open_gaps_count",
+          "attention_docs"
+        ],
+        "type": "object"
+      },
       "SpaceKBSearchInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -26450,6 +26914,15 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "context_scope": {
+            "enum": [
+              "",
+              "public",
+              "private",
+              "dm"
+            ],
             "type": "string"
           },
           "limit": {
@@ -26966,6 +27439,170 @@
         },
         "required": [
           "pgIsolation"
+        ],
+        "type": "object"
+      },
+      "StorefrontFileInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "type": "string"
+          },
+          "candidate_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "published_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path",
+          "name",
+          "size_bytes",
+          "updated_at",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier"
+        ],
+        "type": "object"
+      },
+      "StorefrontItem": {
+        "additionalProperties": false,
+        "properties": {
+          "acl_restricted": {
+            "type": "boolean"
+          },
+          "authority_tier": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "published_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "rel_path",
+          "item_kind",
+          "mime_type",
+          "size_bytes",
+          "pinned",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier",
+          "acl_restricted",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "StorefrontSubfolder": {
+        "additionalProperties": false,
+        "properties": {
+          "child_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "has_storefront": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path",
+          "name",
+          "display_title",
+          "summary",
+          "child_count",
+          "has_storefront",
+          "pinned",
+          "portal_visible",
+          "portal_sort_order",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -48005,6 +48642,119 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/folders/meta": {
+      "patch": {
+        "operationId": "patch-space-folder-meta",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchFolderMetaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderMeta"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update storefront metadata (title, summary, explicit storefront file, portal visibility/order) for a non-root folder",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/folders/storefront": {
+      "get": {
+        "operationId": "get-space-folder-storefront",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "",
+                "published",
+                "draft"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderStorefront"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get folder storefront metadata, resolved README/index Markdown body, and ACL-filtered children",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/git/repositories": {
       "get": {
         "operationId": "list-space-git-repositories",
@@ -48789,6 +49539,132 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/kb/gaps": {
+      "get": {
+        "operationId": "list-space-kb-gaps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "",
+                "open",
+                "resolved",
+                "dismissed",
+                "in_progress",
+                "ignored"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListKnowledgeGapsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List k-anonymized knowledge gaps (unique_askers \u003e= 3) for space administrators",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/gaps/{id}": {
+      "patch": {
+        "operationId": "patch-space-kb-gap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSpaceKBGapInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeGap"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update status, resolved target URI, or pinned answer for a k-anonymized knowledge gap",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/kb/governance": {
       "get": {
         "operationId": "list-space-kb-governance",
@@ -48891,6 +49767,55 @@
           }
         },
         "summary": "List enterprise KB document governance records filtered by lifecycle_status, review_state, owner_id, or tag",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/health": {
+      "get": {
+        "operationId": "get-space-kb-health",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceKBHealth"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get aggregated knowledge base health metrics, freshness rate, and ACL-filtered attention documents",
         "tags": [
           "KB"
         ]

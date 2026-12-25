@@ -57,7 +57,7 @@ var forbiddenCoreL3Tables = []string{
 	"external_db_connectors",
 	// agentrooms (1)
 	"agent_profiles",
-	// kb (11)
+	// kb (12)
 	"space_folders",
 	"space_files",
 	"space_file_versions",
@@ -69,6 +69,7 @@ var forbiddenCoreL3Tables = []string{
 	"kb_acl_entries",
 	"space_file_fts",
 	"kb_knowledge_gaps",
+	"kb_proposals",
 	// channels (1)
 	"im_channels",
 	// conversations (6)

@@ -337,17 +337,18 @@ export function SpacesFilePreview({
     ? mapRefineryStatusToIconStatus(effectiveRefineryStatus)
     : null;
   const showDiagnosticBar =
-    refineryEnabled &&
     !isGitBlob &&
-    (viewTab === "parsed" ||
-      viewTab === "chunks" ||
-      Boolean(refinedData?.refinery_error) ||
-      Boolean(refinedData?.refinery_warnings.length) ||
-      Boolean(refinedData?.needs_ocr) ||
-      effectiveRefineryStatus === "partial" ||
-      effectiveRefineryStatus === "failed" ||
-      effectiveRefineryStatus === "parsing" ||
-      effectiveRefineryStatus === "queued");
+    ((refineryEnabled &&
+      (viewTab === "parsed" ||
+        viewTab === "chunks" ||
+        Boolean(refinedData?.refinery_error) ||
+        Boolean(refinedData?.refinery_warnings.length) ||
+        Boolean(refinedData?.needs_ocr) ||
+        effectiveRefineryStatus === "partial" ||
+        effectiveRefineryStatus === "failed" ||
+        effectiveRefineryStatus === "parsing" ||
+        effectiveRefineryStatus === "queued")) ||
+      (ragChunksEnabled && (viewTab === "chunks" || !refineryEnabled)));
 
   const activeConflict = conflictState && conflictState.path === relPath ? conflictState : null;
 

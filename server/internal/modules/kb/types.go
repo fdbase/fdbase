@@ -147,6 +147,8 @@ var (
 	ErrGovernanceConflict   = errors.New("kb: invalid governance state transition")
 	ErrTermNotFound         = errors.New("kb: taxonomy term not found")
 	ErrPolicyNotFound       = errors.New("kb: acl policy not found")
+	ErrFolderNotFound       = errors.New("kb: folder not found")
+	ErrGapNotFound          = errors.New("kb: knowledge gap not found")
 	ErrApprovalsUnavailable = errors.New("kb: HITL approvals service unavailable")
 )
 
