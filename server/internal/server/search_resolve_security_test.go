@@ -356,8 +356,18 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "OPP-2026-014") {
 		t.Fatalf("table CSV export failed: %d %s", rec.Code, rec.Body.String())
 	}
-	importBody, _ := json.Marshal(map[string]string{
+	// Table CSV Import touching approval_lock_fields MUST be intercepted with HTTP 202 APPROVAL_REQUIRED (P0-2).
+	lockedImportBody, _ := json.Marshal(map[string]string{
 		"csv": "fld_deal_id,fld_deal_name,fld_account_name,fld_stage,fld_deal_value_usd,fld_discount_pct,fld_win_probability_pct\nOPP-2026-099,CSV Deal,CSV Corp,lead,15000,5,30\n",
+	})
+	rec = doReq(http.MethodPost, "/api/v1/tables/"+sampleRes.TableID+"/import/csv", ownerCookie, string(lockedImportBody))
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"APPROVAL_REQUIRED"`) {
+		t.Fatalf("expected 202 APPROVAL_REQUIRED when CSV import touches locked fields, got: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Table CSV Import touching only unlocked fields succeeds with 201 Created.
+	importBody, _ := json.Marshal(map[string]string{
+		"csv": "fld_deal_id,fld_deal_name,fld_account_name,fld_stage,fld_win_probability_pct\nOPP-2026-099,CSV Deal,CSV Corp,lead,30\n",
 	})
 	rec = doReq(http.MethodPost, "/api/v1/tables/"+sampleRes.TableID+"/import/csv", ownerCookie, string(importBody))
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"inserted":1`) {

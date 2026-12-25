@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type Dispatch,
+  type MutableRefObject,
   type SetStateAction,
 } from "react";
 
@@ -11,6 +12,7 @@ import { openLeaderEventStream, type LeaderStreamState } from "@/lib/sse-leader"
 import type { TableRecord } from "@/types";
 import {
   applyRealtimeCellPatch,
+  computeRealtimeReconnectDelay,
   detectOptimisticCellConflict,
   mergePresenceList,
   PRESENCE_TTL_MS,
@@ -25,6 +27,8 @@ export interface UseTableRealtimeSyncArgs {
   tableId: string;
   currentUserId?: string;
   enabled?: boolean;
+  records?: ReadonlyArray<TableRecord>;
+  recordVersionsRef?: MutableRefObject<Map<string, number>>;
   setRecords: Dispatch<SetStateAction<TableRecord[]>>;
   onNeedsViewportRefresh?: () => void;
 }
@@ -35,7 +39,9 @@ export interface TableRealtimeSyncState {
   peers: TableCollaboratorPresence[];
   conflict: OptimisticCellConflict | null;
   reportActiveDraft: (draft: ActiveCellDraft | null) => void;
-  reportFocusedCell: (cell: { recordId: string; fieldKey: string } | null) => void;
+  reportFocusedCell: (
+    cell: { recordId: string; fieldKey: string; editing?: boolean } | null,
+  ) => void;
   resolveConflict: (strategy: "keep_local" | "accept_remote") => OptimisticCellConflict | null;
 }
 
@@ -66,16 +72,23 @@ export function useTableRealtimeSync({
   tableId,
   currentUserId,
   enabled = true,
+  records,
+  recordVersionsRef,
   setRecords,
   onNeedsViewportRefresh,
 }: UseTableRealtimeSyncArgs): TableRealtimeSyncState {
   const [scoped, setScoped] = useState<ScopedRealtimeState>(EMPTY_SCOPED_STATE);
+  const [reconnectEpoch, setReconnectEpoch] = useState(0);
 
   const activeState = scoped.tableId === tableId ? scoped : EMPTY_SCOPED_STATE;
   const { connectionState, tableRev, peers, conflict } = activeState;
 
   const tableRevRef = useRef<{ tableId: string; rev: number }>({ tableId: "", rev: 0 });
   const activeDraftRef = useRef<ActiveCellDraft | null>(null);
+  const recordsRef = useRef<ReadonlyArray<TableRecord>>(records ?? []);
+  useEffect(() => {
+    recordsRef.current = records ?? [];
+  }, [records]);
   const refreshCbRef = useRef(onNeedsViewportRefresh);
   useEffect(() => {
     refreshCbRef.current = onNeedsViewportRefresh;
@@ -86,16 +99,27 @@ export function useTableRealtimeSync({
   }, []);
 
   const reportFocusedCell = useCallback(
-    (cell: { recordId: string; fieldKey: string } | null) => {
+    (cell: { recordId: string; fieldKey: string; editing?: boolean } | null) => {
       if (!tableId || connectionState !== "open" || typeof fetch !== "function") return;
       void fetch(`/api/v1/tables/${encodeURIComponent(tableId)}/presence`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          record_id: cell?.recordId ?? null,
-          field_key: cell?.fieldKey ?? null,
-        }),
+        body: JSON.stringify(
+          cell
+            ? {
+                record_id: cell.recordId,
+                field_key: cell.fieldKey,
+                editing: Boolean(cell.editing),
+                leaving: false,
+              }
+            : {
+                record_id: "",
+                field_key: "",
+                editing: false,
+                leaving: true,
+              },
+        ),
       }).catch(() => {});
     },
     [connectionState, tableId],
@@ -107,23 +131,30 @@ export function useTableRealtimeSync({
       setScoped((prev) => (prev.tableId === tableId ? { ...prev, conflict: null } : prev));
       if (!current) return null;
       if (strategy === "accept_remote") {
-        setRecords((prev) =>
-          prev.map((rec) =>
-            rec.id === current.recordId
-              ? {
-                  ...rec,
-                  data: { ...rec.data, [current.fieldKey]: current.remoteValue },
-                  ...(typeof current.remoteVersion === "number"
-                    ? { data_version: current.remoteVersion }
-                    : {}),
-                }
-              : rec,
-          ),
-        );
+        if (typeof current.remoteVersion === "number") {
+          recordVersionsRef?.current.set(current.recordId, current.remoteVersion);
+        }
+        if (current.remoteValue !== undefined) {
+          setRecords((prev) =>
+            prev.map((rec) =>
+              rec.id === current.recordId
+                ? {
+                    ...rec,
+                    data: { ...rec.data, [current.fieldKey]: current.remoteValue },
+                    ...(typeof current.remoteVersion === "number"
+                      ? { data_version: current.remoteVersion }
+                      : {}),
+                  }
+                : rec,
+            ),
+          );
+        } else {
+          refreshCbRef.current?.();
+        }
       }
       return current;
     },
-    [conflict, setRecords, tableId],
+    [conflict, recordVersionsRef, setRecords, tableId],
   );
 
   // Periodic presence TTL eviction
@@ -149,7 +180,9 @@ export function useTableRealtimeSync({
   }, [currentUserId, peers.length, tableId]);
 
   useEffect(() => {
-    tableRevRef.current = { tableId, rev: 0 };
+    if (tableRevRef.current.tableId !== tableId) {
+      tableRevRef.current = { tableId, rev: 0 };
+    }
 
     if (
       !enabled ||
@@ -165,6 +198,7 @@ export function useTableRealtimeSync({
 
     let consecutiveErrors = 0;
     let stopStream: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const patchScoped = (updater: (prev: ScopedRealtimeState) => ScopedRealtimeState) => {
       setScoped((prev) => {
@@ -173,13 +207,36 @@ export function useTableRealtimeSync({
       });
     };
 
+    const scheduleBackoffRestart = () => {
+      if (retryTimer !== null) return;
+      const delay = computeRealtimeReconnectDelay(consecutiveErrors, 1500, 30_000);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        setReconnectEpoch((n) => n + 1);
+      }, delay);
+    };
+
+    const handleOnlineOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      if (consecutiveErrors > 0) {
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        setReconnectEpoch((n) => n + 1);
+      }
+    };
+    window.addEventListener("online", handleOnlineOrVisible);
+    document.addEventListener("visibilitychange", handleOnlineOrVisible);
+
     stopStream = openLeaderEventStream({
       channelKey: `tables:${tableId}`,
       url: `/api/v1/tables/${encodeURIComponent(tableId)}/realtime`,
+      initialSeq: tableRevRef.current.tableId === tableId ? tableRevRef.current.rev : 0,
       getUrl: (lastSeq) =>
         `/api/v1/tables/${encodeURIComponent(tableId)}/realtime${lastSeq > 0 ? `?since=${lastSeq}` : ""}`,
       events: ["cell_patch", "record_upsert", "record_delete", "batch_invalidation", "presence"],
-      reconnectBaseDelayMs: 3000,
+      reconnectBaseDelayMs: 1500,
       onStateChange: (state) => {
         if (state === "open") {
           consecutiveErrors = 0;
@@ -190,11 +247,15 @@ export function useTableRealtimeSync({
           patchScoped((prev) => ({ ...prev, connectionState: state }));
         }
       },
+      onReconnect: () => {
+        refreshCbRef.current?.();
+      },
       onError: () => {
         consecutiveErrors += 1;
-        if (consecutiveErrors >= 2) {
+        if (consecutiveErrors >= 6) {
           stopStream?.();
-          patchScoped((prev) => ({ ...prev, connectionState: "offline" }));
+          patchScoped((prev) => ({ ...prev, connectionState: "reconnecting" }));
+          scheduleBackoffRestart();
         }
       },
       onEvent: (eventType, rawData) => {
@@ -229,29 +290,35 @@ export function useTableRealtimeSync({
         }
 
         const currentRev = tableRevRef.current.tableId === tableId ? tableRevRef.current.rev : 0;
-        let needsRefresh = false;
-        let updatedRev = currentRev;
+        const preview = applyRealtimeCellPatch(recordsRef.current, patch, tableId, currentRev);
+
+        if (patch.record_id && typeof patch.data_version === "number") {
+          recordVersionsRef?.current.set(patch.record_id, patch.data_version);
+        }
+
+        if (preview.nextRev !== currentRev) {
+          tableRevRef.current = { tableId, rev: preview.nextRev };
+          patchScoped((prev) => ({ ...prev, tableRev: preview.nextRev }));
+        }
+
         setRecords((prev) => {
           const result = applyRealtimeCellPatch(prev, patch, tableId, currentRev);
-          updatedRev = result.nextRev;
-          needsRefresh = result.needsViewportRefresh;
           return result.changed ? result.records : prev;
         });
 
-        if (updatedRev !== currentRev) {
-          tableRevRef.current = { tableId, rev: updatedRev };
-          patchScoped((prev) => ({ ...prev, tableRev: updatedRev }));
-        }
-        if (needsRefresh) {
+        if (preview.needsViewportRefresh) {
           refreshCbRef.current?.();
         }
       },
     });
 
     return () => {
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      window.removeEventListener("online", handleOnlineOrVisible);
+      document.removeEventListener("visibilitychange", handleOnlineOrVisible);
       stopStream?.();
     };
-  }, [currentUserId, enabled, setRecords, tableId]);
+  }, [currentUserId, enabled, reconnectEpoch, recordVersionsRef, setRecords, tableId]);
 
   return {
     connectionState,

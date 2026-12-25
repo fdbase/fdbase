@@ -763,6 +763,7 @@ export function TableFieldEditor({
   if (isUserField(field)) {
     return (
       <UserFieldEditor
+        spaceSlug={spaceSlug}
         field={field}
         value={value}
         disabled={disabled}

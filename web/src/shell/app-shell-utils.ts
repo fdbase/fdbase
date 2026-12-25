@@ -83,6 +83,35 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
   return Boolean(el.isContentEditable) || Boolean(el.closest?.('[contenteditable="true"]'));
 }
 
+export function parsePublicFormTokenFromLocation(pathname?: string, hash?: string): string | null {
+  const rawPath =
+    typeof pathname === "string"
+      ? pathname
+      : typeof window !== "undefined"
+        ? window.location.pathname
+        : "";
+  const rawHash =
+    typeof hash === "string" ? hash : typeof window !== "undefined" ? window.location.hash : "";
+
+  const pathMatch = /^\/f\/([^/?#]+)/.exec(rawPath.trim());
+  if (pathMatch?.[1]) {
+    try {
+      return decodeURIComponent(pathMatch[1]).trim() || null;
+    } catch {
+      return pathMatch[1].trim() || null;
+    }
+  }
+  const hashMatch = /^#\/?f\/([^/?#]+)/.exec(rawHash.trim());
+  if (hashMatch?.[1]) {
+    try {
+      return decodeURIComponent(hashMatch[1]).trim() || null;
+    } catch {
+      return hashMatch[1].trim() || null;
+    }
+  }
+  return null;
+}
+
 export function readInitialHash(hash?: string): HashRoute {
   if (typeof hash === "string") return parseHashRoute(hash);
   if (typeof window === "undefined") return parseHashRoute("");

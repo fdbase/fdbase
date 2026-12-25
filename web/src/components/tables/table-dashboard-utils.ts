@@ -26,7 +26,11 @@ export interface DashboardBucketPoint {
   label: string;
   count: number;
   value: number;
-  sharePct: number;
+  /**
+   * Percentage share of total; `null` for non-additive metrics (`avg`, `min`, `max`)
+   * where part-to-whole percentages are mathematically meaningless.
+   */
+  sharePct: number | null;
 }
 
 export interface DashboardKpiItem {
@@ -171,11 +175,18 @@ export function buildDashboardBuckets(params: {
   }
 
   rawPoints.sort((a, b) => b.value - a.value || b.count - a.count);
-  const totalVal = rawPoints.reduce((acc, item) => acc + Math.max(0, item.value), 0);
+  const isAdditive = metric === "count" || metric === "sum";
+  const totalAbsVal = isAdditive
+    ? rawPoints.reduce((acc, item) => acc + Math.abs(item.value), 0)
+    : 0;
 
   return rawPoints.map((item) => ({
     ...item,
-    sharePct: totalVal > 0 ? Number(((Math.max(0, item.value) / totalVal) * 100).toFixed(1)) : 0,
+    sharePct: isAdditive
+      ? totalAbsVal > 0
+        ? Number(((Math.abs(item.value) / totalAbsVal) * 100).toFixed(1))
+        : 0
+      : null,
   }));
 }
 
@@ -248,7 +259,8 @@ export function serializeDashboardBucketsToCsv(
   const esc = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   const lines = [[esc(groupName), "Count", esc(metricLabel), "Share %"].join(",")];
   for (const b of buckets) {
-    lines.push([esc(b.label), String(b.count), String(b.value), `${b.sharePct}%`].join(","));
+    const shareCell = b.sharePct === null ? "" : `${b.sharePct}%`;
+    lines.push([esc(b.label), String(b.count), String(b.value), shareCell].join(","));
   }
   return `\ufeff${lines.join("\r\n")}`;
 }

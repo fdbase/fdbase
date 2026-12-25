@@ -202,4 +202,50 @@ func TestP3_HTTP_RealtimeSSE_CellPatch_PublicForms_And_AdminEndpoints(t *testing
 	if patchTblResp.StatusCode != http.StatusOK || !strings.Contains(string(patchTblRaw), `"readonly_view_enabled":true`) {
 		t.Fatalf("PATCH table readonly_view_enabled failed: %d %s", patchTblResp.StatusCode, string(patchTblRaw))
 	}
+
+	// 4. P0-1/P0-9 Regression: POST /presence MUST accept null record_id/field_key (frontend blur -> 200, never 422).
+	blurResp, blurRaw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/tables/"+tws.Table.ID+"/presence", map[string]any{
+		"record_id": nil,
+		"field_key": nil,
+	})
+	if blurResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST presence with null blur payload failed (422 regression): %d %s", blurResp.StatusCode, string(blurRaw))
+	}
+
+	// 5. P0-1 Regression: Member 409 conflict on Sensitive column MUST scrub CurrentValue & CurrentHash!
+	member := tk.CreateUser(t, "p01member", "p01member@test.local", "MemberPass!2026", "member")
+	tk.GrantSpaceAccess(t, sp.Slug, member.User.ID, "write")
+	memConfResp, memConfRaw := tk.AuthRequest(t, member, http.MethodPatch, "/api/v1/tables/"+tws.Table.ID+"/records/"+rec.ID+"/cells", map[string]any{
+		"cells":           map[string]any{"cost_secret": 1},
+		"base_field_hash": "forged_hash",
+	})
+	if memConfResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 CELL_CONFLICT for member on sensitive field, got %d %s", memConfResp.StatusCode, string(memConfRaw))
+	}
+	if strings.Contains(string(memConfRaw), "888") {
+		t.Fatalf("P0-1 REGRESSION: 409 CELL_CONFLICT leaked sensitive cost_secret plaintext 888: %s", string(memConfRaw))
+	}
+
+	// 6. P0-1 Regression: SSE ?since=999999 gap MUST immediately emit batch_invalidation hint!
+	sinceCtx, sinceCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer sinceCancel()
+	sinceReq, _ := http.NewRequestWithContext(sinceCtx, http.MethodGet, tk.BaseURL+"/api/v1/tables/"+tws.Table.ID+"/events?since=999999", nil)
+	sinceReq.AddCookie(tk.Owner.Cookie)
+	sinceResp, err := http.DefaultClient.Do(sinceReq)
+	if err != nil {
+		t.Fatalf("open SSE ?since=999999: %v", err)
+	}
+	defer sinceResp.Body.Close()
+	scSince := bufio.NewScanner(sinceResp.Body)
+	sawInv := false
+	for scSince.Scan() {
+		if strings.Contains(scSince.Text(), "event: batch_invalidation") {
+			sawInv = true
+			break
+		}
+	}
+	sinceCancel()
+	if !sawInv {
+		t.Fatalf("expected immediate event: batch_invalidation for out-of-range ?since=999999")
+	}
 }

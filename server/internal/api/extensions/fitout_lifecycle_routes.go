@@ -218,7 +218,7 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		// enforce fail-closed signature verification regardless of client require_signature=false.
 		effectiveRequireSig := h.mustRequireFitoutSignature(in.Body.RequireSignature)
 		var trustedKeys []ed25519.PublicKey
-		usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0
+		usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0 && (!h.AllowUnsignedFitout || effectiveRequireSig)
 		if usingServerTrustRoot {
 			trustedKeys = h.FitoutTrustedPublicKeys
 		} else {

@@ -1190,14 +1190,52 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 		t.Fatalf("commit batch failed: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Undo on a batch that mutated approval_lock_fields MUST be intercepted with HTTP 202 APPROVAL_REQUIRED (P0-2).
 	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/tables/"+installResp.TableID+"/batches/"+propResp.BatchID+"/undo", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://example.com")
 	req.AddCookie(ownerCookie)
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"APPROVAL_REQUIRED"`) {
+		t.Fatalf("expected 202 APPROVAL_REQUIRED undoing locked-field batch, got: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unlocked-field batch propose -> commit -> undo restores exact count with 200 OK.
+	unlockedProposeBody := `{"rows":[{"data":{"customer":"Nordic Solar Draft","product_sku":"NS-901","status":"draft"}}]}`
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/tables/"+installResp.TableID+"/batches/propose", strings.NewReader(unlockedProposeBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("propose unlocked batch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var unlockedPropResp struct {
+		BatchID string `json:"batch_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &unlockedPropResp)
+
+	unlockedCommitBody, _ := json.Marshal(map[string]string{"batch_id": unlockedPropResp.BatchID})
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/tables/"+installResp.TableID+"/batches/commit", bytes.NewReader(unlockedCommitBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"inserted":1`) {
+		t.Fatalf("commit unlocked batch failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/tables/"+installResp.TableID+"/batches/"+unlockedPropResp.BatchID+"/undo", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
-		t.Fatalf("undo batch failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("undo unlocked batch failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 7. L3 Approval returns 202 Accepted -> first decide 200 -> second decide 409 Conflict -> Impact summary

@@ -10,6 +10,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -303,5 +304,88 @@ func TestTablesAdapter_QueryTableRows_ExplicitScanLimitNoSilentTruncation_PG17(t
 	cancel()
 	if _, err := exactAdapter.QueryTableRows(canceledCtx, sp.ID, "items", ontology.TableQueryRequest{SpaceSlug: sp.Slug}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestTablesAdapter_UpsertTableRow_PropagatesPrincipalOSPAndPSP_PG17(t *testing.T) {
+	ctx := context.Background()
+	tk := testkernel.NewTestKernel(t)
+	if err := tables.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("tables.Migrate: %v", err)
+	}
+
+	sp := tk.CreateSpace(t, "psp-adp-"+uuid.NewString()[:6], "PSP Adapter Space")
+	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
+	tblStore.SetGovernanceProvider(contracts.TableGovernanceProviderFunc(
+		func(_ context.Context, spaceID, tableSlug string) (*contracts.TableGovernancePolicy, error) {
+			if spaceID == sp.ID && tableSlug == "deals" {
+				return &contracts.TableGovernancePolicy{
+					SpaceID:   spaceID,
+					TableSlug: tableSlug,
+					RowFilter: `object.region == principal.attrs.region || principal.role == 'owner'`,
+					PropertyMasks: []extsdk.PropertyMaskDef{
+						{Property: "cost_usd", AllowWhen: `principal.role == 'owner'`, MaskValue: "***"},
+						{Property: "margin_pct", AllowWhen: `principal.role == 'owner'`, MaskValue: nil},
+					},
+				}, nil
+			}
+			return nil, nil
+		},
+	))
+
+	tws, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
+		OrgID:   tk.Org.ID,
+		SpaceID: sp.ID,
+		Slug:    "deals",
+		Name:    "Deals",
+		Fields: []tables.AddFieldInput{
+			{FieldKey: "title", Name: "Title", Type: tables.FieldTypeText},
+			{FieldKey: "region", Name: "Region", Type: tables.FieldTypeText},
+			{FieldKey: "cost_usd", Name: "Cost USD", Type: tables.FieldTypeNumber},
+			{FieldKey: "margin_pct", Name: "Margin Pct", Type: tables.FieldTypeNumber},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateTable: %v", err)
+	}
+
+	ownerCtx := tables.WithPrincipal(ctx, extsdk.Principal{UserID: tk.Owner.User.ID, OrgID: tk.Org.ID, Role: extsdk.RoleOwner})
+	apacRec, err := tblStore.UpsertRecord(ownerCtx, tws.Table.ID, tables.Actor{Type: tables.ActorUser, ID: tk.Owner.User.ID}, tables.UpsertRecordInput{
+		Data: map[string]any{"title": "APAC-1", "region": "APAC", "cost_usd": 500.0, "margin_pct": 0.4},
+	})
+	if err != nil {
+		t.Fatalf("seed apac: %v", err)
+	}
+	euRec, err := tblStore.UpsertRecord(ownerCtx, tws.Table.ID, tables.Actor{Type: tables.ActorUser, ID: tk.Owner.User.ID}, tables.UpsertRecordInput{
+		Data: map[string]any{"title": "EU-1", "region": "EU", "cost_usd": 900.0, "margin_pct": 0.8},
+	})
+	if err != nil {
+		t.Fatalf("seed eu: %v", err)
+	}
+
+	adapter := &ontologywire.TablesAdapter{Store: tblStore}
+	apacUser := tk.CreateUser(t, "apacmember", "apacmember@test.local", "MemberPass!2026", "member")
+	apacActor := extsdk.Principal{
+		UserID: apacUser.User.ID,
+		OrgID:  tk.Org.ID,
+		Role:   extsdk.RoleMember,
+		Attrs:  map[string]any{"region": "APAC"},
+	}
+
+	// 1. UpsertTableRow by APAC member on EU row MUST be denied by OSP (ErrNotFound).
+	if _, err := adapter.UpsertTableRow(ctx, sp.ID, "deals", apacActor, euRec.ID, map[string]any{"title": "Hijacked"}); !errors.Is(err, ontology.ErrNotFound) {
+		t.Fatalf("UpsertTableRow OSP bypass: expected ErrNotFound for EU row, got %v", err)
+	}
+
+	// 2. UpsertTableRow by APAC member on APAC row MUST enforce PSP masking on returned properties!
+	updated, err := adapter.UpsertTableRow(ctx, sp.ID, "deals", apacActor, apacRec.ID, map[string]any{"title": "APAC-Updated"})
+	if err != nil {
+		t.Fatalf("UpsertTableRow(apac): %v", err)
+	}
+	if updated.Properties["cost_usd"] != "***" {
+		t.Fatalf("UpsertTableRow leaked PSP masked cost_usd: %+v", updated.Properties)
+	}
+	if _, leaked := updated.Properties["margin_pct"]; leaked {
+		t.Fatalf("UpsertTableRow leaked PSP stripped margin_pct: %+v", updated.Properties)
 	}
 }

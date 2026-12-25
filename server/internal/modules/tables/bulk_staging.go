@@ -55,8 +55,39 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 	if err != nil {
 		return BulkRecordsResult{}, err
 	}
+	pol, principal, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return BulkRecordsResult{}, err
+	}
 
-	// Enforce approval_lock_fields / HITL rules before bulk updates.
+	// Enforce OSP rowFilter across all targeted existing records before staging or mutating.
+	var visibleOSPSet map[string]struct{}
+	if pol != nil && strings.TrimSpace(pol.RowFilter) != "" {
+		targetIDs := make([]string, 0, len(in.RecordIDs)+len(in.ValuesList))
+		for _, rid := range in.RecordIDs {
+			if id := strings.TrimSpace(rid); id != "" {
+				targetIDs = append(targetIDs, id)
+			}
+		}
+		for _, item := range in.ValuesList {
+			if id := strings.TrimSpace(item.RecordID); id != "" {
+				targetIDs = append(targetIDs, id)
+			}
+		}
+		visibleOSPSet, err = s.filterRecordIDsByOSP(ctx, schema, pol, targetIDs)
+		if err != nil {
+			return BulkRecordsResult{}, err
+		}
+		if action == "update" {
+			for _, id := range targetIDs {
+				if _, ok := visibleOSPSet[id]; !ok {
+					return BulkRecordsResult{}, fmt.Errorf("%w: record %s", ErrNotFound, id)
+				}
+			}
+		}
+	}
+
+	// Enforce approval_lock_fields / HITL rules before bulk updates or deletes.
 	if action == "update" {
 		var stagedRows []BatchRowInput
 		if len(in.ValuesList) > 0 {
@@ -78,6 +109,23 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			}
 		}
 		if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, stagedRows); err != nil {
+			return BulkRecordsResult{}, err
+		}
+	} else if action == "delete" {
+		deleteIDs := make([]string, 0, len(in.RecordIDs))
+		for _, rid := range in.RecordIDs {
+			rid = strings.TrimSpace(rid)
+			if rid == "" {
+				continue
+			}
+			if visibleOSPSet != nil {
+				if _, ok := visibleOSPSet[rid]; !ok {
+					continue
+				}
+			}
+			deleteIDs = append(deleteIDs, rid)
+		}
+		if err := s.checkAndStageDeleteApprovalIfRequired(ctx, schema, actor, deleteIDs); err != nil {
 			return BulkRecordsResult{}, err
 		}
 	}
@@ -175,6 +223,11 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			if rid == "" {
 				continue
 			}
+			if visibleOSPSet != nil {
+				if _, ok := visibleOSPSet[rid]; !ok {
+					continue
+				}
+			}
 			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
 			if errors.Is(err, ErrNotFound) {
 				continue
@@ -238,6 +291,11 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			rid = strings.TrimSpace(rid)
 			if rid == "" {
 				continue
+			}
+			if visibleOSPSet != nil {
+				if _, ok := visibleOSPSet[rid]; !ok {
+					continue
+				}
 			}
 			existing, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rid, false)
 			if errors.Is(err, ErrNotFound) {
@@ -324,6 +382,7 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 	for _, delRec := range deletedRecs {
 		s.publishRecordDeletedEvent(ctx, schema.Table, delRec, actor, batchID)
 	}
+	res.Records = applyGovernancePSPToRecords(pol, principal, res.Records)
 	return res, nil
 }
 
@@ -486,9 +545,10 @@ func (s *Store) ListStagedBatches(ctx context.Context, tableID string) ([]Staged
 		       rows_json, proposal_json, created_by::text, created_at, expires_at
 		FROM table_staged_batches
 		WHERE table_id = $1::uuid AND expires_at >= now()
+		  AND extract_mode <> $2
 		ORDER BY created_at DESC, id DESC
 		LIMIT 50
-	`, tableID)
+	`, tableID, extractModeApprovalCommittedWritebck)
 	if err != nil {
 		return nil, mapPGError(err)
 	}
@@ -540,7 +600,8 @@ func (s *Store) GetStagedBatch(ctx context.Context, tableID, batchID string) (St
 		       rows_json, proposal_json, created_by::text, created_at, expires_at
 		FROM table_staged_batches
 		WHERE id = $1::uuid AND table_id = $2::uuid AND expires_at >= now()
-	`, batchID, tableID).Scan(
+		  AND extract_mode <> $3
+	`, batchID, tableID, extractModeApprovalCommittedWritebck).Scan(
 		&rec.ID, &rec.TableID, &rec.SpaceID, &rec.SummaryText, &rec.ExtractMode,
 		&rowsRaw, &propRaw, &createdBy, &rec.CreatedAt, &rec.ExpiresAt,
 	)

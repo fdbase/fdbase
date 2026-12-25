@@ -397,22 +397,17 @@ func (s *Store) loadLookupValuesHybrid(
 				}
 			}
 			linkRows.Close()
+			if err := linkRows.Err(); err != nil {
+				return nil, err
+			}
 			if len(toIDs) == 0 {
 				continue
 			}
 
-			targetRecs, err := s.driverFor(targetSchema.Table).QueryRecords(ctx, targetSchema, QueryRecordsInput{
-				RecordIDs:        toIDs,
-				Limit:            len(toIDs),
-				CanViewSensitive: true,
-				SkipTotal:        true,
-			})
+			// Load all linked Tier-2 target records in unbounded chunks (never clamped by MaxQueryLimit=500).
+			byToID, err := s.loadPhysicalRecordsByIDs(ctx, targetSchema, toIDs)
 			if err != nil {
 				return nil, err
-			}
-			byToID := make(map[string]Record, len(targetRecs.Items))
-			for _, tr := range targetRecs.Items {
-				byToID[tr.ID] = tr
 			}
 			for _, p := range pairs {
 				tr, ok := byToID[p.toID]
@@ -471,4 +466,40 @@ func (s *Store) loadLookupValuesHybrid(
 		}
 	}
 	return result, nil
+}
+
+// loadPhysicalRecordsByIDs fetches all active records by UUID from a Tier-2 physical table in
+// recalcStreamBatchSize (1,000) chunks without being truncated by QueryRecords's MaxQueryLimit (500).
+func (s *Store) loadPhysicalRecordsByIDs(ctx context.Context, schema TableWithSchema, recordIDs []string) (map[string]Record, error) {
+	physName, err := PhysicalTableName(schema.Table.ID)
+	if err != nil {
+		return nil, err
+	}
+	selCols, physFields := physicalSelectList(schema.Fields)
+	byID := make(map[string]Record, len(recordIDs))
+	for start := 0; start < len(recordIDs); start += recalcStreamBatchSize {
+		end := start + recalcStreamBatchSize
+		if end > len(recordIDs) {
+			end = len(recordIDs)
+		}
+		rows, err := s.pooled.Query(ctx, fmt.Sprintf(
+			`SELECT %s FROM %s WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL`, selCols, physName,
+		), recordIDs[start:end])
+		if err != nil {
+			return nil, mapPGError(err)
+		}
+		for rows.Next() {
+			rec, scanErr := scanPhysicalRecord(rows, schema, physFields)
+			if scanErr != nil {
+				rows.Close()
+				return nil, scanErr
+			}
+			byID[rec.ID] = rec
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return byID, nil
 }

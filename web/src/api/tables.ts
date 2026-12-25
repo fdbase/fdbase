@@ -153,6 +153,28 @@ export const tablesApi = {
     return (data.record ?? data) as TableRecord;
   },
 
+  async patchTableRecordCells(
+    tableId: string,
+    recordId: string,
+    input: {
+      cells: Record<string, unknown>;
+      expected_data_version?: number;
+      base_field_hash?: string;
+      base_field_hashes?: Record<string, string>;
+      batch_id?: string;
+      skip_recalc?: boolean;
+    },
+  ): Promise<TableRecord> {
+    const data = await requestJSON<{ record?: TableRecord } & Partial<TableRecord>>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/cells`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    );
+    return (data.record ?? data) as TableRecord;
+  },
+
   proposeTableBatch(
     tableId: string,
     input: { operations: BatchOperation[]; summary?: string },

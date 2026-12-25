@@ -1,6 +1,7 @@
 import { BarChart3, Download, Filter, PieChart, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard, ToneCardContent, ToneCardHeader, ToneCardTitle } from "@/components/ui/card";
@@ -11,12 +12,14 @@ import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
+import { isAbortError } from "@/api";
 import {
   apiData,
   type TableAggregateResponse,
   type TableColumnSummary,
   type TableQueryFilter,
 } from "@/lib/api-data";
+import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { DashboardChartKind, DashboardMetricFn, DashboardViewConfig } from "@/lib/tables-ux";
 import type { TableField, TableRecord } from "@/types";
@@ -72,17 +75,19 @@ function DashboardSvgBarChart({
 }) {
   const shown = buckets.slice(0, 12);
   const width = 560;
-  const height = 220;
+  const height = 240;
   const padLeft = 28;
   const padRight = 20;
   const padTop = 26;
-  const padBottom = 38;
+  const padBottom = 42;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
-  const maxVal = Math.max(...shown.map((b) => Math.max(0, b.value)), 1);
+  const maxVal = Math.max(...shown.map((b) => b.value), 0);
+  const minVal = Math.min(...shown.map((b) => b.value), 0);
+  const range = Math.max(maxVal - minVal, 1);
+  const zeroY = padTop + (maxVal / range) * plotH;
   const step = plotW / Math.max(shown.length, 1);
   const barW = Math.max(16, Math.min(48, step * 0.58));
-  const baselineY = padTop + plotH;
 
   return (
     <svg
@@ -92,28 +97,39 @@ function DashboardSvgBarChart({
       className="h-auto w-full overflow-visible"
     >
       <title>{title}</title>
-      {[0, 0.5, 1].map((ratio) => {
-        const y = padTop + plotH * (1 - ratio);
-        return (
-          <line
-            key={ratio}
-            x1={padLeft}
-            y1={y}
-            x2={width - padRight}
-            y2={y}
-            stroke="var(--tone-border)"
-            strokeWidth={1}
-            strokeDasharray={ratio === 0 ? undefined : "3 3"}
-          />
-        );
-      })}
+      {[padTop, padTop + plotH * 0.5, padTop + plotH].map((y, idx) => (
+        <line
+          key={idx}
+          x1={padLeft}
+          y1={y}
+          x2={width - padRight}
+          y2={y}
+          stroke="var(--tone-border)"
+          strokeWidth={1}
+          strokeDasharray="3 3"
+        />
+      ))}
+      <line
+        x1={padLeft}
+        y1={zeroY}
+        x2={width - padRight}
+        y2={zeroY}
+        stroke="var(--tone-border-strong)"
+        strokeWidth={1.25}
+      />
       {shown.map((pt, idx) => {
-        const barH = Math.max(3, (Math.max(0, pt.value) / maxVal) * plotH);
+        const isNeg = pt.value < 0;
+        const barH = Math.max(3, (Math.abs(pt.value) / range) * plotH);
         const cx = padLeft + step * idx + step / 2;
         const x = cx - barW / 2;
-        const y = baselineY - barH;
-        const fill = CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length];
+        const y = isNeg ? zeroY : zeroY - barH;
+        const fill = isNeg
+          ? "var(--tone-danger-solid)"
+          : CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length];
         const shortLabel = pt.label.length > 10 ? `${pt.label.slice(0, 9)}…` : pt.label;
+        const valueLabelY = isNeg
+          ? Math.min(padTop + plotH + 13, y + barH + 13)
+          : Math.max(14, y - 6);
         return (
           <g
             key={`${pt.rawKey}-${idx}`}
@@ -123,16 +139,16 @@ function DashboardSvgBarChart({
             <rect x={x} y={y} width={barW} height={barH} rx={4} fill={fill} />
             <text
               x={cx}
-              y={Math.max(14, y - 6)}
+              y={valueLabelY}
               textAnchor="middle"
               fontSize={12}
-              fill="var(--tone-ink-secondary)"
+              fill={isNeg ? "var(--tone-danger-ink)" : "var(--tone-ink-secondary)"}
             >
               {formatCompactNum(pt.value)}
             </text>
             <text
               x={cx}
-              y={height - 12}
+              y={height - 10}
               textAnchor="middle"
               fontSize={12}
               fill="var(--tone-ink-muted)"
@@ -149,93 +165,107 @@ function DashboardSvgBarChart({
 function DashboardSvgDonutChart({
   buckets,
   title,
+  shareUnsupportedHint,
   onSelectBucket,
 }: {
   buckets: ReadonlyArray<DashboardBucketPoint>;
   title: string;
+  shareUnsupportedHint?: string;
   onSelectBucket?: (bucket: DashboardBucketPoint) => void;
 }) {
   const shown = buckets.slice(0, 8);
-  const total = shown.reduce((sum, b) => sum + Math.max(0, b.value), 0) || 1;
+  const hasNonShare = shown.some((b) => b.sharePct === null || b.value < 0);
+  const total = shown.reduce((sum, b) => sum + Math.abs(b.value), 0) || 1;
   const radius = 64;
   const circumference = 2 * Math.PI * radius;
   const segments = shown.reduce<
     Array<{ bucket: DashboardBucketPoint; dash: number; offset: number; color: string }>
   >((acc, bucket, idx) => {
     const prevSum = acc.reduce((s, item) => s + item.dash, 0);
-    const dash = (Math.max(0, bucket.value) / total) * circumference;
+    const dash = (Math.abs(bucket.value) / total) * circumference;
     acc.push({
       bucket,
       dash,
       offset: -prevSum,
-      color: CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length]!,
+      color:
+        bucket.value < 0
+          ? "var(--tone-danger-solid)"
+          : CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length]!,
     });
     return acc;
   }, []);
 
   return (
-    <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:justify-around">
-      <svg role="img" aria-label={title} viewBox="0 0 180 180" className="h-44 w-44 shrink-0">
-        <title>{title}</title>
-        <circle
-          cx={90}
-          cy={90}
-          r={radius}
-          fill="none"
-          stroke="var(--tone-bg-muted)"
-          strokeWidth={22}
-        />
-        {segments.map((seg) => (
+    <div className="space-y-3">
+      {hasNonShare && shareUnsupportedHint && (
+        <ToneAlert tone="info">{shareUnsupportedHint}</ToneAlert>
+      )}
+      <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:justify-around">
+        <svg role="img" aria-label={title} viewBox="0 0 180 180" className="h-44 w-44 shrink-0">
+          <title>{title}</title>
           <circle
-            key={seg.bucket.rawKey || seg.bucket.label}
             cx={90}
             cy={90}
             r={radius}
             fill="none"
-            stroke={seg.color}
+            stroke="var(--tone-bg-muted)"
             strokeWidth={22}
-            strokeDasharray={`${seg.dash} ${circumference}`}
-            strokeDashoffset={seg.offset}
-            transform="rotate(-90 90 90)"
-            onClick={() => onSelectBucket?.(seg.bucket)}
-            className={onSelectBucket ? "cursor-pointer" : undefined}
           />
-        ))}
-        <text
-          x={90}
-          y={95}
-          textAnchor="middle"
-          fontSize={16}
-          fontWeight={600}
-          fill="var(--tone-ink)"
-        >
-          {formatCompactNum(total)}
-        </text>
-      </svg>
-
-      <div className="min-w-0 flex-1 space-y-1.5">
-        {segments.map((seg) => (
-          <button
-            key={seg.bucket.rawKey || seg.bucket.label}
-            type="button"
-            onClick={() => onSelectBucket?.(seg.bucket)}
-            className="tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+          {segments.map((seg) => (
+            <circle
+              key={seg.bucket.rawKey || seg.bucket.label}
+              cx={90}
+              cy={90}
+              r={radius}
+              fill="none"
+              stroke={seg.color}
+              strokeWidth={22}
+              strokeDasharray={`${seg.dash} ${circumference}`}
+              strokeDashoffset={seg.offset}
+              transform="rotate(-90 90 90)"
+              onClick={() => onSelectBucket?.(seg.bucket)}
+              className={onSelectBucket ? "cursor-pointer" : undefined}
+            />
+          ))}
+          <text
+            x={90}
+            y={95}
+            textAnchor="middle"
+            fontSize={16}
+            fontWeight={600}
+            fill="var(--tone-ink)"
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                aria-hidden="true"
-                style={{ backgroundColor: seg.color }}
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-              />
-              <span className="truncate font-medium text-[var(--tone-ink)]">
-                {seg.bucket.label}
+            {hasNonShare ? `${shown.length}` : formatCompactNum(total)}
+          </text>
+        </svg>
+
+        <div className="min-w-0 flex-1 space-y-1.5">
+          {segments.map((seg) => (
+            <button
+              key={seg.bucket.rawKey || seg.bucket.label}
+              type="button"
+              onClick={() => onSelectBucket?.(seg.bucket)}
+              className="tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: seg.color }}
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                />
+                <span className="truncate font-medium text-[var(--tone-ink)]">
+                  {seg.bucket.label}
+                </span>
               </span>
-            </span>
-            <span className="tone-tabular shrink-0 text-[var(--tone-ink-muted)]">
-              {formatCompactNum(seg.bucket.value)} ({seg.bucket.sharePct}%)
-            </span>
-          </button>
-        ))}
+              <span className="tone-tabular shrink-0 text-[var(--tone-ink-muted)]">
+                {formatCompactNum(seg.bucket.value)}
+                {seg.bucket.sharePct !== null && seg.bucket.value >= 0
+                  ? ` (${seg.bucket.sharePct}%)`
+                  : ""}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -255,8 +285,13 @@ export function TablesDashboardView({
   onDrillDownBucket,
 }: TablesDashboardViewProps) {
   const { locale, toneLocale, t } = useI18n();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
   const [localChartKind, setLocalChartKind] = useState<DashboardChartKind>("bar");
   const [aggData, setAggData] = useState<TableAggregateResponse | null>(null);
+  const [aggError, setAggError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -296,10 +331,15 @@ export function TablesDashboardView({
         { signal: controller.signal },
       )
       .then((res) => {
-        if (active) setAggData(res);
+        if (active) {
+          setAggData(res);
+          setAggError(null);
+        }
       })
-      .catch(() => {
-        if (active) setAggData(null);
+      .catch((err: unknown) => {
+        if (!active || isAbortError(err)) return;
+        setAggData(null);
+        setAggError(formatHumanError(err, tRef.current, "tables.dashboard.aggFailed").message);
       })
       .finally(() => {
         if (active) setLoadedKey(key);
@@ -320,18 +360,25 @@ export function TablesDashboardView({
     tableId,
   ]);
 
-  const buckets = useMemo(
-    () =>
-      buildDashboardBuckets({
-        serverBuckets: aggData?.buckets,
-        records,
-        groupField: resolved.groupField,
-        metric: resolved.metric,
-        metricField: resolved.metricField,
-        locale,
-      }),
-    [aggData?.buckets, locale, records, resolved.groupField, resolved.metric, resolved.metricField],
-  );
+  const buckets = useMemo(() => {
+    if (aggError) return [];
+    return buildDashboardBuckets({
+      serverBuckets: aggData?.buckets,
+      records,
+      groupField: resolved.groupField,
+      metric: resolved.metric,
+      metricField: resolved.metricField,
+      locale,
+    });
+  }, [
+    aggData?.buckets,
+    aggError,
+    locale,
+    records,
+    resolved.groupField,
+    resolved.metric,
+    resolved.metricField,
+  ]);
 
   const kpiCards = useMemo(
     () =>
@@ -394,10 +441,24 @@ export function TablesDashboardView({
     onDrillDownBucket(resolved.groupField.field_key, bucket.rawKey);
   }
 
-  const maxBucketVal = Math.max(...buckets.map((b) => Math.max(0, b.value)), 1);
+  const maxBucketAbsVal = Math.max(...buckets.map((b) => Math.abs(b.value)), 1);
 
   return (
     <div className="min-w-0 max-w-full space-y-4">
+      {aggError && (
+        <ToneAlert
+          tone="destructive"
+          locale={toneLocale}
+          title={t("tables.dashboard.aggFailedTitle")}
+          action={
+            <ToneButton variant="secondary" size="xs" onClick={() => setRefreshTick((n) => n + 1)}>
+              {t("common.retry")}
+            </ToneButton>
+          }
+        >
+          {aggError}
+        </ToneAlert>
+      )}
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {kpiCards.map((kpi) => (
@@ -546,6 +607,28 @@ export function TablesDashboardView({
             <div className="space-y-3 py-4">
               <ToneSkeleton className="h-44 w-full" />
             </div>
+          ) : aggError ? (
+            <ToneEmptyState
+              compact
+              icon={
+                <BarChart3
+                  className="h-7 w-7 text-[var(--tone-danger-ink)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+              title={t("tables.dashboard.aggFailedTitle")}
+              description={aggError}
+              action={
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setRefreshTick((n) => n + 1)}
+                >
+                  {t("common.retry")}
+                </ToneButton>
+              }
+            />
           ) : buckets.length === 0 ? (
             <ToneEmptyState
               compact
@@ -569,13 +652,17 @@ export function TablesDashboardView({
             <DashboardSvgDonutChart
               buckets={buckets}
               title={tableName}
+              shareUnsupportedHint={t("tables.dashboard.nonAdditiveShareHint")}
               onSelectBucket={onDrillDownBucket ? handleDrill : undefined}
             />
           ) : (
             <div className="space-y-2.5">
               {buckets.slice(0, 15).map((b, idx) => {
-                const pct = Math.max(2, (Math.max(0, b.value) / maxBucketVal) * 100);
-                const fill = CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length];
+                const pct = Math.max(2, (Math.abs(b.value) / maxBucketAbsVal) * 100);
+                const fill =
+                  b.value < 0
+                    ? "var(--tone-danger-solid)"
+                    : CHART_PALETTE_TOKENS[idx % CHART_PALETTE_TOKENS.length];
                 return (
                   <button
                     key={`${b.rawKey}-${idx}`}
@@ -586,7 +673,8 @@ export function TablesDashboardView({
                     <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)]">
                       <span className="truncate font-medium text-[var(--tone-ink)]">{b.label}</span>
                       <span className="tone-tabular shrink-0 text-[var(--tone-ink-muted)]">
-                        {formatCompactNum(b.value)} · {b.sharePct}%
+                        {formatCompactNum(b.value)}
+                        {b.sharePct !== null && b.value >= 0 ? ` · ${b.sharePct}%` : ""}
                       </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--tone-bg-muted)]">

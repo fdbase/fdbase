@@ -98,6 +98,9 @@ export function TablesSecondaryViews({
           totalRecords={totalRecords}
           maxLimit={500}
           hasActiveFilters={hasAnyActiveFilter}
+          search={debouncedSearch}
+          serverFilters={serverFilters}
+          filterConjunction={viewConfig.filter_conjunction}
           preferredGroupFieldKey={viewConfig.kanban.group_field}
           kanbanConfig={viewConfig.kanban}
           onChangeKanbanConfig={(patch) =>
@@ -172,6 +175,7 @@ export function TablesSecondaryViews({
             setViewConfig((prev) => ({ ...prev, gantt: { ...prev.gantt, ...patch } }))
           }
           onOpenRecordDetail={onOpenRecordDetail}
+          onRescheduleRecord={rc.handleRescheduleRecord}
           onAddDateField={onOpenAddField}
           onResetFilters={onResetAllFilters}
         />

@@ -2,16 +2,18 @@ package tables
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk/policy"
 )
 
-// TableRecordHit represents a federated search match against table_records.
+// TableRecordHit represents a federated search match across Tier-1 JSONB and Tier-2 physical tables.
 type TableRecordHit struct {
 	RecordID   string
 	TableID    string
@@ -54,8 +56,11 @@ func BuildTableRecordFTSPrefixQuery(raw string) string {
 	return strings.Join(tokens, " & ")
 }
 
-// SearchRecords executes permission-scoped GIN FTS + bounded recent-window substring search
-// across table_records owned by modules/tables, stripping sensitive columns when canSensitive is false.
+// SearchRecords executes zero-trust, permission-scoped substring search across both Tier-1 JSONB
+// and Tier-2 physical tables in allowedSpaceIDs:
+//   - Escapes `%`, `_`, and `\` LIKE wildcards explicitly (`ESCAPE '\'`);
+//   - Enforces OSP rowFilter and PSP propertyMasks identically to QueryRecords;
+//   - Eliminates blind-injection oracles by matching ONLY against fields visible and unmasked to the caller.
 func (s *Store) SearchRecords(
 	ctx context.Context,
 	allowedSpaceIDs []string,
@@ -63,136 +68,206 @@ func (s *Store) SearchRecords(
 	limit int,
 	canSensitive bool,
 ) ([]TableRecordHit, error) {
-	if s == nil || s.pooled == nil {
-		return nil, nil
-	}
-	return searchTableRecordsPG(ctx, s.pooled, allowedSpaceIDs, query, limit, canSensitive)
-}
-
-func searchTableRecordsPG(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	allowedSpaceIDs []string,
-	query string,
-	limit int,
-	canSensitive bool,
-) ([]TableRecordHit, error) {
 	trimmed := strings.TrimSpace(query)
-	if pool == nil || len(allowedSpaceIDs) == 0 || trimmed == "" {
+	if s == nil || s.pooled == nil || len(allowedSpaceIDs) == 0 || trimmed == "" {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 12
 	}
-
-	type rawHit struct {
-		recID     string
-		tableID   string
-		spaceID   string
-		tableName string
-		tableSlug string
-		autoNum   int64
-		dataRaw   []byte
-		updatedAt time.Time
-	}
-	raws := make([]rawHit, 0, limit)
-	seenRec := make(map[string]struct{}, limit)
-	tableIDSet := make(map[string]struct{})
-
-	appendRows := func(rows pgx.Rows) {
-		defer rows.Close()
-		for rows.Next() {
-			var h rawHit
-			if scanErr := rows.Scan(&h.recID, &h.tableID, &h.spaceID, &h.tableName, &h.tableSlug, &h.autoNum, &h.dataRaw, &h.updatedAt); scanErr != nil {
-				continue
-			}
-			if _, dup := seenRec[h.recID]; dup {
-				continue
-			}
-			seenRec[h.recID] = struct{}{}
-			raws = append(raws, h)
-			tableIDSet[h.tableID] = struct{}{}
-		}
+	if limit > MaxQueryLimit {
+		limit = MaxQueryLimit
 	}
 
-	// Bounded recent-window substring search (hits idx_tr_space_updated_active).
-	// idx_tr_search_tsv_gin was removed in 0003 to eliminate dual-GIN write amplification on CJK workloads.
-	recentWindow := limit * 40
-	if recentWindow < 500 {
-		recentWindow = 500
-	}
-	if recentWindow > 4000 {
-		recentWindow = 4000
-	}
-	likePattern := "%" + trimmed + "%"
-	rows, err := pool.Query(ctx, `
-		WITH recent AS (
-			SELECT id, table_id, space_id, auto_number, data, computed, updated_at
-			FROM table_records
-			WHERE space_id = ANY($1::uuid[])
-			  AND deleted_at IS NULL
-			ORDER BY updated_at DESC
-			LIMIT $4
-		)
-		SELECT r.id::text, r.table_id::text, r.space_id::text, t.name, t.slug, r.auto_number, r.data, r.updated_at
-		FROM recent r
-		JOIN tables t ON t.id = r.table_id
-		WHERE (r.data::text ILIKE $2 OR r.computed::text ILIKE $2)
-		ORDER BY r.updated_at DESC
-		LIMIT $3
-	`, allowedSpaceIDs, likePattern, limit, recentWindow)
+	const maxSearchTables = 200
+	tblRows, err := s.pooled.Query(ctx, `
+		SELECT id::text
+		FROM tables
+		WHERE space_id = ANY($1::uuid[])
+		ORDER BY updated_at DESC, id DESC
+		LIMIT $2
+	`, allowedSpaceIDs, maxSearchTables)
 	if err != nil {
-		return nil, err
+		return nil, mapPGError(err)
 	}
-	appendRows(rows)
-	if len(raws) > limit {
-		raws = raws[:limit]
-	}
-
-	sensitiveByTable := make(map[string]map[string]bool, len(tableIDSet))
-	if !canSensitive && len(tableIDSet) > 0 {
-		tableIDs := make([]string, 0, len(tableIDSet))
-		for tid := range tableIDSet {
+	tableIDs := make([]string, 0, 16)
+	for tblRows.Next() {
+		var tid string
+		if tblRows.Scan(&tid) == nil && tid != "" {
 			tableIDs = append(tableIDs, tid)
 		}
-		if fRows, fErr := pool.Query(ctx, `
-			SELECT table_id::text, field_key
-			FROM table_fields
-			WHERE table_id = ANY($1::uuid[])
-			  AND sensitive = true
-		`, tableIDs); fErr == nil {
-			for fRows.Next() {
-				var tid, fkey string
-				if fRows.Scan(&tid, &fkey) == nil {
-					if sensitiveByTable[tid] == nil {
-						sensitiveByTable[tid] = make(map[string]bool)
-					}
-					sensitiveByTable[tid][fkey] = true
-				}
+	}
+	tblRows.Close()
+	if err := tblRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(tableIDs) == 0 {
+		return nil, nil
+	}
+
+	escapedQuery := escapeLike(trimmed)
+	likePattern := "%" + escapedQuery + "%"
+	lowerNeedle := strings.ToLower(trimmed)
+
+	hits := make([]TableRecordHit, 0, limit)
+	for _, tid := range tableIDs {
+		schema, sErr := s.GetTableWithSchema(ctx, tid)
+		if sErr != nil {
+			continue
+		}
+		pol, principal, govErr := s.resolveGovernance(ctx, schema)
+		if govErr != nil {
+			// Fail closed on governance policy resolution errors.
+			continue
+		}
+
+		searchableFields := filterSearchableFields(schema.Fields, canSensitive, pol, principal)
+		if len(searchableFields) == 0 {
+			continue
+		}
+
+		searchSQL := buildFieldScopedSearchSQL(schema.Table.StorageTier, searchableFields)
+		if searchSQL == "" {
+			continue
+		}
+
+		qRes, qErr := s.QueryRecords(ctx, tid, QueryRecordsInput{
+			Limit:            limit,
+			Sorts:            []QuerySort{{Field: "updated_at", Desc: true}},
+			CanViewSensitive: canSensitive,
+			SkipTotal:        true,
+			ExtraWhereSQL:    searchSQL,
+			ExtraWhereArgs:   []any{likePattern},
+		})
+		if qErr != nil {
+			continue
+		}
+
+		allowedKeySet := make(map[string]struct{}, len(searchableFields))
+		for _, f := range searchableFields {
+			allowedKeySet[f.FieldKey] = struct{}{}
+		}
+
+		for _, rec := range qRes.Items {
+			// Secondary defense against blind-injection oracles (e.g. conditional row-dependent PSP masks):
+			// confirm the query substring actually matches an unmasked visible field value.
+			if !recordMatchesVisibleQuery(rec, allowedKeySet, pol, principal, lowerNeedle) {
+				continue
 			}
-			fRows.Close()
+			hits = append(hits, TableRecordHit{
+				RecordID:   rec.ID,
+				TableID:    schema.Table.ID,
+				SpaceID:    schema.Table.SpaceID,
+				TableName:  schema.Table.Name,
+				TableSlug:  schema.Table.Slug,
+				AutoNumber: rec.AutoNumber,
+				Data:       rec.Data,
+				UpdatedAt:  rec.UpdatedAt,
+			})
 		}
 	}
 
-	out := make([]TableRecordHit, 0, len(raws))
-	for _, h := range raws {
-		var dataMap map[string]any
-		_ = json.Unmarshal(h.dataRaw, &dataMap)
-		if !canSensitive && dataMap != nil {
-			for k := range sensitiveByTable[h.tableID] {
-				delete(dataMap, k)
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].UpdatedAt.Equal(hits[j].UpdatedAt) {
+			return hits[i].RecordID > hits[j].RecordID
+		}
+		return hits[i].UpdatedAt.After(hits[j].UpdatedAt)
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
+// filterSearchableFields excludes sensitive fields (when !canSensitive) and any field masked/stripped
+// by PSP propertyMasks for principal so SQL search never creates a blind-injection oracle.
+func filterSearchableFields(
+	fields []Field,
+	canSensitive bool,
+	pol *contracts.TableGovernancePolicy,
+	principal extsdk.Principal,
+) []Field {
+	var maskedByPSP map[string]policy.MaskAction
+	if pol != nil && len(pol.PropertyMasks) > 0 {
+		maskedByPSP = policy.EvaluatePSP(pol.PropertyMasks, principal, nil)
+	}
+	out := make([]Field, 0, len(fields))
+	for _, f := range fields {
+		if !IsValidFieldKey(f.FieldKey) {
+			continue
+		}
+		if f.Sensitive && !canSensitive {
+			continue
+		}
+		if act, masked := maskedByPSP[f.FieldKey]; masked && act.Masked {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// buildFieldScopedSearchSQL generates a parameterized predicate referencing ONLY `$1` (the escaped
+// ILIKE pattern) across explicitly allowed fields for either Tier-1 JSONB or Tier-2 physical tables.
+func buildFieldScopedSearchSQL(storageTier string, fields []Field) string {
+	if len(fields) == 0 {
+		return ""
+	}
+	clauses := make([]string, 0, len(fields))
+	if storageTier == StorageTierPhysical {
+		for _, f := range fields {
+			expr, _ := physicalFieldExpr(f)
+			if expr == "" {
+				continue
+			}
+			clauses = append(clauses, fmt.Sprintf(`(%s)::text ILIKE $1 ESCAPE '\'`, expr))
+		}
+	} else {
+		for _, f := range fields {
+			if f.Type == FieldTypeAutoNumber {
+				clauses = append(clauses, `auto_number::text ILIKE $1 ESCAPE '\'`)
+				continue
+			}
+			col := "data"
+			if IsComputedFieldType(f.Type) {
+				col = "computed"
+			}
+			clauses = append(clauses, fmt.Sprintf(`COALESCE(fdbase_jsonb_text(%s -> '%s'), '') ILIKE $1 ESCAPE '\'`, col, f.FieldKey))
+		}
+	}
+	if len(clauses) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")"
+}
+
+func recordMatchesVisibleQuery(
+	rec Record,
+	allowedKeys map[string]struct{},
+	pol *contracts.TableGovernancePolicy,
+	principal extsdk.Principal,
+	lowerNeedle string,
+) bool {
+	if lowerNeedle == "" {
+		return false
+	}
+	var rowPSP map[string]policy.MaskAction
+	if pol != nil && len(pol.PropertyMasks) > 0 {
+		rowPSP = policy.EvaluatePSPForObject(pol.PropertyMasks, principal, nil, rec.Data)
+	}
+	checkMap := func(m map[string]any) bool {
+		for k, v := range m {
+			if _, ok := allowedKeys[k]; !ok || v == nil {
+				continue
+			}
+			if act, masked := rowPSP[k]; masked && act.Masked {
+				continue
+			}
+			if strings.Contains(strings.ToLower(toStringVal(v)), lowerNeedle) {
+				return true
 			}
 		}
-		out = append(out, TableRecordHit{
-			RecordID:   h.recID,
-			TableID:    h.tableID,
-			SpaceID:    h.spaceID,
-			TableName:  h.tableName,
-			TableSlug:  h.tableSlug,
-			AutoNumber: h.autoNum,
-			Data:       dataMap,
-			UpdatedAt:  h.updatedAt,
-		})
+		return false
 	}
-	return out, nil
+	return checkMap(rec.Data) || checkMap(rec.Computed)
 }

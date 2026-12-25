@@ -3,7 +3,6 @@ package tables
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -214,14 +213,15 @@ func buildDynamicIndexDDL(tbl Table, f Field, idxName string) (string, error) {
 			return "", err
 		}
 		if isSafePhysicalColName(f.PhysicalCol) {
+			qcol := quotePhysicalIdent(f.PhysicalCol)
 			switch NormalizeFieldType(f.Type) {
 			case FieldTypeCurrency:
-				expr := fmt.Sprintf("(COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount')))", f.PhysicalCol, f.PhysicalCol)
+				expr := fmt.Sprintf("(COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount')))", qcol, qcol)
 				return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s) WHERE deleted_at IS NULL`, idxName, physName, expr), nil
 			case FieldTypeMultiSelect, FieldTypeLink, FieldTypeAttachment:
-				return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s USING gin (%s) WHERE deleted_at IS NULL`, idxName, physName, f.PhysicalCol), nil
+				return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s USING gin (%s) WHERE deleted_at IS NULL`, idxName, physName, qcol), nil
 			default:
-				return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s) WHERE deleted_at IS NULL`, idxName, physName, f.PhysicalCol), nil
+				return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (%s) WHERE deleted_at IS NULL`, idxName, physName, qcol), nil
 			}
 		}
 		// Computed or _extra field on physical table.
@@ -229,13 +229,8 @@ func buildDynamicIndexDDL(tbl Table, f Field, idxName string) (string, error) {
 		return fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s ((%s)) WHERE deleted_at IS NULL`, idxName, physName, expr), nil
 	}
 
-	// Tier-1 JSONB: single source of truth CompileFieldSQLExpr.
-	// If a pushdown SQL expression was compiled for a formula field, prefer it when valid.
+	// Tier-1 JSONB: single source of truth CompileFieldSQLExpr matches WHERE/ORDER BY AST on data/computed JSONB.
 	exprSQL := buildIndexExpression(f)
-	if f.Type == FieldTypeFormula && strings.TrimSpace(f.SQLExpr) != "" && f.SQLExpr != "" {
-		// Keep CompileFieldSQLExpr on computed JSONB for parity with WHERE/ORDER BY queries.
-		exprSQL = buildIndexExpression(f)
-	}
 	return fmt.Sprintf(
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON table_records (%s) WHERE table_id = '%s'::uuid AND deleted_at IS NULL`,
 		idxName,

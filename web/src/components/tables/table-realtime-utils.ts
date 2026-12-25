@@ -16,6 +16,7 @@ export interface TableRealtimeCellPatch {
   record_id?: string;
   row_ids?: string[];
   data_version?: number;
+  changed_keys?: string[];
   changed_fields?: Record<string, unknown>;
   computed?: Record<string, unknown>;
   cell_sources?: Record<string, CellSource>;
@@ -126,14 +127,23 @@ export function applyRealtimeCellPatch(
     };
   }
 
-  if (!patch.record_id || !patch.changed_fields) {
+  const hasChangedFieldValues = Boolean(
+    patch.changed_fields && Object.keys(patch.changed_fields).length > 0,
+  );
+  if (!patch.record_id || !hasChangedFieldValues) {
     const touchesVisible =
-      Array.isArray(patch.row_ids) && patch.row_ids.some((id) => records.some((r) => r.id === id));
+      (Boolean(patch.record_id) && records.some((r) => r.id === patch.record_id)) ||
+      (Array.isArray(patch.row_ids) &&
+        patch.row_ids.some((id) => records.some((r) => r.id === id)));
     return {
       records: records as TableRecord[],
       nextRev,
       changed: false,
-      needsViewportRefresh: touchesVisible || (patch.row_ids?.length ?? 0) > 0,
+      needsViewportRefresh:
+        touchesVisible ||
+        Boolean(patch.record_id) ||
+        (patch.row_ids?.length ?? 0) > 0 ||
+        (patch.changed_keys?.length ?? 0) > 0,
     };
   }
 
@@ -172,13 +182,21 @@ export function detectOptimisticCellConflict(
   selfActorId?: string,
   nowMs = Date.now(),
 ): OptimisticCellConflict | null {
-  if (!activeDraft || !patch.record_id || !patch.changed_fields) return null;
+  if (!activeDraft || !patch.record_id) return null;
   if (selfActorId && patch.actor_id && patch.actor_id === selfActorId) return null;
   if (patch.record_id !== activeDraft.recordId) return null;
-  if (!(activeDraft.fieldKey in patch.changed_fields)) return null;
 
-  const remoteValue = patch.changed_fields[activeDraft.fieldKey];
-  if (JSON.stringify(remoteValue ?? null) === JSON.stringify(activeDraft.localValue ?? null)) {
+  const hasInValues = Boolean(patch.changed_fields && activeDraft.fieldKey in patch.changed_fields);
+  const hasInKeys = Boolean(
+    Array.isArray(patch.changed_keys) && patch.changed_keys.includes(activeDraft.fieldKey),
+  );
+  if (!hasInValues && !hasInKeys) return null;
+
+  const remoteValue = hasInValues ? patch.changed_fields?.[activeDraft.fieldKey] : undefined;
+  if (
+    hasInValues &&
+    JSON.stringify(remoteValue ?? null) === JSON.stringify(activeDraft.localValue ?? null)
+  ) {
     return null;
   }
 
@@ -191,6 +209,18 @@ export function detectOptimisticCellConflict(
     remoteActorName: patch.actor_name || patch.actor_id,
     detectedAt: nowMs,
   };
+}
+
+/**
+ * Computes capped exponential backoff delay (ms) for SSE reconnection retries.
+ */
+export function computeRealtimeReconnectDelay(
+  attempt: number,
+  baseDelayMs = 1500,
+  maxDelayMs = 30_000,
+): number {
+  const safeAttempt = Math.max(0, Math.min(10, Math.trunc(attempt)));
+  return Math.min(maxDelayMs, Math.max(250, baseDelayMs) * 2 ** safeAttempt);
 }
 
 /**

@@ -54,6 +54,9 @@ export interface TablesWorkspaceBodyProps {
   records: TableRecord[];
   displayRecords: TableRecord[];
   totalRecords: number;
+  hasMoreRecords?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   page: number;
   setPage: Dispatch<SetStateAction<number>>;
   effectiveOffset: number;
@@ -99,6 +102,9 @@ export function TablesWorkspaceBody({
   records,
   displayRecords,
   totalRecords,
+  hasMoreRecords = false,
+  loadingMore = false,
+  onLoadMore,
   page,
   setPage,
   effectiveOffset,
@@ -301,8 +307,13 @@ export function TablesWorkspaceBody({
                     freezePrimary={viewConfig.freeze_primary}
                     columnWidths={viewConfig.column_widths}
                     summaries={viewConfig.summaries}
+                    showSummaries={viewConfig.show_summaries}
                     serverColumnSummaries={serverColumnSummaries}
                     totalRecords={totalRecords}
+                    hasMoreRecords={hasMoreRecords}
+                    loadingMore={loadingMore}
+                    onLoadMore={onLoadMore}
+                    peers={realtimeSync?.peers}
                     onChangeSort={(next) => {
                       setViewConfig((prev) => ({
                         ...prev,
@@ -363,10 +374,10 @@ export function TablesWorkspaceBody({
                     }}
                     onQuickAddRow={() => rc.handleQuickAddRow()}
                     onFocusedCellChange={realtimeSync?.reportFocusedCell}
+                    onActiveDraftChange={realtimeSync?.reportActiveDraft}
                   />
                 </Suspense>
               </ToneCard>
-              {paginationFooter}
             </div>
           ) : viewMode === "gallery" ? (
             <div className="min-w-0 max-w-full space-y-3">

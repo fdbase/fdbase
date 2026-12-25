@@ -151,15 +151,36 @@ export function parseVfsFilePathFromUri(
   }
 }
 
+function isTrustedPreviewUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/api/v1/") && !trimmed.startsWith("//")) return true;
+  if (/^blob:/i.test(trimmed)) return true;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      return (
+        parsed.origin === window.location.origin &&
+        (parsed.pathname.startsWith("/api/v1/") || parsed.pathname.startsWith("/assets/"))
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Resolves a browser-loadable preview/download URL for an attachment item.
+ * Only permits same-origin FDBase VFS / API endpoints or browser `blob:` URLs —
+ * rejects untrusted external `preview_url` links to prevent tracking beacons & SSRF/phishing previews.
  */
 export function resolveAttachmentDownloadUrl(
   item: AttachmentFieldItem,
   fallbackSpaceSlug?: string,
 ): string | null {
-  if (item.preview_url && /^(https?:\/\/|\/api\/v1\/|blob:)/i.test(item.preview_url)) {
-    return item.preview_url;
+  if (item.preview_url && isTrustedPreviewUrl(item.preview_url)) {
+    return item.preview_url.trim();
   }
   const parsed = parseVfsFilePathFromUri(item.uri);
   if (parsed) {
@@ -168,8 +189,8 @@ export function resolveAttachmentDownloadUrl(
   if (item.path && fallbackSpaceSlug) {
     return `/api/v1/spaces/${encodeURIComponent(fallbackSpaceSlug)}/download?path=${encodeURIComponent(item.path)}`;
   }
-  if (/^https?:\/\//i.test(item.uri)) {
-    return item.uri;
+  if (item.uri && isTrustedPreviewUrl(item.uri)) {
+    return item.uri.trim();
   }
   return null;
 }

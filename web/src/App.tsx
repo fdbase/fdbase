@@ -35,6 +35,7 @@ import {
   formatAppVersionDisplay,
   normalizePendingApprovalsCount,
   parseApprovalSseCount,
+  parsePublicFormTokenFromLocation,
   readInitialHash,
   readSidebarCollapsedPref,
   resolveEffectiveNav,
@@ -61,10 +62,37 @@ import type {
 const ShellWorkspace = lazy(() =>
   import("@/shell/ShellWorkspace").then((m) => ({ default: m.ShellWorkspace })),
 );
+const PublicFormPage = lazy(() =>
+  import("@/components/PublicFormPage").then((m) => ({ default: m.PublicFormPage })),
+);
 
 let explicitSignOutInFlight = false;
 
 export function App() {
+  const [publicFormToken, setPublicFormToken] = useState<string | null>(() =>
+    parsePublicFormTokenFromLocation(),
+  );
+  useEffect(() => {
+    const syncToken = () => setPublicFormToken(parsePublicFormTokenFromLocation());
+    window.addEventListener("popstate", syncToken);
+    window.addEventListener("hashchange", syncToken);
+    return () => {
+      window.removeEventListener("popstate", syncToken);
+      window.removeEventListener("hashchange", syncToken);
+    };
+  }, []);
+
+  if (publicFormToken) {
+    return (
+      <Suspense fallback={<AppLoadingSpinner label="" />}>
+        <PublicFormPage token={publicFormToken} />
+      </Suspense>
+    );
+  }
+  return <AuthenticatedApp />;
+}
+
+function AuthenticatedApp() {
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const { locale, toneLocale, setLocale, hasExplicitLocale, updateBrand, t } = useI18n();
 

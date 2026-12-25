@@ -34,13 +34,15 @@ const (
 	FieldTypeAI           = "ai"
 )
 
-// Supported table view kinds (matches 0008_tables_100x_views_and_staging.sql CHECK constraint).
+// Supported table view kinds (matches 0004_views_and_calc_lease.sql CHECK constraint).
 const (
-	ViewKindGrid     = "grid"
-	ViewKindKanban   = "kanban"
-	ViewKindCalendar = "calendar"
-	ViewKindGallery  = "gallery"
-	ViewKindForm     = "form"
+	ViewKindGrid      = "grid"
+	ViewKindKanban    = "kanban"
+	ViewKindCalendar  = "calendar"
+	ViewKindGallery   = "gallery"
+	ViewKindForm      = "form"
+	ViewKindGantt     = "gantt"
+	ViewKindDashboard = "dashboard"
 )
 
 // Recalculation states stored in table_records.recalc_status.
@@ -137,22 +139,40 @@ var (
 		FieldTypeAI:           {},
 	}
 	validViewKinds = map[string]struct{}{
-		ViewKindGrid:     {},
-		ViewKindKanban:   {},
-		ViewKindCalendar: {},
-		ViewKindGallery:  {},
-		ViewKindForm:     {},
+		ViewKindGrid:      {},
+		ViewKindKanban:    {},
+		ViewKindCalendar:  {},
+		ViewKindGallery:   {},
+		ViewKindForm:      {},
+		ViewKindGantt:     {},
+		ViewKindDashboard: {},
 	}
 )
 
-// NormalizeFieldType canonicalizes friendly client aliases (e.g. "relation" -> "link", "select" -> "single_select").
+// NormalizeFieldType canonicalizes friendly client aliases and external connector discovery types
+// (e.g. "relation" -> "link", "select" -> "single_select", "phone" -> "text", "rating" -> "number",
+// "json" -> "long_text", "created_time"/"updated_time" -> "datetime", "created_by"/"updated_by" -> "user").
 func NormalizeFieldType(t string) string {
 	n := strings.ToLower(strings.TrimSpace(t))
 	switch n {
-	case "relation":
+	case "relation", "object_ref":
 		return FieldTypeLink
 	case "select":
 		return FieldTypeSingleSelect
+	case "string", "phone", "button":
+		return FieldTypeText
+	case "json":
+		return FieldTypeLongText
+	case "uri":
+		return FieldTypeURL
+	case "integer", "int", "float", "rating":
+		return FieldTypeNumber
+	case "boolean", "bool":
+		return FieldTypeCheckbox
+	case "created_time", "updated_time", "timestamp", "timestamptz":
+		return FieldTypeDateTime
+	case "created_by", "updated_by":
+		return FieldTypeUser
 	default:
 		return n
 	}

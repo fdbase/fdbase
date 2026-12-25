@@ -87,9 +87,12 @@ func TestCompileOSP_DialectPhysicalTypedPredicates(t *testing.T) {
 	fieldTypes := map[string]string{
 		"fld_region":    "text",
 		"fld_amount":    "currency",
+		"fld_qty":       "number",
 		"fld_is_public": "boolean",
 		"fld_due_date":  "datetime",
+		"fld_ship_date": "date",
 		"fld_tags":      "multi_select",
+		"fld_native":    "text[]",
 	}
 	p := extsdk.Principal{
 		UserID: "u-1",
@@ -100,8 +103,9 @@ func TestCompileOSP_DialectPhysicalTypedPredicates(t *testing.T) {
 		},
 	}
 
-	// Compound expression covering boolean, numeric, temporal, array overlap, and flipped comparison.
-	expr := "object.fld_is_public && object.fld_amount <= principal.attrs.max_amount && object.fld_due_date >= '2026-01-01T00:00:00Z' && object.fld_tags in principal.attrs.allowed_tags"
+	// Compound expression covering boolean, JSONB currency, numeric, temporal (datetime & date),
+	// JSONB multi_select (?|), and native text[] (&&).
+	expr := "object.fld_is_public && object.fld_amount <= principal.attrs.max_amount && object.fld_qty >= 10 && object.fld_due_date >= '2026-01-01T00:00:00Z' && object.fld_ship_date >= '2026-02-01' && object.fld_tags in principal.attrs.allowed_tags && object.fld_native in principal.attrs.allowed_tags"
 	res, err := policy.CompileOSPWithOptions(expr, policy.CompileOptions{
 		Dialect:    policy.DialectPhysical,
 		TableAlias: "r",
@@ -117,24 +121,41 @@ func TestCompileOSP_DialectPhysicalTypedPredicates(t *testing.T) {
 
 	expectedSubstrings := []string{
 		`(r."fld_is_public" IS TRUE)`,
-		`(r."fld_amount_v2" <= $2)`,
-		`(r."fld_due_date" >= $3::timestamptz)`,
-		`(r."fld_tags" && $4::text[])`,
+		`(COALESCE(fdbase_jsonb_num(r."fld_amount_v2"), fdbase_jsonb_num((r."fld_amount_v2")->'amount')) <= $2)`,
+		`(r."fld_qty" >= $3)`,
+		`(r."fld_due_date" >= $4::timestamptz)`,
+		`(r."fld_ship_date" >= $5::date)`,
+		`(r."fld_tags" ?| $6::text[])`,
+		`(r."fld_native" && $7::text[])`,
 	}
 	for _, want := range expectedSubstrings {
 		if !strings.Contains(res.SQL, want) {
 			t.Errorf("compiled physical SQL missing %q:\n  got: %s", want, res.SQL)
 		}
 	}
-	if len(res.Args) != 3 {
-		t.Fatalf("expected 3 args, got %d: %#v", len(res.Args), res.Args)
+	if len(res.Args) != 6 {
+		t.Fatalf("expected 6 args, got %d: %#v", len(res.Args), res.Args)
 	}
-	if res.Args[0] != float64(50000) || res.Args[1] != "2026-01-01T00:00:00Z" {
+	if res.Args[0] != float64(50000) || res.Args[1] != float64(10) || res.Args[2] != "2026-01-01T00:00:00Z" || res.Args[3] != "2026-02-01" {
 		t.Fatalf("unexpected args: %#v", res.Args)
 	}
-	wantRefs := []string{"fld_amount", "fld_due_date", "fld_is_public", "fld_tags"}
+	wantRefs := []string{"fld_amount", "fld_due_date", "fld_is_public", "fld_native", "fld_qty", "fld_ship_date", "fld_tags"}
 	if !reflect.DeepEqual(res.ReferencedProps, wantRefs) {
 		t.Fatalf("ReferencedProps = %v, want %v", res.ReferencedProps, wantRefs)
+	}
+
+	// JSONB multi_select equality / inequality / not-in MUST use PG17 ? and ?| operators (never && or ANY).
+	eqTagSQL, eqTagArgs, err := policy.CompileOSP("object.fld_tags == 'vip' && object.fld_tags != 'archived' && object.fld_tags not in ['blocked']", policy.DialectPhysical, p, fieldTypes, 0)
+	if err != nil {
+		t.Fatalf("CompileOSP(multi_select eq/neq/not in): %v", err)
+	}
+	for _, want := range []string{`("fld_tags" ? $1)`, `("fld_tags" IS NULL OR NOT ("fld_tags" ? $2))`, `("fld_tags" IS NULL OR NOT ("fld_tags" ?| $3::text[]))`} {
+		if !strings.Contains(eqTagSQL, want) {
+			t.Fatalf("expected %q in multi_select SQL, got: %s", want, eqTagSQL)
+		}
+	}
+	if len(eqTagArgs) != 3 {
+		t.Fatalf("expected 3 args for multi_select ops, got %#v", eqTagArgs)
 	}
 
 	// Numeric column compared against non-numeric string fails closed without emitting unsafe SQL casts.

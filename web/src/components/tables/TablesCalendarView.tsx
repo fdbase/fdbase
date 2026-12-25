@@ -53,6 +53,7 @@ import {
   isDateFieldWritable,
   isDateTimeTableField,
   projectRecordsToCalendar,
+  replaceDateKeyPreservingTime,
   resolveCalendarFields,
   resolveCalendarGridKeyboardAction,
   type TableCalendarEntry,
@@ -218,12 +219,19 @@ export function TablesCalendarView({
       (Date.parse(`${targetDateKey}T00:00:00Z`) - Date.parse(`${entry.startKey}T00:00:00Z`)) /
         86_400_000,
     );
+    const rawStart = getRecordFieldValue(entry.record, resolved.dateField);
     const patch: Record<string, unknown> = {
-      [resolved.dateField.field_key]: formatDateValueForField(targetDateKey, useDateTimeFormat),
+      [resolved.dateField.field_key]: replaceDateKeyPreservingTime(
+        rawStart,
+        targetDateKey,
+        useDateTimeFormat,
+      ),
     };
     if (resolved.endDateField && isDateFieldWritable(resolved.endDateField)) {
       const nextEndKey = addDays(entry.endKey, deltaDays);
-      patch[resolved.endDateField.field_key] = formatDateValueForField(
+      const rawEnd = getRecordFieldValue(entry.record, resolved.endDateField);
+      patch[resolved.endDateField.field_key] = replaceDateKeyPreservingTime(
+        rawEnd,
         nextEndKey,
         isDateTimeTableField(resolved.endDateField),
       );
@@ -246,6 +254,25 @@ export function TablesCalendarView({
     updateViewMonth(next.year, next.month);
     setFocusedDateKey(makeDateKey(next.year, next.month, 1));
     setOverflowDateKey(null);
+  }
+
+  function shiftWeek(deltaWeeks: number) {
+    const nextKey = addDays(focusedDateKey, deltaWeeks * 7);
+    const parsed = parseDateKey(nextKey);
+    if (!parsed) return;
+    setFocusedDateKey(nextKey);
+    if (parsed.year !== viewYear || parsed.month !== viewMonth) {
+      updateViewMonth(parsed.year, parsed.month);
+    }
+    setOverflowDateKey(null);
+  }
+
+  function shiftPeriod(delta: number) {
+    if (subView === "week") {
+      shiftWeek(delta);
+    } else {
+      shiftMonth(delta);
+    }
   }
 
   function jumpToToday() {
@@ -408,8 +435,10 @@ export function TablesCalendarView({
             <ToneButton
               variant="secondary"
               size="icon-sm"
-              aria-label={t("tables.calendar.prevMonth")}
-              onClick={() => shiftMonth(-1)}
+              aria-label={
+                subView === "week" ? t("tables.calendar.prevWeek") : t("tables.calendar.prevMonth")
+              }
+              onClick={() => shiftPeriod(-1)}
             >
               <ChevronLeft className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             </ToneButton>
@@ -419,8 +448,10 @@ export function TablesCalendarView({
             <ToneButton
               variant="secondary"
               size="icon-sm"
-              aria-label={t("tables.calendar.nextMonth")}
-              onClick={() => shiftMonth(1)}
+              aria-label={
+                subView === "week" ? t("tables.calendar.nextWeek") : t("tables.calendar.nextMonth")
+              }
+              onClick={() => shiftPeriod(1)}
             >
               <ChevronRight
                 className="h-4 w-4"

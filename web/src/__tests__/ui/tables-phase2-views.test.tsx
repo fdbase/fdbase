@@ -193,8 +193,34 @@ describe("Phase 2 UI views & rich fields", () => {
     expect(onInspectSource).toHaveBeenCalledTimes(1);
   });
 
-  it("supports anonymous public form link toggle in TablesFormView settings", () => {
+  it("supports real backend public form CRUD and /f/:token share URL in TablesFormView settings", async () => {
     window.localStorage.setItem("fdbase-locale", "en");
+    const listSpy = vi.spyOn(apiData, "listTablePublicForms").mockResolvedValue([]);
+    const createSpy = vi.spyOn(apiData, "createTablePublicForm").mockResolvedValue({
+      id: "pf-1",
+      table_id: "t1",
+      public_token: "tok_live_abc123",
+      title: "Intake",
+      description: "",
+      config: {},
+      rate_limit_per_min: 30,
+      enabled: true,
+      created_at: "2026-04-20T00:00:00Z",
+      updated_at: "2026-04-20T00:00:00Z",
+    });
+    const updateSpy = vi.spyOn(apiData, "updateTablePublicForm").mockResolvedValue({
+      id: "pf-1",
+      table_id: "t1",
+      public_token: "tok_live_rotated999",
+      title: "Intake",
+      description: "",
+      config: {},
+      rate_limit_per_min: 30,
+      enabled: true,
+      created_at: "2026-04-20T00:00:00Z",
+      updated_at: "2026-04-20T00:00:01Z",
+    });
+
     render(
       <I18nProvider>
         <TablesFormView
@@ -208,12 +234,30 @@ describe("Phase 2 UI views & rich fields", () => {
       </I18nProvider>,
     );
 
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith("t1", expect.anything());
+    });
+
     fireEvent.click(screen.getByRole("button", { name: /Form Settings/i }));
     const toggle = screen.getByRole("switch", { name: /Enable public submissions/i });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByText(/Enable public submissions/i));
-    const linkInput = screen.getByLabelText(/Public form endpoint URL/i) as HTMLInputElement;
-    expect(linkInput.value).toContain("/api/v1/public/forms/");
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    });
+    const linkInput = (await screen.findByLabelText(/Public form link/i)) as HTMLInputElement;
+    expect(linkInput.value).toContain("/f/tok_live_abc123");
+
+    fireEvent.click(screen.getByRole("button", { name: /Rotate Token/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith("t1", "pf-1", { rotate_token: true });
+      expect(linkInput.value).toContain("/f/tok_live_rotated999");
+    });
+
+    listSpy.mockRestore();
+    createSpy.mockRestore();
+    updateSpy.mockRestore();
   });
 
   it("supports per-lane load more pagination in TablesKanban when total exceeds initial window", async () => {

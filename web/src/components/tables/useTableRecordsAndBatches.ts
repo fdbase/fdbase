@@ -1,6 +1,6 @@
 import { useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { ApiError, api } from "@/api";
+import { ApiError, ApprovalRequiredError, api, isApprovalRequiredError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
@@ -16,6 +16,13 @@ import {
   type CommittedBatchInfo,
 } from "./table-diff-utils";
 import { coerceInputValue, isFormulaField } from "./table-format";
+
+export interface PendingApprovalNotice {
+  approvalId?: string;
+  batchId?: string;
+  lockedFields: string[];
+  message?: string;
+}
 
 interface UseTableRecordsAndBatchesArgs {
   selectedTableId: string;
@@ -67,6 +74,28 @@ export function useTableRecordsAndBatches({
 
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [pendingApprovalNotice, setPendingApprovalNotice] = useState<PendingApprovalNotice | null>(
+    null,
+  );
+
+  function handleApprovalRequired(err: unknown): boolean {
+    if (!isApprovalRequiredError(err)) return false;
+    const approvalId = err instanceof ApprovalRequiredError ? err.approvalId : undefined;
+    const batchId = err instanceof ApprovalRequiredError ? err.batchId : undefined;
+    const lockedFields = err instanceof ApprovalRequiredError ? [...err.lockedFields] : [];
+    setPendingApprovalNotice({
+      approvalId,
+      batchId,
+      lockedFields,
+      message: err.message,
+    });
+    toneToast.info(
+      approvalId
+        ? t("tables.approval.queuedWithId", { id: approvalId })
+        : t("tables.approval.queued"),
+    );
+    return true;
+  }
 
   async function handleQuickAddRow(preset?: Record<string, unknown>) {
     if (!selectedTableId) return;
@@ -77,6 +106,7 @@ export function useTableRecordsAndBatches({
       toneToast.success(t("tables.recordCreatedToast"));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
+      if (handleApprovalRequired(err)) return;
       setError(formatHumanError(err, t, "tables.recordCreateFailed").message);
     }
   }
@@ -91,7 +121,19 @@ export function useTableRecordsAndBatches({
       .catch(() => {})
       .then(async () => {
         const expectedVersion = recordVersionsRef.current.get(record.id) ?? record.data_version;
-        const updated = await api.updateTableRecord(tableId, record.id, patch, expectedVersion);
+        let updated: TableRecord;
+        try {
+          updated = await apiData.patchTableRecordCells(tableId, record.id, {
+            cells: patch,
+            ...(expectedVersion !== undefined ? { expected_data_version: expectedVersion } : {}),
+          });
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+            updated = await api.updateTableRecord(tableId, record.id, patch, expectedVersion);
+          } else {
+            throw err;
+          }
+        }
         if (typeof updated.data_version === "number") {
           recordVersionsRef.current.set(record.id, updated.data_version);
         } else if (typeof expectedVersion === "number") {
@@ -120,6 +162,48 @@ export function useTableRecordsAndBatches({
     return false;
   }
 
+  function applyUpdatedRecord(
+    recordId: string,
+    updated: TableRecord,
+    fallbackPatch: Record<string, unknown>,
+  ) {
+    const merge = (r: TableRecord): TableRecord => ({
+      ...r,
+      ...updated,
+      data: { ...r.data, ...(updated.data ?? fallbackPatch) },
+    });
+    setRecords((prev) => prev.map((r) => (r.id === recordId ? merge(r) : r)));
+    return merge;
+  }
+
+  async function commitCellPatch(
+    record: TableRecord,
+    fieldKey: string,
+    nextValue: unknown,
+    opts?: { silentToast?: boolean; setBannerError?: boolean },
+  ): Promise<boolean> {
+    if (!selectedTableId) return false;
+    setSavingCellKey(`${record.id}:${fieldKey}`);
+    if (opts?.setBannerError) setError(null);
+    try {
+      const patch = { [fieldKey]: nextValue };
+      const updated = await runSerializedRecordPatch(record, patch);
+      applyUpdatedRecord(record.id, updated, patch);
+      if (opts?.silentToast === false) toneToast.success(t("tables.cellSavedToast"));
+      return true;
+    } catch (err) {
+      if (handleApprovalRequired(err)) return false;
+      if (!handleVersionConflict(err)) {
+        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
+        if (opts?.setBannerError) setError(msg);
+        toneToast.error(msg);
+      }
+      return false;
+    } finally {
+      setSavingCellKey(null);
+    }
+  }
+
   async function commitInlineCell(
     record: TableRecord,
     field: TableField,
@@ -130,35 +214,10 @@ export function useTableRecordsAndBatches({
     const prevValue = record.data?.[field.field_key];
     const coerced = coerceInputValue(field, nextRaw, prevValue);
     if (JSON.stringify(coerced ?? null) === JSON.stringify(prevValue ?? null)) return true;
-
-    const cellId = `${record.id}:${field.field_key}`;
-    setSavingCellKey(cellId);
-    setError(null);
-    try {
-      const updated = await runSerializedRecordPatch(record, { [field.field_key]: coerced });
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === record.id
-            ? {
-                ...r,
-                ...updated,
-                data: { ...r.data, ...(updated.data ?? { [field.field_key]: coerced }) },
-              }
-            : r,
-        ),
-      );
-      if (!opts?.silentToast) toneToast.success(t("tables.cellSavedToast"));
-      return true;
-    } catch (err) {
-      if (!handleVersionConflict(err)) {
-        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
-        setError(msg);
-        toneToast.error(msg);
-      }
-      return false;
-    } finally {
-      setSavingCellKey(null);
-    }
+    return commitCellPatch(record, field.field_key, coerced, {
+      silentToast: opts?.silentToast ?? false,
+      setBannerError: true,
+    });
   }
 
   async function commitInlineCellValue(
@@ -166,31 +225,7 @@ export function useTableRecordsAndBatches({
     field: TableField,
     nextValue: unknown,
   ): Promise<boolean> {
-    if (!selectedTableId) return false;
-    const cellId = `${record.id}:${field.field_key}`;
-    setSavingCellKey(cellId);
-    try {
-      const updated = await runSerializedRecordPatch(record, { [field.field_key]: nextValue });
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === record.id
-            ? {
-                ...r,
-                ...updated,
-                data: { ...r.data, ...(updated.data ?? { [field.field_key]: nextValue }) },
-              }
-            : r,
-        ),
-      );
-      return true;
-    } catch (err) {
-      if (!handleVersionConflict(err)) {
-        toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
-      }
-      return false;
-    } finally {
-      setSavingCellKey(null);
-    }
+    return commitCellPatch(record, field.field_key, nextValue, { silentToast: true });
   }
 
   async function handleRescheduleRecord(
@@ -200,15 +235,10 @@ export function useTableRecordsAndBatches({
     if (!selectedTableId) return false;
     try {
       const updated = await runSerializedRecordPatch(record, patch);
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === record.id
-            ? { ...r, ...updated, data: { ...r.data, ...(updated.data ?? patch) } }
-            : r,
-        ),
-      );
+      applyUpdatedRecord(record.id, updated, patch);
       return true;
     } catch (err) {
+      if (handleApprovalRequired(err)) return false;
       if (!handleVersionConflict(err)) {
         toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
       }
@@ -221,31 +251,7 @@ export function useTableRecordsAndBatches({
     field: TableField,
     nextValues: string[],
   ): Promise<boolean> {
-    if (!selectedTableId) return false;
-    const cellId = `${record.id}:${field.field_key}`;
-    setSavingCellKey(cellId);
-    try {
-      const updated = await runSerializedRecordPatch(record, { [field.field_key]: nextValues });
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === record.id
-            ? {
-                ...r,
-                ...updated,
-                data: { ...r.data, ...(updated.data ?? { [field.field_key]: nextValues }) },
-              }
-            : r,
-        ),
-      );
-      return true;
-    } catch (err) {
-      if (!handleVersionConflict(err)) {
-        toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
-      }
-      return false;
-    } finally {
-      setSavingCellKey(null);
-    }
+    return commitCellPatch(record, field.field_key, nextValues, { silentToast: true });
   }
 
   async function handlePasteMatrix(startRow: number, startCol: number, matrix: string[][]) {
@@ -283,6 +289,7 @@ export function useTableRecordsAndBatches({
       );
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
+      if (handleApprovalRequired(err)) return;
       toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
     }
   }
@@ -307,36 +314,17 @@ export function useTableRecordsAndBatches({
       toneToast.success(t("tables.ext.clearedCells", { cells: clearedCells }));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
+      if (handleApprovalRequired(err)) return;
       toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
     }
   }
 
   async function handleToggleCheckbox(record: TableRecord, field: TableField, next: boolean) {
     if (!selectedTableId || record.locked) return;
-    const cellId = `${record.id}:${field.field_key}`;
-    setSavingCellKey(cellId);
-    try {
-      const updated = await runSerializedRecordPatch(record, { [field.field_key]: next });
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === record.id
-            ? {
-                ...r,
-                ...updated,
-                data: { ...r.data, ...(updated.data ?? { [field.field_key]: next }) },
-              }
-            : r,
-        ),
-      );
-    } catch (err) {
-      if (!handleVersionConflict(err)) {
-        const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
-        setError(msg);
-        toneToast.error(msg);
-      }
-    } finally {
-      setSavingCellKey(null);
-    }
+    await commitCellPatch(record, field.field_key, next, {
+      silentToast: true,
+      setBannerError: true,
+    });
   }
 
   async function handleSaveRecordPatch(record: TableRecord, patch: Record<string, unknown>) {
@@ -346,17 +334,16 @@ export function useTableRecordsAndBatches({
     setDetailError(null);
     try {
       const updated = await runSerializedRecordPatch(record, patch);
-      const mergeUpdated = (r: TableRecord): TableRecord => ({
-        ...r,
-        ...updated,
-        data: { ...r.data, ...(updated.data ?? patch) },
-      });
-      setRecords((prev) => prev.map((r) => (r.id === record.id ? mergeUpdated(r) : r)));
+      const mergeUpdated = applyUpdatedRecord(record.id, updated, patch);
       setDeepLinkedRecord((prev) => (prev && prev.id === record.id ? mergeUpdated(prev) : prev));
       setDetailRecordId(null);
       setDetailError(null);
       toneToast.success(t("tables.cellSavedToast"));
     } catch (err) {
+      if (handleApprovalRequired(err)) {
+        setDetailRecordId(null);
+        return;
+      }
       if (!handleVersionConflict(err)) {
         const msg = formatHumanError(err, t, "tables.saveCellFailed").message;
         setDetailError(msg);
@@ -375,6 +362,7 @@ export function useTableRecordsAndBatches({
       toneToast.success(t("tables.ext.rowDuplicatedToast"));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
+      if (handleApprovalRequired(err)) return;
       toneToast.error(formatHumanError(err, t, "tables.recordCreateFailed").message);
     } finally {
       setDuplicatingDetail(false);
@@ -395,6 +383,11 @@ export function useTableRecordsAndBatches({
       setDetailRecordId(null);
       toneToast.success(t("tables.ext.rowDeletedToast"));
     } catch (err) {
+      if (handleApprovalRequired(err)) {
+        setPendingDeleteRecord(null);
+        setDetailRecordId(null);
+        return;
+      }
       const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
       setDetailError(msg);
@@ -419,6 +412,10 @@ export function useTableRecordsAndBatches({
       toneToast.success(t("tables.ext.bulkDuplicatedToast", { count: res.affected || ids.length }));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
+      if (handleApprovalRequired(err)) {
+        setSelectedRowIds(new Set());
+        return;
+      }
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
   }
@@ -443,6 +440,11 @@ export function useTableRecordsAndBatches({
       setBulkDeleteOpen(false);
       toneToast.success(t("tables.ext.bulkDeletedToast", { count: res.deleted || ids.length }));
     } catch (err) {
+      if (handleApprovalRequired(err)) {
+        setSelectedRowIds(new Set());
+        setBulkDeleteOpen(false);
+        return;
+      }
       const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
       toneToast.error(msg);
@@ -474,6 +476,8 @@ export function useTableRecordsAndBatches({
     bulkDeleteOpen,
     setBulkDeleteOpen,
     bulkDeleting,
+    pendingApprovalNotice,
+    dismissPendingApprovalNotice: () => setPendingApprovalNotice(null),
     handleQuickAddRow,
     commitInlineCell,
     commitInlineCellValue,
