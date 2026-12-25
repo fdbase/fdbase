@@ -214,6 +214,28 @@ function asStringList(value: unknown): string[] {
   return out;
 }
 
+function normalizeSkippedItems(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      out.push(item.trim());
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      const slug = typeof rec.slug === "string" ? rec.slug.trim() : "";
+      const reason = typeof rec.reason === "string" ? rec.reason.trim() : "";
+      if (slug && reason) {
+        out.push(`${slug} (${reason})`);
+      } else if (slug) {
+        out.push(slug);
+      } else if (reason) {
+        out.push(reason);
+      }
+    }
+  }
+  return out;
+}
+
 function normalizeLocalizedText(
   raw: unknown,
   fallbackEn?: string,
@@ -322,7 +344,8 @@ export function normalizePresetApplyPlan(
       : root;
 
   const enableBuiltin = asStringList(
-    planObj.enable_builtin ??
+    planObj.enable_builtin_modules ??
+      planObj.enable_builtin ??
       planObj.builtin_enable ??
       planObj.builtin_modules_to_enable ??
       planObj.enabled_builtin ??
@@ -330,7 +353,8 @@ export function normalizePresetApplyPlan(
       (planObj.builtin_modules as Record<string, unknown> | undefined)?.enable,
   );
   const disableBuiltin = asStringList(
-    planObj.disable_builtin ??
+    planObj.disable_builtin_modules ??
+      planObj.disable_builtin ??
       planObj.builtin_disable ??
       planObj.builtin_modules_to_disable ??
       planObj.disabled_builtin ??
@@ -365,7 +389,9 @@ export function normalizePresetApplyPlan(
     install_templates: installTemplates,
     ...(applyTheme ? { apply_theme: applyTheme } : {}),
     skipped_builtin: asStringList(root.skipped_builtin ?? planObj.skipped_builtin),
-    skipped: asStringList(root.skipped ?? planObj.skipped),
+    skipped: normalizeSkippedItems(
+      root.skipped_items ?? planObj.skipped_items ?? root.skipped ?? planObj.skipped,
+    ),
     missing: asStringList(root.missing ?? planObj.missing),
     warnings: asStringList(root.warnings ?? planObj.warnings),
     preserves_data: typeof root.preserves_data === "boolean" ? root.preserves_data : true,
@@ -643,11 +669,18 @@ export const extensionsControlApi = {
       { signal: options?.signal },
     );
     await refreshShellUIManifest(options?.registry);
+    const resolvedSlug =
+      typeof raw?.slug === "string" && raw.slug.trim() ? raw.slug.trim() : input.slug;
+    const explicitDeps = asStringList(raw?.installed_dependencies ?? raw?.dependencies);
+    const orderDeps =
+      explicitDeps.length > 0
+        ? explicitDeps
+        : asStringList(raw?.install_order).filter((s) => s !== resolvedSlug);
     return {
-      slug: typeof raw?.slug === "string" && raw.slug.trim() ? raw.slug.trim() : input.slug,
+      slug: resolvedSlug,
       installed: typeof raw?.installed === "boolean" ? raw.installed : true,
       ...(typeof raw?.started === "boolean" ? { started: raw.started } : {}),
-      installed_dependencies: asStringList(raw?.installed_dependencies ?? raw?.dependencies),
+      installed_dependencies: orderDeps,
       warnings: asStringList(raw?.warnings),
     };
   },
@@ -668,6 +701,12 @@ export const extensionsControlApi = {
       { signal: options?.signal },
     );
     await refreshShellUIManifest(options?.registry);
+    const dataPreserved =
+      typeof raw?.data_preserved === "boolean"
+        ? raw.data_preserved
+        : typeof raw?.schema_preserved === "boolean"
+          ? raw.schema_preserved
+          : true;
     return {
       slug: typeof raw?.slug === "string" && raw.slug.trim() ? raw.slug.trim() : input.slug,
       removed:
@@ -676,7 +715,7 @@ export const extensionsControlApi = {
           : typeof raw?.uninstalled === "boolean"
             ? raw.uninstalled
             : true,
-      data_preserved: typeof raw?.data_preserved === "boolean" ? raw.data_preserved : true,
+      data_preserved: dataPreserved,
     };
   },
 };

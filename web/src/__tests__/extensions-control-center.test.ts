@@ -265,6 +265,72 @@ describe("extensionsControlApi HTTP contract & active ui-manifest refresh", () =
     assert.equal(appliedManifests.length, 2);
   });
 
+  it("normalizes exact Wave 2 P0-3 backend payloads (enable_builtin_modules, disable_builtin_modules, skipped_items, install_order, schema_preserved)", async () => {
+    const fakeRegistry = { applyUIManifest: () => {} };
+    mockFetch((req) => {
+      if (req.url === "/api/v1/extensions/presets/apply" && req.method === "POST") {
+        return jsonRes({
+          preset_id: "personal-workspace",
+          dry_run: true,
+          applied: false,
+          plan: {
+            enable_builtin_modules: ["workflows", "projects"],
+            disable_builtin_modules: ["meetings"],
+            install_plugins: ["ext-conn-notion"],
+            install_templates: ["sales-crm-starter"],
+            apply_theme: "tone-light",
+            skipped_items: [
+              { kind: "plugin", slug: "ext-already", reason: "already_installed" },
+              { kind: "builtin", slug: "kb", reason: "core_locked" },
+            ],
+          },
+        });
+      }
+      if (req.url === "/api/v1/extensions/registry/install" && req.method === "POST") {
+        return jsonRes({
+          slug: "ext-conn-notion",
+          installed: true,
+          install_order: ["ext-dep-auth", "ext-conn-notion"],
+        });
+      }
+      if (req.url === "/api/v1/extensions/registry/uninstall" && req.method === "POST") {
+        return jsonRes({
+          slug: "ext-conn-notion",
+          uninstalled: true,
+          schema_preserved: true,
+        });
+      }
+      if (req.url === "/api/v1/extensions/ui-manifest") {
+        return jsonRes({ profile: "personal", extensions: [], slots: [] });
+      }
+      return jsonRes({}, 404);
+    });
+
+    const plan = await extensionsControlApi.applyExtensionPreset(
+      { preset_id: "personal-workspace", dry_run: true },
+      { registry: fakeRegistry },
+    );
+    assert.deepEqual(plan.enable_builtin, ["workflows", "projects"]);
+    assert.deepEqual(plan.disable_builtin, ["meetings"]);
+    assert.deepEqual(plan.install_plugins, ["ext-conn-notion"]);
+    assert.deepEqual(plan.install_templates, ["sales-crm-starter"]);
+    assert.equal(plan.apply_theme, "tone-light");
+    assert.deepEqual(plan.skipped, ["ext-already (already_installed)", "kb (core_locked)"]);
+
+    const inst = await extensionsControlApi.installRegistryPlugin(
+      { slug: "ext-conn-notion" },
+      { registry: fakeRegistry },
+    );
+    assert.deepEqual(inst.installed_dependencies, ["ext-dep-auth"]);
+
+    const uninst = await extensionsControlApi.uninstallRegistryPlugin(
+      { slug: "ext-conn-notion" },
+      { registry: fakeRegistry },
+    );
+    assert.equal(uninst.removed, true);
+    assert.equal(uninst.data_preserved, true);
+  });
+
   it("degrades gently on HTTP 404/405 with built-in 4 official fallback presets and dry_run preview", async () => {
     mockFetch(() => jsonRes({ detail: "Not Found" }, 404));
 
@@ -305,6 +371,7 @@ describe("Wave 2 error codes, helpers, and static wiring guardrails", () => {
       { code: "MODULE_DISABLED", expectedKey: "humanError.code.moduleDisabled" },
       { code: "MODULE_CORE_LOCKED", expectedKey: "humanError.code.moduleCoreLocked" },
       { code: "PRESET_NOT_FOUND", expectedKey: "humanError.code.presetNotFound" },
+      { code: "CYCLIC_DEPENDENCY", expectedKey: "humanError.code.pluginDependencyCycle" },
       { code: "PLUGIN_DEPENDENCY_CYCLE", expectedKey: "humanError.code.pluginDependencyCycle" },
       { code: "PLUGIN_SIGNATURE_INVALID", expectedKey: "humanError.code.pluginSignatureInvalid" },
       { code: "PLUGIN_HOSTING_DISABLED", expectedKey: "humanError.code.pluginHostingDisabled" },

@@ -99,6 +99,7 @@ const ERROR_CODE_MAP: Record<string, CodeEntry> = {
   MODULE_DISABLED: ["notFound", "code.moduleDisabled", false],
   MODULE_CORE_LOCKED: ["conflict", "code.moduleCoreLocked", false],
   PRESET_NOT_FOUND: ["notFound", "code.presetNotFound", false],
+  CYCLIC_DEPENDENCY: ["conflict", "code.pluginDependencyCycle", false],
   PLUGIN_DEPENDENCY_CYCLE: ["conflict", "code.pluginDependencyCycle", false],
   PLUGIN_SIGNATURE_INVALID: ["permission", "code.pluginSignatureInvalid", false],
   PLUGIN_HOSTING_DISABLED: ["permission", "code.pluginHostingDisabled", false],
