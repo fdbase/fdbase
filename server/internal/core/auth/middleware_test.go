@@ -59,16 +59,16 @@ func TestIsRequestSecureWithPublicURL_AndSessionCookies(t *testing.T) {
 	reqBehindProxy := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/auth/login", nil)
 	reqBehindProxy.RemoteAddr = "172.18.0.1:54321"
 	reqBehindProxy.Header.Set("X-Forwarded-Proto", "https")
-	if !IsRequestSecureWithPublicURL(reqBehindProxy, "https://box.fdbase.com") {
+	if !IsRequestSecureWithPublicURL(reqBehindProxy, "https://fdbase.example.com") {
 		t.Fatalf("expected IsRequestSecureWithPublicURL=true when FDBASE_PUBLIC_URL is https://")
 	}
 	recLogin := httptest.NewRecorder()
-	SetSessionCookieWithPublicURL(recLogin, reqBehindProxy, "tok_https_pub", exp, "https://box.fdbase.com")
+	SetSessionCookieWithPublicURL(recLogin, reqBehindProxy, "tok_https_pub", exp, "https://fdbase.example.com")
 	if c := recLogin.Result().Cookies()[0]; !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("expected Secure HttpOnly Lax cookie for https publicURL, got %+v", c)
 	}
 	recLogout := httptest.NewRecorder()
-	ClearSessionCookieWithPublicURL(recLogout, reqBehindProxy, "https://box.fdbase.com")
+	ClearSessionCookieWithPublicURL(recLogout, reqBehindProxy, "https://fdbase.example.com")
 	if c := recLogout.Result().Cookies()[0]; !c.Secure || c.MaxAge != -1 || c.Value != "" {
 		t.Fatalf("expected Secure cleared cookie for https publicURL, got %+v", c)
 	}
@@ -92,7 +92,7 @@ func TestIsRequestSecureWithPublicURL_AndSessionCookies(t *testing.T) {
 	}
 
 	// 4. Nil request MUST return false even with https publicURL.
-	if IsRequestSecureWithPublicURL(nil, "https://box.fdbase.com") {
+	if IsRequestSecureWithPublicURL(nil, "https://fdbase.example.com") {
 		t.Fatalf("expected IsRequestSecureWithPublicURL(nil, https) = false")
 	}
 }

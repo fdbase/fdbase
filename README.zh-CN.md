@@ -20,7 +20,6 @@
 
 <p>
   <a href="https://fdbase.com"><strong>官方网站</strong></a> &middot;
-  <a href="https://box.fdbase.com"><strong>在线 Studio</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE 课程中心</strong></a> &middot;
   <a href="https://github.com/fdbase"><strong>七仓开源生态</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>顶层系统架构</strong></a> &middot;
@@ -316,14 +315,14 @@ make dev-web           # 启动 Vite 开发服（:5173 代理 :8080）
 
 ```bash
 # 纯 HTTP 零 DB 静态 CLI（超 12 KB 自动落盘，命中 HITL 审批返回退出码 10）
-fdbase auth login --server https://box.fdbase.com
+fdbase auth login --server https://fdbase.example.com
 fdbase ontology validate ontology.yaml
 fdbase ontology apply ontology.yaml --space trade
 fdbase ontology codegen ontology.yaml --lang ts --out ./sdk
 fdbase eval run evals/trade-eval.yaml --ontology ontology.yaml
 
 # 原生 Streamable HTTP MCP 端点（直连 Claude Desktop / Cursor / Windsurf / Codex）
-# https://box.fdbase.com/api/v1/mcp
+# https://fdbase.example.com/api/v1/mcp
 ```
 
 ---

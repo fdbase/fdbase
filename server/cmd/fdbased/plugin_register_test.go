@@ -52,10 +52,10 @@ func TestBuildReverseWSEndpointURL_ManifestValid(t *testing.T) {
 		},
 		{
 			name:      "https public url with trailing slash converts to wss",
-			publicURL: "https://box.fdbase.com/",
+			publicURL: "https://fdbase.example.com/",
 			port:      "8080",
 			slug:      "channel-slack",
-			want:      "wss://box.fdbase.com/api/v1/ext/channels/channel-slack/ws",
+			want:      "wss://fdbase.example.com/api/v1/ext/channels/channel-slack/ws",
 		},
 		{
 			name:      "empty public url falls back to loopback port",

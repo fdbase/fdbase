@@ -815,7 +815,7 @@ func TestErrorMappersAndWritersEdgeCases(t *testing.T) {
 
 func TestCaptureRequestMeta_HTTPSPublicURLAndLocale(t *testing.T) {
 	var gotSecure RequestMeta
-	mwHTTPS := CaptureRequestMeta(nil, "https://box.fdbase.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mwHTTPS := CaptureRequestMeta(nil, "https://fdbase.example.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotSecure = MetaFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))

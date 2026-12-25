@@ -20,7 +20,6 @@
 
 <p>
   <a href="https://fdbase.com"><strong>Website</strong></a> &middot;
-  <a href="https://box.fdbase.com"><strong>Live Studio</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE Courses</strong></a> &middot;
   <a href="https://github.com/fdbase"><strong>7-Repo Ecosystem</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a> &middot;
@@ -316,14 +315,14 @@ make dev-web           # Start Vite dev server (:5173 -> :8080)
 
 ```bash
 # Pure-HTTP, zero-DB static CLI (auto-spills payloads >12 KB, exit code 10 on HITL pause)
-fdbase auth login --server https://box.fdbase.com
+fdbase auth login --server https://fdbase.example.com
 fdbase ontology validate ontology.yaml
 fdbase ontology apply ontology.yaml --space trade
 fdbase ontology codegen ontology.yaml --lang ts --out ./sdk
 fdbase eval run evals/trade-eval.yaml --ontology ontology.yaml
 
 # Native Streamable HTTP MCP Endpoint (works with Claude Desktop, Cursor, Windsurf, Codex)
-# https://box.fdbase.com/api/v1/mcp
+# https://fdbase.example.com/api/v1/mcp
 ```
 
 ---
