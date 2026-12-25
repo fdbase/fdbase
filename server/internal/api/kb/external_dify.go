@@ -90,12 +90,10 @@ type DifyExternalRetrievalOutput struct {
 	}
 }
 
-var _ httpx.PublicRouteDeclarer = (*Handler)(nil)
-
-// PublicRoutes bypasses the generic apiAuthGate for Dify External Knowledge `/retrieval`
-// so the endpoint can enforce strict Bearer PAT authentication, read-only KB PAT scopes
-// (`kb:read`/`read`/`spaces:read`), and Dify-standard error codes (1001/1002/2001).
-func (h *Handler) PublicRoutes() []httpx.PublicRoute {
+// publicDifyExternalRoutes lists the Dify External Knowledge `/retrieval` route that bypasses
+// the generic apiAuthGate so the endpoint can enforce strict Bearer PAT authentication,
+// read-only KB PAT scopes (`kb:read`/`read`/`spaces:read`), and Dify-standard error codes (1001/1002/2001).
+func publicDifyExternalRoutes() []httpx.PublicRoute {
 	return []httpx.PublicRoute{
 		{Method: http.MethodPost, Path: "/api/v1/kb/external/dify/retrieval"},
 	}

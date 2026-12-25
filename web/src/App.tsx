@@ -9,6 +9,7 @@ import { getDesktopBridge } from "@/lib/desktop-bridge";
 import { clearEtagCache } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
 import { type NavKey, parseHashRoute } from "@/lib/navigation";
+import { usePortalHashToken } from "@/lib/portal-route";
 import {
   broadcastAuthRevoked,
   openLeaderEventStream,
@@ -64,11 +65,17 @@ import type {
 const ShellWorkspace = lazy(() =>
   import("@/shell/ShellWorkspace").then((m) => ({ default: m.ShellWorkspace })),
 );
+const PublicPortalView = lazy(() => import("@/components/portal/PublicPortalView"));
 
 let explicitSignOutInFlight = false;
 
 export function App() {
-  return (
+  const portalToken = usePortalHashToken();
+  return portalToken ? (
+    <Suspense fallback={<AppLoadingSpinner label="" />}>
+      <PublicPortalView token={portalToken} />
+    </Suspense>
+  ) : (
     <PublicFormRouteGate>
       <AuthenticatedApp />
     </PublicFormRouteGate>

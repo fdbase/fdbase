@@ -87,6 +87,7 @@ export interface SpacesRightCanvasProps {
   onWashFile?: (relPath: string) => void;
   onOpenProposals?: (opts?: OpenProposalsOptions) => void;
   onProposalsCreated?: (count: number) => void;
+  onSharePortal?: (folderPath: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -223,6 +224,7 @@ export function SpacesRightCanvas({
   onWashFile,
   onOpenProposals,
   onProposalsCreated,
+  onSharePortal,
   onNavigateUri,
 }: SpacesRightCanvasProps) {
   const { t } = useI18n();
@@ -368,6 +370,7 @@ export function SpacesRightCanvas({
                 onWashFile={onWashFile}
                 onOpenProposals={isPersonal ? undefined : onOpenProposals}
                 onProposalsCreated={isPersonal ? undefined : onProposalsCreated}
+                onSharePortal={onSharePortal}
                 onNavigateUri={onNavigateUri}
               />
             </Suspense>

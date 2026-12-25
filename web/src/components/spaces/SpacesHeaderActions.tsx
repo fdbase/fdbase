@@ -3,6 +3,7 @@ import {
   ClipboardCheck,
   FilePlus2,
   FolderPlus,
+  Globe,
   MessageSquarePlus,
   RefreshCw,
   Upload,
@@ -28,6 +29,7 @@ export interface SpacesHeaderActionsProps {
   onAskAssistant: () => void;
   onOpenProposals?: () => void;
   onOpenHealth: () => void;
+  onOpenSharePortal?: () => void;
   onRefresh: () => void;
 }
 
@@ -44,6 +46,7 @@ export function SpacesHeaderActions({
   onAskAssistant,
   onOpenProposals,
   onOpenHealth,
+  onOpenSharePortal,
   onRefresh,
 }: SpacesHeaderActionsProps) {
   const { t } = useI18n();
@@ -113,6 +116,18 @@ export function SpacesHeaderActions({
         <Activity className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         {t("kbLiving.health.button")}
       </ToneButton>
+      {onOpenSharePortal && (
+        <ToneButton
+          variant="ghost"
+          size="sm"
+          className="tone-touch-target"
+          onClick={onOpenSharePortal}
+          data-slot="spaces-share-portal-trigger"
+        >
+          <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          {t("kbLiving.portal.shareButton")}
+        </ToneButton>
+      )}
       <ToneTooltip content={t("vault.refreshDir")}>
         <ToneButton
           variant="ghost"
