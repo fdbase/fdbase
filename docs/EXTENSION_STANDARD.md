@@ -1,102 +1,98 @@
-# FDBase 扩展开发规范（Extension Standard v1）
+# FDBase 扩展开发说明
 
-> **一句话定位**：本规范定义 FDBase 生态（`github.com/fdbase` 与第三方开发者）中**插件、行业模板、界面主题**的统一项目结构、设计与安全约定、图标与文案规范，以及从 GitHub 仓库自动同步到应用商店（`https://fdbase.com/extensions`）的完整契约。
->
-> 底层运行时协议与安全微核细则另见 [ADR-0005](adr/ADR-0005-four-species-extensibility-and-repo-topology.md)、[PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 与 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)。
+这篇文档写给想给 FDBase 做扩展的开发者（也包括我们自己维护官方扩展时照着做）。
+
+只要按下面的目录结构放好文件，你的插件、业务模板或界面主题就能直接被系统识别，图标和说明文档也会自动同步到官网应用商店（`https://fdbase.com/extensions`）。
 
 ---
 
-## 一、适合做什么样的扩展
+## 一、FDBase 支持哪几种扩展？
 
-FDBase 应用商店面向真实业务用户（团队负责人、运营、销售、顾问与 IT 管理员），鼓励围绕具体业务场景构建清晰、独立、开箱即用的扩展。
-
-### 1.1 四大核心品类
-
-| 品类 | `species` | 解决什么问题 | 典型例子 |
+| 类型 | 对应目录 / 标识 | 用来做什么 | 例子 |
 | :--- | :--- | :--- | :--- |
-| **常用工具连接器** | `plugin` (`category: "connector"`) | 把企业现有知识库、网盘、ERP、CRM 的数据与权限安全同步进 FDBase，或将审批后的结果可靠写回 | 飞书文档、Notion、Confluence、金蝶、用友、SAP、Jira |
-| **聊天与审批通道** | `plugin` (`category: "channel"`) | 让员工在每天用的聊天软件里直接找 AI 查数、收提醒、点卡片审批 | 钉钉、微信、Slack、Microsoft Teams、Telegram、Discord、WhatsApp |
-| **零代码行业模板** | `template` | 沉淀某个具体行业的表结构、流转规则、界面视图与 AI 助手操作规范，装上就能用 | 外贸报价与单证、销售商机管理、外贸业务数据模板、售后工单、工厂巡检 |
-| **界面与白标主题** | `theme` | 纯声明式色彩与品牌令牌，改变界面氛围或作为企业换标底色，零脚本零风险 | 浅色主题、深色主题、企业冷灰主题 |
+| **工具连接器** | `plugin` (`connector`) | 把公司现有的文档、网盘、CRM、ERP 数据同步进 FDBase，或把审批通过的结果写回去 | 飞书文档、Notion、Confluence、金蝶、Jira |
+| **聊天与审批通道** | `plugin` (`channel`) | 让团队直接在常用的聊天软件里 @AI 查数据、收提醒、点卡片审批 | 钉钉、微信、Slack、Teams、Telegram、Discord、WhatsApp |
+| **行业业务模板** | `template` | 一套配好的表格、流程、页面视图和 AI 使用说明，装上就能直接用，不含代码 | 外贸报价与单证、销售客户管理、外贸订单模板 |
+| **界面主题** | `theme` | 一套配色和品牌外观配置，用来换皮肤或企业换标，不含脚本 | 浅色主题、深色主题、企业冷灰主题 |
 
-### 1.2 设计与安全约定
+### 几个基本约定
 
-1. **单一职责（一物一插件）**：每个第三方平台或业务能力对应一个独立扩展（例如钉钉、Slack 各自独立），方便用户按需启用与单独升级。
-2. **最小权限与安全边界**：仅声明实际需要访问的外联域名，密钥通过 `x-secret: true` 交由基座统一加密托管，遵循基座的权限过滤与审批机制；模板与主题保持纯声明式配置，不含可执行脚本。
-3. **完整的商店展示信息**：每个上架扩展随仓附带应用图标 `icon.svg`、面向使用者的 `README.md`（推荐附 `README.zh-CN.md`）以及简明清晰的名称与简介。
+1. **一个工具做一个独立插件**：比如钉钉做一个，Slack 做一个，方便用户只装自己用得上的，升级也互不影响。
+2. **联网和权限尽量透明**：插件需要访问哪些外部域名，就在配置里如实写出来；用户的密钥或 Token 标明为敏感项，由 FDBase 统一加密保存；模板和主题只放配置，不放可执行代码。
+3. **带上图标和说明书**：每个扩展都附带一个正方形图标和一份面向普通用户的 `README`，这样上架到商店时，用户一眼就能看懂它是干什么的、怎么配。
 
 ---
 
-## 二、标准 GitHub 项目结构（类似 Agent Skills）
+## 二、标准目录结构
 
-无论你是**单仓单扩展**（推荐第三方开发者），还是**官方合集仓里的子目录**（如 `fdbase/plugins/<slug>`、`fdbase/templates/templates/<slug>`），**每个扩展目录必须严格遵循同一套自包含结构**：
+不管是**一个 GitHub 仓库放一个扩展**（第三方推荐这样建），还是**一个仓库里按子目录放多个扩展**（比如官方的 `fdbase/plugins` 和 `fdbase/templates`），每个扩展的目录都长这样：
 
 ```text
-<slug>/                          # 独立 GitHub 仓库根目录，或合集仓一级子目录
-├── fdbase-extension.json        # 【必填*】元数据清单（名称、人话简介、版本、配置项、联网权限）
-├── icon.svg                     # 【必填】正方形应用图标（安全静态 SVG，商店直接展示）
-├── README.md                    # 【必填】英文用户使用说明（同步渲染到官网详情页）
-├── README.zh-CN.md              # 【推荐/官方必填】中文用户使用说明（官网切换中文时自动展示）
-├── screenshots/                 # 【可选】最多 3 张真实运行截图（.webp / .png，≤ 500 KB/张）
-└── ...                          # 扩展实现本体（按品类三选一）：
-                                 #   · 插件（plugin）：Go / Rust / Node 源码与测试
-                                 #   · 模板（template）：fitout.json / tables/ / workflows/ / tone-blocks.json / SKILL.md
-                                 #   · 主题（theme）：theme.json（*注：主题用 theme.json 作为元数据清单）
+<slug>/                          # 扩展目录（或独立仓库根目录）
+├── fdbase-extension.json        # 必填*：扩展的基本信息（名称、简介、版本、配置项、联网域名）
+├── icon.svg                     # 必填：正方形应用图标（纯静态 SVG，直接显示在商店里）
+├── README.md                    # 必填：英文使用说明（会自动显示在官网详情页）
+├── README.zh-CN.md              # 推荐：中文使用说明（官网切到中文时显示）
+├── screenshots/                 # 可选：最多 3 张截图（.webp 或 .png，每张 ≤ 500 KB）
+└── ...                          # 扩展本身的文件：
+                                 #   · 插件：Go / Rust / Node 等代码与测试
+                                 #   · 模板：fitout.json、tables/、workflows/、tone-blocks.json、SKILL.md
+                                 #   · 主题：theme.json（*主题直接用 theme.json，不需要 fdbase-extension.json）
 ```
 
-### 2.1 `icon.svg` 图标规范（应用商店统一质感）
+### 1. 图标怎么画（`icon.svg`）
 
-- **尺寸与画布**：必须为正方形 `viewBox`（推荐 `viewBox="0 0 48 48"` 或 `0 0 64 64`），自带 48×48 圆角背景底板（`rx="11"`），保证在浅色与深色模式下都清晰、对齐、有完整 App Icon 质感。
-- **体积上限**：`<= 16 KiB`，纯 UTF-8 文本 SVG。
-- **安全红线（CI 强制拦截）**：严禁包含 `<script>`、`<foreignObject>`、任何 `on*=` 事件属性、`javascript:` URI、或外部 `<image href="http...">` 引用。
+- 用正方形画布（推荐 `viewBox="0 0 48 48"`），带圆角背景底板（`rx="11"`），保证在浅色和深色界面里都清楚整齐。
+- 文件不超过 `16 KiB`，纯静态 SVG。
+- 不要在 SVG 里写 `<script>`、`<foreignObject>`、`on*=` 事件、`javascript:` 链接或外网图片链接，校验脚本会自动拦截。
 
-### 2.2 双层文案规范
+### 2. 名称、简介和 README 怎么写
 
-商店里的文字面向实际使用者，底层工程实现细节留在代码注释或单独的 `DEVELOPMENT.md` 中即可：
+商店里的文字是给用产品的人看的，正常说话就行，不用堆技术名词。开发细节可以另建 `DEVELOPMENT.md` 或写在代码注释里。
 
-1. **清单里的 `name` 与 `description`（列表卡片用）**
-   - 必须提供 `en` 与 `zh-CN` 双语。
-   - `name`：直接写产品或业务名称（如 `钉钉` / `DingTalk`、`飞书文档` / `Feishu Docs`、`外贸报价与单证` / `Trade Quotes`）。
-   - `description`：**一句话讲清能干什么**（中文建议 `<= 36 字`，英文建议 `<= 90 字符`），避免使用内部协议术语（如 `Tier C`、`ext/wire v2`、`Reverse WebSocket`、`OKLCH`、`RFC 7396`、`L1 Tone IR` 等）。
-2. **`README.md` 与 `README.zh-CN.md`（详情页说明书，同步到官网）**
-   - 推荐采用简洁的 3 段结构，直奔主题：
-     ```markdown
-     # <应用名称>
+- **`name`（名称）**：直接写产品名或业务名，中英文都要有（比如 `钉钉` / `DingTalk`、`外贸报价与单证` / `Trade Quotes`）。
+- **`description`（一句话简介）**：显示在商店列表卡片上。中文控制在 36 字以内，英文控制在 90 字符以内，说清楚装了能干嘛就行。
+- **`README.md` / `README.zh-CN.md`（详情页说明）**：直接按下面 3 段写，干净利落：
 
-     <一句话说明它帮你解决什么问题。>
+```markdown
+# <名称>
 
-     ## 能做什么
-     - <具体使用场景 1>
-     - <具体使用场景 2>
-     - <具体使用场景 3>
+<一句话说清楚它帮你解决什么问题。>
 
-     ## 怎么启用与配置
-     1. <第一步：在外部平台获取什么凭据 / 或在 FDBase 中开启>
-     2. <第二步：在 FDBase 后台填入什么配置>
-     3. <第三步：验证生效方式>
+## 能做什么
+- <使用场景 1>
+- <使用场景 2>
+- <使用场景 3>
 
-     ## 权限与联网说明
-     - **联网范围**：<不联网 / 仅连接哪些官方域名>
-     - **数据安全**：<密钥托管方式、权限继承或审批说明>
-     ```
+## 怎么启用与配置
+1. <第一步：在外部平台拿什么凭据，或在 FDBase 里点哪里开启>
+2. <第二步：在 FDBase 后台填什么配置>
+3. <第三步：怎么确认已经通了>
+
+## 权限与联网说明
+- **联网范围**：<完全本地不联网 / 只连接哪几个官方域名>
+- **数据安全**：<密钥保存方式、权限或审批说明>
+```
 
 ---
 
-## 三、官方打样仓库（直接参考）
+## 三、官方现成样板
 
-官方所有 16 个扩展均已 100% 按本标准整理并受 CI 门禁守护，开发者可直接照抄：
+官方现有的 16 个扩展都已经按这套结构整理好，开发自己的扩展时可以直接照着抄：
 
-- **代码插件样板（10 个）**：[`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)（含 7 个独立聊天通道 + 3 个知识库连接器，全部带 `icon.svg` + `README.md` + `README.zh-CN.md` + 人话清单）
-- **零代码模板与主题样板（6 个）**：[`github.com/fdbase/templates`](https://github.com/fdbase/templates)（含 3 套行业模板 + 3 套界面主题，零可执行代码，全配 `icon.svg` + 中英 `README`）
-- **官方应用商店索引**：[`github.com/fdbase/registry`](https://github.com/fdbase/registry)
+- **10 个插件**（7 个聊天通道 + 3 个文档连接器）：[`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)
+- **3 套业务模板 + 3 套界面主题**：[`github.com/fdbase/templates`](https://github.com/fdbase/templates)
+- **商店目录索引**：[`github.com/fdbase/registry`](https://github.com/fdbase/registry)
+
+底层通信协议和打包细节如果你开发代码插件时会用到，可以看 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 和 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)。
 
 ---
 
-## 四、从开发到自动上架官网的 4 步流程
+## 四、怎么发布并上架到官网商店
 
-1. **按标准建目录**：参照上述结构补齐清单、`icon.svg`、`README.md`（及可选 `README.zh-CN.md`）与实现代码/配置。
-2. **本地一键自检**：
-   - 插件运行 `fdbase-conformance manifest <slug>/fdbase-extension.json`（及插件仓 `python3 scripts/validate_manifests.py`）。
-   - 模板/主题运行 `python3 scripts/validate_templates.py --check`。
-3. **发布版本制品**：在你的 GitHub Release 发布对应 `.fdbpkg` 安装包并记录 `sha256` 与 `sizeBytes`。
-4. **提交 PR 到 `fdbase/registry`**：新增 `entries/<species>s/<slug>.json`。CI 自动校验 Schema、安全白名单与制品哈希；合入后自动发布签名索引至 `https://fdbase.com/registry/index.json`，官网 `fdbase.com/extensions` 与客户端内应用商店同步展示图标、一句话简介与完整 README 详情页。
+1. **建好目录**：按上面的结构放好配置文件、`icon.svg`、`README.md`（以及可选的 `README.zh-CN.md`）和代码/模板文件。
+2. **本地跑一遍检查**：
+   - 插件：跑 `python3 scripts/validate_manifests.py`（官方仓）或 `fdbase-conformance manifest <slug>/fdbase-extension.json`。
+   - 模板 / 主题：跑 `python3 scripts/validate_templates.py --check`。
+3. **打包发 Release**：打成 `.fdbpkg` 安装包传到你的 GitHub Release，记下文件的 `sha256` 和文件大小（字节数）。
+4. **给 `fdbase/registry` 提一个 PR**：在 `entries/<类型>/<slug>.json` 里加上你的扩展信息。检查通过合入后，商店列表 `https://fdbase.com/registry/index.json` 会自动更新，官网和客户端应用商店就会直接展示你的图标、简介和完整说明。
