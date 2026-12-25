@@ -9,6 +9,7 @@
 #   docker compose --profile refinery up -d
 #   docker compose --profile office-preview up -d
 #   docker compose --profile office-wopi up -d
+#   docker compose --profile ext-dify up -d
 #   docker compose --profile observability up -d
 #
 # For multi-node production HA & hardened images, see:
@@ -315,6 +316,41 @@ services:
     networks:
       - fdbase-internal
       - fdbase-edge
+
+  # Optional Profile: --profile ext-dify
+  # Hardened Dify .difypkg plugin runtime sidecar (Apache-2.0, UID 10002, zero DB/Redis)
+  # connected to fdbased via ext/wire v2 with all outbound traffic routed through netsec proxy.
+  fdbase-dify-runtime:
+    image: ${FDBASE_DIFY_RUNTIME_IMAGE:-ghcr.io/fdbase/ext-dify-runtime:latest}
+    profiles: ["ext-dify"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+      - /var/lib/fdbase-dify:size=1024M,nosuid,nodev
+    environment:
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_DIFY_RUNTIME_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_DIFY_RUNTIME_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_DIFY_RUNTIME_PLUGIN_TOKEN:-}
+      FDBASE_DIFY_MAX_WARM: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
+      FDBASE_DIFY_IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
+      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - fdbase-internal
 
   prometheus:
     image: prom/prometheus:v2.55.1

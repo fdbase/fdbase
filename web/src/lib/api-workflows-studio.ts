@@ -109,6 +109,71 @@ export interface RetryWorkflowRunRequest {
   from_step_index?: number;
 }
 
+export interface DifyMissingCredential {
+  node_id?: string;
+  node_name?: string;
+  provider: string;
+  credential_id?: string;
+  kind: string;
+  reason: string;
+}
+
+export interface DifyMissingKnowledgeBase {
+  node_id: string;
+  node_name: string;
+  dataset_ids?: string[];
+  reason: string;
+}
+
+export interface DifyUnsupportedNode {
+  node_id: string;
+  node_name: string;
+  dify_type: string;
+  reason: string;
+}
+
+export interface DifyImportResult {
+  dsl_version: string;
+  app_mode?: string;
+  workflow_name: string;
+  description: string;
+  trigger_type: WorkflowTriggerType;
+  trigger_config: Record<string, unknown>;
+  graph: WorkflowGraph;
+  mapped_nodes: number;
+  total_nodes: number;
+  coverage_percent: number;
+  missing_credentials: DifyMissingCredential[];
+  missing_knowledge_bases: DifyMissingKnowledgeBase[];
+  unsupported_nodes: DifyUnsupportedNode[];
+  warnings: string[];
+}
+
+export interface DifyImportRequest {
+  yaml: string;
+  name?: string;
+  description?: string;
+  dry_run?: boolean;
+  enabled?: boolean;
+}
+
+export interface DifyImportResponse {
+  dry_run: boolean;
+  result: DifyImportResult;
+  workflow?: {
+    id: string;
+    name: string;
+    description?: string;
+    trigger_type: WorkflowTriggerType;
+    trigger_config?: Record<string, unknown>;
+    schema_version?: number;
+    graph?: WorkflowGraph | null;
+    steps?: WorkflowStep[];
+    enabled: boolean;
+    webhook_token?: string;
+  } | null;
+}
+
 // =============================================================================
 // Developer Portal — PAT / API Keys Types
 // =============================================================================
@@ -740,4 +805,14 @@ export const apiWorkflowsStudio = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  // --- Dify DSL YAML Import ---
+  importDifyWorkflow: (spaceSlug: string, body: DifyImportRequest) =>
+    requestJSON<DifyImportResponse>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/import/dify`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
 };

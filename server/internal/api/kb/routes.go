@@ -462,6 +462,7 @@ type SpaceFileOutput struct {
 
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerKBRoutes(api)
+	h.registerExternalDifyRoutes(api)
 	h.registerSpaceRoutes(api)
 	h.registerGovernanceRoutes(api)
 	h.registerStorefrontRoutes(api)
