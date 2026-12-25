@@ -84,7 +84,7 @@ func TestStep3_HonestSearchActionProposalsAndEvolveDiffHTTP_E2E(t *testing.T) {
 	}
 
 	// 3. Seed capture session with coverage_gaps + meeting in teamSpace.
-	t0 := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	t0 := time.Date(2025, 6, 15, 14, 0, 0, 0, time.UTC)
 	t1 := t0.Add(20 * time.Minute)
 	gapStart := t0.Add(5 * time.Minute).UnixMilli()
 	gapEnd := t0.Add(8 * time.Minute).UnixMilli()
