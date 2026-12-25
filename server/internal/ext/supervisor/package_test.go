@@ -389,3 +389,203 @@ func TestVerifyAndStagePackage_SecurityNegativeCases(t *testing.T) {
 		t.Fatalf("script without package.json os/arch expected ErrArchMismatch, got %v", err)
 	}
 }
+
+// buildMinimalPEHeader returns a syntactically valid minimal PE/COFF header for the given machine
+// (e.g. 0x8664 = IMAGE_FILE_MACHINE_AMD64) so debug/pe.NewFile parses it cleanly.
+func buildMinimalPEHeader(machine uint16) []byte {
+	// Go's debug/pe reads a 96-byte DOS header before seeking to e_lfanew; place PE header at 0x80.
+	buf := make([]byte, 0x80+4+20)
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:0x40], 0x80)
+	copy(buf[0x80:0x84], []byte{'P', 'E', 0, 0})
+	binary.LittleEndian.PutUint16(buf[0x84:0x86], machine)
+	return buf
+}
+
+func buildCustomChecksumsPackage(t *testing.T, kp *fitout.KeyPair, files map[string][]byte, checksumsRaw []byte) []byte {
+	t.Helper()
+	entries := make([]struct {
+		name     string
+		typeflag byte
+		linkname string
+		data     []byte
+	}, 0, len(files)+2)
+	for name, data := range files {
+		entries = append(entries, struct {
+			name     string
+			typeflag byte
+			linkname string
+			data     []byte
+		}{name: name, data: data})
+	}
+	entries = append(entries, struct {
+		name     string
+		typeflag byte
+		linkname string
+		data     []byte
+	}{name: fitout.ChecksumsFileName, data: checksumsRaw})
+	if kp != nil {
+		sigRaw, _, err := fitout.SignChecksums(checksumsRaw, kp.PrivateKey, kp.KeyID)
+		if err != nil {
+			t.Fatalf("SignChecksums: %v", err)
+		}
+		entries = append(entries, struct {
+			name     string
+			typeflag byte
+			linkname string
+			data     []byte
+		}{name: fitout.SignatureFileName, data: sigRaw})
+	}
+	return buildRawTarGz(t, entries)
+}
+
+func TestVerifyAndStagePackage_DualChecksumsSchemaAndSidecarBinEntrypoint(t *testing.T) {
+	kp, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+
+	// 1. Structured checksums.json (package-tier2.sh format) + sidecar/bin/<slug> with NO package.json.
+	sidecarFiles := map[string][]byte{
+		ManifestFileName:          buildTestManifestJSON("ext-demo", true, "app_demo"),
+		"sidecar/bin/ext-demo":    buildMinimalELFHeader(62), // linux/amd64
+		"sidecar/README.md":       []byte("# sidecar readme\n"),
+		"web/index.html":          []byte("<html></html>\n"),
+	}
+	fileDigests := make(map[string]string, len(sidecarFiles))
+	for p, b := range sidecarFiles {
+		sum := sha256.Sum256(b)
+		fileDigests[p] = hex.EncodeToString(sum[:])
+	}
+	structuredRaw, _ := json.Marshal(map[string]any{
+		"algorithm": "sha256",
+		"files":     fileDigests,
+	})
+	structuredArc := buildCustomChecksumsPackage(t, kp, sidecarFiles, structuredRaw)
+
+	installRoot := t.TempDir()
+	vp, err := VerifyAndStagePackage(bytes.NewReader(structuredArc), PackageVerifyOptions{
+		InstallRoot:       installRoot,
+		TrustedPublicKeys: []ed25519.PublicKey{kp.PublicKey},
+		RequireSignature:  true,
+		TargetGOOS:        "linux",
+		TargetGOARCH:      "amd64",
+	})
+	if err != nil {
+		t.Fatalf("structured checksums + sidecar/bin/<slug> failed: %v", err)
+	}
+	if vp.Slug != "ext-demo" || vp.EntrypointRel != "sidecar/bin/ext-demo" || vp.PlatformOS != "linux" || vp.PlatformArch != "amd64" || !vp.SignatureVerified {
+		t.Fatalf("unexpected VerifiedPackage: %+v", vp)
+	}
+	if fi, err := os.Stat(vp.EntrypointAbs); err != nil || fi.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable sidecar/bin/ext-demo, err=%v mode=%v", err, fi)
+	}
+	// Non-entrypoint files MUST NOT get executable bits.
+	if fi, err := os.Stat(filepath.Join(vp.InstallDir, "sidecar", "README.md")); err != nil || fi.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("expected non-executable sidecar/README.md, err=%v mode=%v", err, fi)
+	}
+
+	// 2. Structured checksums.json with omitted algorithm still succeeds.
+	noAlgRaw, _ := json.Marshal(map[string]any{"files": fileDigests})
+	noAlgArc := buildCustomChecksumsPackage(t, nil, sidecarFiles, noAlgRaw)
+	if _, err := VerifyAndStagePackage(bytes.NewReader(noAlgArc), PackageVerifyOptions{
+		TargetGOOS:   "linux",
+		TargetGOARCH: "amd64",
+	}); err != nil {
+		t.Fatalf("structured checksums with omitted algorithm failed: %v", err)
+	}
+
+	// 3. Structured checksums.json with unsupported algorithm MUST be rejected.
+	badAlgRaw, _ := json.Marshal(map[string]any{
+		"algorithm": "md5",
+		"files":     fileDigests,
+	})
+	badAlgArc := buildCustomChecksumsPackage(t, nil, sidecarFiles, badAlgRaw)
+	if _, err := VerifyAndStagePackage(bytes.NewReader(badAlgArc), PackageVerifyOptions{
+		TargetGOOS:   "linux",
+		TargetGOARCH: "amd64",
+	}); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("unsupported algorithm expected ErrChecksumMismatch, got %v", err)
+	}
+
+	// 4. Structured checksums.json with empty files map MUST be rejected.
+	emptyFilesRaw := []byte(`{"algorithm":"sha256","files":{}}`)
+	emptyFilesArc := buildCustomChecksumsPackage(t, nil, sidecarFiles, emptyFilesRaw)
+	if _, err := VerifyAndStagePackage(bytes.NewReader(emptyFilesArc), PackageVerifyOptions{
+		TargetGOOS:   "linux",
+		TargetGOARCH: "amd64",
+	}); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("empty files map expected ErrChecksumMismatch, got %v", err)
+	}
+
+	// 5. Structured checksums.json with path traversal key MUST be rejected.
+	traversalDigests := map[string]string{"../escape": fileDigests[ManifestFileName]}
+	for k, v := range fileDigests {
+		traversalDigests[k] = v
+	}
+	traversalRaw, _ := json.Marshal(map[string]any{
+		"algorithm": "sha256",
+		"files":     traversalDigests,
+	})
+	traversalArc := buildCustomChecksumsPackage(t, nil, sidecarFiles, traversalRaw)
+	if _, err := VerifyAndStagePackage(bytes.NewReader(traversalArc), PackageVerifyOptions{
+		TargetGOOS:   "linux",
+		TargetGOARCH: "amd64",
+	}); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("path traversal key in checksums.json expected ErrChecksumMismatch, got %v", err)
+	}
+
+	// 6. sidecar/bin/<slug>.exe (Windows PE binary) discovery succeeds.
+	winFiles := map[string][]byte{
+		ManifestFileName:           buildTestManifestJSON("ext-win", false, ""),
+		"sidecar/bin/ext-win.exe":  buildMinimalPEHeader(0x8664),
+	}
+	winDigests := map[string]string{}
+	for p, b := range winFiles {
+		sum := sha256.Sum256(b)
+		winDigests[p] = hex.EncodeToString(sum[:])
+	}
+	winChecksums, _ := json.Marshal(map[string]any{"algorithm": "sha256", "files": winDigests})
+	winArc := buildCustomChecksumsPackage(t, nil, winFiles, winChecksums)
+	vpWin, err := VerifyAndStagePackage(bytes.NewReader(winArc), PackageVerifyOptions{
+		TargetGOOS:   "windows",
+		TargetGOARCH: "amd64",
+	})
+	if err != nil {
+		t.Fatalf("sidecar/bin/<slug>.exe failed: %v", err)
+	}
+	if vpWin.EntrypointRel != "sidecar/bin/ext-win.exe" || vpWin.PlatformOS != "windows" || vpWin.PlatformArch != "amd64" {
+		t.Fatalf("unexpected Windows VerifiedPackage: %+v", vpWin)
+	}
+
+	// 7. Multi-arch directory layout under sidecar/bin/ -> ErrMultiArchFatPackage.
+	multiSidecarArc := buildTestPackageBytes(t, kp, map[string][]byte{
+		ManifestFileName:                   buildTestManifestJSON("ext-multi-sc", false, ""),
+		"sidecar/bin/linux-amd64/ext-multi": buildMinimalELFHeader(62),
+		"sidecar/bin/linux-arm64/ext-multi": buildMinimalELFHeader(183),
+	})
+	if _, err := VerifyAndStagePackage(bytes.NewReader(multiSidecarArc), PackageVerifyOptions{
+		TrustedPublicKeys: []ed25519.PublicKey{kp.PublicKey},
+		RequireSignature:  true,
+		TargetGOOS:        "linux",
+		TargetGOARCH:      "amd64",
+	}); !errors.Is(err, ErrMultiArchFatPackage) {
+		t.Fatalf("multi-arch sidecar/bin/ expected ErrMultiArchFatPackage, got %v", err)
+	}
+
+	// 8. Mixing bin/ and sidecar/bin/ executables -> ErrMultiArchFatPackage.
+	mixedBinArc := buildTestPackageBytes(t, kp, map[string][]byte{
+		ManifestFileName:        buildTestManifestJSON("ext-mixed", false, ""),
+		"bin/ext-mixed":         buildMinimalELFHeader(62),
+		"sidecar/bin/ext-mixed": buildMinimalELFHeader(62),
+	})
+	if _, err := VerifyAndStagePackage(bytes.NewReader(mixedBinArc), PackageVerifyOptions{
+		TrustedPublicKeys: []ed25519.PublicKey{kp.PublicKey},
+		RequireSignature:  true,
+		TargetGOOS:        "linux",
+		TargetGOARCH:      "amd64",
+	}); !errors.Is(err, ErrMultiArchFatPackage) {
+		t.Fatalf("mixed bin/ and sidecar/bin/ expected ErrMultiArchFatPackage, got %v", err)
+	}
+}

@@ -46,12 +46,14 @@ const (
 	DefaultStableUptimeReset = 30 * time.Second
 
 	// Scoped in-memory environment variables injected into managed Tier 2 plugin subprocesses.
-	PluginSlugEnvKey        = "FDBASE_PLUGIN_SLUG"
-	PluginDataDirEnvKey     = "FDBASE_PLUGIN_DATA_DIR"
-	PluginWireTokenEnvKey   = "FDBASE_PLUGIN_TOKEN"
-	PluginWireURLEnvKey     = "FDBASE_WIRE_URL"
-	PluginWireSocketEnvKey  = "FDBASE_WIRE_SOCKET"
-	PluginDatabaseURLEnvKey = "FDBASE_PLUGIN_DATABASE_URL"
+	PluginSlugEnvKey          = "FDBASE_PLUGIN_SLUG"
+	PluginDataDirEnvKey       = "FDBASE_PLUGIN_DATA_DIR"
+	PluginWireTokenEnvKey     = "FDBASE_PLUGIN_TOKEN"
+	PluginWireURLEnvKey       = "FDBASE_WIRE_URL"
+	PluginWireEndpointEnvKey  = "FDBASE_WIRE_ENDPOINT"
+	PluginWireTransportEnvKey = "FDBASE_WIRE_TRANSPORT"
+	PluginWireSocketEnvKey    = "FDBASE_WIRE_SOCKET"
+	PluginDatabaseURLEnvKey   = "FDBASE_PLUGIN_DATABASE_URL"
 )
 
 // Plugin lifecycle states reported by ManagedPluginStatus.
@@ -130,7 +132,8 @@ type Config struct {
 	RequireDualUID bool
 	// EnforceNoNewPrivs applies PR_SET_NO_NEW_PRIVS on Linux child processes (default true).
 	EnforceNoNewPrivs *bool
-	// WireURL is the control plane ext/wire v2 endpoint URL injected as FDBASE_WIRE_URL.
+	// WireURL is the control plane ext/wire v2 endpoint URL injected as FDBASE_WIRE_URL
+	// (and FDBASE_WIRE_ENDPOINT, plus FDBASE_WIRE_TRANSPORT=reverse_ws for ws/wss URLs).
 	WireURL string
 	// WireSocketPath is an optional local ext/wire v2 UDS path injected as FDBASE_WIRE_SOCKET.
 	WireSocketPath string
