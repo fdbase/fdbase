@@ -62,7 +62,12 @@ export function useSpacesFilePreview({
   const previewAbortRef = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ActiveFilePreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
-  const [draftContent, setDraftContent] = useState("");
+  const [draftContent, setDraftContentState] = useState("");
+  const draftContentRef = useRef("");
+  const setDraftContent = useCallback((next: string) => {
+    draftContentRef.current = next;
+    setDraftContentState(next);
+  }, []);
   const [saving, setSaving] = useState(false);
   const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
@@ -191,6 +196,7 @@ export function useSpacesFilePreview({
       onSetRightPanel,
       onToggleDir,
       refineryEnabled,
+      setDraftContent,
       spaceSlug,
       tRef,
     ],
@@ -325,6 +331,7 @@ export function useSpacesFilePreview({
     onRevealPath,
     onSetMobilePane,
     onSetRightPanel,
+    setDraftContent,
     spaceSlug,
     tRef,
   ]);
@@ -363,7 +370,7 @@ export function useSpacesFilePreview({
     async (opts?: { forceSha256?: string; contentOverride?: string }) => {
       if (!preview || preview.kind !== "text") return;
       const currentFile = preview.file;
-      const contentToSave = opts?.contentOverride ?? draftContent;
+      const contentToSave = opts?.contentOverride ?? draftContentRef.current;
       const expectedSha256 = opts?.forceSha256 ?? preview.sha256 ?? currentFile.sha256;
       setSaving(true);
       onError(null);
@@ -421,7 +428,7 @@ export function useSpacesFilePreview({
         setSaving(false);
       }
     },
-    [draftContent, onError, onRefreshTree, preview, refineryEnabled, spaceSlug, tRef],
+    [onError, onRefreshTree, preview, refineryEnabled, setDraftContent, spaceSlug, tRef],
   );
 
   const acceptServerConflict = useCallback(() => {
@@ -437,7 +444,7 @@ export function useSpacesFilePreview({
     });
     setDraftContent(conflictState.serverContent);
     setConflictState(null);
-  }, [conflictState, preview]);
+  }, [conflictState, preview, setDraftContent]);
 
   const overwriteWithLocalConflict = useCallback(async () => {
     if (!conflictState) return;
