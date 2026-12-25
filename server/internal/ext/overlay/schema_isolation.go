@@ -166,7 +166,35 @@ func ensureAppSchemaIsolationExec(ctx context.Context, exec pgExecQueryer, slug 
 	// connection role (current_user) before revoking them from PUBLIC so isolated app roles
 	// cannot enumerate or invoke objects in public while the host application stays unaffected.
 	stmts := []string{
-		fmt.Sprintf(`ALTER ROLE %s SET search_path = %s`, roleIdent, schemaIdent),
+		fmt.Sprintf(`
+			DO $fdbase_sp$
+			BEGIN
+				IF NOT EXISTS (
+					SELECT 1 FROM pg_roles
+					WHERE rolname = '%s'
+					  AND rolconfig IS NOT NULL
+					  AND (
+						('search_path=' || '%s') = ANY(rolconfig)
+						OR ('search_path="' || '%s' || '"') = ANY(rolconfig)
+					  )
+				) THEN
+					ALTER ROLE %s SET search_path = %s;
+				END IF;
+			EXCEPTION WHEN internal_error THEN
+				IF NOT EXISTS (
+					SELECT 1 FROM pg_roles
+					WHERE rolname = '%s'
+					  AND rolconfig IS NOT NULL
+					  AND (
+						('search_path=' || '%s') = ANY(rolconfig)
+						OR ('search_path="' || '%s' || '"') = ANY(rolconfig)
+					  )
+				) THEN
+					RAISE;
+				END IF;
+			END
+			$fdbase_sp$;
+		`, roleName, schemaName, schemaName, roleIdent, schemaIdent, roleName, schemaName, schemaName),
 		`DO $fdbase_pub_keep$ BEGIN EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', current_user); EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %I', current_user); END $fdbase_pub_keep$`,
 		`REVOKE USAGE, CREATE ON SCHEMA public FROM PUBLIC`,
 		`REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC`,
