@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { refreshShellUIManifest } from "@/api/extensions-control";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
@@ -43,12 +44,14 @@ export interface FitoutCenterTabProps {
   spaces?: SpaceSummary[];
   refreshTick?: number;
   canManage?: boolean;
+  onWorkspaceChanged?: () => void;
 }
 
 export function FitoutCenterTab({
   spaces,
   refreshTick = 0,
   canManage = false,
+  onWorkspaceChanged,
 }: FitoutCenterTabProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -219,6 +222,11 @@ export function FitoutCenterTab({
     setReloadNonce((n) => n + 1);
   }, []);
 
+  const syncShellManifestAfterMutation = useCallback(() => {
+    void refreshShellUIManifest();
+    onWorkspaceChanged?.();
+  }, [onWorkspaceChanged]);
+
   return (
     <div className="min-w-0 space-y-6">
       {/* Section 1: Installed Fit-Out Bundles (L0 Overview) */}
@@ -385,6 +393,7 @@ export function FitoutCenterTab({
           onApplied={(res) => {
             setShowImport(false);
             triggerReload(res.bundle?.slug || res.spec.slug);
+            syncShellManifestAfterMutation();
           }}
         />
       )}
@@ -440,6 +449,7 @@ export function FitoutCenterTab({
                 onUninstalled={() => {
                   setSelectedSlug(null);
                   triggerReload();
+                  syncShellManifestAfterMutation();
                 }}
               />
             ) : (
@@ -451,7 +461,10 @@ export function FitoutCenterTab({
                 loading={loadingReleases}
                 error={releasesError}
                 canManage={canManage}
-                onRolledBack={() => triggerReload(selectedBundle.slug)}
+                onRolledBack={() => {
+                  triggerReload(selectedBundle.slug);
+                  syncShellManifestAfterMutation();
+                }}
               />
             )}
           </div>

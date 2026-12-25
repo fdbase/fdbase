@@ -1,23 +1,33 @@
-import { FileCode2, Lock, Package, Search } from "lucide-react";
-import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FileCode2, Package, Search } from "lucide-react";
+import {
+  type ChangeEvent,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { api, isAbortError } from "@/api";
-import { ProviderLogo } from "@/components/ProviderLogo";
+import { api, extensionsControlApi, isAbortError } from "@/api";
+import { refreshShellUIManifest, type BuiltinModuleItem } from "@/api/extensions-control";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
-import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
+import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCard, ToneCardContent } from "@/components/ui/card";
+import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneSegmentedControl } from "@/components/ui/segmented-control";
+import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
 import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiWorkflowsStudio, type ExtensionScaffoldResponse } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import type {
   ExtensionCatalogItem,
   ExtensionsCatalogResponse,
@@ -25,25 +35,28 @@ import type {
   ValidateExtensionManifestResponse,
 } from "@/types";
 
+import { BuiltinModulesSection } from "./BuiltinModulesSection";
 import {
   buildInitialSchemaValues,
   collectSchemaStringValues,
   type SchemaFormValues,
 } from "./ConfigSchemaForm";
+import { resolveBuiltinModuleLabel } from "./extension-module-labels";
 import {
   type CategoryFilter,
-  categoryIcon,
-  humanizeSlot,
-  humanizeTier,
-  localizedDesc,
   localizedTitle,
   matchesCatalogSearch,
   matchesCategoryFilter,
-  resolveCatalogStatusKind,
-  resolvePluginLogoKey,
   SAMPLE_CHANNEL_MANIFEST,
 } from "./plugin-center-helpers";
+import { PluginCatalogCard } from "./PluginCatalogCard";
 import { PluginCenterDialogs } from "./PluginCenterDialogs";
+
+const LazyPluginPresetsSection = lazy(() =>
+  import("./PluginPresetsSection").then((mod) => ({ default: mod.PluginPresetsSection })),
+);
+
+export type PluginCenterSection = "presets" | "all";
 
 export interface PluginCenterTabProps {
   spaces: SpaceSummary[];
@@ -53,6 +66,7 @@ export interface PluginCenterTabProps {
   onOpenSkillsMcp: () => void;
   onOpenSqpkg: () => void;
   onWorkspaceChanged?: () => void;
+  initialSection?: PluginCenterSection;
 }
 
 export function PluginCenterTab({
@@ -61,11 +75,17 @@ export function PluginCenterTab({
   onOpenSkillsMcp,
   onOpenSqpkg,
   onWorkspaceChanged,
+  initialSection = "all",
 }: PluginCenterTabProps) {
-  const { toneLocale, t } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
+  const shellAuth = useOptionalShellAuth();
+  const canManage = shellAuth ? shellAuth.isAdmin : true;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [activeSection, setActiveSection] = useState<PluginCenterSection>(initialSection);
   const [catalog, setCatalog] = useState<ExtensionsCatalogResponse | null>(null);
+  const [builtinModules, setBuiltinModules] = useState<BuiltinModuleItem[]>([]);
+  const [togglingBuiltinSlug, setTogglingBuiltinSlug] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [localTick, setLocalTick] = useState(0);
@@ -86,8 +106,11 @@ export function PluginCenterTab({
   const [savingConfig, setSavingConfig] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // Pack installation state
+  // Pack & Registry plugin installation / uninstallation state
   const [installingPackSlug, setInstallingPackSlug] = useState<string | null>(null);
+  const [installingPluginSlug, setInstallingPluginSlug] = useState<string | null>(null);
+  const [uninstallTarget, setUninstallTarget] = useState<ExtensionCatalogItem | null>(null);
+  const [uninstallingPluginSlug, setUninstallingPluginSlug] = useState<string | null>(null);
 
   // Manifest validator & scaffold dialogs
   const [validateOpen, setValidateOpen] = useState(false);
@@ -116,11 +139,18 @@ export function PluginCenterTab({
     let active = true;
     const controller = new AbortController();
     const key = `${refreshTick}\0${localTick}`;
-    api
-      .getExtensionsCatalog({ signal: controller.signal })
-      .then((res) => {
+
+    void Promise.all([
+      api.getExtensionsCatalog({ signal: controller.signal }),
+      extensionsControlApi.listBuiltinModules({ signal: controller.signal }).catch(() => ({
+        items: [] as BuiltinModuleItem[],
+        degraded: true,
+      })),
+    ])
+      .then(([catalogRes, builtinRes]) => {
         if (!active) return;
-        setCatalog(res);
+        setCatalog(catalogRes);
+        setBuiltinModules(builtinRes.items);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -130,11 +160,20 @@ export function PluginCenterTab({
       .finally(() => {
         if (active) setLoadedKey(key);
       });
+
     return () => {
       active = false;
       controller.abort();
     };
   }, [refreshTick, localTick, t]);
+
+  const sectionOptions = useMemo<ReadonlyArray<ToneSegmentedOption<PluginCenterSection>>>(
+    () => [
+      { value: "presets", label: t("ext.center.viewPresets") },
+      { value: "all", label: t("ext.center.viewAllModules") },
+    ],
+    [t],
+  );
 
   const items = useMemo(() => catalog?.items ?? [], [catalog]);
 
@@ -199,6 +238,68 @@ export function PluginCenterTab({
       return chips;
     }, [items, t]);
 
+  async function handleToggleBuiltinModule(mod: BuiltinModuleItem, nextEnabled: boolean) {
+    if (mod.core_locked || togglingBuiltinSlug || !canManage) return;
+    setTogglingBuiltinSlug(mod.slug);
+    try {
+      await extensionsControlApi.setBuiltinModuleEnabled(mod.slug, nextEnabled);
+      setBuiltinModules((prev) =>
+        prev.map((m) => (m.slug === mod.slug ? { ...m, enabled: nextEnabled } : m)),
+      );
+      const label = resolveBuiltinModuleLabel(mod.slug, locale, t, mod);
+      toneToast.success(
+        t(nextEnabled ? "ext.center.builtinEnabledToast" : "ext.center.builtinDisabledToast", {
+          name: label,
+        }),
+      );
+      reloadCatalog();
+      onWorkspaceChanged?.();
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t).message);
+    } finally {
+      setTogglingBuiltinSlug(null);
+    }
+  }
+
+  async function handleInstallRegistryPlugin(item: ExtensionCatalogItem) {
+    if (installingPluginSlug || !canManage) return;
+    setInstallingPluginSlug(item.slug);
+    try {
+      await extensionsControlApi.installRegistryPlugin({
+        slug: item.slug,
+        auto_start: true,
+      });
+      toneToast.success(
+        t("ext.center.pluginInstalledToast", { name: localizedTitle(item, toneLocale) }),
+      );
+      reloadCatalog();
+      onWorkspaceChanged?.();
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t).message);
+    } finally {
+      setInstallingPluginSlug(null);
+    }
+  }
+
+  async function handleConfirmUninstallPlugin() {
+    if (!uninstallTarget || uninstallingPluginSlug) return;
+    const target = uninstallTarget;
+    setUninstallingPluginSlug(target.slug);
+    try {
+      await extensionsControlApi.uninstallRegistryPlugin({ slug: target.slug });
+      toneToast.success(
+        t("ext.center.pluginUninstalledToast", { name: localizedTitle(target, toneLocale) }),
+      );
+      setUninstallTarget(null);
+      reloadCatalog();
+      onWorkspaceChanged?.();
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t).message);
+    } finally {
+      setUninstallingPluginSlug(null);
+    }
+  }
+
   async function handleGenerateScaffold() {
     setScaffoldLoading(true);
     try {
@@ -259,9 +360,11 @@ export function PluginCenterTab({
         risk_ack: false,
         enabled: true,
       });
+      await refreshShellUIManifest();
       toneToast.success(t("ext.center.channelRegisteredToast", { name }));
       setConfigTarget(null);
       reloadCatalog();
+      onWorkspaceChanged?.();
     } catch (err) {
       setConfigError(formatHumanError(err, t).message);
     } finally {
@@ -276,6 +379,7 @@ export function PluginCenterTab({
     setInstallingPackSlug(item.slug);
     try {
       await api.installSampleKit(selectedSpaceSlug, kitSlug);
+      await refreshShellUIManifest();
       toneToast.success(
         t("ext.center.packInstalledToast", {
           name: localizedTitle(item, toneLocale),
@@ -344,9 +448,11 @@ export function PluginCenterTab({
         risk_level: "official_api",
         enabled: true,
       });
+      await refreshShellUIManifest();
       toneToast.success(t("ext.center.channelRegisteredToast", { name }));
       setValidateOpen(false);
       reloadCatalog();
+      onWorkspaceChanged?.();
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
     } finally {
@@ -358,42 +464,17 @@ export function PluginCenterTab({
 
   return (
     <div className="min-w-0 max-w-full space-y-5">
-      {/* Summary Strip + Action Bar */}
+      {/* Top Dual-View Switch & Developer Manifest Actions */}
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {t("ext.center.subtitle")}
-          </p>
-          {summary && (
-            <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] sm:flex sm:flex-wrap sm:items-center sm:gap-2">
-              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                {t("ext.center.metricModules")}: {summary.modules_count ?? 0}
-              </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                {t("ext.center.metricChannels")}: {summary.channels_count ?? 0}
-              </ToneBadge>
-              {(summary.connectors_count ?? 0) > 0 && (
-                <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                  {t("ext.center.metricConnectors")}: {summary.connectors_count}
-                </ToneBadge>
-              )}
-              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                {t("ext.center.metricSkills")}: {summary.skills_count ?? 0}
-              </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                {t("ext.center.metricMcp")}: {summary.mcp_servers_count ?? 0}
-              </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                {t("ext.center.metricPacks")}: {summary.packs_count ?? 0}
-              </ToneBadge>
-              {(summary.themes_count ?? 0) > 0 && (
-                <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
-                  {t("ext.center.metricThemes")}: {summary.themes_count}
-                </ToneBadge>
-              )}
-            </div>
-          )}
-        </div>
+        <ToneSegmentedControl<PluginCenterSection>
+          size="sm"
+          variant="floating"
+          locale={toneLocale}
+          aria-label={t("ext.center.viewSwitchAria")}
+          value={activeSection}
+          onChange={setActiveSection}
+          options={sectionOptions}
+        />
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <ToneButton
@@ -421,229 +502,226 @@ export function PluginCenterTab({
         </div>
       </div>
 
-      {/* Category Filter Pills & Search */}
-      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="max-w-full overflow-x-auto pb-0.5">
-          <ToneSegmentedControl
-            size="sm"
-            locale={toneLocale}
-            aria-label={t("devStudio.plugins.filterAria")}
-            value={category}
-            onChange={setCategory}
-            options={filterChips.map((chip) => ({
-              value: chip.id,
-              label: (
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{chip.label}</span>
-                  <span className="tone-tabular text-[var(--tone-ink-muted)]">{chip.count}</span>
-                </span>
-              ),
-            }))}
-            className="w-max"
-          />
-        </div>
-
-        <div className="relative w-full sm:w-64">
-          <ToneInput
-            size="sm"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("ext.center.searchPlaceholder")}
-            aria-label={t("ext.center.searchPlaceholder")}
-            leadingIcon={
-              <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            }
-          />
-        </div>
-      </div>
-
-      {error && (
-        <ToneAlert
-          tone="destructive"
-          title={t("devStudio.plugins.loadFailedTitle")}
-          dismissible
-          onDismiss={() => setError(null)}
-          action={
-            <ToneButton size="xs" variant="secondary" onClick={() => setLocalTick((n) => n + 1)}>
-              {t("common.retry")}
-            </ToneButton>
+      {activeSection === "presets" ? (
+        <Suspense
+          fallback={
+            <div className="flex min-h-[160px] items-center justify-center">
+              <ToneSpinner size="sm" label={t("ext.center.presetsLoading")} />
+            </div>
           }
         >
-          {error}
-        </ToneAlert>
-      )}
-
-      {/* Catalog Grid */}
-      {loading && !catalog ? (
-        <div className="flex min-h-[160px] items-center justify-center">
-          <ToneSpinner size="sm" label={t("common.loading")} />
-        </div>
-      ) : filteredItems.length === 0 ? (
-        <ToneEmptyState
-          compact
-          illustration={<DevstudioBlocksIllustration size="md" animated />}
-          title={t("ext.center.emptyFilter")}
-        />
+          <LazyPluginPresetsSection
+            refreshTick={refreshTick + localTick}
+            canManage={canManage}
+            onPresetApplied={() => {
+              reloadCatalog();
+              onWorkspaceChanged?.();
+            }}
+          />
+        </Suspense>
       ) : (
-        <ToneAnimatedList
-          animateOnMount
-          disableLayout
-          className="grid min-w-0 gap-3 md:grid-cols-2"
-        >
-          {filteredItems.map((item, idx) => {
-            const Icon = categoryIcon(item.category);
-            const logoKey = resolvePluginLogoKey(item);
-            const title = localizedTitle(item, toneLocale);
-            const desc = localizedDesc(item, toneLocale);
-            const secretCount = item.secret_fields?.length ?? 0;
-            const resolvedStatus = resolveCatalogStatusKind(item);
-            const statusTone: ToneBadgeTone = resolvedStatus.tone;
-            const statusText =
-              resolvedStatus.kind === "connected"
-                ? t("ext.center.statusConnected")
-                : resolvedStatus.kind === "configured"
-                  ? t("ext.center.statusConfigured", { count: resolvedStatus.configuredCount })
-                  : resolvedStatus.kind === "available"
-                    ? t("ext.center.statusAvailable")
-                    : resolvedStatus.kind === "healthy"
-                      ? t("ext.center.statusHealthy")
-                      : resolvedStatus.kind === "degraded"
-                        ? t("ext.center.statusDegraded")
-                        : resolvedStatus.kind === "pack"
-                          ? "SQPKG"
-                          : resolvedStatus.kind === "theme"
-                            ? t("ext.center.themeBadge")
-                            : resolvedStatus.kind === "enabled"
-                              ? t("common.enabled")
-                              : t("common.disabled");
-            const certLabel =
-              item.certification === "gold"
-                ? t("ext.center.certGold")
-                : item.certification === "silver"
-                  ? t("ext.center.certSilver")
-                  : item.certification === "community"
-                    ? t("ext.center.certCommunity")
-                    : null;
+        <div className="min-w-0 space-y-6">
+          {/* Section A: Built-in Core Modules (Hot Runtime Toggle) */}
+          <BuiltinModulesSection
+            modules={builtinModules}
+            canManage={canManage}
+            togglingSlug={togglingBuiltinSlug}
+            onToggle={(mod, next) => void handleToggleBuiltinModule(mod, next)}
+          />
 
-            return (
-              <ToneAnimatedItem
-                key={`${item.category}-${item.slug}-${item.id ?? ""}`}
-                staggerIndex={idx}
-                className="min-w-0"
-              >
-                <ToneCard className="tone-card-interactive h-full min-w-0">
-                  <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-4">
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          {logoKey ? (
-                            <ProviderLogo
-                              providerKey={logoKey}
-                              name={title}
-                              size={18}
-                              variant="duotone"
-                            />
-                          ) : (
-                            <Icon
-                              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          )}
-                          <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                            {title}
-                          </span>
-                        </div>
-                        <span className="inline-flex shrink-0 items-center">
-                          <ToneBadge tone={statusTone}>{statusText}</ToneBadge>
+          {/* Section B: Official & Ecosystem Plugins */}
+          <section aria-label={t("ext.center.catalogSectionTitle")} className="space-y-4">
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                {t("ext.center.catalogSectionTitle")}
+              </h2>
+              <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+                {t("ext.center.subtitle")}
+              </p>
+              {summary && (
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+                  <ToneBadge
+                    tone="neutral"
+                    className="tone-tabular justify-center sm:justify-start"
+                  >
+                    {t("ext.center.metricModules")}: {summary.modules_count ?? 0}
+                  </ToneBadge>
+                  <ToneBadge
+                    tone="neutral"
+                    className="tone-tabular justify-center sm:justify-start"
+                  >
+                    {t("ext.center.metricChannels")}: {summary.channels_count ?? 0}
+                  </ToneBadge>
+                  {(summary.connectors_count ?? 0) > 0 && (
+                    <ToneBadge
+                      tone="neutral"
+                      className="tone-tabular justify-center sm:justify-start"
+                    >
+                      {t("ext.center.metricConnectors")}: {summary.connectors_count}
+                    </ToneBadge>
+                  )}
+                  <ToneBadge
+                    tone="neutral"
+                    className="tone-tabular justify-center sm:justify-start"
+                  >
+                    {t("ext.center.metricSkills")}: {summary.skills_count ?? 0}
+                  </ToneBadge>
+                  <ToneBadge
+                    tone="neutral"
+                    className="tone-tabular justify-center sm:justify-start"
+                  >
+                    {t("ext.center.metricMcp")}: {summary.mcp_servers_count ?? 0}
+                  </ToneBadge>
+                  <ToneBadge
+                    tone="neutral"
+                    className="tone-tabular justify-center sm:justify-start"
+                  >
+                    {t("ext.center.metricPacks")}: {summary.packs_count ?? 0}
+                  </ToneBadge>
+                  {(summary.themes_count ?? 0) > 0 && (
+                    <ToneBadge
+                      tone="neutral"
+                      className="tone-tabular justify-center sm:justify-start"
+                    >
+                      {t("ext.center.metricThemes")}: {summary.themes_count}
+                    </ToneBadge>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Category Filter Pills & Search */}
+            <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="max-w-full overflow-x-auto pb-0.5">
+                <ToneSegmentedControl
+                  size="sm"
+                  locale={toneLocale}
+                  aria-label={t("devStudio.plugins.filterAria")}
+                  value={category}
+                  onChange={setCategory}
+                  options={filterChips.map((chip) => ({
+                    value: chip.id,
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{chip.label}</span>
+                        <span className="tone-tabular text-[var(--tone-ink-muted)]">
+                          {chip.count}
                         </span>
-                      </div>
+                      </span>
+                    ),
+                  }))}
+                  className="w-max"
+                />
+              </div>
 
-                      {desc && (
-                        <p className="tn-prose-cjk line-clamp-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                          {desc}
-                        </p>
-                      )}
+              <div className="relative w-full sm:w-64">
+                <ToneInput
+                  size="sm"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t("ext.center.searchPlaceholder")}
+                  aria-label={t("ext.center.searchPlaceholder")}
+                  leadingIcon={
+                    <Search
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  }
+                />
+              </div>
+            </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <ToneBadge tone="neutral" className="font-mono">
-                          {item.slug}
-                        </ToneBadge>
-                        {item.version && (
-                          <ToneBadge tone="neutral" className="tone-tabular font-mono">
-                            v{item.version}
-                          </ToneBadge>
-                        )}
-                        {item.tier && (
-                          <ToneBadge tone="neutral">{humanizeTier(item.tier, t)}</ToneBadge>
-                        )}
-                        {certLabel && (
-                          <ToneBadge tone={item.certification === "gold" ? "success" : "neutral"}>
-                            {certLabel}
-                          </ToneBadge>
-                        )}
-                        {(item.slots ?? []).slice(0, 3).map((slot) => (
-                          <ToneBadge key={slot} tone="neutral">
-                            {humanizeSlot(slot, t)}
-                          </ToneBadge>
-                        ))}
-                        {secretCount > 0 && (
-                          <ToneBadge tone="neutral" className="inline-flex items-center gap-1">
-                            <Lock
-                              className="h-3 w-3"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            {t("ext.center.secretCount", { count: secretCount })}
-                          </ToneBadge>
-                        )}
-                      </div>
-                    </div>
+            {error && (
+              <ToneAlert
+                tone="destructive"
+                title={t("devStudio.plugins.loadFailedTitle")}
+                dismissible
+                onDismiss={() => setError(null)}
+                action={
+                  <ToneButton
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => setLocalTick((n) => n + 1)}
+                  >
+                    {t("common.retry")}
+                  </ToneButton>
+                }
+              >
+                {error}
+              </ToneAlert>
+            )}
 
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--tone-border-subtle)] pt-2.5">
-                      {(item.config_schema || item.manifest) && (
-                        <ToneButton variant="ghost" size="xs" onClick={() => setInspectItem(item)}>
-                          {t("ext.center.inspectBtn")}
-                        </ToneButton>
-                      )}
-
-                      {item.category === "channel" && (
-                        <ToneButton
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => openChannelConfigDialog(item)}
-                        >
-                          {t("ext.center.configureChannelBtn")}
-                        </ToneButton>
-                      )}
-
-                      {item.category === "pack" && (
-                        <ToneButton
-                          variant="secondary"
-                          size="xs"
-                          loading={installingPackSlug === item.slug}
-                          disabled={!selectedSpaceSlug || Boolean(installingPackSlug)}
-                          onClick={() => void handleInstallPack(item)}
-                        >
-                          {installingPackSlug === item.slug
-                            ? t("ext.center.installingPack")
-                            : t("ext.center.installPackBtn")}
-                        </ToneButton>
-                      )}
-
-                      {(item.category === "skill" || item.category === "mcp") && (
-                        <ToneButton variant="secondary" size="xs" onClick={onOpenSkillsMcp}>
-                          {t("ext.center.manageInTabBtn")}
-                        </ToneButton>
-                      )}
-                    </div>
-                  </ToneCardContent>
-                </ToneCard>
-              </ToneAnimatedItem>
-            );
-          })}
-        </ToneAnimatedList>
+            {/* Catalog Grid */}
+            {loading && !catalog ? (
+              <div className="flex min-h-[160px] items-center justify-center">
+                <ToneSpinner size="sm" label={t("common.loading")} />
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <ToneEmptyState
+                compact
+                illustration={<DevstudioBlocksIllustration size="md" animated />}
+                title={t("ext.center.emptyFilter")}
+              />
+            ) : (
+              <ToneAnimatedList
+                animateOnMount
+                disableLayout
+                className="grid min-w-0 gap-3 md:grid-cols-2"
+              >
+                {filteredItems.map((item, idx) => (
+                  <ToneAnimatedItem
+                    key={`${item.category}-${item.slug}-${item.id ?? ""}`}
+                    staggerIndex={idx}
+                    className="min-w-0"
+                  >
+                    <PluginCatalogCard
+                      item={item}
+                      canManage={canManage}
+                      selectedSpaceSlug={selectedSpaceSlug}
+                      builtinModule={builtinModules.find((m) => m.slug === item.slug)}
+                      togglingBuiltinSlug={togglingBuiltinSlug}
+                      installingPackSlug={installingPackSlug}
+                      installingPluginSlug={installingPluginSlug}
+                      uninstallingPluginSlug={uninstallingPluginSlug}
+                      onInspect={setInspectItem}
+                      onConfigureChannel={openChannelConfigDialog}
+                      onInstallPack={(it) => void handleInstallPack(it)}
+                      onInstallRegistryPlugin={(it) => void handleInstallRegistryPlugin(it)}
+                      onRequestUninstallPlugin={setUninstallTarget}
+                      onToggleBuiltinModule={(mod, next) =>
+                        void handleToggleBuiltinModule(mod, next)
+                      }
+                      onOpenSkillsMcp={onOpenSkillsMcp}
+                    />
+                  </ToneAnimatedItem>
+                ))}
+              </ToneAnimatedList>
+            )}
+          </section>
+        </div>
       )}
+
+      {/* Non-Destructive Plugin Uninstall Confirmation Dialog */}
+      <ToneConfirmDialog
+        open={uninstallTarget !== null}
+        onClose={() => {
+          if (!uninstallingPluginSlug) setUninstallTarget(null);
+        }}
+        onConfirm={() => void handleConfirmUninstallPlugin()}
+        title={
+          uninstallTarget
+            ? t("ext.center.uninstallConfirmTitle", {
+                name: localizedTitle(uninstallTarget, toneLocale),
+              })
+            : ""
+        }
+        message={t("ext.center.uninstallConfirmMessage")}
+        confirmLabel={t("ext.center.uninstallConfirmBtn")}
+        destructive
+        loading={Boolean(uninstallingPluginSlug)}
+        locale={toneLocale}
+      />
 
       <PluginCenterDialogs
         inspectItem={inspectItem}
