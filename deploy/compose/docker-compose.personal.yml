@@ -1,0 +1,219 @@
+# FDBase Personal & Lightweight Docker Compose Deployment (Mac / Windows / NAS / 2C4G)
+# ==============================================================================
+# Minimal 3-container personal footprint with zero RustFS overhead:
+#   - postgres:17              Standard PostgreSQL 17 (swap FDBASE_POSTGRES_IMAGE=pgvector/pgvector:pg17 if using RAG)
+#   - fdbase                   Control plane (UID 10001, FDBASE_STORAGE_BACKEND=local, /api/v1/readyz probe)
+#   - fdbase-agent-supervisor  Isolated UID 10002 agent runtime on internal-only `fdbase-agent` network
+#
+# Quick start via CLI (auto-generates 0600 .env with strong random secrets):
+#   fdbase local up
+#   fdbase local status
+#   fdbase local down
+#
+# Or manually with Docker / OrbStack / Podman:
+#   POSTGRES_PASSWORD="$(openssl rand -hex 32)" docker compose -f deploy/compose/docker-compose.personal.yml up -d
+#
+# Security & Dual-UID Hardening (ARCHITECTURE.md §1.1 & §7):
+#   - Control plane runs as non-root `fdbased` (UID/GID 10001), sole owner of `/data/.master.key` (0600).
+#   - Agent sidecar drops privileges to `fdbase-agent` (UID/GID 10002), `read_only: true`,
+#     `cap_drop: [ALL]`, `no-new-privileges:true`, isolated on `fdbase-agent` (`internal: true`).
+#   - Fails closed when POSTGRES_PASSWORD is unset; binds to 127.0.0.1 by default (set FDBASE_BIND_IP=0.0.0.0 for LAN/NAS).
+# ==============================================================================
+
+name: fdbase-personal
+
+services:
+  postgres:
+    image: ${FDBASE_POSTGRES_IMAGE:-postgres:17}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+    volumes:
+      - fdbase_personal_pgdata:/var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  fdbase:
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    group_add:
+      - "10002"
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FDBASE_PORT: "8080"
+      FDBASE_DATA_DIR: /data
+      FDBASE_WEB_DIST_DIR: /app/web/dist
+      FDBASE_PI_BIN: pi
+      FDBASE_PROFILE: ${FDBASE_PROFILE:-enterprise}
+      FDBASE_PATCH_FILE: ${FDBASE_PATCH_FILE:-}
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://127.0.0.1:8080}
+      FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
+      FDBASE_ALLOWED_UI_ENTRY_ORIGINS: ${FDBASE_ALLOWED_UI_ENTRY_ORIGINS:-}
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+      FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+      # Personal lightweight profile defaults to local POSIX storage (omits RustFS to save RAM on 2C4G/Mac/NAS).
+      # Switch to `s3` and configure FDBASE_S3_* anytime when scaling out.
+      FDBASE_STORAGE_BACKEND: ${FDBASE_STORAGE_BACKEND:-local}
+      FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
+      FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
+      FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
+      FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
+      FDBASE_DEPLOY_MODE: ${FDBASE_DEPLOY_MODE:-docker}
+      FDBASE_OFFLINE_MODE: ${FDBASE_OFFLINE_MODE:-false}
+      FDBASE_UPDATE_CHECK_ENABLED: ${FDBASE_UPDATE_CHECK_ENABLED:-true}
+      FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+    volumes:
+      - fdbase_personal_data:/data
+    ports:
+      - "${FDBASE_BIND_IP:-127.0.0.1}:${FDBASE_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/readyz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+      - fdbase-agent
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  fdbase-agent-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    init: true
+    # Isolated on `fdbase-agent` (internal: true): only reaches control-plane gateway fdbase:8080,
+    # never joins `fdbase-internal` (no direct PG17 access) and cannot read `/data/.master.key` (0600 UID 10001).
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/agent-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_PI_BIN: pi
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+    volumes:
+      - fdbase_personal_data:/data
+    networks:
+      - fdbase-agent
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ----------------------------------------------------------------------------
+  # Tier-2 External `.fdbpkg` Plugin Supervisor (Forward-Compatible P0-1 Slot)
+  # Uncomment once your `fdbased` image includes `--plugin-supervisor` support.
+  # Runs as unprivileged UID/GID 10002 with `read_only: true`, `cap_drop: [ALL]`,
+  # zero `/data/.master.key` access, and joins `fdbase-internal` (never public edge).
+  # ----------------------------------------------------------------------------
+  # fdbase-plugin-supervisor:
+  #   image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+  #   user: "10002:10002"
+  #   restart: unless-stopped
+  #   security_opt:
+  #     - no-new-privileges:true
+  #   cap_drop:
+  #     - ALL
+  #   read_only: true
+  #   pids_limit: 256
+  #   tmpfs:
+  #     - /tmp:size=256M,noexec,nosuid,nodev
+  #   init: true
+  #   depends_on:
+  #     fdbase:
+  #       condition: service_healthy
+  #   command:
+  #     - /usr/local/bin/fdbased
+  #     - --plugin-supervisor
+  #     - --plugin-supervisor-socket
+  #     - /data/runtime/supervisor/plugin-supervisor.sock
+  #   environment:
+  #     FDBASE_DATA_DIR: /data
+  #     FDBASE_GATEWAY_URL: http://fdbase:8080
+  #     FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+  #     FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+  #   volumes:
+  #     - fdbase_personal_data:/data
+  #   networks:
+  #     - fdbase-internal
+
+networks:
+  fdbase-internal:
+    driver: bridge
+    internal: true
+  fdbase-edge:
+    driver: bridge
+  fdbase-agent:
+    driver: bridge
+    internal: true
+
+volumes:
+  fdbase_personal_pgdata:
+  fdbase_personal_data:

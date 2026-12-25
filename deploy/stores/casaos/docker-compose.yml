@@ -1,3 +1,8 @@
+# CasaOS One-Click Docker Compose Stack for FDBase
+# License: FDBase Open Source License (free for personal & single-organization self-hosting; see COMMERCIAL_LICENSE.md)
+# Image Tag: Default FDBASE_VERSION fallback is synced from root `VERSION` via `make sync-deploy`;
+#            override `FDBASE_VERSION` (or `FDBASE_IMAGE`) to pin/upgrade to a newer release tag.
+# Personal Lightweight Option: For low-RAM NAS/2C4G hosts without RustFS, see deploy/compose/docker-compose.personal.yml.
 name: fdbase
 
 services:
@@ -81,7 +86,7 @@ services:
             zh_cn: RustFS 对象存储持久化目录
 
   fdbase:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -175,6 +180,14 @@ services:
           description:
             en_us: Release update channel (stable, beta, or lts)
             zh_cn: 版本更新通道（stable、beta 或 lts）
+        - container: FDBASE_VERSION
+          description:
+            en_us: Optional FDBase image tag override (defaults to current synced release)
+            zh_cn: 可选 FDBase 镜像版本标签覆盖（留空跟随当前同步发版）
+        - container: FDBASE_STORAGE_BACKEND
+          description:
+            en_us: Blob storage backend (s3 for RustFS/S3, or local for single-node disk)
+            zh_cn: 对象存储后端（s3 使用 RustFS/S3，或 local 单机本地盘）
       ports:
         - container: "8080"
           description:
@@ -183,11 +196,11 @@ services:
       volumes:
         - container: /data
           description:
-            en_us: FDBase spaces, master key (0600), brand.json, sessions, and backups
-            zh_cn: FDBase 空间文件、主密钥（0600）、白标配置、会话与备份目录
+            en_us: FDBase spaces, master key (0600), brand theme config, sessions, and backups
+            zh_cn: FDBase 空间文件、主密钥（0600）、品牌主题配置、会话与备份目录
 
   fdbase-agent-supervisor:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -285,16 +298,17 @@ x-casaos:
     en_us: FDBase
     zh_cn: FDBase
   tagline:
-    en_us: 100% Apache-2.0 Open-Source AI Workspace — File Vault × AI Base × Full-Power Agent
-    zh_cn: 100% Apache-2.0 开源私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工
+    en_us: Open-Source AI Workspace (Free for Personal & Single-Org Self-Hosting) — File Vault × AI Base × Full-Power Agent
+    zh_cn: 开源私有 AI 工作台（个人与单企业私有化永久免费）：空间网盘 × AI 多维表格 × 满血原生 AI 员工
   description:
     en_us: >-
-      FDBase is the flagship Apache-2.0 reference implementation of FDBase.
+      FDBase is the official flagship AI workspace distributed under the FDBase Open Source License
+      (free for personal use and single-organization internal self-hosting; pure Apache-2.0 SDKs & plugins).
       It combines a Space File Vault, AI-native Multi-Dimensional Tables,
       Unified Conversations with 0-RAM Human-in-the-Loop Approvals, and
       dual-UID isolated AI agents backed by PostgreSQL 17 + pgvector.
     zh_cn: >-
-      FDBase 是 FDBase 开放标准官方旗舰实现（100% Apache-2.0 开源）。
+      FDBase 是官方旗舰私有 AI 工作台，采用 FDBase Open Source License（个人与单企业内部私有化永久免费，SDK 与插件生态采用纯 Apache-2.0）。
       内置空间网盘、AI 原生多维表格、统一会话与 0 内存人工审批流，以及基于双 UID 隔离的满血原生 AI 员工，
       单库收口于 PostgreSQL 17 + pgvector。
   tips:

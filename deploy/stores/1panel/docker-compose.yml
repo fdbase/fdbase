@@ -1,4 +1,8 @@
 # 1Panel One-Click Docker Compose Stack for FDBase
+# License: FDBase Open Source License (free for personal & single-organization self-hosting; see COMMERCIAL_LICENSE.md)
+# Image Tag: Default FDBASE_VERSION fallback is synced from root `VERSION` via `make sync-deploy`;
+#            override `FDBASE_VERSION` (or `FDBASE_IMAGE`) to pin/upgrade to a newer release tag.
+# Personal Lightweight Option: For low-RAM NAS/2C4G hosts without RustFS, see deploy/compose/docker-compose.personal.yml.
 services:
   fdbase-postgres:
     image: pgvector/pgvector:pg17
@@ -42,7 +46,7 @@ services:
       - fdbase-net
 
   fdbase:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -115,7 +119,7 @@ services:
       createdBy: "Apps"
 
   fdbase-agent-supervisor:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
