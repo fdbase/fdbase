@@ -885,6 +885,16 @@ export const en: TranslationDict = {
   "setup.mode.enterprise.title": "Enterprise Governance",
   "setup.mode.enterprise.desc":
     "Role-based vault access, team spaces, approval gates, and multi-currency tracking.",
+  "setup.preset.title": "Choose a starter setup",
+  "setup.preset.hint":
+    "You can enable, disable, or swap modules anytime in the Extension Center without losing data.",
+  "setup.preset.recommended": "Recommended",
+  "setup.preset.minimalTitle": "Minimal Base",
+  "setup.preset.minimalDesc":
+    "Keep only core essentials now and add modules whenever you need them.",
+  "setup.preset.appliedToast": "Applied starter setup “{{name}}”.",
+  "setup.preset.applyFailedFallback":
+    "Could not apply the starter setup right away. You can apply it anytime in the Extension Center.",
   "setup.adminSection": "Administrator Account",
   "setup.username": "Username",
   "setup.usernamePlaceholder": "e.g. admin",
@@ -2330,6 +2340,18 @@ export const en: TranslationDict = {
     "This is a high-risk action. Complete the secondary confirmation before approving.",
   "humanError.code.orgDowngradeRequiresSingleMember":
     "Other active members still exist in this workspace. Disable extra members before switching to Personal mode.",
+  "humanError.code.moduleDisabled":
+    "This feature module is currently disabled. Enable it in the Extension Center to continue.",
+  "humanError.code.moduleCoreLocked":
+    "This module is essential to the core workspace and cannot be disabled.",
+  "humanError.code.presetNotFound":
+    "The selected preset could not be found. Refresh and try again.",
+  "humanError.code.pluginDependencyCycle":
+    "These plugins have a circular dependency and cannot be installed automatically.",
+  "humanError.code.pluginSignatureInvalid":
+    "Plugin security verification failed. Installation was canceled to keep your workspace safe.",
+  "humanError.code.pluginHostingDisabled":
+    "Online code plugin installation is disabled in this environment. Contact your administrator to deploy it.",
   "humanError.code.versionConflict":
     "This item was updated by someone else. Refresh to get the latest version before saving.",
   "humanError.code.fieldHasDependents":
@@ -2948,4 +2970,95 @@ export const en: TranslationDict = {
   "kbLiving.actionFailedTitle": "Knowledge Base action failed",
   "kbLiving.backToFiles": "Back to Files",
   "kbLiving.cancelUpload": "Cancel upload",
+
+  // Living KB P2: S4 Public Reading Portal & Share Management (L0 zero-jargon)
+  "kbLiving.portal.shareButton": "Public Portal",
+  "kbLiving.portal.shareFolderButton": "Share Topic",
+  "kbLiving.portal.dialogTitle": "Public Reading Portal",
+  "kbLiving.portal.dialogDesc":
+    "Create a read-only web portal showing only published handbook pages.",
+  "kbLiving.portal.createSectionTitle": "Create Portal Link",
+  "kbLiving.portal.scopeLabel": "Share Scope",
+  "kbLiving.portal.scopeSpace": "Entire Knowledge Space",
+  "kbLiving.portal.scopeFolder": "Current Topic Folder",
+  "kbLiving.portal.scopeFolderPath": "Topic folder: {{path}}",
+  "kbLiving.portal.titleLabel": "Portal Title",
+  "kbLiving.portal.titlePlaceholder": "e.g. Help Center, 2026 Product Guide",
+  "kbLiving.portal.passcodeLabel": "Access Passcode (Optional)",
+  "kbLiving.portal.passcodePlaceholder": "Leave empty for open access",
+  "kbLiving.portal.expiryLabel": "Expiration",
+  "kbLiving.portal.expiryNever": "Never expires",
+  "kbLiving.portal.expiry7d": "7 days",
+  "kbLiving.portal.expiry30d": "30 days",
+  "kbLiving.portal.expiry90d": "90 days",
+  "kbLiving.portal.createSubmit": "Create Portal Link",
+  "kbLiving.portal.createdBannerTitle": "Portal link created (shown once)",
+  "kbLiving.portal.createdBannerHint":
+    "Copy and save this link now. For security, the full link cannot be viewed again after closing.",
+  "kbLiving.portal.copyLink": "Copy Link",
+  "kbLiving.portal.copiedLink": "Copied",
+  "kbLiving.portal.previewNewTab": "Preview in New Tab",
+  "kbLiving.portal.existingTitle": "Active & Past Portal Links",
+  "kbLiving.portal.existingEmpty": "No public portal links yet",
+  "kbLiving.portal.existingEmptyDesc":
+    "Share published handbook pages safely with customers or partners.",
+  "kbLiving.portal.loadFailed": "Unable to load public portal links",
+  "kbLiving.portal.createFailed": "Unable to create portal link",
+  "kbLiving.portal.updateFailed": "Unable to update portal settings",
+  "kbLiving.portal.revokeFailed": "Unable to revoke portal link",
+  "kbLiving.portal.badgeProtected": "Passcode Protected",
+  "kbLiving.portal.badgeOpen": "Open Access",
+  "kbLiving.portal.badgeActive": "Active",
+  "kbLiving.portal.badgeRevoked": "Revoked",
+  "kbLiving.portal.badgeExpired": "Expired",
+  "kbLiving.portal.expiresAt": "Expires: {{time}}",
+  "kbLiving.portal.editPasscode": "Change Passcode",
+  "kbLiving.portal.newPasscodePlaceholder": "Enter new passcode (leave empty to remove)",
+  "kbLiving.portal.savePasscode": "Save Passcode",
+  "kbLiving.portal.passcodeUpdated": "Passcode updated; existing visitors must unlock again",
+  "kbLiving.portal.revokeAction": "Revoke",
+  "kbLiving.portal.revokeConfirmTitle": "Revoke this public portal link?",
+  "kbLiving.portal.revokeConfirmDesc":
+    "All external visitors will immediately lose access through this link. This cannot be undone.",
+  "kbLiving.portal.revokeConfirmSubmit": "Revoke Link",
+  "kbLiving.portal.revokedSuccess": "Portal link revoked immediately",
+  "kbLiving.portal.deleteAction": "Delete Record",
+  "kbLiving.portal.deletedSuccess": "Portal link record removed",
+  "kbLiving.portal.permissionDenied":
+    "Only space admins can create or manage public reading portals.",
+  "kbLiving.portal.readOnlyBadge": "Public Portal",
+  "kbLiving.portal.loading": "Opening reading portal…",
+  "kbLiving.portal.loadingDoc": "Loading document…",
+  "kbLiving.portal.unlockTitle": "Enter Access Passcode",
+  "kbLiving.portal.unlockDesc":
+    "This reading portal is protected by a passcode. Enter it to browse published pages.",
+  "kbLiving.portal.unlockPlaceholder": "Enter passcode",
+  "kbLiving.portal.unlockSubmit": "Unlock & Read",
+  "kbLiving.portal.unlockWrongPasscode": "Incorrect passcode. Please check and try again.",
+  "kbLiving.portal.unlockRateLimited": "Too many attempts. Please try again in {{seconds}}s.",
+  "kbLiving.portal.unlockRateLimitedGeneric":
+    "Too many attempts. Please wait a moment and try again.",
+  "kbLiving.portal.unlockFailed": "Unable to verify passcode right now. Please try again.",
+  "kbLiving.portal.unavailableTitle": "Link Unavailable or Revoked",
+  "kbLiving.portal.unavailableDesc":
+    "This portal link may have expired, been revoked by its administrator, or is no longer valid. Please ask the sender for an updated link.",
+  "kbLiving.portal.loadErrorTitle": "Unable to Load Portal",
+  "kbLiving.portal.loadErrorDesc": "Network error or service busy. Please try again.",
+  "kbLiving.portal.docLoadFailed": "Unable to load this page. Please retry or choose another page.",
+  "kbLiving.portal.docUnavailable": "This page is currently unavailable.",
+  "kbLiving.portal.searchPlaceholder": "Search handbook pages…",
+  "kbLiving.portal.searchAriaLabel": "Search handbook pages",
+  "kbLiving.portal.searchResultsTitle": "Search Results ({{count}})",
+  "kbLiving.portal.searchNoResults": 'No matching pages found for "{{query}}"',
+  "kbLiving.portal.searchClear": "Clear search",
+  "kbLiving.portal.tocTitle": "Contents",
+  "kbLiving.portal.openToc": "Open Contents",
+  "kbLiving.portal.closeToc": "Close Contents",
+  "kbLiving.portal.emptyPortalTitle": "No Published Pages Yet",
+  "kbLiving.portal.emptyPortalDesc": "Published handbook pages will appear here automatically.",
+  "kbLiving.portal.updatedAt": "Updated {{time}}",
+  "kbLiving.portal.publishedVersion": "Published v{{version}}",
+  "kbLiving.portal.selectPagePrompt": "Select a page from the contents to start reading",
+  "kbLiving.portal.boundaryTitle": "Something went wrong",
+  "kbLiving.portal.boundaryDesc": "Please refresh or click retry to continue reading.",
 };

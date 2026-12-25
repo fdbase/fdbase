@@ -102,12 +102,14 @@ export function SpacesView({
   const [error, setError] = useState<string | null>(null);
   const [activeFolderPath, setActiveFolderPath] = useState("");
   const [healthDrawerOpen, setHealthDrawerOpen] = useState(false);
+  const [sharePortalFolder, setSharePortalFolder] = useState<string | null>(null);
   const [storefrontTick, setStorefrontTick] = useState(0);
   const [prevSpaceSlug, setPrevSpaceSlug] = useState(space.slug);
   if (prevSpaceSlug !== space.slug) {
     setPrevSpaceSlug(space.slug);
     setActiveFolderPath("");
     setHealthDrawerOpen(false);
+    setSharePortalFolder(null);
   }
   const [isDesktopMd, setIsDesktopMd] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
@@ -365,6 +367,7 @@ export function SpacesView({
       onWashFile={livingP1.setWashTargetPath}
       onOpenProposals={livingP1.openProposalsDrawer}
       onProposalsCreated={() => livingP1.refreshProposalCount()}
+      onSharePortal={(folderPath) => setSharePortalFolder(folderPath)}
       onNavigateUri={onNavigateUri}
     />
   );
@@ -390,6 +393,7 @@ export function SpacesView({
             onAskAssistant={() => onStartAgentInSpace(space.slug)}
             onOpenProposals={() => livingP1.openProposalsDrawer()}
             onOpenHealth={() => setHealthDrawerOpen(true)}
+            onOpenSharePortal={() => setSharePortalFolder(activeFolderPath)}
             onRefresh={() => {
               treeState.refreshTree();
               setStorefrontTick((n) => n + 1);
@@ -618,6 +622,7 @@ export function SpacesView({
 
       <SpacesLivingOverlays
         spaceSlug={space.slug}
+        spaceName={space.name}
         healthOpen={healthDrawerOpen}
         onCloseHealth={() => setHealthDrawerOpen(false)}
         proposalsOpen={livingP1.proposalsDrawerOpen}
@@ -626,6 +631,9 @@ export function SpacesView({
         onCloseProposals={livingP1.closeProposalsDrawer}
         washTargetPath={livingP1.washTargetPath}
         onCloseWash={() => livingP1.setWashTargetPath(null)}
+        sharePortalOpen={sharePortalFolder !== null}
+        sharePortalFolderPath={sharePortalFolder ?? ""}
+        onCloseSharePortal={() => setSharePortalFolder(null)}
         onOpenDocument={(relPath, opts) => {
           setRightPanel("preview");
           setMobilePane("detail");
