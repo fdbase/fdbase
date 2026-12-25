@@ -390,6 +390,44 @@ spec:
             - name: dify-runtime-plugins
               mountPath: /var/lib/fdbase-dify
         {{- end }}
+        {{- if and .Values.extJs .Values.extJs.enabled }}
+        - name: fdbase-js-connectors
+          securityContext:
+            {{- toYaml .Values.extJs.securityContext | nindent 12 }}
+          image: "{{ .Values.extJs.image.repository }}:{{ .Values.extJs.image.tag | default "latest" }}"
+          imagePullPolicy: {{ .Values.extJs.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            - name: FDBASE_WIRE_TRANSPORT
+              value: {{ .Values.extJs.wireTransport | default "reverse_ws" | quote }}
+            - name: FDBASE_WIRE_ENDPOINT
+              value: {{ .Values.extJs.wireEndpoint | default "ws://127.0.0.1:8080/api/v1/ext/wire/ws" | quote }}
+            - name: FDBASE_JS_DATA_DIR
+              value: "/var/lib/fdbase-js-connectors"
+            - name: FDBASE_JS_HTTP_LISTEN
+              value: {{ .Values.extJs.httpListen | default "0.0.0.0:8092" | quote }}
+            - name: HTTP_PROXY
+              value: {{ .Values.extJs.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: HTTPS_PROXY
+              value: {{ .Values.extJs.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: NO_PROXY
+              value: {{ .Values.extJs.noProxy | default "" | quote }}
+            {{- if .Values.extJs.existingSecret }}
+            - name: FDBASE_PLUGIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.extJs.existingSecret | quote }}
+                  key: {{ .Values.extJs.pluginTokenKey | default "FDBASE_PLUGIN_TOKEN" | quote }}
+            {{- end }}
+          {{- with .Values.extJs.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: js-connectors-tmp
+              mountPath: /tmp
+            - name: js-connectors-data
+              mountPath: /var/lib/fdbase-js-connectors
+        {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -406,6 +444,12 @@ spec:
         - name: dify-runtime-tmp
           emptyDir: {}
         - name: dify-runtime-plugins
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.extJs .Values.extJs.enabled }}
+        - name: js-connectors-tmp
+          emptyDir: {}
+        - name: js-connectors-data
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

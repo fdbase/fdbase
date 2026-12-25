@@ -450,3 +450,147 @@ func TestSQPKG_ExportInspectAndImportEndToEnd(t *testing.T) {
 		t.Fatalf("missing multipart file expected 400, got %d", badResp.StatusCode)
 	}
 }
+
+func TestSQPKG_WorkflowV2ExportImportAndInvalidGraphRejection(t *testing.T) {
+	env := newDevStudioTestEnv(t, true)
+	ctx := context.Background()
+	owner := &env.tk.Owner
+
+	srcSpace := env.tk.CreateSpace(t, "sqpkg-v2-src", "SQPKG V2 Source")
+	dstSpace := env.tk.CreateSpace(t, "sqpkg-v2-dst", "SQPKG V2 Dest")
+
+	// Seed a Workflow v2 (with DAG graph + published_as_tool=true) and a legacy v1 workflow.
+	pubTrue := true
+	if _, err := env.wf.CreateWorkflow(ctx, modworkflows.CreateWorkflowInput{
+		OrgID:           env.tk.Org.ID,
+		SpaceID:         srcSpace.ID,
+		SpaceSlug:       srcSpace.Slug,
+		Name:            "V2 DAG Approval Flow",
+		TriggerType:     modworkflows.TriggerManual,
+		SchemaVersion:   2,
+		PublishedAsTool: &pubTrue,
+		ToolSchema:      json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}}}`),
+		Graph: &modworkflows.WorkflowGraph{
+			SchemaVersion: 2,
+			Nodes: []modworkflows.WorkflowNode{
+				{ID: "trig", Type: modworkflows.NodeTypeTrigger, Name: "Start", Position: modworkflows.NodePosition{X: 40, Y: 100}, Config: json.RawMessage(`{"trigger_type":"manual"}`)},
+				{ID: "end", Type: modworkflows.NodeTypeEnd, Name: "End", Position: modworkflows.NodePosition{X: 300, Y: 100}, Config: json.RawMessage(`{"ok":true}`)},
+			},
+			Edges: []modworkflows.WorkflowEdge{
+				{ID: "e1", Source: "trig", SourceHandle: "default", Target: "end", TargetHandle: "default"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CreateWorkflow(v2): %v", err)
+	}
+	if _, err := env.wf.CreateWorkflow(ctx, modworkflows.CreateWorkflowInput{
+		OrgID:     env.tk.Org.ID,
+		SpaceID:   srcSpace.ID,
+		SpaceSlug: srcSpace.Slug,
+		Name:      "Legacy V1 Flow",
+		Steps:     []modworkflows.WorkflowStep{{ID: "s1", Type: modworkflows.StepTypeNotify}},
+	}); err != nil {
+		t.Fatalf("CreateWorkflow(v1): %v", err)
+	}
+
+	// 1. Export SQPKG containing both v1 and v2 workflows -> 200 OK.
+	resp, zipBytes := env.doJSON(t, owner, http.MethodPost, "/api/v1/spaces/"+srcSpace.Slug+"/sqpkg/export", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("export v2 SQPKG expected 200, got %d: %s", resp.StatusCode, zipBytes)
+	}
+
+	// 2. Import valid v2 + v1 SQPKG into dstSpace -> 200 OK.
+	impReq, _ := http.NewRequest(http.MethodPost, env.server.URL+"/api/v1/spaces/"+dstSpace.Slug+"/sqpkg/import", bytes.NewReader(zipBytes))
+	impReq.Header.Set("Content-Type", "application/zip")
+	impReq.AddCookie(owner.Cookie)
+	if u, err := url.Parse(env.server.URL); err == nil {
+		impReq.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	impResp, err := http.DefaultClient.Do(impReq)
+	if err != nil {
+		t.Fatalf("import valid v2 SQPKG failed: %v", err)
+	}
+	impBody, _ := io.ReadAll(impResp.Body)
+	_ = impResp.Body.Close()
+	if impResp.StatusCode != http.StatusOK {
+		t.Fatalf("valid v2 SQPKG import expected 200, got %d: %s", impResp.StatusCode, impBody)
+	}
+
+	// 3. Import SQPKG containing a cyclic Workflow v2 graph -> 400 Bad Request (rejected by ValidateWorkflowGraph).
+	var badCycleBuf bytes.Buffer
+	badCyclePkg := moddevstudio.SQPKGPackage{
+		Manifest: moddevstudio.SQPKGManifest{
+			SchemaVersion: moddevstudio.SQPKGSchemaVersionV1,
+			Slug:          "bad-v2-cycle",
+			Name:          "Bad V2 Cycle",
+			Version:       "1.0.0",
+			ExportedAt:    time.Now().UTC(),
+		},
+		ExtraFiles: map[string]string{
+			"workflows/cyclic_v2.json": `{"name":"Cyclic","schema_version":2,"graph":{"schema_version":2,"nodes":[{"id":"a","type":"set"},{"id":"b","type":"set"}],"edges":[{"id":"e1","source":"a","target":"b"},{"id":"e2","source":"b","target":"a"}]}}`,
+		},
+	}
+	if err := env.svc.ExportSQPKG(ctx, badCyclePkg, &badCycleBuf); err != nil {
+		t.Fatalf("ExportSQPKG(badCycle): %v", err)
+	}
+	badReq, _ := http.NewRequest(http.MethodPost, env.server.URL+"/api/v1/spaces/"+dstSpace.Slug+"/sqpkg/import", bytes.NewReader(badCycleBuf.Bytes()))
+	badReq.Header.Set("Content-Type", "application/zip")
+	badReq.AddCookie(owner.Cookie)
+	if u, err := url.Parse(env.server.URL); err == nil {
+		badReq.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("import cyclic v2 SQPKG req failed: %v", err)
+	}
+	badBody, _ := io.ReadAll(badResp.Body)
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cyclic v2 SQPKG expected 400, got %d: %s", badResp.StatusCode, badBody)
+	}
+
+	// 4. Import SQPKG containing an unsupported v2 node type -> 400 Bad Request via bridge ValidateWorkflowGraph.
+	var badNodeBuf bytes.Buffer
+	badNodePkg := moddevstudio.SQPKGPackage{
+		Manifest: moddevstudio.SQPKGManifest{
+			SchemaVersion: moddevstudio.SQPKGSchemaVersionV1,
+			Slug:          "bad-v2-node",
+			Name:          "Bad V2 Node",
+			Version:       "1.0.0",
+			ExportedAt:    time.Now().UTC(),
+		},
+		ExtraFiles: map[string]string{
+			"workflows/bad_node.json": `{"name":"BadNode","schema_version":2,"graph":{"schema_version":2,"nodes":[{"id":"n1","type":"evil_exec_shell"}],"edges":[]}}`,
+		},
+	}
+	if err := env.svc.ExportSQPKG(ctx, badNodePkg, &badNodeBuf); err != nil {
+		t.Fatalf("ExportSQPKG(badNode): %v", err)
+	}
+	badNodeReq, _ := http.NewRequest(http.MethodPost, env.server.URL+"/api/v1/spaces/"+dstSpace.Slug+"/sqpkg/import", bytes.NewReader(badNodeBuf.Bytes()))
+	badNodeReq.Header.Set("Content-Type", "application/zip")
+	badNodeReq.AddCookie(owner.Cookie)
+	if u, err := url.Parse(env.server.URL); err == nil {
+		badNodeReq.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	badNodeResp, err := http.DefaultClient.Do(badNodeReq)
+	if err != nil {
+		t.Fatalf("import bad node v2 SQPKG req failed: %v", err)
+	}
+	badNodeBody, _ := io.ReadAll(badNodeResp.Body)
+	_ = badNodeResp.Body.Close()
+	if badNodeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid node type v2 SQPKG expected 400, got %d: %s", badNodeResp.StatusCode, badNodeBody)
+	}
+
+	// 5. Fallback validator (nil bridge) still rejects cyclic v2 graphs while allowing legacy v1 workflows.
+	if err := validateSQPKGWorkflowFiles(nil, map[string]string{
+		"workflows/legacy_v1.json": `{"name":"Legacy","trigger_type":"manual","steps":[{"id":"s1","type":"notify"}]}`,
+	}); err != nil {
+		t.Fatalf("legacy v1 workflow should pass nil-bridge validation, got %v", err)
+	}
+	if err := validateSQPKGWorkflowFiles(nil, map[string]string{
+		"workflows/cyclic.json": `{"schema_version":2,"graph":{"nodes":[{"id":"a","type":"set"},{"id":"b","type":"set"}],"edges":[{"source":"a","target":"b"},{"source":"b","target":"a"}]}}`,
+	}); err == nil {
+		t.Fatal("expected nil-bridge fallback validator to reject cyclic v2 graph")
+	}
+}

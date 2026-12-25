@@ -30,11 +30,12 @@ func (s *MaterializedResourceSummary) normalize() {
 // MaterializeReport summarizes all real Layer 1/3 resources created, updated, or reused
 // during a declarative Fit-Out installation or upgrade.
 type MaterializeReport struct {
-	Spaces     MaterializedResourceSummary `json:"spaces"`
-	Tables     MaterializedResourceSummary `json:"tables"`
-	Workflows  MaterializedResourceSummary `json:"workflows"`
-	Skills     MaterializedResourceSummary `json:"skills"`
-	ToneBlocks MaterializedResourceSummary `json:"tone_blocks"`
+	Spaces                   MaterializedResourceSummary     `json:"spaces"`
+	Tables                   MaterializedResourceSummary     `json:"tables"`
+	Workflows                MaterializedResourceSummary     `json:"workflows"`
+	Skills                   MaterializedResourceSummary     `json:"skills"`
+	ToneBlocks               MaterializedResourceSummary     `json:"tone_blocks"`
+	PendingEcosystemPackages []EcosystemPackageRequirement   `json:"pending_ecosystem_packages,omitempty"`
 }
 
 // Normalize ensures all nested ID slices are non-nil for deterministic JSON serialization.

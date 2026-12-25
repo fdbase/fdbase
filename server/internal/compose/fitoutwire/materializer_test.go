@@ -570,3 +570,173 @@ func TestMaterializerPG17_RealOfficialStarterPacksEndToEnd(t *testing.T) {
 		t.Fatalf("expected 2 skills materialized across baseline + fixture packs, got len=%d err=%v", len(skills), err)
 	}
 }
+
+func TestMaterializerPG17_WorkflowV2GraphPublishedAsToolAndEcosystemPackages(t *testing.T) {
+	ctx := context.Background()
+	tk, _, wfSvc, _, mat := setupFitoutwireEnv(t)
+
+	wfV2JSON := `{
+		"slug": "v2-quote-router",
+		"name": "Quote Intent Router v2",
+		"description": "Workflow v2 DAG with published_as_tool",
+		"trigger_type": "manual",
+		"schema_version": 2,
+		"published_as_tool": true,
+		"tool_schema": {"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]},
+		"graph": {
+			"schema_version": 2,
+			"nodes": [
+				{"id":"trig","type":"trigger","name":"Start","position":{"x":60,"y":120},"config":{"trigger_type":"manual"}},
+				{"id":"search","type":"kb_search","name":"Search KB","position":{"x":320,"y":120},"config":{"query":"{{trigger.topic}}","top_k":4}},
+				{"id":"done","type":"end","name":"Done","position":{"x":580,"y":120},"config":{"result":"{{nodes.search.summary}}"}}
+			],
+			"edges": [
+				{"id":"e1","source":"trig","source_handle":"default","target":"search","target_handle":"default"},
+				{"id":"e2","source":"search","source_handle":"default","target":"done","target_handle":"default"}
+			]
+		}
+	}`
+	wfV1JSON := `{
+		"slug": "v1-compat-notify",
+		"name": "Legacy V1 Notify",
+		"trigger_type": "manual",
+		"steps": [{"id":"s1","type":"notify","name":"Notify","config":{"title":"Hi","message":"Legacy"}}]
+	}`
+	fitoutRaw := `{
+		"schema_version": "fdbase.fitout/v1",
+		"slug": "v2-eco-pack",
+		"version": "1.0.0",
+		"name": {"en": "V2 Eco Pack", "zh-CN": "V2 生态精装包"},
+		"required_ecosystem_packages": [
+			"langgenius/tavily.difypkg",
+			"@activepieces/piece-notion",
+			{"ecosystem":"n8n_community","package":"n8n-nodes-firecrawl","version":"^1.0.0"}
+		],
+		"assets": {
+			"workflows": ["workflows/v2_router.json", "workflows/v1_notify.json"]
+		}
+	}`
+	spec, err := fitout.ParseSpec([]byte(fitoutRaw))
+	if err != nil {
+		t.Fatalf("ParseSpec with required_ecosystem_packages failed: %v", err)
+	}
+	if len(spec.RequiredEcosystemPackages) != 3 {
+		t.Fatalf("expected 3 parsed required_ecosystem_packages, got %+v", spec.RequiredEcosystemPackages)
+	}
+
+	files := map[string][]byte{
+		"fitout.json":            []byte(fitoutRaw),
+		"workflows/v2_router.json": []byte(wfV2JSON),
+		"workflows/v1_notify.json": []byte(wfV1JSON),
+	}
+
+	rep, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID:   tk.Org.ID,
+		Slug:    spec.Slug,
+		Version: spec.Version,
+		Actor:   tk.Owner.User.ID,
+		Spec:    *spec,
+		Files:   files,
+	})
+	if err != nil {
+		t.Fatalf("Materialize v2 fitout pack failed: %v", err)
+	}
+	if rep.Workflows.Created != 2 {
+		t.Fatalf("expected 2 workflows created (v1 + v2), got %+v", rep.Workflows)
+	}
+	if len(rep.PendingEcosystemPackages) != 3 {
+		t.Fatalf("expected 3 pending_ecosystem_packages in report, got %+v", rep.PendingEcosystemPackages)
+	}
+	wantEco := map[string]string{
+		"langgenius/tavily.difypkg":  "dify",
+		"@activepieces/piece-notion": "activepieces",
+		"n8n-nodes-firecrawl":        "n8n_community",
+	}
+	for _, p := range rep.PendingEcosystemPackages {
+		if wantEco[p.Package] != p.Ecosystem || p.Status != "runtime_missing" {
+			t.Fatalf("unexpected pending ecosystem package entry: %+v", p)
+		}
+	}
+
+	// Verify v2 workflow persisted in PG with schema_version=2, graph, published_as_tool=true.
+	wfs, err := wfSvc.ListWorkflows(ctx, workflows.ListWorkflowsFilter{OrgID: tk.Org.ID})
+	if err != nil || len(wfs) != 2 {
+		t.Fatalf("expected 2 workflows in PG, got len=%d err=%v", len(wfs), err)
+	}
+	foundV2 := false
+	for _, wf := range wfs {
+		if wf.Name == "Quote Intent Router v2" {
+			foundV2 = true
+			if wf.SchemaVersion != 2 || wf.Graph == nil || len(wf.Graph.Nodes) != 3 || !wf.PublishedAsTool {
+				t.Fatalf("unexpected materialized v2 workflow: %+v", wf)
+			}
+		}
+	}
+	if !foundV2 {
+		t.Fatalf("v2 workflow not found in PG: %+v", wfs)
+	}
+
+	// Idempotent re-run must report 0 created, 0 updated, 2 reused.
+	rep2, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID:   tk.Org.ID,
+		Slug:    spec.Slug,
+		Version: spec.Version,
+		Actor:   tk.Owner.User.ID,
+		Spec:    *spec,
+		Files:   files,
+	})
+	if err != nil {
+		t.Fatalf("idempotent re-materialize v2 pack failed: %v", err)
+	}
+	if rep2.Workflows.Created != 0 || rep2.Workflows.Updated != 0 || rep2.Workflows.Reused != 2 {
+		t.Fatalf("expected 2 reused workflows on idempotent re-run, got %+v", rep2.Workflows)
+	}
+
+	// Cyclic v2 workflow graph MUST fail closed.
+	badCycleSpec := *spec
+	badCycleSpec.Assets.Workflows = []string{"workflows/cyclic.json"}
+	_, err = mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID:   tk.Org.ID,
+		Slug:    "bad-cycle-pack",
+		Version: "1.0.0",
+		Actor:   tk.Owner.User.ID,
+		Spec:    badCycleSpec,
+		Files: map[string][]byte{
+			"workflows/cyclic.json": []byte(`{"name":"Cyclic","schema_version":2,"graph":{"schema_version":2,"nodes":[{"id":"a","type":"set"},{"id":"b","type":"set"}],"edges":[{"id":"e1","source":"a","target":"b"},{"id":"e2","source":"b","target":"a"}]}}`),
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "v2 graph validation") {
+		t.Fatalf("expected cyclic v2 workflow to fail validation, got %v", err)
+	}
+
+	// Official SUL n8n packages (including @version suffixes) in required_ecosystem_packages MUST fail closed.
+	for _, sulPkg := range []string{
+		"n8n-nodes-base",
+		"n8n-nodes-base@1.0.0",
+		"n8n-workflow@1.0.0",
+		"n8n-core@2.3.4",
+		"n8n",
+		"n8n@1.80.0",
+		"n8n-cli@1.0.0",
+		"@n8n/n8n-nodes-langchain@1.0.0",
+	} {
+		sulSpec := fitout.Spec{
+			SchemaVersion: fitout.SpecSchemaVersion,
+			Slug:          "sul-blocked-pack",
+			Version:       "1.0.0",
+			Name:          fitout.LocalizedText{EN: "SUL Blocked"},
+			RequiredEcosystemPackages: []fitout.EcosystemPackageRequirement{
+				{Package: sulPkg},
+			},
+		}
+		if _, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+			OrgID:   tk.Org.ID,
+			Slug:    sulSpec.Slug,
+			Version: sulSpec.Version,
+			Spec:    sulSpec,
+			Files:   map[string][]byte{},
+		}); err == nil || !strings.Contains(err.Error(), "SUL") {
+			t.Fatalf("expected SUL package %q to be rejected, got %v", sulPkg, err)
+		}
+	}
+}

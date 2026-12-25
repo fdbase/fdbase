@@ -96,22 +96,61 @@ func (a FitoutAssets) ToMap() map[string]any {
 	return out
 }
 
+// EcosystemPackageRequirement declares a third-party ecosystem package dependency
+// (`.difypkg`, `@activepieces/piece-*`, or MIT `n8n-nodes-*`) required by a Fit-Out bundle.
+type EcosystemPackageRequirement struct {
+	Ecosystem string `json:"ecosystem,omitempty"` // dify | activepieces | n8n_community
+	Package   string `json:"package"`
+	Version   string `json:"version,omitempty"`
+	Optional  bool   `json:"optional,omitempty"`
+	Status    string `json:"status,omitempty"` // pending_install | runtime_missing | installed
+	Reason    string `json:"reason,omitempty"`
+}
+
+// UnmarshalJSON accepts either a shorthand package string (e.g. "@activepieces/piece-notion")
+// or a structured EcosystemPackageRequirement object for forward/backward compatibility.
+func (e *EcosystemPackageRequirement) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var pkg string
+		if err := json.Unmarshal(data, &pkg); err != nil {
+			return err
+		}
+		e.Package = strings.TrimSpace(pkg)
+		return nil
+	}
+	type alias EcosystemPackageRequirement
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*e = EcosystemPackageRequirement(decoded)
+	e.Ecosystem = strings.TrimSpace(e.Ecosystem)
+	e.Package = strings.TrimSpace(e.Package)
+	e.Version = strings.TrimSpace(e.Version)
+	return nil
+}
+
 // Spec is the declarative Fit-Out descriptor (`fitout.json`) at the root of a `.fdbpkg` bundle.
 type Spec struct {
-	SchemaVersion        string         `json:"schema_version"`
-	Slug                 string         `json:"slug"`
-	Version              string         `json:"version"`
-	Name                 LocalizedText  `json:"name"`
-	Description          LocalizedText  `json:"description,omitempty"`
-	RequiresCoreVersion  string         `json:"requires_core_version,omitempty"`
-	RequiredCapabilities []string       `json:"required_capabilities,omitempty"`
-	StorageIsolation     string         `json:"storage_isolation,omitempty"`
-	SchemaName           string         `json:"schema_name,omitempty"`
-	DefaultsFile         string         `json:"defaults_file,omitempty"`
-	Defaults             map[string]any `json:"defaults,omitempty"`
-	Ontology             string         `json:"ontology,omitempty"`
-	Evals                []string       `json:"evals,omitempty"`
-	Assets               FitoutAssets   `json:"assets,omitempty"`
+	SchemaVersion             string                          `json:"schema_version"`
+	Slug                      string                          `json:"slug"`
+	Version                   string                          `json:"version"`
+	Name                      LocalizedText                   `json:"name"`
+	Description               LocalizedText                   `json:"description,omitempty"`
+	RequiresCoreVersion       string                          `json:"requires_core_version,omitempty"`
+	RequiredCapabilities      []string                        `json:"required_capabilities,omitempty"`
+	RequiredEcosystemPackages []EcosystemPackageRequirement   `json:"required_ecosystem_packages,omitempty"`
+	StorageIsolation          string                          `json:"storage_isolation,omitempty"`
+	SchemaName                string                          `json:"schema_name,omitempty"`
+	DefaultsFile              string                          `json:"defaults_file,omitempty"`
+	Defaults                  map[string]any                  `json:"defaults,omitempty"`
+	Ontology                  string                          `json:"ontology,omitempty"`
+	Evals                     []string                        `json:"evals,omitempty"`
+	Assets                    FitoutAssets                    `json:"assets,omitempty"`
 }
 
 // ParseSpec parses and strictly validates a fitout.json descriptor.
