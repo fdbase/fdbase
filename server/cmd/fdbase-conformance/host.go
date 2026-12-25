@@ -51,6 +51,7 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/ext/wire/ws",
 	"/api/v1/ext/wire/stream",
 	"/api/v1/resources/resolve",
+	"/api/v1/channels",
 }
 
 func normalizeHostProfile(raw string) (string, error) {

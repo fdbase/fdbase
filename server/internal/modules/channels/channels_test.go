@@ -326,9 +326,37 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	})
 	defer func() { _ = svc.Hub().Close() }()
 
+	// Seed enabled Mode A Reverse WS plugins (feishu, email) alongside telegram-bot in PG17.
+	const feishuSecret = "whsec_feishu_plugin_live_003"
+	const emailSecret = "whsec_email_plugin_live_004"
+	if _, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindOfficialPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportReverseWS,
+		Slug:          "channel-feishu",
+		Name:          "Feishu Official Plugin",
+		WebhookSecret: feishuSecret,
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("seed channel-feishu: %v", err)
+	}
+	if _, err := fx.store.Create(ctx, CreateChannelInput{
+		OrgID:         fx.orgID,
+		Kind:          KindOfficialPlugin,
+		Driver:        DriverPlugin,
+		Transport:     TransportReverseWS,
+		Slug:          "channel-email",
+		Name:          "Email Official Plugin",
+		WebhookSecret: emailSecret,
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("seed channel-email: %v", err)
+	}
+
 	// Connect 2 additional Reverse WS plugins (feishu NativeCard + email PlaintextCommand) alongside telegram-bot.
-	_ = startMockReverseWSPlugin(t, svc, "channel-feishu", "oc_sales", []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"}, "")
-	emailPlug := startMockReverseWSPlugin(t, svc, "channel-email", "ceo@corp.local", []string{"reverse_ws", "jsonrpc_2_0"}, "")
+	_ = startMockReverseWSPluginWithToken(t, svc, "channel-feishu", "oc_sales", []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"}, "", feishuSecret)
+	emailPlug := startMockReverseWSPluginWithToken(t, svc, "channel-email", "ceo@corp.local", []string{"reverse_ws", "jsonrpc_2_0", "plaintext_command"}, "", emailSecret)
 
 	// Start real HTTP server hosting Service.AcceptPluginWS on unified /api/v1/ext/channels/{slug}/ws.
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

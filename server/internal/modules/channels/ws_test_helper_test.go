@@ -121,6 +121,10 @@ type mockReverseWSPlugin struct {
 }
 
 func startMockReverseWSPlugin(t *testing.T, svc *Service, slug, defaultThread string, caps []string, sendErr string) *mockReverseWSPlugin {
+	return startMockReverseWSPluginWithToken(t, svc, slug, defaultThread, caps, sendErr, "")
+}
+
+func startMockReverseWSPluginWithToken(t *testing.T, svc *Service, slug, defaultThread string, caps []string, sendErr, pluginToken string) *mockReverseWSPlugin {
 	t.Helper()
 	if len(caps) == 0 {
 		caps = []string{"reverse_ws", "jsonrpc_2_0", "native_card", "buttons", "update"}
@@ -132,7 +136,11 @@ func startMockReverseWSPlugin(t *testing.T, svc *Service, slug, defaultThread st
 		_ = svc.AcceptPluginWS(w, r, slug)
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
-	client, err := dialChannelTestWSClient(ctx, srv.URL, nil)
+	var hdr http.Header
+	if pluginToken != "" {
+		hdr = http.Header{bridge.HeaderPluginToken: []string{pluginToken}}
+	}
+	client, err := dialChannelTestWSClient(ctx, srv.URL, hdr)
 	if err != nil {
 		cancel()
 		srv.Close()
