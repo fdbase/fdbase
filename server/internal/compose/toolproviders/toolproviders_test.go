@@ -601,7 +601,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 			t.Fatal("nil MeetingsProvider should fail")
 		}
 		mp := &MeetingsProvider{GetService: func() *meetings.Service { return meetSvc }}
-		if mp.Name() != "meetings" || !mp.Handles("meeting_list") || !mp.Handles("meeting_get") || mp.Handles("x") || len(mp.ListTools(ctx, conversations.RunRequest{})) != 2 {
+		if mp.Name() != "meetings" || !mp.Handles("meeting_list") || !mp.Handles("meeting_get") || !mp.Handles("transcript_query") || !mp.Handles("transcript_seek") || mp.Handles("x") || len(mp.ListTools(ctx, conversations.RunRequest{})) != 4 {
 			t.Fatal("MeetingsProvider metadata mismatch")
 		}
 		inv := baseInv

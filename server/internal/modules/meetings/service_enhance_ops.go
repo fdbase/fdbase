@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -159,6 +160,7 @@ func (s *Service) EnhanceMeetingWithOptions(ctx context.Context, id string, opts
 	}
 
 	now := time.Now().UTC()
+	tokenSrc := BuildMeetingSearchTokenSource(m.Title, out.EnhancedMD, m.UserNotesMD, m.TranscriptMD)
 	// CRITICAL: user_notes_md is intentionally NOT in the SET clause — template switching never loses handwritten notes.
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE meetings
@@ -168,9 +170,10 @@ func (s *Service) EnhanceMeetingWithOptions(ctx context.Context, id string, opts
 		    chapters_json = $5::jsonb,
 		    keywords_json = $6::jsonb,
 		    template_key = $7,
+		    search_tokens = to_tsvector('simple', $9),
 		    updated_at = $8
 		WHERE id = $1::uuid
-	`, m.ID, out.EnhancedMD, string(summaryBytes), string(actionsBytes), string(chaptersBytes), string(keywordsBytes), templateKey, now); err != nil {
+	`, m.ID, out.EnhancedMD, string(summaryBytes), string(actionsBytes), string(chaptersBytes), string(keywordsBytes), templateKey, now, tokenSrc); err != nil {
 		return nil, fmt.Errorf("meetings: update enhanced notes: %w", err)
 	}
 
@@ -594,6 +597,20 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 				"audio_file_deleted": c.audioFileID != "",
 				"raw_purged_at":      now.Format(time.RFC3339),
 			})
+			s.recordAudit(ctx, contracts.AuditRecordInput{
+				OrgID:      c.orgID,
+				SpaceID:    c.spaceID,
+				ActorType:  "system",
+				ActorID:    "meetings:retention-purge",
+				Action:     "meetings.raw_purged",
+				TargetType: "meeting",
+				TargetID:   c.id,
+				Detail: map[string]any{
+					"audio_file_deleted": c.audioFileID != "",
+					"raw_purged_at":      now.Format(time.RFC3339),
+					"cascade_cleared":    []string{"transcript_md", "segments_json", "raw_segments_json", "speaker_centroids_json", "speaker_matches_json", "chapters_json", "keywords_json"},
+				},
+			})
 		}
 
 		if len(candidates) < batchLimit {
@@ -615,15 +632,34 @@ func (s *Service) purgeMeetingRawMetadataTx(ctx context.Context, meetingID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Hard-clear raw transcript, structured segments, verbatim chapters/keywords & audio reference;
-	// preserve structured summary, action_items, user_notes_md, and enhanced_md.
+	var title, enhancedMD, userNotesMD string
+	if err := tx.QueryRow(ctx, `
+		SELECT title, enhanced_md, user_notes_md
+		FROM meetings
+		WHERE id = $1::uuid AND raw_purged_at IS NULL
+		FOR UPDATE
+	`, meetingID).Scan(&title, &enhancedMD, &userNotesMD); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("meetings: load meeting for purge %s: %w", meetingID, err)
+	}
+	recomputedTokens := BuildMeetingSearchTokenSource(title, enhancedMD, userNotesMD, "")
+
+	// Hard-clear raw transcript, structured segments, raw_segments_json, speaker_centroids_json,
+	// speaker_matches_json, verbatim chapters/keywords & audio reference; recompute search_tokens
+	// from preserved non-raw fields only.
 	tag, err := tx.Exec(ctx, `
 		UPDATE meetings
 		SET transcript_md = '',
 		    transcript_md_path = '',
 		    segments_json = '[]'::jsonb,
+		    raw_segments_json = '[]'::jsonb,
+		    speaker_centroids_json = '{}'::jsonb,
+		    speaker_matches_json = '{}'::jsonb,
 		    chapters_json = '[]'::jsonb,
 		    keywords_json = '[]'::jsonb,
+		    search_tokens = to_tsvector('simple', $3),
 		    audio_file_id = NULL,
 		    audio_file_uri = NULL,
 		    audio_filename = '',
@@ -632,7 +668,7 @@ func (s *Service) purgeMeetingRawMetadataTx(ctx context.Context, meetingID strin
 		    raw_purged_at = $2,
 		    updated_at = $2
 		WHERE id = $1::uuid AND raw_purged_at IS NULL
-	`, meetingID, now)
+	`, meetingID, now, recomputedTokens)
 	if err != nil {
 		return false, fmt.Errorf("meetings: purge raw meeting %s: %w", meetingID, err)
 	}

@@ -38,10 +38,11 @@ type QueueConfig struct {
 // DefaultQueues returns the standard FDBase multi-queue concurrency layout.
 func DefaultQueues() map[string]QueueConfig {
 	return map[string]QueueConfig{
-		QueueRefinery:      {MaxWorkers: 1},
-		QueueTableRecalc:   {MaxWorkers: 2},
-		QueueHITLResume:    {MaxWorkers: 4},
-		QueueWorkflowAsync: {MaxWorkers: 2},
+		QueueRefinery:           {MaxWorkers: 1},
+		QueueTableRecalc:        {MaxWorkers: 2},
+		QueueHITLResume:         {MaxWorkers: 4},
+		QueueWorkflowAsync:      {MaxWorkers: 2},
+		QueueMeetingsTranscribe: {MaxWorkers: 2},
 	}
 }
 

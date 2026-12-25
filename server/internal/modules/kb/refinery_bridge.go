@@ -15,6 +15,13 @@ import (
 )
 
 var _ contracts.VFSRefineryBridge = (*VFSService)(nil)
+var _ contracts.VFSFilePathResolver = (*VFSService)(nil)
+
+// ShouldSkipRefineryPath reports whether relPath should bypass document RefineryTrigger
+// (currently all internal meeting audio/attachment paths under `.meetings/`).
+func ShouldSkipRefineryPath(relPath string) bool {
+	return contracts.IsMeetingsInternalPath(relPath)
+}
 
 // ReadVFSFileForRefinery implements contracts.VFSRefineryBridge by reading raw bytes and metadata
 // from the space VFS without exposing internal/modules/kb types or SQL to ext-refinery.
@@ -96,7 +103,7 @@ func (s *VFSService) LookupVFSFileRefineryMeta(ctx context.Context, spaceSlug, r
 
 // MarkVFSFileRefineryQueued implements contracts.VFSRefineryBridge.
 func (s *VFSService) MarkVFSFileRefineryQueued(ctx context.Context, spaceSlug, relPath, jobID string) error {
-	if s == nil || s.pool == nil {
+	if s == nil || s.pool == nil || ShouldSkipRefineryPath(relPath) {
 		return nil
 	}
 	cleanPath, err := sanitizeRelPath(relPath, false)

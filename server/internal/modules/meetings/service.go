@@ -16,6 +16,7 @@ import (
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/platform/db"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 )
 
 // ServiceOption customizes optional dependencies on Service.
@@ -58,6 +59,46 @@ func WithChunkIndex(store contracts.ChunkIndexStore) ServiceOption {
 	}
 }
 
+// WithVFSFilePathResolver attaches the thin L2 VFS file-path resolver contract.
+func WithVFSFilePathResolver(r contracts.VFSFilePathResolver) ServiceOption {
+	return func(s *Service) { s.vfsPathResolver = r }
+}
+
+// WithVFSFileReader attaches the thin L2 VFS file reader contract for fallback ASR workers.
+func WithVFSFileReader(r contracts.VFSFileReader) ServiceOption {
+	return func(s *Service) {
+		s.vfsReader = r
+		if s.vfsPathResolver == nil {
+			s.vfsPathResolver = r
+		}
+	}
+}
+
+// WithScopedFileTicketIssuer attaches the thin L2 scoped-ticket issuer for dynamic worker re-signing.
+func WithScopedFileTicketIssuer(issuer contracts.ScopedFileTicketIssuer) ServiceOption {
+	return func(s *Service) { s.ticketIssuer = issuer }
+}
+
+// WithCalendarPriorProvider attaches the thin L2 read-only calendar attendee/title prior contract.
+func WithCalendarPriorProvider(p contracts.CalendarMeetingPriorProvider) ServiceOption {
+	return func(s *Service) { s.calendarPrior = p }
+}
+
+// WithAuditRecorder attaches the thin L2 immutable audit_logs recorder.
+func WithAuditRecorder(a contracts.AuditRecorder) ServiceOption {
+	return func(s *Service) { s.auditRecorder = a }
+}
+
+// WithASRPluginClient attaches the wire v2 fdbase.asr/v1 plugin client (e.g. ext-local-asr).
+func WithASRPluginClient(c ASRPluginClient) ServiceOption {
+	return func(s *Service) { s.asrPlugin = c }
+}
+
+// WithJobPool attaches the PG17 transactional fdbase_jobs WorkerPool for persistent async transcription.
+func WithJobPool(jp *platformjobs.WorkerPool) ServiceOption {
+	return func(s *Service) { s.jobPool = jp }
+}
+
 const (
 	defaultPurgeRawBatchLimit = 100
 	maxPurgeRawBatchLimit     = 500
@@ -75,6 +116,13 @@ type Service struct {
 	audioDeleter    AudioDeleter
 	asrClient       ASRClient
 	asrResolver     ASRResolver
+	asrPlugin       ASRPluginClient
+	vfsPathResolver contracts.VFSFilePathResolver
+	vfsReader       contracts.VFSFileReader
+	ticketIssuer    contracts.ScopedFileTicketIssuer
+	calendarPrior   contracts.CalendarMeetingPriorProvider
+	auditRecorder   contracts.AuditRecorder
+	jobPool         *platformjobs.WorkerPool
 	chunkIndex      contracts.ChunkIndexStore
 	chunkIndexSet   bool
 	resolvers       *extruntime.ResolverRegistry
@@ -166,6 +214,154 @@ func (s *Service) resolveChunkIndex() contracts.ChunkIndexStore {
 	return ci
 }
 
+// SetVFSFilePathResolver attaches or detaches the L2 VFSFilePathResolver contract.
+func (s *Service) SetVFSFilePathResolver(r contracts.VFSFilePathResolver) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.vfsPathResolver = r
+	s.mu.Unlock()
+}
+
+// SetVFSFileReader attaches or detaches the L2 VFSFileReader contract.
+func (s *Service) SetVFSFileReader(r contracts.VFSFileReader) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.vfsReader = r
+	if r != nil && s.vfsPathResolver == nil {
+		s.vfsPathResolver = r
+	}
+	s.mu.Unlock()
+}
+
+// SetScopedFileTicketIssuer attaches or detaches the L2 ScopedFileTicketIssuer contract.
+func (s *Service) SetScopedFileTicketIssuer(issuer contracts.ScopedFileTicketIssuer) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ticketIssuer = issuer
+	s.mu.Unlock()
+}
+
+// SetCalendarPriorProvider attaches or detaches the L2 read-only CalendarMeetingPriorProvider.
+func (s *Service) SetCalendarPriorProvider(p contracts.CalendarMeetingPriorProvider) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.calendarPrior = p
+	s.mu.Unlock()
+}
+
+// SetAuditRecorder attaches or detaches the L2 immutable AuditRecorder.
+func (s *Service) SetAuditRecorder(a contracts.AuditRecorder) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.auditRecorder = a
+	s.mu.Unlock()
+}
+
+// SetASRPluginClient attaches or detaches the wire v2 fdbase.asr/v1 plugin client.
+func (s *Service) SetASRPluginClient(c ASRPluginClient) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.asrPlugin = c
+	s.mu.Unlock()
+}
+
+// SetJobPool attaches or detaches the PG17 fdbase_jobs WorkerPool.
+func (s *Service) SetJobPool(jp *platformjobs.WorkerPool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.jobPool = jp
+	s.mu.Unlock()
+}
+
+func (s *Service) resolveVFSReader() contracts.VFSFileReader {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	r := s.vfsReader
+	s.mu.RUnlock()
+	return r
+}
+
+func (s *Service) resolveTicketIssuer() contracts.ScopedFileTicketIssuer {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	t := s.ticketIssuer
+	s.mu.RUnlock()
+	return t
+}
+
+func (s *Service) resolveCalendarPrior() contracts.CalendarMeetingPriorProvider {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	c := s.calendarPrior
+	s.mu.RUnlock()
+	return c
+}
+
+func (s *Service) resolveASRPlugin() ASRPluginClient {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	p := s.asrPlugin
+	s.mu.RUnlock()
+	return p
+}
+
+func (s *Service) recordAudit(ctx context.Context, in contracts.AuditRecordInput) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	rec := s.auditRecorder
+	s.mu.RUnlock()
+	if rec != nil {
+		_ = rec.RecordAudit(ctx, in)
+	}
+}
+
+// HasActiveASRPlugin reports whether a wire v2 `fdbase.asr/v1` plugin is currently online.
+func (s *Service) HasActiveASRPlugin(ctx context.Context) (string, bool) {
+	p := s.resolveASRPlugin()
+	if p == nil {
+		return "", false
+	}
+	return p.Available(ctx)
+}
+
+// ResolveASRStatus returns the unified ASR availability status across wire v2 plugins, env, and Model Gateway.
+func (s *Service) ResolveASRStatus(ctx context.Context, orgID string) ASRStatus {
+	if slug, ok := s.HasActiveASRPlugin(ctx); ok {
+		return ASRStatus{
+			Configured:   true,
+			Source:       "plugin",
+			Model:        slug,
+			ProviderName: slug,
+		}
+	}
+	_, st := s.ResolveASR(ctx, orgID)
+	return st
+}
+
 // ResolveASR returns the active ASRClient and diagnostic ASRStatus for orgID.
 // Priority: static FDBASE_ASR_URL client -> org Model Gateway OpenAI-compatible provider -> unconfigured.
 func (s *Service) ResolveASR(ctx context.Context, orgID string) (ASRClient, ASRStatus) {
@@ -222,7 +418,15 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		return nil, err
 	}
 	if in.EnableCrossMeetingVoiceprint {
-		return nil, ErrVoiceprintForbidden
+		checkOrgID := strings.TrimSpace(in.OrgID)
+		if checkOrgID == "" && s.pool != nil {
+			if _, parseErr := uuid.Parse(strings.TrimSpace(in.SpaceID)); parseErr == nil {
+				_ = s.pool.QueryRow(ctx, `SELECT org_id::text FROM spaces WHERE id = $1::uuid`, strings.TrimSpace(in.SpaceID)).Scan(&checkOrgID)
+			}
+		}
+		if _, vpErr := s.CheckVoiceprintPolicyAllowed(ctx, checkOrgID, in.SpaceSlug, in.CreatedBy); vpErr != nil {
+			return nil, vpErr
+		}
 	}
 
 	spaceID := strings.TrimSpace(in.SpaceID)
@@ -297,6 +501,72 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 		spaceSlug = dbSpaceSlug
 	}
 
+	audioFilename := firstNonEmpty(in.AudioFilename, in.Filename)
+	audioMime := firstNonEmpty(in.AudioMimeType, in.MimeType)
+	audioSize := in.AudioSizeBytes
+	if audioSize <= 0 {
+		audioSize = int64(len(in.Audio))
+	}
+
+	// Prefer active wire v2 `fdbase.asr/v1` plugin when audio is already persisted in Space VFS
+	// and a ScopedFileTicketIssuer is available (parity with async `ProcessTranscriptionJob`).
+	if plugin := s.resolveASRPlugin(); plugin != nil {
+		if _, ok := plugin.Available(ctx); ok && strings.TrimSpace(in.AudioFileID) != "" && s.resolveTicketIssuer() != nil {
+			progress := 25
+			mtg, err := s.IngestTranscript(ctx, IngestInput{
+				OrgID:                        orgID,
+				SpaceID:                      spaceID,
+				SpaceSlug:                    spaceSlug,
+				Title:                        title,
+				Source:                       source,
+				Status:                       StatusTranscribing,
+				ProgressPct:                  &progress,
+				StageMessage:                 "正在语音转写中...",
+				AudioFileID:                  in.AudioFileID,
+				AudioFilename:                audioFilename,
+				AudioMimeType:                audioMime,
+				AudioSizeBytes:               audioSize,
+				TranscriptMDPath:             in.TranscriptMDPath,
+				TranscriptRaw:                "",
+				UserNotesMD:                  in.UserNotesMD,
+				TemplateKey:                  in.TemplateKey,
+				ConsentMode:                  consentMode,
+				ConsentAck:                   true,
+				ConsentAckAt:                 consentAckAt,
+				RetentionPolicy:              retention,
+				DurationSec:                  int(ProbeWAVDurationMS(in.Audio) / 1000),
+				CreatedBy:                    in.CreatedBy,
+				IsPersonalDevice:             in.IsPersonalDevice,
+				AllowSharedSpace:             in.AllowSharedSpace,
+				EnableCrossMeetingVoiceprint: in.EnableCrossMeetingVoiceprint,
+				Now:                          &now,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if pErr := s.ProcessTranscriptionJob(ctx, TranscribeJobPayload{
+				MeetingID:                    mtg.ID,
+				OrgID:                        mtg.OrgID,
+				SpaceID:                      mtg.SpaceID,
+				SpaceSlug:                    mtg.SpaceSlug,
+				AudioFileID:                  mtg.AudioFileID,
+				Filename:                     audioFilename,
+				MimeType:                     audioMime,
+				Language:                     in.Language,
+				Prompt:                       in.Prompt,
+				Hotwords:                     in.Hotwords,
+				TemplateKey:                  in.TemplateKey,
+				AutoEnhance:                  in.AutoEnhance,
+				RequestedBy:                  in.CreatedBy,
+				RequestedRole:                in.CreatedByRole,
+				EnableCrossMeetingVoiceprint: in.EnableCrossMeetingVoiceprint,
+			}); pErr != nil {
+				return nil, pErr
+			}
+			return s.GetMeeting(ctx, mtg.ID)
+		}
+	}
+
 	asrClient, _ := s.ResolveASR(ctx, orgID)
 	if asrClient == nil {
 		return nil, ErrASRNotConfigured
@@ -328,13 +598,6 @@ func (s *Service) TranscribeAndIngest(ctx context.Context, in TranscribeInput) (
 	})
 	if err != nil {
 		return nil, fmt.Errorf("meetings: marshal ASR transcript segments: %w", err)
-	}
-
-	audioFilename := firstNonEmpty(in.AudioFilename, in.Filename)
-	audioMime := firstNonEmpty(in.AudioMimeType, in.MimeType)
-	audioSize := in.AudioSizeBytes
-	if audioSize <= 0 {
-		audioSize = int64(len(in.Audio))
 	}
 
 	mtg, err := s.IngestTranscript(ctx, IngestInput{
@@ -387,6 +650,7 @@ const meetingSelectColumns = `
 	m.audio_filename, m.audio_mime_type, m.audio_size_bytes,
 	m.transcript_md_path, m.transcript_md, m.user_notes_md, m.enhanced_md,
 	m.summary_json, m.action_items, m.segments_json, m.chapters_json, m.keywords_json,
+	COALESCE(m.raw_segments_json, '[]'::jsonb), COALESCE(m.speaker_centroids_json, '{}'::jsonb), COALESCE(m.speaker_matches_json, '{}'::jsonb),
 	m.template_key, m.project_id::text,
 	m.consent_mode, m.consent_ack_at, m.retention_policy, m.purge_raw_at, m.raw_purged_at,
 	m.duration_sec, m.created_by::text, m.created_at, m.updated_at
@@ -448,7 +712,14 @@ func (s *Service) SearchMeetingsCompact(ctx context.Context, spaceIDs []string, 
 
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + q + "%"
-		b.WriteString(` AND (m.title ILIKE `)
+		tsq := BuildMeetingSearchQuery(q)
+		b.WriteString(` AND (`)
+		if tsq != "" {
+			b.WriteString(`(m.search_tokens IS NOT NULL AND m.search_tokens @@ plainto_tsquery('simple', `)
+			b.WriteArg(tsq)
+			b.WriteString(`)) OR `)
+		}
+		b.WriteString(`m.title ILIKE `)
 		b.WriteArg(like)
 		b.WriteString(` OR m.enhanced_md ILIKE `)
 		b.WriteArg(like)
@@ -513,7 +784,14 @@ func (s *Service) ListMeetingsFiltered(ctx context.Context, spaceID string, filt
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		like := "%" + q + "%"
-		b.WriteString(` AND (m.title ILIKE `)
+		tsq := BuildMeetingSearchQuery(q)
+		b.WriteString(` AND (`)
+		if tsq != "" {
+			b.WriteString(`(m.search_tokens IS NOT NULL AND m.search_tokens @@ plainto_tsquery('simple', `)
+			b.WriteArg(tsq)
+			b.WriteString(`)) OR `)
+		}
+		b.WriteString(`m.title ILIKE `)
 		b.WriteArg(like)
 		b.WriteString(` OR m.transcript_md ILIKE `)
 		b.WriteArg(like)
@@ -599,12 +877,19 @@ func (s *Service) UpdateUserNotes(ctx context.Context, id, userNotesMD string) (
 		return nil, fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, id)
 	}
 
+	existing, err := s.GetMeeting(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tokenSrc := BuildMeetingSearchTokenSource(existing.Title, existing.EnhancedMD, userNotesMD, existing.TranscriptMD)
 	now := time.Now().UTC()
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE meetings
-		SET user_notes_md = $2, updated_at = $3
+		SET user_notes_md = $2,
+		    search_tokens = to_tsvector('simple', $3),
+		    updated_at = $4
 		WHERE id = $1::uuid
-	`, id, userNotesMD, now)
+	`, id, userNotesMD, tokenSrc, now)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: update user_notes_md: %w", err)
 	}
@@ -630,6 +915,7 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 	var m Meeting
 	var audioPtr, projectPtr, createdByPtr *string
 	var rawSummary, rawActions, rawSegments, rawChapters, rawKeywords []byte
+	var rawOrigSegments, rawCentroids, rawMatches []byte
 	if err := row.Scan(
 		&m.ID, &m.OrgID, &m.SpaceID, &m.SpaceSlug,
 		&m.Title, &m.Source,
@@ -637,6 +923,7 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 		&audioPtr, &m.AudioFileURI, &m.TargetTableURI, &m.AudioFilename, &m.AudioMimeType, &m.AudioSizeBytes,
 		&m.TranscriptMDPath, &m.TranscriptMD, &m.UserNotesMD, &m.EnhancedMD,
 		&rawSummary, &rawActions, &rawSegments, &rawChapters, &rawKeywords,
+		&rawOrigSegments, &rawCentroids, &rawMatches,
 		&m.TemplateKey, &projectPtr,
 		&m.ConsentMode, &m.ConsentAckAt, &m.RetentionPolicy, &m.PurgeRawAt, &m.RawPurgedAt,
 		&m.DurationSec, &createdByPtr, &m.CreatedAt, &m.UpdatedAt,
@@ -664,6 +951,15 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 	m.SourceURI = BuildMeetingURI(m.SpaceSlug, m.ID, "")
 	if err := unmarshalMeetingJSON(&m, rawSummary, rawActions, rawSegments, rawChapters, rawKeywords); err != nil {
 		return Meeting{}, err
+	}
+	if len(rawOrigSegments) > 0 {
+		_ = json.Unmarshal(rawOrigSegments, &m.RawSegments)
+	}
+	if len(rawCentroids) > 0 {
+		_ = json.Unmarshal(rawCentroids, &m.SpeakerCentroids)
+	}
+	if len(rawMatches) > 0 {
+		_ = json.Unmarshal(rawMatches, &m.SpeakerMatches)
 	}
 	return m, nil
 }

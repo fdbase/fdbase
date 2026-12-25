@@ -547,7 +547,9 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 
 		var refineryStatus, refineryWarning string
 		var chunksIndexed int
-		if trigger := h.refineryTrigger(); trigger != nil {
+		if modkb.ShouldSkipRefineryPath(file.RelPath) {
+			refineryStatus = "skipped"
+		} else if trigger := h.refineryTrigger(); trigger != nil {
 			ext := strings.ToLower(filepath.Ext(file.RelPath))
 			isHeavy := file.SizeBytes > 512*1024 || ext == ".pdf" || ext == ".docx" || ext == ".pptx" || ext == ".xlsx"
 			if isHeavy && h.Jobs != nil {
@@ -1229,8 +1231,10 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if trigger := h.refineryTrigger(); trigger != nil {
-			_, _ = trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false)
+		if !modkb.ShouldSkipRefineryPath(sf.RelPath) {
+			if trigger := h.refineryTrigger(); trigger != nil {
+				_, _ = trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false)
+			}
 		}
 		return &WriteSpaceFileOutput{Body: modkb.FileEntry{
 			Name:      filepath.Base(sf.RelPath),
@@ -1370,6 +1374,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			}
 			if trigger := h.refineryTrigger(); trigger != nil {
 				for _, rf := range batchRes.Files {
+					if modkb.ShouldSkipRefineryPath(rf.RelPath) {
+						continue
+					}
 					if _, refErr := trigger.TriggerRefine(ctx, sp.Slug, rf.RelPath, false); refErr != nil {
 						slog.Warn("failed to re-index batch-restored file", "space", sp.Slug, "path", rf.RelPath, "error", refErr)
 					}
@@ -1400,9 +1407,11 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if trigger := h.refineryTrigger(); trigger != nil {
-			if _, refErr := trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false); refErr != nil {
-				slog.Warn("failed to re-index restored file", "space", sp.Slug, "path", sf.RelPath, "error", refErr)
+		if !modkb.ShouldSkipRefineryPath(sf.RelPath) {
+			if trigger := h.refineryTrigger(); trigger != nil {
+				if _, refErr := trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false); refErr != nil {
+					slog.Warn("failed to re-index restored file", "space", sp.Slug, "path", sf.RelPath, "error", refErr)
+				}
 			}
 		}
 		return &SpaceFileOutput{Body: *sf}, nil

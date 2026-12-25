@@ -17,10 +17,15 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (3)
+	// meetings (8)
 	"meetings",
 	"meeting_rules",
 	"meeting_attachments",
+	"org_voiceprint_policies",
+	"speaker_voiceprints",
+	"voiceprint_prototypes",
+	"asr_glossary_terms",
+	"asr_evolution_candidates",
 	// calendar (5)
 	"calendars",
 	"calendar_events",

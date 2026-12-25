@@ -328,6 +328,11 @@ func (r *RefineryService) TriggerRefine(ctx context.Context, spaceSlug, relPath 
 	if r == nil {
 		return nil, nil
 	}
+	if contracts.IsMeetingsInternalPath(relPath) {
+		return &contracts.RefineryTriggerResult{
+			RefineryStatus: "skipped",
+		}, nil
+	}
 	detailed, err := r.RefineFileWithOptions(ctx, spaceSlug, relPath, RefineOptions{Force: force})
 	if err != nil {
 		return nil, err
