@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -890,5 +891,82 @@ func TestTransports_UDSAndHTTPStreamEdgeCases(t *testing.T) {
 	}
 	if _, _, err := readSSEBlock(bufio.NewReaderSize(strings.NewReader("data: "+strings.Repeat("z", 200)+"\n"), 16), 32); err == nil {
 		t.Fatal("expected line overflow error")
+	}
+}
+
+func TestHTTPInvokeResult_BodyTextAndBodyBase64(t *testing.T) {
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+	textRes := TextResponse(http.StatusOK, "text/calendar; charset=utf-8", ics)
+	if textRes.StatusCode != http.StatusOK || textRes.Headers["Content-Type"] != "text/calendar; charset=utf-8" || textRes.BodyText != ics || textRes.BodyBase64 != "" {
+		t.Fatalf("unexpected TextResponse: %+v", textRes)
+	}
+	rawText, err := json.Marshal(textRes)
+	if err != nil {
+		t.Fatalf("marshal TextResponse: %v", err)
+	}
+	var textWire map[string]any
+	if err := json.Unmarshal(rawText, &textWire); err != nil {
+		t.Fatalf("unmarshal textWire: %v", err)
+	}
+	if textWire["body_text"] != ics {
+		t.Fatalf("body_text JSON mismatch: got %v", textWire["body_text"])
+	}
+	if _, hasB64 := textWire["body_base64"]; hasB64 {
+		t.Fatalf("expected body_base64 omitted when empty: %s", rawText)
+	}
+
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+	binRes := BinaryResponse(http.StatusOK, "image/png", pngBytes)
+	wantB64 := base64.StdEncoding.EncodeToString(pngBytes)
+	if binRes.StatusCode != http.StatusOK || binRes.Headers["Content-Type"] != "image/png" || binRes.BodyBase64 != wantB64 || binRes.BodyText != "" {
+		t.Fatalf("unexpected BinaryResponse: %+v", binRes)
+	}
+	rawBin, err := json.Marshal(binRes)
+	if err != nil {
+		t.Fatalf("marshal BinaryResponse: %v", err)
+	}
+	var roundTrip HTTPInvokeResult
+	if err := json.Unmarshal(rawBin, &roundTrip); err != nil {
+		t.Fatalf("unmarshal BinaryResponse: %v", err)
+	}
+	if roundTrip.BodyBase64 != wantB64 || roundTrip.StatusCode != http.StatusOK {
+		t.Fatalf("BinaryResponse roundtrip mismatch: %+v", roundTrip)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(roundTrip.BodyBase64)
+	if err != nil || !bytes.Equal(decoded, pngBytes) {
+		t.Fatalf("decoded binary mismatch: got %x err=%v", decoded, err)
+	}
+
+	// Verify Dispatch(MethodHTTPInvoke) preserves BodyText and BodyBase64 verbatim.
+	c := New(Config{Slug: "calendar-ext", Version: "1.0.0"})
+	c.HandleHTTP(func(_ context.Context, req HTTPInvokeParams) (HTTPInvokeResult, error) {
+		switch req.Path {
+		case "/feed.ics":
+			return TextResponse(http.StatusOK, "text/calendar; charset=utf-8", ics), nil
+		case "/logo.png":
+			return BinaryResponse(http.StatusOK, "image/png", pngBytes), nil
+		default:
+			return JSONResponse(http.StatusNotFound, map[string]string{"error": "missing"}), nil
+		}
+	})
+
+	icsReq, _ := json.Marshal(HTTPInvokeParams{Method: http.MethodGet, Path: "/feed.ics"})
+	icsRaw, rpcErr := c.Dispatch(context.Background(), MethodHTTPInvoke, icsReq)
+	if rpcErr != nil {
+		t.Fatalf("dispatch /feed.ics: %v", rpcErr)
+	}
+	var gotICS HTTPInvokeResult
+	if err := json.Unmarshal(icsRaw, &gotICS); err != nil || gotICS.BodyText != ics {
+		t.Fatalf("dispatch /feed.ics result mismatch: %+v err=%v", gotICS, err)
+	}
+
+	pngReq, _ := json.Marshal(HTTPInvokeParams{Method: http.MethodGet, Path: "/logo.png"})
+	pngRaw, rpcErr := c.Dispatch(context.Background(), MethodHTTPInvoke, pngReq)
+	if rpcErr != nil {
+		t.Fatalf("dispatch /logo.png: %v", rpcErr)
+	}
+	var gotPNG HTTPInvokeResult
+	if err := json.Unmarshal(pngRaw, &gotPNG); err != nil || gotPNG.BodyBase64 != wantB64 {
+		t.Fatalf("dispatch /logo.png result mismatch: %+v err=%v", gotPNG, err)
 	}
 }

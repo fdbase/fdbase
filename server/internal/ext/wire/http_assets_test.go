@@ -13,6 +13,7 @@ import (
 
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk/wireclient"
 )
 
 func TestPeerHTTPProxy_TransparentNonJSONPayloadsAndMIMEAllowlist(t *testing.T) {
@@ -404,4 +405,104 @@ func TestPeerStaticAssets_ReadOnlySecurityAndLifecycleUnmount(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("expected /apps/ext-ui/index.html to return 404 after peer disconnect")
+}
+
+func TestWireClient_HTTPInvokeResult_BodyTextAndBodyBase64_EndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	container := extruntime.NewContainer()
+	defer func() { _ = container.Shutdown(context.Background()) }()
+
+	hub := NewHub(HubOptions{})
+	hub.BindRuntime(BindOptions{Container: container})
+	defer func() { _ = hub.Close() }()
+
+	sock := newShortSocketPath(t)
+	srv, err := ListenUDS(sock, hub, PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	icsPayload := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//FDBase//Calendar//EN\r\nEND:VCALENDAR\r\n"
+	pngPayload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01}
+
+	cli := wireclient.New(wireclient.Config{
+		Slug:              "ext-cal-sdk",
+		Version:           "1.0.0",
+		Transport:         string(extsdk.TransportUnixSocket),
+		SocketPath:        sock,
+		HeartbeatInterval: -1,
+		Capabilities:      []string{MethodHTTPInvoke, CapabilityHTTPAssets},
+		Manifest: &extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
+			ID:            "test.ext-cal-sdk",
+			Slug:          "ext-cal-sdk",
+			Version:       "1.0.0",
+			Name:          map[string]string{"en": "Calendar SDK"},
+			License:       "Apache-2.0",
+			Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportUnixSocket},
+			Provides:      []string{MethodHTTPInvoke, CapabilityHTTPAssets},
+			UISlots: []extsdk.UISlotContribution{
+				{ID: "cal-main", Slot: extsdk.UISlotViewRoute, Title: map[string]string{"en": "Calendar"}, Entry: "/apps/ext-cal-sdk/index.html"},
+			},
+		},
+	})
+	cli.HandleHTTP(func(_ context.Context, req wireclient.HTTPInvokeParams) (wireclient.HTTPInvokeResult, error) {
+		switch req.Path {
+		case "/feed.ics":
+			return wireclient.TextResponse(http.StatusOK, "text/calendar; charset=utf-8", icsPayload), nil
+		case "/apps/ext-cal-sdk/logo.png":
+			return wireclient.BinaryResponse(http.StatusOK, "image/png", pngPayload), nil
+		default:
+			return wireclient.JSONResponse(http.StatusNotFound, map[string]string{"error": "not found"}), nil
+		}
+	})
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- cli.Run(ctx) }()
+	select {
+	case <-cli.Ready():
+	case <-time.After(3 * time.Second):
+		t.Fatal("wireclient did not become ready")
+	}
+
+	// Wait briefly for host registration to finish mounting routes.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec := httptest.NewRecorder()
+		container.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/ext-cal-sdk/feed.ics", nil))
+		if rec.Code == http.StatusOK {
+			if rec.Body.String() != icsPayload {
+				t.Fatalf("feed.ics body mismatch: got %q, want %q", rec.Body.String(), icsPayload)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "text/calendar; charset=utf-8" {
+				t.Fatalf("feed.ics Content-Type = %q", ct)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed.ics did not mount in time, last status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Verify binary asset served via wireclient.BinaryResponse (BodyBase64) under /apps/<slug>/*.
+	recPNG := httptest.NewRecorder()
+	container.Router().ServeHTTP(recPNG, httptest.NewRequest(http.MethodGet, "/apps/ext-cal-sdk/logo.png", nil))
+	if recPNG.Code != http.StatusOK {
+		t.Fatalf("logo.png status = %d, want 200: %s", recPNG.Code, recPNG.Body.String())
+	}
+	if !bytes.Equal(recPNG.Body.Bytes(), pngPayload) {
+		t.Fatalf("logo.png bytes mismatch: got %x, want %x", recPNG.Body.Bytes(), pngPayload)
+	}
+	if ct := recPNG.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("logo.png Content-Type = %q, want image/png", ct)
+	}
+
+	cancel()
+	if err := <-runErr; err != nil {
+		t.Fatalf("wireclient Run returned error: %v", err)
+	}
 }

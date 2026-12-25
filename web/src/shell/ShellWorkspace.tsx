@@ -31,6 +31,7 @@ import { ensureBuiltinShellPlugins, resolveSlotLabel } from "@/shell/builtin-plu
 import {
   type ShellNavBadgeContext,
   type ShellViewRenderContext,
+  resolveActiveRemoteSlot,
   shellPluginRegistry,
 } from "@/shell/plugin-registry";
 import { ShellResourceDrawerHost } from "@/shell/ResourceDrawerHost";
@@ -580,11 +581,15 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
   const transitionKey =
     effectiveNav === "spaces" ? `spaces:${currentSpace?.slug ?? selectedSpaceSlug}` : effectiveNav;
 
-  const showHeaderSpaceContext =
-    spaces.length > 1 && Boolean(activeRouteSlot?.showHeaderSpaceContext);
-  const isFullHeightView = Boolean(activeRouteSlot?.fullHeight);
-  const contentContainerClass = activeRouteSlot?.maxWidthClass
-    ? activeRouteSlot.maxWidthClass
+  const remoteLayout = resolveActiveRemoteSlot(activeRouteSlot, activeNavSlot);
+  const showHeaderSpaceContext = spaces.length > 1 && Boolean(remoteLayout.showHeaderSpaceContext);
+  const isFullHeightView =
+    remoteLayout.fullHeight !== undefined ? remoteLayout.fullHeight : remoteLayout.isRemoteIframe;
+  const effectiveMaxWidthClass = remoteLayout.maxWidthClass;
+  const contentContainerClass = effectiveMaxWidthClass
+    ? isFullHeightView
+      ? toneCn("mx-auto flex min-h-0 flex-1 w-full flex-col", effectiveMaxWidthClass)
+      : effectiveMaxWidthClass
     : isFullHeightView
       ? "mx-auto flex min-h-0 flex-1 w-full max-w-[1760px] flex-col"
       : "mx-auto w-full max-w-[1760px]";
