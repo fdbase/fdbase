@@ -1,16 +1,23 @@
 export {
   BUILTIN_SHELL_PLUGINS,
   BUILTIN_SHELL_PLUGIN_IDS,
+  CORE_SHELL_PLUGIN_IDS,
+  WORKSPACE_SUITE_COMPILED_IN,
   ensureBuiltinShellPlugins,
   registerBuiltinShellPlugins,
   resolveSlotLabel,
+  type SettingsTabSlotPayload,
+  type SpaceRightPanelBuiltinPayload,
 } from "./builtin-plugins.ts";
 export {
+  HOST_UI_SLOTS,
   STANDARD_UI_SLOT_METADATA,
   STANDARD_UI_SLOTS,
   ShellPluginRegistry,
   ShellRegistryContext,
   shellPluginRegistry,
+  type AnyShellSlotKind,
+  type HostUISlotKind,
   type ResourceDrawerTarget,
   type ShellCapabilitiesContextValue,
   type ShellCapabilitiesSnapshot,

@@ -13,7 +13,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
-import { formatMsToTimecode } from "@/components/meetings/meeting-utils";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -30,6 +29,7 @@ import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { formatHumanError } from "@/lib/human-error";
+import { formatMsToTimecode } from "@/lib/human-format";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { useShellCapabilities } from "@/shell/plugin-registry";

@@ -168,6 +168,28 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+export function formatMsToTimecode(
+  ms: number,
+  opts?: { alwaysHours?: boolean; msSeparator?: "." | "," | null },
+): string {
+  const safe = Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
+  const totalSec = Math.floor(safe / 1000);
+  const remMs = safe % 1000;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+
+  const base =
+    opts?.alwaysHours || hrs > 0
+      ? `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}`
+      : `${pad2(mins)}:${pad2(secs)}`;
+
+  if (opts?.msSeparator) {
+    return `${base}${opts.msSeparator}${String(remMs).padStart(3, "0")}`;
+  }
+  return base;
+}
+
 function parseIntInRange(part: string, min: number, max: number): number | null {
   if (!/^\d{1,2}$/.test(part)) return null;
   const n = Number.parseInt(part, 10);

@@ -1,3 +1,7 @@
+import { formatMsToTimecode } from "../../lib/human-format.ts";
+
+export { formatMsToTimecode };
+
 export interface MeetingSegmentLike {
   id: string;
   speaker_id?: string;
@@ -144,28 +148,6 @@ export function parseTimestampToMs(raw: string | number | null | undefined): num
     return Math.round((head[0] * 60 + last) * 1000);
   }
   return Math.round((head[0] * 3600 + head[1] * 60 + last) * 1000);
-}
-
-export function formatMsToTimecode(
-  ms: number,
-  opts?: { alwaysHours?: boolean; msSeparator?: "." | "," | null },
-): string {
-  const safe = Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
-  const totalSec = Math.floor(safe / 1000);
-  const remMs = safe % 1000;
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-
-  const base =
-    opts?.alwaysHours || hrs > 0
-      ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
-      : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-
-  if (opts?.msSeparator) {
-    return `${base}${opts.msSeparator}${String(remMs).padStart(3, "0")}`;
-  }
-  return base;
 }
 
 export function formatDurationHuman(ms: number, isZh: boolean): string {
