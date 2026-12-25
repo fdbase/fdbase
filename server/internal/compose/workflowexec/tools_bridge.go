@@ -129,9 +129,9 @@ func (r *CompositeToolRegistry) ListUnifiedNodeCatalog(ctx context.Context, q Ca
 	if rt := r.runtimeRegistry(); rt != nil {
 		var specs []extsdk.ToolSpec
 		if p, ok := auth.PrincipalFromContext(ctx); ok {
-			specs = rt.ListForPrincipal(extsdkPrincipalFromAuth(p))
+			specs = rt.ListVisible(ctx, extsdkPrincipalFromAuth(p))
 		} else {
-			specs = rt.List()
+			specs = rt.ListVisible(ctx, extsdk.Principal{OrgID: strings.TrimSpace(q.OrgID)})
 		}
 		for _, sp := range specs {
 			name := strings.TrimSpace(sp.Name)
@@ -258,6 +258,10 @@ func (r *CompositeToolRegistry) InvokeTool(ctx context.Context, sc workflows.Ste
 		}
 	}
 
+	// Propagate incremented workflow recursion depth so nested workflow-as-MCP-tool
+	// invocations inherit the anti-storm depth ceiling (MaxDepth = 3).
+	callCtx := WithWorkflowCallDepth(ctx, sc.Depth+1)
+
 	// 1. Prefer compose.CompositeToolRegistry which routes static providers, Cordis runtime tools,
 	//    and dynamic providers (including devstudio_mcp external MCP tools).
 	if r.Composite != nil {
@@ -277,7 +281,7 @@ func (r *CompositeToolRegistry) InvokeTool(ctx context.Context, sc workflows.Ste
 			ToolName:  name,
 			Arguments: args,
 		}
-		res, err := r.Composite.ExecuteTool(ctx, inv)
+		res, err := r.Composite.ExecuteTool(callCtx, inv)
 		if err != nil {
 			return nil, fmt.Errorf("workflows tool %q: %w", name, err)
 		}
@@ -289,7 +293,7 @@ func (r *CompositeToolRegistry) InvokeTool(ctx context.Context, sc workflows.Ste
 
 	// 2. Fallback direct dispatch to extruntime.ToolRegistry when Composite is nil.
 	rt := r.runtimeRegistry()
-	res, err := rt.Execute(ctx, extsdk.ToolInvocation{
+	res, err := rt.Execute(callCtx, extsdk.ToolInvocation{
 		ToolName:  name,
 		Arguments: args,
 		SpaceSlug: spaceSlug,

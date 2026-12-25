@@ -516,4 +516,126 @@ describe("Workflow v2 DAG compat, SSR safety, API contract & module LOC budget",
     );
     assert.equal(typeof closedHtml, "string");
   });
+
+  it("wires n8n JSON import + OpenAPI preview API contracts and renders WorkflowMcpPublishControl SSR-safely", async () => {
+    const mcpCtrlPath = path.join(DAG_DIR, "WorkflowMcpPublishControl.tsx");
+    const src = fs.readFileSync(mcpCtrlPath, "utf8");
+    const loc = src.endsWith("\n") ? src.split("\n").length - 1 : src.split("\n").length;
+    assert.ok(loc <= 550, `WorkflowMcpPublishControl.tsx LOC ${loc} > 550`);
+    assert.ok(
+      src.includes("isImeComposing"),
+      "WorkflowMcpPublishControl must include P1-11 IME guard",
+    );
+    assert.equal(
+      /#[0-9a-fA-F]{3,8}\b/.test(src),
+      false,
+      "WorkflowMcpPublishControl must not hardcode hex colors",
+    );
+
+    const { apiWorkflowsStudio } = (await vite.ssrLoadModule(
+      "/src/lib/api-workflows-studio.ts",
+    )) as typeof import("../lib/api-workflows-studio.ts");
+
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({
+        url,
+        method: init?.method || "GET",
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      if (url.includes("/import/n8n")) {
+        return new Response(
+          JSON.stringify({
+            dry_run: true,
+            result: {
+              workflow_name: "Lead Sync",
+              description: "Imported from n8n",
+              trigger_type: "webhook",
+              trigger_config: {},
+              graph: { schema_version: 2, nodes: [], edges: [] },
+              mapped_nodes: 3,
+              total_nodes: 4,
+              missing_credentials: [{ node_name: "CRM", credential_type: "oAuth2Api" }],
+              unsupported_nodes: [
+                { node_name: "Agent", n8n_type: "@n8n/n8n-nodes-langchain.agent" },
+              ],
+              warnings: ["LangChain ai_* connection degraded"],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          title: "CRM API",
+          version: "1.0.0",
+          base_url: "https://api.example.com",
+          operations: [
+            {
+              operation_id: "listCustomers",
+              tool_name: "crm__list_customers",
+              method: "GET",
+              path_template: "/customers",
+              base_url: "https://api.example.com",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const n8nResp = await apiWorkflowsStudio.importN8nWorkflow("ops", {
+      json: '{"name":"Lead Sync","nodes":[],"connections":{}}',
+      dry_run: true,
+    });
+    assert.equal(calls[0].url, "/api/v1/spaces/ops/workflows/import/n8n");
+    assert.equal(n8nResp.result.mapped_nodes, 3);
+
+    const oapiResp = await apiWorkflowsStudio.previewOpenAPISpec("ops", {
+      spec: "openapi: 3.0.3",
+      slug_prefix: "crm",
+    });
+    assert.equal(calls[1].url, "/api/v1/spaces/ops/workflows/openapi/preview");
+    assert.equal(oapiResp.operations.length, 1);
+
+    const { I18nProvider } = (await vite.ssrLoadModule("/src/lib/i18n.tsx")) as {
+      I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
+    };
+    const { WorkflowMcpPublishControl } = (await vite.ssrLoadModule(
+      "/src/components/workflows/dag/WorkflowMcpPublishControl.tsx",
+    )) as typeof import("../components/workflows/dag/WorkflowMcpPublishControl.tsx");
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(WorkflowMcpPublishControl, {
+          spaceSlug: "ops",
+          draft: {
+            id: "11111111-2222-3333-4444-555555555555",
+            name: "Invoice Triage",
+            description: "",
+            trigger_type: "manual",
+            trigger_config: {},
+            schedule: {
+              cron_expr: "0 9 * * 1-5",
+              timezone: "Asia/Shanghai",
+              workdays_only: true,
+            },
+            run_as_service_principal: true,
+            dedupe_window_seconds: 0,
+            enabled: true,
+            steps: [],
+            published_as_tool: true,
+            tool_schema: { type: "object", properties: { query: { type: "string" } } },
+          },
+          onChangeDraft: () => {},
+        }),
+      ),
+    );
+    assert.ok(html.includes("workflow-mcp-publish-control"));
+    assert.ok(html.includes("wf__ops__invoice_triage"));
+  });
 });

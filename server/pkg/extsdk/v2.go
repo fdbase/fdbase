@@ -1153,6 +1153,7 @@ type ToolSpec struct {
 	ReadOnly         bool           `json:"read_only,omitempty"`
 	RequiredScopes   []string       `json:"required_scopes,omitempty"`
 	InputSchema      map[string]any `json:"input_schema,omitempty"`
+	OutputSchema     map[string]any `json:"output_schema,omitempty"`
 	Ecosystem        string         `json:"ecosystem,omitempty"`
 	CredentialSchema map[string]any `json:"credential_schema,omitempty"`
 	DynamicOptions   []string       `json:"dynamic_options,omitempty"`

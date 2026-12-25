@@ -154,6 +154,10 @@ type WorkflowExportRecord struct {
 	TriggerType           string
 	TriggerConfig         any
 	Steps                 any
+	SchemaVersion         int
+	Graph                 any
+	PublishedAsTool       bool
+	ToolSchema            any
 	Enabled               bool
 	Schedule              any
 }
@@ -161,6 +165,12 @@ type WorkflowExportRecord struct {
 // WorkflowExportBridge decouples internal/api/devstudio from internal/modules/workflows.
 type WorkflowExportBridge interface {
 	ListSpaceWorkflowsForExport(ctx context.Context, orgID, spaceID string) ([]WorkflowExportRecord, error)
+}
+
+// WorkflowGraphValidator optionally validates Workflow v2 DAG JSON payloads across L2 contracts
+// without creating a cross-module L3 import from internal/api/devstudio to internal/modules/workflows.
+type WorkflowGraphValidator interface {
+	ValidateWorkflowGraphJSON(raw json.RawMessage) error
 }
 
 // ProjectBridgeSummary carries read-only project identity and space scoping metadata.

@@ -4,18 +4,20 @@ import "encoding/json"
 
 // WorkflowTemplate describes a curated, one-click workflow blueprint with sample mock event payload.
 type WorkflowTemplate struct {
-	ID                 string          `json:"id"`
-	Category           string          `json:"category"` // meetings | tables | knowledge | ops | webhook
-	NameZH             string          `json:"name_zh"`
-	NameEN             string          `json:"name_en"`
-	DescriptionZH      string          `json:"description_zh"`
-	DescriptionEN      string          `json:"description_en"`
-	TriggerType        string          `json:"trigger_type"`
-	TriggerConfig      json.RawMessage `json:"trigger_config"`
+	ID                 string               `json:"id"`
+	Category           string               `json:"category"` // meetings | tables | knowledge | ops | webhook
+	SchemaVersion      int                  `json:"schema_version,omitempty"`
+	NameZH             string               `json:"name_zh"`
+	NameEN             string               `json:"name_en"`
+	DescriptionZH      string               `json:"description_zh"`
+	DescriptionEN      string               `json:"description_en"`
+	TriggerType        string               `json:"trigger_type"`
+	TriggerConfig      json.RawMessage      `json:"trigger_config"`
 	Schedule           *UpsertScheduleInput `json:"schedule,omitempty"`
-	Steps              []WorkflowStep  `json:"steps"`
-	SampleTriggerEvent json.RawMessage `json:"sample_trigger_event"`
-	Tags               []string        `json:"tags"`
+	Steps              []WorkflowStep       `json:"steps"`
+	Graph              *WorkflowGraph       `json:"graph,omitempty"`
+	SampleTriggerEvent json.RawMessage      `json:"sample_trigger_event"`
+	Tags               []string             `json:"tags"`
 }
 
 // WorkflowEventField describes a field available on a domain event trigger payload.
@@ -353,6 +355,281 @@ func ListBuiltinTemplates() []WorkflowTemplate {
 			},
 			SampleTriggerEvent: json.RawMessage(`{"incident_id":"INC-2026-884","service":"erp-sync-worker","severity":"high","message":"连接池耗尽，建议触发优雅重启"}`),
 			Tags:               []string{"Webhook", "HMAC 签名", "人工审批", "重试"},
+		},
+		{
+			ID:            "v2_parallel_approval",
+			Category:      "ops",
+			SchemaVersion: 2,
+			NameZH:        "并行多路会签审批（Workflow v2）",
+			NameEN:        "Parallel Dual-Track Approval Sign-Off (v2)",
+			DescriptionZH: "收到高金额采购单后并发分叉至财务与法务双路 0-RAM 人工会签审批，全部通过后经 Merge(all) 栅栏汇聚并自动通知。",
+			DescriptionEN: "Forks incoming high-value purchase orders into parallel finance and legal 0-RAM HITL approvals, joins via merge(all), and notifies the team.",
+			TriggerType:   TriggerEvent,
+			TriggerConfig: json.RawMessage(`{"event_type":"base.record.upserted","match":{"table_slug":"purchase_orders"},"dedupe_window_seconds":120}`),
+			Steps:         []WorkflowStep{},
+			Graph: &WorkflowGraph{
+				SchemaVersion: 2,
+				Viewport:      &GraphViewport{X: 0, Y: 0, Zoom: 1},
+				Nodes: []WorkflowNode{
+					{
+						ID:       "trigger",
+						Type:     NodeTypeTrigger,
+						Name:     "采购单提交触发",
+						Position: NodePosition{X: 60, Y: 200},
+						Config:   json.RawMessage(`{"trigger_type":"event","event_type":"base.record.upserted"}`),
+					},
+					{
+						ID:       "approve_finance",
+						Type:     StepTypeApprovalGate,
+						Name:     "财务会签审批",
+						Position: NodePosition{X: 340, Y: 100},
+						Config:   json.RawMessage(`{"title":"财务会签：{{trigger.title}}","summary":"请复核采购单预算与毛利：{{trigger.fields}}","approval_kind":"parallel_finance_signoff","risk_level":"high"}`),
+					},
+					{
+						ID:       "approve_legal",
+						Type:     StepTypeApprovalGate,
+						Name:     "法务会签审批",
+						Position: NodePosition{X: 340, Y: 300},
+						Config:   json.RawMessage(`{"title":"法务会签：{{trigger.title}}","summary":"请复核供应商合同条款与合规要求","approval_kind":"parallel_legal_signoff","risk_level":"medium"}`),
+					},
+					{
+						ID:       "merge_approvals",
+						Type:     NodeTypeMerge,
+						Name:     "双路会签汇聚",
+						Position: NodePosition{X: 640, Y: 200},
+						JoinMode: JoinModeAll,
+						Config:   json.RawMessage(`{"mode":"object"}`),
+					},
+					{
+						ID:       "notify_approved",
+						Type:     StepTypeNotify,
+						Name:     "推送放行通知",
+						Position: NodePosition{X: 920, Y: 200},
+						Config:   json.RawMessage(`{"title":"采购单双路会签已通过：{{trigger.title}}","message":"财务与法务并行会签均已批准，单据 {{trigger.record_id}} 可进入付款执行。","channel_slugs":[],"digest_by_user":false}`),
+					},
+				},
+				Edges: []WorkflowEdge{
+					{ID: "e_pa_1", Source: "trigger", SourceHandle: "default", Target: "approve_finance", TargetHandle: "default"},
+					{ID: "e_pa_2", Source: "trigger", SourceHandle: "default", Target: "approve_legal", TargetHandle: "default"},
+					{ID: "e_pa_3", Source: "approve_finance", SourceHandle: "approved", Target: "merge_approvals", TargetHandle: "in_0"},
+					{ID: "e_pa_4", Source: "approve_legal", SourceHandle: "approved", Target: "merge_approvals", TargetHandle: "in_1"},
+					{ID: "e_pa_5", Source: "merge_approvals", SourceHandle: "default", Target: "notify_approved", TargetHandle: "default"},
+				},
+			},
+			SampleTriggerEvent: json.RawMessage(`{"event_type":"base.record.upserted","table_slug":"purchase_orders","record_id":"po-2026-088","title":"Q2 算力服务器扩容采购单","fields":{"vendor":"星云智算","amount_usd":85000}}`),
+			Tags:               []string{"Workflow v2", "并行会签", "Merge", "人工审批"},
+		},
+		{
+			ID:            "v2_ai_route_ontology",
+			Category:      "tables",
+			SchemaVersion: 2,
+			NameZH:        "AI 意图分类路由 + Ontology 行动写回（Workflow v2）",
+			NameEN:        "AI Intent Routing & Ontology Action Write-Back (v2)",
+			DescriptionZH: "使用原生 llm_classify 对业务事件进行结构化意图分类：标准场景直接触发 Ontology Action 写回，高风险场景自动转人工审批。",
+			DescriptionEN: "Classifies incoming tickets with llm_classify, routing standard requests to an Ontology Action tool and high-risk requests to HITL approval.",
+			TriggerType:   TriggerEvent,
+			TriggerConfig: json.RawMessage(`{"event_type":"base.record.upserted","match":{"table_slug":"service_tickets"},"dedupe_window_seconds":120}`),
+			Steps:         []WorkflowStep{},
+			Graph: &WorkflowGraph{
+				SchemaVersion: 2,
+				Viewport:      &GraphViewport{X: 0, Y: 0, Zoom: 1},
+				Nodes: []WorkflowNode{
+					{
+						ID:       "trigger",
+						Type:     NodeTypeTrigger,
+						Name:     "工单事件触发",
+						Position: NodePosition{X: 60, Y: 200},
+						Config:   json.RawMessage(`{"trigger_type":"event","event_type":"base.record.upserted"}`),
+					},
+					{
+						ID:       "classify_intent",
+						Type:     NodeTypeLLMClassify,
+						Name:     "AI 意图分类",
+						Position: NodePosition{X: 320, Y: 200},
+						Config:   json.RawMessage(`{"mode":"classify","prompt":"请根据工单标题《{{trigger.title}}》与详情 {{trigger.fields}} 判定处理路径。","categories":[{"id":"auto_resolve","label":"自动写回","description":"常规状态同步或配置更新，可直接执行 Ontology Action"},{"id":"escalate_hitl","label":"人工审批","description":"涉及退款、合同变更或敏感权限，需进入人工审批"}]}`),
+					},
+					{
+						ID:       "ontology_action",
+						Type:     NodeTypeTool,
+						Name:     "执行 Ontology Action 写回",
+						Position: NodePosition{X: 620, Y: 100},
+						Config:   json.RawMessage(`{"tool_name":"action_update_ticket_status","ecosystem":"ontology","arguments":{"ticket_id":"{{trigger.record_id}}","status":"auto_triaged","category":"{{nodes.classify_intent.category_id}}"}}`),
+					},
+					{
+						ID:       "escalate_approval",
+						Type:     StepTypeApprovalGate,
+						Name:     "高风险人工审批",
+						Position: NodePosition{X: 620, Y: 300},
+						Config:   json.RawMessage(`{"title":"高风险工单处置审批：{{trigger.title}}","summary":"AI 识别为高风险工单，请确认是否批准变更操作。","approval_kind":"ontology_high_risk_action","risk_level":"high"}`),
+					},
+					{
+						ID:       "notify_routed",
+						Type:     StepTypeNotify,
+						Name:     "通知路由结果",
+						Position: NodePosition{X: 920, Y: 200},
+						JoinMode: JoinModeAny,
+						Config:   json.RawMessage(`{"title":"工单智能分流已完成：{{trigger.title}}","message":"意图分类结果：{{nodes.classify_intent.category_id}}，已完成对应动作闭环。","channel_slugs":[],"digest_by_user":false}`),
+					},
+				},
+				Edges: []WorkflowEdge{
+					{ID: "e_ao_1", Source: "trigger", SourceHandle: "default", Target: "classify_intent", TargetHandle: "default"},
+					{ID: "e_ao_2", Source: "classify_intent", SourceHandle: "case_auto_resolve", Target: "ontology_action", TargetHandle: "default"},
+					{ID: "e_ao_3", Source: "classify_intent", SourceHandle: "case_escalate_hitl", Target: "escalate_approval", TargetHandle: "default"},
+					{ID: "e_ao_4", Source: "ontology_action", SourceHandle: "default", Target: "notify_routed", TargetHandle: "in_0"},
+					{ID: "e_ao_5", Source: "escalate_approval", SourceHandle: "approved", Target: "notify_routed", TargetHandle: "in_1"},
+				},
+			},
+			SampleTriggerEvent: json.RawMessage(`{"event_type":"base.record.upserted","table_slug":"service_tickets","record_id":"tkt-2026-309","title":"调整测试空间 API 限流配额","fields":{"customer":"星河制造","detail":"将只读查询配额从 60 req/min 调整为 120 req/min"}}`),
+			Tags:               []string{"Workflow v2", "AI 意图路由", "Ontology", "审批分流"},
+		},
+		{
+			ID:            "v2_dify_mcp_research",
+			Category:      "knowledge",
+			SchemaVersion: 2,
+			NameZH:        "Dify/MCP 外部研报抓取 + 知识库融合（Workflow v2）",
+			NameEN:        "Dify/MCP External Research & KB Fusion (v2)",
+			DescriptionZH: "并行检索内部空间知识库与 Dify/MCP 外部研报工具，经 Merge 汇聚后由 llm_extract 抽取结构化洞察并自动写入业务研报表。",
+			DescriptionEN: "Runs internal KB retrieval and external Dify/MCP web research in parallel, merges evidence, extracts structured findings with llm_extract, and upserts into a table.",
+			TriggerType:   TriggerManual,
+			TriggerConfig: json.RawMessage(`{"input_variables":[{"name":"topic","type":"string","required":true}]}`),
+			Steps:         []WorkflowStep{},
+			Graph: &WorkflowGraph{
+				SchemaVersion: 2,
+				Viewport:      &GraphViewport{X: 0, Y: 0, Zoom: 1},
+				Nodes: []WorkflowNode{
+					{
+						ID:       "trigger",
+						Type:     NodeTypeTrigger,
+						Name:     "手动输入调研主题",
+						Position: NodePosition{X: 60, Y: 200},
+						Config:   json.RawMessage(`{"trigger_type":"manual"}`),
+					},
+					{
+						ID:       "search_internal_kb",
+						Type:     StepTypeKBSearch,
+						Name:     "检索内部知识库",
+						Position: NodePosition{X: 320, Y: 100},
+						Config:   json.RawMessage(`{"query":"{{trigger.topic}}","top_k":5}`),
+					},
+					{
+						ID:       "fetch_external_report",
+						Type:     NodeTypeTool,
+						Name:     "抓取外部研报（Dify/MCP）",
+						Position: NodePosition{X: 320, Y: 300},
+						Config:   json.RawMessage(`{"tool_name":"dify__langgenius_tavily__tavily_search","ecosystem":"dify","arguments":{"query":"{{trigger.topic}} industry research report","max_results":5}}`),
+					},
+					{
+						ID:       "merge_sources",
+						Type:     NodeTypeMerge,
+						Name:     "内外情报融合汇聚",
+						Position: NodePosition{X: 600, Y: 200},
+						JoinMode: JoinModeAll,
+						Config:   json.RawMessage(`{"mode":"object"}`),
+					},
+					{
+						ID:       "extract_brief",
+						Type:     NodeTypeLLMExtract,
+						Name:     "结构化洞察抽取",
+						Position: NodePosition{X: 860, Y: 200},
+						Config:   json.RawMessage(`{"mode":"extract","prompt":"请综合内部知识库与外部研报，围绕主题《{{trigger.topic}}》提炼结构化结论与风险：{{nodes.merge_sources.merged}}","response_schema":{"type":"object","properties":{"topic":{"type":"string"},"key_findings":{"type":"string"},"risk_summary":{"type":"string"}},"required":["topic","key_findings"]}}`),
+					},
+					{
+						ID:       "save_research_table",
+						Type:     StepTypeTableUpsert,
+						Name:     "写入研报洞察表",
+						Position: NodePosition{X: 1140, Y: 200},
+						Config:   json.RawMessage(`{"table_slug":"market_research","match_field":"topic","data":{"topic":"{{trigger.topic}}","summary":"{{nodes.extract_brief.text}}","source":"dify_mcp_kb_fusion"}}`),
+					},
+				},
+				Edges: []WorkflowEdge{
+					{ID: "e_dm_1", Source: "trigger", SourceHandle: "default", Target: "search_internal_kb", TargetHandle: "default"},
+					{ID: "e_dm_2", Source: "trigger", SourceHandle: "default", Target: "fetch_external_report", TargetHandle: "default"},
+					{ID: "e_dm_3", Source: "search_internal_kb", SourceHandle: "default", Target: "merge_sources", TargetHandle: "in_0"},
+					{ID: "e_dm_4", Source: "fetch_external_report", SourceHandle: "default", Target: "merge_sources", TargetHandle: "in_1"},
+					{ID: "e_dm_5", Source: "merge_sources", SourceHandle: "default", Target: "extract_brief", TargetHandle: "default"},
+					{ID: "e_dm_6", Source: "extract_brief", SourceHandle: "default", Target: "save_research_table", TargetHandle: "default"},
+				},
+			},
+			SampleTriggerEvent: json.RawMessage(`{"topic":"2026 工业储能欧洲市场渠道与合规趋势"}`),
+			Tags:               []string{"Workflow v2", "Dify/MCP", "知识库融合", "结构化抽取"},
+		},
+		{
+			ID:            "v2_saas_sync_iteration",
+			Category:      "ops",
+			SchemaVersion: 2,
+			NameZH:        "Activepieces SaaS 批量同步迭代（Workflow v2）",
+			NameEN:        "Activepieces SaaS Batch Sync Iteration (v2)",
+			DescriptionZH: "定时拉取外部 SaaS（Activepieces MIT 连接器）增量商机列表，通过 Iteration 容器并发逐条风控校验并幂等入表，最后推送同步汇总。",
+			DescriptionEN: "Scheduled pull from an Activepieces MIT SaaS connector, iterating items in parallel for risk checks and idempotent table upserts before sending a summary notification.",
+			TriggerType:   TriggerSchedule,
+			TriggerConfig: json.RawMessage(`{"cron_expr":"0 */2 * * 1-5","timezone":"Asia/Shanghai","holiday_country":"CN","workdays_only":true,"dedupe_window_seconds":600}`),
+			Schedule: &UpsertScheduleInput{
+				CronExpr:       "0 */2 * * 1-5",
+				Timezone:       "Asia/Shanghai",
+				HolidayCountry: "CN",
+				WorkdaysOnly:   true,
+				MisfirePolicy:  MisfirePolicySkip,
+			},
+			Steps: []WorkflowStep{},
+			Graph: &WorkflowGraph{
+				SchemaVersion: 2,
+				Viewport:      &GraphViewport{X: 0, Y: 0, Zoom: 1},
+				Nodes: []WorkflowNode{
+					{
+						ID:       "trigger",
+						Type:     NodeTypeTrigger,
+						Name:     "工作日定时同步触发",
+						Position: NodePosition{X: 60, Y: 200},
+						Config:   json.RawMessage(`{"trigger_type":"schedule","cron_expr":"0 */2 * * 1-5"}`),
+					},
+					{
+						ID:       "pull_saas_records",
+						Type:     NodeTypeTool,
+						Name:     "拉取 SaaS 增量列表",
+						Position: NodePosition{X: 320, Y: 200},
+						Config:   json.RawMessage(`{"tool_name":"ap__crm__list_updated_deals","ecosystem":"activepieces","arguments":{"since":"{{trigger.scheduled_for}}","limit":50}}`),
+					},
+					{
+						ID:       "iterate_records",
+						Type:     NodeTypeIteration,
+						Name:     "并发逐条风控与入表",
+						Position: NodePosition{X: 600, Y: 200},
+						Config:   json.RawMessage(`{"items_expr":"coalesce(nodes.pull_saas_records.items, trigger.items)","max_concurrency":4,"error_mode":"continue"}`),
+					},
+					{
+						ID:       "risk_check",
+						Type:     NodeTypeIfElse,
+						Name:     "校验商机风控字段",
+						ParentID: "iterate_records",
+						Position: NodePosition{X: 640, Y: 260},
+						Config:   json.RawMessage(`{"expr":"loop.item != nil"}`),
+					},
+					{
+						ID:       "upsert_deal",
+						Type:     StepTypeTableUpsert,
+						Name:     "幂等写入商机表",
+						ParentID: "iterate_records",
+						Position: NodePosition{X: 880, Y: 260},
+						Config:   json.RawMessage(`{"table_slug":"saas_deals","match_field":"external_id","data":{"external_id":"{{loop.item.id}}","name":"{{loop.item.name}}","amount":"{{loop.item.amount}}"}}`),
+					},
+					{
+						ID:       "notify_sync_summary",
+						Type:     StepTypeNotify,
+						Name:     "发送同步异常汇总通知",
+						Position: NodePosition{X: 1160, Y: 200},
+						Config:   json.RawMessage(`{"title":"Activepieces SaaS 同步完成","message":"本轮批量同步共处理 {{nodes.iterate_records.count}} 条记录，请查看异常项详情。","channel_slugs":[],"digest_by_user":false}`),
+					},
+				},
+				Edges: []WorkflowEdge{
+					{ID: "e_ss_1", Source: "trigger", SourceHandle: "default", Target: "pull_saas_records", TargetHandle: "default"},
+					{ID: "e_ss_2", Source: "pull_saas_records", SourceHandle: "default", Target: "iterate_records", TargetHandle: "default"},
+					{ID: "e_ss_3", Source: "iterate_records", SourceHandle: "loop_body", Target: "risk_check", TargetHandle: "default"},
+					{ID: "e_ss_4", Source: "risk_check", SourceHandle: "true", Target: "upsert_deal", TargetHandle: "default"},
+					{ID: "e_ss_5", Source: "iterate_records", SourceHandle: "done", Target: "notify_sync_summary", TargetHandle: "default"},
+				},
+			},
+			SampleTriggerEvent: json.RawMessage(`{"trigger_type":"schedule","scheduled_for":"2026-04-20T02:00:00Z","items":[{"id":"deal-101","name":"北欧光伏年框","amount":120000},{"id":"deal-102","name":"莱茵工业备件单","amount":34000}]}`),
+			Tags:               []string{"Workflow v2", "Activepieces", "Iteration", "批量同步"},
 		},
 	}
 }

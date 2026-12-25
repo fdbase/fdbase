@@ -9,26 +9,37 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneLabel } from "@/components/ui/label";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import {
   apiWorkflowsStudio,
   type DifyImportResponse,
-  type DifyImportResult,
+  type N8nImportResponse,
 } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { WorkflowItem } from "@/types";
 
-const MAX_DIFY_YAML_BYTES = 2 * 1024 * 1024;
+import {
+  normalizeDifyPreview,
+  normalizeN8nPreview,
+  type ImportSourceMode,
+  type NormalizedImportPreview,
+} from "./import-normalizer";
+
+export type { ImportSourceMode } from "./import-normalizer";
+
+const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 
 export interface WorkflowImportWizardProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   spaceSlug: string;
   onImported: (workflow: WorkflowItem) => void;
+  defaultSource?: ImportSourceMode;
 }
 
 export function WorkflowImportWizard({
@@ -36,24 +47,33 @@ export function WorkflowImportWizard({
   onOpenChange,
   spaceSlug,
   onImported,
+  defaultSource = "dify",
 }: WorkflowImportWizardProps) {
   const { toneLocale, t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [yamlText, setYamlText] = useState("");
+  const [sourceMode, setSourceMode] = useState<ImportSourceMode>(defaultSource);
+  const [rawContent, setRawContent] = useState("");
   const [fileName, setFileName] = useState("");
   const [customName, setCustomName] = useState("");
-  const [preview, setPreview] = useState<DifyImportResult | null>(null);
+  const [preview, setPreview] = useState<NormalizedImportPreview | null>(null);
   const [busyMode, setBusyMode] = useState<"idle" | "preview" | "import">("idle");
   const [errorMsg, setErrorMsg] = useState("");
 
   const resetState = () => {
-    setYamlText("");
+    setRawContent("");
     setFileName("");
     setCustomName("");
     setPreview(null);
     setErrorMsg("");
     setBusyMode("idle");
+  };
+
+  const handleSwitchSource = (next: ImportSourceMode) => {
+    if (next === sourceMode || busyMode !== "idle") return;
+    setSourceMode(next);
+    setPreview(null);
+    setErrorMsg("");
   };
 
   const handleClose = () => {
@@ -63,13 +83,19 @@ export function WorkflowImportWizard({
 
   const handleFileSelected = async (file: File | null | undefined) => {
     if (!file) return;
-    if (file.size > MAX_DIFY_YAML_BYTES) {
+    if (file.size > MAX_IMPORT_BYTES) {
       setErrorMsg(t("workflows.import.fileTooLarge"));
       return;
     }
     try {
       const content = await file.text();
-      setYamlText(content);
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".json")) {
+        setSourceMode("n8n");
+      } else if (lower.endsWith(".yml") || lower.endsWith(".yaml")) {
+        setSourceMode("dify");
+      }
+      setRawContent(content);
       setFileName(file.name);
       setPreview(null);
       setErrorMsg("");
@@ -79,22 +105,33 @@ export function WorkflowImportWizard({
   };
 
   const handlePreview = async () => {
-    if (!yamlText.trim() || !spaceSlug) return;
-    if (new Blob([yamlText]).size > MAX_DIFY_YAML_BYTES) {
+    if (!rawContent.trim() || !spaceSlug) return;
+    if (new Blob([rawContent]).size > MAX_IMPORT_BYTES) {
       setErrorMsg(t("workflows.import.contentTooLarge"));
       return;
     }
     setBusyMode("preview");
     setErrorMsg("");
     try {
-      const res: DifyImportResponse = await apiWorkflowsStudio.importDifyWorkflow(spaceSlug, {
-        yaml: yamlText,
-        name: customName.trim() || undefined,
-        dry_run: true,
-      });
-      setPreview(res.result);
-      if (!customName.trim() && res.result.workflow_name) {
-        setCustomName(res.result.workflow_name);
+      let normalized: NormalizedImportPreview;
+      if (sourceMode === "n8n") {
+        const res: N8nImportResponse = await apiWorkflowsStudio.importN8nWorkflow(spaceSlug, {
+          json: rawContent,
+          name: customName.trim() || undefined,
+          dry_run: true,
+        });
+        normalized = normalizeN8nPreview(res.result);
+      } else {
+        const res: DifyImportResponse = await apiWorkflowsStudio.importDifyWorkflow(spaceSlug, {
+          yaml: rawContent,
+          name: customName.trim() || undefined,
+          dry_run: true,
+        });
+        normalized = normalizeDifyPreview(res.result);
+      }
+      setPreview(normalized);
+      if (!customName.trim() && normalized.workflowName) {
+        setCustomName(normalized.workflowName);
       }
     } catch (err) {
       setPreview(null);
@@ -105,15 +142,22 @@ export function WorkflowImportWizard({
   };
 
   const handleConfirmImport = async () => {
-    if (!yamlText.trim() || !spaceSlug) return;
+    if (!rawContent.trim() || !spaceSlug) return;
     setBusyMode("import");
     setErrorMsg("");
     try {
-      const res: DifyImportResponse = await apiWorkflowsStudio.importDifyWorkflow(spaceSlug, {
-        yaml: yamlText,
-        name: customName.trim() || undefined,
-        dry_run: false,
-      });
+      const res: DifyImportResponse | N8nImportResponse =
+        sourceMode === "n8n"
+          ? await apiWorkflowsStudio.importN8nWorkflow(spaceSlug, {
+              json: rawContent,
+              name: customName.trim() || undefined,
+              dry_run: false,
+            })
+          : await apiWorkflowsStudio.importDifyWorkflow(spaceSlug, {
+              yaml: rawContent,
+              name: customName.trim() || undefined,
+              dry_run: false,
+            });
       if (!res.workflow) {
         setErrorMsg(t("workflows.import.missingWorkflowPayload"));
         return;
@@ -131,10 +175,11 @@ export function WorkflowImportWizard({
   };
 
   const busy = busyMode !== "idle";
+  const isN8n = sourceMode === "n8n";
   const coverageTone =
-    preview && preview.coverage_percent >= 80
+    preview && preview.coveragePercent >= 80
       ? "success"
-      : preview && preview.coverage_percent >= 50
+      : preview && preview.coveragePercent >= 50
         ? "warning"
         : "neutral";
 
@@ -148,77 +193,98 @@ export function WorkflowImportWizard({
       description={t("workflows.import.dialogDescription")}
     >
       <div className="min-w-0 space-y-4">
-        {/* Upload + Paste Source */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <ToneLabel htmlFor="dify-yaml-input">{t("workflows.import.sourceLabel")}</ToneLabel>
-            <div className="flex items-center gap-2">
-              {fileName && (
-                <ToneBadge tone="neutral" className="max-w-48 truncate text-xs">
-                  {fileName}
-                </ToneBadge>
-              )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".yml,.yaml,text/yaml,application/x-yaml"
-                className="hidden"
-                aria-label={t("workflows.import.chooseFile")}
-                onChange={(e) => {
-                  void handleFileSelected(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-              <ToneButton
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                {t("workflows.import.chooseFile")}
-              </ToneButton>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ToneSegmentedControl<ImportSourceMode>
+            size="sm"
+            locale={toneLocale}
+            aria-label={t("workflows.import.sourceModeLabel")}
+            value={sourceMode}
+            onChange={handleSwitchSource}
+            options={[
+              { value: "dify", label: t("workflows.import.tabDify") },
+              { value: "n8n", label: t("workflows.import.tabN8n") },
+            ]}
+          />
+          <div className="flex items-center gap-2">
+            {fileName && (
+              <ToneBadge tone="neutral" className="max-w-48 truncate text-xs">
+                {fileName}
+              </ToneBadge>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={isN8n ? ".json,application/json" : ".yml,.yaml,text/yaml,application/x-yaml"}
+              className="hidden"
+              aria-label={
+                isN8n ? t("workflows.import.chooseFileN8n") : t("workflows.import.chooseFile")
+              }
+              onChange={(e) => {
+                void handleFileSelected(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <ToneButton
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+              {isN8n ? t("workflows.import.chooseFileN8n") : t("workflows.import.chooseFile")}
+            </ToneButton>
           </div>
+        </div>
+
+        <div className="space-y-2.5">
+          <ToneLabel htmlFor="workflow-import-input">
+            {isN8n ? t("workflows.import.sourceLabelN8n") : t("workflows.import.sourceLabel")}
+          </ToneLabel>
 
           <ToneTextarea
-            id="dify-yaml-input"
+            id="workflow-import-input"
             rows={7}
-            value={yamlText}
+            value={rawContent}
             onChange={(e) => {
-              setYamlText(e.target.value);
+              setRawContent(e.target.value);
               setPreview(null);
             }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && yamlText.trim() && !busy) {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && rawContent.trim() && !busy) {
                 e.preventDefault();
                 void handlePreview();
               }
             }}
-            placeholder={t("workflows.import.yamlPlaceholder")}
+            placeholder={
+              isN8n ? t("workflows.import.n8nPlaceholder") : t("workflows.import.yamlPlaceholder")
+            }
             className="font-mono text-xs"
           />
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto] sm:items-end">
             <div className="space-y-1">
-              <ToneLabel htmlFor="dify-import-name">
+              <ToneLabel htmlFor="workflow-import-name">
                 {t("workflows.import.workflowNameLabel")}
               </ToneLabel>
               <ToneInput
-                id="dify-import-name"
+                id="workflow-import-name"
                 size="sm"
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
                 onKeyDown={(e) => {
                   if (isImeComposing(e)) return;
-                  if (e.key === "Enter" && yamlText.trim() && !busy) {
+                  if (e.key === "Enter" && rawContent.trim() && !busy) {
                     e.preventDefault();
                     void handlePreview();
                   }
                 }}
-                placeholder={t("workflows.import.workflowNamePlaceholder")}
+                placeholder={
+                  isN8n
+                    ? t("workflows.import.workflowNamePlaceholderN8n")
+                    : t("workflows.import.workflowNamePlaceholder")
+                }
               />
             </div>
             <ToneButton
@@ -226,7 +292,7 @@ export function WorkflowImportWizard({
               variant="secondary"
               size="sm"
               loading={busyMode === "preview"}
-              disabled={busy || !yamlText.trim()}
+              disabled={busy || !rawContent.trim()}
               onClick={() => void handlePreview()}
               className="min-h-[36px]"
             >
@@ -242,7 +308,6 @@ export function WorkflowImportWizard({
           </ToneAlert>
         )}
 
-        {/* Dry-Run Diagnostics Report */}
         {preview && (
           <div className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -252,24 +317,30 @@ export function WorkflowImportWizard({
                   strokeWidth={TONE_ICON_STROKE}
                 />
                 <span className="truncate text-sm font-semibold text-[var(--tone-ink)]">
-                  {preview.workflow_name}
+                  {preview.workflowName}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <ToneBadge tone={coverageTone} className="text-xs">
                   {t("workflows.import.coverageBadge", {
-                    mapped: preview.mapped_nodes,
-                    total: preview.total_nodes,
-                    percent: preview.coverage_percent,
+                    mapped: preview.mappedNodes,
+                    total: preview.totalNodes,
+                    percent: preview.coveragePercent,
                   })}
                 </ToneBadge>
                 <ToneBadge tone="neutral" className="text-xs">
-                  {preview.trigger_type}
+                  {preview.triggerType}
                 </ToneBadge>
               </div>
             </div>
 
-            {preview.missing_knowledge_bases.length > 0 && (
+            {preview.hasLangchainNodes && (
+              <ToneAlert tone="warning" title={t("workflows.import.langchainNoticeTitle")}>
+                <span className="text-xs">{t("workflows.import.langchainNoticeBody")}</span>
+              </ToneAlert>
+            )}
+
+            {preview.missingKnowledgeBases.length > 0 && (
               <div className="space-y-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
                   <Database
@@ -278,12 +349,12 @@ export function WorkflowImportWizard({
                   />
                   <span>
                     {t("workflows.import.missingKbTitle", {
-                      count: preview.missing_knowledge_bases.length,
+                      count: preview.missingKnowledgeBases.length,
                     })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
-                  {preview.missing_knowledge_bases.map((kb) => (
+                  {preview.missingKnowledgeBases.map((kb) => (
                     <li
                       key={kb.node_id}
                       className="flex flex-wrap items-center justify-between gap-1"
@@ -296,7 +367,7 @@ export function WorkflowImportWizard({
               </div>
             )}
 
-            {preview.missing_credentials.length > 0 && (
+            {preview.missingCredentials.length > 0 && (
               <div className="space-y-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
                   <KeyRound
@@ -305,19 +376,17 @@ export function WorkflowImportWizard({
                   />
                   <span>
                     {t("workflows.import.missingCredTitle", {
-                      count: preview.missing_credentials.length,
+                      count: preview.missingCredentials.length,
                     })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
-                  {preview.missing_credentials.map((cred, idx) => (
+                  {preview.missingCredentials.map((cred) => (
                     <li
-                      key={`${cred.node_id || cred.provider}-${idx}`}
+                      key={cred.key}
                       className="flex flex-wrap items-center justify-between gap-1"
                     >
-                      <span className="font-medium text-[var(--tone-ink)]">
-                        {cred.node_name ? `${cred.node_name} · ${cred.provider}` : cred.provider}
-                      </span>
+                      <span className="font-medium text-[var(--tone-ink)]">{cred.label}</span>
                       <ToneBadge tone="neutral" className="text-xs">
                         {cred.kind}
                       </ToneBadge>
@@ -327,7 +396,7 @@ export function WorkflowImportWizard({
               </div>
             )}
 
-            {preview.unsupported_nodes.length > 0 && (
+            {preview.unsupportedNodes.length > 0 && (
               <div className="space-y-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] p-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--tone-ink)]">
                   <AlertTriangle
@@ -336,19 +405,16 @@ export function WorkflowImportWizard({
                   />
                   <span>
                     {t("workflows.import.unsupportedNodesTitle", {
-                      count: preview.unsupported_nodes.length,
+                      count: preview.unsupportedNodes.length,
                     })}
                   </span>
                 </div>
                 <ul className="space-y-1 text-xs text-[var(--tone-ink-muted)]">
-                  {preview.unsupported_nodes.map((u) => (
-                    <li
-                      key={u.node_id}
-                      className="flex flex-wrap items-center justify-between gap-1"
-                    >
-                      <span className="font-medium text-[var(--tone-ink)]">{u.node_name}</span>
+                  {preview.unsupportedNodes.map((u) => (
+                    <li key={u.key} className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-medium text-[var(--tone-ink)]">{u.name}</span>
                       <ToneBadge tone="warning" className="text-xs">
-                        {u.dify_type}
+                        {u.nodeType}
                       </ToneBadge>
                     </li>
                   ))}
@@ -358,7 +424,11 @@ export function WorkflowImportWizard({
 
             {preview.warnings.length > 0 && (
               <ToneL2Disclosure
-                label={t("workflows.import.diagnosticDetails", { version: preview.dsl_version })}
+                label={
+                  preview.dslVersion
+                    ? t("workflows.import.diagnosticDetails", { version: preview.dslVersion })
+                    : t("workflows.import.diagnosticDetailsN8n")
+                }
                 count={preview.warnings.length}
                 locale={toneLocale}
               >
@@ -383,7 +453,7 @@ export function WorkflowImportWizard({
             variant="primary"
             size="sm"
             loading={busyMode === "import"}
-            disabled={busy || !yamlText.trim()}
+            disabled={busy || !rawContent.trim()}
             onClick={() => void handleConfirmImport()}
           >
             {t("workflows.import.confirmButton")}

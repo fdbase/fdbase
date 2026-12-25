@@ -13128,6 +13128,33 @@
         ],
         "type": "object"
       },
+      "EcosystemPackageRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "ecosystem": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "package": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "package"
+        ],
+        "type": "object"
+      },
       "EffectOutcome": {
         "additionalProperties": false,
         "properties": {
@@ -18016,6 +18043,68 @@
         ],
         "type": "object"
       },
+      "ImportN8nWorkflowBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportN8nWorkflowBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "json": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "json"
+        ],
+        "type": "object"
+      },
+      "ImportN8nWorkflowOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportN8nWorkflowOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "result": {
+            "$ref": "#/components/schemas/N8nImportResult"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/Workflow"
+          }
+        },
+        "required": [
+          "dry_run",
+          "result"
+        ],
+        "type": "object"
+      },
       "ImportRowError": {
         "additionalProperties": false,
         "properties": {
@@ -22196,6 +22285,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "outputSchema": {
+            "additionalProperties": {},
+            "type": "object"
           }
         },
         "required": [
@@ -22553,6 +22646,15 @@
       "MaterializeReport": {
         "additionalProperties": false,
         "properties": {
+          "pending_ecosystem_packages": {
+            "items": {
+              "$ref": "#/components/schemas/EcosystemPackageRequirement"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "skills": {
             "$ref": "#/components/schemas/MaterializedResourceSummary"
           },
@@ -23504,6 +23606,136 @@
         },
         "type": "object"
       },
+      "N8nImportResult": {
+        "additionalProperties": false,
+        "properties": {
+          "coverage_percent": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "mapped_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "missing_credentials": {
+            "items": {
+              "$ref": "#/components/schemas/N8nMissingCredential"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger_config": {},
+          "trigger_type": {
+            "type": "string"
+          },
+          "unsupported_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/N8nUnsupportedNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workflow_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow_name",
+          "description",
+          "trigger_type",
+          "trigger_config",
+          "graph",
+          "mapped_nodes",
+          "total_nodes",
+          "coverage_percent",
+          "missing_credentials",
+          "unsupported_nodes",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "N8nMissingCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_name": {
+            "type": "string"
+          },
+          "credential_type": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_type",
+          "kind",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "N8nUnsupportedNode": {
+        "additionalProperties": false,
+        "properties": {
+          "is_langchain": {
+            "type": "boolean"
+          },
+          "n8n_type": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_name",
+          "n8n_type",
+          "reason"
+        ],
+        "type": "object"
+      },
       "NodeCatalogItem": {
         "additionalProperties": false,
         "properties": {
@@ -24409,6 +24641,178 @@
           "namespace",
           "from_version",
           "to_version"
+        ],
+        "type": "object"
+      },
+      "OpenAPIConnectorPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/OpenAPIConnectorPreview.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "openapi_version": {
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAPIToolSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "security_schemes": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAPISecurityScheme"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug_prefix": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "openapi_version",
+          "title",
+          "base_url",
+          "slug_prefix",
+          "security_schemes",
+          "operations",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "OpenAPISecurityScheme": {
+        "additionalProperties": false,
+        "properties": {
+          "bearer_format": {
+            "type": "string"
+          },
+          "header_name": {
+            "type": "string"
+          },
+          "in": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scheme": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "OpenAPIToolSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "has_request_body": {
+            "type": "boolean"
+          },
+          "header_params": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "input_schema": {},
+          "method": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "path_params": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path_template": {
+            "type": "string"
+          },
+          "query_params": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "security_schemes": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAPISecurityScheme"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "tool_name",
+          "method",
+          "path_template",
+          "base_url",
+          "input_schema"
         ],
         "type": "object"
       },
@@ -25476,6 +25880,31 @@
         "required": [
           "actor_id",
           "last_seen_at"
+        ],
+        "type": "object"
+      },
+      "PreviewOpenAPISpecBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PreviewOpenAPISpecBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "slug_prefix": {
+            "type": "string"
+          },
+          "spec": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec"
         ],
         "type": "object"
       },
@@ -32063,6 +32492,15 @@
           "required_capabilities": {
             "items": {
               "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "required_ecosystem_packages": {
+            "items": {
+              "$ref": "#/components/schemas/EcosystemPackageRequirement"
             },
             "type": [
               "array",
@@ -38915,6 +39353,9 @@
           "description_zh": {
             "type": "string"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "id": {
             "type": "string"
           },
@@ -38927,6 +39368,10 @@
           "sample_trigger_event": {},
           "schedule": {
             "$ref": "#/components/schemas/UpsertScheduleInput"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "steps": {
             "items": {
@@ -59888,6 +60333,57 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/workflows/import/n8n": {
+      "post": {
+        "operationId": "import-n8n-workflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportN8nWorkflowBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportN8nWorkflowOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import an n8n Workflow JSON export with dry-run diagnostics or create a v2 DAG workflow",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/workflows/node-catalog": {
       "get": {
         "operationId": "list-space-workflow-node-catalog",
@@ -59924,6 +60420,57 @@
           }
         },
         "summary": "List unified Workflow v2 node \u0026 tool catalog (native, Ontology, MCP, and ecosystem plugins)",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/workflows/openapi/preview": {
+      "post": {
+        "operationId": "preview-openapi-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewOpenAPISpecBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAPIConnectorPreview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Parse an OpenAPI 3.x YAML/JSON specification and preview mountable declarative HTTP tool operations",
         "tags": [
           "Workflows"
         ]

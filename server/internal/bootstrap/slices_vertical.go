@@ -208,7 +208,12 @@ func sliceWorkflows() BuiltinSlice {
 					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 				}
 			}
-			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, NodeCatalog: wfExecutor.ToolBridge()}
+			mcpPub := workflowexec.NewWorkflowMCPPublisher(resolveExtToolRegistry(st), svc, st.AuthSvc, st.Store)
+			if err := mcpPub.SyncAll(ctx); err != nil {
+				slog.Warn("workflows mcp publisher initial sync failed", "error", err)
+			}
+			s.Defer(func(context.Context) error { mcpPub.Close(); return nil })
+			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, NodeCatalog: wfExecutor.ToolBridge(), MCPPublisher: mcpPub}
 			extruntime.Inject(s, CapDevStudioService, func(child *extruntime.Scope, ds *devstudio.Service) error {
 				wfHandler.SetDevStudio(ds)
 				child.Defer(func(context.Context) error { wfHandler.SetDevStudio(nil); return nil })

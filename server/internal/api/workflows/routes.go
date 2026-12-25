@@ -62,11 +62,12 @@ type WebhookDeliveryRecorder interface {
 
 // Handler exposes Workflows & Multi-Country Holidays HTTP endpoints.
 type Handler struct {
-	Auth        *auth.Service
-	Store       storage.Store
-	Workflows   *modworkflows.Service
-	DevStudio   WebhookDeliveryRecorder
-	NodeCatalog NodeCatalogProvider
+	Auth         *auth.Service
+	Store        storage.Store
+	Workflows    *modworkflows.Service
+	DevStudio    WebhookDeliveryRecorder
+	NodeCatalog  NodeCatalogProvider
+	MCPPublisher WorkflowMCPPublisherSync
 
 	mu sync.RWMutex
 }
@@ -386,6 +387,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				wf.HasWebhookSecret = true
 			}
 		}
+		h.syncWorkflowMCP(ctx, wf)
 		return &WorkflowOutput{Body: wf}, nil
 	})
 
@@ -419,6 +421,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				wf.HasWebhookSecret = true
 			}
 		}
+		h.syncWorkflowMCP(ctx, wf)
 		return &WorkflowOutput{Body: wf}, nil
 	})
 
@@ -515,6 +518,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		h.syncWorkflowMCP(ctx, updated)
 		return &WorkflowOutput{Body: updated}, nil
 	}
 
@@ -557,6 +561,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err := h.Workflows.DeleteWorkflow(ctx, in.ID); err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		h.unregisterWorkflowMCP(in.ID)
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = in.ID
 		return out, nil
