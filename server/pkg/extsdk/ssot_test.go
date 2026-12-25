@@ -95,8 +95,8 @@ func TestExtSDKValidationHardening_URI_Endpoint_V2DuplicatesAndSelfSlug(t *testi
 		"unix://",
 		"unix:///tmp/../escape.sock",
 	} {
-		m := extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1,
+		m := extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
 			ID:            "fdbase.ext-ep",
 			Slug:          "ext-ep",
 			Version:       "1.0.0",
@@ -109,13 +109,13 @@ func TestExtSDKValidationHardening_URI_Endpoint_V2DuplicatesAndSelfSlug(t *testi
 			},
 		}
 		if err := m.Validate(); err == nil {
-			t.Errorf("Manifest.Validate() unexpectedly accepted invalid endpoint %q", badEP)
+			t.Errorf("ManifestV2.Validate() unexpectedly accepted invalid endpoint %q", badEP)
 		}
 	}
 	// Valid unix socket & https endpoints still pass.
 	for _, goodEP := range []string{"unix:///tmp/fdbase-wire.sock", "https://plugin.example.com/wire", "ws://127.0.0.1:8080/ws"} {
-		m := extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1,
+		m := extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
 			ID:            "fdbase.ext-ep",
 			Slug:          "ext-ep",
 			Version:       "1.0.0",
@@ -128,7 +128,7 @@ func TestExtSDKValidationHardening_URI_Endpoint_V2DuplicatesAndSelfSlug(t *testi
 			},
 		}
 		if err := m.Validate(); err != nil {
-			t.Errorf("Manifest.Validate() rejected valid endpoint %q: %v", goodEP, err)
+			t.Errorf("ManifestV2.Validate() rejected valid endpoint %q: %v", goodEP, err)
 		}
 	}
 

@@ -7,9 +7,9 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-func sampleBenchmarkManifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func sampleBenchmarkManifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "com.example.erp-connector",
 		Slug:          "erp-connector",
 		Version:       "1.2.3",
@@ -48,11 +48,7 @@ func sampleBenchmarkManifest() *extsdk.Manifest {
 				},
 			},
 		},
-		Contributes: extsdk.Contributes{
-			Sources: []extsdk.SourceContribution{
-				{Provider: "ext:erp-connector", Kinds: []string{"order", "invoice"}},
-			},
-		},
+		Provides: []string{"ext:erp-connector"},
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{"resource.upserted", "vfs.*"},
 			Emits:      []string{"erp.order.synced"},

@@ -92,14 +92,14 @@ type RegistryEntryMeta struct {
 
 // ExtensionCatalogSidecarItem describes a non-channel Tier C sidecar/connector plugin discovered from plugins/ or registry.
 type ExtensionCatalogSidecarItem struct {
-	Manifest     *extsdk.Manifest
+	Manifest     *extsdk.ManifestV2
 	SecretFields []string
 	Meta         RegistryEntryMeta
 }
 
 // ExtensionCatalogThemeItem describes a declarative UI/brand theme discovered from the registry.
 type ExtensionCatalogThemeItem struct {
-	Manifest *extsdk.Manifest
+	Manifest *extsdk.ManifestV2
 	Meta     RegistryEntryMeta
 }
 
@@ -971,27 +971,24 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 					Manifest: m,
 					Meta:     meta,
 				})
-			case category == "channel" || len(m.Contributes.Channels) > 0:
+			case category == "channel" || isChannelManifestV2(m):
 				provider := strings.TrimSpace(e.Provider)
 				cardTier := strings.TrimSpace(e.CardTier)
 				badge := strings.TrimSpace(e.Badge)
-				if len(m.Contributes.Channels) > 0 {
-					ch := m.Contributes.Channels[0]
-					if provider == "" {
-						provider = ch.Driver
-					}
-					if cardTier == "" || badge == "" {
-						ct, bd := deriveChannelCardTierAndBadge(ch)
-						if cardTier == "" {
-							cardTier = ct
-						}
-						if badge == "" {
-							badge = bd
-						}
-					}
+				if provider == "" {
+					provider = manifestV2ChannelDriver(m)
 				}
 				if provider == "" {
 					provider = canonicalChannelProvider(m.Slug)
+				}
+				if (cardTier == "" || badge == "") && len(m.Provides) > 0 {
+					ct, bd := deriveChannelCardTierAndBadge(m.Provides)
+					if cardTier == "" {
+						cardTier = ct
+					}
+					if badge == "" {
+						badge = bd
+					}
 				}
 				if cardTier == "" || badge == "" {
 					ct, bd := defaultOfficialChannelCardTierAndBadge(provider)
@@ -1068,9 +1065,9 @@ func normalizeRegistryRuntimeTier(rawTier, species, category string) extsdk.Runt
 	return extsdk.TierSidecar
 }
 
-func registryEntryToManifest(e registryIndexEntry, defaultSpecies, forcedCategory string) *extsdk.Manifest {
+func registryEntryToManifest(e registryIndexEntry, defaultSpecies, forcedCategory string) *extsdk.ManifestV2 {
 	if len(e.ManifestRaw) > 0 && string(e.ManifestRaw) != "null" {
-		if m, err := parseAnyManifestV1Projection(e.ManifestRaw); err == nil && m != nil {
+		if m, err := extmanifest.ValidateBytes(e.ManifestRaw); err == nil && m != nil {
 			return m
 		}
 	}
@@ -1129,13 +1126,14 @@ func registryEntryToManifest(e registryIndexEntry, defaultSpecies, forcedCategor
 	if len(egress) == 0 {
 		egress = e.EgressAlt
 	}
-	return &extsdk.Manifest{
-		ID:          id,
-		Slug:        slug,
-		Name:        nameMap,
-		Description: descMap,
-		Version:     strings.TrimSpace(e.Version),
-		License:     strings.TrimSpace(e.License),
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
+		ID:            id,
+		Slug:          slug,
+		Name:          nameMap,
+		Description:   descMap,
+		Version:       strings.TrimSpace(e.Version),
+		License:       strings.TrimSpace(e.License),
 		Runtime: extsdk.RuntimeSpec{
 			Tier:      tier,
 			Transport: extsdk.TransportType(strings.TrimSpace(e.Transport)),
@@ -1260,7 +1258,7 @@ func scanPluginsCatalog(pluginsDir string) discoveredPluginCatalog {
 		if err != nil {
 			continue
 		}
-		m, err := parseAnyManifestV1Projection(raw)
+		m, err := extmanifest.ValidateBytes(raw)
 		if err != nil || m == nil {
 			continue
 		}
@@ -1271,12 +1269,24 @@ func scanPluginsCatalog(pluginsDir string) discoveredPluginCatalog {
 		}
 
 		switch {
-		case len(m.Contributes.Channels) > 0:
-			ch := m.Contributes.Channels[0]
-			cardTier, badge := deriveChannelCardTierAndBadge(ch)
+		case isChannelManifestV2(m):
+			provider := manifestV2ChannelDriver(m)
+			if provider == "" {
+				provider = canonicalChannelProvider(m.Slug)
+			}
+			cardTier, badge := deriveChannelCardTierAndBadge(m.Provides)
+			if cardTier == "" || badge == "" {
+				ct, bd := defaultOfficialChannelCardTierAndBadge(provider)
+				if cardTier == "" {
+					cardTier = ct
+				}
+				if badge == "" {
+					badge = bd
+				}
+			}
 			cat.channels = append(cat.channels, ExtensionCatalogChannelItem{
 				Manifest:     m,
-				Provider:     ch.Driver,
+				Provider:     provider,
 				CardTier:     cardTier,
 				Badge:        badge,
 				SecretFields: secretPaths,
@@ -1298,47 +1308,69 @@ func scanPluginsCatalog(pluginsDir string) discoveredPluginCatalog {
 	return cat
 }
 
-func deriveChannelCardTierAndBadge(ch extsdk.ChannelContribution) (cardTier, badge string) {
+func isChannelManifestV2(m *extsdk.ManifestV2) bool {
+	if m == nil {
+		return false
+	}
+	if strings.HasPrefix(m.Slug, "channel-") {
+		return true
+	}
+	for _, p := range m.Provides {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		if lp == "channel" || strings.HasPrefix(lp, "channel.") || strings.HasPrefix(lp, "cap.channel") {
+			return true
+		}
+	}
+	return false
+}
+
+func manifestV2ChannelDriver(m *extsdk.ManifestV2) string {
+	if m == nil {
+		return ""
+	}
+	for _, p := range m.Provides {
+		if strings.HasPrefix(strings.ToLower(p), "channel.driver:") {
+			return strings.TrimSpace(p[len("channel.driver:"):])
+		}
+	}
+	return ""
+}
+
+func deriveChannelCardTierAndBadge(provides []string) (cardTier, badge string) {
+	var supportsCards, supportsButtons bool
+	for _, p := range provides {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		switch {
+		case strings.Contains(lp, "native_card") || strings.HasSuffix(lp, ".cards") || lp == "channel.card":
+			supportsCards = true
+		case strings.Contains(lp, "buttons") || strings.Contains(lp, "inline"):
+			supportsButtons = true
+		}
+	}
 	switch {
-	case ch.SupportsCards:
+	case supportsCards:
 		return "native", "Native Card"
-	case ch.SupportsButtons:
+	case supportsButtons:
 		return "inline", "Inline Buttons"
 	default:
 		return "degraded", "Plaintext + PWA"
 	}
 }
 
-func extractPackHighlights(m *extsdk.Manifest) []string {
+func extractPackHighlights(m *extsdk.ManifestV2) []string {
+	if m == nil {
+		return nil
+	}
 	var out []string
-	for _, sl := range m.Contributes.Tools {
-		if sl.Protocol != "" {
-			out = append(out, sl.Protocol)
+	for _, p := range m.Provides {
+		if p != "" {
+			out = append(out, p)
 		}
 	}
-	if m.Contributes.UI != nil {
-		for _, blk := range m.Contributes.UI.Blocks {
-			if blk.Kind != "" {
-				out = append(out, blk.Kind)
-			}
+	for _, u := range m.UISlots {
+		if u.Slot != "" {
+			out = append(out, u.Slot)
 		}
 	}
 	return out
-}
-
-func parseAnyManifestV1Projection(raw []byte) (*extsdk.Manifest, error) {
-	var probe struct {
-		SchemaVersion string `json:"schemaVersion"`
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return nil, err
-	}
-	if probe.SchemaVersion == extsdk.SchemaVersionV2 {
-		m2, err := extsdk.ParseManifestV2(raw)
-		if err != nil {
-			return nil, err
-		}
-		return m2.ToManifestV1(), nil
-	}
-	return extmanifest.ValidateBytes(raw)
 }

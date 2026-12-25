@@ -83,22 +83,14 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
-// Manifest declares the canonical fdbase-extension.json v1.0 manifest for mod-workflows.
-// Manifest returns the authoritative v1 extension manifest for mod-workflows.
-func Manifest() extsdk.Manifest {
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-workflows.
+func ManifestV2() extsdk.ManifestV2 {
 	return *(&Module{}).Manifest()
 }
 
-// ManifestV2 returns the authoritative Cordis v2 manifest for mod-workflows.
-func ManifestV2() extsdk.ManifestV2 {
-	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
-	v2.Provides = append(v2.Provides, "cap.workflows")
-	return v2
-}
-
-func (m *Module) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (m *Module) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -119,23 +111,19 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
 		},
-		Contributes: extsdk.Contributes{
-			App: &extsdk.AppContribution{
-				BasePath: "/api/v1/workflows",
-			},
-			UI: &extsdk.UIContributions{
-				Nav: []extsdk.UINavContribution{
-					{
-						ID:   "workflows",
-						Path: "/workflows",
-						Label: map[string]string{
-							"en":    "Workflows",
-							"zh-CN": "自动化流程",
-						},
-						Icon:  "workflow",
-						Order: 50,
-					},
+		Provides: []string{"cap.workflows"},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "workflows",
+				PluginSlug: ModuleSlug,
+				Slot:       extsdk.UISlotNavOperations,
+				Path:       "/workflows",
+				Title: map[string]string{
+					"en":    "Workflows",
+					"zh-CN": "自动化流程",
 				},
+				Icon:  "workflow",
+				Order: 50,
 			},
 		},
 		Events: &extsdk.EventHooks{

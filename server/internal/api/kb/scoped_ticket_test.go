@@ -22,8 +22,8 @@ import (
 
 func registerTestPreviewPlugin(t *testing.T, h *apikb.Handler, slug string, scopes []string) {
 	t.Helper()
-	m := &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	m := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "test." + slug,
 		Slug:          slug,
 		Version:       "1.0.0",

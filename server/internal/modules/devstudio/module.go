@@ -59,22 +59,14 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
-// Manifest declares the canonical fdbase-extension.json v1.0 manifest for mod-dev-studio.
-// Manifest returns the authoritative v1 extension manifest for mod-dev-studio.
-func Manifest() extsdk.Manifest {
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-dev-studio.
+func ManifestV2() extsdk.ManifestV2 {
 	return *(&Module{}).Manifest()
 }
 
-// ManifestV2 returns the authoritative Cordis v2 manifest for mod-dev-studio.
-func ManifestV2() extsdk.ManifestV2 {
-	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
-	v2.Provides = append(v2.Provides, "cap.devstudio")
-	return v2
-}
-
-func (m *Module) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (m *Module) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -95,44 +87,19 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
 		},
-		Contributes: extsdk.Contributes{
-			App: &extsdk.AppContribution{
-				BasePath: "/api/v1/apps",
-				SSOMode:  "hmac_header",
-				HostBridges: []string{
-					"ssoHmac",
-					"brandThemeSync",
-					"aiGatewayScope",
-					"spaceBridge",
-					"hitlApprovals",
+		Provides: []string{"cap.devstudio"},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "dev-studio",
+				PluginSlug: ModuleSlug,
+				Slot:       extsdk.UISlotNavOperations,
+				Path:       "/dev-studio",
+				Title: map[string]string{
+					"en":    "Dev Studio",
+					"zh-CN": "开发平台",
 				},
-			},
-			Tools: []extsdk.ToolContribution{
-				{
-					Protocol:         "mcp_streamable_http",
-					Path:             "/api/v1/mcp-servers",
-					DefaultRiskLevel: extsdk.RiskL0,
-				},
-			},
-			UI: &extsdk.UIContributions{
-				Nav: []extsdk.UINavContribution{
-					{
-						ID:   "dev-studio",
-						Path: "/dev-studio",
-						Label: map[string]string{
-							"en":    "Dev Studio",
-							"zh-CN": "开发平台",
-						},
-						Icon:  "blocks",
-						Order: 70,
-					},
-				},
-				Blocks: []extsdk.UIBlockContribution{
-					{
-						ID:   "tone-blocks-ir",
-						Kind: "ToneBlocksIR",
-					},
-				},
+				Icon:  "blocks",
+				Order: 70,
 			},
 		},
 		Events: &extsdk.EventHooks{

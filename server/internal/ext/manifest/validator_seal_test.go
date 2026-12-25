@@ -9,8 +9,8 @@ import (
 
 func TestValidator_SecretArrayTypes_PrimitiveSecretArrays_TypedSlices_AndStableSort(t *testing.T) {
 	// 1. findInvalidSecretFieldType rejects JSON Schema array types containing non-string non-null types.
-	badManifest := &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	badManifest := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "com.test.bad-array-type",
 		Slug:          "bad-array-type",
 		Version:       "1.0.0",

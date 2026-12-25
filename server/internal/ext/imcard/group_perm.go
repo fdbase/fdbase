@@ -477,9 +477,9 @@ func EvaluateExtensionPolicy(
 	}
 }
 
-// EvaluateManifestPolicy is a convenience wrapper around EvaluateExtensionPolicy taking a *extsdk.Manifest directly.
+// EvaluateManifestPolicy is a convenience wrapper around EvaluateExtensionPolicy taking a *extsdk.ManifestV2 directly.
 func EvaluateManifestPolicy(
-	m *extsdk.Manifest,
+	m *extsdk.ManifestV2,
 	userRole string,
 	spacePerm SpaceGrant,
 	requestedScope string,

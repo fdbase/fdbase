@@ -114,6 +114,7 @@ verify-deploy:
 	bash scripts/sync-deploy-manifests.sh --check; \
 	echo "==> [2/5] Validating Docker Compose manifests..."; \
 	docker compose -f docker-compose.yml config -q; \
+	docker compose -f docker-compose.yml --profile workspace config -q; \
 	docker compose -f docker-compose.yml --profile channels config -q; \
 	docker compose -f docker-compose.yml --profile refinery config -q; \
 	docker compose -f docker-compose.yml --profile observability config -q; \

@@ -57,7 +57,7 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 	}
 
 	docInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_doc_get", Arguments: json.RawMessage(`{"id":"custom-1"}`)})
-	resDoc, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolCall, docInv)
+	resDoc, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolInvoke, docInv)
 	if rpcErr != nil || !strings.Contains(string(resDoc), "Custom Guide") {
 		t.Fatalf("ext_ref_doc_get hit = (%s, %v)", string(resDoc), rpcErr)
 	}

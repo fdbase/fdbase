@@ -67,7 +67,7 @@ func TestCLIRunDispatchAndFlags(t *testing.T) {
 	// Manifest command table output on a valid temp file.
 	tmpManifest := filepath.Join(t.TempDir(), "ext.json")
 	_ = os.WriteFile(tmpManifest, []byte(`{
-		"schemaVersion":"fdbase.ext/v1",
+		"schemaVersion":"fdbase.ext/v2",
 		"id":"com.test.ext",
 		"slug":"test-ext",
 		"version":"1.0.0",
@@ -75,7 +75,7 @@ func TestCLIRunDispatchAndFlags(t *testing.T) {
 		"description":{"en":"Test","zh-CN":"测试"},
 		"license":"Apache-2.0",
 		"runtime":{"tier":"declarative"},
-		"contributes":{"tools":[{"protocol":"skill_md","skillFile":"SKILL.md"}]}
+		"provides":["tool:skill_md"]
 	}`), 0o644)
 	var out, errBuf bytes.Buffer
 	if code := run(ctx, []string{"manifest", tmpManifest}, cliEnv{stdout: &out, stderr: &errBuf}); code != exitPass {
@@ -84,74 +84,56 @@ func TestCLIRunDispatchAndFlags(t *testing.T) {
 }
 
 func TestManifestChecksComprehensiveFailuresAndWarnings(t *testing.T) {
-	// 1. checkManifestSlots: empty slots, duplicates across all 8 slot types, unsafe entries.
-	if res := checkManifestSlots(&extsdk.Manifest{}, nil); res.Status != StatusFail {
-		t.Fatalf("expected fail on empty slots")
+	// 1. checkManifestV2Slots: empty slots, unknown slot, duplicate IDs, unsafe entries.
+	if res := checkManifestV2Slots(&extsdk.ManifestV2{}); res.Status != StatusFail {
+		t.Fatalf("expected fail on empty provides/uiSlots")
 	}
 
 	dupCases := []struct {
 		name string
-		m    extsdk.Manifest
+		m    extsdk.ManifestV2
 	}{
-		{"dup_storage", extsdk.Manifest{Contributes: extsdk.Contributes{Storages: []extsdk.StorageContribution{{Provider: "s3"}, {Provider: "s3"}}}}},
-		{"dup_source", extsdk.Manifest{Contributes: extsdk.Contributes{Sources: []extsdk.SourceContribution{{Provider: "git"}, {Provider: "git"}}}}},
-		{"dup_operator", extsdk.Manifest{Contributes: extsdk.Contributes{Operators: []extsdk.OperatorContribution{{ID: "op1"}, {ID: "op1"}}}}},
-		{"dup_channel", extsdk.Manifest{Contributes: extsdk.Contributes{Channels: []extsdk.ChannelContribution{{Driver: "tg"}, {Driver: "tg"}}}}},
-		{"dup_harness", extsdk.Manifest{Contributes: extsdk.Contributes{Harnesses: []extsdk.HarnessContribution{{Engine: "pi"}, {Engine: "pi"}}}}},
-		{"dup_ui_nav", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Nav: []extsdk.UINavContribution{{ID: "n1"}, {ID: "n1"}}}}}},
-		{"dup_ui_block", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Blocks: []extsdk.UIBlockContribution{{ID: "b1"}, {ID: "b1"}}}}}},
-		{"unsafe_ui_block", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Blocks: []extsdk.UIBlockContribution{{ID: "b1", Entry: "../evil.js"}}}}}},
-		{"dup_ui_panel", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Panels: []extsdk.UIPanelContribution{{ID: "p1"}, {ID: "p1"}}}}}},
-		{"unsafe_ui_panel", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Panels: []extsdk.UIPanelContribution{{ID: "p1", Entry: "javascript:alert(1)"}}}}}},
-		{"dup_ui_view", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Views: []extsdk.UIViewContribution{{ID: "v1"}, {ID: "v1"}}}}}},
-		{"unsafe_ui_view", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Views: []extsdk.UIViewContribution{{ID: "v1", Entry: "data:text/html,hi"}}}}}},
-		{"dup_ui_widget", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Widgets: []extsdk.UIWidgetContribution{{ID: "w1"}, {ID: "w1"}}}}}},
-		{"unsafe_ui_widget", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Widgets: []extsdk.UIWidgetContribution{{ID: "w1", Entry: `a\b`}}}}}},
-		{"dup_ui_action", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Actions: []extsdk.UIActionContribution{{ID: "a1"}, {ID: "a1"}}}}}},
-		{"dup_ui_theme", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Themes: []extsdk.UIThemeContribution{{ID: "t1"}, {ID: "t1"}}}}}},
-		{"unsafe_ui_theme", extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Themes: []extsdk.UIThemeContribution{{ID: "t1", BrandFile: "vbscript:x"}}}}}},
+		{"unknown_slot", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "u1", Slot: "non.standard"}}}},
+		{"dup_ui_slot", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "s1", Slot: extsdk.UISlotNavWorkspace}, {ID: "s1", Slot: extsdk.UISlotNavOperations}}}},
+		{"unsafe_traversal", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "b1", Slot: extsdk.UISlotSpaceRightPanel, Entry: "../evil.js"}}}},
+		{"unsafe_js", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, Entry: "javascript:alert(1)"}}}},
+		{"unsafe_data", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "v1", Slot: extsdk.UISlotViewRoute, Entry: "data:text/html,hi"}}}},
+		{"unsafe_backslash", extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{{ID: "w1", Slot: extsdk.UISlotResourceDrawer, Entry: `a\b`}}}},
 	}
 	for _, tc := range dupCases {
-		if res := checkManifestSlots(&tc.m, []string{"slot"}); res.Status != StatusFail {
+		if res := checkManifestV2Slots(&tc.m); res.Status != StatusFail {
 			t.Fatalf("%s: expected StatusFail, got %+v", tc.name, res)
 		}
 	}
 
 	// 2. checkManifestURIPatterns: bad panel pattern, bad action target, valid patterns.
-	if res := checkManifestURIPatterns(&extsdk.Manifest{
-		Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Panels: []extsdk.UIPanelContribution{{URIPattern: "http://not-fdb"}}}},
+	if res := checkManifestURIPatterns(&extsdk.ManifestV2{
+		UISlots: []extsdk.UISlotContribution{{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, URIPattern: "http://not-fdb"}},
 	}); res.Status != StatusFail {
 		t.Fatalf("expected bad panel URIPattern to fail")
 	}
-	if res := checkManifestURIPatterns(&extsdk.Manifest{
-		Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{Actions: []extsdk.UIActionContribution{{Target: "fdb://../escape"}}}},
+	if res := checkManifestURIPatterns(&extsdk.ManifestV2{
+		UISlots: []extsdk.UISlotContribution{{ID: "a1", Slot: extsdk.UISlotSpaceFileAction, URIPattern: "fdb://../escape"}},
 	}); res.Status != StatusFail {
-		t.Fatalf("expected bad action target to fail")
+		t.Fatalf("expected bad action uriPattern to fail")
 	}
-	if res := checkManifestURIPatterns(&extsdk.Manifest{
-		Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{
-			Panels:  []extsdk.UIPanelContribution{{URIPattern: "fdb://*/vfs/file/*"}},
-			Actions: []extsdk.UIActionContribution{{Target: "fdb://*/vfs/file/*"}},
-		}},
+	if res := checkManifestURIPatterns(&extsdk.ManifestV2{
+		UISlots: []extsdk.UISlotContribution{
+			{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, URIPattern: "fdb://*/vfs/file/*"},
+			{ID: "a1", Slot: extsdk.UISlotSpaceFileAction, URIPattern: "fdb://*/vfs/file/*"},
+		},
 	}); res.Status != StatusPass {
 		t.Fatalf("expected valid URI patterns to pass, got %+v", res)
 	}
 
-	// 3. checkManifestLicenseBoundary: empty license, GPL in_process, unofficial in_process, bad app_schema name.
-	if res := checkManifestLicenseBoundary(&extsdk.Manifest{}); res.Status != StatusFail {
+	// 3. checkManifestLicenseBoundary: empty license, GPL in_process, bad app_schema name.
+	if res := checkManifestLicenseBoundary(&extsdk.ManifestV2{}); res.Status != StatusFail {
 		t.Fatalf("empty license must fail")
 	}
-	if res := checkManifestLicenseBoundary(&extsdk.Manifest{License: "GPL-3.0", Runtime: extsdk.RuntimeSpec{Tier: extsdk.TierInProcess}}); res.Status != StatusFail {
+	if res := checkManifestLicenseBoundary(&extsdk.ManifestV2{License: "GPL-3.0", Runtime: extsdk.RuntimeSpec{Tier: extsdk.TierInProcess}}); res.Status != StatusFail {
 		t.Fatalf("non-permissive license on in_process must fail")
 	}
-	if res := checkManifestLicenseBoundary(&extsdk.Manifest{
-		License:     "Apache-2.0",
-		Runtime:     extsdk.RuntimeSpec{Tier: extsdk.TierInProcess},
-		Contributes: extsdk.Contributes{Channels: []extsdk.ChannelContribution{{Driver: "wx", Unofficial: true}}},
-	}); res.Status != StatusFail {
-		t.Fatalf("unofficial channel on in_process must fail")
-	}
-	if res := checkManifestLicenseBoundary(&extsdk.Manifest{
+	if res := checkManifestLicenseBoundary(&extsdk.ManifestV2{
 		License: "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{Tier: extsdk.TierSidecar},
 		Storage: &extsdk.StorageSpec{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "public"},
@@ -159,27 +141,20 @@ func TestManifestChecksComprehensiveFailuresAndWarnings(t *testing.T) {
 		t.Fatalf("app_schema without app_ prefix must fail")
 	}
 
-	// 4. checkManifestChannelTokenLimit: >32 bytes fail, reverse_ws pass.
-	if res := checkManifestChannelTokenLimit(&extsdk.Manifest{
-		Contributes: extsdk.Contributes{Channels: []extsdk.ChannelContribution{{Driver: "tg", MaxCallbackTokenBytes: 64}}},
-	}); res.Status != StatusFail {
-		t.Fatalf("expected fail for >32B callback token")
-	}
-	if res := checkManifestChannelTokenLimit(&extsdk.Manifest{
-		Runtime:     extsdk.RuntimeSpec{Transport: extsdk.TransportReverseWS},
-		Contributes: extsdk.Contributes{Channels: []extsdk.ChannelContribution{{Driver: "tg", MaxCallbackTokenBytes: 32}}},
+	// 4. checkManifestChannelTokenLimit: reverse_ws channel pass.
+	if res := checkManifestChannelTokenLimit(&extsdk.ManifestV2{
+		Runtime:  extsdk.RuntimeSpec{Transport: extsdk.TransportReverseWS},
+		Provides: []string{"channel:tg"},
 	}); res.Status != StatusPass {
-		t.Fatalf("expected pass for reverse_ws <=32B channel, got %+v", res)
+		t.Fatalf("expected pass for reverse_ws channel, got %+v", res)
 	}
 
-	// 5. checkGoldOperationalReadiness: missing perms, missing healthcheck, reverse_ws endpoint variants, unofficial, missing maxCallbackTokenBytes.
+	// 5. checkGoldOperationalReadiness: missing perms, missing healthcheck, reverse_ws endpoint variants.
 	for _, ep := range []string{"", "ws://host/api/v1/channels/plugins/ch1/ws", "ws://host/wrong/path"} {
-		res := checkGoldOperationalReadiness(&extsdk.Manifest{
-			Slug:    "ch1",
-			Runtime: extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportReverseWS, Endpoint: ep},
-			Contributes: extsdk.Contributes{Channels: []extsdk.ChannelContribution{
-				{Driver: "ch1", Unofficial: true, SupportsButtons: true, MaxCallbackTokenBytes: 0},
-			}},
+		res := checkGoldOperationalReadiness(&extsdk.ManifestV2{
+			Slug:     "ch1",
+			Runtime:  extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportReverseWS, Endpoint: ep},
+			Provides: []string{"channel:ch1"},
 		})
 		if res.Status != StatusWarn {
 			t.Fatalf("endpoint %q: expected StatusWarn, got %+v", ep, res)
@@ -187,10 +162,10 @@ func TestManifestChecksComprehensiveFailuresAndWarnings(t *testing.T) {
 	}
 
 	// 6. checkGoldConfigSchemaSecrets: missing properties, unannotated secret, non-map prop, properly annotated secret.
-	if res := checkGoldConfigSchemaSecrets(&extsdk.Manifest{ConfigSchema: map[string]any{"type": "object"}}); res.Status != StatusWarn {
+	if res := checkGoldConfigSchemaSecrets(&extsdk.ManifestV2{ConfigSchema: map[string]any{"type": "object"}}); res.Status != StatusWarn {
 		t.Fatalf("expected StatusWarn when properties missing")
 	}
-	if res := checkGoldConfigSchemaSecrets(&extsdk.Manifest{ConfigSchema: map[string]any{
+	if res := checkGoldConfigSchemaSecrets(&extsdk.ManifestV2{ConfigSchema: map[string]any{
 		"properties": map[string]any{
 			"api_token":   "not-a-map",
 			"client_key":  map[string]any{"type": "string"},
@@ -199,7 +174,7 @@ func TestManifestChecksComprehensiveFailuresAndWarnings(t *testing.T) {
 	}}); res.Status != StatusWarn || !strings.Contains(res.Detail, "api_token") {
 		t.Fatalf("expected StatusWarn for unannotated secret fields, got %+v", res)
 	}
-	if res := checkGoldConfigSchemaSecrets(&extsdk.Manifest{ConfigSchema: map[string]any{
+	if res := checkGoldConfigSchemaSecrets(&extsdk.ManifestV2{ConfigSchema: map[string]any{
 		"properties": map[string]any{
 			"api_token": map[string]any{"type": "string", "x-secret": true},
 		},
@@ -402,7 +377,7 @@ func TestHostChecksFailureAndEdgePaths(t *testing.T) {
 	srvCookie.Close()
 
 	// checkExtensionsRegistry & extractExtensionItems & decodeExtensionEntry edge cases.
-	validExt := `{"schemaVersion":"fdbase.ext/v1","id":"com.test.a","slug":"ext-a","version":"1.0.0","name":{"en":"A"},"license":"Apache-2.0","runtime":{"tier":"declarative"},"contributes":{"tools":[{"protocol":"skill_md","skillFile":"SKILL.md"}]}}`
+	validExt := `{"schemaVersion":"fdbase.ext/v2","id":"com.test.a","slug":"ext-a","version":"1.0.0","name":{"en":"A"},"license":"Apache-2.0","runtime":{"tier":"declarative"},"provides":["tool:skill_md"]}`
 	extCases := []struct {
 		name     string
 		body     string

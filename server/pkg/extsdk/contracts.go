@@ -17,13 +17,10 @@ type HealthStatus struct {
 	Details   map[string]string `json:"details,omitempty"`
 }
 
-// Extension is the universal lifecycle interface implemented by all Go extensions
-// (Tier B in-process modules and Tier C/D bridge adapters).
-//
-// Deprecated: Use Plugin and ManifestV2 (schemaVersion "fdbase.ext/v2") with the
-// Cordis runtime Scope/Token[T] container instead. Retained for v1 compatibility.
+// Extension is the universal lifecycle interface implemented by Go extensions
+// (Tier B in-process modules and Tier C/D bridge adapters) using ManifestV2.
 type Extension interface {
-	Manifest() *Manifest
+	Manifest() *ManifestV2
 	Init(ctx context.Context, cfg map[string]any) error
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
@@ -278,15 +275,7 @@ type ToolExtension interface {
 	Invoke(ctx context.Context, req ToolCallRequest) (*ToolCallResult, error)
 }
 
-// --- Slot 7: ui ---
-
-// UIExtension is optionally implemented by extensions that dynamically resolve UI assets.
-type UIExtension interface {
-	Extension
-	UIContributions() *UIContributions
-}
-
-// --- Slot 8: app ---
+// --- App proxy ---
 
 // AppProxyTarget describes the upstream target for a stateful L2/L3 application.
 type AppProxyTarget struct {

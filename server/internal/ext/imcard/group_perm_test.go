@@ -211,7 +211,7 @@ func TestGroupPermAndPolicyComprehensiveEdgeCases(t *testing.T) {
 	if d := EvaluateManifestPolicy(nil, extsdk.RoleAdmin, SpaceGrant{}, "space:read", ""); d.Allowed || d.DeniedBy != "invalid_input" {
 		t.Fatalf("expected invalid_input for nil manifest, got %+v", d)
 	}
-	m := &extsdk.Manifest{
+	m := &extsdk.ManifestV2{
 		Slug: "git-kb",
 		Permissions: extsdk.Permissions{
 			RequiredRole: extsdk.RoleMember,

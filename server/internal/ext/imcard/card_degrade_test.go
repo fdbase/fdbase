@@ -241,8 +241,8 @@ func TestAdapterRegistryAndCardDegradeEdgeCases(t *testing.T) {
 		t.Fatal("expected false for blank adapter")
 	}
 
-	// Plaintext fallback in CardCapabilityFromChannelContribution
-	plainCap := CardCapabilityFromChannelContribution(extsdk.ChannelContribution{Driver: "sms", MaxCallbackTokenBytes: 99})
+	// Plaintext fallback in CardCapabilityFromManifestV2
+	plainCap, _ := CardCapabilityFromManifestV2(&extsdk.ManifestV2{Slug: "channel-sms"})
 	if plainCap.Tier != TierPlaintextCommand || plainCap.MaxCallbackBytes != extsdk.MaxCallbackTokenBytes {
 		t.Fatalf("unexpected plain capability: %+v", plainCap)
 	}
@@ -257,14 +257,14 @@ func TestAdapterRegistryAndCardDegradeEdgeCases(t *testing.T) {
 	pluginSub := filepath.Join(tmpPlugins, "channel-demo")
 	_ = os.MkdirAll(pluginSub, 0o755)
 	_ = os.WriteFile(filepath.Join(pluginSub, "fdbase-extension.json"), []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.ch-demo",
 	  "slug": "channel-demo",
 	  "version": "1.0.0",
 	  "name": {"en": "Demo"},
 	  "license": "MIT",
 	  "runtime": {"tier": "sidecar", "transport": "reverse_ws"},
-	  "contributes": {"channels": [{"driver": "demo-im", "supportsCards": true, "supportsButtons": true}]}
+	  "provides": ["channel.cards", "channel.buttons", "channel.driver:demo-im"]
 	}`), 0o600)
 	localReg := newAdapterRegistry()
 	localReg.ensureManifestDefaults()

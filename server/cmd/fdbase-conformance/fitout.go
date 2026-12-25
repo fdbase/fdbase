@@ -86,8 +86,8 @@ func runFitoutDirChecks(rep *Report, bundleDir, manifestPath string) {
 }
 
 func runFitoutDirChecksWithOpts(rep *Report, bundleDir, manifestPath string, opts fitoutSuiteOptions) {
-	// 1. ManifestV2 (or V1 compatible) validation.
-	mCheck, mV2, mV1 := checkFitoutManifest(manifestPath, rep)
+	// 1. ManifestV2 validation.
+	mCheck, mV2 := checkFitoutManifest(manifestPath, rep)
 	rep.addCheck(mCheck)
 
 	// Collect declared manifest scopes so SKILL.md frontmatter cannot escalate privileges.
@@ -105,13 +105,13 @@ func runFitoutDirChecksWithOpts(rep *Report, bundleDir, manifestPath string, opt
 	rep.addCheck(checkFitoutBundleSecrets(bundleDir))
 
 	// 3. SKILL.md frontmatter & anti-injection / shell-escape security scan (SSOT via extsdk).
-	rep.addCheck(checkFitoutSkillFiles(bundleDir, declaredScopes, mV1))
+	rep.addCheck(checkFitoutSkillFiles(bundleDir, declaredScopes))
 
 	// 4. Tone IR 12-slot & entryUrl compliance (SSOT via extsdk).
-	rep.addCheck(checkFitoutUISlotsAndEntryURLs(mV2, mV1))
+	rep.addCheck(checkFitoutUISlotsAndEntryURLs(mV2))
 
 	// 5. L1 Tone IR declarative widget schema & XSS scan (tone-blocks.json, blocks/*.json, inline V2).
-	rep.addCheck(checkFitoutToneIRFiles(bundleDir, mV2, mV1))
+	rep.addCheck(checkFitoutToneIRFiles(bundleDir, mV2))
 
 	// 6. PostgreSQL app_<slug> schema isolation naming contract.
 	rep.addCheck(checkFitoutSchemaIsolation(mV2))
@@ -124,7 +124,7 @@ func runFitoutDirChecksWithOpts(rep *Report, bundleDir, manifestPath string, opt
 
 	// 9. Gold metadata & operational excellence (non-required: warn -> Silver, pass -> Gold).
 	if mV2 != nil {
-		rep.addCheck(checkFitoutGoldReadiness(mV2, mV1))
+		rep.addCheck(checkFitoutGoldReadiness(mV2))
 	}
 }
 
@@ -149,12 +149,12 @@ func resolveFitoutTarget(targetPath string) (bundleDir string, manifestPath stri
 	return "", "", fmt.Errorf("bundle directory %q missing fdbase-extension.json (or manifest.json)", clean)
 }
 
-func checkFitoutManifest(manifestPath string, rep *Report) (CheckResult, *extsdk.ManifestV2, *extsdk.Manifest) {
+func checkFitoutManifest(manifestPath string, rep *Report) (CheckResult, *extsdk.ManifestV2) {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "fitout.manifest",
 		Category: "manifest",
-		Name:     "ManifestV2 / ManifestV1 Schema & Capability Contract",
+		Name:     "ManifestV2 Schema & Capability Contract",
 		Required: true,
 	}
 
@@ -163,7 +163,7 @@ func checkFitoutManifest(manifestPath string, rep *Report) (CheckResult, *extsdk
 		res.Status = StatusFail
 		res.Detail = fmt.Sprintf("read manifest: %v", err)
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res, nil, nil
+		return res, nil
 	}
 	var peek struct {
 		SchemaVersion string `json:"schemaVersion"`
@@ -172,59 +172,37 @@ func checkFitoutManifest(manifestPath string, rep *Report) (CheckResult, *extsdk
 		res.Status = StatusFail
 		res.Detail = fmt.Sprintf("invalid manifest JSON: %v", err)
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res, nil, nil
+		return res, nil
 	}
 
-	switch peek.SchemaVersion {
-	case extsdk.SchemaVersionV2:
-		mV2, vErr := extsdk.ParseManifestV2(data)
-		if vErr != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("ManifestV2 validation failed: %v", vErr)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res, nil, nil
-		}
-		rep.Metadata["schema_version"] = mV2.SchemaVersion
-		rep.Metadata["id"] = mV2.ID
-		rep.Metadata["slug"] = mV2.Slug
-		rep.Metadata["version"] = mV2.Version
-		rep.Metadata["tier"] = mV2.Runtime.Tier
-		res.Status = StatusPass
-		res.Detail = fmt.Sprintf("ManifestV2 %q (%s@%s, provides=%d, uiSlots=%d) valid",
-			mV2.ID, mV2.Slug, mV2.Version, len(mV2.Provides), len(mV2.UISlots))
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res, mV2, nil
-
-	case extsdk.SchemaVersionV1:
-		mV1, vErr := extsdk.ParseManifest(data)
-		if vErr != nil {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("ManifestV1 validation failed: %v", vErr)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res, nil, nil
-		}
-		mV2 := extsdk.FromManifestV1(mV1)
-		rep.Metadata["schema_version"] = mV1.SchemaVersion
-		rep.Metadata["id"] = mV1.ID
-		rep.Metadata["slug"] = mV1.Slug
-		rep.Metadata["version"] = mV1.Version
-		rep.Metadata["tier"] = mV1.Runtime.Tier
-		res.Status = StatusPass
-		res.Detail = fmt.Sprintf("ManifestV1 %q (%s@%s, upgraded cleanly to ManifestV2) valid",
-			mV1.ID, mV1.Slug, mV1.Version)
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res, mV2, mV1
-
-	default:
+	if peek.SchemaVersion != extsdk.SchemaVersionV2 {
 		res.Status = StatusFail
-		res.Detail = fmt.Sprintf("unsupported schemaVersion %q; expected %q or %q",
-			peek.SchemaVersion, extsdk.SchemaVersionV2, extsdk.SchemaVersionV1)
+		res.Detail = fmt.Sprintf("unsupported schemaVersion %q; expected %q",
+			peek.SchemaVersion, extsdk.SchemaVersionV2)
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res, nil, nil
+		return res, nil
 	}
+
+	mV2, vErr := extsdk.ParseManifestV2(data)
+	if vErr != nil {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("ManifestV2 validation failed: %v", vErr)
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res, nil
+	}
+	rep.Metadata["schema_version"] = mV2.SchemaVersion
+	rep.Metadata["id"] = mV2.ID
+	rep.Metadata["slug"] = mV2.Slug
+	rep.Metadata["version"] = mV2.Version
+	rep.Metadata["tier"] = mV2.Runtime.Tier
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("ManifestV2 %q (%s@%s, provides=%d, uiSlots=%d) valid",
+		mV2.ID, mV2.Slug, mV2.Version, len(mV2.Provides), len(mV2.UISlots))
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res, mV2
 }
 
-func checkFitoutUISlotsAndEntryURLs(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) CheckResult {
+func checkFitoutUISlotsAndEntryURLs(mV2 *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "fitout.ui_slots",
@@ -233,7 +211,7 @@ func checkFitoutUISlotsAndEntryURLs(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest
 		Required: true,
 	}
 
-	if mV2 == nil && mV1 == nil {
+	if mV2 == nil {
 		res.Status = StatusFail
 		res.Detail = "cannot verify UI slots without valid manifest"
 		res.DurationMS = time.Since(start).Milliseconds()
@@ -243,85 +221,32 @@ func checkFitoutUISlotsAndEntryURLs(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest
 	var findings []fitoutFinding
 	checkedSlots := 0
 	checkedEntries := 0
-	if mV2 != nil {
-		seenIDs := make(map[string]bool, len(mV2.UISlots))
-		for i, sl := range mV2.UISlots {
-			checkedSlots++
-			if !extsdk.IsStandardUISlot(sl.Slot) {
+	seenIDs := make(map[string]bool, len(mV2.UISlots))
+	for i, sl := range mV2.UISlots {
+		checkedSlots++
+		if !extsdk.IsStandardUISlot(sl.Slot) {
+			findings = append(findings, fitoutFinding{
+				RuleID: "UI-SLOT-001",
+				File:   fmt.Sprintf("uiSlots[%d](%s)", i, sl.ID),
+				Detail: fmt.Sprintf("unknown non-standard UI slot %q (must be one of the 12 standard slots)", sl.Slot),
+			})
+		}
+		if seenIDs[sl.ID] {
+			findings = append(findings, fitoutFinding{
+				RuleID: "UI-SLOT-002",
+				File:   fmt.Sprintf("uiSlots[%d]", i),
+				Detail: fmt.Sprintf("duplicate slot contribution id %q", sl.ID),
+			})
+		}
+		seenIDs[sl.ID] = true
+		if strings.TrimSpace(sl.Entry) != "" {
+			checkedEntries++
+			if !isSafeFitoutEntryURL(sl.Entry) {
 				findings = append(findings, fitoutFinding{
-					RuleID: "UI-SLOT-001",
+					RuleID: "UI-ENTRY-001",
 					File:   fmt.Sprintf("uiSlots[%d](%s)", i, sl.ID),
-					Detail: fmt.Sprintf("unknown non-standard UI slot %q (must be one of the 12 standard slots)", sl.Slot),
+					Detail: fmt.Sprintf("unsafe entryUrl %q", sl.Entry),
 				})
-			}
-			if seenIDs[sl.ID] {
-				findings = append(findings, fitoutFinding{
-					RuleID: "UI-SLOT-002",
-					File:   fmt.Sprintf("uiSlots[%d]", i),
-					Detail: fmt.Sprintf("duplicate slot contribution id %q", sl.ID),
-				})
-			}
-			seenIDs[sl.ID] = true
-			if strings.TrimSpace(sl.Entry) != "" {
-				checkedEntries++
-				if !isSafeFitoutEntryURL(sl.Entry) {
-					findings = append(findings, fitoutFinding{
-						RuleID: "UI-ENTRY-001",
-						File:   fmt.Sprintf("uiSlots[%d](%s)", i, sl.ID),
-						Detail: fmt.Sprintf("unsafe entryUrl %q", sl.Entry),
-					})
-				}
-			}
-		}
-	}
-
-	if mV1 != nil && mV1.Contributes.UI != nil {
-		for _, blk := range mV1.Contributes.UI.Blocks {
-			if strings.TrimSpace(blk.Entry) != "" {
-				checkedEntries++
-				if !isSafeFitoutEntryURL(blk.Entry) {
-					findings = append(findings, fitoutFinding{
-						RuleID: "UI-ENTRY-001",
-						File:   fmt.Sprintf("contributes.ui.blocks[%s]", blk.ID),
-						Detail: fmt.Sprintf("unsafe entry %q", blk.Entry),
-					})
-				}
-			}
-		}
-		for _, p := range mV1.Contributes.UI.Panels {
-			if strings.TrimSpace(p.Entry) != "" {
-				checkedEntries++
-				if !isSafeFitoutEntryURL(p.Entry) {
-					findings = append(findings, fitoutFinding{
-						RuleID: "UI-ENTRY-001",
-						File:   fmt.Sprintf("contributes.ui.panels[%s]", p.ID),
-						Detail: fmt.Sprintf("unsafe entry %q", p.Entry),
-					})
-				}
-			}
-		}
-		for _, v := range mV1.Contributes.UI.Views {
-			if strings.TrimSpace(v.Entry) != "" {
-				checkedEntries++
-				if !isSafeFitoutEntryURL(v.Entry) {
-					findings = append(findings, fitoutFinding{
-						RuleID: "UI-ENTRY-001",
-						File:   fmt.Sprintf("contributes.ui.views[%s]", v.ID),
-						Detail: fmt.Sprintf("unsafe entry %q", v.Entry),
-					})
-				}
-			}
-		}
-		for _, w := range mV1.Contributes.UI.Widgets {
-			if strings.TrimSpace(w.Entry) != "" {
-				checkedEntries++
-				if !isSafeFitoutEntryURL(w.Entry) {
-					findings = append(findings, fitoutFinding{
-						RuleID: "UI-ENTRY-001",
-						File:   fmt.Sprintf("contributes.ui.widgets[%s]", w.ID),
-						Detail: fmt.Sprintf("unsafe entry %q", w.Entry),
-					})
-				}
 			}
 		}
 	}
@@ -390,7 +315,7 @@ func hasTraversalSegment(p string) bool {
 	return false
 }
 
-func checkFitoutGoldReadiness(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) CheckResult {
+func checkFitoutGoldReadiness(mV2 *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "fitout.gold_readiness",
@@ -411,13 +336,8 @@ func checkFitoutGoldReadiness(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) Chec
 	if len(mV2.DeclaredScopes) == 0 && len(mV2.Permissions.Scopes) == 0 && strings.TrimSpace(mV2.Permissions.RequiredRole) == "" {
 		warns = append(warns, "declare least-privilege declaredScopes or permissions")
 	}
-	if mV1 != nil {
-		secCheck := checkGoldConfigSchemaSecrets(mV1)
-		if secCheck.Status == StatusWarn {
-			warns = append(warns, secCheck.Detail)
-		}
-	} else if len(mV2.ConfigSchema) > 0 {
-		secCheck := checkGoldConfigSchemaSecrets(mV2.ToManifestV1())
+	if len(mV2.ConfigSchema) > 0 {
+		secCheck := checkGoldConfigSchemaSecrets(mV2)
 		if secCheck.Status == StatusWarn {
 			warns = append(warns, secCheck.Detail)
 		}

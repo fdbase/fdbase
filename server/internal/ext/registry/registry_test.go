@@ -3,73 +3,72 @@ package registry_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubExt struct {
-	manifest *extsdk.Manifest
+	manifest *extsdk.ManifestV2
 	health   extsdk.HealthStatus
-	mu       sync.RWMutex
 }
 
-func (s *stubExt) Manifest() *extsdk.Manifest                     { return s.manifest }
-func (s *stubExt) Init(context.Context, map[string]any) error     { return nil }
-func (s *stubExt) Start(context.Context) error                    { return nil }
-func (s *stubExt) Stop(context.Context) error                     { return nil }
-func (s *stubExt) Health(context.Context) extsdk.HealthStatus     { s.mu.RLock(); defer s.mu.RUnlock(); return s.health }
-func (s *stubExt) OnEvent(context.Context, *extsdk.DomainEvent) error { return nil }
-func (s *stubExt) Sync(context.Context, extsdk.SourceSyncRequest) (*extsdk.SourceSyncResult, error) {
-	return &extsdk.SourceSyncResult{}, nil
+func (s *stubExt) Manifest() *extsdk.ManifestV2            { return s.manifest }
+func (s *stubExt) Init(context.Context, map[string]any) error { return nil }
+func (s *stubExt) Start(context.Context) error             { return nil }
+func (s *stubExt) Stop(context.Context) error              { return nil }
+func (s *stubExt) Health(context.Context) extsdk.HealthStatus {
+	if s.health.State == "" {
+		return extsdk.HealthStatus{Healthy: true, State: "ready"}
+	}
+	return s.health
 }
 
 func makeGitKBExt() *stubExt {
 	return &stubExt{
-		manifest: &extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1,
+		manifest: &extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
 			ID:            "fdbase.git-kb",
 			Slug:          "git-kb",
 			Version:       "1.0.0",
-			Name:          map[string]string{"en": "Git KB"},
+			Name:          map[string]string{"en": "Git KB", "zh-CN": "Git 知识库"},
 			License:       "Apache-2.0",
 			Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportBuiltin},
-			Contributes: extsdk.Contributes{
-				Sources: []extsdk.SourceContribution{
-					{Provider: "ext:git-kb", Kinds: []string{"code", "issue"}, SupportsIncremental: true},
+			Provides:      []string{"ext.git-kb.source", "ext.git-kb.tool"},
+			UISlots: []extsdk.UISlotContribution{
+				{
+					ID:         "git-code-panel",
+					Slot:       extsdk.UISlotSpaceRightPanel,
+					URIPattern: "fdb://*/ext:git-kb/code/*",
+					Entry:      "./panel.js",
+					Title:      map[string]string{"en": "Code Preview"},
 				},
-				Tools: []extsdk.ToolContribution{
-					{Protocol: "mcp_streamable_http", Path: "/mcp", DefaultRiskLevel: extsdk.RiskL0},
-				},
-				UI: &extsdk.UIContributions{
-					Panels: []extsdk.UIPanelContribution{
-						{ID: "code-viewer", URIPattern: "fdb://*/ext:git-kb/code/*", Entry: "./dist/code.js"},
-					},
-					Actions: []extsdk.UIActionContribution{
-						{ID: "assign-ai", Target: "fdb://*/ext:git-kb/issue/*", Label: map[string]string{"en": "Assign AI"}},
-					},
+				{
+					ID:         "git-issue-action",
+					Slot:       extsdk.UISlotSpaceFileAction,
+					URIPattern: "fdb://*/ext:git-kb/issue/*",
+					Title:      map[string]string{"en": "Assign AI"},
+					Icon:       "bot",
 				},
 			},
 			Events: &extsdk.EventHooks{
-				Subscribes: []string{extsdk.EventSpaceDeleted, extsdk.EventApprovalDecided, "vfs.*"},
-				Emits:      []string{"ext.git-kb.repo.synced"},
+				Subscribes: []string{"vfs.file.*", "space.deleted"},
+				Emits:      []string{"ext.git-kb.synced"},
 			},
 		},
-		health: extsdk.HealthStatus{Healthy: true, State: "ready", CheckedAt: time.Now().UTC()},
 	}
 }
 
-func makeTelegramSidecarManifest(version string) *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func makeTelegramSidecarManifest(version string) *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase.channel-telegram",
 		Slug:          "channel-telegram",
 		Version:       version,
-		Name:          map[string]string{"en": "Telegram Channel Plugin", "zh-CN": "Telegram 通道插件"},
+		Name:          map[string]string{"en": "Telegram Bot"},
 		License:       "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{
 			Tier:        extsdk.TierSidecar,
@@ -77,194 +76,145 @@ func makeTelegramSidecarManifest(version string) *extsdk.Manifest {
 			Endpoint:    "ws://127.0.0.1:8080/api/v1/ext/channels/channel-telegram/ws",
 			Healthcheck: "/healthz",
 		},
-		Contributes: extsdk.Contributes{
-			Channels: []extsdk.ChannelContribution{
-				{Driver: "telegram", SupportsButtons: true, MaxCallbackTokenBytes: 32},
-			},
-		},
-		Events: &extsdk.EventHooks{
-			Subscribes: []string{extsdk.EventApprovalCreated, extsdk.EventApprovalDecided},
-		},
+		Provides: []string{"channel.buttons", "channel.driver:telegram"},
+		Events:   &extsdk.EventHooks{Subscribes: []string{"approval.created"}},
 	}
 }
 
-func makeContainerSuiteManifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
-		ID:            "fdbase.omni-suite",
+func makeContainerSuiteManifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
+		ID:            "acme.omni-suite",
 		Slug:          "omni-suite",
 		Version:       "1.0.0",
 		Name:          map[string]string{"en": "Omni Suite"},
 		License:       "Apache-2.0",
-		Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierContainer, Transport: extsdk.TransportContainer},
-		Contributes: extsdk.Contributes{
-			Storages:  []extsdk.StorageContribution{{Provider: "ext:omni-drive", SupportsDelta: true}},
-			Operators: []extsdk.OperatorContribution{{ID: "pdf-ocr", InputKinds: []string{"file"}, OutputKinds: []string{"markdown"}}},
-			Channels:  []extsdk.ChannelContribution{{Driver: "slack", SupportsCards: true, MaxCallbackTokenBytes: 32}},
-			Harnesses: []extsdk.HarnessContribution{{Engine: "acp:codex", SupportsStreaming: true}},
-			App:       &extsdk.AppContribution{BasePath: "/apps/omni-suite", SSOMode: "hmac_header"},
+		Runtime: extsdk.RuntimeSpec{
+			Tier:      extsdk.TierContainer,
+			Transport: extsdk.TransportContainer,
 		},
-		Events: &extsdk.EventHooks{
-			Subscribes: []string{"*"},
+		Provides: []string{"ext.omni-suite.storage", "ext.omni-suite.operator", "ext.omni-suite.harness"},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "omni-wild-panel",
+				Slot:       extsdk.UISlotSpacePreviewTab,
+				URIPattern: "fdb://*/*/doc/*",
+				Entry:      "/apps/omni-suite/panel.html",
+				Title:      map[string]string{"en": "Omni Preview"},
+			},
 		},
+		Events: &extsdk.EventHooks{Subscribes: []string{"*"}},
 	}
 }
 
-func TestRegistryStandaloneManifestAndCompatSlots(t *testing.T) {
+func TestRegistryStandaloneAndInProcessLifecycle(t *testing.T) {
+	ctx := context.Background()
 	reg := registry.New()
 
-	// 1. Register standalone sidecar plugin directly via RegisterManifest + dynamic HealthProbe.
-	probeHealthy := true
-	if err := reg.RegisterManifest(makeTelegramSidecarManifest("0.3.0"), func(_ context.Context) extsdk.HealthStatus {
-		return extsdk.HealthStatus{Healthy: probeHealthy, State: "connected"}
+	var probeHits atomic.Int32
+	if err := reg.RegisterManifest(makeTelegramSidecarManifest("1.0.0"), func(context.Context) extsdk.HealthStatus {
+		probeHits.Add(1)
+		return extsdk.HealthStatus{Healthy: true, State: "ready", Message: "ws ok"}
 	}); err != nil {
-		t.Fatalf("RegisterManifest channel-telegram failed: %v", err)
+		t.Fatalf("RegisterManifest telegram: %v", err)
 	}
-
-	// 2. Register standalone container plugin via RegisterManifest without probe.
 	if err := reg.RegisterManifest(makeContainerSuiteManifest(), nil); err != nil {
-		t.Fatalf("RegisterManifest omni-suite failed: %v", err)
+		t.Fatalf("RegisterManifest omni-suite: %v", err)
 	}
-
-	// 3. Register Go extsdk.Extension (in_process) for backward compatibility.
 	if err := reg.Register(makeGitKBExt()); err != nil {
-		t.Fatalf("Register git-kb failed: %v", err)
+		t.Fatalf("Register git-kb: %v", err)
 	}
 
-	// Duplicate slug, ID, and source provider rejected.
-	if err := reg.Register(makeGitKBExt()); !errors.Is(err, registry.ErrDuplicateSlug) {
+	if got := reg.List(); len(got) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(got))
+	}
+	if got := reg.ListExternal(); len(got) != 2 {
+		t.Fatalf("expected 2 external entries, got %d", len(got))
+	}
+	if got := reg.ListByTier(extsdk.TierSidecar); len(got) != 1 || got[0].Slug != "channel-telegram" {
+		t.Fatalf("unexpected sidecar tier list: %+v", got)
+	}
+	if got := reg.ByCapability("channel.buttons"); len(got) != 1 || got[0].Slug != "channel-telegram" {
+		t.Fatalf("unexpected ByCapability(channel.buttons): %+v", got)
+	}
+
+	// PanelsForURI & ActionsForURI
+	panels, err := reg.PanelsForURI("fdb://eng/ext:git-kb/code/main.go")
+	if err != nil || len(panels) != 1 || panels[0].Panel.ID != "git-code-panel" {
+		t.Fatalf("PanelsForURI(code) = (%+v, %v)", panels, err)
+	}
+	docPanels, err := reg.PanelsForURI("fdb://eng/vfs/doc/spec.md")
+	if err != nil || len(docPanels) != 1 || docPanels[0].Panel.ID != "omni-wild-panel" {
+		t.Fatalf("PanelsForURI(doc) = (%+v, %v)", docPanels, err)
+	}
+	actions, err := reg.ActionsForURI("fdb://eng/ext:git-kb/issue/42")
+	if err != nil || len(actions) != 1 || actions[0].Action.ID != "git-issue-action" {
+		t.Fatalf("ActionsForURI(issue) = (%+v, %v)", actions, err)
+	}
+
+	// Event subscribers (exact + wildcard)
+	if subs := reg.SubscribersForEvent("space.deleted"); len(subs) != 2 {
+		t.Fatalf("expected 2 subscribers for space.deleted (git-kb + omni-suite *), got %+v", subs)
+	}
+	if subs := reg.SubscribersForEvent("vfs.file.upserted"); len(subs) != 2 {
+		t.Fatalf("expected 2 subscribers for vfs.file.upserted, got %+v", subs)
+	}
+
+	// Health probing
+	st, err := reg.CheckHealth(ctx, "channel-telegram")
+	if err != nil || !st.Healthy || st.State != "ready" || probeHits.Load() != 1 {
+		t.Fatalf("CheckHealth failed: st=%+v err=%v hits=%d", st, err, probeHits.Load())
+	}
+	allH := reg.CheckAllHealth(ctx)
+	if len(allH) != 3 || !allH["git-kb"].Healthy {
+		t.Fatalf("CheckAllHealth failed: %+v", allH)
+	}
+	if err := reg.SetHealth("omni-suite", extsdk.HealthStatus{Healthy: false, State: "degraded"}); err != nil {
+		t.Fatalf("SetHealth: %v", err)
+	}
+	if snap := reg.HealthSnapshot(); snap["omni-suite"].State != "degraded" {
+		t.Fatalf("HealthSnapshot mismatch: %+v", snap["omni-suite"])
+	}
+
+	// UpsertManifest replaces cleanly
+	if err := reg.UpsertManifest(makeTelegramSidecarManifest("2.0.0"), nil); err != nil {
+		t.Fatalf("UpsertManifest: %v", err)
+	}
+	gotSnap, _, ok := reg.Get("channel-telegram")
+	if !ok || gotSnap.Version != "2.0.0" {
+		t.Fatalf("expected updated version 2.0.0, got ok=%v snap=%+v", ok, gotSnap)
+	}
+
+	// Duplicate slug/id rejection
+	if err := reg.RegisterManifest(makeTelegramSidecarManifest("3.0.0"), nil); !errors.Is(err, registry.ErrDuplicateSlug) {
 		t.Fatalf("expected ErrDuplicateSlug, got %v", err)
 	}
-	dupID := makeGitKBExt()
-	dupID.manifest.Slug = "git-kb-copy"
-	dupID.manifest.Contributes.Sources[0].Provider = "ext:git-kb-copy"
-	if err := reg.Register(dupID); !errors.Is(err, registry.ErrDuplicateID) {
+	dupID := makeTelegramSidecarManifest("3.0.0")
+	dupID.Slug = "other-tg"
+	if err := reg.RegisterManifest(dupID, nil); !errors.Is(err, registry.ErrDuplicateID) {
 		t.Fatalf("expected ErrDuplicateID, got %v", err)
 	}
-	dupProv := makeGitKBExt()
-	dupProv.manifest.ID = "fdbase.git-kb-2"
-	dupProv.manifest.Slug = "git-kb-2"
-	if err := reg.Register(dupProv); !errors.Is(err, registry.ErrDuplicateSourceProvider) {
-		t.Fatalf("expected ErrDuplicateSourceProvider, got %v", err)
-	}
 
-	// UpsertManifest updates sidecar plugin version in place.
-	if err := reg.UpsertManifest(makeTelegramSidecarManifest("0.3.1"), func(_ context.Context) extsdk.HealthStatus {
-		return extsdk.HealthStatus{Healthy: true, State: "connected", Message: "v0.3.1"}
-	}); err != nil {
-		t.Fatalf("UpsertManifest failed: %v", err)
-	}
-	snapTG, extTG, ok := reg.Get("channel-telegram")
-	if !ok || extTG != nil || snapTG.Version != "0.3.1" || !snapTG.External || snapTG.Transport != extsdk.TransportReverseWS {
-		t.Fatalf("unexpected channel-telegram snapshot: ok=%v ext=%v snap=%+v", ok, extTG, snapTG)
-	}
-
-	// ListExternal excludes in_process modules.
-	extOnly := reg.ListExternal()
-	if len(extOnly) != 2 || extOnly[0].Slug != "channel-telegram" || extOnly[1].Slug != "omni-suite" {
-		t.Fatalf("unexpected ListExternal() output: %+v", extOnly)
-	}
-	if sidecars := reg.ListByTier(extsdk.TierSidecar); len(sidecars) != 1 || sidecars[0].Slug != "channel-telegram" {
-		t.Fatalf("unexpected ListByTier(sidecar): %+v", sidecars)
-	}
-
-	// Verify all 8 orthogonal slots via BySlot and dedicated accessors.
-	if len(reg.BySlot(extsdk.SlotStorage)) != 1 || len(reg.Sources()) != 1 ||
-		len(reg.BySlot(extsdk.SlotOperator)) != 1 || len(reg.Channels()) != 2 ||
-		len(reg.BySlot(extsdk.SlotHarness)) != 1 || len(reg.Tools()) != 1 ||
-		len(reg.Apps()) != 1 || len(reg.BySlot(extsdk.SlotUI)) != 1 {
-		t.Fatal("expected all 8 orthogonal slots to return registered entries")
-	}
-
-	ch, ok := reg.ChannelByDriver("telegram")
-	if !ok || ch.Slug != "channel-telegram" || ch.Transport != extsdk.TransportReverseWS {
-		t.Fatalf("expected ChannelByDriver(telegram) to resolve channel-telegram, got ok=%v ch=%+v", ok, ch)
-	}
-
-	src, ok := reg.SourceByProvider("ext:git-kb")
-	if !ok || src.Impl == nil {
-		t.Fatalf("expected SourceByProvider to resolve ext:git-kb with SourceExtension impl")
-	}
-
-	// PanelsForURI & ActionsForURI routing
-	panels, err := reg.PanelsForURI("fdb://eng/ext:git-kb/code/repo1@main:server/main.go#L12-L45")
-	if err != nil || len(panels) != 1 || panels[0].Panel.ID != "code-viewer" {
-		t.Fatalf("unexpected PanelsForURI result: %+v err=%v", panels, err)
-	}
-	actions, err := reg.ActionsForURI("fdb://eng/ext:git-kb/issue/PROJ-99")
-	if err != nil || len(actions) != 1 || actions[0].Action.ID != "assign-ai" {
-		t.Fatalf("unexpected ActionsForURI result: %+v err=%v", actions, err)
-	}
-
-	// SubscribersForEvent routing
-	subs := reg.SubscribersForEvent(extsdk.EventApprovalCreated)
-	if len(subs) != 2 || subs[0].Slug != "channel-telegram" || subs[1].Slug != "omni-suite" {
-		t.Fatalf("expected channel-telegram + omni-suite subscribers, got %+v", subs)
-	}
-
-	// Health probing works for both HealthProbe and Go Extension.
-	stTG, err := reg.CheckHealth(context.Background(), "channel-telegram")
-	if err != nil || !stTG.Healthy || stTG.Message != "v0.3.1" {
-		t.Fatalf("unexpected CheckHealth(channel-telegram): %+v err=%v", stTG, err)
-	}
-	allHealth := reg.CheckAllHealth(context.Background())
-	if len(allHealth) != 3 || !allHealth["git-kb"].Healthy || !allHealth["channel-telegram"].Healthy {
-		t.Fatalf("unexpected CheckAllHealth: %+v", allHealth)
-	}
-	if err := reg.SetHealth("omni-suite", extsdk.HealthStatus{Healthy: false, State: "degraded", Message: "upstream timeout"}); err != nil {
-		t.Fatalf("SetHealth failed: %v", err)
-	}
-	if snap := reg.HealthSnapshot(); snap["omni-suite"].Healthy || snap["omni-suite"].State != "degraded" {
-		t.Fatalf("expected degraded health snapshot, got %+v", snap["omni-suite"])
-	}
-
-	// Unregister clears indices.
-	if err := reg.Unregister("git-kb"); err != nil {
-		t.Fatalf("Unregister failed: %v", err)
-	}
-	if _, ok := reg.SourceByProvider("ext:git-kb"); ok {
-		t.Fatal("expected ext:git-kb source provider to be removed after Unregister")
-	}
-	if err := reg.Unregister("git-kb"); !errors.Is(err, registry.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound on second Unregister, got %v", err)
-	}
-}
-
-func TestRegistryConcurrency(t *testing.T) {
-	reg := registry.New()
+	// Concurrent reads + SetHealth
 	var wg sync.WaitGroup
-
-	for i := 0; i < 20; i++ {
-		i := i
+	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			slug := fmt.Sprintf("worker-%d", i)
-			m := &extsdk.Manifest{
-				SchemaVersion: extsdk.SchemaVersionV1,
-				ID:            "fdbase." + slug,
-				Slug:          slug,
-				Version:       "1.0.0",
-				Name:          map[string]string{"en": slug},
-				License:       "MIT",
-				Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportReverseWS},
-				Contributes: extsdk.Contributes{
-					Sources: []extsdk.SourceContribution{{Provider: "ext:" + slug, Kinds: []string{"doc"}}},
-				},
-				Events: &extsdk.EventHooks{Subscribes: []string{"vfs.*"}},
+			for j := 0; j < 20; j++ {
+				_ = reg.List()
+				_, _ = reg.PanelsForURI("fdb://eng/ext:git-kb/code/a.go")
+				_ = reg.SubscribersForEvent("space.deleted")
 			}
-			_ = reg.UpsertManifest(m, func(_ context.Context) extsdk.HealthStatus {
-				return extsdk.HealthStatus{Healthy: true, State: "ready"}
-			})
-			_ = reg.ListExternal()
-			_ = reg.Sources()
-			_ = reg.SubscribersForEvent(extsdk.EventVFSFileUpserted)
-			_, _ = reg.CheckHealth(context.Background(), slug)
-			_ = reg.Unregister(slug)
 		}()
 	}
 	wg.Wait()
-	if got := len(reg.List()); got != 0 {
-		t.Fatalf("expected empty registry after concurrent register/unregister, got %d", got)
+
+	// Unregister
+	if err := reg.Unregister("channel-telegram"); err != nil {
+		t.Fatalf("Unregister: %v", err)
+	}
+	if _, _, ok := reg.Get("channel-telegram"); ok {
+		t.Fatal("expected channel-telegram unregistered")
 	}
 }

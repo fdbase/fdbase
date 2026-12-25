@@ -315,26 +315,12 @@ func validateFitoutArchive(zipBytes []byte) (filesInspected, tablesValidated, bl
 			hasManifest = true
 
 		case f.Name == "fdbase-extension.json":
-			var peek struct {
-				SchemaVersion string `json:"schemaVersion"`
+			extManifest, err := extsdk.ParseManifestV2(data)
+			if err != nil {
+				return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifestV2: %w", err)
 			}
-			_ = json.Unmarshal(data, &peek)
-			if peek.SchemaVersion == extsdk.SchemaVersionV2 {
-				extManifest, err := extsdk.ParseManifestV2(data)
-				if err != nil {
-					return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifestV2: %w", err)
-				}
-				if extManifest.Runtime.Tier != extsdk.TierDeclarative {
-					return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
-				}
-			} else {
-				extManifest, err := extsdk.ParseManifest(data)
-				if err != nil {
-					return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifest: %w", err)
-				}
-				if extManifest.Runtime.Tier != extsdk.TierDeclarative {
-					return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
-				}
+			if extManifest.Runtime.Tier != extsdk.TierDeclarative {
+				return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
 			}
 
 		case strings.HasPrefix(lower, "tables/") && strings.HasSuffix(lower, ".json"):
@@ -668,42 +654,8 @@ func TestSQPKGValidator_RejectsUnsafePayloads(t *testing.T) {
 }
 
 func TestBaselineManifests_ExtSDKGoldBaseline(t *testing.T) {
-	v1Manifests := []string{
-		"../ext-reference/fdbase-extension.json",
-	}
-	for _, relPath := range v1Manifests {
-		relPath := relPath
-		t.Run(relPath, func(t *testing.T) {
-			data, err := os.ReadFile(relPath)
-			if err != nil {
-				t.Fatalf("read %s: %v", relPath, err)
-			}
-			m, err := extsdk.ParseManifest(data)
-			if err != nil {
-				t.Fatalf("extsdk.ParseManifest(%s) failed: %v", relPath, err)
-			}
-			if m.SchemaVersion != extsdk.SchemaVersionV1 {
-				t.Fatalf("unexpected schemaVersion %q", m.SchemaVersion)
-			}
-			if m.License != "Apache-2.0" {
-				t.Fatalf("expected Apache-2.0 license, got %q", m.License)
-			}
-			if m.Name["en"] == "" || m.Name["zh-CN"] == "" {
-				t.Fatalf("manifest %s missing bilingual en + zh-CN name", m.ID)
-			}
-			if m.Description["en"] == "" || m.Description["zh-CN"] == "" {
-				t.Fatalf("manifest %s missing bilingual en + zh-CN description", m.ID)
-			}
-			if m.Version != "0.3.0" {
-				t.Fatalf("manifest %s expected version 0.3.0, got %q", m.ID, m.Version)
-			}
-			if m.Runtime.Tier == extsdk.TierSidecar && m.Runtime.Healthcheck == "" {
-				t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
-			}
-		})
-	}
-
 	v2Manifests := []string{
+		"../ext-reference/fdbase-extension.json",
 		"../ext-fitout-acme/fdbase-extension.json",
 		"fitout-starter-acme/fdbase-extension.json",
 	}
@@ -729,6 +681,9 @@ func TestBaselineManifests_ExtSDKGoldBaseline(t *testing.T) {
 			}
 			if m.Description["en"] == "" || m.Description["zh-CN"] == "" {
 				t.Fatalf("manifest %s missing bilingual en + zh-CN description", m.ID)
+			}
+			if m.Runtime.Tier == extsdk.TierSidecar && m.Runtime.Healthcheck == "" {
+				t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
 			}
 		})
 	}
@@ -952,7 +907,7 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 		}
 	}
 	mustWrite("fdbase-extension.json", `{
-  "schemaVersion": "fdbase.ext/v1",
+  "schemaVersion": "fdbase.ext/v2",
   "id": "fdbase.pack-trade-quote-fixture",
   "slug": "trade-quote-fixture",
   "version": "0.3.0",
@@ -960,10 +915,8 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
   "description": {"en": "Synthetic fitout pack fixture", "zh-CN": "合成精装包夹具"},
   "license": "Apache-2.0",
   "runtime": {"tier": "declarative", "transport": "none"},
-  "contributes": {
-    "tools": [{"protocol": "skill_md", "skillFile": "./SKILL.md"}],
-    "ui": {"actions": [{"id": "open-quote", "label": {"en": "Open", "zh-CN": "打开"}, "target": "fdb://org-all/base/record/trade_quotes/new"}]}
-  },
+  "provides": ["ext.trade-quote-fixture.skill"],
+  "uiSlots": [{"id": "open-quote", "slot": "space.fileAction", "title": {"en": "Open", "zh-CN": "打开"}, "uri_pattern": "fdb://org-all/base/record/trade_quotes/new"}],
   "events": {"subscribes": ["base.record.upserted"]},
   "permissions": {"requiredRole": "member", "scopes": ["table:read"]}
 }`)
@@ -1058,9 +1011,9 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 			if err != nil {
 				t.Fatalf("read fdbase-extension.json: %v", err)
 			}
-			extM, err := extsdk.ParseManifest(extRaw)
+			extM, err := extsdk.ParseManifestV2(extRaw)
 			if err != nil {
-				t.Fatalf("ParseManifest: %v", err)
+				t.Fatalf("ParseManifestV2: %v", err)
 			}
 			if fm.SchemaVersion != fitoutSchemaVersionV1 || fm.Slug != extM.Slug || fm.Version != extM.Version {
 				t.Fatalf("fitout.json vs fdbase-extension.json mismatch: fitout=(%s,%s,%s) ext=(%s,%s)",
@@ -1123,16 +1076,14 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 				t.Fatalf("pack %s expected at least one sensitive PII/cost field protection", slug)
 			}
 
-			// 3. Validate manifest UI action targets resolve to declared tables
-			if extM.Contributes.UI != nil {
-				for _, act := range extM.Contributes.UI.Actions {
-					const marker = "/base/record/"
-					if idx := strings.Index(act.Target, marker); idx >= 0 {
-						rest := act.Target[idx+len(marker):]
-						tblSlug := strings.SplitN(rest, "/", 2)[0]
-						if _, ok := tableFields[tblSlug]; !ok {
-							t.Fatalf("pack %s UI action %q targets undeclared table %q", slug, act.ID, tblSlug)
-						}
+			// 3. Validate manifest UI slot URI patterns resolve to declared tables
+			for _, sl := range extM.UISlots {
+				const marker = "/base/record/"
+				if idx := strings.Index(sl.URIPattern, marker); idx >= 0 {
+					rest := sl.URIPattern[idx+len(marker):]
+					tblSlug := strings.SplitN(rest, "/", 2)[0]
+					if _, ok := tableFields[tblSlug]; !ok {
+						t.Fatalf("pack %s UI slot %q targets undeclared table %q", slug, sl.ID, tblSlug)
 					}
 				}
 			}
@@ -1346,12 +1297,12 @@ func TestWorkflowAndFrontmatterValidators_NegativeCases(t *testing.T) {
 }
 
 func TestPluginsTree_ZeroSecretAndHostPathLeakage(t *testing.T) {
-	// Also validate plugins/ext-reference/fdbase-extension.json against extsdk.ParseManifest.
+	// Also validate plugins/ext-reference/fdbase-extension.json against extsdk.ParseManifestV2.
 	refManifestRaw, err := os.ReadFile("../ext-reference/fdbase-extension.json")
 	if err != nil {
 		t.Fatalf("read ext-reference manifest: %v", err)
 	}
-	refM, err := extsdk.ParseManifest(refManifestRaw)
+	refM, err := extsdk.ParseManifestV2(refManifestRaw)
 	if err != nil || refM.Slug != "ext-reference" || refM.Runtime.Transport != extsdk.TransportUnixSocket {
 		t.Fatalf("unexpected ext-reference manifest: (%+v, %v)", refM, err)
 	}

@@ -70,8 +70,8 @@ func TestBuildReverseWSEndpointURL_ManifestValid(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("bootstrap.BuildReverseWSEndpointURL() = %q, want %q", got, tc.want)
 			}
-			m := &extsdk.Manifest{
-				SchemaVersion: extsdk.SchemaVersionV1,
+			m := &extsdk.ManifestV2{
+				SchemaVersion: extsdk.SchemaVersionV2,
 				ID:            "ext.channel." + tc.slug,
 				Slug:          tc.slug,
 				Version:       "0.3.0",
@@ -83,9 +83,7 @@ func TestBuildReverseWSEndpointURL_ManifestValid(t *testing.T) {
 					Transport: extsdk.TransportReverseWS,
 					Endpoint:  got,
 				},
-				Contributes: extsdk.Contributes{
-					Channels: []extsdk.ChannelContribution{{Driver: "slack", SupportsCards: true, SupportsButtons: true}},
-				},
+				Provides: []string{"channel.cards", "channel.buttons", "channel.driver:slack"},
 			}
 			if err := m.Validate(); err != nil {
 				t.Fatalf("Manifest.Validate() rejected built endpoint %q: %v", got, err)

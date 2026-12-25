@@ -135,27 +135,27 @@ func TestSearchAPI_NewTestKernel_FederatedSearchAndResolveACL(t *testing.T) {
 	}
 
 	// Register an extension panel + action matching widget-demo URIs.
-	if err := k.ExtRegistry.RegisterManifest(&extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	if err := k.ExtRegistry.RegisterManifest(&extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "com.fdbase.test.widget-inspector",
 		Slug:          "widget-inspector",
 		Name:          map[string]string{"en": "Widget Inspector"},
 		Version:       "1.0.0",
 		License:       "Apache-2.0",
 		Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierDeclarative, Transport: extsdk.TransportNone},
-		Contributes: extsdk.Contributes{
-			UI: &extsdk.UIContributions{
-				Panels: []extsdk.UIPanelContribution{{
-					ID:         "inspector-panel",
-					URIPattern: "fdb://*/widget-demo/widget/*",
-					Entry:      "panels/inspector.js",
-					Title:      map[string]string{"en": "Inspector"},
-				}},
-				Actions: []extsdk.UIActionContribution{{
-					ID:     "refresh-widget",
-					Target: "fdb://*/widget-demo/widget/*",
-					Label:  map[string]string{"en": "Refresh"},
-				}},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "inspector-panel",
+				Slot:       extsdk.UISlotSpaceRightPanel,
+				URIPattern: "fdb://*/widget-demo/widget/*",
+				Entry:      "panels/inspector.js",
+				Title:      map[string]string{"en": "Inspector"},
+			},
+			{
+				ID:         "refresh-widget",
+				Slot:       extsdk.UISlotSpaceFileAction,
+				URIPattern: "fdb://*/widget-demo/widget/*",
+				Title:      map[string]string{"en": "Refresh"},
 			},
 		},
 	}, nil); err != nil {

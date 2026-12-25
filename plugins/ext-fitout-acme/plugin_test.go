@@ -137,7 +137,7 @@ func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
 		t.Fatalf("unexpected tool result content: %q", tr.Content)
 	}
 
-	if _, rpcErr := p.dispatch(ctx, wireclient.MethodToolCall, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
+	if _, rpcErr := p.dispatch(ctx, wireclient.MethodToolInvoke, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
 		t.Fatalf("invalid tool.call params: want -32602, got %v", rpcErr)
 	}
 	unknownInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "nonexistent"})

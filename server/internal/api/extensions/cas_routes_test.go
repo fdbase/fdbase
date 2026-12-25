@@ -28,9 +28,9 @@ type casTestExtension struct {
 	scopes []string
 }
 
-func (e *casTestExtension) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (e *casTestExtension) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase." + e.slug,
 		Slug:          e.slug,
 		Version:       "1.0.0",

@@ -47,7 +47,7 @@ type ValidateExtensionManifestResult struct {
 	Permissions  []string         `json:"permissions"`
 	SecretFields []string         `json:"secret_fields"`
 	ConfigSchema map[string]any   `json:"config_schema,omitempty"`
-	Manifest     *extsdk.Manifest `json:"manifest,omitempty"`
+	Manifest     *extsdk.ManifestV2 `json:"manifest,omitempty"`
 	Errors       []string         `json:"errors,omitempty"`
 	Warnings     []string         `json:"warnings,omitempty"`
 }
@@ -126,7 +126,7 @@ type ExtensionCatalogOutput struct {
 }
 
 type ExtensionCatalogChannelItem struct {
-	Manifest     *extsdk.Manifest
+	Manifest     *extsdk.ManifestV2
 	Provider     string
 	CardTier     string
 	Badge        string
@@ -135,7 +135,7 @@ type ExtensionCatalogChannelItem struct {
 }
 
 type ExtensionCatalogPackItem struct {
-	Manifest       *extsdk.Manifest
+	Manifest       *extsdk.ManifestV2
 	InstallKitSlug string
 	Category       string
 	Highlights     []string
@@ -435,7 +435,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 		OperationID: "scaffold-extension-manifest",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/extensions/scaffold",
-		Summary:     "Generate a validated fdbase.ext/v2 or fdbase.ext/v1 manifest scaffold and conformance checklist",
+		Summary:     "Generate a validated fdbase.ext/v2 manifest scaffold and conformance checklist",
 		Tags:        []string{"Extensions"},
 	}, func(_ context.Context, in *ScaffoldExtensionManifestInput) (*ScaffoldExtensionManifestOutput, error) {
 		tpl := strings.ToLower(strings.TrimSpace(in.Body.Template))
@@ -1039,7 +1039,7 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 
 	case "declarative_pack":
 		return map[string]any{
-				"schemaVersion": extsdk.SchemaVersionV1,
+				"schemaVersion": extsdk.SchemaVersionV2,
 				"id":            "custom." + slug,
 				"slug":          slug,
 				"version":       "1.0.0",
@@ -1047,6 +1047,7 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 				"description":   map[string]string{"en": descEN, "zh-CN": descEN},
 				"license":       "Apache-2.0",
 				"runtime":       map[string]any{"tier": "declarative", "transport": "none"},
+				"provides":      []string{"ext." + slug + ".skill"},
 				"configSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1058,18 +1059,13 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 						},
 					},
 				},
-				"contributes": map[string]any{
-					"tools": []map[string]any{
-						{"protocol": "skill_md", "skillFile": "./SKILL.md", "defaultRiskLevel": "L1"},
-					},
-				},
 				"permissions": map[string]any{
 					"requiredRole": "member",
 					"scopes":       []string{"space:read", "table:read"},
 				},
 			}, []string{
 				"Ensure SKILL.md passes static anti-social-engineering security scan",
-				"Use immutable fld_* field keys in bundled SQPKG table schemas",
+				"Use immutable fld_* field keys in bundled table schemas",
 				"Verify zero binary files or shell scripts in declarative archive",
 			}
 
@@ -1078,7 +1074,7 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 			endpoint = "http://127.0.0.1:9095/mcp"
 		}
 		return map[string]any{
-				"schemaVersion": extsdk.SchemaVersionV1,
+				"schemaVersion": extsdk.SchemaVersionV2,
 				"id":            "custom." + slug,
 				"slug":          slug,
 				"version":       "1.0.0",
@@ -1091,6 +1087,7 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 					"endpoint":    endpoint,
 					"healthcheck": "/healthz",
 				},
+				"provides": []string{"ext." + slug + ".mcp"},
 				"configSchema": map[string]any{
 					"type":     "object",
 					"required": []string{"api_token"},
@@ -1102,11 +1099,6 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 							"writeOnly": true,
 							"x-secret":  true,
 						},
-					},
-				},
-				"contributes": map[string]any{
-					"tools": []map[string]any{
-						{"protocol": "mcp_streamable_http", "path": "/mcp", "defaultRiskLevel": "L1"},
 					},
 				},
 				"permissions": map[string]any{
@@ -1124,7 +1116,7 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 			endpoint = "ws://127.0.0.1:8080/api/v1/ext/channels/" + slug + "/ws"
 		}
 		return map[string]any{
-				"schemaVersion": extsdk.SchemaVersionV1,
+				"schemaVersion": extsdk.SchemaVersionV2,
 				"id":            "custom." + slug,
 				"slug":          slug,
 				"version":       "1.0.0",
@@ -1137,6 +1129,11 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 					"endpoint":    endpoint,
 					"healthcheck": "/healthz",
 				},
+				"provides": []string{
+					"channel.cards",
+					"channel.buttons",
+					"channel.driver:" + strings.TrimPrefix(slug, "channel-"),
+				},
 				"configSchema": map[string]any{
 					"type":     "object",
 					"required": []string{"app_id", "app_secret"},
@@ -1148,17 +1145,6 @@ func buildScaffoldManifest(tpl, slug, nameEN, nameZH, descEN, endpoint string) (
 							"format":    "password",
 							"writeOnly": true,
 							"x-secret":  true,
-						},
-					},
-				},
-				"contributes": map[string]any{
-					"channels": []map[string]any{
-						{
-							"driver":                strings.TrimPrefix(slug, "channel-"),
-							"supportsCards":         true,
-							"supportsButtons":       true,
-							"maxCallbackTokenBytes": 32,
-							"unofficial":            false,
 						},
 					},
 				},
@@ -1185,64 +1171,26 @@ func validateManifestBytes(raw []byte) ValidateExtensionManifestResult {
 		SecretFields: []string{},
 	}
 
-	var probe struct {
-		SchemaVersion string `json:"schemaVersion"`
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		res.Errors = []string{"invalid JSON: " + err.Error()}
-		return res
-	}
-
-	if probe.SchemaVersion == extsdk.SchemaVersionV2 {
-		m2, err := extsdk.ParseManifestV2(raw)
-		if err != nil {
-			res.Errors = []string{err.Error()}
-			return res
-		}
-		for _, sf := range extmanifest.ExtractSecretFields(m2.ConfigSchema) {
-			if sf.Type != "" && sf.Type != "string" {
-				res.Errors = []string{"configSchema secret field " + sf.Path + " must have type string"}
-				return res
-			}
-			res.SecretFields = append(res.SecretFields, sf.Path)
-		}
-		res.Valid = true
-		res.Slug = m2.Slug
-		res.ID = m2.ID
-		res.Name = firstNonEmptyExtString(m2.Name["en"], m2.Name["zh-CN"], m2.Slug)
-		res.Version = m2.Version
-		res.APIVersion = m2.SchemaVersion
-		res.Profile = string(m2.Runtime.Tier)
-		res.Slots = nonNilStringSlice(m2.Provides)
-		res.Permissions = nonNilStringSlice(m2.Permissions.Scopes)
-		res.ConfigSchema = m2.ConfigSchema
-		res.Manifest = m2.ToManifestV1()
-		if len(m2.ConfigSchema) == 0 {
-			res.Warnings = append(res.Warnings, "no configSchema declared (zero-config extension)")
-		}
-		return res
-	}
-
-	m, err := extmanifest.ValidateBytes(raw)
+	m2, err := extmanifest.ValidateBytes(raw)
 	if err != nil {
 		res.Errors = []string{err.Error()}
 		return res
 	}
-	for _, sf := range extmanifest.ExtractSecretFields(m.ConfigSchema) {
+	for _, sf := range extmanifest.ExtractSecretFields(m2.ConfigSchema) {
 		res.SecretFields = append(res.SecretFields, sf.Path)
 	}
 	res.Valid = true
-	res.Slug = m.Slug
-	res.ID = m.ID
-	res.Name = firstNonEmptyExtString(m.Name["en"], m.Name["zh-CN"], m.Slug)
-	res.Version = m.Version
-	res.APIVersion = m.SchemaVersion
-	res.Profile = string(m.Runtime.Tier)
-	res.Slots = manifestSlotsStrings(m)
-	res.Permissions = nonNilStringSlice(m.Permissions.Scopes)
-	res.ConfigSchema = m.ConfigSchema
-	res.Manifest = m
-	if len(m.ConfigSchema) == 0 {
+	res.Slug = m2.Slug
+	res.ID = m2.ID
+	res.Name = firstNonEmptyExtString(m2.Name["en"], m2.Name["zh-CN"], m2.Slug)
+	res.Version = m2.Version
+	res.APIVersion = m2.SchemaVersion
+	res.Profile = string(m2.Runtime.Tier)
+	res.Slots = manifestSlotsStrings(m2)
+	res.Permissions = nonNilStringSlice(m2.Permissions.Scopes)
+	res.ConfigSchema = m2.ConfigSchema
+	res.Manifest = m2
+	if len(m2.ConfigSchema) == 0 {
 		res.Warnings = append(res.Warnings, "no configSchema declared (zero-config extension)")
 	}
 	return res
@@ -1292,16 +1240,11 @@ func snapshotToCatalogItem(snap registry.EntrySnapshot) ExtensionCatalogItem {
 	}
 }
 
-func manifestSlotsStrings(m *extsdk.Manifest) []string {
-	if m == nil {
+func manifestSlotsStrings(m *extsdk.ManifestV2) []string {
+	if m == nil || len(m.Provides) == 0 {
 		return []string{}
 	}
-	raw := m.ContributedSlots()
-	out := make([]string, 0, len(raw))
-	for _, sl := range raw {
-		out = append(out, string(sl))
-	}
-	return out
+	return append([]string(nil), m.Provides...)
 }
 
 func nonNilStringSlice(in []string) []string {

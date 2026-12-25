@@ -51,7 +51,6 @@ const (
 	MethodPluginHealth       = "plugin.health"
 	MethodToolList           = "tool.list"
 	MethodToolInvoke         = "tool.invoke"
-	MethodToolCall           = "tool.call"
 	MethodResourceResolve    = "resource.resolve"
 	MethodSearchQuery        = "search.query"
 	MethodEventDeliver       = "event.deliver"
@@ -122,7 +121,6 @@ type Frame struct {
 // RegisterParams is the handshake payload sent by a plugin via `plugin.register`.
 type RegisterParams struct {
 	PluginSlug          string              `json:"plugin_slug,omitempty"`
-	Slug                string              `json:"slug,omitempty"`
 	Version             string              `json:"version,omitempty"`
 	Transport           string              `json:"transport,omitempty"`
 	Capabilities        []string            `json:"capabilities,omitempty"`
@@ -132,7 +130,6 @@ type RegisterParams struct {
 	SearchProvider      string              `json:"search_provider,omitempty"`
 	ResourceProviders   []string            `json:"resource_providers,omitempty"`
 	Manifest            *extsdk.ManifestV2  `json:"manifest,omitempty"`
-	LegacyManifest      *extsdk.Manifest    `json:"legacy_manifest,omitempty"`
 	Metadata            map[string]string   `json:"metadata,omitempty"`
 }
 
@@ -470,8 +467,6 @@ func internWireString(b []byte) string {
 		return MethodToolList
 	case MethodToolInvoke:
 		return MethodToolInvoke
-	case MethodToolCall:
-		return MethodToolCall
 	case MethodResourceResolve:
 		return MethodResourceResolve
 	case MethodSearchQuery:

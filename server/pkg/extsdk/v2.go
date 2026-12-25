@@ -1013,55 +1013,6 @@ func (m *ManifestV2) RequiresPGCapability(capName string) bool {
 	return false
 }
 
-// FromManifestV1 upgrades a v1 Manifest into a compatible ManifestV2.
-func FromManifestV1(m *Manifest) *ManifestV2 {
-	if m == nil {
-		return nil
-	}
-	var provides []string
-	for _, slot := range m.ContributedSlots() {
-		provides = append(provides, "fdb.v1."+string(slot))
-	}
-	v2 := &ManifestV2{
-		SchemaVersion:  SchemaVersionV2,
-		ID:             m.ID,
-		Slug:           m.Slug,
-		Version:        m.Version,
-		Name:           m.Name,
-		Description:    m.Description,
-		License:        m.License,
-		Runtime:        m.Runtime,
-		ConfigSchema:   m.ConfigSchema,
-		Storage:        m.Storage,
-		Provides:       provides,
-		DeclaredScopes: append([]string(nil), m.Permissions.Scopes...),
-		Events:         m.Events,
-		Permissions:    m.Permissions,
-	}
-	return v2
-}
-
-// ToManifestV1 projects a ManifestV2 into a v1 Manifest for legacy registry/catalog APIs.
-func (m *ManifestV2) ToManifestV1() *Manifest {
-	if m == nil {
-		return nil
-	}
-	return &Manifest{
-		SchemaVersion: SchemaVersionV1,
-		ID:            m.ID,
-		Slug:          m.Slug,
-		Version:       m.Version,
-		Name:          m.Name,
-		Description:   m.Description,
-		License:       m.License,
-		Runtime:       m.Runtime,
-		ConfigSchema:  m.ConfigSchema,
-		Storage:       m.Storage,
-		Events:        m.Events,
-		Permissions:   m.Permissions,
-	}
-}
-
 // --- First-Class v2 Capability Interfaces ---
 
 // ResolvedResource is the canonical preview/metadata projection returned by a ResourceResolver.

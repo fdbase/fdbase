@@ -711,7 +711,7 @@ type extensionItemEnvelope struct {
 	Slug     string               `json:"slug"`
 	ID       string               `json:"id"`
 	Version  string               `json:"version"`
-	Manifest *extsdk.Manifest     `json:"manifest"`
+	Manifest *extsdk.ManifestV2   `json:"manifest"`
 	Health   *extsdk.HealthStatus `json:"health,omitempty"`
 }
 
@@ -808,7 +808,7 @@ func (r *hostRunner) checkExtensionsRegistry(ctx context.Context, rep *Report) C
 	rep.Metadata["extensions_count"] = len(slugs)
 	rep.Metadata["extensions"] = slugs
 	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("%d registered extension(s) validated via extsdk.Manifest.Validate(): [%s]",
+	res.Detail = fmt.Sprintf("%d registered extension(s) validated via extsdk.ManifestV2.Validate(): [%s]",
 		len(slugs), strings.Join(slugs, ", "))
 	return res
 }
@@ -1182,7 +1182,7 @@ func extractExtensionItems(body []byte) ([]json.RawMessage, error) {
 	return nil, fmt.Errorf("expected JSON array or object with 'items'/'extensions' array")
 }
 
-func decodeExtensionEntry(raw json.RawMessage) (*extsdk.Manifest, extensionItemEnvelope, error) {
+func decodeExtensionEntry(raw json.RawMessage) (*extsdk.ManifestV2, extensionItemEnvelope, error) {
 	var env extensionItemEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, env, fmt.Errorf("invalid extension JSON: %w", err)
@@ -1191,7 +1191,7 @@ func decodeExtensionEntry(raw json.RawMessage) (*extsdk.Manifest, extensionItemE
 		return env.Manifest, env, nil
 	}
 	// Fallback: item itself may be a bare fdbase-extension.json manifest.
-	var direct extsdk.Manifest
+	var direct extsdk.ManifestV2
 	if err := json.Unmarshal(raw, &direct); err != nil {
 		return nil, env, fmt.Errorf("invalid manifest JSON: %w", err)
 	}

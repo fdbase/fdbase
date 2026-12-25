@@ -179,12 +179,8 @@ func TestModuleManifestValidationAndRegistry(t *testing.T) {
 	if manifest.ID != "fdbase.git-kb" || manifest.Slug != "git-kb" {
 		t.Fatalf("unexpected manifest id/slug: %s / %s", manifest.ID, manifest.Slug)
 	}
-	if len(manifest.Contributes.Sources) != 1 {
-		t.Fatalf("expected 1 source contribution, got %d", len(manifest.Contributes.Sources))
-	}
-	src := manifest.Contributes.Sources[0]
-	if src.Provider != "ext:git-kb" || len(src.Kinds) != 2 || src.Kinds[0] != "code" || src.Kinds[1] != "issue" {
-		t.Fatalf("unexpected source contribution: %+v", src)
+	if len(manifest.Provides) == 0 || manifest.Provides[0] != "cap.gitkb" {
+		t.Fatalf("unexpected provides: %+v", manifest.Provides)
 	}
 
 	reg := registry.New()
@@ -192,9 +188,9 @@ func TestModuleManifestValidationAndRegistry(t *testing.T) {
 		t.Fatalf("registry.Register failed: %v", err)
 	}
 
-	sources := reg.Sources()
-	if len(sources) != 1 || sources[0].Slug != "git-kb" || sources[0].Impl == nil {
-		t.Fatalf("expected registered SourceExtension for git-kb, got %+v", sources)
+	sources := reg.ByCapability("cap.gitkb")
+	if len(sources) != 1 || sources[0].Slug != "git-kb" {
+		t.Fatalf("expected registered git-kb extension, got %+v", sources)
 	}
 
 	ctx := context.Background()

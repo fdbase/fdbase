@@ -1613,58 +1613,6 @@
         },
         "type": "object"
       },
-      "AppContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "allowedSpaces": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "allowedTables": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "basePath": {
-            "type": "string"
-          },
-          "csp": {
-            "type": "string"
-          },
-          "entry": {
-            "type": "string"
-          },
-          "hostBridges": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "llmDailyBudgetCents": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "ssoMode": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "basePath"
-        ],
-        "type": "object"
-      },
       "AppRelease": {
         "additionalProperties": false,
         "properties": {
@@ -4724,31 +4672,6 @@
         ],
         "type": "object"
       },
-      "ChannelContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "driver": {
-            "type": "string"
-          },
-          "maxCallbackTokenBytes": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "supportsButtons": {
-            "type": "boolean"
-          },
-          "supportsCards": {
-            "type": "boolean"
-          },
-          "unofficial": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "driver"
-        ],
-        "type": "object"
-      },
       "ChannelDiagnosticCheck": {
         "additionalProperties": false,
         "properties": {
@@ -5601,72 +5524,6 @@
           "pages_fetched",
           "total_bytes"
         ],
-        "type": "object"
-      },
-      "Contributes": {
-        "additionalProperties": false,
-        "properties": {
-          "app": {
-            "$ref": "#/components/schemas/AppContribution"
-          },
-          "channels": {
-            "items": {
-              "$ref": "#/components/schemas/ChannelContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "harnesses": {
-            "items": {
-              "$ref": "#/components/schemas/HarnessContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "operators": {
-            "items": {
-              "$ref": "#/components/schemas/OperatorContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "sources": {
-            "items": {
-              "$ref": "#/components/schemas/SourceContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "storages": {
-            "items": {
-              "$ref": "#/components/schemas/StorageContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "tools": {
-            "items": {
-              "$ref": "#/components/schemas/ToolContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "ui": {
-            "$ref": "#/components/schemas/UIContributions"
-          }
-        },
         "type": "object"
       },
       "CostLedger": {
@@ -10558,7 +10415,7 @@
             "type": "string"
           },
           "manifest": {
-            "$ref": "#/components/schemas/Manifest"
+            "$ref": "#/components/schemas/ManifestV2"
           },
           "registered_at": {
             "format": "date-time",
@@ -13187,30 +13044,6 @@
           "x",
           "y",
           "zoom"
-        ],
-        "type": "object"
-      },
-      "HarnessContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "capabilities": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "engine": {
-            "type": "string"
-          },
-          "supportsStreaming": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "engine"
         ],
         "type": "object"
       },
@@ -17880,15 +17713,48 @@
         ],
         "type": "object"
       },
-      "Manifest": {
+      "ManifestUISpec": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "type": "string"
+          },
+          "hostSdkRange": {
+            "type": "string"
+          },
+          "mobileFallback": {
+            "type": "string"
+          },
+          "platforms": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "renderMode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ManifestV2": {
         "additionalProperties": false,
         "properties": {
           "configSchema": {
             "additionalProperties": {},
             "type": "object"
           },
-          "contributes": {
-            "$ref": "#/components/schemas/Contributes"
+          "declaredScopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "description": {
             "additionalProperties": {
@@ -17898,6 +17764,9 @@
           },
           "events": {
             "$ref": "#/components/schemas/EventHooks"
+          },
+          "hostSdkRange": {
+            "type": "string"
           },
           "id": {
             "type": "string"
@@ -17911,8 +17780,44 @@
             },
             "type": "object"
           },
+          "optionalRequires": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "permissions": {
             "$ref": "#/components/schemas/Permissions"
+          },
+          "pgCapabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "provides": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "runtime": {
             "$ref": "#/components/schemas/RuntimeSpec"
@@ -17925,6 +17830,18 @@
           },
           "storage": {
             "$ref": "#/components/schemas/StorageSpec"
+          },
+          "ui": {
+            "$ref": "#/components/schemas/ManifestUISpec"
+          },
+          "uiSlots": {
+            "items": {
+              "$ref": "#/components/schemas/UISlotContribution"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "version": {
             "type": "string"
@@ -19615,39 +19532,6 @@
           "path_template",
           "base_url",
           "input_schema"
-        ],
-        "type": "object"
-      },
-      "OperatorContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "async": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "inputKinds": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "outputKinds": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "id"
         ],
         "type": "object"
       },
@@ -26120,31 +26004,6 @@
         ],
         "type": "object"
       },
-      "SourceContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "kinds": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "provider": {
-            "type": "string"
-          },
-          "supportsIncremental": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "provider",
-          "kinds"
-        ],
-        "type": "object"
-      },
       "Space": {
         "additionalProperties": false,
         "properties": {
@@ -27043,30 +26902,6 @@
         },
         "required": [
           "run"
-        ],
-        "type": "object"
-      },
-      "StorageContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "capabilities": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "provider": {
-            "type": "string"
-          },
-          "supportsDelta": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "provider"
         ],
         "type": "object"
       },
@@ -28923,27 +28758,6 @@
         ],
         "type": "object"
       },
-      "ToolContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "defaultRiskLevel": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "protocol": {
-            "type": "string"
-          },
-          "skillFile": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "protocol"
-        ],
-        "type": "object"
-      },
       "TransitionPlan": {
         "additionalProperties": false,
         "properties": {
@@ -29502,128 +29316,6 @@
         ],
         "type": "object"
       },
-      "UIBlockContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "entry": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "schema": {
-            "additionalProperties": {},
-            "type": "object"
-          }
-        },
-        "required": [
-          "id",
-          "kind"
-        ],
-        "type": "object"
-      },
-      "UIContributions": {
-        "additionalProperties": false,
-        "properties": {
-          "actions": {
-            "items": {
-              "$ref": "#/components/schemas/UIActionContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "blocks": {
-            "items": {
-              "$ref": "#/components/schemas/UIBlockContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "nav": {
-            "items": {
-              "$ref": "#/components/schemas/UINavContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "panels": {
-            "items": {
-              "$ref": "#/components/schemas/UIPanelContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "themes": {
-            "items": {
-              "$ref": "#/components/schemas/UIThemeContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "views": {
-            "items": {
-              "$ref": "#/components/schemas/UIViewContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "widgets": {
-            "items": {
-              "$ref": "#/components/schemas/UIWidgetContribution"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "UINavContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "icon": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "label": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object"
-          },
-          "order": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "path",
-          "label"
-        ],
-        "type": "object"
-      },
       "UIPanelContribution": {
         "additionalProperties": false,
         "properties": {
@@ -29650,16 +29342,42 @@
         ],
         "type": "object"
       },
-      "UIThemeContribution": {
+      "UISlotContribution": {
         "additionalProperties": false,
         "properties": {
-          "brandFile": {
+          "entry": {
+            "type": "string"
+          },
+          "hostSdkRange": {
+            "type": "string"
+          },
+          "icon": {
             "type": "string"
           },
           "id": {
             "type": "string"
           },
-          "locales": {
+          "order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "renderMode": {
+            "type": "string"
+          },
+          "required_role": {
+            "type": "string"
+          },
+          "required_scopes": {
             "items": {
               "type": "string"
             },
@@ -29667,54 +29385,8 @@
               "array",
               "null"
             ]
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "UIViewContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "entry": {
-            "type": "string"
           },
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "label": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "entry"
-        ],
-        "type": "object"
-      },
-      "UIWidgetContribution": {
-        "additionalProperties": false,
-        "properties": {
-          "defaultHeight": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "defaultWidth": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "entry": {
-            "type": "string"
-          },
-          "id": {
+          "slot": {
             "type": "string"
           },
           "title": {
@@ -29722,11 +29394,14 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "uri_pattern": {
+            "type": "string"
           }
         },
         "required": [
           "id",
-          "entry"
+          "slot"
         ],
         "type": "object"
       },
@@ -31638,7 +31313,7 @@
             "type": "string"
           },
           "manifest": {
-            "$ref": "#/components/schemas/Manifest"
+            "$ref": "#/components/schemas/ManifestV2"
           },
           "name": {
             "type": "string"
@@ -39738,7 +39413,7 @@
             "description": "Error"
           }
         },
-        "summary": "Generate a validated fdbase.ext/v2 or fdbase.ext/v1 manifest scaffold and conformance checklist",
+        "summary": "Generate a validated fdbase.ext/v2 manifest scaffold and conformance checklist",
         "tags": [
           "Extensions"
         ]

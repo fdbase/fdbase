@@ -789,7 +789,7 @@ func (c *Client) Dispatch(ctx context.Context, method string, params json.RawMes
 		b, _ := json.Marshal(c.Tools())
 		return b, nil
 
-	case MethodToolInvoke, MethodToolCall:
+	case MethodToolInvoke:
 		var inv extsdk.ToolInvocation
 		if err := json.Unmarshal(params, &inv); err != nil {
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid tool invocation: " + err.Error()}

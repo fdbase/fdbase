@@ -48,7 +48,7 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 
 	// 1. JSON syntax & structure check.
 	parseStart := time.Now()
-	var rawManifest extsdk.Manifest
+	var rawManifest extsdk.ManifestV2
 	if len(strings.TrimSpace(string(data))) == 0 {
 		rep.addCheck(CheckResult{
 			ID:         "manifest.parse_json",
@@ -85,25 +85,23 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 		DurationMS: time.Since(parseStart).Milliseconds(),
 	})
 
-	// 2. SchemaVersion contract (supports both canonical fdbase.ext/v2 and legacy fdbase.ext/v1).
+	// 2. SchemaVersion contract (canonical fdbase.ext/v2).
 	svStart := time.Now()
-	isV2 := rawManifest.SchemaVersion == extsdk.SchemaVersionV2
-	isV1 := rawManifest.SchemaVersion == extsdk.SchemaVersionV1
-	if !isV1 && !isV2 {
+	if rawManifest.SchemaVersion != extsdk.SchemaVersionV2 {
 		rep.addCheck(CheckResult{
 			ID:         "manifest.schema_version",
 			Category:   "manifest",
-			Name:       "Schema Version (fdbase.ext/v2 or fdbase.ext/v1)",
+			Name:       "Schema Version (fdbase.ext/v2)",
 			Status:     StatusFail,
 			Required:   true,
-			Detail:     fmt.Sprintf("unsupported schemaVersion %q; expected %q or %q", rawManifest.SchemaVersion, extsdk.SchemaVersionV2, extsdk.SchemaVersionV1),
+			Detail:     fmt.Sprintf("unsupported schemaVersion %q; expected %q", rawManifest.SchemaVersion, extsdk.SchemaVersionV2),
 			DurationMS: time.Since(svStart).Milliseconds(),
 		})
 	} else {
 		rep.addCheck(CheckResult{
 			ID:         "manifest.schema_version",
 			Category:   "manifest",
-			Name:       "Schema Version (fdbase.ext/v2 or fdbase.ext/v1)",
+			Name:       "Schema Version (fdbase.ext/v2)",
 			Status:     StatusPass,
 			Required:   true,
 			Detail:     fmt.Sprintf("schemaVersion=%q", rawManifest.SchemaVersion),
@@ -111,106 +109,51 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 		})
 	}
 
-	// 3. Canonical extsdk.ParseManifestV2 / extsdk.ParseManifest + Validate().
+	// 3. Canonical extsdk.ParseManifestV2 + Validate().
 	sdkStart := time.Now()
-	var parsedV2 *extsdk.ManifestV2
-	var parsedV1 *extsdk.Manifest
-	if isV2 {
-		var parseErr error
-		parsedV2, parseErr = extsdk.ParseManifestV2(data)
-		if parseErr != nil {
-			rep.addCheck(CheckResult{
-				ID:         "manifest.sdk_validate",
-				Category:   "manifest",
-				Name:       "extsdk.ParseManifestV2 & Validate()",
-				Status:     StatusFail,
-				Required:   true,
-				Detail:     parseErr.Error(),
-				DurationMS: time.Since(sdkStart).Milliseconds(),
-			})
-		} else {
-			rep.addCheck(CheckResult{
-				ID:         "manifest.sdk_validate",
-				Category:   "manifest",
-				Name:       "extsdk.ParseManifestV2 & Validate()",
-				Status:     StatusPass,
-				Required:   true,
-				Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.ManifestV2.Validate()", parsedV2.ID, parsedV2.Slug, parsedV2.Version),
-				DurationMS: time.Since(sdkStart).Milliseconds(),
-			})
-			parsedV1 = parsedV2.ToManifestV1()
-		}
+	parsedV2, parseErr := extsdk.ParseManifestV2(data)
+	if parseErr != nil {
+		rep.addCheck(CheckResult{
+			ID:         "manifest.sdk_validate",
+			Category:   "manifest",
+			Name:       "extsdk.ParseManifestV2 & Validate()",
+			Status:     StatusFail,
+			Required:   true,
+			Detail:     parseErr.Error(),
+			DurationMS: time.Since(sdkStart).Milliseconds(),
+		})
 	} else {
-		var parseErr error
-		parsedV1, parseErr = extsdk.ParseManifest(data)
-		if parseErr != nil {
-			rep.addCheck(CheckResult{
-				ID:         "manifest.sdk_validate",
-				Category:   "manifest",
-				Name:       "extsdk.ParseManifest & Validate()",
-				Status:     StatusFail,
-				Required:   true,
-				Detail:     parseErr.Error(),
-				DurationMS: time.Since(sdkStart).Milliseconds(),
-			})
-		} else {
-			rep.addCheck(CheckResult{
-				ID:         "manifest.sdk_validate",
-				Category:   "manifest",
-				Name:       "extsdk.ParseManifest & Validate()",
-				Status:     StatusPass,
-				Required:   true,
-				Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.Manifest.Validate()", parsedV1.ID, parsedV1.Slug, parsedV1.Version),
-				DurationMS: time.Since(sdkStart).Milliseconds(),
-			})
-		}
+		rep.addCheck(CheckResult{
+			ID:         "manifest.sdk_validate",
+			Category:   "manifest",
+			Name:       "extsdk.ParseManifestV2 & Validate()",
+			Status:     StatusPass,
+			Required:   true,
+			Detail:     fmt.Sprintf("manifest %q (%s@%s) passed extsdk.ManifestV2.Validate()", parsedV2.ID, parsedV2.Slug, parsedV2.Version),
+			DurationMS: time.Since(sdkStart).Milliseconds(),
+		})
 	}
 
 	m := &rawManifest
-	if parsedV1 != nil {
-		m = parsedV1
+	if parsedV2 != nil {
+		m = parsedV2
 	}
-	var slotNames []string
-	if isV2 {
-		var rawV2 extsdk.ManifestV2
-		if parsedV2 != nil {
-			rawV2 = *parsedV2
-		} else {
-			_ = json.Unmarshal(data, &rawV2)
-		}
-		slotNames = append([]string(nil), rawV2.Provides...)
-		for _, u := range rawV2.UISlots {
-			slotNames = append(slotNames, "ui:"+u.Slot)
-		}
-		rep.Metadata["schema_version"] = extsdk.SchemaVersionV2
-		rep.Metadata["id"] = rawV2.ID
-		rep.Metadata["slug"] = rawV2.Slug
-		rep.Metadata["version"] = rawV2.Version
-		rep.Metadata["tier"] = rawV2.Runtime.Tier
-		rep.Metadata["license"] = rawV2.License
-		rep.Metadata["slots"] = slotNames
-
-		// 4. V2 capability & 12-slot UI contract.
-		rep.addCheck(checkManifestV2Slots(&rawV2))
-	} else {
-		slots := m.ContributedSlots()
-		slotNames = make([]string, len(slots))
-		for i, s := range slots {
-			slotNames[i] = string(s)
-		}
-		rep.Metadata["schema_version"] = extsdk.SchemaVersionV1
-		rep.Metadata["id"] = m.ID
-		rep.Metadata["slug"] = m.Slug
-		rep.Metadata["version"] = m.Version
-		rep.Metadata["tier"] = m.Runtime.Tier
-		rep.Metadata["license"] = m.License
-		rep.Metadata["slots"] = slotNames
-
-		// 4. 8-slot contract (at least one slot, no duplicate contribution identifiers, safe entry paths).
-		rep.addCheck(checkManifestSlots(m, slotNames))
+	slotNames := append([]string(nil), m.Provides...)
+	for _, u := range m.UISlots {
+		slotNames = append(slotNames, "ui:"+u.Slot)
 	}
+	rep.Metadata["schema_version"] = extsdk.SchemaVersionV2
+	rep.Metadata["id"] = m.ID
+	rep.Metadata["slug"] = m.Slug
+	rep.Metadata["version"] = m.Version
+	rep.Metadata["tier"] = m.Runtime.Tier
+	rep.Metadata["license"] = m.License
+	rep.Metadata["slots"] = slotNames
 
-	// 5. URI Pattern security check (panels, actions, and local fdb:// traversal baseline).
+	// 4. V2 capability & 12-slot UI contract.
+	rep.addCheck(checkManifestV2Slots(m))
+
+	// 5. URI Pattern security check (uiSlots uriPattern and local fdb:// traversal baseline).
 	rep.addCheck(checkManifestURIPatterns(m))
 
 	// 6. License & runtime tier boundary check.
@@ -234,167 +177,17 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 	return rep
 }
 
-func checkManifestSlots(m *extsdk.Manifest, slotNames []string) CheckResult {
-	start := time.Now()
-	res := CheckResult{
-		ID:       "manifest.slots_contract",
-		Category: "slots",
-		Name:     "8 Orthogonal Slots Contract",
-		Required: true,
+func hasChannelCapability(m *extsdk.ManifestV2) bool {
+	if m == nil {
+		return false
 	}
-
-	if len(slotNames) == 0 {
-		res.Status = StatusFail
-		res.Detail = "extension must contribute to at least 1 of the 8 orthogonal slots (storage/source/operator/channel/harness/tool/ui/app)"
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
-	}
-
-	// Check duplicate IDs / providers / drivers within slots and safe entry paths.
-	seen := make(map[string]bool)
-	checkDup := func(kind, id string) error {
-		key := kind + ":" + id
-		if seen[key] {
-			return fmt.Errorf("duplicate %s identifier %q", kind, id)
-		}
-		seen[key] = true
-		return nil
-	}
-
-	for _, st := range m.Contributes.Storages {
-		if err := checkDup("storage.provider", st.Provider); err != nil {
-			res.Status = StatusFail
-			res.Detail = err.Error()
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
+	for _, p := range m.Provides {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		if lp == "channel" || strings.HasPrefix(lp, "channel:") || strings.HasPrefix(lp, "channel.") {
+			return true
 		}
 	}
-	for _, src := range m.Contributes.Sources {
-		if err := checkDup("source.provider", src.Provider); err != nil {
-			res.Status = StatusFail
-			res.Detail = err.Error()
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-	}
-	for _, op := range m.Contributes.Operators {
-		if err := checkDup("operator.id", op.ID); err != nil {
-			res.Status = StatusFail
-			res.Detail = err.Error()
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-	}
-	for _, ch := range m.Contributes.Channels {
-		if err := checkDup("channel.driver", ch.Driver); err != nil {
-			res.Status = StatusFail
-			res.Detail = err.Error()
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-	}
-	for _, h := range m.Contributes.Harnesses {
-		if err := checkDup("harness.engine", h.Engine); err != nil {
-			res.Status = StatusFail
-			res.Detail = err.Error()
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-	}
-
-	if m.Contributes.UI != nil {
-		for _, nav := range m.Contributes.UI.Nav {
-			if err := checkDup("ui.nav", nav.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, blk := range m.Contributes.UI.Blocks {
-			if err := checkDup("ui.block", blk.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-			if !isSafeRelativeEntry(blk.Entry) {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.blocks[%s].entry %q is unsafe", blk.ID, blk.Entry)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, panel := range m.Contributes.UI.Panels {
-			if err := checkDup("ui.panel", panel.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-			if !isSafeRelativeEntry(panel.Entry) {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.panels[%s].entry %q is unsafe", panel.ID, panel.Entry)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, view := range m.Contributes.UI.Views {
-			if err := checkDup("ui.view", view.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-			if !isSafeRelativeEntry(view.Entry) {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.views[%s].entry %q is unsafe", view.ID, view.Entry)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, widget := range m.Contributes.UI.Widgets {
-			if err := checkDup("ui.widget", widget.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-			if !isSafeRelativeEntry(widget.Entry) {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.widgets[%s].entry %q is unsafe", widget.ID, widget.Entry)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, act := range m.Contributes.UI.Actions {
-			if err := checkDup("ui.action", act.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-		for _, theme := range m.Contributes.UI.Themes {
-			if err := checkDup("ui.theme", theme.ID); err != nil {
-				res.Status = StatusFail
-				res.Detail = err.Error()
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-			if !isSafeRelativeEntry(theme.BrandFile) {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.themes[%s].brandFile %q is unsafe", theme.ID, theme.BrandFile)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
-	}
-
-	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("contributes %d slot(s): [%s]", len(slotNames), strings.Join(slotNames, ", "))
-	res.DurationMS = time.Since(start).Milliseconds()
-	return res
+	return false
 }
 
 func checkManifestV2Slots(m *extsdk.ManifestV2) CheckResult {
@@ -446,7 +239,7 @@ func isSafeRelativeEntry(entry string) bool {
 	return isSafeRelativeEntryStrict(entry)
 }
 
-func checkManifestURIPatterns(m *extsdk.Manifest) CheckResult {
+func checkManifestURIPatterns(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "manifest.uri_patterns",
@@ -456,24 +249,16 @@ func checkManifestURIPatterns(m *extsdk.Manifest) CheckResult {
 	}
 
 	checked := 0
-	if m.Contributes.UI != nil {
-		for i, panel := range m.Contributes.UI.Panels {
-			checked++
-			if err := extsdk.ValidateURIPattern(panel.URIPattern); err != nil {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.panels[%d].uriPattern invalid: %v", i, err)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
+	for i, sl := range m.UISlots {
+		if strings.TrimSpace(sl.URIPattern) == "" {
+			continue
 		}
-		for i, act := range m.Contributes.UI.Actions {
-			checked++
-			if err := extsdk.ValidateURIPattern(act.Target); err != nil {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("ui.actions[%d].target invalid: %v", i, err)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
+		checked++
+		if err := extsdk.ValidateURIPattern(sl.URIPattern); err != nil {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("uiSlots[%d].uriPattern invalid: %v", i, err)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
 		}
 	}
 
@@ -495,7 +280,7 @@ func checkManifestURIPatterns(m *extsdk.Manifest) CheckResult {
 	return res
 }
 
-func checkManifestLicenseBoundary(m *extsdk.Manifest) CheckResult {
+func checkManifestLicenseBoundary(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "manifest.license_boundary",
@@ -527,14 +312,6 @@ func checkManifestLicenseBoundary(m *extsdk.Manifest) CheckResult {
 			res.DurationMS = time.Since(start).Milliseconds()
 			return res
 		}
-		for i, ch := range m.Contributes.Channels {
-			if ch.Unofficial {
-				res.Status = StatusFail
-				res.Detail = fmt.Sprintf("channels[%d] (%s): unofficial channel must be physically isolated in sidecar/container tier", i, ch.Driver)
-				res.DurationMS = time.Since(start).Milliseconds()
-				return res
-			}
-		}
 	}
 
 	if m.Storage != nil && m.Storage.PGIsolation == extsdk.IsolationAppSchema {
@@ -552,23 +329,13 @@ func checkManifestLicenseBoundary(m *extsdk.Manifest) CheckResult {
 	return res
 }
 
-func checkManifestChannelTokenLimit(m *extsdk.Manifest) CheckResult {
+func checkManifestChannelTokenLimit(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "manifest.channel_token_limit",
 		Category: "protocol",
 		Name:     "Channel <=32B Callback Token Contract",
 		Required: true,
-	}
-
-	for i, ch := range m.Contributes.Channels {
-		if ch.MaxCallbackTokenBytes < 0 || ch.MaxCallbackTokenBytes > extsdk.MaxCallbackTokenBytes {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("channels[%d] (%s): maxCallbackTokenBytes=%d exceeds %d-byte protocol limit",
-				i, ch.Driver, ch.MaxCallbackTokenBytes, extsdk.MaxCallbackTokenBytes)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
 	}
 
 	// Verify AbstractCardIR contract invariant and Reverse WS JSON-RPC 2.0 contract when applicable.
@@ -579,7 +346,8 @@ func checkManifestChannelTokenLimit(m *extsdk.Manifest) CheckResult {
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
-	if m.Runtime.Transport == extsdk.TransportReverseWS && len(m.Contributes.Channels) > 0 {
+	isChannel := hasChannelCapability(m)
+	if m.Runtime.Transport == extsdk.TransportReverseWS && isChannel {
 		rpcCheck := runReverseWSJSONRPCContractCheck()
 		if rpcCheck.Status != StatusPass {
 			res.Status = StatusFail
@@ -590,16 +358,16 @@ func checkManifestChannelTokenLimit(m *extsdk.Manifest) CheckResult {
 	}
 
 	res.Status = StatusPass
-	if len(m.Contributes.Channels) == 0 {
+	if !isChannel {
 		res.Detail = fmt.Sprintf("no channels declared; AbstractCardIR <=%dB invariant verified", extsdk.MaxCallbackTokenBytes)
 	} else {
-		res.Detail = fmt.Sprintf("%d channel(s) satisfy <=%dB callback token limit", len(m.Contributes.Channels), extsdk.MaxCallbackTokenBytes)
+		res.Detail = fmt.Sprintf("channel extension satisfies AbstractCardIR <=%dB callback token contract", extsdk.MaxCallbackTokenBytes)
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
 }
 
-func checkGoldBilingualI18n(m *extsdk.Manifest) CheckResult {
+func checkGoldBilingualI18n(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "gold.bilingual_i18n",
@@ -648,7 +416,7 @@ func hasBilingualEntries(vals map[string]string) (hasEn, hasZh bool) {
 	return hasEn, hasZh
 }
 
-func checkGoldOperationalReadiness(m *extsdk.Manifest) CheckResult {
+func checkGoldOperationalReadiness(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "gold.operational_readiness",
@@ -659,14 +427,14 @@ func checkGoldOperationalReadiness(m *extsdk.Manifest) CheckResult {
 
 	var warnings []string
 	if m.Runtime.Tier != extsdk.TierDeclarative {
-		if strings.TrimSpace(m.Permissions.RequiredRole) == "" && len(m.Permissions.Scopes) == 0 {
+		if strings.TrimSpace(m.Permissions.RequiredRole) == "" && len(m.Permissions.Scopes) == 0 && len(m.DeclaredScopes) == 0 {
 			warnings = append(warnings, "declare permissions.requiredRole or permissions.scopes for least-privilege auditability")
 		}
 	}
 	if (m.Runtime.Tier == extsdk.TierSidecar || m.Runtime.Tier == extsdk.TierContainer) && strings.TrimSpace(m.Runtime.Healthcheck) == "" {
 		warnings = append(warnings, "sidecar/container extensions should declare runtime.healthcheck (e.g. /healthz)")
 	}
-	if m.Runtime.Transport == extsdk.TransportReverseWS && len(m.Contributes.Channels) > 0 {
+	if m.Runtime.Transport == extsdk.TransportReverseWS && hasChannelCapability(m) {
 		ep := strings.TrimSpace(m.Runtime.Endpoint)
 		expectedSuffix := "/api/v1/ext/channels/" + m.Slug + "/ws"
 		switch {
@@ -676,14 +444,6 @@ func checkGoldOperationalReadiness(m *extsdk.Manifest) CheckResult {
 			warnings = append(warnings, fmt.Sprintf("runtime.endpoint %q uses legacy path; migrate to unified %s", ep, expectedSuffix))
 		case !strings.HasSuffix(ep, expectedSuffix):
 			warnings = append(warnings, fmt.Sprintf("reverse_ws channel endpoint %q should end with %s", ep, expectedSuffix))
-		}
-	}
-	for _, ch := range m.Contributes.Channels {
-		if ch.Unofficial {
-			warnings = append(warnings, fmt.Sprintf("unofficial channel %q is capped at Silver certification", ch.Driver))
-		}
-		if (ch.SupportsButtons || ch.SupportsCards) && ch.MaxCallbackTokenBytes == 0 {
-			warnings = append(warnings, fmt.Sprintf("channel %q should explicitly declare maxCallbackTokenBytes (1..%d)", ch.Driver, extsdk.MaxCallbackTokenBytes))
 		}
 	}
 
@@ -700,7 +460,7 @@ func checkGoldOperationalReadiness(m *extsdk.Manifest) CheckResult {
 	return res
 }
 
-func checkGoldConfigSchemaSecrets(m *extsdk.Manifest) CheckResult {
+func checkGoldConfigSchemaSecrets(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "gold.config_schema_secrets",

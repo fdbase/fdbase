@@ -19,10 +19,10 @@ type SecretField struct {
 
 var schemaCombinators = [...]string{"allOf", "anyOf", "oneOf"}
 
-// ValidateBytes parses and validates an fdbase-extension.json payload with both
+// ValidateBytes parses and validates an fdbase-extension.json v2 payload with both
 // SDK contract checks and microkernel server-side guardrails.
-func ValidateBytes(data []byte) (*extsdk.Manifest, error) {
-	m, err := extsdk.ParseManifest(data)
+func ValidateBytes(data []byte) (*extsdk.ManifestV2, error) {
+	m, err := extsdk.ParseManifestV2(data)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +32,8 @@ func ValidateBytes(data []byte) (*extsdk.Manifest, error) {
 	return m, nil
 }
 
-// ValidateManifest enforces microkernel-level manifest invariants on top of extsdk.Manifest.Validate.
-func ValidateManifest(m *extsdk.Manifest) error {
+// ValidateManifest enforces microkernel-level manifest invariants on top of extsdk.ManifestV2.Validate.
+func ValidateManifest(m *extsdk.ManifestV2) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
@@ -53,12 +53,16 @@ func ValidateManifest(m *extsdk.Manifest) error {
 		}
 	}
 
-	// Ensure external source providers belong to the extension's own namespace ("ext:<slug>")
-	// when running outside builtin core providers.
-	for i := range m.Contributes.Sources {
-		prov := m.Contributes.Sources[i].Provider
-		if strings.HasPrefix(prov, "ext:") && prov[4:] != m.Slug {
-			return fmt.Errorf("contributes.sources[%d].provider %q must match own provider %q", i, prov, "ext:"+m.Slug)
+	// Ensure external source capability tokens referencing ext:<slug> belong to the extension's own slug.
+	for i, prov := range m.Provides {
+		if strings.HasPrefix(prov, "ext:") {
+			rest := prov[4:]
+			if idx := strings.IndexAny(rest, ".:/"); idx > 0 {
+				rest = rest[:idx]
+			}
+			if rest != "" && rest != m.Slug {
+				return fmt.Errorf("provides[%d] %q must match own provider %q", i, prov, "ext:"+m.Slug)
+			}
 		}
 	}
 
