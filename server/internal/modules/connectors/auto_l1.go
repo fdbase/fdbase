@@ -99,6 +99,8 @@ func (s *Service) issueAutoL1Approval(
 	}
 
 	// Guardrail 2: Explicitly reject public #channel sources and unattended/scheduled triggers.
+	// Inspect both explicit input fields AND extsdk.PrincipalFromContext(ctx) as defense-in-depth
+	// so internal callers cannot accidentally omit channel context and bypass the guard.
 	actorID := strings.TrimSpace(in.ActorID)
 	if actorID == "" {
 		return "", nil, fmt.Errorf("%w: %s requires an authenticated human actor_id (unattended triggers rejected)", ErrAutoApproveDenied, ApprovalPolicyAutoL1)
@@ -113,6 +115,11 @@ func (s *Service) issueAutoL1Approval(
 	trigSrc := strings.ToLower(strings.TrimSpace(in.TriggerSource))
 	if trigSrc != "" && autoL1ForbiddenTriggerSources[trigSrc] {
 		return "", nil, fmt.Errorf("%w: %s is forbidden for trigger source %q", ErrAutoApproveDenied, ApprovalPolicyAutoL1, in.TriggerSource)
+	}
+	if ctxP, ok := extsdk.PrincipalFromContext(ctx); ok {
+		if err := rejectPublicChannelContextPrincipal(ctxP); err != nil {
+			return "", nil, err
+		}
 	}
 
 	// Guardrail 3: Mandatory scrubSecrets + <= 8 KiB payload cap + <= 10 req/min per (space, user, connector).
@@ -188,6 +195,34 @@ func (s *Service) issueAutoL1Approval(
 		return "", nil, fmt.Errorf("%w: decide %s approval record: %v", ErrApprovalNotApproved, ApprovalPolicyAutoL1, dErr)
 	}
 	return decided.ID, scrubbedPayload, nil
+}
+
+func rejectPublicChannelContextPrincipal(p extsdk.Principal) error {
+	if strings.EqualFold(strings.TrimSpace(p.Role), "channel_public") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.UserID)), "space:") {
+		return fmt.Errorf("%w: %s is forbidden for channel_public context principal", ErrAutoApproveDenied, ApprovalPolicyAutoL1)
+	}
+	for _, key := range []string{"visibility", "channel_visibility", "conversation_visibility"} {
+		if raw, ok := p.Attr(key); ok {
+			if s, ok := raw.(string); ok {
+				vis := strings.ToLower(strings.TrimSpace(s))
+				if vis == "space" || vis == "public" || vis == "public_channel" {
+					return fmt.Errorf("%w: %s is forbidden for public #channel context attr %s=%q", ErrAutoApproveDenied, ApprovalPolicyAutoL1, key, s)
+				}
+			}
+		}
+	}
+	if raw, ok := p.Attr("public_channel"); ok {
+		if b, ok := raw.(bool); ok && b {
+			return fmt.Errorf("%w: %s is forbidden for public_channel context principal", ErrAutoApproveDenied, ApprovalPolicyAutoL1)
+		}
+	}
+	if raw, ok := p.Attr("trigger_source"); ok {
+		if s, ok := raw.(string); ok && autoL1ForbiddenTriggerSources[strings.ToLower(strings.TrimSpace(s))] {
+			return fmt.Errorf("%w: %s is forbidden for context trigger_source %q", ErrAutoApproveDenied, ApprovalPolicyAutoL1, s)
+		}
+	}
+	return nil
 }
 
 func (s *Service) allowAutoL1Rate(spaceID, userID, connectorID string) bool {

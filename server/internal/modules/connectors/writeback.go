@@ -88,6 +88,13 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 		payload = map[string]any{}
 	}
 
+	// Pre-write ETag optimistic concurrency check (Tier-1 guard against stale writes) MUST run
+	// BEFORE issuing any policy:auto_l1 approval or consuming rate-limit quota so stale writes
+	// never create orphan approval_requests rows.
+	if err := s.checkWritebackETagPrecondition(ctx, src, payload); err != nil {
+		return nil, err
+	}
+
 	if autoL1Requested {
 		// Return existing idempotent item before issuing a duplicate auto_l1 approval or consuming rate quota.
 		if existing, getErr := s.getOutboxByIdempotencyKey(ctx, orgID, src.ID, idemKey); getErr == nil && existing != nil {
@@ -113,11 +120,6 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 		return nil, fmt.Errorf("%w: approval %s belongs to a different org/space", ErrApprovalNotApproved, approvalID)
 	}
 	if err := validateWritebackApprovalBinding(appReq, src, operation); err != nil {
-		return nil, err
-	}
-
-	// Pre-write ETag optimistic concurrency check (Tier-1 guard against stale writes).
-	if err := s.checkWritebackETagPrecondition(ctx, src, payload); err != nil {
 		return nil, err
 	}
 

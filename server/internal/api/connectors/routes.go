@@ -365,6 +365,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if len(in.Body.AutoApproveOperations) > 0 {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		src, err := h.Connectors.CreateSource(ctx, modconnectors.CreateSourceInput{
 			OrgID:               httpx.CurrentOrgID(ctx),
 			SpaceID:             spaceID,
@@ -426,6 +431,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
+		}
+		if in.Body.AutoApproveOperations != nil {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermAdmin); err != nil {
+				return nil, err
+			}
 		}
 		updated, err := h.Connectors.UpdateSource(ctx, httpx.CurrentOrgID(ctx), existing.ID, modconnectors.UpdateSourceInput{
 			Name:                in.Body.Name,

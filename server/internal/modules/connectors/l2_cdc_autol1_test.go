@@ -723,6 +723,61 @@ func TestL210_PolicyAutoL1_FourHardGuardrails_AndPersistedApprovalAudit(t *testi
 		}
 	}
 
+	// Guardrail 2 (defense-in-depth via extsdk.PrincipalFromContext even when input fields are omitted):
+	ctxPubRole := extsdk.WithPrincipal(ctx, extsdk.Principal{
+		UserID: "space:" + sp.ID,
+		OrgID:  tk.Org.ID,
+		Role:   "channel_public",
+	})
+	if _, err := svc.EnqueueWriteback(ctxPubRole, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, ConnectorID: src.ID,
+		IdempotencyKey: "g2-ctx-role", Operation: "add_comment",
+		ApprovalPolicy: connectors.ApprovalPolicyAutoL1, ActorID: tk.Owner.User.ID,
+		Payload: map[string]any{"body": "comment from ctx channel_public"},
+	}); !errors.Is(err, connectors.ErrAutoApproveDenied) {
+		t.Fatalf("Guardrail 2 (ctx channel_public role): expected ErrAutoApproveDenied, got %v", err)
+	}
+	ctxPubAttr := extsdk.WithPrincipal(ctx, extsdk.Principal{
+		UserID: tk.Owner.User.ID,
+		OrgID:  tk.Org.ID,
+		Role:   "member",
+		Attrs:  map[string]any{"visibility": "space"},
+	})
+	if _, err := svc.EnqueueWriteback(ctxPubAttr, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, ConnectorID: src.ID,
+		IdempotencyKey: "g2-ctx-vis", Operation: "add_comment",
+		ApprovalPolicy: connectors.ApprovalPolicyAutoL1, ActorID: tk.Owner.User.ID,
+		Payload: map[string]any{"body": "comment from ctx visibility=space"},
+	}); !errors.Is(err, connectors.ErrAutoApproveDenied) {
+		t.Fatalf("Guardrail 2 (ctx visibility=space): expected ErrAutoApproveDenied, got %v", err)
+	}
+
+	// Stale if_match_etag pre-check MUST run BEFORE policy:auto_l1 approval issuance & rate limiting
+	// (0 orphan approval_requests rows and 0 rate-limit slots consumed).
+	if _, err := tk.Pool.Exec(ctx, `
+		INSERT INTO connector_projections (
+			org_id, space_id, connector_id, source_system, source_table, source_pk,
+			payload_jsonb, source_checksum, source_etag, synced_at
+		) VALUES ($1::uuid, $2::uuid, $3::uuid, 'mock_erp:auto-l1-conn', 'sales_orders', 'SO-ETAG-1', '{}'::jsonb, 'csum', 'etag-live-1', now())
+	`, tk.Org.ID, sp.ID, src.ID); err != nil {
+		t.Fatalf("seed projection for stale ETag test: %v", err)
+	}
+	var approvalsBefore int
+	_ = tk.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE org_id = $1::uuid AND space_id = $2::uuid`, tk.Org.ID, sp.ID).Scan(&approvalsBefore)
+	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, ConnectorID: src.ID,
+		IdempotencyKey: "stale-before-auto", Operation: "add_comment",
+		ApprovalPolicy: connectors.ApprovalPolicyAutoL1, ActorID: tk.Owner.User.ID,
+		Payload: map[string]any{"source_pk": "SO-ETAG-1", "if_match_etag": "etag-stale-0", "body": "stale"},
+	}); !errors.Is(err, connectors.ErrStaleETag) {
+		t.Fatalf("expected ErrStaleETag before policy:auto_l1 issuance, got %v", err)
+	}
+	var approvalsAfter int
+	_ = tk.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE org_id = $1::uuid AND space_id = $2::uuid`, tk.Org.ID, sp.ID).Scan(&approvalsAfter)
+	if approvalsAfter != approvalsBefore {
+		t.Fatalf("stale ETag created orphan approval_requests row: before=%d after=%d", approvalsBefore, approvalsAfter)
+	}
+
 	// Guardrail 3a: Hard-reject payload > 8 KiB.
 	oversizedBody := strings.Repeat("x", connectors.AutoL1MaxPayloadBytes+64)
 	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{

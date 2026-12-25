@@ -129,8 +129,57 @@ func TestConnectorsAPI_WebhookCDC_AutoL1_AndConflicts(t *testing.T) {
 	sp := tk.CreateSpace(t, "api-wh-space", "API Webhook Space")
 	const whSecret = "whsec_api_route_secret_112233"
 
-	// Create wire_sidecar source with auto_approve_operations=["add_comment"].
-	createResp, createBody := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+	// Space-admin-only permission check for enabling/modifying auto_approve_operations:
+	// Regular space write member MUST receive 403 on CreateSource and UpdateSource with auto_approve_operations.
+	writerUser := tk.CreateUser(t, "wh-writer", "wh-writer@example.com", "StrongPass!123", "member")
+	adminUser := tk.CreateUser(t, "wh-sp-admin", "wh-sp-admin@example.com", "StrongPass!123", "member")
+	tk.GrantSpaceAccess(t, sp.Slug, writerUser.User.ID, "write")
+	tk.GrantSpaceAccess(t, sp.Slug, adminUser.User.ID, "admin")
+
+	deniedCreateResp, _ := tk.AuthRequest(t, writerUser, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":              sp.Slug,
+		"slug":                    "writer-auto-denied",
+		"name":                    "Writer Auto Denied",
+		"driver":                  "mock_erp",
+		"source_table":            "sales_orders",
+		"supports_writeback":      true,
+		"writeback_operations":    []string{"add_comment"},
+		"auto_approve_operations": []string{"add_comment"},
+	})
+	if deniedCreateResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin CreateSource with auto_approve_operations, got %d", deniedCreateResp.StatusCode)
+	}
+
+	writerPlainResp, writerPlainBody := tk.AuthRequest(t, writerUser, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":           sp.Slug,
+		"slug":                 "writer-plain-conn",
+		"name":                 "Writer Plain Conn",
+		"driver":               "mock_erp",
+		"source_table":         "sales_orders",
+		"supports_writeback":   true,
+		"writeback_operations": []string{"add_comment"},
+	})
+	if writerPlainResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for writer CreateSource without auto_approve_operations, got %d: %s", writerPlainResp.StatusCode, string(writerPlainBody))
+	}
+	var writerSrc modconnectors.ConnectorSource
+	_ = json.Unmarshal(writerPlainBody, &writerSrc)
+
+	deniedPatchResp, _ := tk.AuthRequest(t, writerUser, http.MethodPatch, "/api/v1/connectors/sources/"+writerSrc.ID, map[string]any{
+		"auto_approve_operations": []string{"add_comment"},
+	})
+	if deniedPatchResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin UpdateSource modifying auto_approve_operations, got %d", deniedPatchResp.StatusCode)
+	}
+	adminPatchResp, adminPatchBody := tk.AuthRequest(t, adminUser, http.MethodPatch, "/api/v1/connectors/sources/"+writerSrc.ID, map[string]any{
+		"auto_approve_operations": []string{"add_comment"},
+	})
+	if adminPatchResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for space admin UpdateSource enabling auto_approve_operations, got %d: %s", adminPatchResp.StatusCode, string(adminPatchBody))
+	}
+
+	// Create wire_sidecar source with auto_approve_operations=["add_comment"] as space admin.
+	createResp, createBody := tk.AuthRequest(t, adminUser, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
 		"space_slug":              sp.Slug,
 		"slug":                    "api-cdc",
 		"name":                    "API CDC Connector",
