@@ -8,7 +8,8 @@ Official Helm v3 Chart for deploying **FDBase** (FDBase Reference Implementation
 - Helm 3.12+
 - External PostgreSQL 17 + `pgvector` (>= 0.8) database (recommended: **Pigsty PG17 HA**, **CloudNativePG**, or managed PG17 with `vector` extension)
 - For multi-replica HA (`ha.enabled=true`): a `ReadWriteMany` StorageClass (NFS / CephFS / EFS) or shared object/filesystem backend
-- **Dual-UID PVC ownership note**: Pod-level `fsGroup: 10001` is intentionally omitted so control-plane GID `10001` never leaks into the unprivileged UID `10002` `agent-supervisor` sidecar. Ensure dynamically provisioned or pre-provisioned PVCs mounted at `/data` are writable by UID `10001` (for example via StorageClass mount options or pre-provisioned PV ownership) so `init-dirs` can initialize directory modes cleanly.
+- **Dual-UID PVC ownership note**: Pod-level `fsGroup: 10001` is intentionally omitted so control-plane GID `10001` never leaks into the unprivileged UID `10002` `agent-supervisor` sidecar. By default (`initDirs.fixOwnership: true`), the short-lived `init-dirs` initContainer runs with minimal capabilities (`drop: ALL`, `add: [CHOWN, FOWNER, DAC_OVERRIDE]`) to initialize standard `root:root 0755` CSI PVCs with exact `10001:10001` / `10001:10002` Dual-UID ownership before main containers start. On clusters enforcing Kubernetes Pod Security Standards `restricted`, set `initDirs.fixOwnership=false` and ensure PVCs are pre-owned/mounted writable by UID `10001`.
+- **GitOps (ArgoCD / Flux) RustFS Secret**: ArgoCD and Flux render charts via `helm template` where Helm `lookup` is disabled. Always pre-create a Secret (e.g. via ExternalSecrets / SealedSecrets) and set `storage.rustfs.existingSecret=<secret-name>` together with `storage.rustfs.gitopsMode=true` to prevent `randAlphaNum` secret drift across syncs.
 
 ## Quick Start (Standalone)
 
@@ -86,10 +87,16 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | `upgradeHook.enabled` | Run `helm.sh/hook: pre-upgrade` Job (`fdbased --migrate-only` over Direct DSN) | `true` |
 | `pdb.enabled` | Force PodDisruptionBudget creation (auto-enabled when `replicaCount > 1` or `ha.enabled`) | `false` |
 | `lifecycle.preStopSleepSeconds` | Pre-stop drain delay (seconds) before SIGTERM | `5` |
+| `config.profile` | Declarative module profile (`minimal` \| `base` \| `fde` \| `workspace` \| `enterprise`) | `"enterprise"` |
+| `config.patchFile` | Optional YAML patch overlay path (`FDBASE_PATCH_FILE`) | `""` |
+| `config.trustedProxies` | Trusted reverse-proxy CIDRs/IPs (`FDBASE_TRUSTED_PROXIES`) | `""` |
+| `config.requireDualUid` | Enforce Dual-UID isolation (`FDBASE_REQUIRE_DUAL_UID`) | `true` |
+| `initDirs.fixOwnership` | Run `init-dirs` with minimal `CHOWN`/`FOWNER`/`DAC_OVERRIDE` caps for standard `root:root 0755` CSI PVCs (set `false` for PSS `restricted`) | `true` |
 | `config.offlineMode` | Hard air-gapped offline mode (`FDBASE_OFFLINE_MODE`, zero outbound update checks) | `false` |
 | `config.updateChannel` | Release channel (`stable` \| `beta` \| `lts`) | `"stable"` |
 | `config.externalDbBackup` | Acknowledge external PITR backup management (CNPG / Pigsty / RDS) | `false` |
-| `storage.rustfs.existingSecret` | Existing Secret holding `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` (auto-generates random K8s Secret when empty) | `""` |
+| `storage.rustfs.existingSecret` | Existing Secret holding `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` (required for ArgoCD/Flux GitOps) | `""` |
+| `storage.rustfs.gitopsMode` | Fail-closed at render time if `storage.rustfs.existingSecret` is empty (prevents GitOps `randAlphaNum` drift) | `false` |
 | `networkPolicy.enabled` | Enforce egress `NetworkPolicy` blocking cloud IMDS (`169.254.169.254/32`, `fd00:ec2::254/128`) | `true` |
 
 ## Validation

@@ -331,6 +331,9 @@ runcmd:
     FDBASE_DATA_DIR=/var/lib/fdbase
     FDBASE_WEB_DIST_DIR=/usr/share/fdbase/web
     FDBASE_PI_BIN=pi
+    FDBASE_PROFILE=enterprise
+    FDBASE_PATCH_FILE=
+    FDBASE_TRUSTED_PROXIES=
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080
     FDBASE_DATABASE_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
     FDBASE_DATABASE_DIRECT_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
@@ -344,6 +347,7 @@ runcmd:
     FDBASE_AGENT_UID=10002
     FDBASE_AGENT_GID=10002
     FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
+    FDBASE_REQUIRE_DUAL_UID=true
     FDBASE_DEPLOY_MODE=oem
     FDBASE_OFFLINE_MODE=false
     FDBASE_UPDATE_CHECK_ENABLED=true

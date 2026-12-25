@@ -4,36 +4,119 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull Request number to run trusted maintainer-triggered AI audit on (e.g. vetted external fork PR)"
+        required: true
+        type: string
 
 concurrency:
-  group: ai-audit-pr-${{ github.event.pull_request.number }}
+  group: ai-audit-pr-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  checks: read
-  pull-requests: write
-  issues: write
 
 jobs:
-  ai-audit:
-    name: AI Independent Audit
+  ai-audit-internal:
+    name: AI Independent Audit (Trusted PR)
     # Security invariants:
     # 1. Never expose CHERRYBOOK_API_KEY or write-scoped GITHUB_TOKEN to untrusted external fork PRs.
     # 2. Always execute the audit script checked out from the TRUSTED default branch, NEVER PR head code.
     # 3. Fail-closed on GitHub-hosted `ubuntu-latest` running `pi --read-only` (read/grep/find/ls only),
     #    with zero direct one-shot HTTP/SSE fallback, strict env allowlist, and mandatory output secret redaction.
     if: >-
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: write
+      issues: write
     steps:
       - name: Checkout TRUSTED default branch (audit engine + baseline constitution)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
+
+      - name: Resolve PR metadata (pull_request or maintainer workflow_dispatch)
+        id: pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import secrets
+          import subprocess
+          import sys
+
+          event_name = os.environ["EVENT_NAME"]
+          github_repo = os.environ["GITHUB_REPO"]
+          github_output = os.environ["GITHUB_OUTPUT"]
+
+          if event_name == "workflow_dispatch":
+              pr_number = (os.environ.get("INPUT_PR_NUMBER") or "").strip()
+              if not re.fullmatch(r"[0-9]+", pr_number):
+                  print(f"ERROR: invalid pr_number (must match ^[0-9]+$): {pr_number!r}", file=sys.stderr)
+                  sys.exit(1)
+              meta_raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{github_repo}/pulls/{pr_number}"],
+                  text=True,
+              )
+              meta = json.loads(meta_raw)
+              base_sha = str(meta["base"]["sha"]).strip()
+              head_sha = str(meta["head"]["sha"]).strip()
+              pr_title = str(meta.get("title") or "")
+              pr_body = str(meta.get("body") or "")
+          else:
+              pr_number = (os.environ.get("PR_NUMBER") or "").strip()
+              base_sha = (os.environ.get("BASE_SHA") or "").strip()
+              head_sha = (os.environ.get("HEAD_SHA") or "").strip()
+              pr_title = os.environ.get("PR_TITLE") or ""
+              pr_body = os.environ.get("PR_BODY") or ""
+
+          if not re.fullmatch(r"[0-9]+", pr_number):
+              print(f"ERROR: invalid PR number (must match ^[0-9]+$): {pr_number!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+              print(f"ERROR: invalid base_sha (must match ^[0-9a-f]{{40}}$): {base_sha!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+              print(f"ERROR: invalid head_sha (must match ^[0-9a-f]{{40}}$): {head_sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          def write_multiline(fh, key: str, value: str) -> None:
+              delim = f"EOF_{secrets.token_hex(16)}"
+              while delim in value:
+                  delim = f"EOF_{secrets.token_hex(16)}"
+              fh.write(f"{key}<<{delim}\n{value}\n{delim}\n")
+
+          # Write untrusted PR text FIRST with per-run CSPRNG delimiters, then validated
+          # numeric/hex metadata LAST so untrusted PR text can never hijack number/base_sha/head_sha.
+          with open(github_output, "a", encoding="utf-8") as fh:
+              write_multiline(fh, "title", pr_title)
+              write_multiline(fh, "body", pr_body)
+              fh.write(f"number={pr_number}\n")
+              fh.write(f"base_sha={base_sha}\n")
+              fh.write(f"head_sha={head_sha}\n")
+          PY
 
       - name: Setup Node.js 22 & pinned pi --read-only CLI
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -62,11 +145,13 @@ jobs:
 
       - name: Fetch PR base and head commits as read-only git objects (never checked out as trusted code)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=100 origin "${BASE_SHA}" "${HEAD_SHA}"
+          git fetch --no-tags --depth=100 origin "${BASE_SHA}" "pull/${PR_NUMBER}/head"
+          git cat-file -e "${HEAD_SHA}^{commit}"
 
       - name: Run fail-closed independent blind AI audit (pi --read-only harness / CherryBook DeepSeek V4.1 Flash)
         id: audit
@@ -77,12 +162,12 @@ jobs:
           AI_AUDIT_API_MODE: ${{ vars.AI_AUDIT_API_MODE || 'responses' }}
           AI_AUDIT_MAX_ROUNDS: ${{ vars.AI_AUDIT_MAX_ROUNDS || '2' }}
           AI_AUDIT_TIMEOUT_L1: ${{ vars.AI_AUDIT_TIMEOUT_L1 || '540' }}
-          AI_AUDIT_PR_TITLE: ${{ github.event.pull_request.title }}
-          AI_AUDIT_PR_BODY: ${{ github.event.pull_request.body }}
+          AI_AUDIT_PR_TITLE: ${{ steps.pr.outputs.title }}
+          AI_AUDIT_PR_BODY: ${{ steps.pr.outputs.body }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -97,3 +182,127 @@ jobs:
         if: success() && steps.audit.outputs.verdict == 'PASS'
         run: |
           echo "PASS: Independent AI Audit passed with 0 Blockers." >> "${GITHUB_STEP_SUMMARY}"
+
+  ai-audit-fork-readonly:
+    name: AI Independent Audit (External Fork Read-Only Gate)
+    # Security invariants for external fork PRs:
+    # - Strictly `contents: read` only; ZERO repository secrets and ZERO write tokens.
+    # - Runs trusted default-branch static risk classification & governance checks instead of
+    #   silently skipping the required check.
+    # - Fails closed on L1-critical changes until a maintainer vets the diff and triggers the
+    #   full trusted AI audit via `workflow_dispatch (pr_number)`.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout TRUSTED default branch (never PR head code)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: Fetch external fork PR diff as read-only git objects & classify risk tier
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          FORK_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=100 origin "${BASE_SHA}" "pull/${PR_NUMBER}/head"
+          git cat-file -e "${HEAD_SHA}^{commit}"
+
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          pr_number = os.environ["PR_NUMBER"]
+          fork_repo = os.environ["FORK_REPO"]
+
+          spec = importlib.util.spec_from_file_location("ai_audit", Path("scripts/ai-audit.py"))
+          assert spec is not None and spec.loader is not None
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+
+          raw = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
+              text=True,
+          )
+          changed = [line.strip() for line in raw.splitlines() if line.strip()]
+          risk_tier = mod.classify_risk_tier(changed)
+          prioritized = mod.prioritize_files(changed)
+
+          summary_lines = [
+              f"### External Fork PR Read-Only Audit Status (PR #{pr_number})",
+              "",
+              f"- **Source Fork**: `{fork_repo}`",
+              f"- **Classified Risk Tier**: `{risk_tier}`",
+              f"- **Changed Files**: `{len(changed)}`",
+              "- **Secret Isolation**: `CHERRYBOOK_API_KEY` and write-scoped tokens are intentionally withheld on external fork PRs.",
+              "",
+          ]
+          if prioritized:
+              summary_lines.append("#### Prioritized Changed Files (up to 25)")
+              for f in prioritized[:25]:
+                  summary_lines.append(f"- `{f}`")
+              summary_lines.append("")
+
+          if risk_tier == "L1-critical":
+              summary_lines.extend([
+                  "> [!CAUTION]",
+                  "> **BLOCKED (Fail-Closed)**: This external fork PR modifies `L1-critical` security/governance/CI paths.",
+                  f"> A maintainer must inspect the diff and run **Actions -> AI Independent Audit -> Run workflow (`pr_number={pr_number}`)** before merge.",
+              ])
+          else:
+              summary_lines.extend([
+                  "> [!NOTE]",
+                  "> Read-only static risk classification completed (`L2/L3`). Full LLM blind audit requires maintainer dispatch (`workflow_dispatch` with `pr_number`) prior to merge.",
+              ])
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+
+          print("\n".join(summary_lines))
+          if risk_tier == "L1-critical":
+              print(
+                  f"::error::External fork PR #{pr_number} touches L1-critical paths; "
+                  "failing closed until a maintainer vets the diff and triggers workflow_dispatch AI Independent Audit.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+  ai-audit:
+    name: AI Independent Audit
+    needs: [ai-audit-internal, ai-audit-fork-readonly]
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify AI Independent Audit gate outcome (zero silent skip)
+        env:
+          RES_INTERNAL: ${{ needs.ai-audit-internal.result }}
+          RES_FORK: ${{ needs.ai-audit-fork-readonly.result }}
+        run: |
+          set -euo pipefail
+          echo "ai-audit-internal=${RES_INTERNAL} ai-audit-fork-readonly=${RES_FORK}"
+          if [[ "${RES_INTERNAL}" == "success" || "${RES_FORK}" == "success" ]]; then
+            echo "PASS: AI Independent Audit gate satisfied."
+            exit 0
+          fi
+          echo "ERROR: AI Independent Audit did not succeed (internal=${RES_INTERNAL}, fork=${RES_FORK})." >&2
+          exit 1

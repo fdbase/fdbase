@@ -1,5 +1,8 @@
 {{- if and (eq (.Values.storage.backend | default "local") "s3") .Values.storage.rustfs.enabled }}
 {{- if not .Values.storage.rustfs.existingSecret }}
+{{- if .Values.storage.rustfs.gitopsMode }}
+{{- fail "storage.rustfs.existingSecret MUST be set when storage.rustfs.gitopsMode=true (ArgoCD/Flux cannot use Helm lookup and randAlphaNum would rotate credentials on every sync)." }}
+{{- end }}
 {{- $secretName := include "fdbase.rustfsSecretName" . }}
 {{- $existingObj := (lookup "v1" "Secret" .Release.Namespace $secretName) | default dict }}
 {{- $existingData := (get $existingObj "data") | default dict }}
@@ -20,6 +23,8 @@ metadata:
   labels:
     {{- include "fdbase.labels" . | nindent 4 }}
     app.kubernetes.io/component: rustfs
+  annotations:
+    "helm.sh/resource-policy": keep
 type: Opaque
 stringData:
   {{ $accessKeyKey }}: {{ $accessKey | quote }}
@@ -82,6 +87,7 @@ spec:
         {{- include "fdbase.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: rustfs
     spec:
+      automountServiceAccountToken: false
       securityContext:
         seccompProfile:
           type: RuntimeDefault

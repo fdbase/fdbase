@@ -33,6 +33,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - fdbase-internal
 
   # Default S3-Compatible Object Storage: Apache-2.0 RustFS (ADR-0001)
   # Replace with any AWS S3 / Cloudflare R2 / OSS / COS endpoint via FDBASE_S3_* or set FDBASE_STORAGE_BACKEND=local.
@@ -60,6 +62,8 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    networks:
+      - fdbase-internal
 
   fdbase:
     build:
@@ -84,7 +88,10 @@ services:
       FDBASE_DATA_DIR: /data
       FDBASE_WEB_DIST_DIR: /app/web/dist
       FDBASE_PI_BIN: pi
+      FDBASE_PROFILE: ${FDBASE_PROFILE:-enterprise}
+      FDBASE_PATCH_FILE: ${FDBASE_PATCH_FILE:-}
       FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
+      FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
       FDBASE_GATEWAY_URL: http://127.0.0.1:8080
       FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-}
@@ -104,6 +111,7 @@ services:
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
       FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
@@ -133,6 +141,10 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+      - fdbase-agent
 
   fdbase-agent-supervisor:
     build:
@@ -145,8 +157,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
     init: true
-    network_mode: "service:fdbase"
+    # Isolated on `fdbase-agent` (internal: true): only reaches control-plane gateway fdbase:8080,
+    # never joins `fdbase-internal` (no direct PG17 / RustFS / Refinery access).
     depends_on:
       fdbase:
         condition: service_healthy
@@ -158,11 +175,14 @@ services:
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
+      FDBASE_GATEWAY_URL: http://fdbase:8080
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
     volumes:
       - ./data/fdbase:/data
+    networks:
+      - fdbase-agent
     healthcheck:
       test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
       interval: 15s
@@ -188,6 +208,8 @@ services:
     environment:
       FDBASE_SERVER_URL: ${FDBASE_CHANNEL_SERVER_URL:-http://fdbase:8080}
       FDBASE_PLUGIN_TOKEN: ${FDBASE_CHANNEL_PLUGIN_TOKEN:-}
+    networks:
+      - fdbase-edge
 
   # Optional Profile: --profile refinery
   # Default: Kreuzberg (MIT, standard HTTP /extract & /health on port 8000).
@@ -217,6 +239,8 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    networks:
+      - fdbase-internal
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -232,3 +256,14 @@ services:
       - ./deploy/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    networks:
+      - fdbase-internal
+
+networks:
+  fdbase-internal:
+    driver: bridge
+  fdbase-edge:
+    driver: bridge
+  fdbase-agent:
+    driver: bridge
+    internal: true

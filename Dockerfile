@@ -75,7 +75,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         tini \
-        gosu \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
@@ -113,10 +112,14 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
     FDBASE_WEB_DIST_DIR=/app/web/dist \
+    FDBASE_PROFILE=enterprise \
+    FDBASE_PATCH_FILE="" \
+    FDBASE_TRUSTED_PROXIES="" \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
     FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false \
     FDBASE_AGENT_UID=${FDBASE_AGENT_UID} \
     FDBASE_AGENT_GID=${FDBASE_AGENT_GID} \
+    FDBASE_REQUIRE_DUAL_UID=true \
     FDBASE_DEPLOY_MODE=docker \
     FDBASE_OFFLINE_MODE=false \
     FDBASE_UPDATE_CHECK_ENABLED=true \
@@ -152,7 +155,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         tini \
-        gosu \
         git \
         ripgrep \
         jq \
@@ -196,10 +198,14 @@ ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
     FDBASE_WEB_DIST_DIR=/app/web/dist \
     FDBASE_PI_BIN=pi \
+    FDBASE_PROFILE=enterprise \
+    FDBASE_PATCH_FILE="" \
+    FDBASE_TRUSTED_PROXIES="" \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
     FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false \
     FDBASE_AGENT_UID=${FDBASE_AGENT_UID} \
     FDBASE_AGENT_GID=${FDBASE_AGENT_GID} \
+    FDBASE_REQUIRE_DUAL_UID=true \
     FDBASE_DEPLOY_MODE=docker \
     FDBASE_OFFLINE_MODE=false \
     FDBASE_UPDATE_CHECK_ENABLED=true \

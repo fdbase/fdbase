@@ -552,6 +552,7 @@ stage_release() {
       printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && curl -fsSL %s -o /tmp/SHA256SUMS.sig\n' "$sums_url" "$sums_sig_url"
       printf '[dry-run] verify Ed25519 Root->KeyCert->Release signature on SHA256SUMS.sig, then verify sha256 of %s\n' "$tarball"
       printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance %s/\n' "$tarball" "$rel_bin"
+      printf '[dry-run] install -m 0755 install.sh %s/install.sh (plus systemd unit templates -> %s/systemd/)\n' "$release_dir" "$release_dir"
       printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$rel_web"
     else
       local tmpdir
@@ -576,6 +577,13 @@ stage_release() {
           install -m 0755 "${tmpdir}/${opt_bin}" "${rel_bin}/${opt_bin}"
         fi
       done
+      if [[ -f "${tmpdir}/install.sh" ]]; then
+        install -m 0755 "${tmpdir}/install.sh" "${release_dir}/install.sh"
+      fi
+      if [[ -d "${tmpdir}/systemd" ]]; then
+        mkdir -p "${release_dir}/systemd"
+        cp -a "${tmpdir}/systemd/." "${release_dir}/systemd/"
+      fi
       if [[ -z "$WEB_DIST_SRC" && -d "${tmpdir}/web/dist" ]]; then
         log "Installing bundled Web OS assets -> ${rel_web}"
         rm -rf "$rel_web"
@@ -590,6 +598,29 @@ stage_release() {
     run_cmd rm -rf "$rel_web"
     run_cmd mkdir -p "$rel_web"
     run_cmd cp -a "${WEB_DIST_SRC}/." "${rel_web}/"
+  fi
+
+  # Guarantee /opt/fdbase/releases/<ver>/install.sh (and systemd templates) are always staged
+  # so /opt/fdbase/current/install.sh upgrade works reliably across fresh, local, and upgrade paths.
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] ensure %s/install.sh is staged (mode 0755)\n' "$release_dir"
+  else
+    if [[ ! -x "${release_dir}/install.sh" && -f "${BASH_SOURCE[0]}" ]]; then
+      install -m 0755 "${BASH_SOURCE[0]}" "${release_dir}/install.sh"
+    fi
+    if [[ ! -d "${release_dir}/systemd" ]]; then
+      for cand_dir in "${SCRIPT_DIR}/systemd" "${SCRIPT_DIR}"; do
+        if [[ -f "${cand_dir}/fdbased.service" && -f "${cand_dir}/fdbase-agent-supervisor.service" ]]; then
+          mkdir -p "${release_dir}/systemd"
+          for asset in fdbased.service fdbase-agent-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
+            if [[ -f "${cand_dir}/${asset}" ]]; then
+              install -m 0644 "${cand_dir}/${asset}" "${release_dir}/systemd/${asset}"
+            fi
+          done
+          break
+        fi
+      done
+    fi
   fi
 
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -753,17 +784,30 @@ prepare_directories_and_master_key() {
 }
 
 install_config_and_units() {
-  local env_template="${SCRIPT_DIR}/pigsty-pg17.env.example"
-  local env_target="${CONFIG_DIR}/fdbase.env"
-  local unit_src="${SCRIPT_DIR}/fdbased.service"
-  local unit_dst="${SYSTEMD_DIR}/fdbased.service"
-  local supervisor_unit_src="${SCRIPT_DIR}/fdbase-agent-supervisor.service"
-  local supervisor_unit_dst="${SYSTEMD_DIR}/fdbase-agent-supervisor.service"
-  local updater_sock_src="${SCRIPT_DIR}/fdbase-updater.socket"
-  local updater_svc_src="${SCRIPT_DIR}/fdbase-updater.service"
+  local unit_dir=""
+  for cand_dir in "${RELEASE_ROOT}/releases/${VERSION}/systemd" "${SCRIPT_DIR}/systemd" "${SCRIPT_DIR}"; do
+    if [[ -f "${cand_dir}/fdbased.service" && -f "${cand_dir}/fdbase-agent-supervisor.service" ]]; then
+      unit_dir="$cand_dir"
+      break
+    fi
+  done
 
-  [[ -f "$unit_src" ]] || die "Missing systemd unit file: ${unit_src}"
-  [[ -f "$supervisor_unit_src" ]] || die "Missing systemd unit file: ${supervisor_unit_src}"
+  if [[ -z "$unit_dir" ]]; then
+    if [[ "$ACTION" == "upgrade" && -f "${SYSTEMD_DIR}/fdbased.service" && -f "${SYSTEMD_DIR}/fdbase-agent-supervisor.service" ]]; then
+      warn "No bundled systemd unit templates found; preserving existing units in ${SYSTEMD_DIR}."
+      return 0
+    fi
+    die "Missing systemd unit files (fdbased.service / fdbase-agent-supervisor.service) in ${RELEASE_ROOT}/releases/${VERSION}/systemd or ${SCRIPT_DIR}"
+  fi
+
+  local env_template="${unit_dir}/pigsty-pg17.env.example"
+  local env_target="${CONFIG_DIR}/fdbase.env"
+  local unit_src="${unit_dir}/fdbased.service"
+  local unit_dst="${SYSTEMD_DIR}/fdbased.service"
+  local supervisor_unit_src="${unit_dir}/fdbase-agent-supervisor.service"
+  local supervisor_unit_dst="${SYSTEMD_DIR}/fdbase-agent-supervisor.service"
+  local updater_sock_src="${unit_dir}/fdbase-updater.socket"
+  local updater_svc_src="${unit_dir}/fdbase-updater.service"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] install -m 0600 -o %s -g %s %s %s (if absent)\n' \

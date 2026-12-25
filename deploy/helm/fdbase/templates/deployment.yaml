@@ -47,7 +47,23 @@ spec:
       initContainers:
         - name: init-dirs
           securityContext:
+            {{- if .Values.initDirs.securityContext }}
+            {{- toYaml .Values.initDirs.securityContext | nindent 12 }}
+            {{- else if .Values.initDirs.fixOwnership }}
+            allowPrivilegeEscalation: false
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+                - FOWNER
+                - DAC_OVERRIDE
+            {{- else }}
             {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- end }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
@@ -55,9 +71,54 @@ spec:
             - -ec
             - |
               DATA_DIR={{ .Values.config.dataDir | quote }}
+              FDBASED_UID={{ .Values.securityContext.runAsUser | default 10001 | quote }}
+              FDBASED_GID={{ .Values.securityContext.runAsGroup | default 10001 | quote }}
               AGENT_GID={{ .Values.config.agentGid | quote }}
               /usr/local/bin/fdbased --init-dirs --data-dir "$DATA_DIR"
               mkdir -p "$DATA_DIR/cache/updates"
+              if [ "$(id -u)" = "0" ]; then
+                chown "${FDBASED_UID}:${FDBASED_GID}" \
+                  "$DATA_DIR" \
+                  "$DATA_DIR/backups" \
+                  "$DATA_DIR/blobs" \
+                  "$DATA_DIR/meetings" \
+                  "$DATA_DIR/agents" \
+                  "$DATA_DIR/refinery" \
+                  "$DATA_DIR/refinery/.cache" \
+                  "$DATA_DIR/cache" \
+                  "$DATA_DIR/cache/assets" \
+                  "$DATA_DIR/cache/blobs" \
+                  "$DATA_DIR/cache/updates" \
+                  "$DATA_DIR/git" \
+                  "$DATA_DIR/runtime/git" \
+                  "$DATA_DIR/runtime/pids" \
+                  "$DATA_DIR/brand" \
+                  "$DATA_DIR/apps"
+                chmod 0751 "$DATA_DIR"
+                if [ -f "$DATA_DIR/.master.key" ]; then
+                  chown "${FDBASED_UID}:${FDBASED_GID}" "$DATA_DIR/.master.key"
+                  chmod 0600 "$DATA_DIR/.master.key"
+                fi
+                chown "${FDBASED_UID}:${AGENT_GID}" \
+                  "$DATA_DIR/spaces" \
+                  "$DATA_DIR/sessions" \
+                  "$DATA_DIR/runtime" \
+                  "$DATA_DIR/runtime/sessions" \
+                  "$DATA_DIR/runtime/supervisor" \
+                  "$DATA_DIR/runtime/tokens" \
+                  "$DATA_DIR/shared-cache" \
+                  "$DATA_DIR/skills"
+              else
+                chgrp "$AGENT_GID" \
+                  "$DATA_DIR/spaces" \
+                  "$DATA_DIR/sessions" \
+                  "$DATA_DIR/runtime" \
+                  "$DATA_DIR/runtime/sessions" \
+                  "$DATA_DIR/runtime/supervisor" \
+                  "$DATA_DIR/runtime/tokens" \
+                  "$DATA_DIR/shared-cache" \
+                  "$DATA_DIR/skills"
+              fi
               chmod 0700 \
                 "$DATA_DIR/backups" \
                 "$DATA_DIR/blobs" \
@@ -79,15 +140,6 @@ spec:
                 "$DATA_DIR/skills" \
                 "$DATA_DIR/brand" \
                 "$DATA_DIR/apps"
-              chgrp "$AGENT_GID" \
-                "$DATA_DIR/spaces" \
-                "$DATA_DIR/sessions" \
-                "$DATA_DIR/runtime" \
-                "$DATA_DIR/runtime/sessions" \
-                "$DATA_DIR/runtime/supervisor" \
-                "$DATA_DIR/runtime/tokens" \
-                "$DATA_DIR/shared-cache" \
-                "$DATA_DIR/skills"
               chmod 0770 \
                 "$DATA_DIR/spaces" \
                 "$DATA_DIR/sessions" \
@@ -95,7 +147,11 @@ spec:
                 "$DATA_DIR/runtime/supervisor"
               {{- if .Values.agentSupervisor.enabled }}
               mkdir -p /run/fdbase-agent/supervisor
-              chgrp "$AGENT_GID" /run/fdbase-agent/supervisor
+              if [ "$(id -u)" = "0" ]; then
+                chown "${FDBASED_UID}:${AGENT_GID}" /run/fdbase-agent /run/fdbase-agent/supervisor
+              else
+                chgrp "$AGENT_GID" /run/fdbase-agent/supervisor
+              fi
               chmod 0770 /run/fdbase-agent/supervisor
               {{- end }}
           env:

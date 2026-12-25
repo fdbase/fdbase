@@ -9,11 +9,19 @@ data:
   FDBASE_DATA_DIR: {{ .Values.config.dataDir | quote }}
   FDBASE_WEB_DIST_DIR: {{ .Values.config.webDistDir | quote }}
   FDBASE_PI_BIN: {{ .Values.config.piBin | quote }}
+  FDBASE_PROFILE: {{ .Values.config.profile | default "enterprise" | quote }}
+  {{- if .Values.config.patchFile }}
+  FDBASE_PATCH_FILE: {{ .Values.config.patchFile | quote }}
+  {{- end }}
   FDBASE_PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
+  {{- if .Values.config.trustedProxies }}
+  FDBASE_TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
+  {{- end }}
   FDBASE_GATEWAY_URL: {{ printf "http://127.0.0.1:%v" .Values.config.port | quote }}
   FDBASE_HOST_MEMORY_LIMIT_MB: {{ .Values.config.hostMemoryLimitMB | quote }}
   FDBASE_AGENT_UID: {{ .Values.config.agentUid | quote }}
   FDBASE_AGENT_GID: {{ .Values.config.agentGid | quote }}
+  FDBASE_REQUIRE_DUAL_UID: {{ if hasKey .Values.config "requireDualUid" }}{{ .Values.config.requireDualUid | quote }}{{ else }}"true"{{ end }}
   {{- if .Values.agentSupervisor.enabled }}
   FDBASE_AGENT_SUPERVISOR_SOCKET: {{ .Values.agentSupervisor.socketPath | default "/run/fdbase-agent/supervisor/agent-supervisor.sock" | quote }}
   {{- end }}

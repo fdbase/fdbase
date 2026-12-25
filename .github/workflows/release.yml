@@ -26,12 +26,14 @@ on:
         required: true
         default: true
         type: boolean
+      allow_skip_r2:
+        description: "Explicitly allow skipping Cloudflare R2 publish when R2 secrets are unset (default false: fail-closed)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -116,23 +118,123 @@ jobs:
           echo "Resolved release: owner=${OWNER} version=${VERSION} tag=v${VERSION} channel=${CHANNEL} prerelease=${IS_PRE} publish=${PUBLISH} commit=${GIT_SHA} build_time=${BUILD_TIME}"
 
   gate:
-    name: Deploy Manifest & Version Sync Gate
+    name: Release Quality Gate (Docs, Deploy, Go, ExtSDK, Plugins, Web & SDK)
     needs: [prepare]
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fdbase
+          POSTGRES_PASSWORD: fdbase_ci_password
+          POSTGRES_DB: fdbase
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U fdbase -d fdbase"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.sum
+            server/pkg/extsdk/go.sum
+            plugins/go.sum
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.4
 
-      - name: Run deploy manifest sync & full verify-deploy gate
-        run: make verify-deploy
+      - name: Docs & deploy manifest verification gate
+        run: |
+          set -euo pipefail
+          make check-docs
+          make verify-deploy
+
+      - name: Tune in-memory PG17 & enable pgvector
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          fi
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
+
+      - name: Go server, ExtSDK & plugins build + test gate
+        run: |
+          set -euo pipefail
+          (cd server/pkg/extsdk && go vet ./... && go test -race -count=1 ./...)
+          (cd server && go vet ./... && go test -count=1 ./...)
+          if [[ -f plugins/go.mod ]]; then
+            (cd plugins && go vet ./... && go test -race -count=1 ./...)
+          fi
+
+      - name: Web OS check, unit tests & production build gate
+        working-directory: web
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2048"
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm test
+          pnpm exec vite build
+
+      - name: TypeScript & Python SDK test gate
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.sdk-tsc"
+          printf '{"private":true}\n' > "${HOME}/.sdk-tsc/package.json"
+          (cd "${HOME}/.sdk-tsc" && npm install --no-audit --no-fund --ignore-scripts typescript@5.9.3 @types/node@22.15.3)
+          "${HOME}/.sdk-tsc/node_modules/.bin/tsc" \
+            --noEmit \
+            --target ES2022 \
+            --module NodeNext \
+            --moduleResolution NodeNext \
+            --strict \
+            --allowImportingTsExtensions \
+            --skipLibCheck \
+            --types node \
+            --typeRoots "${HOME}/.sdk-tsc/node_modules/@types" \
+            sdk/ts/src/index.ts sdk/ts/test/*.test.ts
+          (cd sdk/ts && node --test test/*.test.ts)
+          (cd sdk/python && python3 -m unittest discover -s tests -v)
 
   docker:
     name: Build, Push & Sign Multi-Arch GHCR Images (Full + Slim)
     needs: [prepare, gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     outputs:
       full_digest: ${{ steps.build-full.outputs.digest }}
       slim_digest: ${{ steps.build-slim.outputs.digest }}
@@ -261,6 +363,11 @@ jobs:
     name: Package, Push & Sign OCI Helm Chart
     needs: [prepare, gate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     outputs:
       helm_digest: ${{ steps.push-helm.outputs.digest }}
     steps:
@@ -334,6 +441,10 @@ jobs:
     name: Build Linux Tarballs, .fdbpkg Offline Bundles & Publish GitHub Release
     needs: [prepare, gate, docker, helm-chart]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -390,11 +501,17 @@ jobs:
               chmod 0755 "${STAGE_DIR}/fdbase-updater"
             fi
 
-            mkdir -p "${STAGE_DIR}/web"
+            mkdir -p "${STAGE_DIR}/web" "${STAGE_DIR}/systemd"
             cp -a web/dist "${STAGE_DIR}/web/dist"
+            install -m 0755 deploy/systemd/install.sh "${STAGE_DIR}/install.sh"
+            for unit_file in fdbased.service fdbase-agent-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
+              if [[ -f "deploy/systemd/${unit_file}" ]]; then
+                install -m 0644 "deploy/systemd/${unit_file}" "${STAGE_DIR}/systemd/${unit_file}"
+              fi
+            done
             printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
 
-            TAR_ITEMS=(fdbased fdbase fdbase-conformance web/dist VERSION)
+            TAR_ITEMS=(fdbased fdbase fdbase-conformance install.sh systemd web/dist VERSION)
             if [[ -f "${STAGE_DIR}/fdbase-updater" ]]; then
               TAR_ITEMS+=(fdbase-updater)
             fi
@@ -509,6 +626,8 @@ jobs:
     name: Generate, Sign & Atomically Publish Release Manifest
     needs: [prepare, docker, helm-chart, release-binaries]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     concurrency:
       group: release-manifest-control-plane
       cancel-in-progress: false
@@ -627,10 +746,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Atomic publish to Cloudflare R2 (artifacts first, manifest last) & purge CDN
+      - name: Atomic publish to Cloudflare R2 (artifacts first, signature before manifest) & purge CDN
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          ALLOW_SKIP_R2: ${{ inputs.allow_skip_r2 || vars.ALLOW_SKIP_R2_PUBLISH || 'false' }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
           CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
@@ -641,6 +761,13 @@ jobs:
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
         run: |
           set -euo pipefail
+          # Pre-upload consistency check: both manifest.json and manifest.json.sig must exist and verify.
+          test -s dist/manifest/manifest.json
+          test -s dist/manifest/manifest.json.sig
+          node scripts/build-release-manifest.mjs verify \
+            --manifest dist/manifest/manifest.json \
+            --sig dist/manifest/manifest.json.sig
+
           if [[ -n "${AWS_ACCESS_KEY_ID}" && -n "${AWS_SECRET_ACCESS_KEY}" && -n "${CF_R2_ENDPOINT}" ]]; then
             # Step 1: Upload immutable versioned release binaries FIRST so manifest never points to 404s.
             aws s3 cp dist/release/ "s3://${CF_R2_BUCKET}/v${VERSION}/" \
@@ -648,8 +775,8 @@ jobs:
               --endpoint-url "${CF_R2_ENDPOINT}" \
               --cache-control "public, max-age=31536000, immutable"
 
-            # Step 2: Atomically overwrite mutable control-plane files LAST.
-            for f in atom.xml security-atom.xml manifest.json manifest.json.sig; do
+            # Step 2: Upload feeds & detached signature BEFORE manifest.json so manifest never outruns its sig.
+            for f in atom.xml security-atom.xml manifest.json.sig manifest.json; do
               if [[ -f "dist/manifest/${f}" ]]; then
                 aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
                   --endpoint-url "${CF_R2_ENDPOINT}" \
@@ -667,8 +794,8 @@ jobs:
                 --remote
             done
 
-            # Step 2: Atomically overwrite mutable control-plane files LAST.
-            for f in atom.xml security-atom.xml manifest.json manifest.json.sig; do
+            # Step 2: Upload feeds & detached signature BEFORE manifest.json so manifest never outruns its sig.
+            for f in atom.xml security-atom.xml manifest.json.sig manifest.json; do
               if [[ -f "dist/manifest/${f}" ]]; then
                 CT="application/octet-stream"
                 case "${f}" in
@@ -682,9 +809,12 @@ jobs:
                   --remote
               fi
             done
-          else
-            echo "::notice::Cloudflare R2 credentials not configured; skipping R2 publish (GitHub release-manifest mirror will still run)."
+          elif [[ "${ALLOW_SKIP_R2}" == "true" ]]; then
+            echo "::warning::ALLOW_SKIP_R2=true: Cloudflare R2 credentials not configured; explicitly skipping R2 publish (GitHub release-manifest mirror will still run)."
             exit 0
+          else
+            echo "ERROR: Cloudflare R2 credentials are not configured while publish_release=true (fail-closed to prevent R2 vs GitHub release-manifest seq divergence). Configure CF_R2_* or CLOUDFLARE_* secrets, or explicitly set ALLOW_SKIP_R2_PUBLISH=true / allow_skip_r2=true." >&2
+            exit 1
           fi
 
           # Step 3: Best-effort purge Cloudflare edge cache for mutable control-plane paths.
@@ -707,8 +837,8 @@ jobs:
           name: FDBase Release Control Plane Manifest
           body: "Automated static fallback mirror for https://fdbase.com/releases/manifest.json (v${{ needs.prepare.outputs.version }})."
           files: |
-            dist/manifest/manifest.json
             dist/manifest/manifest.json.sig
+            dist/manifest/manifest.json
             dist/manifest/atom.xml
             dist/manifest/security-atom.xml
 
@@ -717,6 +847,9 @@ jobs:
     needs: [prepare, docker, helm-chart, publish-manifest]
     if: ${{ needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

@@ -126,6 +126,17 @@ case "${SUBCMD}" in
     echo "    Migration Risk  : ${MIGRATION_RISK}"
     echo "    Dry Run         : ${DRY_RUN}"
 
+    if [[ "${DRY_RUN}" != "true" && "${CREATE_TAG}" == "true" ]]; then
+      if [[ "${ALLOW_DIRTY}" == "true" ]]; then
+        echo "ERROR: --allow-dirty cannot be combined with --tag/--push (release tags must point to a clean committed tree)." >&2
+        exit 1
+      fi
+      if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+        echo "ERROR: Git tag v${VERSION} already exists locally." >&2
+        exit 1
+      fi
+    fi
+
     if [[ "${DRY_RUN}" != "true" && "${ALLOW_DIRTY}" != "true" ]]; then
       if [[ -n "$(git status --porcelain)" ]]; then
         echo "ERROR: working tree is not clean. Commit/stash changes or pass --allow-dirty / --dry-run." >&2
@@ -177,20 +188,49 @@ case "${SUBCMD}" in
     fi
 
     if [[ "${CREATE_TAG}" == "true" ]]; then
-      echo "==> Creating annotated Git tag v${VERSION}..."
+      RELEASE_FILES=(
+        VERSION
+        deploy/compose/docker-compose.prod.yml
+        deploy/compose/.env.prod.example
+        deploy/stores/1panel/docker-compose.yml
+        deploy/stores/casaos/docker-compose.yml
+        deploy/systemd/install.sh
+        deploy/helm/fdbase/Chart.yaml
+        deploy/oem/cloud-init/user-data.yaml
+        web/package.json
+      )
+      if [[ -n "$(git status --porcelain -- "${RELEASE_FILES[@]}")" ]]; then
+        echo "==> Committing synced release bump files for v${VERSION}..."
+        git add -- "${RELEASE_FILES[@]}"
+        git commit -m "chore(release): bump version to v${VERSION}"
+      fi
+
+      # Fail-closed: refuse to tag if any uncommitted files remain or if HEAD:VERSION != target VERSION.
+      if [[ -n "$(git status --porcelain)" ]]; then
+        echo "ERROR: working tree still has uncommitted changes before tagging v${VERSION}. Commit or clean them first." >&2
+        git status --short >&2
+        exit 1
+      fi
+      HEAD_VERSION="$(git show HEAD:VERSION | tr -d '[:space:]')"
+      if [[ "${HEAD_VERSION}" != "${VERSION}" ]]; then
+        echo "ERROR: committed HEAD:VERSION (${HEAD_VERSION}) does not match target tag v${VERSION} (fail-closed)." >&2
+        exit 1
+      fi
+
+      echo "==> Creating annotated Git tag v${VERSION} on $(git rev-parse --short HEAD)..."
       git tag -a "v${VERSION}" -m "FDBase v${VERSION} (${CHANNEL})"
       if [[ "${PUSH_TAG}" == "true" ]]; then
-        echo "==> Pushing tag v${VERSION} to origin..."
-        git push origin "v${VERSION}"
+        echo "==> Pushing release commit (HEAD) and tag v${VERSION} to origin..."
+        git push origin HEAD "v${VERSION}"
       else
-        echo "Next step: review changes, commit, and run: git push origin v${VERSION}"
+        echo "Next step: review commit $(git rev-parse --short HEAD) and run: git push origin HEAD v${VERSION}"
       fi
     else
       echo "Release files synced to ${VERSION}."
       echo "Next steps:"
       echo "  1. Run full gate: make openapi && make check && make verify-deploy"
-      echo "  2. Commit changes and tag: git tag -a v${VERSION} -m 'FDBase v${VERSION}'"
-      echo "  3. Trigger release pipeline: git push origin v${VERSION}"
+      echo "  2. Commit release bump: git add VERSION deploy/ web/package.json && git commit -m 'chore(release): bump version to v${VERSION}'"
+      echo "  3. Create & push tag: git tag -a v${VERSION} -m 'FDBase v${VERSION}' && git push origin HEAD v${VERSION}"
     fi
     ;;
 

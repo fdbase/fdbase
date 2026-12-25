@@ -916,6 +916,31 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertNotIn("--pr-body", workflow_text)
         self.assertIn("steps.audit.outputs.verdict == 'PASS'", workflow_text)
 
+    def test_workflow_covers_external_fork_prs_in_readonly_zero_secret_mode(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("ai-audit-fork-readonly:", workflow_text)
+        self.assertIn("head.repo.full_name != github.repository", workflow_text)
+        self.assertIn("workflow_dispatch:", workflow_text)
+        # Ensure fork read-only job section never references any repository secrets or write permissions.
+        fork_section = workflow_text.split("ai-audit-fork-readonly:", 1)[1].split("  ai-audit:", 1)[0]
+        self.assertNotIn("secrets.", fork_section)
+        self.assertNotIn("pull-requests: write", fork_section)
+        self.assertNotIn("issues: write", fork_section)
+        self.assertIn("L1-critical", fork_section)
+
+    def test_workflow_prevents_github_output_delimiter_injection_and_validates_pr_refs(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("__FDBASE_PR_TITLE__", workflow_text)
+        self.assertNotIn("__FDBASE_PR_BODY__", workflow_text)
+        self.assertIn("secrets.token_hex(16)", workflow_text)
+        self.assertIn('r"[0-9]+"', workflow_text)
+        self.assertIn('r"[0-9a-f]{40}"', workflow_text)
+        # Ensure untrusted title/body are written before validated number/base_sha/head_sha.
+        self.assertLess(
+            workflow_text.index('write_multiline(fh, "body", pr_body)'),
+            workflow_text.index('fh.write(f"head_sha={head_sha}\\n")'),
+        )
+
     def test_fail_closed_pi_binary_and_models_config(self) -> None:
         with self.assertRaises(RuntimeError):
             ai_audit.resolve_pi_binary("/nonexistent/path/to/pi")
