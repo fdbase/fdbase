@@ -17,16 +17,26 @@
 #     independently from https://github.com/fdbase/plugins (enable via `docker compose --profile channels`).
 # ==============================================================================
 
-# 1. Build React 19 Web OS assets (platform-independent static bundle; native BUILDPLATFORM)
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
-ARG SKIP_TYPECHECK=false
+# 1. Shared React 19 Web OS source & dependency staging layer (BuildKit skips unreachable slim/full stages)
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder-base
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml* ./
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --prefer-offline
 COPY web/ ./
-RUN if [ "${SKIP_TYPECHECK}" = "true" ]; then pnpm exec vite build; else pnpm build; fi
+
+# 1a. Slim Web OS assets (prunes workspace-suite chunks via VITE_FDBASE_PROFILE=fde; only built for --target runtime-slim)
+FROM web-builder-base AS web-builder-slim
+ARG SKIP_TYPECHECK=false
+ARG VITE_FDBASE_PROFILE=fde
+RUN if [ "${SKIP_TYPECHECK}" = "true" ]; then VITE_FDBASE_PROFILE="${VITE_FDBASE_PROFILE}" pnpm exec vite build; else VITE_FDBASE_PROFILE="${VITE_FDBASE_PROFILE}" pnpm build; fi
+
+# 1b. Full Web OS assets (only built for --target runtime-full / default)
+FROM web-builder-base AS web-builder
+ARG SKIP_TYPECHECK=false
+ARG VITE_FDBASE_PROFILE=""
+RUN if [ "${SKIP_TYPECHECK}" = "true" ]; then VITE_FDBASE_PROFILE="${VITE_FDBASE_PROFILE}" pnpm exec vite build; else VITE_FDBASE_PROFILE="${VITE_FDBASE_PROFILE}" pnpm build; fi
 
 # 2. Shared Go module & source staging layer (BuildKit skips unreachable slim/full stages)
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder-base
@@ -121,7 +131,7 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
 WORKDIR /app
 COPY --chmod=0755 --from=go-builder-slim /out/fdbased-slim /usr/local/bin/fdbased
 COPY --chmod=0755 --from=go-builder-slim /out/fdbase /usr/local/bin/fdbase
-COPY --from=web-builder /app/web/dist /app/web/dist
+COPY --from=web-builder-slim /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 # Note: /data/cache/updates and /data/trusted-esm are strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).

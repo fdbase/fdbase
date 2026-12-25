@@ -645,7 +645,7 @@ func TestV2EdgeCasesPrincipalToolSpecUISlotAndPatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default ResolveEffectivePlugins failed: %v", err)
 	}
-	if len(defaultPlugins) != 8 {
-		t.Fatalf("expected 8 default workspace plugins, got %v", defaultPlugins)
+	if len(defaultPlugins) != 9 {
+		t.Fatalf("expected 9 default fde plugins, got %v", defaultPlugins)
 	}
 }
