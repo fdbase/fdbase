@@ -17,7 +17,6 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCard, ToneCardContent } from "@/components/ui/card";
-import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneDrawer } from "@/components/ui/drawer";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
@@ -25,14 +24,12 @@ import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { formatHumanError } from "@/lib/human-error";
 import { formatMsToTimecode } from "@/lib/human-format";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
-import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { SpaceSummary } from "@/types";
 
 interface MobileCaptureSheetProps {
@@ -43,7 +40,6 @@ interface MobileCaptureSheetProps {
   onSelectSpace: (slug: string) => void;
   onOpenVault: (spaceSlug: string) => void;
   onOpenHub: (spaceSlug: string) => void;
-  onOpenMeeting?: (spaceSlug: string, meetingId: string) => void;
 }
 
 type SecurityTier = "https" | "tsnet" | "http";
@@ -85,12 +81,6 @@ function buildUploadRelPath(fileName: string): string {
   return `uploads/${stamp}-${safeName}`;
 }
 
-function buildCaptureMeetingTitle(): string {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `Voice Meeting ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-}
-
 export function MobileCaptureSheet({
   open,
   onClose,
@@ -99,11 +89,8 @@ export function MobileCaptureSheet({
   onSelectSpace,
   onOpenVault,
   onOpenHub,
-  onOpenMeeting,
 }: MobileCaptureSheetProps) {
   const { toneLocale, t } = useI18n();
-  const { isExtensionEnabled } = useShellCapabilities();
-  const meetingsEnabled = isExtensionEnabled("mod-meetings", ["ext-meetings", "meetings"]);
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -124,12 +111,8 @@ export function MobileCaptureSheet({
     file: File | Blob;
     fileName: string;
     mimeType: string;
-    asMeeting: boolean;
   } | null>(null);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
-  const [lastCreatedMeetingId, setLastCreatedMeetingId] = useState<string | null>(null);
-  const [createAsMeeting, setCreateAsMeeting] = useState(true);
-  const effectiveCreateAsMeeting = meetingsEnabled && createAsMeeting;
   const [recording, setRecording] = useState(false);
   const [paused, setPaused] = useState(false);
   const [recordMs, setRecordMs] = useState(0);
@@ -165,7 +148,7 @@ export function MobileCaptureSheet({
   // Anti-accidental close protection while recording
   useEffect(() => {
     if (!recording) return;
-    const msg = t("meetings.ext.recorderUnloadGuard");
+    const msg = t("capture.ext.recorderUnloadGuard");
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = msg;
@@ -221,39 +204,6 @@ export function MobileCaptureSheet({
     }
   }
 
-  async function uploadAudioAsMeeting(file: File | Blob, fileName: string, mimeType: string) {
-    setError(null);
-    setCanRetryUpload(false);
-    lastFailedUploadRef.current = null;
-    setUploadPercent(45);
-    setUploadingLabel(t("capture.uploading", { name: fileName, percent: 45 }));
-    try {
-      const created = await api.transcribeMeetingAudio(activeSpaceSlug, {
-        title: buildCaptureMeetingTitle(),
-        file,
-        filename: fileName,
-        mime_type: mimeType || "audio/webm",
-        source: "audio_ingest",
-        consent_ack: true,
-        retention_policy: "keep",
-        auto_enhance: true,
-        async: true,
-      });
-      setUploadPercent(100);
-      setLastCreatedMeetingId(created.id);
-      setRecentFiles((prev) => [created.title, ...prev].slice(0, 6));
-      toneToast.success(t("capture.ext.meetingCreatedToast"));
-    } catch (err) {
-      const msg = formatHumanError(err, t, "humanError.unknown").message;
-      lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: true };
-      setCanRetryUpload(true);
-      setError(msg);
-    } finally {
-      setUploadingLabel(null);
-      setUploadPercent(0);
-    }
-  }
-
   async function uploadBlobToSpace(file: File | Blob, fileName: string, mimeType: string) {
     setError(null);
     setCanRetryUpload(false);
@@ -289,7 +239,7 @@ export function MobileCaptureSheet({
       );
     } catch (err) {
       const msg = formatHumanError(err, t, "humanError.unknown").message;
-      lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: false };
+      lastFailedUploadRef.current = { file, fileName, mimeType };
       setCanRetryUpload(true);
       setError(msg);
     } finally {
@@ -301,11 +251,7 @@ export function MobileCaptureSheet({
   function handleRetryLastUpload() {
     const failed = lastFailedUploadRef.current;
     if (!failed || uploadingLabel) return;
-    if (failed.asMeeting) {
-      void uploadAudioAsMeeting(failed.file, failed.fileName, failed.mimeType);
-    } else {
-      void uploadBlobToSpace(failed.file, failed.fileName, failed.mimeType);
-    }
+    void uploadBlobToSpace(failed.file, failed.fileName, failed.mimeType);
   }
 
   async function handleFileInputChange(
@@ -316,11 +262,11 @@ export function MobileCaptureSheet({
     if (!files || files.length === 0) return;
     const list = Array.from(files);
     for (const file of list) {
-      if (isAudio && effectiveCreateAsMeeting) {
-        await uploadAudioAsMeeting(file, file.name || "audio.webm", file.type);
-      } else {
-        await uploadBlobToSpace(file, file.name || "capture.bin", file.type);
-      }
+      await uploadBlobToSpace(
+        file,
+        file.name || (isAudio ? "audio.webm" : "capture.bin"),
+        file.type,
+      );
     }
     if (inputEl) inputEl.value = "";
   }
@@ -362,11 +308,7 @@ export function MobileCaptureSheet({
         chunksRef.current = [];
         recorderRef.current = null;
         if (!discarded && blob.size > 0) {
-          if (effectiveCreateAsMeeting) {
-            void uploadAudioAsMeeting(blob, `voice-meeting.${ext}`, blob.type);
-          } else {
-            void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
-          }
+          void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
         }
       };
 
@@ -448,16 +390,6 @@ export function MobileCaptureSheet({
               </ToneField>
             </div>
           )}
-
-          {meetingsEnabled && (
-            <ToneCheckbox
-              size="sm"
-              checked={createAsMeeting}
-              disabled={recording || Boolean(uploadingLabel)}
-              onCheckedChange={setCreateAsMeeting}
-              label={t("capture.ext.createMeetingToggle")}
-            />
-          )}
         </div>
 
         {error && (
@@ -507,14 +439,7 @@ export function MobileCaptureSheet({
               }
             >
               <div className="space-y-2">
-                {effectiveCreateAsMeeting ? (
-                  <ToneThinkingShimmer
-                    text={uploadingLabel}
-                    className="tone-tabular text-[length:var(--tone-text-xs)]"
-                  />
-                ) : (
-                  <div className="tone-tabular">{uploadingLabel}</div>
-                )}
+                <div className="tone-tabular">{uploadingLabel}</div>
                 <ToneProgress
                   value={uploadPercent}
                   max={100}
@@ -687,7 +612,7 @@ export function MobileCaptureSheet({
           </div>
         )}
 
-        {/* Recent Uploads / Created Meetings */}
+        {/* Recent Uploads */}
         <ToneCollapse open={recentFiles.length > 0} unmountOnExit>
           <div className="space-y-2.5">
             <ToneListGroup variant="inset" title={t("capture.recentUploads")}>
@@ -704,19 +629,6 @@ export function MobileCaptureSheet({
               ))}
             </ToneListGroup>
             <div className="flex flex-wrap gap-2">
-              {lastCreatedMeetingId && onOpenMeeting && (
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    onOpenMeeting(activeSpaceSlug, lastCreatedMeetingId);
-                    onClose();
-                  }}
-                >
-                  <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  {t("capture.ext.openMeeting")}
-                </ToneButton>
-              )}
               <ToneButton
                 variant="secondary"
                 size="sm"
@@ -733,7 +645,7 @@ export function MobileCaptureSheet({
                 {t("capture.openVault")}
               </ToneButton>
               <ToneButton
-                variant={lastCreatedMeetingId && onOpenMeeting ? "secondary" : "primary"}
+                variant="primary"
                 size="sm"
                 onClick={() => {
                   onOpenHub(activeSpaceSlug);

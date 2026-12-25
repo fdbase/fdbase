@@ -13,10 +13,6 @@ import { createElement, lazy } from "react";
 
 import { registerNavigationResolver } from "../lib/navigation.ts";
 import {
-  createWorkspaceShellPlugins,
-  WORKSPACE_SHELL_PLUGIN_IDS,
-} from "./builtin-plugins-workspace.ts";
-import {
   type ShellPluginDefinition,
   type ShellPluginRegistry,
   type ShellSlotEntry,
@@ -76,25 +72,11 @@ const SettingsChannelsTab = lazy(() =>
 );
 
 /**
- * Explicit opt-in compile-time stripping gate (`VITE_FDBASE_STRIP_WORKSPACE=1`).
- * By default (Decision 4 Option A), FDBase ships a single full lazy-loaded Web bundle so all
- * workspace views stay code-split in async chunks (~0 B impact on `dist/assets/index-*.js`)
- * and runtime profiles/modes toggle views dynamically via `ui-manifest`.
- * Only when `VITE_FDBASE_STRIP_WORKSPACE=1|true` is explicitly set does Vite prune the 4
- * workspace lazy view chunks at build time.
+ * ADR-0006 Stage 3B: All 6 office/cloud-drive domains (`hub`, `projects`, `calendar`, `meetings`,
+ * `agent-rooms`, `cloud-assets`) have been physically excised to external `fdbase/workspace-suite`
+ * sidecar plugins. Zero office/workspace modules are compiled into the main repository bundle.
  */
-function readCompileTimeStripWorkspace(): string | undefined {
-  try {
-    return (import.meta.env as Record<string, string | undefined>).VITE_FDBASE_STRIP_WORKSPACE;
-  } catch {
-    return undefined;
-  }
-}
-
-const COMPILE_TIME_STRIP_WORKSPACE = (readCompileTimeStripWorkspace() ?? "").trim().toLowerCase();
-
-export const WORKSPACE_SUITE_COMPILED_IN: boolean =
-  COMPILE_TIME_STRIP_WORKSPACE !== "1" && COMPILE_TIME_STRIP_WORKSPACE !== "true";
+export const WORKSPACE_SUITE_COMPILED_IN: boolean = false;
 
 export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
@@ -107,9 +89,7 @@ export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:settings",
 ] as const;
 
-export const BUILTIN_SHELL_PLUGIN_IDS: ReadonlyArray<string> = WORKSPACE_SUITE_COMPILED_IN
-  ? [...WORKSPACE_SHELL_PLUGIN_IDS, ...CORE_SHELL_PLUGIN_IDS]
-  : [...CORE_SHELL_PLUGIN_IDS];
+export const BUILTIN_SHELL_PLUGIN_IDS: ReadonlyArray<string> = [...CORE_SHELL_PLUGIN_IDS];
 
 function renderSpacesElement(
   args: Pick<
@@ -831,10 +811,7 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
  * Every view uses `React.lazy(...)` so zero feature modules bloat the main entry chunk, and consumes
  * granular Shell Context slices (`useShellAuth`, `useShellSpace`, `useShellNavigation`) via `component`.
  */
-export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> =
-  WORKSPACE_SUITE_COMPILED_IN
-    ? [...createWorkspaceShellPlugins(), ...CORE_SHELL_PLUGINS]
-    : CORE_SHELL_PLUGINS;
+export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = CORE_SHELL_PLUGINS;
 
 /**
  * Registers all first-party shell plugins into `registry` and wires `lib/navigation.ts`

@@ -1802,15 +1802,14 @@ export class ShellPluginRegistry {
         }
         return false;
       }
-      // Excised Stage 3A office-suite nav keys (`hub`, `projects`, `calendar`) are disabled unless
-      // mounted dynamically via ui-manifest by an external sidecar plugin (e.g. workspace-suite).
-      // `meetings` stays enabled when its builtin plugin is mounted, and disabled when pruned
-      // (e.g. VITE_FDBASE_STRIP_WORKSPACE=1 compile-time pruning).
+      // Excised Stage 3A/3B office-suite nav keys (`hub`, `projects`, `calendar`, `meetings`) are
+      // disabled unless mounted dynamically via ui-manifest by an external sidecar plugin
+      // (e.g. workspace-suite).
       if (
         navKey === "hub" ||
         navKey === "projects" ||
         navKey === "calendar" ||
-        (this.hasPlugin("builtin:settings") && navKey === "meetings")
+        navKey === "meetings"
       ) {
         return false;
       }

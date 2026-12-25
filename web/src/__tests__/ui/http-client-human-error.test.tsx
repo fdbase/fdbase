@@ -3,7 +3,6 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { kbApi } from "@/api/kb";
-import { meetingsApi } from "@/api/meetings";
 import { settingsApi } from "@/api/settings";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
@@ -95,15 +94,6 @@ describe("lib/http.ts unified Blob/FormData/Response client (401 revocation + RF
       {
         name: "settingsApi.importOfflineUpdateBundle (FormData)",
         run: () => settingsApi.importOfflineUpdateBundle(dummyFile),
-      },
-      {
-        name: "meetingsApi.transcribeMeetingAudio (FormData)",
-        run: () =>
-          meetingsApi.transcribeMeetingAudio("sales", {
-            title: "Standup",
-            file: dummyFile,
-            consent_ack: true,
-          }),
       },
       {
         name: "kbApi.uploadPart (Response)",

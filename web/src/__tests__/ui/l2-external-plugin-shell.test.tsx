@@ -597,7 +597,8 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe syn
     const registry = new ShellPluginRegistry();
     const disposeBuiltins = registerBuiltinShellPlugins(registry, { connectNavigation: false });
 
-    // Replace builtin calendar component with an observable marker so we can verify builtin vs remote render.
+    // Register synthetic builtin markers for calendar & meetings (both excised in Stage 3A/3B)
+    // so we can verify configurable builtin-first vs remote-first precedence on colliding navKeys.
     const markerScope = registry.createPluginContext("test:builtin-calendar-marker");
     markerScope.registerSlot({
       id: "route.calendar",
@@ -607,6 +608,15 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe syn
       extensionSlug: "mod-calendar",
       extensionAliases: ["ext-calendar", "calendar"],
       renderView: () => <div data-testid="builtin-calendar-view">BUILTIN_CALENDAR</div>,
+    });
+    markerScope.registerSlot({
+      id: "route.meetings",
+      slot: "view.route",
+      navKey: "meetings",
+      order: 50,
+      extensionSlug: "mod-meetings",
+      extensionAliases: ["ext-meetings", "meetings"],
+      renderView: () => <div data-testid="builtin-meetings-view">BUILTIN_MEETINGS</div>,
     });
 
     try {

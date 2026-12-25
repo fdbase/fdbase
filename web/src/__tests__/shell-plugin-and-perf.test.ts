@@ -235,7 +235,6 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
       "components/AccountSecurityView.tsx",
       "components/CommandPalette.tsx",
       "components/tables/TablesRecordDrawer.tsx",
-      "components/MobileCaptureSheet.tsx",
     ];
     for (const rel of guardedFiles) {
       const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
@@ -496,12 +495,7 @@ describe("Frontend shell architecture guardrails", () => {
     );
 
     // Ensure retained feature views use the single global resource.drawer host instead of duplicating CollabDrawer
-    for (const view of [
-      "SpacesView.tsx",
-      "TablesView.tsx",
-      "MeetingsView.tsx",
-      "ApprovalsView.tsx",
-    ]) {
+    for (const view of ["SpacesView.tsx", "TablesView.tsx", "ApprovalsView.tsx"]) {
       const src = fs.readFileSync(path.join(SRC_DIR, "components", view), "utf8");
       assert.equal(
         /<(?:Lazy)?CollabDrawer\b|import\(["'](?:\.\/|@\/components\/)CollabDrawer["']\)/.test(src),

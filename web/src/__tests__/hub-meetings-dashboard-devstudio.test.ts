@@ -33,46 +33,11 @@ import {
   validateMcpDraft,
   validateSkillDraft,
 } from "../components/dev-studio/skills-mcp-helpers.ts";
-import {
-  buildMeetingChapterMarkers,
-  buildMeetingEnhanceOptions,
-  buildMeetingResourceUri,
-  extractMeetingAudioPath,
-  extractRelPathFromRouteHint,
-  filterMeetingsByQuery,
-  getMeetingExportMime,
-  getMeetingSourceTranslationKey,
-  getMeetingStatusBadgeTone,
-  isMeetingProcessing,
-  MEETING_UUID_PATTERN,
-  mergeMeetingListsPreservingDetail,
-  resolveMeetingAudioUrl,
-  resolveMeetingEnhanceTemplateValue,
-  resolveNextSelectedMeeting,
-  safeMeetingFileSlug,
-  stripFileExtension,
-  toggleRecipeMeetingId,
-} from "../components/meetings/meeting-view-helpers.ts";
 import type { DashboardWidgetItem } from "../lib/api-ops.ts";
-import type { DualLedgerResponse, MeetingItem, SkillItem } from "../types.ts";
+import type { DualLedgerResponse, SkillItem } from "../types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, "..");
-
-function makeMeeting(overrides: Partial<MeetingItem>): MeetingItem {
-  return {
-    id: "mtg-1",
-    space_slug: "sales",
-    title: "Weekly Sync",
-    source: "upload",
-    user_notes_md: "",
-    enhanced_md: "",
-    retention_policy: "keep",
-    status: "ready",
-    created_at: "2026-12-24T00:00:00Z",
-    ...overrides,
-  };
-}
 
 function makeImpactLedger(overrides: Partial<DashboardImpactLedger> = {}): DashboardImpactLedger {
   return {
@@ -126,219 +91,6 @@ function makeSkill(overrides: Partial<SkillItem>): SkillItem {
   };
 }
 
-describe("MeetingsView & MeetingModals pure helpers (meeting-view-helpers.ts)", () => {
-  it("classifies processing states, source keys, status tones, and parses audio/route hints", () => {
-    assert.equal(isMeetingProcessing("uploaded"), true);
-    assert.equal(isMeetingProcessing("transcribing"), true);
-    assert.equal(isMeetingProcessing("analyzing"), true);
-    assert.equal(isMeetingProcessing("ready"), false);
-    assert.equal(isMeetingProcessing("failed"), false);
-    assert.equal(isMeetingProcessing(undefined), false);
-
-    assert.equal(getMeetingSourceTranslationKey("upload"), "meetings.source.upload");
-    assert.equal(
-      getMeetingSourceTranslationKey("desktop_dual_track"),
-      "meetings.source.desktop_dual_track",
-    );
-    assert.equal(getMeetingSourceTranslationKey("custom"), null);
-
-    assert.equal(getMeetingStatusBadgeTone("failed"), "destructive");
-    assert.equal(getMeetingStatusBadgeTone("audio_only"), "warning");
-    assert.equal(getMeetingStatusBadgeTone("ready"), "neutral");
-    assert.equal(getMeetingStatusBadgeTone("transcribing"), "info");
-
-    assert.equal(MEETING_UUID_PATTERN.test("123e4567-e89b-12d3-a456-426614174000"), true);
-    assert.equal(MEETING_UUID_PATTERN.test("not-a-uuid"), false);
-
-    assert.equal(
-      extractMeetingAudioPath(makeMeeting({ summary_json: { audio_rel_path: " rec/a.m4a " } })),
-      "rec/a.m4a",
-    );
-    assert.equal(
-      extractMeetingAudioPath(makeMeeting({ summary_json: { media_path: "rec/b.mp4" } })),
-      "rec/b.mp4",
-    );
-    assert.equal(
-      extractMeetingAudioPath(makeMeeting({ summary_json: { audio_path: "rec/c.wav" } })),
-      "rec/c.wav",
-    );
-    assert.equal(extractMeetingAudioPath(makeMeeting({ summary_json: {} })), null);
-
-    assert.equal(
-      extractRelPathFromRouteHint("#/spaces/sales?file=audio%2Fcall.mp3#t=10"),
-      "audio/call.mp3",
-    );
-    assert.equal(extractRelPathFromRouteHint("#/spaces/sales"), null);
-    assert.equal(safeMeetingFileSlug("Q4 复盘 / Review!"), "Q4-复盘-Review-");
-    assert.equal(safeMeetingFileSlug("!!!"), "-");
-    assert.equal(stripFileExtension("quarterly.review.srt"), "quarterly.review");
-    assert.equal(stripFileExtension("noext"), "noext");
-  });
-
-  it("merges meeting lists preserving hydrated detail fields and resolves selection priority", () => {
-    const prev: MeetingItem[] = [
-      makeMeeting({
-        id: "m1",
-        title: "Old Title",
-        transcript_md: "Hydrated transcript",
-        segments: [{ id: "s1", start_ms: 0, end_ms: 1000, text: "Hello" }],
-        attachments: [
-          {
-            id: "a1",
-            filename: "deck.pdf",
-            mime_type: "application/pdf",
-            kind: "document",
-            size_bytes: 100,
-            parse_status: "parsed",
-            char_count: 250,
-          },
-        ],
-        chapters: [{ id: "c1", title: "Intro", summary: "Kickoff", start_ms: 0, end_ms: 5000 }],
-        keywords: [{ term: "budget", count: 3, segment_ids: ["s1"] }],
-      }),
-    ];
-    const incoming: MeetingItem[] = [
-      makeMeeting({
-        id: "m1",
-        title: "New Title",
-        transcript_md: "",
-        segments: [],
-        attachments: [],
-        chapters: [],
-        keywords: [],
-      }),
-      makeMeeting({ id: "m2", title: "Fresh Meeting" }),
-    ];
-
-    const merged = mergeMeetingListsPreservingDetail(prev, incoming);
-    assert.equal(merged.length, 2);
-    assert.equal(merged[0]?.title, "New Title");
-    assert.equal(merged[0]?.transcript_md, "Hydrated transcript");
-    assert.equal(merged[0]?.segments?.length, 1);
-    assert.equal(merged[0]?.attachments?.length, 1);
-    assert.equal(merged[0]?.chapters?.length, 1);
-    assert.equal(merged[0]?.keywords?.length, 1);
-    assert.equal(merged[1]?.id, "m2");
-
-    // Selection priority: initialTargetId (unapplied) > prevSelectedId > first item
-    const selInitial = resolveNextSelectedMeeting({
-      meetingList: merged,
-      prevSelectedId: "m1",
-      initialTargetId: "m2",
-      appliedInitialTarget: undefined,
-    });
-    assert.equal(selInitial.selected?.id, "m2");
-    assert.equal(selInitial.matchedInitialTarget, true);
-
-    const selAlreadyApplied = resolveNextSelectedMeeting({
-      meetingList: merged,
-      prevSelectedId: "m1",
-      initialTargetId: "m2",
-      appliedInitialTarget: "m2",
-    });
-    assert.equal(selAlreadyApplied.selected?.id, "m1");
-    assert.equal(selAlreadyApplied.matchedInitialTarget, false);
-
-    const selFallback = resolveNextSelectedMeeting({
-      meetingList: merged,
-      prevSelectedId: "deleted-id",
-    });
-    assert.equal(selFallback.selected?.id, "m1");
-  });
-
-  it("filters meetings, resolves audio URL precedence, enhance options, markers, and recipe toggles", () => {
-    const list = [
-      makeMeeting({ id: "m1", title: "Roadmap", user_notes_md: "Launch Q3" }),
-      makeMeeting({ id: "m2", title: "Standup", enhanced_md: "Fixed auth latency" }),
-      makeMeeting({ id: "m3", title: "Design", transcript_md: "Discuss typography" }),
-    ];
-    assert.equal(filterMeetingsByQuery(list, "").length, 3);
-    assert.deepEqual(
-      filterMeetingsByQuery(list, "latency").map((m) => m.id),
-      ["m2"],
-    );
-    assert.deepEqual(
-      filterMeetingsByQuery(list, "TYPOGRAPHY").map((m) => m.id),
-      ["m3"],
-    );
-
-    const urlBuilders = {
-      getMeetingAudioUrl: (id: string) => `/api/meetings/${id}/audio`,
-      getDownloadUrl: (slug: string, rel: string) => `/api/spaces/${slug}/dl/${rel}`,
-    };
-    assert.equal(
-      resolveMeetingAudioUrl({
-        meeting: makeMeeting({ raw_purged_at: "2026-12-20T00:00:00Z", audio_url: "/x.mp3" }),
-        spaceSlug: "sales",
-        resolvedAudioPaths: {},
-        ...urlBuilders,
-      }),
-      null,
-    );
-    assert.equal(
-      resolveMeetingAudioUrl({
-        meeting: makeMeeting({ audio_url: "/direct/audio.mp3", audio_file_id: "f1" }),
-        spaceSlug: "sales",
-        resolvedAudioPaths: {},
-        ...urlBuilders,
-      }),
-      "/direct/audio.mp3",
-    );
-    assert.equal(
-      resolveMeetingAudioUrl({
-        meeting: makeMeeting({ id: "m9", audio_file_id: "f9" }),
-        spaceSlug: "sales",
-        resolvedAudioPaths: {},
-        ...urlBuilders,
-      }),
-      "/api/meetings/m9/audio",
-    );
-    assert.equal(
-      resolveMeetingAudioUrl({
-        meeting: makeMeeting({ summary_json: { audio_rel_path: "calls/c1.m4a" } }),
-        spaceSlug: "sales",
-        resolvedAudioPaths: {},
-        ...urlBuilders,
-      }),
-      "/api/spaces/sales/dl/calls/c1.m4a",
-    );
-
-    assert.deepEqual(buildMeetingEnhanceOptions("rule:r-42", true), {
-      rule_id: "r-42",
-      template_id: "r-42",
-      include_attachments: true,
-    });
-    assert.deepEqual(buildMeetingEnhanceOptions("preset:sales", false), {
-      template_key: "sales",
-      include_attachments: false,
-    });
-    assert.equal(resolveMeetingEnhanceTemplateValue("weekly"), "preset:weekly");
-    assert.equal(resolveMeetingEnhanceTemplateValue(""), "preset:general");
-
-    assert.deepEqual(
-      buildMeetingChapterMarkers([
-        { id: "c1", title: "Opening", summary: "", start_ms: -500, end_ms: 1000 },
-        { id: "c2", title: "Pricing", summary: "", start_ms: 12500, end_ms: 20000 },
-      ]),
-      [
-        { id: "c1", title: "Opening", seconds: 0 },
-        { id: "c2", title: "Pricing", seconds: 12.5 },
-      ],
-    );
-
-    assert.deepEqual(toggleRecipeMeetingId(["m1"], "m2", true), ["m1", "m2"]);
-    assert.deepEqual(toggleRecipeMeetingId(["m1", "m2"], "m2", true), ["m1", "m2"]);
-    assert.deepEqual(toggleRecipeMeetingId(["m1", "m2"], "m1", false), ["m2"]);
-
-    assert.equal(getMeetingExportMime("md"), "text/markdown;charset=utf-8");
-    assert.equal(getMeetingExportMime("vtt"), "text/vtt;charset=utf-8");
-    assert.equal(getMeetingExportMime("srt"), "application/x-subrip;charset=utf-8");
-    assert.equal(
-      buildMeetingResourceUri("org-all", "mtg/1"),
-      "fdb://org-all/meetings/meeting/mtg%2F1",
-    );
-  });
-});
 
 describe("DashboardView pure helpers (dashboard-utils.ts)", () => {
   it("converts display currencies, formats numbers/percents, and computes delta badge tones", () => {
@@ -649,12 +401,6 @@ describe("SkillsMcpTab pure helpers (skills-mcp-helpers.ts)", () => {
 
 describe("Decomposition LOC ceilings & static compliance guardrails", () => {
   const modifiedAndCreatedTsx = [
-    "components/MeetingsView.tsx",
-    "components/meetings/MeetingListRail.tsx",
-    "components/meetings/MeetingWorkbenchHeader.tsx",
-    "components/meetings/MeetingModals.tsx",
-    "components/meetings/MeetingIngestDialogs.tsx",
-    "components/meetings/MeetingRecipeAndRulesDialogs.tsx",
     "components/DashboardView.tsx",
     "components/dashboard/DashboardLedgerBands.tsx",
     "components/dashboard/DashboardPinnedWidgetsSection.tsx",
@@ -663,8 +409,6 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
   ];
 
   const modifiedAndCreatedTs = [
-    "components/meetings/meeting-view-helpers.ts",
-    "components/meetings/useMeetingMutations.ts",
     "components/dashboard/dashboard-utils.ts",
     "components/dev-studio/skills-mcp-helpers.ts",
   ];
@@ -699,14 +443,5 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
         assert.ok(Number.parseFloat(m[1]) >= 12, `${rel} contains <12px CSS font (${m[0]})`);
       }
     }
-  });
-
-  it("preserves CollabDrawer delegation in MeetingsView", () => {
-    const src = fs.readFileSync(path.join(SRC_DIR, "components/MeetingsView.tsx"), "utf8");
-    assert.equal(
-      /<(?:Lazy)?CollabDrawer\b|import\(["'](?:\.\/|@\/components\/)CollabDrawer["']\)/.test(src),
-      false,
-      "MeetingsView.tsx must not mount CollabDrawer directly",
-    );
   });
 });

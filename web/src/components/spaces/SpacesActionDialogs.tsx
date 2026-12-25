@@ -379,7 +379,7 @@ export function SpacesActionDialogs({
         onConfirm={onConfirmPendingNav}
         title={t("vault.ext.unsavedFileTitle")}
         message={t("vault.ext.unsavedFileMessage")}
-        confirmLabel={t("meetings.ext.discardAndSwitch")}
+        confirmLabel={t("vault.ext.discardAndSwitch")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

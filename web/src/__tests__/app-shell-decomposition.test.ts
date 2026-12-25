@@ -4,7 +4,6 @@ import { describe, it } from "node:test";
 import {
   buildApprovalNativeNotification,
   buildDesktopAutoEnrollRequest,
-  buildMeetingReadySseNotification,
   canUserReadSystemInfo,
   computePostSnoozeUpdateStatus,
   computeRouteStateFromHash,
@@ -115,10 +114,10 @@ describe("App shell pure helpers: route parsing & navigation resolution", () => 
     try {
       assert.ok(BUILTIN_SHELL_PLUGIN_IDS.length > 0);
       assert.deepEqual(readInitialHash(), { nav: "ontology" });
-      assert.deepEqual(readInitialHash("#/meetings/mtg-42?space=ops"), {
-        nav: "meetings",
+      assert.deepEqual(readInitialHash("#/workflows/wf-42?space=ops"), {
+        nav: "workflows",
         spaceSlug: "ops",
-        target: "mtg-42",
+        target: "wf-42",
         query: undefined,
       });
     } finally {
@@ -388,23 +387,6 @@ describe("App shell pure helpers: SSE parsing, notifications, snooze, and deskto
     assert.equal(parseApprovalSseCount('{"other":1}'), null);
     assert.equal(parseApprovalSseCount("{bad json"), null);
     assert.equal(parseApprovalSseCount(""), null);
-  });
-
-  it("builds localized meeting-ready SSE notifications", () => {
-    assert.deepEqual(buildMeetingReadySseNotification('{"title":"Q4 Planning"}', "en"), {
-      title: "FDBase · Meeting Transcript Ready",
-      body: "Q4 Planning",
-      routePath: "/meetings",
-      tag: "meeting-ready-Q4 Planning",
-      category: "meeting",
-    });
-    assert.deepEqual(buildMeetingReadySseNotification("invalid", "zh-CN"), {
-      title: "FDBase · 会议转写与纪要已完成",
-      body: "点击查看最新会议纪要与行动项",
-      routePath: "/meetings",
-      tag: "meeting-ready-latest",
-      category: "meeting",
-    });
   });
 
   it("builds desktop auto-enrollment payloads with hostname/platform fallbacks", () => {

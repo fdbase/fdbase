@@ -634,7 +634,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       assert.equal(registry.getSlots("space.fileBadge").length, 0);
 
       // Route/URI helpers & drawer no-op close
-      assert.equal(registry.getAllRouteEntries().length, 9);
+      assert.equal(registry.getAllRouteEntries().length, 8);
       assert.equal(registry.resolveNavFromSlug(""), null);
       assert.equal(registry.resolveNavFromSlug("dev_studio"), "dev_studio");
       assert.equal(registry.resolveNavFromSlug("nonexistent"), null);
@@ -691,7 +691,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
     ensureBuiltinShellPlugins(registry);
     // Idempotent second call must not duplicate slots
     ensureBuiltinShellPlugins(registry);
-    assert.equal(registry.getAllRouteEntries().length, 9);
+    assert.equal(registry.getAllRouteEntries().length, 8);
 
     const { ctx, calls } = makeMockViewContext();
     const routes = registry.getAllRouteEntries();
@@ -714,9 +714,6 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
         (props.onOpenSourceFile as (s: string, p: string) => void)("sales", "data/q4.csv");
         assert.equal(props.initialTargetId, "target-1");
         assert.equal(props.initialRecordId, "rec-9");
-      } else if (route.navKey === "meetings") {
-        assert.equal(props.initialTargetId, "target-1");
-        assert.equal(props.initialTimestamp, "01:30");
       } else if (route.navKey === "approvals") {
         (props.onGoToTables as () => void)();
       } else if (route.navKey === "dashboard") {

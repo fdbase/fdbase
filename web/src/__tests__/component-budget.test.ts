@@ -38,7 +38,6 @@ const DECOMPOSED_ENTRY_VIEWS = [
   "components/SettingsIntelligenceGateway.tsx",
   "components/tables/TablesGrid.tsx",
   "components/spaces/SpacesTree.tsx",
-  "components/MeetingsView.tsx",
   "components/DashboardView.tsx",
   "components/SettingsChannelsTab.tsx",
   "components/SystemVersionTab.tsx",

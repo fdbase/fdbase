@@ -593,7 +593,7 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
     await vite?.close();
   });
 
-  it("verifies all 9 Stage 3A builtin routes expose hook-driven component slots and render through zero-prop <ShellViewHost /> as well as legacy renderView plugins", async () => {
+  it("verifies all 8 Stage 3B builtin routes expose hook-driven component slots and render through zero-prop <ShellViewHost /> as well as legacy renderView plugins", async () => {
     const [{ I18nProvider }, { ShellViewHost }, shellMod] = await Promise.all([
       vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
         I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
@@ -611,9 +611,9 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
 
     try {
       // 1. Every builtin route entry must define a hook-connected `component`
-      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 9);
+      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 8);
       const builtinRoutes = scopedReg.getAllRouteEntries();
-      assert.equal(builtinRoutes.length, 9);
+      assert.equal(builtinRoutes.length, 8);
       for (const route of builtinRoutes) {
         assert.equal(
           typeof route.component,

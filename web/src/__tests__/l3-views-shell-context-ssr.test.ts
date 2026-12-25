@@ -148,18 +148,6 @@ describe("Issue #8 TDD Safety Net: ShellViewRenderContext prop-wiring contract a
         ]);
       }
 
-      // 5. Meetings (including routeTargetId -> routeQuery.id fallback & t/timestamp)
-      {
-        const { ctx } = makeMockShellViewContext({
-          activeNav: "meetings",
-          routeTargetId: null,
-          routeQuery: { id: "mtg-5", timestamp: "04:20" },
-        });
-        const props = getProps("meetings", ctx);
-        assert.equal(props.initialTargetId, "mtg-5");
-        assert.equal(props.initialTimestamp, "04:20");
-      }
-
       // 6. Approvals
       {
         const { ctx, calls } = makeMockShellViewContext({ activeNav: "approvals" });
@@ -244,34 +232,25 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
     await vite?.close();
   });
 
-  it("renders TablesView, MeetingsView, WorkflowsView, and DevStudioView cleanly on SSR without browser-global crashes", async () => {
-    const [
-      { I18nProvider },
-      { TablesView },
-      { MeetingsView },
-      { WorkflowsView },
-      { DevStudioView },
-      registryMod,
-    ] = await Promise.all([
-      vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
-        I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
-      }>,
-      vite.ssrLoadModule("/src/components/TablesView.tsx") as Promise<
-        typeof import("../components/TablesView.tsx")
-      >,
-      vite.ssrLoadModule("/src/components/MeetingsView.tsx") as Promise<
-        typeof import("../components/MeetingsView.tsx")
-      >,
-      vite.ssrLoadModule("/src/components/WorkflowsView.tsx") as Promise<
-        typeof import("../components/WorkflowsView.tsx")
-      >,
-      vite.ssrLoadModule("/src/components/DevStudioView.tsx") as Promise<
-        typeof import("../components/DevStudioView.tsx")
-      >,
-      vite.ssrLoadModule("/src/shell/plugin-registry.ts") as Promise<{
-        shellPluginRegistry: ShellPluginRegistry;
-      }>,
-    ]);
+  it("renders TablesView, WorkflowsView, and DevStudioView cleanly on SSR without browser-global crashes", async () => {
+    const [{ I18nProvider }, { TablesView }, { WorkflowsView }, { DevStudioView }, registryMod] =
+      await Promise.all([
+        vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
+          I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
+        }>,
+        vite.ssrLoadModule("/src/components/TablesView.tsx") as Promise<
+          typeof import("../components/TablesView.tsx")
+        >,
+        vite.ssrLoadModule("/src/components/WorkflowsView.tsx") as Promise<
+          typeof import("../components/WorkflowsView.tsx")
+        >,
+        vite.ssrLoadModule("/src/components/DevStudioView.tsx") as Promise<
+          typeof import("../components/DevStudioView.tsx")
+        >,
+        vite.ssrLoadModule("/src/shell/plugin-registry.ts") as Promise<{
+          shellPluginRegistry: ShellPluginRegistry;
+        }>,
+      ]);
 
     const reg = registryMod.shellPluginRegistry;
     reg.reset();
@@ -281,7 +260,6 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       extensions: [
         { slug: "ext-vfs", enabled: true },
         { slug: "mod-tables", enabled: true },
-        { slug: "mod-meetings", enabled: true },
         { slug: "mod-workflows", enabled: true },
         { slug: "mod-dev-studio", enabled: true },
         { slug: "mod-collab", enabled: true },
@@ -315,18 +293,6 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
       );
       assert.ok(tablesHtml.length > 200, "TablesView must render complete SSR shell");
       assert.match(tablesHtml, /nav\.tables|tables\.|业务表|多维表|Tables/);
-
-      // MeetingsView (retained in Stage 3A for ADR-0011)
-      const meetingsHtml = wrap(
-        React.createElement(MeetingsView, {
-          spaces: [space],
-          selectedSpaceSlug: "sales",
-          currentUserId: "u-1",
-          onSelectSpace: () => {},
-        }),
-      );
-      assert.ok(meetingsHtml.length > 200, "MeetingsView must render complete SSR shell");
-      assert.match(meetingsHtml, /nav\.meetings|meetings\.|会议|Meetings/);
 
       // WorkflowsView
       const workflowsHtml = wrap(

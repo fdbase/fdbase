@@ -42,7 +42,6 @@ const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.free
   "mod-connectors": "ontology",
   "ext-connectors": "ontology",
   connectors: "ontology",
-  "builtin:meetings": "meetings",
   "mod-meetings": "meetings",
   "ext-meetings": "meetings",
   meetings: "meetings",

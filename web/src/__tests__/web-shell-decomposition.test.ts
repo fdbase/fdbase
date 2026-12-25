@@ -21,10 +21,10 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         assert.equal(registry.hasPlugin(id), true, `Expected builtin plugin ${id} to be active`);
       }
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 4);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 3);
       assert.equal(registry.getVisibleSlots("nav.operations").length, 5);
-      assert.equal(registry.getVisibleSlots("view.route").length, 9);
-      assert.ok(registry.getVisibleSlots("hub.contextProvider").length >= 3);
+      assert.equal(registry.getVisibleSlots("view.route").length, 8);
+      assert.ok(registry.getVisibleSlots("hub.contextProvider").length >= 2);
 
       // Verify dynamic hash & fdb:// resolution for built-in slots
       assert.deepEqual(parseHashRoute("#/dev-studio/app-42?space=sales"), {
@@ -41,7 +41,6 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         nav: "meetings",
         spaceSlug: "sales",
         target: "mtg_7",
-        subTarget: undefined,
         query: { t: "02:15" },
       });
       assert.deepEqual(fdbUriToHashRoute("fdb://sales/git/file/src/main.go"), {
@@ -79,7 +78,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         },
       });
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 5);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 4);
       assert.deepEqual(parseHashRoute("#/crm-deals/deal-99?space=sales"), {
         nav: "crm_deals",
         spaceSlug: "sales",
@@ -99,7 +98,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
       });
 
       disposeCrm();
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 4);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 3);
       assert.equal(registry.getRouteEntry("crm_deals"), undefined);
     } finally {
       disposeBuiltins();
@@ -183,10 +182,9 @@ describe("Web Shell decomposition & architectural guardrails", () => {
       `types.ts barrel must stay <= 20 LOC (got ${lineCount("types.ts")})`,
     );
 
-    // Verify all 6 Stage 3A domain type modules exist (meetings retained for ADR-0011; calendar/hub/projects excised)
+    // Verify all 5 Stage 3B core domain type modules exist (calendar/hub/projects/meetings excised)
     for (const domainFile of [
       "core.ts",
-      "meetings.ts",
       "spaces.ts",
       "tables.ts",
       "workflows.ts",
