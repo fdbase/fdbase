@@ -244,6 +244,9 @@ func (s *Service) CreateRun(ctx context.Context, in StartRunInput) (StartRunResu
 		return StartRunResult{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
 	}
 	workDir := strings.TrimSpace(in.WorkDir)
+	if workDir != "" && executionLocality != LocalityDesktopLocal && executionLocality != LocalityRemoteNode {
+		return StartRunResult{}, fmt.Errorf("%w: work_dir is only permitted for desktop_local or remote_node runs", ErrInvalid)
+	}
 	computeNodeSlug := strings.TrimSpace(in.ComputeNodeSlug)
 	spacePolicy := strings.TrimSpace(in.SpaceModelPolicy)
 
@@ -604,8 +607,16 @@ func (s *Service) SyncExternalRun(ctx context.Context, in SyncRunInput) (SyncRun
 			ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
 			BillingMode:       strings.TrimSpace(in.BillingMode),
 			RunnerMeta:        mergedMeta,
+			OnlyIfActive:      true,
 		})
 		if err != nil {
+			if errors.Is(err, ErrConflict) {
+				latest, gErr := s.store.GetRun(ctx, run.ID)
+				if gErr != nil {
+					return SyncRunResult{}, gErr
+				}
+				return SyncRunResult{}, fmt.Errorf("%w: run %s already terminated with status %q", ErrLeaseStale, run.ID, latest.Status)
+			}
 			return SyncRunResult{}, err
 		}
 		return SyncRunResult{Run: updated}, nil
@@ -669,8 +680,28 @@ func (s *Service) SyncExternalRun(ctx context.Context, in SyncRunInput) (SyncRun
 		ExternalSessionID: strings.TrimSpace(in.ExternalSessionID),
 		BillingMode:       strings.TrimSpace(in.BillingMode),
 		RunnerMeta:        mergedMeta,
+		OnlyIfActive:      true,
 	})
 	if err != nil {
+		if errors.Is(err, ErrConflict) {
+			latest, gErr := s.store.GetRun(ctx, run.ID)
+			if gErr != nil {
+				return SyncRunResult{}, gErr
+			}
+			if latest.Status == RunStatusAborted && status != RunStatusAborted {
+				return SyncRunResult{}, fmt.Errorf("%w: run %s was aborted by server", ErrLeaseStale, run.ID)
+			}
+			if IsTerminalRunStatus(latest.Status) {
+				prevExtID := extractMetaString(latest.RunnerMeta, "external_message_id")
+				if prevExtID == extMsgID || (prevExtID == "" && latest.Status == status) {
+					return SyncRunResult{
+						Run:          latest,
+						Deduplicated: true,
+					}, nil
+				}
+			}
+			return SyncRunResult{}, fmt.Errorf("%w: run %s already finalized with status %q", ErrLeaseStale, run.ID, latest.Status)
+		}
 		return SyncRunResult{}, err
 	}
 
@@ -794,7 +825,22 @@ func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, 
 		return
 	}
 
-	updateStatus(RunStatusRunning, "")
+	startCtx, startCancel := context.WithTimeout(context.Background(), dbTimeout)
+	_, startErr := s.store.UpdateRunSync(startCtx, UpdateRunSyncInput{
+		RunID:        active.runID,
+		Status:       RunStatusRunning,
+		OnlyIfActive: true,
+	})
+	startCancel()
+	if errors.Is(startErr, ErrConflict) {
+		active.mu.Lock()
+		active.status = RunStatusAborted
+		active.mu.Unlock()
+		return
+	}
+	active.mu.Lock()
+	active.status = RunStatusRunning
+	active.mu.Unlock()
 
 	var streamedText strings.Builder
 	emit := func(ev RunEvent) {
@@ -849,7 +895,20 @@ func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, 
 		active.output = streamedText.String()
 		active.status = RunStatusFailed
 		active.mu.Unlock()
-		updateStatus(RunStatusFailed, errMsg)
+		fCtx, fCancel := context.WithTimeout(context.Background(), dbTimeout)
+		_, fErr := s.store.UpdateRunSync(fCtx, UpdateRunSyncInput{
+			RunID:        active.runID,
+			Status:       RunStatusFailed,
+			Error:        errMsg,
+			OnlyIfActive: true,
+		})
+		fCancel()
+		if errors.Is(fErr, ErrConflict) {
+			active.mu.Lock()
+			active.status = RunStatusAborted
+			active.mu.Unlock()
+			return
+		}
 		s.publishRunFinished(context.Background(), extsdk.AgentRunFinishedPayload{
 			OrgID: req.OrgID, SpaceID: req.SpaceID, SpaceSlug: req.Conversation.SpaceSlug,
 			ConversationID: req.Conversation.ID, RunID: active.runID, Status: RunStatusFailed,
@@ -888,12 +947,21 @@ func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, 
 	if len(res.ContextManifest) > 0 && json.Valid(res.ContextManifest) {
 		_ = s.store.UpdateRunContextManifest(uCtx, active.runID, res.ContextManifest)
 	}
-	_, _ = s.store.UpdateRunSync(uCtx, UpdateRunSyncInput{
-		RunID:      active.runID,
-		Status:     RunStatusCompleted,
-		RunnerMeta: FormatJSON(metaPatch),
+	_, uErr := s.store.UpdateRunSync(uCtx, UpdateRunSyncInput{
+		RunID:        active.runID,
+		Status:       RunStatusCompleted,
+		RunnerMeta:   FormatJSON(metaPatch),
+		OnlyIfActive: true,
 	})
 	cancel()
+	if errors.Is(uErr, ErrConflict) {
+		// Another node or cancel call transitioned this run to a terminal state (e.g. aborted);
+		// do not resurrect it to completed or emit a false completed event.
+		active.mu.Lock()
+		active.status = RunStatusAborted
+		active.mu.Unlock()
+		return
+	}
 
 	s.publishRunFinished(context.Background(), extsdk.AgentRunFinishedPayload{
 		OrgID:          req.OrgID,

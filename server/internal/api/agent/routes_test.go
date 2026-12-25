@@ -12,6 +12,7 @@ import (
 	apiagent "github.com/fdbase/fdbase/server/internal/api/agent"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	runtimeagent "github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -62,11 +63,17 @@ func TestAgentRunsAPI_AuthTenantIsolationSyncCancelAndOfflineSyncPG17(t *testing
 	blockCh := make(chan struct{})
 	t.Cleanup(func() { close(blockCh) })
 
+	var lastApprovalPolicy string
 	runStore := runtimeagent.NewPGStore(tk.Pool)
 	agentSvc := runtimeagent.NewService(
 		runStore,
 		memory.NewAdmission(memory.Config{}),
 		runtimeagent.RunnerFunc(func(rCtx context.Context, req runtimeagent.RunRequest, emit func(runtimeagent.RunEvent)) (runtimeagent.RunResult, error) {
+			if req.AgentPolicy != nil {
+				lastApprovalPolicy = req.AgentPolicy.ApprovalPolicy
+			} else {
+				lastApprovalPolicy = ""
+			}
 			if req.UserMessage.ContentMD == "wait_forever" {
 				select {
 				case <-blockCh:
@@ -351,7 +358,95 @@ func TestAgentRunsAPI_AuthTenantIsolationSyncCancelAndOfflineSyncPG17(t *testing
 		t.Fatalf("expected readerA to see >=3 runs in spA, got %d", len(listOut.Items))
 	}
 
-	// 9. Error mapper coverage for standalone runtime/agent errors without api/conversations import.
+	// 9. Security guards: server-side work_dir rejection, cross-space agent_profile_id rejection,
+	// and monotonic approval_mode enforcement (tighten allowed, downgrade forbidden).
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id": spA.ID,
+		"prompt":   "escape host dir",
+		"work_dir": "/app/data",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("server_process work_dir: got %d (%s), want 400", resp.StatusCode, string(raw))
+	}
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":           spA.ID,
+		"execution_locality": "server_container",
+		"prompt":             "escape container dir",
+		"work_dir":           "/etc",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("server_container work_dir: got %d (%s), want 400", resp.StatusCode, string(raw))
+	}
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":           spA.ID,
+		"execution_locality": "desktop_local",
+		"billing_mode":       "byos_subscription",
+		"work_dir":           "/Users/demo/project",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("desktop_local work_dir should be allowed: got %d (%s)", resp.StatusCode, string(raw))
+	}
+
+	profSpaceA := uuid.NewString()
+	profSpaceB := uuid.NewString()
+	h.SetAgentRooms(stubAgentProfileLookup{
+		profiles: map[string]contracts.AgentProfileBridgeSnapshot{
+			profSpaceA: {
+				ID:            profSpaceA,
+				OrgID:         tk.Org.ID,
+				SpaceID:       spA.ID,
+				Slug:          "strict-a",
+				Name:          "Strict A",
+				DefaultPolicy: json.RawMessage(`{"approval_mode":"confirm_write"}`),
+			},
+			profSpaceB: {
+				ID:            profSpaceB,
+				OrgID:         tk.Org.ID,
+				SpaceID:       spB.ID,
+				Slug:          "strict-b",
+				Name:          "Strict B",
+				DefaultPolicy: json.RawMessage(`{"approval_mode":"confirm_all"}`),
+			},
+		},
+	})
+
+	// Cross-space profile (belongs to spB, requested in spA) must return 404.
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":         spA.ID,
+		"prompt":           "use spB profile",
+		"agent_profile_id": profSpaceB,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-space agent_profile_id: got %d (%s), want 404", resp.StatusCode, string(raw))
+	}
+
+	// Attempting to loosen profile approval_mode (confirm_write -> auto) must return 403.
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":         spA.ID,
+		"prompt":           "downgrade approval",
+		"agent_profile_id": profSpaceA,
+		"approval_mode":    "auto",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("downgrade approval_mode: got %d (%s), want 403", resp.StatusCode, string(raw))
+	}
+
+	// Tightening profile approval_mode (confirm_write -> confirm_all) must succeed and apply confirm_all.
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":         spA.ID,
+		"prompt":           "tighten approval",
+		"agent_profile_id": profSpaceA,
+		"approval_mode":    "confirm_all",
+		"wait":             true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tighten approval_mode: got %d (%s), want 200", resp.StatusCode, string(raw))
+	}
+	if lastApprovalPolicy != "confirm_all" {
+		t.Fatalf("expected tightened approval policy confirm_all, got %q", lastApprovalPolicy)
+	}
+
+	// 10. Error mapper coverage for standalone runtime/agent errors without api/conversations import.
 	if st := httpx.MapErrStatus(runtimeagent.ErrLeaseStale); st != http.StatusConflict {
 		t.Errorf("MapErrStatus(ErrLeaseStale) = %d, want 409", st)
 	}
@@ -359,4 +454,20 @@ func TestAgentRunsAPI_AuthTenantIsolationSyncCancelAndOfflineSyncPG17(t *testing
 		t.Errorf("MapErrCode(ErrLeaseStale) = %q, want ERR_LEASE_STALE", code)
 	}
 	_ = time.Second
+}
+
+type stubAgentProfileLookup struct {
+	profiles map[string]contracts.AgentProfileBridgeSnapshot
+}
+
+func (s stubAgentProfileLookup) GetProfile(_ context.Context, orgID, profileID string) (*contracts.AgentProfileBridgeSnapshot, error) {
+	p, ok := s.profiles[profileID]
+	if !ok || p.OrgID != orgID {
+		return nil, runtimeagent.ErrNotFound
+	}
+	return &p, nil
+}
+
+func (s stubAgentProfileLookup) ValidateProfileForSpace(_ contracts.AgentProfileBridgeSnapshot, _ string) error {
+	return nil
 }

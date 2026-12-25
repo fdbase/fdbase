@@ -238,5 +238,139 @@ func TestHeadlessService_PG17_RunLifecycleCancelSyncAndKillSwitch(t *testing.T) 
 	if err != nil || afterKS.Status != agent.RunStatusAborted {
 		t.Fatalf("expected aborted status after KillSwitchAll, got %+v err=%v", afterKS, err)
 	}
+
+	// 7. Server-side work_dir is rejected fail-closed at service layer.
+	if _, err := svc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:             tk.Org.ID,
+		SpaceID:           sp.ID,
+		Prompt:            "bad work_dir",
+		ExecutionLocality: agent.LocalityServerProcess,
+		WorkDir:           "/etc",
+	}); !errors.Is(err, agent.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for server_process work_dir, got %v", err)
+	}
+
+	// 8. Concurrent identical final syncs are atomic: exactly 1 wins (Deduplicated=false) and N-1 deduplicate.
+	raceRun, err := svc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:             tk.Org.ID,
+		SpaceID:           sp.ID,
+		ExecutionLocality: agent.LocalityDesktopLocal,
+		BillingMode:       agent.BillingModeBYOS,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(desktop_local race): %v", err)
+	}
+	const workers = 8
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	var winnersMu sync.Mutex
+	winners := 0
+	deduped := 0
+	var raceErr error
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startGate
+			res, sErr := svc.SyncExternalRun(ctx, agent.SyncRunInput{
+				RunID:             raceRun.Run.ID,
+				LeaseEpoch:        1,
+				Phase:             agent.SyncPhaseFinal,
+				Status:            agent.RunStatusCompleted,
+				ContentMD:         "atomic final payload",
+				ExternalMessageID: "race-ext-msg-1",
+			})
+			winnersMu.Lock()
+			defer winnersMu.Unlock()
+			if sErr != nil {
+				raceErr = sErr
+				return
+			}
+			if res.Deduplicated {
+				deduped++
+			} else {
+				winners++
+			}
+		}()
+	}
+	close(startGate)
+	wg.Wait()
+	if raceErr != nil {
+		t.Fatalf("concurrent final sync unexpected error: %v", raceErr)
+	}
+	if winners != 1 || deduped != workers-1 {
+		t.Fatalf("expected exactly 1 winner and %d deduplicated, got winners=%d deduped=%d", workers-1, winners, deduped)
+	}
+
+	// 9. Post-abort UpdateRunSync(OnlyIfActive: true) and SyncExternalRun cannot resurrect an aborted run.
+	abortedRun, err := svc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:             tk.Org.ID,
+		SpaceID:           sp.ID,
+		ExecutionLocality: agent.LocalityDesktopLocal,
+		BillingMode:       agent.BillingModeBYOS,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(abortedRun): %v", err)
+	}
+	if _, err := svc.CancelRun(ctx, abortedRun.Run.ID, "server_kill"); err != nil {
+		t.Fatalf("CancelRun(abortedRun): %v", err)
+	}
+	if _, err := store.UpdateRunSync(ctx, agent.UpdateRunSyncInput{
+		RunID:        abortedRun.Run.ID,
+		Status:       agent.RunStatusCompleted,
+		OnlyIfActive: true,
+	}); !errors.Is(err, agent.ErrConflict) {
+		t.Fatalf("expected ErrConflict from OnlyIfActive UpdateRunSync on aborted run, got %v", err)
+	}
+	if _, err := svc.SyncExternalRun(ctx, agent.SyncRunInput{
+		RunID:             abortedRun.Run.ID,
+		LeaseEpoch:        1,
+		Phase:             agent.SyncPhaseFinal,
+		Status:            agent.RunStatusCompleted,
+		ContentMD:         "orphan attempt",
+		ExternalMessageID: "orphan-msg-1",
+	}); !errors.Is(err, agent.ErrLeaseStale) {
+		t.Fatalf("expected ErrLeaseStale for post-abort final sync, got %v", err)
+	}
+	reloadedAborted, err := svc.GetRun(ctx, abortedRun.Run.ID)
+	if err != nil || reloadedAborted.Status != agent.RunStatusAborted {
+		t.Fatalf("aborted run must stay aborted, got %+v err=%v", reloadedAborted, err)
+	}
+
+	// 10. executeRun completing after an external/peer-node AbortRun must NOT resurrect status to completed.
+	enteredRunner := make(chan struct{})
+	peerAbortCh := make(chan struct{})
+	peerSvc := agent.NewService(
+		store,
+		memory.NewAdmission(memory.Config{}),
+		agent.RunnerFunc(func(_ context.Context, _ agent.RunRequest, _ func(agent.RunEvent)) (agent.RunResult, error) {
+			close(enteredRunner)
+			<-peerAbortCh
+			return agent.RunResult{ContentMD: "late runner output"}, nil
+		}),
+	)
+	peerRun, err := peerSvc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:   tk.Org.ID,
+		SpaceID: sp.ID,
+		Prompt:  "peer-abort-race",
+		Wait:    false,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(peerRun): %v", err)
+	}
+	<-enteredRunner
+	// Simulate peer HA node aborting directly in DB while local runner is actively running.
+	if ok, err := store.AbortRun(ctx, peerRun.Run.ID, "peer_node_abort"); err != nil || !ok {
+		t.Fatalf("store.AbortRun(peerRun): ok=%v err=%v", ok, err)
+	}
+	close(peerAbortCh)
+	finalPeer, _, timedOut := peerSvc.WaitRun(ctx, peerRun.Run.ID, 5*time.Second)
+	if timedOut {
+		t.Fatalf("WaitRun(peerRun) timed out")
+	}
+	if finalPeer.Status != agent.RunStatusAborted {
+		t.Fatalf("expected peer-aborted run to remain aborted after runner finished, got %q", finalPeer.Status)
+	}
+
 	close(blockCh)
 }

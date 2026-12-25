@@ -234,10 +234,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		profileID := strings.TrimSpace(in.Body.AgentProfileID)
 		var agentPolicy *runtimeagent.AgentPolicy
 
+		executionLocality := strings.TrimSpace(in.Body.ExecutionLocality)
+		workDir := strings.TrimSpace(in.Body.WorkDir)
+		if workDir != "" && executionLocality != runtimeagent.LocalityDesktopLocal && executionLocality != runtimeagent.LocalityRemoteNode {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "work_dir is only permitted for desktop_local or remote_node runs")
+		}
+
+		spacePolicy := httpx.ResolveSpaceModelPolicy(ctx, h.Gateway, h.Store, spaceID)
 		if ar := h.agentRooms(); profileID != "" && ar != nil {
 			prof, pErr := ar.GetProfile(ctx, orgID, profileID)
 			if pErr != nil {
 				return nil, httpx.MapErr(pErr)
+			}
+			if strings.TrimSpace(prof.SpaceID) != "" && strings.TrimSpace(prof.SpaceID) != spaceID {
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "agent profile not found")
+			}
+			if vErr := ar.ValidateProfileForSpace(*prof, spacePolicy); vErr != nil {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", vErr.Error())
 			}
 			if engine == "" && strings.TrimSpace(prof.Engine) != "" {
 				engine = strings.TrimSpace(prof.Engine)
@@ -254,17 +267,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			agentPolicy = buildAgentPolicyFromSnapshot(*prof)
 		}
 		if reqApproval := strings.TrimSpace(in.Body.ApprovalMode); reqApproval != "" {
-			if agentPolicy == nil {
-				agentPolicy = &runtimeagent.AgentPolicy{}
+			reqRank := approvalPolicyRank(reqApproval)
+			if reqRank == 0 {
+				return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "invalid approval_mode")
 			}
-			agentPolicy.ApprovalPolicy = reqApproval
+			if agentPolicy == nil {
+				agentPolicy = &runtimeagent.AgentPolicy{ApprovalPolicy: reqApproval}
+			} else if existingRank := approvalPolicyRank(agentPolicy.ApprovalPolicy); existingRank > 0 && reqRank < existingRank {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "approval_mode cannot loosen agent profile approval policy")
+			} else {
+				agentPolicy.ApprovalPolicy = reqApproval
+			}
 		}
 
 		computeNodeID, computeNodeSlug, err = h.resolveComputeNode(ctx, orgID, computeNodeID, computeNodeSlug)
 		if err != nil {
 			return nil, err
 		}
-		spacePolicy := httpx.ResolveSpaceModelPolicy(ctx, h.Gateway, h.Store, spaceID)
 		meta := httpx.MetaFromContext(ctx)
 
 		actor := runtimeagent.Actor{
@@ -628,6 +647,19 @@ func (h *Handler) resolveComputeNode(ctx context.Context, orgID, computeNodeID, 
 		}
 	}
 	return computeNodeID, computeNodeSlug, nil
+}
+
+func approvalPolicyRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto":
+		return 1
+	case "confirm_write":
+		return 2
+	case "confirm_all":
+		return 3
+	default:
+		return 0
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

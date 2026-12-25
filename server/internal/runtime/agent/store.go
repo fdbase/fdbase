@@ -376,7 +376,7 @@ func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (Age
 	}
 
 	terminal := IsTerminalRunStatus(status)
-	run, err := scanRun(s.pool.QueryRow(ctx, `
+	query := `
 		UPDATE agent_runs
 		SET status = CASE WHEN $2 <> '' THEN $2 ELSE status END,
 		    error = CASE WHEN $3 <> '' THEN $3 ELSE error END,
@@ -384,8 +384,13 @@ func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (Age
 		    external_session_id = CASE WHEN $5 <> '' THEN $5 ELSE external_session_id END,
 		    billing_mode = CASE WHEN $6 <> '' THEN $6 ELSE billing_mode END,
 		    runner_meta = CASE WHEN $7::jsonb IS NOT NULL THEN COALESCE(runner_meta, '{}'::jsonb) || $7::jsonb ELSE runner_meta END
-		WHERE id = $1::uuid
-		RETURNING `+runSelectColumns,
+		WHERE id = $1::uuid`
+	if in.OnlyIfActive {
+		query += ` AND status IN ('queued', 'running', 'waiting_approval')`
+	}
+	query += `
+		RETURNING ` + runSelectColumns
+	run, err := scanRun(s.pool.QueryRow(ctx, query,
 		runID,
 		status,
 		strings.TrimSpace(in.Error),
@@ -395,6 +400,9 @@ func (s *PGStore) UpdateRunSync(ctx context.Context, in UpdateRunSyncInput) (Age
 		runnerMeta,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
+		if in.OnlyIfActive {
+			return AgentRun{}, ErrConflict
+		}
 		return AgentRun{}, ErrNotFound
 	}
 	if err != nil {

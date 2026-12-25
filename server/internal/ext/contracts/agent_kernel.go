@@ -536,6 +536,9 @@ type UpdateRunSyncInput struct {
 	ExternalSessionID string
 	BillingMode       string
 	RunnerMeta        json.RawMessage
+	// OnlyIfActive guards the UPDATE with `status IN ('queued', 'running', 'waiting_approval')`
+	// so concurrent aborts or duplicate final syncs cannot resurrect or double-finalize a run.
+	OnlyIfActive bool
 }
 
 // ListRunsFilter filters `agent_runs` records returned by ListRunsByFilter.

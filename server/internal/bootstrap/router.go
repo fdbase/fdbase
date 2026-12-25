@@ -268,6 +268,8 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		_ = PublishCoreUserRevoked(context.Background(), rt.CordisContainer, rt.EventBus, "", userID, "ops_revoked")
 	}
 
+	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
+	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken:         rt.Cfg.SetupToken,
@@ -346,7 +348,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
-		&apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus},
+		agentHandler,
 	}
 
 	if rt.CordisContainer != nil {

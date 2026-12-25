@@ -97,6 +97,17 @@ func sliceAgentRooms() BuiltinSlice {
 	}
 }
 
+func bindAgentRoomsBridge(c *extruntime.Container, set func(contracts.AgentProfileLookupBridge)) {
+	if c == nil || set == nil {
+		return
+	}
+	extruntime.Inject(c.RootScope(), CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
+		set(apibridge.NewAgentProfiles(ar))
+		child.Defer(func(context.Context) error { set(nil); return nil })
+		return nil
+	})
+}
+
 func resolveGatewayClient(st *BuiltinBootstrapState) *gateway.Client {
 	if st.AIDeps != nil && st.AIDeps.GatewayClient != nil {
 		return st.AIDeps.GatewayClient
