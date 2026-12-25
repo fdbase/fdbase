@@ -13,6 +13,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/fitout"
 	extmanifest "github.com/fdbase/fdbase/server/internal/ext/manifest"
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
@@ -162,13 +163,16 @@ type DevStudioCatalogSnapshot struct {
 
 // Handler exposes Extension Registry, UI Manifest, Wire v2 WS/HTTP-Stream Bus, Manifest Validation, and Unified Extension Catalog endpoints.
 type Handler struct {
-	Auth                *coreauth.Service
-	ExtRegistry         *registry.Registry
-	Container           *extruntime.Container
-	WireHub             *extwire.Hub
+	Auth                    *coreauth.Service
+	Audit                   *coreops.AuditService
+	ExtRegistry             *registry.Registry
+	Container               *extruntime.Container
+	WireHub                 *extwire.Hub
 	OverlayStore            *overlay.Store
 	FitoutLifecycle         *fitout.LifecycleStore
 	FitoutTrustedPublicKeys []ed25519.PublicKey
+	DeployMode              string
+	AllowUnsignedFitout     bool
 	DatabaseURL             string // Never serialized or logged; used strictly to derive least-privilege scoped DSNs.
 	ListChannels            func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
 	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)

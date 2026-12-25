@@ -1,6 +1,8 @@
 package imcard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -145,10 +147,20 @@ func (v *WebhookVerifier) Verify(secret, timestampHeader, sigHeader, deliveryID 
 	}
 
 	deliveryKey := strings.TrimSpace(deliveryID)
-	if deliveryKey != "" {
-		if err := v.claimDelivery(deliveryKey, now); err != nil {
-			return err
-		}
+	if deliveryKey == "" {
+		// Fail-closed replay protection even when caller omits X-FDBase-Delivery-Id:
+		// derive a deterministic content+timestamp+signature digest key so identical
+		// signed payloads cannot be replayed within the replay window.
+		h := sha256.New()
+		_, _ = h.Write([]byte(strings.TrimSpace(timestampHeader)))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(sigHeader)))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(body)
+		deliveryKey = "anon:" + hex.EncodeToString(h.Sum(nil))
+	}
+	if err := v.claimDelivery(deliveryKey, now); err != nil {
+		return err
 	}
 
 	return nil

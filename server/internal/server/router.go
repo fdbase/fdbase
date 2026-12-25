@@ -110,6 +110,13 @@ type ShellConfig struct {
 	RefineryEnabled       bool
 	AllowedEntryOrigins   []string
 	StrictSlots           bool
+
+	// Optional /metrics isolation controls:
+	//   - MetricsToken (or FDBASE_METRICS_TOKEN): requires Authorization: Bearer <token> to scrape /metrics.
+	//   - MetricsListenAddr (or FDBASE_METRICS_LISTEN_ADDR): isolates /metrics to a dedicated internal port
+	//     (when set without MetricsToken, /metrics is omitted from the main public router).
+	MetricsToken      string
+	MetricsListenAddr string
 }
 
 // --- System & Brand Schemas ---
@@ -219,11 +226,10 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Get("/api/v1/readyz", ops.ReadyzHandler())
 	r.Get("/api/v1/shell/bootstrap", shellBootstrapHandler(cfg))
 	r.Get("/api/v1/desktop/releases/{filename}", desktopReleaseProxyHandler(cfg.Config))
-	if cfg.Metrics != nil {
-		r.Handle("/metrics", cfg.Metrics.Handler())
-	} else {
-		fallbackMetrics := coreops.NewMetricsCollector(coreops.MetricsConfig{DataDir: cfg.Config.DataDir})
-		r.Handle("/metrics", fallbackMetrics.Handler())
+	metricsToken := resolveMetricsToken(cfg)
+	metricsListenAddr := resolveMetricsListenAddr(cfg)
+	if metricsListenAddr == "" || metricsToken != "" {
+		r.Handle("/metrics", NewMetricsHandler(cfg))
 	}
 
 	// Multi-protocol zero-buffer LLM gateway proxy (bypasses 60s timeout, compression, and cookie auth).
@@ -1307,6 +1313,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 			strings.HasPrefix(req.URL.Path, "/gateway/") ||
 			strings.HasPrefix(req.URL.Path, "/apps/") ||
 			strings.HasPrefix(req.URL.Path, "/provider-icons/") ||
+			req.URL.Path == "/metrics" ||
 			req.URL.Path == "/openapi.json" ||
 			req.URL.Path == "/docs" {
 			http.NotFound(w, req)
@@ -1323,4 +1330,55 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 		}
 		compressedIndex.ServeHTTP(w, req)
 	})
+}
+
+func resolveMetricsToken(cfg ShellConfig) string {
+	if tok := strings.TrimSpace(cfg.MetricsToken); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(os.Getenv("FDBASE_METRICS_TOKEN"))
+}
+
+func resolveMetricsListenAddr(cfg ShellConfig) string {
+	if addr := strings.TrimSpace(cfg.MetricsListenAddr); addr != "" {
+		return addr
+	}
+	return strings.TrimSpace(os.Getenv("FDBASE_METRICS_LISTEN_ADDR"))
+}
+
+// NewMetricsHandler returns the Prometheus /metrics HTTP handler, enforcing constant-time
+// Bearer scrape token authentication whenever MetricsToken / FDBASE_METRICS_TOKEN is set.
+func NewMetricsHandler(cfg ShellConfig) http.Handler {
+	var base http.Handler
+	if cfg.Metrics != nil {
+		base = cfg.Metrics.Handler()
+	} else {
+		base = coreops.NewMetricsCollector(coreops.MetricsConfig{DataDir: cfg.Config.DataDir}).Handler()
+	}
+	token := resolveMetricsToken(cfg)
+	if token == "" {
+		return base
+	}
+	expected := []byte(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearer := httpx.ExtractBearerToken(r)
+		if bearer == "" || subtle.ConstantTimeCompare([]byte(bearer), expected) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+			httpx.WriteJSONStatusError(w, http.StatusUnauthorized, "unauthorized metrics scrape")
+			return
+		}
+		base.ServeHTTP(w, r)
+	})
+}
+
+// NewDedicatedMetricsServer creates an isolated internal-only HTTP server serving solely /metrics
+// (optionally protected by MetricsToken / FDBASE_METRICS_TOKEN) on addr (e.g. "127.0.0.1:9090").
+func NewDedicatedMetricsServer(addr string, cfg ShellConfig) *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", NewMetricsHandler(cfg))
+	return &http.Server{
+		Addr:              strings.TrimSpace(addr),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 }

@@ -13,7 +13,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/config"
 	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/fitout"
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 )
@@ -140,6 +142,47 @@ func (h *Handler) requireFitoutLifecycle() (*fitout.LifecycleStore, error) {
 	return h.FitoutLifecycle, nil
 }
 
+// mustRequireFitoutSignature enforces fail-closed .fdbpkg signature verification:
+//   - Always true when client explicitly requests require_signature=true.
+//   - In non-local binary deployment modes (docker/kubernetes/helm/systemd/oem/1panel/casaos),
+//     ALWAYS true unless explicitly opted out via FDBASE_ALLOW_UNSIGNED_FITOUT=true.
+//   - Whenever server FitoutTrustedPublicKeys are configured (and !AllowUnsignedFitout),
+//     ALWAYS true so callers cannot downgrade trust root verification via require_signature=false.
+func (h *Handler) mustRequireFitoutSignature(clientRequested bool) bool {
+	if clientRequested {
+		return true
+	}
+	if h.AllowUnsignedFitout {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(h.DeployMode))
+	if mode != "" && mode != config.DeployModeBinary {
+		return true
+	}
+	if len(h.FitoutTrustedPublicKeys) > 0 {
+		return true
+	}
+	return false
+}
+
+func (h *Handler) recordFitoutAudit(ctx context.Context, spaceID, action, slug string, meta map[string]any) {
+	if h == nil || h.Audit == nil {
+		return
+	}
+	actor := httpx.CurrentActor(ctx)
+	h.Audit.Record(ctx, coreops.AuditWriteInput{
+		OrgID:      httpx.CurrentOrgID(ctx),
+		SpaceID:    strings.TrimSpace(spaceID),
+		ActorType:  actor.Type,
+		ActorID:    actor.ID,
+		Action:     action,
+		TargetType: "fitout_bundle",
+		TargetID:   strings.TrimSpace(slug),
+		Detail:     meta,
+		IPAddr:     httpx.MetaFromContext(ctx).ClientIP,
+	})
+}
+
 func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:  "import-fitout-archive",
@@ -150,6 +193,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		MaxBodyBytes: 16 << 20,
 	}, func(ctx context.Context, in *ImportFitoutArchiveInput) (*ImportFitoutArchiveOutput, error) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
 		}
 		store, err := h.requireFitoutLifecycle()
@@ -168,15 +214,16 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "archive_b64 must be a valid non-empty base64-encoded .fdbpkg archive")
 		}
 
-		// Server-configured trust root takes strict precedence; caller-supplied pubkey_b64
-		// can NEVER self-assert signature trust when require_signature=true.
+		// Server-configured trust root takes strict precedence; non-binary production modes
+		// enforce fail-closed signature verification regardless of client require_signature=false.
+		effectiveRequireSig := h.mustRequireFitoutSignature(in.Body.RequireSignature)
 		var trustedKeys []ed25519.PublicKey
 		usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0
 		if usingServerTrustRoot {
 			trustedKeys = h.FitoutTrustedPublicKeys
 		} else {
-			if in.Body.RequireSignature {
-				return nil, httpx.NewCodedError(http.StatusForbidden, "FITOUT_TRUST_ROOT_UNCONFIGURED", "signature verification requires server-configured FitoutTrustedPublicKeys")
+			if effectiveRequireSig {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FITOUT_TRUST_ROOT_UNCONFIGURED", "signature verification requires server-configured FDBASE_FITOUT_TRUSTED_PUBKEYS")
 			}
 			if pk := strings.TrimSpace(in.Body.PubKeyB64); pk != "" {
 				pub, err := fitout.ParsePublicKeyBase64(pk)
@@ -189,7 +236,7 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 
 		extracted, err := fitout.InspectAndExtract(bytes.NewReader(rawArchive), fitout.ExtractOptions{
 			TrustedPublicKeys: trustedKeys,
-			RequireSignature:  in.Body.RequireSignature,
+			RequireSignature:  effectiveRequireSig,
 		})
 		if err != nil {
 			return nil, mapFitoutErr(err)
@@ -261,6 +308,14 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		out.Body.Bundle = &res.Bundle
 		out.Body.Release = &res.Release
 		out.Body.Materialized = res.Materialized
+		h.recordFitoutAudit(ctx, spaceID, "fitout.imported", spec.Slug, map[string]any{
+			"version":            spec.Version,
+			"revision":           res.Release.Revision,
+			"sha256":             extracted.SHA256,
+			"signature_verified": serverVerified,
+			"signature_key_id":   sigKeyID,
+			"provision_schema":   provisionSchema,
+		})
 		return out, nil
 	})
 
@@ -334,6 +389,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		store, err := h.requireFitoutLifecycle()
 		if err != nil {
 			return nil, err
@@ -350,6 +408,11 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
+		h.recordFitoutAudit(ctx, spaceID, "fitout.rolled_back", in.Slug, map[string]any{
+			"target_revision": res.TargetRevision,
+			"new_revision":    res.Release.Revision,
+			"version":         res.Bundle.Version,
+		})
 		return &RollbackFitoutOutput{Body: *res}, nil
 	})
 
@@ -363,6 +426,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		store, err := h.requireFitoutLifecycle()
 		if err != nil {
 			return nil, err
@@ -373,6 +439,11 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
+		h.recordFitoutAudit(ctx, "", "fitout.uninstalled", in.Slug, map[string]any{
+			"purge_overlays":  in.PurgeOverlays,
+			"overlays_purged": res.OverlaysPurged,
+			"removed":         res.Removed,
+		})
 		return &UninstallFitoutOutput{Body: *res}, nil
 	})
 
@@ -384,6 +455,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		Tags:        []string{"Extensions"},
 	}, func(ctx context.Context, in *RotateFitoutSchemaCredentialsInput) (*RotateFitoutSchemaCredentialsOutput, error) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
 			return nil, err
 		}
 		store, err := h.requireOverlayStore()
@@ -404,6 +478,11 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
+		h.recordFitoutAudit(ctx, "", "fitout.schema_credentials_rotated", bundle.Slug, map[string]any{
+			"schema_name":      creds.SchemaName,
+			"role_name":        creds.RoleName,
+			"connection_limit": creds.ConnectionLimit,
+		})
 		out := &RotateFitoutSchemaCredentialsOutput{}
 		out.Body.Slug = bundle.Slug
 		out.Body.SchemaName = creds.SchemaName

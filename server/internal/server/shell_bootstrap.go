@@ -139,39 +139,41 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 			})
 		}
 
-		// 2. Spaces + 3. Pending approvals COUNT(*) (only when caller is authenticated or auth is disabled)
-		if authed || authDisabled {
+		// 2. Spaces + 3. Pending approvals COUNT(*) (only when caller is authenticated or auth is disabled,
+		//    and NEVER when MustChangePassword is required).
+		mustChangePassword := authed && p.User.MustChangePassword
+		if (authed || authDisabled) && !mustChangePassword {
 			var spaces []storage.Space
 			var pendingCount int64
 
+			// Single ListAccessibleSpaces lookup shared by both Spaces response and non-admin pending approval filtering.
 			g.Go(func() error {
 				if list, err := httpx.ListAccessibleSpaces(gCtx, cfg.Auth, cfg.Store, auth.PermRead); err == nil && list != nil {
 					spaces = list
 				}
-				return nil
-			})
-
-			g.Go(func() error {
-				if cfg.CountPendingApprovals != nil {
-					var allowedIDs []string
-					if !isAdmin {
-						if list, err := httpx.ListAccessibleSpaces(gCtx, cfg.Auth, cfg.Store, auth.PermRead); err == nil {
-							allowedIDs = make([]string, 0, len(list))
-							for _, sp := range list {
-								allowedIDs = append(allowedIDs, sp.ID)
-							}
-						}
+				var allowedIDs []string
+				if !isAdmin {
+					allowedIDs = make([]string, 0, len(spaces))
+					for _, sp := range spaces {
+						allowedIDs = append(allowedIDs, sp.ID)
 					}
+				}
+				if cfg.CountPendingApprovals != nil {
 					if cnt, err := cfg.CountPendingApprovals(gCtx, orgID, allowedIDs, isAdmin); err == nil {
 						pendingCount = cnt
 					}
 					return nil
 				}
 				if cfg.Approvals != nil {
-					if _, _, counts, err := cfg.Approvals.ListWithMeta(gCtx, approvals.ListFilter{
+					filter := approvals.ListFilter{
 						OrgID: orgID,
 						Limit: 1,
-					}); err == nil {
+					}
+					if !isAdmin {
+						filter.AllowedSpaceIDs = allowedIDs
+						filter.RestrictSpaceAccess = true
+					}
+					if _, _, counts, err := cfg.Approvals.ListWithMeta(gCtx, filter); err == nil {
 						pendingCount = counts.Pending
 					}
 				}

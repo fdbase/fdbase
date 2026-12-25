@@ -539,7 +539,29 @@ func (s *Service) DeliverToEndpoint(
 		return nil, mapPGError(err, "webhook_endpoint")
 	}
 
-	secret, _ := s.decryptWebhookSecret(endpointID, secretEnc)
+	var secret string
+	if strings.TrimSpace(secretEnc) != "" {
+		var decErr error
+		secret, decErr = s.decryptWebhookSecret(endpointID, secretEnc)
+		if decErr != nil {
+			del, _ := s.RecordDelivery(ctx, RecordDeliveryInput{
+				OrgID:              orgID,
+				EndpointID:         endpointID,
+				Direction:          "outbound",
+				SourceKind:         sourceKind,
+				SourceID:           sourceID,
+				EventType:          eventType,
+				TargetURL:          targetURL,
+				RequestHeaders:     map[string]string{},
+				RequestBodyPreview: truncatePreview(string(payload), maxWebhookPreviewBytes),
+				Attempt:            1,
+				Status:             "failed",
+				Error:              fmt.Sprintf("decrypt webhook signing secret: %v", decErr),
+				ReplayedFromID:     replayedFromID,
+			})
+			return del, fmt.Errorf("webhooks: decrypt signing secret: %w", decErr)
+		}
+	}
 	deliveryID := uuid.NewString()
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	sig := ""

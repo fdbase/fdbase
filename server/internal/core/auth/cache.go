@@ -142,6 +142,9 @@ func clonePrincipal(p Principal) Principal {
 		copy(raw, p.Org.Settings)
 		p.Org.Settings = raw
 	}
+	if len(p.Attrs) > 0 {
+		p.Attrs = p.CloneAttrs()
+	}
 	return p
 }
 

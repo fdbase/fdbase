@@ -761,22 +761,26 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 	tokenHash := missHash[:]
 
 	var (
-		sessionID  string
-		expiresAt  time.Time
-		revokedAt  *time.Time
-		lastSeenAt time.Time
-		user       User
-		org        Organization
+		sessionID      string
+		expiresAt      time.Time
+		revokedAt      *time.Time
+		lastSeenAt     time.Time
+		user           User
+		org            Organization
+		deptName       string
+		externalDeptID string
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			s.id::text, s.expires_at, s.revoked_at, s.last_seen_at,
 			`+userSelectColsAliased+`,
 			o.id::text, o.slug, o.name, o.mode, o.base_currency, o.default_locale, o.default_timezone,
-			o.settings, o.created_at, o.updated_at
+			o.settings, o.created_at, o.updated_at,
+			COALESCE(d.name, ''), COALESCE(d.external_dept_id, '')
 		FROM auth_sessions s
 		JOIN users u ON u.id = s.user_id
 		JOIN organizations o ON o.id = u.org_id
+		LEFT JOIN departments d ON d.id = u.department_id
 		WHERE s.token_hash = $1
 		LIMIT 1
 	`, tokenHash).Scan(
@@ -787,6 +791,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
+		&deptName, &externalDeptID,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -815,6 +820,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		Org:        org,
 		AuthMethod: AuthMethodCookie,
 		SessionID:  sessionID,
+		Attrs:      buildPrincipalAttrs(user, org, deptName, externalDeptID),
 	}
 	if s.cache != nil {
 		s.cache.PutSession(hashKey, principal, expiresAt, effectiveLastSeen, now)
@@ -917,24 +923,28 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 	tokenHash := missHash[:]
 
 	var (
-		tokenID     string
-		tokenPrefix string
-		scopes      []string
-		lastUsedAt  *time.Time
-		expiresAt   *time.Time
-		revokedAt   *time.Time
-		user        User
-		org         Organization
+		tokenID        string
+		tokenPrefix    string
+		scopes         []string
+		lastUsedAt     *time.Time
+		expiresAt      *time.Time
+		revokedAt      *time.Time
+		user           User
+		org            Organization
+		deptName       string
+		externalDeptID string
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			t.id::text, t.token_prefix, t.scopes, t.last_used_at, t.expires_at, t.revoked_at,
 			`+userSelectColsAliased+`,
 			o.id::text, o.slug, o.name, o.mode, o.base_currency, o.default_locale, o.default_timezone,
-			o.settings, o.created_at, o.updated_at
+			o.settings, o.created_at, o.updated_at,
+			COALESCE(d.name, ''), COALESCE(d.external_dept_id, '')
 		FROM api_tokens t
 		JOIN users u ON u.id = t.user_id
 		JOIN organizations o ON o.id = u.org_id
+		LEFT JOIN departments d ON d.id = u.department_id
 		WHERE t.token_hash = $1
 		LIMIT 1
 	`, tokenHash).Scan(
@@ -945,6 +955,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
+		&deptName, &externalDeptID,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -979,11 +990,69 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		TokenID:     tokenID,
 		TokenPrefix: tokenPrefix,
 		Scopes:      scopes,
+		Attrs:       buildPrincipalAttrs(user, org, deptName, externalDeptID),
 	}
 	if s.cache != nil {
 		s.cache.PutAPIToken(hashKey, principal, expiresAt, effectiveLastUsed, now)
 	}
 	return principal, nil
+}
+
+// buildPrincipalAttrs constructs the immutable ABAC attribute envelope consumed by
+// downstream Ontology Security Policies (OSP) and Property Security Policies (PSP).
+// Custom attributes stored under users.preferences.attrs are merged first, and
+// authoritative kernel identity attributes (org/user/role/department) always overwrite
+// them so user preferences can never spoof kernel-verified claims.
+func buildPrincipalAttrs(user User, org Organization, deptName, externalDeptID string) map[string]any {
+	attrs := make(map[string]any, 8)
+	if trimmedPrefs := strings.TrimSpace(user.Preferences); trimmedPrefs != "" {
+		var prefs map[string]any
+		if err := json.Unmarshal([]byte(trimmedPrefs), &prefs); err == nil {
+			if custom, ok := prefs["attrs"].(map[string]any); ok && len(custom) > 0 {
+				for k, v := range cloneAttrMap(custom, 0) {
+					attrs[k] = v
+				}
+			}
+		}
+	}
+	if id := strings.TrimSpace(org.ID); id != "" {
+		attrs["org_id"] = id
+	}
+	if slug := strings.TrimSpace(org.Slug); slug != "" {
+		attrs["org_slug"] = slug
+	}
+	if id := strings.TrimSpace(user.ID); id != "" {
+		attrs["user_id"] = id
+	}
+	if uname := strings.TrimSpace(user.Username); uname != "" {
+		attrs["username"] = uname
+	}
+	if role := strings.TrimSpace(user.Role); role != "" {
+		attrs["role"] = role
+	}
+	if email := strings.TrimSpace(user.Email); email != "" {
+		attrs["email"] = email
+	}
+	if user.DepartmentID != nil {
+		if did := strings.TrimSpace(*user.DepartmentID); did != "" {
+			attrs["department_id"] = did
+		}
+	} else {
+		delete(attrs, "department_id")
+	}
+	if dn := strings.TrimSpace(deptName); dn != "" {
+		attrs["department"] = dn
+		attrs["department_name"] = dn
+	} else {
+		delete(attrs, "department")
+		delete(attrs, "department_name")
+	}
+	if extDept := strings.TrimSpace(externalDeptID); extDept != "" {
+		attrs["external_dept_id"] = extDept
+	} else {
+		delete(attrs, "external_dept_id")
+	}
+	return attrs
 }
 
 // ListAPITokens returns all API tokens belonging to userID (most recent first).

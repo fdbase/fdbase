@@ -194,6 +194,12 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		store, err := h.requireOverlayStore()
 		if err != nil {
 			return nil, err
@@ -202,7 +208,7 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		actor := httpx.CurrentActor(ctx)
 		ov, err := store.PutTenantOverlay(ctx, overlay.TenantOverlayInput{
 			OrgID:      orgID,
-			SpaceID:    in.SpaceID,
+			SpaceID:    spaceID,
 			FitoutSlug: in.Slug,
 			Patch:      in.Body.Patch,
 			UpdatedBy:  actor.ID,
@@ -210,7 +216,7 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
-		eff, err := store.GetEffectiveConfig(ctx, orgID, in.SpaceID, in.Slug, nil)
+		eff, err := store.GetEffectiveConfig(ctx, orgID, spaceID, in.Slug, nil)
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
@@ -230,6 +236,12 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		store, err := h.requireOverlayStore()
 		if err != nil {
 			return nil, err
@@ -238,7 +250,7 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		actor := httpx.CurrentActor(ctx)
 		ov, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
 			OrgID:      orgID,
-			SpaceID:    in.SpaceID,
+			SpaceID:    spaceID,
 			FitoutSlug: in.Slug,
 			Patch:      in.Body.Patch,
 			UpdatedBy:  actor.ID,
@@ -246,7 +258,7 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
-		eff, err := store.GetEffectiveConfig(ctx, orgID, in.SpaceID, in.Slug, nil)
+		eff, err := store.GetEffectiveConfig(ctx, orgID, spaceID, in.Slug, nil)
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
@@ -266,16 +278,22 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		store, err := h.requireOverlayStore()
 		if err != nil {
 			return nil, err
 		}
 		orgID := httpx.CurrentOrgID(ctx)
-		deleted, err := store.ResetTenantOverlay(ctx, orgID, in.SpaceID, in.Slug)
+		deleted, err := store.ResetTenantOverlay(ctx, orgID, spaceID, in.Slug)
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
-		eff, err := store.GetEffectiveConfig(ctx, orgID, in.SpaceID, in.Slug, nil)
+		eff, err := store.GetEffectiveConfig(ctx, orgID, spaceID, in.Slug, nil)
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}

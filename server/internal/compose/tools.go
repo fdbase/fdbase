@@ -227,11 +227,19 @@ func (r *CompositeToolRegistry) RegisterInScope(s *extruntime.Scope, p ToolProvi
 		}
 		toolName := def.Name
 		disp, err := s.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			deptID, _ := req.Principal.Attrs["department_id"].(string)
 			res, execErr := provider.Execute(ctx, conversations.ToolInvocation{
-				OrgID:     req.Principal.OrgID,
-				SpaceSlug: req.SpaceSlug,
-				UserID:    req.Principal.UserID,
-				UserRole:  req.Principal.Role,
+				OrgID:                  req.Principal.OrgID,
+				SpaceSlug:              req.SpaceSlug,
+				ConversationVisibility: req.ConversationVisibility,
+				UserID:                 req.Principal.UserID,
+				UserRole:               req.Principal.Role,
+				CallerIdentity: conversations.CallerIdentity{
+					OrgID:        req.Principal.OrgID,
+					UserID:       req.Principal.UserID,
+					DepartmentID: deptID,
+					Role:         req.Principal.Role,
+				},
 				ToolName:  toolName,
 				Arguments: req.Arguments,
 			})
@@ -310,11 +318,19 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 		}
 		toolName := def.Name
 		regID, err := rt.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			deptID, _ := req.Principal.Attrs["department_id"].(string)
 			res, err := provider.Execute(ctx, conversations.ToolInvocation{
-				OrgID:     req.Principal.OrgID,
-				SpaceSlug: req.SpaceSlug,
-				UserID:    req.Principal.UserID,
-				UserRole:  req.Principal.Role,
+				OrgID:                  req.Principal.OrgID,
+				SpaceSlug:              req.SpaceSlug,
+				ConversationVisibility: req.ConversationVisibility,
+				UserID:                 req.Principal.UserID,
+				UserRole:               req.Principal.Role,
+				CallerIdentity: conversations.CallerIdentity{
+					OrgID:        req.Principal.OrgID,
+					UserID:       req.Principal.UserID,
+					DepartmentID: deptID,
+					Role:         req.Principal.Role,
+				},
 				ToolName:  toolName,
 				Arguments: req.Arguments,
 			})
@@ -425,14 +441,35 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 			if p, ok := auth.PrincipalFromContext(ctx); ok && (inv.UserID == "" || p.User.ID == inv.UserID) {
 				attrs = p.CloneAttrs()
 			}
+			if inv.CallerIdentity.DepartmentID != "" {
+				if attrs == nil {
+					attrs = make(map[string]any, 1)
+				}
+				if _, exists := attrs["department_id"]; !exists {
+					attrs["department_id"] = inv.CallerIdentity.DepartmentID
+				}
+			}
+			userID := inv.UserID
+			if userID == "" {
+				userID = inv.CallerIdentity.UserID
+			}
+			orgID := inv.OrgID
+			if orgID == "" {
+				orgID = inv.CallerIdentity.OrgID
+			}
+			role := inv.UserRole
+			if role == "" {
+				role = inv.CallerIdentity.Role
+			}
 			res, err := rt.Execute(ctx, extsdk.ToolInvocation{
-				ToolName:  inv.ToolName,
-				Arguments: inv.Arguments,
-				SpaceSlug: inv.SpaceSlug,
+				ToolName:               inv.ToolName,
+				Arguments:              inv.Arguments,
+				SpaceSlug:              inv.SpaceSlug,
+				ConversationVisibility: inv.ConversationVisibility,
 				Principal: extsdk.Principal{
-					UserID: inv.UserID,
-					OrgID:  inv.OrgID,
-					Role:   inv.UserRole,
+					UserID: userID,
+					OrgID:  orgID,
+					Role:   role,
 					Attrs:  attrs,
 				},
 			})

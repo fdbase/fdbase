@@ -30,7 +30,28 @@ type DashboardOverview = coreops.DashboardOverview
 
 func (s *DashboardService) ResolveOptionalSpaceID(ctx context.Context, slug string) (string, error) {
 	trimmed := strings.TrimSpace(slug)
-	if trimmed == "" || trimmed == "all" || s.Store == nil {
+	if trimmed == "" || strings.EqualFold(trimmed, "all") {
+		if s.Auth != nil {
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok {
+				return "", auth.ErrUnauthorized
+			}
+			if p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
+				return "", auth.ErrForbidden
+			}
+		}
+		return "", nil
+	}
+	if s.Store == nil {
+		if s.Auth != nil {
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok {
+				return "", auth.ErrUnauthorized
+			}
+			if p.User.Role != auth.RoleOwner && p.User.Role != auth.RoleAdmin {
+				return "", auth.ErrForbidden
+			}
+		}
 		return "", nil
 	}
 	sp, err := s.Store.GetSpaceBySlug(ctx, currentOrgIDCompose(ctx), trimmed)

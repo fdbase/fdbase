@@ -146,12 +146,25 @@ func (v *Verifier) VerifyManifest(manifestBytes, sigBytes []byte) (*Manifest, er
 	}
 
 	// Anti-freeze check: reject expired or missing expires_at in online mode.
+	// In air-gap mode (allowExpired=true), verify the cryptographically signed timestamp inside
+	// manifestBytes (published_at / generated_at) also falls inside [KeyCert.NotBefore, KeyCert.NotAfter]
+	// so an attacker cannot bypass certificate expiry by forging the unsigned envelope signed_at field.
 	if !v.allowExpired {
 		if m.ExpiresAt.IsZero() {
 			return nil, fmt.Errorf("%w: missing expires_at", ErrManifestExpired)
 		}
 		if now.After(m.ExpiresAt.UTC()) {
 			return nil, fmt.Errorf("%w: expired at %s (now %s)", ErrManifestExpired, m.ExpiresAt.UTC().Format(time.RFC3339), now.Format(time.RFC3339))
+		}
+	} else {
+		manifestTS := m.EffectivePublishedAt()
+		if manifestTS.IsZero() {
+			return nil, fmt.Errorf("%w: manifest published_at or generated_at is required in air-gap mode", ErrKeyCertExpired)
+		}
+		notBefore := env.KeyCert.NotBefore.UTC()
+		notAfter := env.KeyCert.NotAfter.UTC()
+		if manifestTS.Before(notBefore) || manifestTS.After(notAfter) {
+			return nil, fmt.Errorf("%w: manifest timestamp %s outside certificate window [%s, %s]", ErrKeyCertExpired, manifestTS.Format(time.RFC3339), notBefore.Format(time.RFC3339), notAfter.Format(time.RFC3339))
 		}
 	}
 

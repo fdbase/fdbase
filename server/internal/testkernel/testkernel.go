@@ -405,6 +405,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 
 	extHandler := &apiext.Handler{
 		Auth:            authSvc,
+		Audit:           auditSvc,
 		ExtRegistry:     extRegistry,
 		Container:       container,
 		WireHub:         wireHub,

@@ -605,6 +605,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Aggregate boss ROI / Business Impact metrics from partitioned audit_logs",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, in *ImpactSummaryInput) (*ImpactSummaryOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		days := httpx.DefaultDays(in.Days, 7)
 		out := &ImpactSummaryOutput{}
 		if h.Approvals == nil {

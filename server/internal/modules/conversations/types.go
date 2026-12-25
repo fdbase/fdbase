@@ -600,6 +600,7 @@ type CompleteExternalRunResult struct {
 type Actor struct {
 	UserID            string
 	OrgID             string
+	DepartmentID      string
 	DisplayName       string
 	Role              string
 	Locale            string

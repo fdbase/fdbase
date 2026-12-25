@@ -10,6 +10,10 @@ import (
 	"unicode/utf8"
 )
 
+// MaxMergeDepth bounds recursive map/slice traversal in MergePatch, NormalizeJSONMap,
+// and ComputeOverriddenKeys to prevent stack exhaustion on adversarially nested payloads.
+const MaxMergeDepth = 16
+
 // Sentinel errors returned by the Three-Layer Overlay Engine.
 var (
 	ErrBundleNotFound    = errors.New("overlay: fit-out bundle not found")
@@ -30,11 +34,22 @@ type EffectiveResult struct {
 // Semantics:
 //   - Input maps and nested slices/maps are NEVER mutated.
 //   - A null value in patch deletes the corresponding key from the result.
-//   - If both target[k] and patch[k] are JSON objects (map[string]any), they merge recursively.
+//   - If both target[k] and patch[k] are JSON objects (map[string]any), they merge recursively
+//     up to MaxMergeDepth levels.
 //   - Arrays and scalar values replace the target value wholesale.
 func MergePatch(target, patch map[string]any) map[string]any {
+	return mergePatchDepth(target, patch, 0)
+}
+
+func mergePatchDepth(target, patch map[string]any, depth int) map[string]any {
+	if depth >= MaxMergeDepth {
+		if len(patch) == 0 {
+			return cloneMapDepth(target, depth)
+		}
+		return map[string]any{}
+	}
 	if len(patch) == 0 {
-		return cloneMap(target)
+		return cloneMapDepth(target, depth)
 	}
 	if len(target) == 0 {
 		out := make(map[string]any, len(patch))
@@ -43,10 +58,10 @@ func MergePatch(target, patch map[string]any) map[string]any {
 				continue
 			}
 			if pm, ok := pv.(map[string]any); ok {
-				out[k] = MergePatch(nil, pm)
+				out[k] = mergePatchDepth(nil, pm, depth+1)
 				continue
 			}
-			out[k] = cloneValue(pv)
+			out[k] = cloneValueDepth(pv, depth+1)
 		}
 		return out
 	}
@@ -60,7 +75,7 @@ func MergePatch(target, patch map[string]any) map[string]any {
 		if _, overridden := patch[k]; overridden {
 			continue
 		}
-		out[k] = cloneValue(tv)
+		out[k] = cloneValueDepth(tv, depth+1)
 	}
 	for k, pv := range patch {
 		if pv == nil {
@@ -69,15 +84,15 @@ func MergePatch(target, patch map[string]any) map[string]any {
 		if pm, pIsMap := pv.(map[string]any); pIsMap {
 			if tv, exists := target[k]; exists {
 				if tm, tIsMap := tv.(map[string]any); tIsMap {
-					out[k] = MergePatch(tm, pm)
+					out[k] = mergePatchDepth(tm, pm, depth+1)
 					continue
 				}
 			}
 			// Even when target[k] is missing or non-object, RFC 7396 strips null keys inside nested patch objects.
-			out[k] = MergePatch(nil, pm)
+			out[k] = mergePatchDepth(nil, pm, depth+1)
 			continue
 		}
-		out[k] = cloneValue(pv)
+		out[k] = cloneValueDepth(pv, depth+1)
 	}
 	return out
 }
@@ -85,11 +100,21 @@ func MergePatch(target, patch map[string]any) map[string]any {
 // mergePatchOwned applies patch directly onto a caller-owned freshly cloned map,
 // cloning all values copied from patch so patch is never mutated or aliased.
 func mergePatchOwned(ownedTarget, patch map[string]any) map[string]any {
+	return mergePatchOwnedDepth(ownedTarget, patch, 0)
+}
+
+func mergePatchOwnedDepth(ownedTarget, patch map[string]any, depth int) map[string]any {
+	if depth >= MaxMergeDepth {
+		if ownedTarget == nil {
+			return map[string]any{}
+		}
+		return ownedTarget
+	}
 	if len(patch) == 0 {
 		return ownedTarget
 	}
 	if ownedTarget == nil {
-		return MergePatch(nil, patch)
+		return mergePatchDepth(nil, patch, depth)
 	}
 	for k, pv := range patch {
 		if pv == nil {
@@ -99,14 +124,14 @@ func mergePatchOwned(ownedTarget, patch map[string]any) map[string]any {
 		if pm, pIsMap := pv.(map[string]any); pIsMap {
 			if tv, exists := ownedTarget[k]; exists {
 				if tm, tIsMap := tv.(map[string]any); tIsMap {
-					ownedTarget[k] = mergePatchOwned(tm, pm)
+					ownedTarget[k] = mergePatchOwnedDepth(tm, pm, depth+1)
 					continue
 				}
 			}
-			ownedTarget[k] = MergePatch(nil, pm)
+			ownedTarget[k] = mergePatchDepth(nil, pm, depth+1)
 			continue
 		}
-		ownedTarget[k] = cloneValue(pv)
+		ownedTarget[k] = cloneValueDepth(pv, depth+1)
 	}
 	return ownedTarget
 }
@@ -132,7 +157,7 @@ func ComputeOverriddenKeys(tenantOverlay map[string]any) []string {
 		sbCap = 256
 	}
 	sb.Grow(sbCap)
-	collectLeafPathsFast(stackBuf[:0], tenantOverlay, &overridden, &sb, &spanList)
+	collectLeafPathsFast(stackBuf[:0], tenantOverlay, 0, &overridden, &sb, &spanList)
 	if len(spanList) > 0 {
 		all := sb.String()
 		for _, sp := range spanList {
@@ -164,91 +189,130 @@ func ComposeThreeLayer(base, fitout, tenantOverlay map[string]any) EffectiveResu
 }
 
 // NormalizeJSONMap ensures a map contains only canonical JSON types
-// (map[string]any, []any, float64, string, bool, nil) without aliasing caller inputs.
-// Canonical JSON maps take a zero-serialization fast path; exotic Go structs or typed
-// maps/slices fall back to a JSON marshal/unmarshal round-trip.
+// (map[string]any, []any, float64, string, bool, nil) without aliasing caller inputs,
+// and enforces MaxMergeDepth nesting limits (fail-closed).
 func NormalizeJSONMap(in map[string]any) (map[string]any, error) {
 	if len(in) == 0 {
 		return map[string]any{}, nil
 	}
-	if out, ok := cloneCanonicalMap(in); ok {
+	out, ok, depthExceeded := cloneCanonicalMap(in, 0)
+	if depthExceeded {
+		return nil, fmt.Errorf("%w: nesting depth exceeds maximum (%d)", ErrInvalidInput, MaxMergeDepth)
+	}
+	if ok {
 		return out, nil
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal json map: %v", ErrInvalidInput, err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return nil, fmt.Errorf("%w: unmarshal json map: %v", ErrInvalidInput, err)
 	}
-	if out == nil {
-		out = map[string]any{}
+	if decoded == nil {
+		return map[string]any{}, nil
 	}
-	return out, nil
+	if err := checkJSONDepth(decoded, 0); err != nil {
+		return nil, err
+	}
+	return decoded, nil
 }
 
-func cloneCanonicalMap(m map[string]any) (map[string]any, bool) {
+func checkJSONDepth(v any, depth int) error {
+	if depth > MaxMergeDepth {
+		return fmt.Errorf("%w: nesting depth exceeds maximum (%d)", ErrInvalidInput, MaxMergeDepth)
+	}
+	switch tv := v.(type) {
+	case map[string]any:
+		for _, child := range tv {
+			if err := checkJSONDepth(child, depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range tv {
+			if err := checkJSONDepth(child, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func cloneCanonicalMap(m map[string]any, depth int) (map[string]any, bool, bool) {
+	if depth > MaxMergeDepth {
+		return nil, false, true
+	}
 	out := make(map[string]any, len(m))
 	for k, v := range m {
 		if !utf8.ValidString(k) {
-			return nil, false
+			return nil, false, false
 		}
-		cv, ok := cloneCanonicalValue(v)
+		cv, ok, exceeded := cloneCanonicalValue(v, depth+1)
+		if exceeded {
+			return nil, false, true
+		}
 		if !ok {
-			return nil, false
+			return nil, false, false
 		}
 		out[k] = cv
 	}
-	return out, true
+	return out, true, false
 }
 
-func cloneCanonicalValue(v any) (any, bool) {
+func cloneCanonicalValue(v any, depth int) (any, bool, bool) {
+	if depth > MaxMergeDepth {
+		return nil, false, true
+	}
 	switch tv := v.(type) {
 	case nil, bool:
-		return v, true
+		return v, true, false
 	case float64:
 		if math.IsNaN(tv) || math.IsInf(tv, 0) {
-			return nil, false
+			return nil, false, false
 		}
-		return v, true
+		return v, true, false
 	case string:
 		if !utf8.ValidString(tv) {
-			return nil, false
+			return nil, false, false
 		}
-		return v, true
+		return v, true, false
 	case map[string]any:
 		if tv == nil {
-			return nil, true
+			return nil, true, false
 		}
-		return cloneCanonicalMap(tv)
+		return cloneCanonicalMap(tv, depth)
 	case []any:
 		if tv == nil {
-			return nil, true
+			return nil, true, false
 		}
 		cp := make([]any, len(tv))
 		for i := range tv {
-			cv, ok := cloneCanonicalValue(tv[i])
+			cv, ok, exceeded := cloneCanonicalValue(tv[i], depth+1)
+			if exceeded {
+				return nil, false, true
+			}
 			if !ok {
-				return nil, false
+				return nil, false, false
 			}
 			cp[i] = cv
 		}
-		return cp, true
+		return cp, true, false
 	default:
-		return nil, false
+		return nil, false, false
 	}
 }
 
-func collectLeafPathsFast(buf []byte, m map[string]any, out *[]string, sb *strings.Builder, spans *[]leafSpan) {
+func collectLeafPathsFast(buf []byte, m map[string]any, depth int, out *[]string, sb *strings.Builder, spans *[]leafSpan) {
 	baseLen := len(buf)
 	for k, v := range m {
-		if sub, ok := v.(map[string]any); ok && len(sub) > 0 {
+		if sub, ok := v.(map[string]any); ok && len(sub) > 0 && depth < MaxMergeDepth {
 			if baseLen > 0 {
 				buf = append(buf, '.')
 			}
 			buf = append(buf, k...)
-			collectLeafPathsFast(buf, sub, out, sb, spans)
+			collectLeafPathsFast(buf, sub, depth+1, out, sb, spans)
 			buf = buf[:baseLen]
 			continue
 		}
@@ -268,21 +332,42 @@ func collectLeafPathsFast(buf []byte, m map[string]any, out *[]string, sb *strin
 }
 
 func cloneMap(m map[string]any) map[string]any {
+	return cloneMapDepth(m, 0)
+}
+
+func cloneValue(v any) any {
+	return cloneValueDepth(v, 0)
+}
+
+func cloneMapDepth(m map[string]any, depth int) map[string]any {
+	if depth >= MaxMergeDepth {
+		return map[string]any{}
+	}
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		out[k] = cloneValue(v)
+		out[k] = cloneValueDepth(v, depth+1)
 	}
 	return out
 }
 
-func cloneValue(v any) any {
+func cloneValueDepth(v any, depth int) any {
+	if depth >= MaxMergeDepth {
+		switch v.(type) {
+		case map[string]any:
+			return map[string]any{}
+		case []any:
+			return []any{}
+		default:
+			return v
+		}
+	}
 	switch tv := v.(type) {
 	case map[string]any:
-		return cloneMap(tv)
+		return cloneMapDepth(tv, depth)
 	case []any:
 		cp := make([]any, len(tv))
 		for i := range tv {
-			cp[i] = cloneValue(tv[i])
+			cp[i] = cloneValueDepth(tv[i], depth+1)
 		}
 		return cp
 	default:

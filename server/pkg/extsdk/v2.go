@@ -717,11 +717,12 @@ func (s ToolSpec) Validate() error {
 
 // ToolInvocation carries a single zero-copy tool call invocation.
 type ToolInvocation struct {
-	ToolName  string          `json:"tool_name"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Principal Principal       `json:"principal,omitempty"`
-	SpaceSlug string          `json:"space_slug,omitempty"`
-	TraceID   string          `json:"trace_id,omitempty"`
+	ToolName               string          `json:"tool_name"`
+	Arguments              json.RawMessage `json:"arguments,omitempty"`
+	Principal              Principal       `json:"principal,omitempty"`
+	SpaceSlug              string          `json:"space_slug,omitempty"`
+	ConversationVisibility string          `json:"conversation_visibility,omitempty"`
+	TraceID                string          `json:"trace_id,omitempty"`
 }
 
 // ToolResult carries the structured output of a tool execution.
