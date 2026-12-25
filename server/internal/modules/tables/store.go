@@ -2811,23 +2811,25 @@ func resolveSpaceAndOrgTx(ctx context.Context, tx pgx.Tx, orgID, spaceID, spaceS
 		if err != nil {
 			return "", "", mapPGError(err)
 		}
-		if orgID == "" {
-			orgID = resolvedOrg
+		if orgID != "" && orgID != resolvedOrg {
+			return "", "", fmt.Errorf("%w: space %s", ErrNotFound, spaceID)
 		}
-		return orgID, spaceID, nil
+		return resolvedOrg, spaceID, nil
 	case spaceSlug != "":
 		var resolvedID, resolvedOrg string
-		err := tx.QueryRow(ctx, `SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		var err error
+		if orgID != "" {
+			err = tx.QueryRow(ctx, `SELECT id::text, org_id::text FROM spaces WHERE org_id = $1::uuid AND slug = $2 LIMIT 1`, orgID, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT id::text, org_id::text FROM spaces WHERE slug = $1 ORDER BY created_at ASC LIMIT 1`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", fmt.Errorf("%w: space slug %s", ErrNotFound, spaceSlug)
 		}
 		if err != nil {
 			return "", "", mapPGError(err)
 		}
-		if orgID == "" {
-			orgID = resolvedOrg
-		}
-		return orgID, resolvedID, nil
+		return resolvedOrg, resolvedID, nil
 	default:
 		return "", "", fmt.Errorf("%w: space_id or space_slug is required", ErrInvalid)
 	}

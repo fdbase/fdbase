@@ -27,6 +27,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/compose/workflowexec"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -40,6 +41,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -151,10 +153,29 @@ func sliceWorkflows() BuiltinSlice {
 				})
 			}
 			extruntime.Provide(s, CapWorkflowsService, svc)
+			RegisterWorkflowJobHandler(st.JobPool, svc)
+			if st.EventBus != nil && st.ApprovalSvc != nil {
+				if sub, subErr := st.EventBus.Subscribe("ext.workflows.run.completed", func(eCtx context.Context, ev drivers.Event) {
+					if strings.TrimSpace(ev.OrgID) == "" {
+						return
+					}
+					var p struct {
+						WorkflowID string `json:"workflow_id"`
+						RunID      string `json:"run_id"`
+					}
+					_ = json.Unmarshal(ev.Data, &p)
+					recordAsyncAudit(eCtx, st.ApprovalSvc, approvals.AuditEntry{
+						OrgID: ev.OrgID, SpaceID: ev.SpaceID, ActorType: "system", ActorID: "mod-workflows", Action: "ext.workflows.run.completed",
+						TargetType: "workflow_run", TargetID: p.RunID, ImpactMetrics: map[string]any{"workflows_completed": 1, "estimated_hours_saved": 0.25}, Detail: map[string]any{"workflow_id": p.WorkflowID, "run_id": p.RunID},
+					})
+				}); subErr == nil && sub != nil {
+					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
+				}
+			}
 			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc}
 			extruntime.Inject(s, CapDevStudioService, func(child *extruntime.Scope, ds *devstudio.Service) error {
-				wfHandler.DevStudio = ds
-				child.Defer(func(context.Context) error { wfHandler.DevStudio = nil; return nil })
+				wfHandler.SetDevStudio(ds)
+				child.Defer(func(context.Context) error { wfHandler.SetDevStudio(nil); return nil })
 				return nil
 			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(wfHandler))
@@ -352,10 +373,14 @@ func sliceMeetings() BuiltinSlice {
 				Meetings: svc,
 				KBVFS:    kbVFS,
 				Tables:   resolveService(st, CapTablesStore),
+				CheckProjectAccess: func(cCtx context.Context, proj *projects.Project, write bool) error {
+					ps, _ := extruntime.LookupOne(st.Container, CapProjectsService)
+					return apiprojects.CheckProjectAccess(cCtx, st.AuthSvc, ps, proj, write)
+				},
 			}
 			extruntime.Inject(s, CapProjectsService, func(child *extruntime.Scope, ps *projects.Service) error {
-				meetingsHandler.Projects = ps
-				child.Defer(func(context.Context) error { meetingsHandler.Projects = nil; return nil })
+				meetingsHandler.SetProjects(ps)
+				child.Defer(func(context.Context) error { meetingsHandler.SetProjects(nil); return nil })
 				return nil
 			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(meetingsHandler))
@@ -435,28 +460,42 @@ func sliceCollab() BuiltinSlice {
 				})
 			}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicollab.Handler{
-				Auth:          st.AuthSvc,
-				Store:         st.Store,
-				Collab:        svc,
-				Tables:        resolveService(st, CapTablesStore),
-				Conversations: resolveService(st, CapConversationsService),
-				Approvals:     st.ApprovalSvc,
+				Auth:      st.AuthSvc,
+				Store:     st.Store,
+				Collab:    svc,
+				Approvals: st.ApprovalSvc,
 				CheckURIProjectAccess: func(cCtx context.Context, rawURI string, write bool) error {
 					projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
 					return apiprojects.CheckCollabURIProjectAccess(cCtx, st.AuthSvc, projSvc, rawURI, write)
 				},
 				ResolveURITitle: func(rCtx context.Context, parsed extsdk.ResourceURI) string {
-					if parsed.Provider == "projects" || parsed.Provider == "ext:projects" {
-						if projSvc, ok := extruntime.LookupOne(st.Container, CapProjectsService); ok && projSvc != nil && parsed.Kind == "project" {
-							if proj, err := projSvc.GetProject(rCtx, parsed.ResourceID); err == nil {
-								return proj.Name
+					switch parsed.Kind {
+					case "table":
+						if tbl := resolveService(st, CapTablesStore); tbl != nil {
+							if tws, err := tbl.GetTableWithSchema(rCtx, parsed.ResourceID); err == nil {
+								return tws.Table.Name
 							}
 						}
-					}
-					if parsed.Provider == "meetings" || parsed.Provider == "ext:meetings" {
-						if mtgSvc, ok := extruntime.LookupOne(st.Container, CapMeetingsService); ok && mtgSvc != nil && parsed.Kind == "meeting" {
-							if m, err := mtgSvc.GetMeeting(rCtx, parsed.ResourceID); err == nil {
-								return m.Title
+					case "conversation":
+						if conv := resolveService(st, CapConversationsService); conv != nil {
+							if cv, err := conv.GetConversation(rCtx, parsed.ResourceID); err == nil {
+								return cv.Title
+							}
+						}
+					case "project":
+						if parsed.Provider == "projects" || parsed.Provider == "ext:projects" {
+							if ps, ok := extruntime.LookupOne(st.Container, CapProjectsService); ok && ps != nil {
+								if proj, err := ps.GetProject(rCtx, parsed.ResourceID); err == nil {
+									return proj.Name
+								}
+							}
+						}
+					case "meeting":
+						if parsed.Provider == "meetings" || parsed.Provider == "ext:meetings" {
+							if ms, ok := extruntime.LookupOne(st.Container, CapMeetingsService); ok && ms != nil {
+								if m, err := ms.GetMeeting(rCtx, parsed.ResourceID); err == nil {
+									return m.Title
+								}
 							}
 						}
 					}
@@ -551,13 +590,18 @@ func sliceDevStudio() BuiltinSlice {
 		Manifest:         devstudio.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apidevstudio.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
+			logHub := resolveService(st, CapDevLogHub)
+			if logHub == nil {
+				logHub = devstudio.NewLogHub(devstudio.DefaultLogHubCapacity)
+				extruntime.Provide(s, CapDevLogHub, logHub)
+			}
 			mod, err := devstudio.NewModule(devstudio.ServiceConfig{
 				Pool:         st.DBMgr.Pooled(),
 				DirectPool:   st.DBMgr.Direct(),
 				Vault:        st.Vault,
 				EventBus:     st.EventBus,
 				ArtifactsDir: st.Cfg.EffectiveAppsDir(),
-				LogHub:       resolveService(st, CapDevLogHub),
+				LogHub:       logHub,
 				Compute:      st.ComputeSvc,
 			})
 			if err != nil {
@@ -588,8 +632,8 @@ func sliceDevStudio() BuiltinSlice {
 				KBVFS:          resolveService(st, CapKBVFS),
 			}
 			extruntime.Inject(s, CapWorkflowsService, func(child *extruntime.Scope, wf *workflows.Service) error {
-				devHandler.Workflows = wf
-				child.Defer(func(context.Context) error { devHandler.Workflows = nil; return nil })
+				devHandler.SetWorkflows(wf)
+				child.Defer(func(context.Context) error { devHandler.SetWorkflows(nil); return nil })
 				return nil
 			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(devHandler))

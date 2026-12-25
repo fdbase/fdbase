@@ -90,6 +90,30 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 	if !tiers[extsdk.ProfileWorkspace].IncludesOntology || !tiers[extsdk.ProfileWorkspace].IncludesFitOut || !tiers[extsdk.ProfileWorkspace].IncludesOfficeSuite {
 		t.Fatalf("unexpected workspace tier flags: %+v", tiers[extsdk.ProfileWorkspace])
 	}
+	// Verify SSOT parity: DataFoundationProfiles()[name].Config must match DefaultProfile(name) 1:1.
+	for _, tierName := range []extsdk.ProfileName{extsdk.ProfileBase, extsdk.ProfileFDE, extsdk.ProfileWorkspace} {
+		wantCfg, ok := extsdk.DefaultProfile(tierName)
+		if !ok {
+			t.Fatalf("DefaultProfile(%q) missing", tierName)
+		}
+		gotCfg := tiers[tierName].Config
+		if !slices.Equal(gotCfg.EnabledPlugins, wantCfg.EnabledPlugins) || !slices.Equal(gotCfg.OptionalPlugins, wantCfg.OptionalPlugins) {
+			t.Fatalf("DataFoundationProfiles()[%q] drifted from DefaultProfile SSOT: got=%+v want=%+v", tierName, gotCfg, wantCfg)
+		}
+	}
+	// Verify enterprise is a strict superset of workspace and includes ontology + connectors + channels + samples.
+	entCfg, _ := extsdk.DefaultProfile(extsdk.ProfileEnterprise)
+	wsCfg, _ := extsdk.DefaultProfile(extsdk.ProfileWorkspace)
+	for _, p := range wsCfg.EnabledPlugins {
+		if !slices.Contains(entCfg.EnabledPlugins, p) {
+			t.Errorf("enterprise profile missing workspace plugin %q", p)
+		}
+	}
+	for _, req := range []string{"ext-ontology", "ext-connectors", "ext-channels", "ext-samples"} {
+		if !slices.Contains(entCfg.EnabledPlugins, req) {
+			t.Errorf("enterprise profile missing canonical plugin %q", req)
+		}
+	}
 
 	// 7. Helper classifiers.
 	if got, ok := extsdk.NormalizeProfileName("  FDE "); !ok || got != extsdk.ProfileFDE {

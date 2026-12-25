@@ -108,6 +108,24 @@ func TestBootstrapSlimmingRatchet(t *testing.T) {
 		if entry.Name() == "daemon.go" && lines > maxDaemonLOC {
 			t.Errorf("daemon.go LOC ratchet exceeded: got %d, max %d", lines, maxDaemonLOC)
 		}
+		if entry.Name() == "daemon.go" {
+			for _, forbidden := range []string{
+				"devstudio.NewLogHub",
+				"conversations.NewRunnerRegistry",
+				"RegisterServerACPRunners",
+				"ProbePiRuntime",
+				"subscribeDomainImpactAudits",
+				".meetings/",
+				"DetectCapabilities(ctx, dbMgr.Pooled())",
+			} {
+				if strings.Contains(src, forbidden) {
+					t.Errorf("daemon.go must not leak disabled-module init or pooled capability probe %q", forbidden)
+				}
+			}
+			if !strings.Contains(src, "AttachHABroadcaster(haBus)") {
+				t.Errorf("daemon.go must wire tablesStore.AttachHABroadcaster(haBus) for HA schema cache invalidation")
+			}
+		}
 
 		// Zero duplicate manifest builder anywhere in internal/bootstrap/.
 		if strings.Contains(src, "builtinPluginManifest") {

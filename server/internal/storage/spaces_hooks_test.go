@@ -193,6 +193,52 @@ func TestSpaceHooks_InvocationOrderAndBlockingGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("delete validators run before destructive hooks and prevent partial deletion", func(t *testing.T) {
+		spaces := map[string]bool{orgID + ":" + spaceID: true}
+		store, deleted, _ := newMockSpaceStore(spaces, false)
+		var order []string
+		errBlocked := errors.New("policy veto")
+
+		store.RegisterSpaceDeleteHook("destructive-cleanup", func(_ context.Context, _, _ string) error {
+			order = append(order, "hook")
+			return nil
+		})
+		unsubV1 := store.RegisterSpaceDeleteValidator("v1-pass", func(_ context.Context, _, _ string) error {
+			order = append(order, "v1")
+			return nil
+		})
+		unsubV2 := store.RegisterSpaceDeleteValidator("v2-veto", func(_ context.Context, _, _ string) error {
+			order = append(order, "v2")
+			return errBlocked
+		})
+		defer unsubV1()
+
+		if !reflect.DeepEqual(store.RegisteredSpaceDeleteValidators(), []string{"v1-pass", "v2-veto"}) {
+			t.Fatalf("unexpected validators: %v", store.RegisteredSpaceDeleteValidators())
+		}
+
+		err := store.DeleteSpace(ctx, spaceID, orgID)
+		if !errors.Is(err, errBlocked) {
+			t.Fatalf("expected validator veto error %v, got %v", errBlocked, err)
+		}
+		if len(*deleted) != 0 {
+			t.Fatalf("expected space NOT deleted after validator veto, got %v", *deleted)
+		}
+		if !reflect.DeepEqual(order, []string{"v1", "v2"}) {
+			t.Fatalf("expected destructive hook NOT to run after validator veto; order=%v", order)
+		}
+
+		// Once v2-veto unregisters, validator v1 passes and cleanup hook + delete succeed.
+		unsubV2()
+		order = nil
+		if err := store.DeleteSpace(ctx, spaceID, orgID); err != nil {
+			t.Fatalf("DeleteSpace after removing veto validator failed: %v", err)
+		}
+		if !reflect.DeepEqual(order, []string{"v1", "hook"}) {
+			t.Fatalf("expected [v1 hook], got %v", order)
+		}
+	})
+
 	t.Run("delete hooks do not run for nonexistent or foreign-org space", func(t *testing.T) {
 		spaces := map[string]bool{orgID + ":" + spaceID: true}
 		store, _, _ := newMockSpaceStore(spaces, false)
@@ -378,5 +424,55 @@ func TestSpaceHooks_PG17_BareKernelDeleteAndReconcile(t *testing.T) {
 	}
 	if _, err := store.GetSpaceDetail(ctx, sp.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected deleted space to return ErrNotFound, got %v", err)
+	}
+
+	// Verify atomic rollback: if Hook 1 deletes rows via SpaceDeleteTxFromContext and Hook 2 vetoes,
+	// both the space row and the child grant row remain intact (zero half-deleted state).
+	sp2, err := store.CreateSpace(ctx, CreateSpaceInput{
+		OrgID: orgID,
+		Slug:  "atomic-veto-" + uuid.NewString()[:8],
+		Name:  "Atomic Veto Space",
+		Kind:  "department",
+	})
+	if err != nil {
+		t.Fatalf("CreateSpace sp2: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM spaces WHERE id = $1::uuid`, sp2.ID)
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO space_grants (space_id, subject_type, subject_id, permission)
+		VALUES ($1::uuid, 'org', $2::uuid, 'read')
+	`, sp2.ID, orgID); err != nil {
+		t.Fatalf("insert space_grant: %v", err)
+	}
+
+	errLateVeto := errors.New("late hook veto")
+	unsubH1 := store.RegisterSpaceDeleteHook("cleanup-tx", func(hCtx context.Context, sid, _ string) error {
+		tx := SpaceDeleteTxFromContext(hCtx)
+		if tx == nil {
+			return errors.New("expected non-nil tx in SpaceDeleteTxFromContext")
+		}
+		_, err := tx.Exec(hCtx, `DELETE FROM space_grants WHERE space_id = $1::uuid`, sid)
+		return err
+	})
+	defer unsubH1()
+	unsubH2 := store.RegisterSpaceDeleteHook("late-veto", func(_ context.Context, _, _ string) error {
+		return errLateVeto
+	})
+	defer unsubH2()
+
+	if err := store.DeleteSpace(ctx, sp2.ID, orgID); !errors.Is(err, errLateVeto) {
+		t.Fatalf("expected errLateVeto, got %v", err)
+	}
+	var grantCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM space_grants WHERE space_id = $1::uuid`, sp2.ID).Scan(&grantCount); err != nil {
+		t.Fatalf("count space_grants after rollback: %v", err)
+	}
+	if grantCount != 1 {
+		t.Fatalf("expected space_grants row to be rolled back intact, got count=%d", grantCount)
+	}
+	if _, err := store.GetSpaceDetail(ctx, sp2.ID); err != nil {
+		t.Fatalf("expected space sp2 to remain intact after veto rollback, got %v", err)
 	}
 }

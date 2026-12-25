@@ -21,9 +21,38 @@ const PlaceholderPersonalSpaceID = "00000000-0000-0000-0000-000000000002"
 // from deleting the space.
 type SpaceInUseGuard func(ctx context.Context, spaceID string) (inUse bool, err error)
 
-// SpaceDeleteHook runs before DeleteSpace removes the core spaces row so optional Layer 3 bricks
-// can clean up space-scoped state or veto deletion by returning an error.
+// SpaceDeleteValidator runs in the read-only pre-check phase of DeleteSpace BEFORE any
+// destructive SpaceDeleteHook executes. Returning a non-nil error vetoes deletion with zero
+// side effects so earlier cleanup hooks can never partially delete data before a later veto.
+type SpaceDeleteValidator func(ctx context.Context, spaceID, orgID string) error
+
+// SpaceDeleteHook runs inside DeleteSpace (after all SpaceDeleteValidators succeed) so optional
+// Layer 3 bricks can clean up space-scoped state or veto deletion by returning an error.
+// When backed by PostgreSQL, DeleteSpace attaches the active transaction to ctx (retrievable via
+// SpaceDeleteTxFromContext) so SQL cleanup performed on that tx rolls back atomically if any
+// subsequent hook fails or vetoes deletion.
 type SpaceDeleteHook func(ctx context.Context, spaceID, orgID string) error
+
+type spaceDeleteTxContextKey struct{}
+
+func withSpaceDeleteTx(ctx context.Context, tx pgx.Tx) context.Context {
+	if tx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, spaceDeleteTxContextKey{}, tx)
+}
+
+// SpaceDeleteTxFromContext returns the active PostgreSQL transaction owned by DeleteSpace,
+// or nil when DeleteSpace is running without a PG transaction (e.g., mock unit tests).
+// SpaceDeleteHooks executing SQL cleanup should prefer this transaction so any downstream veto
+// rolls back all prior SQL deletions atomically.
+func SpaceDeleteTxFromContext(ctx context.Context) pgx.Tx {
+	if ctx == nil {
+		return nil
+	}
+	tx, _ := ctx.Value(spaceDeleteTxContextKey{}).(pgx.Tx)
+	return tx
+}
 
 type spaceInUseGuardEntry struct {
 	id   uint64
@@ -96,6 +125,77 @@ func (s *PostgresStore) RegisteredSpaceInUseGuards() []string {
 		out[i] = e.name
 	}
 	return out
+}
+
+// RegisterSpaceDeleteValidator attaches a read-only pre-delete veto validator to this PostgresStore
+// instance and returns an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// All registered validators run in FIFO order BEFORE any destructive SpaceDeleteHook executes.
+func (s *PostgresStore) RegisterSpaceDeleteValidator(name string, validator SpaceDeleteValidator) func() {
+	if s == nil || validator == nil {
+		return func() {}
+	}
+	trimmed := strings.TrimSpace(name)
+	s.extMu.Lock()
+	s.nextHookID++
+	id := s.nextHookID
+	var cur []spaceDeleteHookEntry
+	if p := s.spaceDeleteValidators.Load(); p != nil {
+		cur = *p
+	}
+	next := make([]spaceDeleteHookEntry, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = spaceDeleteHookEntry{
+		id:   id,
+		name: trimmed,
+		fn:   SpaceDeleteHook(validator),
+	}
+	s.spaceDeleteValidators.Store(&next)
+	s.extMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.extMu.Lock()
+			if p := s.spaceDeleteValidators.Load(); p != nil {
+				cur := *p
+				for i, e := range cur {
+					if e.id == id {
+						next := make([]spaceDeleteHookEntry, 0, len(cur)-1)
+						next = append(next, cur[:i]...)
+						next = append(next, cur[i+1:]...)
+						s.spaceDeleteValidators.Store(&next)
+						break
+					}
+				}
+			}
+			s.extMu.Unlock()
+		})
+	}
+}
+
+// RegisteredSpaceDeleteValidators returns the names of currently registered SpaceDeleteValidators
+// in registration order.
+func (s *PostgresStore) RegisteredSpaceDeleteValidators() []string {
+	if s == nil {
+		return nil
+	}
+	validators := s.activeSpaceDeleteValidators()
+	out := make([]string, len(validators))
+	for i, e := range validators {
+		out[i] = e.name
+	}
+	return out
+}
+
+func (s *PostgresStore) activeSpaceDeleteValidators() []spaceDeleteHookEntry {
+	if s == nil {
+		return nil
+	}
+	p := s.spaceDeleteValidators.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // RegisterSpaceDeleteHook attaches a SpaceDeleteHook callback to this PostgresStore instance
@@ -340,12 +440,81 @@ func (s *PostgresStore) DeleteSpace(ctx context.Context, spaceID, orgID string) 
 	if s.pool == nil && s.deleteSpaceRowFn == nil {
 		return ErrNotFound
 	}
+
+	// Production PG path: run existence check + FOR UPDATE row lock + pre-delete validators +
+	// cleanup hooks + core row deletion inside a single PostgreSQL transaction so concurrent
+	// deletions serialize cleanly and a late hook veto rolls back any SQL cleanup performed on tx.
+	if s.pool != nil && s.spaceExistsFn == nil && s.deleteSpaceRowFn == nil {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin delete space tx: %w", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var one int
+		if err := tx.QueryRow(ctx, `
+			SELECT 1 FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid FOR UPDATE
+		`, spaceID, orgID).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+
+		hookCtx := withSpaceDeleteTx(ctx, tx)
+		// Phase 1: Read-only pre-delete veto checks run before any destructive cleanup hook.
+		for _, v := range s.activeSpaceDeleteValidators() {
+			if v.fn == nil {
+				continue
+			}
+			if err := v.fn(hookCtx, spaceID, orgID); err != nil {
+				if v.name != "" {
+					return fmt.Errorf("space delete validator %q: %w", v.name, err)
+				}
+				return err
+			}
+		}
+		// Phase 2: Cleanup hooks execute with tx attached to ctx; any error rolls back tx atomically.
+		for _, h := range s.activeSpaceDeleteHooks() {
+			if h.fn == nil {
+				continue
+			}
+			if err := h.fn(hookCtx, spaceID, orgID); err != nil {
+				if h.name != "" {
+					return fmt.Errorf("space delete hook %q: %w", h.name, err)
+				}
+				return err
+			}
+		}
+		// Phase 3: Delete core spaces row inside the same transaction and commit.
+		tag, err := tx.Exec(ctx, `DELETE FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid`, spaceID, orgID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return tx.Commit(ctx)
+	}
+
+	// Mock / test-seam path.
 	exists, err := s.spaceExists(ctx, spaceID, orgID)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return ErrNotFound
+	}
+	for _, v := range s.activeSpaceDeleteValidators() {
+		if v.fn == nil {
+			continue
+		}
+		if err := v.fn(ctx, spaceID, orgID); err != nil {
+			if v.name != "" {
+				return fmt.Errorf("space delete validator %q: %w", v.name, err)
+			}
+			return err
+		}
 	}
 	for _, h := range s.activeSpaceDeleteHooks() {
 		if h.fn == nil {

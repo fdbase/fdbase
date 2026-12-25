@@ -100,6 +100,11 @@ type spaceRecord struct {
 // (via drivers.LocalRootStorage), 5MB resumable uploads, host disk watermark &
 // space quota guards, safe Range downloads, soft delete/restore, and streaming
 // excelize/v2 sheet preview.
+type uploadLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 type VFSService struct {
 	dataDir       string
 	pool          *pgxpool.Pool
@@ -114,7 +119,7 @@ type VFSService struct {
 	handles   map[string]*spaceHandle
 
 	uploadsMu   sync.Mutex
-	uploadLocks map[string]*sync.Mutex
+	uploadLocks map[string]*uploadLockEntry
 	uploads     map[string]*UploadSession
 
 	cloudColsMu        sync.RWMutex
@@ -151,10 +156,10 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kb: resolve dataDir: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(absDataDir, "spaces"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(absDataDir, "spaces"), 0o770); err != nil {
 		return nil, fmt.Errorf("kb: ensure spaces dir: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(absDataDir, uploadsSubdir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(absDataDir, uploadsSubdir), 0o750); err != nil {
 		return nil, fmt.Errorf("kb: ensure uploads dir: %w", err)
 	}
 
@@ -193,7 +198,7 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		diskBlockPct:  blockPct,
 		diskStatFn:    statFn,
 		handles:       make(map[string]*spaceHandle),
-		uploadLocks:   make(map[string]*sync.Mutex),
+		uploadLocks:   make(map[string]*uploadLockEntry),
 		uploads:       make(map[string]*UploadSession),
 		chunkIndex:    cfg.ChunkIndex,
 		chunkIndexSet: cfg.ChunkIndex != nil,
@@ -598,9 +603,8 @@ func (s *VFSService) GetUploadSession(ctx context.Context, uploadID string) (*Up
 		return nil, err
 	}
 
-	mu := s.lockForUpload(uploadID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.acquireUploadLock(uploadID)
+	defer unlock()
 
 	sess, err := s.loadUploadSessionLocked(uploadID)
 	if err != nil {
@@ -625,9 +629,8 @@ func (s *VFSService) UploadPart(ctx context.Context, uploadID string, partIndex 
 		return nil, err
 	}
 
-	mu := s.lockForUpload(uploadID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.acquireUploadLock(uploadID)
+	defer unlock()
 
 	sess, err := s.loadUploadSessionLocked(uploadID)
 	if err != nil {
@@ -723,9 +726,8 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 		return nil, err
 	}
 
-	mu := s.lockForUpload(uploadID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.acquireUploadLock(uploadID)
+	defer unlock()
 
 	sess, err := s.loadUploadSessionLocked(uploadID)
 	if err != nil {
@@ -881,7 +883,6 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 	_ = os.RemoveAll(s.uploadDirPath(uploadID))
 	s.uploadsMu.Lock()
 	delete(s.uploads, uploadID)
-	delete(s.uploadLocks, uploadID)
 	s.uploadsMu.Unlock()
 
 	var extractedURIs []string
@@ -906,14 +907,12 @@ func (s *VFSService) AbortUpload(ctx context.Context, uploadID string) error {
 	if err := validateUploadID(uploadID); err != nil {
 		return err
 	}
-	mu := s.lockForUpload(uploadID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.acquireUploadLock(uploadID)
+	defer unlock()
 
 	_ = os.RemoveAll(s.uploadDirPath(uploadID))
 	s.uploadsMu.Lock()
 	delete(s.uploads, uploadID)
-	delete(s.uploadLocks, uploadID)
 	s.uploadsMu.Unlock()
 	return nil
 }
@@ -2371,15 +2370,32 @@ func (s *VFSService) uploadDirPath(uploadID string) string {
 	return filepath.Join(s.dataDir, uploadsSubdir, uploadID)
 }
 
-func (s *VFSService) lockForUpload(uploadID string) *sync.Mutex {
+// acquireUploadLock acquires a reference-counted per-uploadID mutex so concurrent operations
+// on the same uploadID always serialize on the exact same lock instance, and the map entry is
+// evicted only after the final holder/waiter unlocks.
+func (s *VFSService) acquireUploadLock(uploadID string) func() {
 	s.uploadsMu.Lock()
-	defer s.uploadsMu.Unlock()
-	if mu, ok := s.uploadLocks[uploadID]; ok {
-		return mu
+	entry, ok := s.uploadLocks[uploadID]
+	if !ok {
+		entry = &uploadLockEntry{}
+		s.uploadLocks[uploadID] = entry
 	}
-	mu := &sync.Mutex{}
-	s.uploadLocks[uploadID] = mu
-	return mu
+	entry.refs++
+	s.uploadsMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			s.uploadsMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && s.uploadLocks[uploadID] == entry {
+				delete(s.uploadLocks, uploadID)
+			}
+			s.uploadsMu.Unlock()
+		})
+	}
 }
 
 func (s *VFSService) loadUploadSessionLocked(uploadID string) (*UploadSession, error) {

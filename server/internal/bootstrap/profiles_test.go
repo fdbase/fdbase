@@ -161,6 +161,35 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 	}
 }
 
+func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
+	// Every profile in config / bootstrap must resolve identically to extsdk.DefaultProfile SSOT
+	// with zero hidden hardcoded overrides.
+	cases := []struct {
+		raw       string
+		canonical string
+		wantCount int
+	}{
+		{"minimal", config.ProfileMinimal, 0},
+		{"  BASE ", config.ProfileBase, 6},
+		{"FDE", config.ProfileFDE, 8},
+		{"workspace", config.ProfileWorkspace, 8},
+		{"enterprise", config.ProfileEnterprise, 17},
+		{"unknown-legacy", config.ProfileEnterprise, 17},
+	}
+	for _, tc := range cases {
+		if got := config.NormalizeProfile(tc.raw); got != tc.canonical {
+			t.Errorf("config.NormalizeProfile(%q) = %q, want %q", tc.raw, got, tc.canonical)
+		}
+		mods, err := ResolveEnabledBuiltinModules(config.Config{Profile: tc.raw})
+		if err != nil {
+			t.Fatalf("ResolveEnabledBuiltinModules(%q): %v", tc.raw, err)
+		}
+		if len(mods) != tc.wantCount {
+			t.Errorf("ResolveEnabledBuiltinModules(%q) len=%d, want %d (got %v)", tc.raw, len(mods), tc.wantCount, mods)
+		}
+	}
+}
+
 func TestResolveRAGAndRefineryPluginEnabled(t *testing.T) {
 	tmpDir := t.TempDir()
 	enableBoth := filepath.Join(tmpDir, "enable_both.yaml")
@@ -245,5 +274,31 @@ func TestBuildReverseWSEndpointURLAndParseEnvBool(t *testing.T) {
 	t.Setenv("FDBASE_TEST_BOOL", "0")
 	if ParseEnvBool("FDBASE_TEST_BOOL") {
 		t.Errorf("expected 0 -> false")
+	}
+}
+
+func TestResolveAgentGatewayURL(t *testing.T) {
+	t.Setenv("FDBASE_GATEWAY_URL", "")
+	if got := ResolveAgentGatewayURL(config.Config{}); got != "http://127.0.0.1:8080/gateway/openai/v1" {
+		t.Fatalf("default gatewayURL = %q", got)
+	}
+	if got := ResolveAgentGatewayURL(config.Config{Port: "9090"}); got != "http://127.0.0.1:9090/gateway/openai/v1" {
+		t.Fatalf("custom port gatewayURL = %q", got)
+	}
+	if got := ResolveAgentGatewayURL(config.Config{GatewayURL: "http://fdbase:8080/"}); got != "http://fdbase:8080/gateway/openai/v1" {
+		t.Fatalf("cfg base URL = %q", got)
+	}
+	if got := ResolveAgentGatewayURL(config.Config{GatewayURL: "http://fdbase:8080/gateway/openai/v1/"}); got != "http://fdbase:8080/gateway/openai/v1" {
+		t.Fatalf("cfg full URL = %q", got)
+	}
+	t.Setenv("FDBASE_GATEWAY_URL", "http://fdbase-ctrl:8080")
+	if got := ResolveAgentGatewayURL(config.Config{Port: "9090"}); got != "http://fdbase-ctrl:8080/gateway/openai/v1" {
+		t.Fatalf("env base URL = %q", got)
+	}
+	if got := ResolveAgentGatewayURL(config.Config{GatewayURL: "http://explicit:8080"}); got != "http://explicit:8080/gateway/openai/v1" {
+		t.Fatalf("cfg must take precedence over env, got %q", got)
+	}
+	if loaded := config.Load(); loaded.GatewayURL != "http://fdbase-ctrl:8080" {
+		t.Fatalf("config.Load().GatewayURL = %q, want http://fdbase-ctrl:8080", loaded.GatewayURL)
 	}
 }

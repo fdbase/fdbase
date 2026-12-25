@@ -53,7 +53,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
-	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -867,6 +866,8 @@ var allowedLayer1CoreTables = map[string]bool{
 	"audit_log_chain_heads":    true,
 	"compute_nodes":            true,
 	"fdbase_jobs":              true,
+	"webhook_endpoints":        true,
+	"webhook_deliveries":       true,
 	"fitout_bundles":           true,
 	"fitout_tenant_overlays":   true,
 	"fitout_releases":          true,
@@ -1802,9 +1803,6 @@ func runCoreMigrationsErr(ctx context.Context, pool *pgxpool.Pool) error {
 		fn   func(context.Context, *pgxpool.Pool) error
 	}{
 		{"storage.Migrate (core)", storage.Migrate},
-		{"auth.EnsureAuthChallengesSchema", auth.EnsureAuthChallengesSchema},
-		{"auth.EnsureOIDCSchema", auth.EnsureOIDCSchema},
-		{"platformjobs.EnsureSchema", platformjobs.EnsureSchema},
 		{"storage.RecordServerSchemaMetadata", func(c context.Context, p *pgxpool.Pool) error {
 			return storage.RecordServerSchemaMetadata(c, p, config.Version, "")
 		}},

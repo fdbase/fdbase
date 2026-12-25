@@ -372,9 +372,10 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 		manifest: ragpgvector.ManifestV2(),
 		apply: func(s *extruntime.Scope) error {
 			mod := ragpgvector.NewModule(ragpgvector.Config{
-				Pool:      st.DBMgr.Pooled(),
-				EventBus:  st.EventBus,
-				Admission: st.MemAdmission,
+				Pool:       st.DBMgr.Pooled(),
+				DirectPool: st.DBMgr.Direct(),
+				EventBus:   st.EventBus,
+				Admission:  st.MemAdmission,
 			})
 			if err := mod.Init(ctx, nil); err != nil {
 				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
@@ -434,6 +435,7 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 		QueryEmbedder: qEmb,
 		Service:       kbRefinery,
 		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
+			RegisterRefineryJobHandlers(st.JobPool, svc)
 			h := &apirefinery.Handler{
 				Auth:     st.AuthSvc,
 				Store:    st.Store,

@@ -34,11 +34,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
@@ -48,7 +48,6 @@ import (
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
-	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -166,7 +165,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("initialize storage backend: %w", err)
 	}
 	addCleanup(func(context.Context) { cleanupDB() })
-	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Pooled())
+	pgCaps := storage.DetectCapabilities(ctx, dbMgr.Direct())
 	ragEnabled, err := ResolveRAGPluginEnabled(cfg, pgCaps.PGVector)
 	if err != nil {
 		return nil, fmt.Errorf("resolve rag-pgvector activation state: %w", err)
@@ -214,7 +213,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if err := runTokens.AttachPool(ctx, dbMgr.Pooled()); err != nil {
 		slog.Warn("failed to attach run token revocation persistence pool", "error", err)
 	}
-	startedAt, authEvents, devLogHub := time.Now().UTC(), auth.NewEventHub(), devstudio.NewLogHub(devstudio.DefaultLogHubCapacity)
+	startedAt, authEvents := time.Now().UTC(), auth.NewEventHub()
 	var blockedGatewayPorts []int
 	if listenPort := netsec.ParseListenPort(cfg.Port); listenPort > 0 {
 		blockedGatewayPorts = []int{listenPort}
@@ -254,13 +253,19 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Pool: dbMgr.Pooled(), Admission: memAdmission, DataDir: cfg.DataDir, Version: config.Version, StartedAt: startedAt,
 	})
 	auditSvc, approvalSvc := coreops.NewAuditService(dbMgr.Pooled()), approvals.NewService(dbMgr.Pooled(), eventBus)
+	jobQueues := map[string]platformjobs.QueueConfig{platformjobs.QueueHITLResume: {MaxWorkers: 4}}
+	if refineryActive {
+		jobQueues[platformjobs.QueueRefinery], jobQueues["refinery_fast"], jobQueues["refinery_heavy"] = platformjobs.QueueConfig{MaxWorkers: 1}, platformjobs.QueueConfig{MaxWorkers: 2}, platformjobs.QueueConfig{MaxWorkers: 1}
+	}
+	for _, pair := range []struct {
+		mod, q string
+	}{{tables.ModuleSlug, platformjobs.QueueTableRecalc}, {workflows.ModuleSlug, platformjobs.QueueWorkflowAsync}, {connectors.ModuleSlug, connectors.QueueConnectorSync}} {
+		if enabledModules[pair.mod] {
+			jobQueues[pair.q] = platformjobs.QueueConfig{MaxWorkers: 2}
+		}
+	}
 	jobPool, err := platformjobs.NewWorkerPool(platformjobs.WorkerPoolConfig{
-		Pool: dbMgr.Pooled(), DirectPool: dbMgr.Direct(), WorkerID: nodeID, Channel: platformjobs.NotifyChannel,
-		Queues: map[string]platformjobs.QueueConfig{
-			platformjobs.QueueRefinery: {MaxWorkers: 1}, "refinery_fast": {MaxWorkers: 2}, "refinery_heavy": {MaxWorkers: 1},
-			platformjobs.QueueTableRecalc: {MaxWorkers: 2}, platformjobs.QueueHITLResume: {MaxWorkers: 4}, platformjobs.QueueWorkflowAsync: {MaxWorkers: 2},
-			connectors.QueueConnectorSync: {MaxWorkers: 2},
-		},
+		Pool: dbMgr.Pooled(), DirectPool: dbMgr.Direct(), WorkerID: nodeID, Channel: platformjobs.NotifyChannel, Queues: jobQueues,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize pg17 jobs worker pool: %w", err)
@@ -276,49 +281,26 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
-	tierAHITL := func(hCtx context.Context, req conversations.HITLPermissionRequest) (conversations.HITLPermissionDecision, error) {
-		if approver := aiwiring.BuildTierAHITLApprover(approvalSvc, eventBus); approver != nil {
-			return approver(hCtx, req)
-		}
-		return conversations.HITLPermissionDecision{Approved: false, Note: "approvals service unavailable"}, nil
-	}
-	runnerRegistry := conversations.NewRunnerRegistry(
-		conversations.WithDefaultEngine("pi"), conversations.WithNodeBridge(clusterBridge),
-		conversations.WithLocalDiscovery(conversations.DiscoverLocalCLIAgents),
-		conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
-			if strings.TrimSpace(spaceID) == "" {
-				return conversations.SpaceModelPolicyAny, nil
-			}
-			if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" {
-				return gwStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
-			}
-			if ext, ok := store.(storage.ExtendedStore); ok {
-				return ext.GetSpaceModelPolicy(pCtx, spaceID)
-			}
-			return conversations.SpaceModelPolicyAny, nil
-		}),
-	)
-	RegisterServerACPRunners(runnerRegistry, cfg, runtimeDriver, tierAHITL)
 	aiDeps := &aiwiring.Deps{
 		ResolveDefaultOrgID: resolveDefaultOrgID,
 		ResolveSpaceSlug: func(rCtx context.Context, spaceID string) string {
 			return storage.LookupSpaceSlugByID(rCtx, dbMgr.Pooled(), spaceID)
 		},
-		DataDir: cfg.DataDir, GatewayStore: gwStore, GatewayClient: gwClient, RunnerRegistry: runnerRegistry,
+		DataDir: cfg.DataDir, GatewayStore: gwStore, GatewayClient: gwClient,
 		ExtRegistry: extRegistry, Container: cordisContainer, ToolRegistry: cordisContainer.Tools(), ApprovalsSvc: approvalSvc, EventBus: eventBus,
 	}
 	bag := NewServiceBag()
-	SetService(bag, CapDevLogHub, devLogHub)
 	SetService(bag, CapWireHub, wireHub)
 	SetService(bag, CapBlobStore, blobStore)
+	SetService(bag, capRuntimeDriver, runtimeDriver)
+	SetService(bag, capClusterBridge, clusterBridge)
+	SetService(bag, capComputeNodeHub, computeNodeHub)
+	SetService(bag, capRunTokens, runTokens)
+	SetService(bag, capNodeID, nodeID)
 	var kbVFS *kb.VFSService
 	var kbRefinery *refinery.RefineryService
 	var extRefinery *refinery.ExternalRefineryClient
 	var tablesStore *tables.Store
-	var convStore *conversations.PGStore
-	var convSvc *conversations.Service
-	var convHub *conversations.Hub
-	var piRunner *conversations.PiRPCRunner
 	var channelsSvc *channels.Service
 	var wsHub *bridge.ReverseWSHub
 	if enabledModules[kb.ModuleSlug] {
@@ -355,24 +337,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		aiDeps.TablesStore = tablesStore
 		SetService(bag, CapTablesStore, tablesStore)
 	}
-	if enabledModules[conversations.ModuleSlug] {
-		convStore, convHub = conversations.NewPGStore(dbMgr.Pooled()), conversations.NewHub(0)
-		aiDeps.ConvStore, aiDeps.ConvHub = convStore, convHub
-		piRunner, err = BuildPiRPCRunner(cfg, runtimeDriver, gwStore, runTokens)
-		if err != nil {
-			return nil, fmt.Errorf("initialize PiRPCRunner: %w", err)
-		}
-		_ = runnerRegistry.Register(piRunner)
-		aiDeps.PiRunner = piRunner
-	}
 	toolReg := buildDaemonToolRegistry(aiDeps, enabledModules)
-	if enabledModules[conversations.ModuleSlug] {
-		convSvc = conversations.NewService(convStore, convHub, memAdmission, aiwiring.BuildUnifiedConversationRunner(aiDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(eventBus))
-		SetService(bag, CapConversationsService, convSvc)
-		SetService(bag, CapConversationsHub, convHub)
-		SetService(bag, CapRunnerRegistry, runnerRegistry)
-		attachDesktopMirroredRunBridge(computeNodeHub, convStore, convHub)
-	}
 	clusterSecret := strings.TrimSpace(cfg.ClusterSecret)
 	if clusterSecret == "" {
 		if derived, dErr := vault.DeriveKey("fdbase-cluster-ha-hmac", 32); dErr == nil {
@@ -389,6 +354,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("start HA control bus: %w", err)
 	}
 	runTokens.SetControlBus(haBus)
+	var unsubTablesHA func()
+	if tablesStore != nil {
+		unsubTablesHA = tablesStore.AttachHABroadcaster(haBus)
+	}
 	if enabledModules[channels.ModuleSlug] {
 		wsHub = buildChannelReverseWSHub(cfg, extRegistry)
 		pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
@@ -398,14 +367,20 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		}
 		channelsSvc = channels.NewService(channels.ServiceConfig{
 			Store: channels.NewStore(dbMgr.Pooled(), vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: eventBus,
-			Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{VFS: kbVFS, Refinery: inboundRefTrigger, Convs: convSvc},
+			Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
+				VFS:      kbVFS,
+				Refinery: inboundRefTrigger,
+				GetConvs: func() *conversations.Service {
+					c, _ := extruntime.LookupOne(cordisContainer, CapConversationsService)
+					return c
+				},
+			},
 			ApprovalDecider: &ChannelApprovalAdapter{Approvals: approvalSvc, PublicURL: cfg.PublicURL},
 			PublicBaseURL:   cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
 		})
 		SetService(bag, CapChannelsService, channelsSvc)
 		subscribeChannelApprovalCards(eventBus, approvalSvc, channelsSvc, cfg.PublicURL)
 	}
-	subscribeDomainImpactAudits(eventBus, approvalSvc)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
 	bs := &BuiltinBootstrapState{
 		Cfg: cfg, DBMgr: dbMgr, Store: store, Vault: vault, EventBus: eventBus, ExtRegistry: extRegistry,
@@ -437,7 +412,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	aiDeps.AttachNativeModules(gitKBSvc, collabSvc)
 	registerEmbeddedNodeHeartbeat(ctx, dbMgr, computeSvc, computeRuntimeLabel, cfg.PublicURL)
 	_ = extRegistry.CheckAllHealth(ctx)
-	RegisterJobHandlers(jobPool, approvalSvc, kbRefinery, wfSvc, tablesStore, eventBus)
+	RegisterCoreHITLJobHandler(jobPool, approvalSvc, eventBus, func() *workflows.Service {
+		wf, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService)
+		return wf
+	})
 	if err := jobPool.Start(bgCtx); err != nil {
 		return nil, fmt.Errorf("start pg17 jobs worker pool: %w", err)
 	}
@@ -499,11 +477,11 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	addCleanup(func(context.Context) { gwProxy.Wait() })
 	addCleanup(warnClose("auth service graceful close returned error", authSvc.Close))
-	if convSvc != nil {
-		addCleanup(func(sCtx context.Context) { _ = convSvc.Close(sCtx) })
-	}
 	addCleanup(warnClose("jobs worker pool graceful stop returned error", jobPool.Stop))
 	addCleanup(func(context.Context) { _ = haBus.Close() })
+	if unsubTablesHA != nil {
+		addCleanup(func(context.Context) { unsubTablesHA() })
+	}
 	addCleanup(func(context.Context) { _ = computeNodeHub.Close() })
 	if wsHub != nil {
 		addCleanup(func(context.Context) { _ = wsHub.Close() })
@@ -511,19 +489,19 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	addCleanup(warnClose("cordis container shutdown returned error", cordisContainer.Shutdown))
 	addCleanup(func(context.Context) { _ = wireHub.Close() })
 	addCleanup(func(context.Context) { updateSvc.Stop() })
-	probe := server.ProbePiRuntime(ctx, cfg.PiBin)
+	_, convEnabled := extruntime.LookupOne(cordisContainer, CapConversationsService)
 	slog.Info("starting fdbased control plane",
 		"version", config.Version, "port", cfg.Port, "data_dir", cfg.DataDir, "storage_backend", store.BackendName(),
 		"auth_enabled", authSvc != nil, "oidc_enabled", oidcSvc != nil, "backups_enabled", backupMgr != nil,
-		"apps_dir", cfg.EffectiveAppsDir(), "gateway_enabled", gwProxy != nil, "conversations_enabled", convSvc != nil,
+		"apps_dir", cfg.EffectiveAppsDir(), "gateway_enabled", gwProxy != nil, "conversations_enabled", convEnabled,
 		"dual_dsn_split", dbMgr.IsSplit(), "node_id", cfg.NodeID, "ha_enabled", haBus != nil, "jobs_enabled", jobPool != nil,
-		"pi_rpc_runner_enabled", piRunner != nil, "external_refinery_enabled", extRefinery != nil, "refinery_engine", cfg.RefineryEngine,
+		"external_refinery_enabled", extRefinery != nil, "refinery_engine", cfg.RefineryEngine,
 		"asr_enabled", asrClient != nil, "asr_model", cfg.ASRModel, "cluster_channel", cfg.ClusterChannel,
 		"vault_key_id", vault.PrimaryKeyID(), "host_memory_mb", memSnap.HostMemoryMB, "memory_budget_mb", memSnap.TotalBudgetMB,
 		"hnsw_maintenance_work_mem_mb", memSnap.MaintenanceWorkMemMB, "registered_extensions", len(extRegistry.List()),
 		"profile", cfg.Profile, "pgvector_enabled", pgCaps.PGVector, "runtime_driver", runtimeDriver.Name(),
 		"container_isolation", runtimeDriver.Capabilities().SupportsContainerIsolation, "agent_uid", cfg.AgentUID,
-		"agent_gid", cfg.AgentGID, "pi_available", probe.Available, "pi_version", probe.Version,
+		"agent_gid", cfg.AgentGID,
 	)
 	d.router, d.container, d.extRegistry, d.eventBus, d.toolRegistry = router, cordisContainer, extRegistry, eventBus, toolReg
 	ok = true
@@ -724,56 +702,6 @@ func subscribeChannelApprovalCards(eventBus drivers.EventBus, approvalSvc *appro
 				_, _ = channelsSvc.BroadcastApprovalCard(eCtx, card)
 			}
 		}
-	})
-}
-
-func subscribeDomainImpactAudits(eventBus drivers.EventBus, approvalSvc *approvals.Service) {
-	recordAsync := func(eCtx context.Context, entry approvals.AuditEntry) {
-		baseCtx := context.Background()
-		if eCtx != nil {
-			baseCtx = context.WithoutCancel(eCtx)
-		}
-		go func() {
-			auditCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
-			defer cancel()
-			_ = approvalSvc.RecordAudit(auditCtx, entry)
-		}()
-	}
-	_, _ = eventBus.Subscribe(extsdk.EventVFSFileUpserted, func(eCtx context.Context, ev drivers.Event) {
-		if strings.TrimSpace(ev.OrgID) == "" {
-			return
-		}
-		var p struct {
-			FileID  string `json:"file_id"`
-			RelPath string `json:"rel_path"`
-			ActorID string `json:"actor_id"`
-		}
-		_ = json.Unmarshal(ev.Data, &p)
-		if strings.HasPrefix(strings.TrimSpace(p.RelPath), ".meetings/") {
-			return
-		}
-		actorType, actorID := "user", strings.TrimSpace(p.ActorID)
-		if actorID == "" {
-			actorType, actorID = "system", "vfs"
-		}
-		recordAsync(eCtx, approvals.AuditEntry{
-			OrgID: ev.OrgID, SpaceID: ev.SpaceID, ActorType: actorType, ActorID: actorID, Action: extsdk.EventVFSFileUpserted,
-			TargetType: "space_file", TargetID: p.FileID, ImpactMetrics: map[string]any{"documents_processed": 1, "estimated_hours_saved": 0.35}, Detail: map[string]any{"rel_path": p.RelPath},
-		})
-	})
-	_, _ = eventBus.Subscribe("ext.workflows.run.completed", func(eCtx context.Context, ev drivers.Event) {
-		if strings.TrimSpace(ev.OrgID) == "" {
-			return
-		}
-		var p struct {
-			WorkflowID string `json:"workflow_id"`
-			RunID      string `json:"run_id"`
-		}
-		_ = json.Unmarshal(ev.Data, &p)
-		recordAsync(eCtx, approvals.AuditEntry{
-			OrgID: ev.OrgID, SpaceID: ev.SpaceID, ActorType: "system", ActorID: "mod-workflows", Action: "ext.workflows.run.completed",
-			TargetType: "workflow_run", TargetID: p.RunID, ImpactMetrics: map[string]any{"workflows_completed": 1, "estimated_hours_saved": 0.25}, Detail: map[string]any{"workflow_id": p.WorkflowID, "run_id": p.RunID},
-		})
 	})
 }
 

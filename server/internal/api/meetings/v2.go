@@ -601,10 +601,11 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			out.Body.RecordID = rec.ID
 
 		case "project":
-			if h.Projects == nil {
+			projSvc := h.projects()
+			if projSvc == nil {
 				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "projects module unavailable")
 			}
-			proj, pErr := h.Projects.GetProject(ctx, targetID)
+			proj, pErr := projSvc.GetProject(ctx, targetID)
 			if pErr != nil {
 				return nil, httpx.MapErr(pErr)
 			}
@@ -622,7 +623,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			if item.DueDate != "" {
 				note += " · 截止: " + item.DueDate
 			}
-			link, lErr := h.Projects.AddLink(ctx, modprojects.AddLinkInput{
+			link, lErr := projSvc.AddLink(ctx, modprojects.AddLinkInput{
 				ProjectID: proj.ID,
 				TargetURI: targetURI,
 				Relation:  "source",

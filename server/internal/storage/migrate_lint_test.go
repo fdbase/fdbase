@@ -488,4 +488,49 @@ func TestWithGlobalMigrateLock_SchemaGuard_Preflight_PG17(t *testing.T) {
 	if idxCount != 2 {
 		t.Fatalf("expected 2 oidc_providers indexes (uq_oidc_providers_slug, idx_oidc_providers_org), got %d", idxCount)
 	}
+
+	// 5. Formalized 0012_kernel_webhooks_and_single_track_schema.sql creates webhook_endpoints,
+	// webhook_deliveries, auth_challenges, run_token_revocations, and fdbase_jobs via Migrate() alone.
+	for _, tbl := range []string{"webhook_endpoints", "webhook_deliveries", "auth_challenges", "run_token_revocations", "fdbase_jobs"} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tbl).Scan(&exists); err != nil {
+			t.Fatalf("check table %s: %v", tbl, err)
+		}
+		if !exists {
+			t.Fatalf("expected 0012 core migration to create public.%s", tbl)
+		}
+	}
+}
+
+func TestMigrationTimeoutPrecedesAdvisoryLock(t *testing.T) {
+	raw, err := os.ReadFile("migrate.go")
+	if err != nil {
+		t.Fatalf("read migrate.go: %v", err)
+	}
+	src := string(raw)
+
+	checkOrder := func(fnSig, timeoutCall, lockCall string) {
+		t.Helper()
+		fnIdx := strings.Index(src, fnSig)
+		if fnIdx < 0 {
+			t.Fatalf("function %q not found in migrate.go", fnSig)
+		}
+		body := src[fnIdx:]
+		if nextFn := strings.Index(body[1:], "\nfunc "); nextFn > 0 {
+			body = body[:nextFn+1]
+		}
+		tIdx := strings.Index(body, timeoutCall)
+		lIdx := strings.Index(body, lockCall)
+		if tIdx < 0 || lIdx < 0 {
+			t.Fatalf("%s missing timeout (%d) or lock (%d)", fnSig, tIdx, lIdx)
+		}
+		if tIdx > lIdx {
+			t.Fatalf("%s must set lock_timeout (%s) BEFORE acquiring advisory lock (%s)", fnSig, timeoutCall, lockCall)
+		}
+	}
+
+	checkOrder("func applyCoreMigrationTx(", "migrationLocalTimeoutSQL()", "pg_advisory_xact_lock")
+	checkOrder("func applyModuleMigrationTx(", "migrationLocalTimeoutSQL()", "pg_advisory_xact_lock")
+	checkOrder("func applyCoreMigrationNoTx(", "setSessionMigrationTimeouts(", "pg_advisory_lock")
+	checkOrder("func applyModuleMigrationNoTx(", "setSessionMigrationTimeouts(", "pg_advisory_lock")
 }

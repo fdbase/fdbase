@@ -2,7 +2,10 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,8 +20,15 @@ import (
 	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
+	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
@@ -27,6 +37,18 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/server"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
+)
+
+var (
+	capRuntimeDriver  = extruntime.NewToken[drivers.RuntimeDriver]("core.svc.runtime_driver", "v2")
+	capClusterBridge  = extruntime.NewToken[*clusterbridge.Bridge]("core.svc.cluster_bridge", "v2")
+	capComputeNodeHub = extruntime.NewToken[*bridge.ComputeNodeWSHub]("core.svc.compute_node_hub", "v2")
+	capRunTokens      = extruntime.NewToken[*gateway.RunTokenManager]("core.svc.run_tokens", "v2")
+	capNodeID         = extruntime.NewToken[string]("core.cfg.node_id", "v2")
 )
 
 func sliceKB() BuiltinSlice {
@@ -107,6 +129,32 @@ func sliceKB() BuiltinSlice {
 						return nil
 					})
 					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(kbHandler))
+					if st.EventBus != nil && st.ApprovalSvc != nil {
+						if sub, subErr := st.EventBus.Subscribe(extsdk.EventVFSFileUpserted, func(eCtx context.Context, ev drivers.Event) {
+							if strings.TrimSpace(ev.OrgID) == "" {
+								return
+							}
+							var p struct {
+								FileID  string `json:"file_id"`
+								RelPath string `json:"rel_path"`
+								ActorID string `json:"actor_id"`
+							}
+							_ = json.Unmarshal(ev.Data, &p)
+							if strings.HasPrefix(strings.TrimSpace(p.RelPath), ".") {
+								return
+							}
+							actorType, actorID := "user", strings.TrimSpace(p.ActorID)
+							if actorID == "" {
+								actorType, actorID = "system", "vfs"
+							}
+							recordAsyncAudit(eCtx, st.ApprovalSvc, approvals.AuditEntry{
+								OrgID: ev.OrgID, SpaceID: ev.SpaceID, ActorType: actorType, ActorID: actorID, Action: extsdk.EventVFSFileUpserted,
+								TargetType: "space_file", TargetID: p.FileID, ImpactMetrics: map[string]any{"documents_processed": 1, "estimated_hours_saved": 0.35}, Detail: map[string]any{"rel_path": p.RelPath},
+							})
+						}); subErr == nil && sub != nil {
+							s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
+						}
+					}
 					return nil
 				},
 			})
@@ -123,6 +171,7 @@ func sliceTables() BuiltinSlice {
 			tblStore, _ := GetService(st.Services, CapTablesStore)
 			if tblStore != nil {
 				extruntime.Provide(s, CapTablesStore, tblStore)
+				RegisterTablesJobHandler(st.JobPool, tblStore)
 				RegisterSpaceInUseGuardInScope(s, st.Store, "tables", tblStore.HasSpaceTables)
 				RegisterSpaceDeleteHookInScope(s, st.Store, "tables", tblStore.OnSpaceDelete)
 				s.RegisterSearchProvider(&providers.TablesSearchProvider{Tables: tblStore}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
@@ -204,7 +253,7 @@ func sliceConversations() BuiltinSlice {
 		Slug:             conversations.ModuleSlug,
 		Manifest:         conversations.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiconv.Handler{} },
-		BuildPlugin: func(_ context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
+		BuildPlugin: func(ctx context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
 			var pool *pgxpool.Pool
 			if st.DBMgr != nil {
 				pool = st.DBMgr.Pooled()
@@ -212,21 +261,79 @@ func sliceConversations() BuiltinSlice {
 			convSvc, _ := GetService(st.Services, CapConversationsService)
 			convHub, _ := GetService(st.Services, CapConversationsHub)
 			runnerReg, _ := GetService(st.Services, CapRunnerRegistry)
+			ownedSvc := false
+			var convStore *conversations.PGStore
+			var piRunner *conversations.PiRPCRunner
+
+			if convSvc == nil && pool != nil {
+				runtimeDriver, _ := GetService(st.Services, capRuntimeDriver)
+				cBridge, _ := GetService(st.Services, capClusterBridge)
+				computeNodeHub, _ := GetService(st.Services, capComputeNodeHub)
+				runTokens, _ := GetService(st.Services, capRunTokens)
+				nodeID, _ := GetService(st.Services, capNodeID)
+				if runnerReg == nil {
+					tierAHITL := func(hCtx context.Context, req conversations.HITLPermissionRequest) (conversations.HITLPermissionDecision, error) {
+						if approver := aiwiring.BuildTierAHITLApprover(st.ApprovalSvc, st.EventBus); approver != nil {
+							return approver(hCtx, req)
+						}
+						return conversations.HITLPermissionDecision{Approved: false, Note: "approvals service unavailable"}, nil
+					}
+					runnerReg = conversations.NewRunnerRegistry(
+						conversations.WithDefaultEngine("pi"), conversations.WithNodeBridge(cBridge),
+						conversations.WithLocalDiscovery(conversations.DiscoverLocalCLIAgents),
+						conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
+							if strings.TrimSpace(spaceID) == "" {
+								return conversations.SpaceModelPolicyAny, nil
+							}
+							if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" && st.GWStore != nil {
+								return st.GWStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
+							}
+							if ext, ok := st.Store.(storage.ExtendedStore); ok {
+								return ext.GetSpaceModelPolicy(pCtx, spaceID)
+							}
+							return conversations.SpaceModelPolicyAny, nil
+						}),
+					)
+					RegisterServerACPRunners(runnerReg, st.Cfg, runtimeDriver, tierAHITL)
+				}
+				convStore = conversations.NewPGStore(pool)
+				if convHub == nil {
+					convHub = conversations.NewHub(0)
+				}
+				if runtimeDriver != nil && st.GWStore != nil && runTokens != nil {
+					if pr, prErr := BuildPiRPCRunner(st.Cfg, runtimeDriver, st.GWStore, runTokens); prErr != nil {
+						slog.Warn("conversations slice failed to initialize PiRPCRunner", "error", prErr)
+					} else {
+						piRunner = pr
+						_ = runnerReg.Register(piRunner)
+					}
+				}
+				if st.AIDeps != nil {
+					st.AIDeps.RunnerRegistry, st.AIDeps.ConvStore, st.AIDeps.ConvHub, st.AIDeps.PiRunner = runnerReg, convStore, convHub, piRunner
+				}
+				convSvc = conversations.NewService(convStore, convHub, st.MemAdmission, aiwiring.BuildUnifiedConversationRunner(st.AIDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(st.EventBus))
+				ownedSvc = true
+				attachDesktopMirroredRunBridge(computeNodeHub, convStore, convHub)
+				probe := server.ProbePiRuntime(ctx, st.Cfg.PiBin)
+				slog.Info("conversations module activated", "pi_rpc_runner_enabled", piRunner != nil, "pi_available", probe.Available, "pi_version", probe.Version)
+			}
 
 			return conversations.NewPlugin(conversations.PluginConfig{
-				Pool:           pool,
-				Service:        convSvc,
-				Hub:            convHub,
-				RunnerRegistry: runnerReg,
+				Pool: pool, Service: convSvc, Hub: convHub, RunnerRegistry: runnerReg,
 				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *conversations.RunnerRegistry) error {
+					if ownedSvc && svc != nil {
+						s.Defer(func(dCtx context.Context) error { return svc.Close(dCtx) })
+					}
+					if convStore != nil && st.ToolRegistry != nil {
+						st.ToolRegistry.RegisterInScope(s, &toolproviders.ConversationsProvider{Store: convStore, ResolveSpaceSlug: resolveToolSpaceSlug(st)})
+					}
 					if svc != nil {
 						extruntime.Provide(s, CapConversationsRunCtrl, ConversationsRunControl(convRunControlAdapter{svc: svc}))
 						extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Conversations = svc }))
 						RegisterSpaceInUseGuardInScope(s, st.Store, "conversations", svc.HasSpaceConversations)
 						s.RegisterSearchProvider(&providers.ConversationsSearchProvider{Conversations: svc}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
 						s.RegisterResolver([]string{"conversations", "chat", "conv"}, &providers.ConversationsResolver{
-							Store:         st.Store,
-							Conversations: svc,
+							Store: st.Store, Conversations: svc,
 							CheckProjectAccess: func(cCtx context.Context, projectID string) error {
 								projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
 								return providers.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, false)
@@ -234,33 +341,23 @@ func sliceConversations() BuiltinSlice {
 						})
 					}
 					if reg != nil {
-						providers.RegisterMCPRuntimeToolsInScope(s, providers.MCPBuiltinDeps{
-							Auth:           st.AuthSvc,
-							Store:          st.Store,
-							Gateway:        st.GWStore,
-							RunnerRegistry: reg,
-						})
+						providers.RegisterMCPRuntimeToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, RunnerRegistry: reg})
 					}
 					if st.GDPRSvc != nil && pool != nil {
 						unsub := st.GDPRSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
 						s.Defer(func(context.Context) error { unsub(); return nil })
 					}
 					convHandler := &apiconv.Handler{
-						Auth:          st.AuthSvc,
-						Store:         st.Store,
-						Gateway:       st.GWStore,
-						Audit:         st.AuditSvc,
-						Conversations: svc,
-						Compute:       st.ComputeSvc,
-						HA:            st.HABus,
+						Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, Audit: st.AuditSvc,
+						Conversations: svc, Compute: st.ComputeSvc, HA: st.HABus,
 						CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
 							projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
 							return apiprojects.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, spaceID)
 						},
 					}
 					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
-						convHandler.AgentRooms = ar
-						child.Defer(func(context.Context) error { convHandler.AgentRooms = nil; return nil })
+						convHandler.SetAgentRooms(ar)
+						child.Defer(func(context.Context) error { convHandler.SetAgentRooms(nil); return nil })
 						return nil
 					})
 					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(convHandler))
@@ -286,8 +383,8 @@ func sliceSamples() BuiltinSlice {
 				KBVFS:     resolveService(st, CapKBVFS),
 			}
 			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
-				samplesHandler.KBRefinery = trig
-				child.Defer(func(context.Context) error { samplesHandler.KBRefinery = nil; return nil })
+				samplesHandler.SetKBRefinery(trig)
+				child.Defer(func(context.Context) error { samplesHandler.SetKBRefinery(nil); return nil })
 				return nil
 			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(samplesHandler))

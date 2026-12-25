@@ -42,10 +42,10 @@ func TestPreflightCapabilitiesAndHelpers(t *testing.T) {
 
 func TestCoreMigrationsOrderAndPureKernelPlaceholders(t *testing.T) {
 	files := EmbeddedCoreMigrations()
-	if len(files) < 11 {
-		t.Fatalf("expected >= 11 embedded core migrations, got %v", files)
+	if len(files) < 12 {
+		t.Fatalf("expected >= 12 embedded core migrations, got %v", files)
 	}
-	if files[0] != "0001_init.sql" || files[1] != "0002_perf_and_kernel_detach.sql" || files[len(files)-1] != "0011_oidc_providers.sql" {
+	if files[0] != "0001_init.sql" || files[1] != "0002_perf_and_kernel_detach.sql" || files[len(files)-1] != "0012_kernel_webhooks_and_single_track_schema.sql" {
 		t.Fatalf("unexpected core migrations order: %v", files)
 	}
 

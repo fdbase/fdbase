@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/config"
-	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
@@ -31,7 +30,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
-	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -78,15 +76,6 @@ func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 
 		if err := storage.Migrate(mCtx, directPool); err != nil {
 			return fmt.Errorf("core storage migration failed: %w", err)
-		}
-		if err := auth.EnsureAuthChallengesSchema(mCtx, directPool); err != nil {
-			return fmt.Errorf("auth_challenges schema migration failed: %w", err)
-		}
-		if err := auth.EnsureOIDCSchema(mCtx, directPool); err != nil {
-			return fmt.Errorf("oidc schema migration failed: %w", err)
-		}
-		if err := platformjobs.EnsureSchema(mCtx, directPool); err != nil {
-			return fmt.Errorf("pg17 jobs schema migration failed: %w", err)
 		}
 
 		moduleMigrators := []struct {

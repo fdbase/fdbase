@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -67,6 +68,28 @@ type Handler struct {
 	Tables    *tables.Store
 	KBVFS     *kb.VFSService
 	Workflows *modworkflows.Service
+
+	mu sync.RWMutex
+}
+
+// SetWorkflows safely attaches or detaches the optional Workflows service across Cordis lifecycles.
+func (h *Handler) SetWorkflows(w *modworkflows.Service) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.Workflows = w
+	h.mu.Unlock()
+}
+
+func (h *Handler) workflows() *modworkflows.Service {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	w := h.Workflows
+	h.mu.RUnlock()
+	return w
 }
 
 var (

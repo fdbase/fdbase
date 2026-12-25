@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,8 +14,9 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -36,12 +38,41 @@ func init() {
 	})
 }
 
+// WebhookDeliveryRecorder decouples the workflows HTTP adapter from concrete devstudio.Service
+// while preserving compatibility with DevStudio's Vault() and platform Webhooks() accessors.
+type WebhookDeliveryRecorder interface {
+	Vault() *platformcrypto.Vault
+	Webhooks() *platformwebhooks.Service
+}
+
 // Handler exposes Workflows & Multi-Country Holidays HTTP endpoints.
 type Handler struct {
 	Auth      *auth.Service
 	Store     storage.Store
 	Workflows *modworkflows.Service
-	DevStudio *devstudio.Service
+	DevStudio WebhookDeliveryRecorder
+
+	mu sync.RWMutex
+}
+
+// SetDevStudio safely attaches or detaches the optional webhook delivery recorder across Cordis lifecycles.
+func (h *Handler) SetDevStudio(ds WebhookDeliveryRecorder) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.DevStudio = ds
+	h.mu.Unlock()
+}
+
+func (h *Handler) devStudio() WebhookDeliveryRecorder {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	ds := h.DevStudio
+	h.mu.RUnlock()
+	return ds
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -229,8 +260,8 @@ func normalizeWorkflowTriggerType(raw string) string {
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
-	if h.Workflows != nil && h.DevStudio != nil && h.DevStudio.Vault() != nil {
-		h.Workflows.SetVault(h.DevStudio.Vault())
+	if ds := h.devStudio(); h.Workflows != nil && ds != nil && ds.Vault() != nil {
+		h.Workflows.SetVault(ds.Vault())
 	}
 
 	huma.Register(api, huma.Operation{
@@ -778,7 +809,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		})
 		durMS := int(time.Since(start).Milliseconds())
 
-		if h.DevStudio != nil && wf.OrgID != "" {
+		if ds := h.devStudio(); ds != nil && ds.Webhooks() != nil && wf.OrgID != "" {
 			status := "succeeded"
 			respCode := http.StatusAccepted
 			errText := ""
@@ -794,7 +825,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 					respCode = http.StatusBadRequest
 				}
 			}
-			_, _ = h.DevStudio.RecordWebhookDelivery(ctx, devstudio.RecordWebhookDeliveryInput{
+			_, _ = ds.Webhooks().RecordDelivery(ctx, platformwebhooks.RecordDeliveryInput{
 				OrgID:      wf.OrgID,
 				Direction:  "inbound",
 				SourceKind: "workflow_trigger",

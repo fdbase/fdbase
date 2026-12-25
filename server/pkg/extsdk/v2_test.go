@@ -139,7 +139,7 @@ func TestProfileAndPatchResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace resolve failed: %v", err)
 	}
-	want := []string{"ext-conversations", "ext-git", "ext-projects", "ext-tables", "ext-vfs"}
+	want := []string{"ext-channels", "ext-conversations", "ext-git", "ext-ontology", "ext-projects", "ext-samples", "ext-tables", "ext-vfs"}
 	if strings.Join(wsPlugins, ",") != strings.Join(want, ",") {
 		t.Fatalf("resolved plugins = %v, want %v", wsPlugins, want)
 	}

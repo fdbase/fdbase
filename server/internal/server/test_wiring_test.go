@@ -738,18 +738,29 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			KBVFS:    d.KBVFS,
 			Tables:   d.Tables,
 			Projects: d.Projects,
+			CheckProjectAccess: func(ctx context.Context, proj *projects.Project, write bool) error {
+				return apiprojects.CheckProjectAccess(ctx, d.Auth, d.Projects, proj, write)
+			},
 		},
 		&apicollab.Handler{
-			Auth:          d.Auth,
-			Store:         d.Store,
-			Collab:        d.Collab,
-			Tables:        d.Tables,
-			Conversations: d.Conversations,
-			Approvals:     d.Approvals,
+			Auth:      d.Auth,
+			Store:     d.Store,
+			Collab:    d.Collab,
+			Approvals: d.Approvals,
 			CheckURIProjectAccess: func(ctx context.Context, rawURI string, write bool) error {
 				return apiprojects.CheckCollabURIProjectAccess(ctx, d.Auth, d.Projects, rawURI, write)
 			},
 			ResolveURITitle: func(ctx context.Context, parsed extsdk.ResourceURI) string {
+				if parsed.Kind == "table" && d.Tables != nil {
+					if tws, err := d.Tables.GetTableWithSchema(ctx, parsed.ResourceID); err == nil {
+						return tws.Table.Name
+					}
+				}
+				if parsed.Kind == "conversation" && d.Conversations != nil {
+					if cv, err := d.Conversations.GetConversation(ctx, parsed.ResourceID); err == nil {
+						return cv.Title
+					}
+				}
 				if (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "project" && d.Projects != nil {
 					if proj, err := d.Projects.GetProject(ctx, parsed.ResourceID); err == nil {
 						return proj.Name
