@@ -1,6 +1,5 @@
 import { CatalogPickerDialog } from "@/components/CatalogPickerDialog";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { CatalogEntry, ModelProvider } from "@/types";
 
@@ -32,7 +31,6 @@ export function GatewayDialogs({
   onConfirmDelete,
 }: GatewayDialogsProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <>
@@ -47,9 +45,9 @@ export function GatewayDialogs({
         open={pendingSwitchOpen}
         onClose={onCloseSwitchConfirm}
         onConfirm={onConfirmSwitch}
-        title={tOps("ops.settings.providers.unsavedTitle")}
-        message={tOps("ops.settings.providers.unsavedMessage")}
-        confirmLabel={tOps("ops.settings.providers.discardBtn")}
+        title={t("ops.settings.providers.unsavedTitle")}
+        message={t("ops.settings.providers.unsavedMessage")}
+        confirmLabel={t("ops.settings.providers.discardBtn")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

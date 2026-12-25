@@ -31,7 +31,6 @@ import {
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { useOpsT } from "@/lib/api-ops";
 import {
   apiWorkflowsStudio,
   type ERPSchemaTable,
@@ -75,7 +74,6 @@ export function ErpComputeTab({
   onErpConnectorsChange,
 }: ErpComputeTabProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   const [selectedErpId, setSelectedErpId] = useState<string>(erpConnectors[0]?.id ?? "");
   const [sqlText, setSqlText] = useState("SELECT * FROM orders LIMIT 20");
@@ -237,7 +235,7 @@ export function ErpComputeTab({
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-    toneToast.success(tOps("ops.devStudio.erp.exportedToast"));
+    toneToast.success(t("ops.devStudio.erp.exportedToast"));
   }
 
   function handleErpDialogKeyDown(e: KeyboardEvent<HTMLInputElement>) {
@@ -299,7 +297,7 @@ export function ErpComputeTab({
                 {selectedErp && (
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                      <span>{tOps("ops.devStudio.erp.clickTableHint")}</span>
+                      <span>{t("ops.devStudio.erp.clickTableHint")}</span>
                       <span className="font-sans tone-tabular">
                         {selectedErp.row_limit} rows · {selectedErp.timeout_ms}ms
                       </span>
@@ -488,7 +486,7 @@ export function ErpComputeTab({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {tOps("ops.devStudio.erp.exportCsv")}
+                          {t("ops.devStudio.erp.exportCsv")}
                         </ToneButton>
                       )}
                     </div>

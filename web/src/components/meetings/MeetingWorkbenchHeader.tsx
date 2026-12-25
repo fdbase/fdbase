@@ -12,7 +12,6 @@ import { ToneButton } from "@/components/ui/button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -73,7 +72,6 @@ export function MeetingWorkbenchHeader({
   onNavigateUri,
 }: MeetingWorkbenchHeaderProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   return (
     <div className="sticky top-0 z-10 min-w-0 max-w-full space-y-3 border-b border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-3 sm:px-5 sm:py-3.5">
@@ -82,7 +80,7 @@ export function MeetingWorkbenchHeader({
           variant="ghost"
           size="sm"
           className="tone-touch-target -ml-1.5 min-h-11 shrink-0 gap-1.5 px-2"
-          aria-label={td("meetings.ext.backToList")}
+          aria-label={t("meetings.ext.backToList")}
           onClick={onBackToList}
         >
           <ArrowLeft
@@ -91,7 +89,7 @@ export function MeetingWorkbenchHeader({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          <span>{toneLocale === "zh" ? "返回列表" : td("meetings.ext.backToList")}</span>
+          <span>{toneLocale === "zh" ? "返回列表" : t("meetings.ext.backToList")}</span>
         </ToneButton>
       </div>
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
@@ -139,7 +137,7 @@ export function MeetingWorkbenchHeader({
               variant="secondary"
               size="xs"
               onClick={() => {
-                const prompt = td("meetings.ext.askAiMeetingPrompt", {
+                const prompt = t("meetings.ext.askAiMeetingPrompt", {
                   meeting: selectedMeeting.title,
                   uri: selectedMeetingUri,
                 });
@@ -154,7 +152,7 @@ export function MeetingWorkbenchHeader({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {td("meetings.ext.askAiMeeting")}
+              {t("meetings.ext.askAiMeeting")}
             </ToneButton>
           )}
 
@@ -177,13 +175,13 @@ export function MeetingWorkbenchHeader({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            <span className="hidden sm:inline">{td("meetings.ext.collabBtn")}</span>
+            <span className="hidden sm:inline">{t("meetings.ext.collabBtn")}</span>
           </ToneButton>
 
           <ToneDropdownMenu
             items={exportMenuItems}
             locale={toneLocale}
-            mobileTitle={td("meetings.ext.exportBtn")}
+            mobileTitle={t("meetings.ext.exportBtn")}
             trigger={
               <ToneButton variant="ghost" size="xs">
                 <Download
@@ -192,7 +190,7 @@ export function MeetingWorkbenchHeader({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                <span className="hidden sm:inline">{td("meetings.ext.exportBtn")}</span>
+                <span className="hidden sm:inline">{t("meetings.ext.exportBtn")}</span>
               </ToneButton>
             }
           />
@@ -200,13 +198,13 @@ export function MeetingWorkbenchHeader({
           <ToneDropdownMenu
             items={moreMenuItems}
             locale={toneLocale}
-            mobileTitle={td("meetings.ext.moreActions")}
+            mobileTitle={t("meetings.ext.moreActions")}
             trigger={
               <ToneButton
                 variant="ghost"
                 size="icon-sm"
                 className="tone-touch-target"
-                aria-label={td("meetings.ext.moreActions")}
+                aria-label={t("meetings.ext.moreActions")}
               >
                 <MoreHorizontal
                   aria-hidden="true"
@@ -242,7 +240,7 @@ export function MeetingWorkbenchHeader({
             onTimeUpdate={onAudioTimeUpdate}
             onPlayChange={onAudioPlayChange}
             locale={toneLocale}
-            aria-label={td("meetings.ext.audioPlayback")}
+            aria-label={t("meetings.ext.audioPlayback")}
             className="max-w-full border-0 bg-[var(--tone-bg-subtle)] shadow-none"
           />
         </div>
@@ -264,7 +262,7 @@ export function MeetingWorkbenchHeader({
           options={mobilePaneOptions}
           value={mobilePane}
           onChange={onMobilePaneChange}
-          aria-label={td("meetings.ext.transcriptTitle")}
+          aria-label={t("meetings.ext.transcriptTitle")}
         />
       </div>
     </div>

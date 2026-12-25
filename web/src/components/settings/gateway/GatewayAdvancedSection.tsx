@@ -9,7 +9,6 @@ import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSlider } from "@/components/ui/slider";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useOpsT } from "@/lib/api-ops";
 import type { CompatFlagSpec } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
 import type { GatewayAuthMode, GatewayProtocol } from "@/types";
@@ -60,7 +59,6 @@ export function GatewayAdvancedSection({
   onUpdateCompatFlag,
 }: GatewayAdvancedSectionProps) {
   const { locale, toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <ToneCollapsible
@@ -99,7 +97,7 @@ export function GatewayAdvancedSection({
 
           {initialHeaderKeys.length > 0 && (
             <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {tOps("ops.settings.providers.maskedHeaderHint")}
+              {t("ops.settings.providers.maskedHeaderHint")}
             </p>
           )}
 

@@ -1,3 +1,4 @@
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { Clock, RotateCcw, ShieldAlert, ShieldCheck, User } from "lucide-react";
 import { useState } from "react";
 
@@ -11,11 +12,14 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
-import { apiFitout, classifyPlanAction, type FitoutRelease } from "@/lib/api-fitout";
+import {
+  apiFitout,
+  classifyPlanAction,
+  type FitoutRelease,
+  formatFitoutTimestamp,
+} from "@/lib/api-fitout";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-
-import { type FitoutI18nKey, formatFitoutText, formatFitoutTimestamp } from "./fitout-i18n";
 
 export interface FitoutReleaseTimelineProps {
   slug: string;
@@ -43,7 +47,7 @@ function releaseActionTone(action: string): ToneBadgeTone {
   }
 }
 
-function releaseActionKey(action: string): FitoutI18nKey {
+function releaseActionKey(action: string): TranslationKey {
   const kind = classifyPlanAction(action);
   switch (kind) {
     case "install":
@@ -74,8 +78,6 @@ export function FitoutReleaseTimeline({
 }: FitoutReleaseTimelineProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tf = (key: FitoutI18nKey, vars?: Record<string, string | number>) =>
-    formatFitoutText(locale, key, vars);
 
   const [pendingTarget, setPendingTarget] = useState<FitoutRelease | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
@@ -88,7 +90,7 @@ export function FitoutReleaseTimeline({
     try {
       const res = await apiFitout.rollbackFitoutRelease(slug, pendingTarget.revision, spaceId);
       toneToast.success(
-        tf("fitout.releases.rollbackSuccess", {
+        t("fitout.releases.rollbackSuccess", {
           slug,
           rev: res.target_revision,
           version: res.bundle.version,
@@ -99,7 +101,7 @@ export function FitoutReleaseTimeline({
     } catch (err) {
       setRollbackError(
         formatHumanError(err, t, "settings.saveFailed").message ||
-          tf("fitout.releases.rollbackFailed"),
+          t("fitout.releases.rollbackFailed"),
       );
     } finally {
       setRollingBack(false);
@@ -120,7 +122,7 @@ export function FitoutReleaseTimeline({
       {(error || rollbackError) && (
         <ToneAlert
           tone="destructive"
-          title={tf("fitout.releases.title")}
+          title={t("fitout.releases.title")}
           dismissible={Boolean(rollbackError)}
           onDismiss={() => setRollbackError(null)}
           locale={toneLocale}
@@ -130,7 +132,7 @@ export function FitoutReleaseTimeline({
       )}
 
       {releases.length === 0 ? (
-        <ToneEmptyState compact title={tf("fitout.releases.empty")} />
+        <ToneEmptyState compact title={t("fitout.releases.empty")} />
       ) : (
         <ol className="space-y-2.5">
           {releases.map((rel, index) => {
@@ -157,16 +159,16 @@ export function FitoutReleaseTimeline({
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="tone-tabular font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                          {tf("fitout.releases.revision", { rev: rel.revision })}
+                          {t("fitout.releases.revision", { rev: rel.revision })}
                         </span>
                         <ToneBadge tone="neutral" className="tone-tabular font-mono">
                           {rel.version}
                         </ToneBadge>
                         <ToneBadge tone={releaseActionTone(rel.action)}>
-                          {tf(releaseActionKey(rel.action))}
+                          {t(releaseActionKey(rel.action))}
                         </ToneBadge>
                         {isLatest && (
-                          <ToneBadge tone="success">{tf("fitout.releases.current")}</ToneBadge>
+                          <ToneBadge tone="success">{t("fitout.releases.current")}</ToneBadge>
                         )}
                       </div>
 
@@ -186,7 +188,7 @@ export function FitoutReleaseTimeline({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {tf("fitout.releases.actor", { actor: rel.actor })}
+                            {t("fitout.releases.actor", { actor: rel.actor })}
                           </span>
                         )}
                         <ToneBadge
@@ -200,8 +202,8 @@ export function FitoutReleaseTimeline({
                           }
                         >
                           {rel.signature_verified
-                            ? tf("fitout.plan.sig.verified")
-                            : tf("fitout.plan.sig.unverified")}
+                            ? t("fitout.plan.sig.verified")
+                            : t("fitout.plan.sig.unverified")}
                         </ToneBadge>
                       </div>
                     </div>
@@ -217,13 +219,13 @@ export function FitoutReleaseTimeline({
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                        {tf("fitout.releases.rollbackBtn")}
+                        {t("fitout.releases.rollbackBtn")}
                       </ToneButton>
                     )}
                   </div>
 
                   <ToneL2Disclosure
-                    label={tf("fitout.releases.l2Label")}
+                    label={t("fitout.releases.l2Label")}
                     copyValue={snapshotJson}
                     locale={toneLocale}
                   >
@@ -231,7 +233,7 @@ export function FitoutReleaseTimeline({
                       {rel.bundle_sha256 && (
                         <div>
                           <span className="text-[var(--tone-ink-muted)]">
-                            {tf("fitout.plan.sha256")}:{" "}
+                            {t("fitout.plan.sha256")}:{" "}
                           </span>
                           <code className="break-all font-mono text-[var(--tone-ink)]">
                             {rel.bundle_sha256}
@@ -241,7 +243,7 @@ export function FitoutReleaseTimeline({
                       {rel.signature_key_id && (
                         <div>
                           <span className="text-[var(--tone-ink-muted)]">
-                            {tf("fitout.plan.keyId")}:{" "}
+                            {t("fitout.plan.keyId")}:{" "}
                           </span>
                           <code className="break-all font-mono text-[var(--tone-ink)]">
                             {rel.signature_key_id}
@@ -268,7 +270,7 @@ export function FitoutReleaseTimeline({
         onConfirm={() => void handleConfirmRollback()}
         title={
           pendingTarget
-            ? tf("fitout.releases.rollbackTitle", {
+            ? t("fitout.releases.rollbackTitle", {
                 rev: pendingTarget.revision,
                 version: pendingTarget.version,
               })
@@ -276,11 +278,11 @@ export function FitoutReleaseTimeline({
         }
         message={
           pendingTarget
-            ? tf("fitout.releases.rollbackMessage", { rev: pendingTarget.revision })
+            ? t("fitout.releases.rollbackMessage", { rev: pendingTarget.revision })
             : undefined
         }
-        confirmLabel={tf("fitout.releases.rollbackConfirm")}
-        cancelLabel={tf("fitout.action.cancel")}
+        confirmLabel={t("fitout.releases.rollbackConfirm")}
+        cancelLabel={t("fitout.action.cancel")}
         loading={rollingBack}
         locale={toneLocale}
       />

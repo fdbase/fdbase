@@ -8,7 +8,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useDataT } from "@/lib/api-data";
 import type { KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
@@ -116,7 +115,6 @@ export function SpacesActionDialogs({
   onConfirmPendingNav,
 }: SpacesActionDialogsProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
 
   return (
@@ -161,7 +159,7 @@ export function SpacesActionDialogs({
           if (!mountingToProject) onCloseMountDialog();
         }}
         closeDisabled={mountingToProject}
-        title={td("projects.ext.mountToProjectTitle")}
+        title={t("projects.ext.mountToProjectTitle")}
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -206,7 +204,7 @@ export function SpacesActionDialogs({
             <ToneSkeleton variant="text" lines={2} />
           ) : spaceProjects.length === 0 ? (
             <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {td("projects.ext.mountToProjectEmpty")}
+              {t("projects.ext.mountToProjectEmpty")}
             </p>
           ) : (
             <>
@@ -216,7 +214,7 @@ export function SpacesActionDialogs({
                   id="vault-mount-project"
                   value={mountProjectId}
                   onValueChange={onChangeMountProjectId}
-                  placeholder={td("projects.ext.mountToProjectSelect")}
+                  placeholder={t("projects.ext.mountToProjectSelect")}
                   aria-label={t("nav.projects")}
                   options={spaceProjects.map((p) => ({
                     value: p.id,
@@ -233,12 +231,12 @@ export function SpacesActionDialogs({
                   onValueChange={onChangeMountRelation}
                   aria-label={t("collab.relationLabel")}
                   options={[
-                    { value: "source", label: td("projects.ext.relation.source") },
-                    { value: "deliverable", label: td("projects.ext.relation.deliverable") },
-                    { value: "decision", label: td("projects.ext.relation.decision") },
-                    { value: "reference", label: td("projects.ext.relation.reference") },
-                    { value: "task", label: td("projects.ext.relation.task") },
-                    { value: "stakeholder", label: td("projects.ext.relation.stakeholder") },
+                    { value: "source", label: t("projects.ext.relation.source") },
+                    { value: "deliverable", label: t("projects.ext.relation.deliverable") },
+                    { value: "decision", label: t("projects.ext.relation.decision") },
+                    { value: "reference", label: t("projects.ext.relation.reference") },
+                    { value: "task", label: t("projects.ext.relation.task") },
+                    { value: "stakeholder", label: t("projects.ext.relation.stakeholder") },
                   ]}
                 />
               </div>
@@ -276,7 +274,7 @@ export function SpacesActionDialogs({
             ? isZh
               ? `批量移动 ${moveSourcePaths.length} 项`
               : `Move ${moveSourcePaths.length} Items`
-            : td("vault.ext.renameMoveTitle")
+            : t("vault.ext.renameMoveTitle")
         }
         maxWidth="sm"
         locale={toneLocale}
@@ -306,7 +304,7 @@ export function SpacesActionDialogs({
               ? isZh
                 ? "目标目录路径（留空表示根目录）"
                 : "Target folder path (empty for root)"
-              : td("vault.ext.targetPath")}
+              : t("vault.ext.targetPath")}
           </ToneLabel>
           <ToneInput
             id="move-file-target"
@@ -414,9 +412,9 @@ export function SpacesActionDialogs({
         open={pendingNavAction !== null}
         onClose={onClosePendingNav}
         onConfirm={onConfirmPendingNav}
-        title={td("vault.ext.unsavedFileTitle")}
-        message={td("vault.ext.unsavedFileMessage")}
-        confirmLabel={td("meetings.ext.discardAndSwitch")}
+        title={t("vault.ext.unsavedFileTitle")}
+        message={t("vault.ext.unsavedFileMessage")}
+        confirmLabel={t("meetings.ext.discardAndSwitch")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

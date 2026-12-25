@@ -7,7 +7,6 @@ import { ToneInlineEdit } from "@/components/ui/inline-edit";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { shellPluginRegistry } from "@/shell/plugin-registry";
@@ -73,7 +72,6 @@ export function ProjectWorkspaceHeader({
   onOpenProposeMemory,
 }: ProjectWorkspaceHeaderProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <>
@@ -138,7 +136,7 @@ export function ProjectWorkspaceHeader({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("projects.ext.openInHub")}
+                {t("projects.ext.openInHub")}
               </ToneButton>
             )}
             <ToneButton variant="secondary" size="xs" onClick={onOpenPackDrawer}>
@@ -148,7 +146,7 @@ export function ProjectWorkspaceHeader({
             <ToneButton
               variant="ghost"
               size="icon-sm"
-              aria-label={td("projects.ext.collabBtn")}
+              aria-label={t("projects.ext.collabBtn")}
               onClick={() => {
                 shellPluginRegistry.openResourceDrawer({
                   spaceSlug: activeSpaceSlug,
@@ -173,7 +171,7 @@ export function ProjectWorkspaceHeader({
             <ToneButton
               variant="ghost"
               size="icon-sm"
-              aria-label={td("projects.ext.deleteProject")}
+              aria-label={t("projects.ext.deleteProject")}
               onClick={() => onRequestDeleteProject(selectedProject)}
               className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
             >
@@ -242,8 +240,8 @@ export function ProjectWorkspaceHeader({
               aria-label={t("projects.briefTitle")}
               size="sm"
               options={[
-                { value: "preview", label: td("projects.ext.previewBrief") },
-                { value: "edit", label: td("projects.ext.editBrief") },
+                { value: "preview", label: t("projects.ext.previewBrief") },
+                { value: "edit", label: t("projects.ext.editBrief") },
               ]}
               value={briefMode}
               onChange={onChangeBriefMode}

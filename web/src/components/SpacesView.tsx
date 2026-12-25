@@ -18,7 +18,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { apiData, useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
 import { type KBReindexRequest, type KBTreeEntry, apiKb } from "@/lib/api-kb";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -75,7 +75,6 @@ export function SpacesView({
     tRef.current = t;
   }, [t]);
 
-  const td = useDataT();
   const shellCaps = useShellCapabilities();
   const { refineryEnabled } = shellCaps;
   const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
@@ -181,7 +180,6 @@ export function SpacesView({
     activeFilePath,
     hasDirtyTextDraft: previewState.hasDirtyTextDraft,
     tRef,
-    td,
     onOpenByRelPath: previewState.openByRelPath,
     onRefreshTree: treeState.refreshTree,
     onError: setError,
@@ -254,7 +252,7 @@ export function SpacesView({
       const proj = spaceProjects.find((p) => p.id === mountProjectId);
       setMountFileTarget(null);
       toneToast.success(
-        td("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
+        t("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
       );
     } catch (err) {
       setMountError(formatHumanError(err, t, "projects.linkRequiredError").message);
@@ -288,15 +286,15 @@ export function SpacesView({
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard
         .writeText(uri)
-        .then(() => toneToast.success(td("vault.ext.copiedUri")))
+        .then(() => toneToast.success(t("vault.ext.copiedUri")))
         .catch(() => {
-          if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+          if (fallbackCopy()) toneToast.success(t("vault.ext.copiedUri"));
           else toneToast.error(t("vault.copyFailed"));
         });
       return;
     }
 
-    if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+    if (fallbackCopy()) toneToast.success(t("vault.ext.copiedUri"));
     else toneToast.error(t("vault.copyFailed"));
   }
 
@@ -377,7 +375,7 @@ export function SpacesView({
       } catch {
         await apiData.moveFile(space.slug, { from_path: fromPath, to_path: toPath });
       }
-      toneToast.success(td("vault.ext.movedToast", { path: toPath }));
+      toneToast.success(t("vault.ext.movedToast", { path: toPath }));
       treeState.refreshTree();
       if (activeFilePath === fromPath) {
         void previewState.openByRelPath(toPath, { skipDirtyCheck: true });
@@ -405,7 +403,7 @@ export function SpacesView({
             to_path: singleMove.to,
           });
         }
-        toneToast.success(td("vault.ext.movedToast", { path: singleMove.to }));
+        toneToast.success(t("vault.ext.movedToast", { path: singleMove.to }));
       } else {
         try {
           const res = await apiKb.batchEntries(space.slug, {
@@ -448,7 +446,7 @@ export function SpacesView({
         }
         setMoveSourcePaths(null);
         setMoveTargetInput("");
-        toneToast.success(td("vault.ext.movedToast", { path: rawTarget }));
+        toneToast.success(t("vault.ext.movedToast", { path: rawTarget }));
         treeState.refreshTree();
         if (activeFilePath === fromPath) {
           await previewState.openByRelPath(rawTarget, { skipDirtyCheck: true });
@@ -502,7 +500,7 @@ export function SpacesView({
         for (const p of paths) {
           await apiData.reindexFile(space.slug, p);
         }
-        toneToast.success(td("vault.ext.reindexedToast"));
+        toneToast.success(t("vault.ext.reindexedToast"));
       }
       treeState.refreshTree();
     } catch (err) {
@@ -545,7 +543,7 @@ export function SpacesView({
         return;
       }
       await apiData.reindexFile(space.slug, relPath);
-      toneToast.success(td("vault.ext.reindexedToast"));
+      toneToast.success(t("vault.ext.reindexedToast"));
       treeState.refreshTree();
     } catch (err) {
       setError(formatHumanError(err, t, "vault.searchFailed").message);
@@ -556,7 +554,7 @@ export function SpacesView({
     if (!shellCaps.isNavEnabled("hub")) return;
     if (onNavigateUri) {
       const uri = buildFileFdbUri(space.slug, relPath);
-      const prompt = td("vault.ext.askAiFilePrompt", { uri });
+      const prompt = t("vault.ext.askAiFilePrompt", { uri });
       onNavigateUri(
         `fdb://${encodeURIComponent(space.slug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
       );
@@ -878,7 +876,7 @@ export function SpacesView({
           storageKey="fdbase-spaces-split"
           collapsible="first"
           firstLabel={t("vault.tab.files")}
-          secondLabel={td("vault.ext.previewMode")}
+          secondLabel={t("vault.ext.previewMode")}
           locale={toneLocale}
           firstClassName="overflow-hidden"
           secondClassName="tone-scrollbar overflow-y-auto p-4 sm:p-5"

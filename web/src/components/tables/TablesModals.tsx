@@ -8,7 +8,6 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { deriveIdentifierFromName, shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import type { TableField, TableFieldType, TableSummary } from "@/types";
@@ -69,7 +68,6 @@ export function TableFieldModal({
   onToggleFieldIndex,
 }: FieldModalProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const isEdit = Boolean(editingField);
   const formKey = open ? `${editingField?.id ?? "__new__"}` : "__closed__";
   const isComposingRef = useRef(false);
@@ -244,7 +242,7 @@ export function TableFieldModal({
     const built = buildFieldSubmitPayload(activeForm, editingField);
     if (!built.ok) {
       if (built.errorCode === "invalid_field_key") {
-        setLocalError(td("tables.ext.fieldKeyInvalid"));
+        setLocalError(t("tables.ext.fieldKeyInvalid"));
       }
       return;
     }
@@ -262,7 +260,7 @@ export function TableFieldModal({
         if (!submitting) onClose();
       }}
       closeDisabled={submitting}
-      title={isEdit ? td("tables.ext.editField") : t("tables.createFieldTitle")}
+      title={isEdit ? t("tables.ext.editField") : t("tables.createFieldTitle")}
       maxWidth={type === "formula" ? "lg" : "md"}
       footer={
         <>
@@ -327,7 +325,7 @@ export function TableFieldModal({
                 id="tbl-field-key"
                 value={fieldKey}
                 disabled={isEdit}
-                error={!keyValid ? td("tables.ext.fieldKeyInvalid") : undefined}
+                error={!keyValid ? t("tables.ext.fieldKeyInvalid") : undefined}
                 onChange={(e) => patchForm({ fieldKey: e.target.value })}
                 {...imeCompositionProps}
                 onKeyDown={(e) => {
@@ -337,7 +335,7 @@ export function TableFieldModal({
                 placeholder={
                   !isEdit
                     ? deriveIdentifierFromName(name, "field_key") ||
-                      td("tables.ext.fieldKeyAutoHint")
+                      t("tables.ext.fieldKeyAutoHint")
                     : t("tables.fieldKeyPlaceholder")
                 }
                 className="font-mono"

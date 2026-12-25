@@ -11,7 +11,6 @@ import type { ToneSelectOption } from "@/components/ui/select";
 import type { ToneTabItem } from "@/components/ui/tabs";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { ProjectsBlueprintIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { ProjectVisibility } from "@/types";
 
@@ -52,7 +51,6 @@ export function ProjectsView({
   onSelectedProjectChange,
 }: ProjectsViewProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const ws = useProjectsWorkspace({
     spaces,
@@ -78,7 +76,6 @@ export function ProjectsView({
     loadProjectDetail: ws.loadProjectDetail,
     commitSelectProject: ws.commitSelectProject,
     t,
-    td,
   });
 
   const lp = useProjectLinksAndPreview({
@@ -95,7 +92,6 @@ export function ProjectsView({
     resolveUriDisplayLabel: ws.resolveUriDisplayLabel,
     onNavigateUri,
     t,
-    td,
   });
 
   const rm = useProjectResourcesAndMemory({
@@ -110,7 +106,6 @@ export function ProjectsView({
     packResult: ws.packResult,
     setPackResult: ws.setPackResult,
     t,
-    td,
   });
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -120,12 +115,12 @@ export function ProjectsView({
 
   const statusFilterOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "all", label: td("projects.ext.statusFilterAll") },
+      { value: "all", label: t("projects.ext.statusFilterAll") },
       { value: "active", label: t("projects.status.active") },
       { value: "paused", label: t("projects.status.paused") },
       { value: "archived", label: t("projects.status.archived") },
     ],
-    [t, td],
+    [t],
   );
 
   const projectStatusOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -154,8 +149,8 @@ export function ProjectsView({
   );
 
   const relationOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => LINK_RELATIONS.map((rel) => ({ value: rel, label: td(getRelationKey(rel)) })),
-    [td],
+    () => LINK_RELATIONS.map((rel) => ({ value: rel, label: t(getRelationKey(rel)) })),
+    [t],
   );
 
   const memoryKindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -168,8 +163,8 @@ export function ProjectsView({
   );
 
   const memoryKindFilterOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [{ value: "all", label: td("projects.ext.memoryKindAll") }, ...memoryKindOptions],
-    [memoryKindOptions, td],
+    () => [{ value: "all", label: t("projects.ext.memoryKindAll") }, ...memoryKindOptions],
+    [memoryKindOptions, t],
   );
 
   const memoryFilterOptions = useMemo<ReadonlyArray<ToneSegmentedOption<MemoryFilter>>>(
@@ -185,28 +180,28 @@ export function ProjectsView({
 
   const memberRoleOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "owner", label: td("projects.ext.roleOwner") },
-      { value: "editor", label: td("projects.ext.roleEditor") },
-      { value: "viewer", label: td("projects.ext.roleViewer") },
+      { value: "owner", label: t("projects.ext.roleOwner") },
+      { value: "editor", label: t("projects.ext.roleEditor") },
+      { value: "viewer", label: t("projects.ext.roleViewer") },
     ],
-    [td],
+    [t],
   );
 
   const detailTabItems = useMemo<ReadonlyArray<ToneTabItem<ProjectDetailTab>>>(
     () => [
-      { value: "overview", label: td("projects.ext.tabOverview") },
+      { value: "overview", label: t("projects.ext.tabOverview") },
       {
         value: "sources",
-        label: td("projects.ext.tabSources"),
+        label: t("projects.ext.tabSources"),
         badge: ws.links.length > 0 ? ws.links.length : undefined,
       },
       {
         value: "memory",
-        label: td("projects.ext.tabMemory"),
+        label: t("projects.ext.tabMemory"),
         badge: ws.memories.length > 0 ? ws.memories.length : undefined,
       },
     ],
-    [td, ws.links.length, ws.memories.length],
+    [t, ws.links.length, ws.memories.length],
   );
 
   const projectListPane = (

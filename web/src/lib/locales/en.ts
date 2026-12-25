@@ -1,7 +1,11 @@
-import { extraCalendarEn } from "./extra-calendar.ts";
-import { extraDataEn } from "./extra-data.ts";
-import { extraOntologyEn } from "./extra-ontology.ts";
-import { extraOpsEn } from "./extra-ops.ts";
+import { extraCalendarEn } from "./en/extra-calendar.ts";
+import { extraDataEn } from "./en/extra-data.ts";
+import { extraOntologyEn } from "./en/extra-ontology.ts";
+import { extraOpsEn } from "./en/extra-ops.ts";
+import { fitoutEn } from "./en/fitout.ts";
+import { migratedViewsEn } from "./en/migrated-views.ts";
+import { migratedInlineEn } from "./en/migrated-inline.ts";
+import { migratedHelpersEn } from "./en/migrated-helpers.ts";
 import type { TranslationDict } from "./zh-CN.ts";
 
 export const en: TranslationDict = {
@@ -2666,6 +2670,10 @@ export const en: TranslationDict = {
   ...extraDataEn,
   ...extraOntologyEn,
   ...extraOpsEn,
+  ...fitoutEn,
+  ...migratedViewsEn,
+  ...migratedInlineEn,
+  ...migratedHelpersEn,
   "collab.ext.deleteBacklink": "Remove link",
   "wiki.mode.aria": "Switch document editing mode",
   "wiki.mode.visual": "Visual",

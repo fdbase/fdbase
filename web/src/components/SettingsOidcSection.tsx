@@ -19,7 +19,6 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
-import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OIDCDiscoveryTestResult } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -67,7 +66,6 @@ function isValidHttpUrl(raw: string): boolean {
 export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   const [oidcProviders, setOidcProviders] = useState<OIDCProviderItem[]>([]);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
@@ -101,11 +99,11 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
 
   const defaultRoleOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "member", label: tOps("ops.settings.team.role.member") },
-      { value: "fde", label: tOps("ops.settings.team.role.fde") },
-      { value: "admin", label: tOps("ops.settings.team.role.admin") },
+      { value: "member", label: t("ops.settings.team.role.member") },
+      { value: "fde", label: t("ops.settings.team.role.fde") },
+      { value: "admin", label: t("ops.settings.team.role.admin") },
     ],
-    [tOps],
+    [t],
   );
 
   useEffect(() => {
@@ -177,7 +175,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
   async function handleTestDialogOidc() {
     const issuer = oidcIssuerUrl.trim();
     if (!isValidHttpUrl(issuer)) {
-      setOidcFormError(tOps("ops.settings.oidc.invalidIssuer"));
+      setOidcFormError(t("ops.settings.oidc.invalidIssuer"));
       return;
     }
     setTestingDialogOidc(true);
@@ -237,11 +235,11 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
     }
     if (!SLUG_RE.test(slug)) {
       setDialogAdvancedOpen(true);
-      setOidcFormError(tOps("ops.settings.oidc.invalidSlug"));
+      setOidcFormError(t("ops.settings.oidc.invalidSlug"));
       return;
     }
     if (!isValidHttpUrl(issuerUrl)) {
-      setOidcFormError(tOps("ops.settings.oidc.invalidIssuer"));
+      setOidcFormError(t("ops.settings.oidc.invalidIssuer"));
       return;
     }
 
@@ -430,8 +428,8 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                         disabled={togglingOidcSlug === provider.slug}
                         aria-label={
                           provider.enabled
-                            ? tOps("ops.settings.ops.disableBtn")
-                            : tOps("ops.settings.ops.enableBtn")
+                            ? t("ops.settings.ops.disableBtn")
+                            : t("ops.settings.ops.enableBtn")
                         }
                         onCheckedChange={() => void handleToggleOidc(provider)}
                         locale={toneLocale}
@@ -439,7 +437,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={`${tOps("ops.settings.oidc.editBtn")} ${provider.display_name}`}
+                        aria-label={`${t("ops.settings.oidc.editBtn")} ${provider.display_name}`}
                         className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                         onClick={() => openEditOidcDialog(provider)}
                       >
@@ -546,7 +544,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                         <div className="shrink-0">
                           <ToneCopyButton
                             value={callbackUrl}
-                            label={tOps("ops.settings.oidc.callbackUrl")}
+                            label={t("ops.settings.oidc.callbackUrl")}
                             copiedLabel={t("settings.ops.copied")}
                             size="sm"
                             locale={toneLocale}
@@ -568,9 +566,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
           if (!savingOidc) setOidcDialogOpen(false);
         }}
         closeDisabled={savingOidc}
-        title={
-          editingProvider ? tOps("ops.settings.oidc.editTitle") : t("settings.ops.oidc.addBtn")
-        }
+        title={editingProvider ? t("ops.settings.oidc.editTitle") : t("settings.ops.oidc.addBtn")}
         maxWidth="md"
         locale={toneLocale}
         footer={
@@ -750,7 +746,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                 setOidcClearSecret(checked);
                 if (checked) setOidcClientSecret("");
               }}
-              label={tOps("ops.settings.oidc.clearSecret")}
+              label={t("ops.settings.oidc.clearSecret")}
               locale={toneLocale}
             />
           )}
@@ -787,8 +783,8 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
           >
             <div className="space-y-4 pt-2">
               <ToneField
-                label={tOps("ops.settings.oidc.callbackUrl")}
-                description={tOps("ops.settings.oidc.callbackHint")}
+                label={t("ops.settings.oidc.callbackUrl")}
+                description={t("ops.settings.oidc.callbackHint")}
               >
                 <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
                   <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
@@ -833,7 +829,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
               <div className="grid gap-4 sm:grid-cols-2">
                 <ToneField
                   controlId="oidc-scopes"
-                  label={tOps("ops.settings.oidc.scopes")}
+                  label={t("ops.settings.oidc.scopes")}
                   optionalLabel={t("common.optional")}
                 >
                   <ToneInput
@@ -841,20 +837,17 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                     value={oidcScopes}
                     onChange={(e) => setOidcScopes(e.target.value)}
                     onKeyDown={handleOidcKeyDown}
-                    placeholder={tOps("ops.settings.oidc.scopesPlaceholder")}
+                    placeholder={t("ops.settings.oidc.scopesPlaceholder")}
                     className="font-mono"
                   />
                 </ToneField>
-                <ToneField
-                  controlId="oidc-default-role"
-                  label={tOps("ops.settings.oidc.defaultRole")}
-                >
+                <ToneField controlId="oidc-default-role" label={t("ops.settings.oidc.defaultRole")}>
                   <ToneSelect
                     id="oidc-default-role"
                     value={oidcDefaultRole}
                     onValueChange={setOidcDefaultRole}
                     options={defaultRoleOptions}
-                    aria-label={tOps("ops.settings.oidc.defaultRole")}
+                    aria-label={t("ops.settings.oidc.defaultRole")}
                   />
                 </ToneField>
               </div>

@@ -16,7 +16,6 @@ import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dro
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneTableHead, ToneTableHeader, ToneTableRow } from "@/components/ui/table";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableField, TableFieldType } from "@/types";
@@ -75,7 +74,6 @@ export function TablesGridHeader({
   onOpenAdvancedAddField,
 }: TablesGridHeaderProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <ToneTableHeader className="z-30">
@@ -86,7 +84,7 @@ export function TablesGridHeader({
               size="sm"
               checked={allSelected}
               onCheckedChange={onToggleSelectAll}
-              aria-label={td("tables.ext.selectAllRows")}
+              aria-label={t("tables.ext.selectAllRows")}
             />
             <span className="ml-auto">#</span>
           </div>
@@ -105,7 +103,7 @@ export function TablesGridHeader({
           const menuItems: ToneDropdownMenuItem[] = [
             {
               id: "sort-asc",
-              label: td("tables.ext.sortAsc"),
+              label: t("tables.ext.sortAsc"),
               icon: (
                 <ArrowUp
                   className="h-3.5 w-3.5"
@@ -117,7 +115,7 @@ export function TablesGridHeader({
             },
             {
               id: "sort-desc",
-              label: td("tables.ext.sortDesc"),
+              label: t("tables.ext.sortDesc"),
               icon: (
                 <ArrowDown
                   className="h-3.5 w-3.5"
@@ -131,7 +129,7 @@ export function TablesGridHeader({
               ? [
                   {
                     id: "sort-clear",
-                    label: td("tables.ext.clearSort"),
+                    label: t("tables.ext.clearSort"),
                     onSelect: () => onChangeSort(null),
                   },
                 ]
@@ -139,7 +137,7 @@ export function TablesGridHeader({
             { type: "separator" },
             {
               id: "edit-field",
-              label: td("tables.ext.editField"),
+              label: t("tables.ext.editField"),
               icon: (
                 <Pencil
                   className="h-3.5 w-3.5"
@@ -153,7 +151,7 @@ export function TablesGridHeader({
               ? [
                   {
                     id: "hide-field",
-                    label: td("tables.ext.hideField"),
+                    label: t("tables.ext.hideField"),
                     icon: (
                       <EyeOff
                         className="h-3.5 w-3.5"
@@ -167,7 +165,7 @@ export function TablesGridHeader({
               : []),
             {
               id: "delete-field",
-              label: td("tables.ext.deleteField"),
+              label: t("tables.ext.deleteField"),
               destructive: true,
               icon: (
                 <Trash2
@@ -253,7 +251,7 @@ export function TablesGridHeader({
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={td("tables.ext.columnMenu", { name: field.name })}
+                        aria-label={t("tables.ext.columnMenu", { name: field.name })}
                         className="tone-touch-target h-6 w-6 shrink-0 text-[var(--tone-ink-muted)]"
                       >
                         <MoreHorizontal
@@ -271,7 +269,7 @@ export function TablesGridHeader({
                   <div
                     role="separator"
                     aria-orientation="vertical"
-                    aria-label={td("tables.ext.resizeColumn", { name: field.name })}
+                    aria-label={t("tables.ext.resizeColumn", { name: field.name })}
                     onPointerDown={(e) => onStartColumnResize(e, field)}
                     onDoubleClick={(e) => {
                       e.stopPropagation();

@@ -13,7 +13,6 @@ import { ToneField } from "@/components/ui/field";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type {
   ChannelDriver,
@@ -153,7 +152,6 @@ export function ChannelEditorDialog({
   onSave,
 }: ChannelEditorDialogProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   const isFeishuDriver = formDriver === "feishu_larkws";
   const isWeComDriver = formDriver === "wecom_openws" || formDriver === "wecom_app";
@@ -161,7 +159,7 @@ export function ChannelEditorDialog({
   const isEmailOauthDriver = formDriver === "email_oauth2";
   const isPluginDriver = formDriver === "plugin";
   const secretKeepPlaceholder = isEditing
-    ? tOps("ops.settings.channels.field.keepSecretPlaceholder")
+    ? t("ops.settings.channels.field.keepSecretPlaceholder")
     : undefined;
 
   const dialogUrls = useMemo(() => getPluginUrls(formSlug.trim() || "<slug>"), [formSlug]);
@@ -173,9 +171,7 @@ export function ChannelEditorDialog({
         if (!saving) onClose();
       }}
       closeDisabled={saving}
-      title={
-        isEditing ? tOps("ops.settings.channels.editTitle") : t("settings.channels.dialog.title")
-      }
+      title={isEditing ? t("ops.settings.channels.editTitle") : t("settings.channels.dialog.title")}
       maxWidth="md"
       locale={toneLocale}
       footer={
@@ -259,14 +255,14 @@ export function ChannelEditorDialog({
           ) : isEmailOauthDriver ? (
             <ToneField
               controlId="ch-email-preset"
-              label={tOps("ops.settings.channels.field.emailPreset")}
+              label={t("ops.settings.channels.field.emailPreset")}
             >
               <ToneSelect
                 id="ch-email-preset"
                 value={formEmailPreset}
                 onValueChange={(val) => onChangeEmailPreset(val, resolveEmailPresetHosts(val))}
                 options={emailPresetOptions}
-                aria-label={tOps("ops.settings.channels.field.emailPreset")}
+                aria-label={t("ops.settings.channels.field.emailPreset")}
               />
             </ToneField>
           ) : null}
@@ -307,7 +303,7 @@ export function ChannelEditorDialog({
             <div className="grid gap-4 sm:grid-cols-2">
               <ToneField
                 controlId="ch-corp-id"
-                label={tOps("ops.settings.channels.field.corpId")}
+                label={t("ops.settings.channels.field.corpId")}
                 required={!isEditing}
               >
                 <ToneInput
@@ -321,7 +317,7 @@ export function ChannelEditorDialog({
               </ToneField>
               <ToneField
                 controlId="ch-agent-id"
-                label={tOps("ops.settings.channels.field.agentId")}
+                label={t("ops.settings.channels.field.agentId")}
                 optionalLabel={t("common.optional")}
               >
                 <ToneInput
@@ -336,7 +332,7 @@ export function ChannelEditorDialog({
             </div>
             <ToneField
               controlId="ch-wecom-secret"
-              label={tOps("ops.settings.channels.field.wecomSecret")}
+              label={t("ops.settings.channels.field.wecomSecret")}
               required={!isEditing}
             >
               <ToneInput
@@ -360,7 +356,7 @@ export function ChannelEditorDialog({
             <div className="grid gap-4 sm:grid-cols-2">
               <ToneField
                 controlId="ch-email-user"
-                label={tOps("ops.settings.channels.field.emailUsername")}
+                label={t("ops.settings.channels.field.emailUsername")}
                 required={!isEditing}
               >
                 <ToneInput
@@ -376,7 +372,7 @@ export function ChannelEditorDialog({
               {isEmailImapDriver ? (
                 <ToneField
                   controlId="ch-email-pass"
-                  label={tOps("ops.settings.channels.field.emailPassword")}
+                  label={t("ops.settings.channels.field.emailPassword")}
                   required={!isEditing}
                 >
                   <ToneInput
@@ -394,7 +390,7 @@ export function ChannelEditorDialog({
               ) : (
                 <ToneField
                   controlId="ch-oauth-client-id"
-                  label={tOps("ops.settings.channels.field.oauthClientId")}
+                  label={t("ops.settings.channels.field.oauthClientId")}
                   required={!isEditing}
                 >
                   <ToneInput
@@ -413,7 +409,7 @@ export function ChannelEditorDialog({
               <div className="grid gap-4 sm:grid-cols-2">
                 <ToneField
                   controlId="ch-oauth-secret"
-                  label={tOps("ops.settings.channels.field.oauthClientSecret")}
+                  label={t("ops.settings.channels.field.oauthClientSecret")}
                   optionalLabel={t("common.optional")}
                 >
                   <ToneInput
@@ -430,7 +426,7 @@ export function ChannelEditorDialog({
                 </ToneField>
                 <ToneField
                   controlId="ch-oauth-refresh"
-                  label={tOps("ops.settings.channels.field.oauthRefreshToken")}
+                  label={t("ops.settings.channels.field.oauthRefreshToken")}
                   required={!isEditing}
                 >
                   <ToneInput
@@ -465,7 +461,7 @@ export function ChannelEditorDialog({
               </ToneField>
               <ToneField
                 controlId="ch-smtp"
-                label={tOps("ops.settings.channels.field.smtpHost")}
+                label={t("ops.settings.channels.field.smtpHost")}
                 required={!isEditing}
               >
                 <ToneInput
@@ -489,9 +485,9 @@ export function ChannelEditorDialog({
                 {activePluginPreset && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
-                      {tOps(activePluginPreset.titleKey)}
+                      {t(activePluginPreset.titleKey)}
                     </span>
-                    <ToneBadge tone="neutral">{tOps(activePluginPreset.cardTierKey)}</ToneBadge>
+                    <ToneBadge tone="neutral">{t(activePluginPreset.cardTierKey)}</ToneBadge>
                   </div>
                 )}
                 <ConfigSchemaForm

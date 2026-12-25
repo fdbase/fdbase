@@ -32,7 +32,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps, type OrgUserItem, type SpaceGrantItem, useOpsT } from "@/lib/api-ops";
+import { apiOps, type OrgUserItem, type SpaceGrantItem } from "@/lib/api-ops";
 import { apiSettingsOps, formatRoleLabel, type OrgSessionItem } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -60,7 +60,6 @@ export function SettingsTeamTab({
 }: SettingsTeamTabProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -160,11 +159,11 @@ export function SettingsTeamTab({
 
   const grantPermissionOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "read", label: tOps("ops.settings.grants.perm.read") },
-      { value: "write", label: tOps("ops.settings.grants.perm.write") },
-      { value: "admin", label: tOps("ops.settings.grants.perm.admin") },
+      { value: "read", label: t("ops.settings.grants.perm.read") },
+      { value: "write", label: t("ops.settings.grants.perm.write") },
+      { value: "admin", label: t("ops.settings.grants.perm.admin") },
     ],
-    [tOps],
+    [t],
   );
 
   const grantSpaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -332,7 +331,7 @@ export function SettingsTeamTab({
   async function handleCreateUser() {
     if (creatingUser) return;
     if (!newUsername.trim() || !newPassword.trim()) {
-      setUserFormError(tOps("ops.settings.team.requiredError"));
+      setUserFormError(t("ops.settings.team.requiredError"));
       return;
     }
     if (newPassword.length < 8) {
@@ -341,7 +340,7 @@ export function SettingsTeamTab({
     }
     const trimmedEmail = newEmail.trim();
     if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setUserFormError(tOps("ops.settings.team.invalidEmail"));
+      setUserFormError(t("ops.settings.team.invalidEmail"));
       return;
     }
     setCreatingUser(true);
@@ -360,7 +359,7 @@ export function SettingsTeamTab({
       setNewDisplayName("");
       setNewEmail("");
       setNewPassword("");
-      toneToast.success(tOps("ops.settings.team.userCreatedToast", { username: created.username }));
+      toneToast.success(t("ops.settings.team.userCreatedToast", { username: created.username }));
     } catch (err) {
       setUserFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
@@ -378,7 +377,7 @@ export function SettingsTeamTab({
         prev.map((u) => (u.id === target.id ? { ...u, ...updated, status: "disabled" } : u)),
       );
       setDisableUserTarget(null);
-      toneToast.success(tOps("ops.settings.team.userDisabledToast", { username: target.username }));
+      toneToast.success(t("ops.settings.team.userDisabledToast", { username: target.username }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
       setDisableUserTarget(null);
@@ -395,7 +394,7 @@ export function SettingsTeamTab({
       setOrgUsers((prev) =>
         prev.map((u) => (u.id === target.id ? { ...u, ...updated, status: "active" } : u)),
       );
-      toneToast.success(tOps("ops.settings.team.userEnabledToast", { username: target.username }));
+      toneToast.success(t("ops.settings.team.userEnabledToast", { username: target.username }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
@@ -423,7 +422,7 @@ export function SettingsTeamTab({
       if (res.temporary_password) {
         setResetTempPassword({ username: target.username, password: res.temporary_password });
       }
-      toneToast.success(tOps("ops.settings.team.resetPasswordDone", { username: target.username }));
+      toneToast.success(t("ops.settings.team.resetPasswordDone", { username: target.username }));
     } catch (err) {
       setResetPwError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
@@ -446,7 +445,7 @@ export function SettingsTeamTab({
           ? prev.map((g) => (g.subject_id === saved.subject_id ? saved : g))
           : [saved, ...prev];
       });
-      toneToast.success(tOps("ops.settings.grants.savedToast"));
+      toneToast.success(t("ops.settings.grants.savedToast"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
@@ -510,7 +509,7 @@ export function SettingsTeamTab({
               size="xs"
               onClick={() => setLocalRefreshTick((n) => n + 1)}
             >
-              {tOps("ops.settings.ops.retryBtn")}
+              {t("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -521,7 +520,7 @@ export function SettingsTeamTab({
       {resetTempPassword && (
         <ToneCallout
           tone="success"
-          title={`${tOps("ops.settings.team.tempPasswordBanner")} · @${resetTempPassword.username}`}
+          title={`${t("ops.settings.team.tempPasswordBanner")} · @${resetTempPassword.username}`}
           action={
             <ToneButton variant="ghost" size="xs" onClick={() => setResetTempPassword(null)}>
               {t("common.close")}
@@ -548,7 +547,7 @@ export function SettingsTeamTab({
 
       {/* 1. Organization Members, Roles & Active Sessions */}
       <ToneSettingsSection
-        title={tOps("ops.settings.team.usersTitle")}
+        title={t("ops.settings.team.usersTitle")}
         status={
           <span className="tone-tabular text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
             {filteredUsers.length} / {orgUsers.length}
@@ -571,7 +570,7 @@ export function SettingsTeamTab({
               }}
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {tOps("ops.settings.team.addUser")}
+              {t("ops.settings.team.addUser")}
             </ToneButton>
           </div>
         }
@@ -639,7 +638,7 @@ export function SettingsTeamTab({
         ) : filteredUsers.length === 0 ? (
           <p className="px-5 py-5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {orgUsers.length === 0
-              ? tOps("ops.settings.team.empty")
+              ? t("ops.settings.team.empty")
               : isZh
                 ? "没有匹配的成员"
                 : "No matching members"}
@@ -727,7 +726,7 @@ export function SettingsTeamTab({
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                        {tOps("ops.settings.team.resetPasswordBtn")}
+                        {t("ops.settings.team.resetPasswordBtn")}
                       </ToneButton>
                     )}
                     {canManage &&
@@ -738,17 +737,17 @@ export function SettingsTeamTab({
                           loading={enablingUserId === u.id}
                           onClick={() => void handleEnableUser(u)}
                         >
-                          {tOps("ops.settings.team.enableBtn")}
+                          {t("ops.settings.team.enableBtn")}
                         </ToneButton>
                       ) : (
                         <ToneButton
                           variant="ghost"
                           size="xs"
-                          aria-label={`${tOps("ops.settings.team.disableBtn")} ${displayName}`}
+                          aria-label={`${t("ops.settings.team.disableBtn")} ${displayName}`}
                           className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
                           onClick={() => setDisableUserTarget(u)}
                         >
-                          {tOps("ops.settings.team.disableBtn")}
+                          {t("ops.settings.team.disableBtn")}
                         </ToneButton>
                       ))}
                   </div>
@@ -760,12 +759,12 @@ export function SettingsTeamTab({
       </ToneSettingsSection>
 
       {/* 2. Space RBAC Grants (with Revoke) */}
-      <ToneSettingsSection title={tOps("ops.settings.grants.title")} bordered>
+      <ToneSettingsSection title={t("ops.settings.grants.title")} bordered>
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
             <ToneField
               controlId="grant-space"
-              label={tOps("ops.settings.grants.space")}
+              label={t("ops.settings.grants.space")}
               className="sm:col-span-4"
             >
               <ToneSelect
@@ -774,12 +773,12 @@ export function SettingsTeamTab({
                 value={selectedGrantSpace}
                 onValueChange={setSelectedGrantSpace}
                 options={grantSpaceOptions}
-                aria-label={tOps("ops.settings.grants.space")}
+                aria-label={t("ops.settings.grants.space")}
               />
             </ToneField>
             <ToneField
               controlId="grant-user"
-              label={tOps("ops.settings.grants.user")}
+              label={t("ops.settings.grants.user")}
               className="sm:col-span-4"
             >
               <ToneSelect
@@ -788,12 +787,12 @@ export function SettingsTeamTab({
                 value={grantUserId}
                 onValueChange={setGrantUserId}
                 options={grantUserOptions}
-                aria-label={tOps("ops.settings.grants.user")}
+                aria-label={t("ops.settings.grants.user")}
               />
             </ToneField>
             <ToneField
               controlId="grant-perm"
-              label={tOps("ops.settings.grants.permission")}
+              label={t("ops.settings.grants.permission")}
               className="sm:col-span-2"
             >
               <ToneSelect
@@ -802,7 +801,7 @@ export function SettingsTeamTab({
                 value={grantPermission}
                 onValueChange={(v) => setGrantPermission(v as "read" | "write" | "admin")}
                 options={grantPermissionOptions}
-                aria-label={tOps("ops.settings.grants.permission")}
+                aria-label={t("ops.settings.grants.permission")}
               />
             </ToneField>
             <div className="sm:col-span-2">
@@ -814,14 +813,14 @@ export function SettingsTeamTab({
                 disabled={!selectedGrantSpace || !grantUserId}
                 onClick={() => void handleUpsertSpaceGrant()}
               >
-                {tOps("ops.settings.grants.saveBtn")}
+                {t("ops.settings.grants.saveBtn")}
               </ToneButton>
             </div>
           </div>
 
           {spaceGrants.length === 0 ? (
             <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {tOps("ops.settings.grants.empty")}
+              {t("ops.settings.grants.empty")}
             </p>
           ) : (
             <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
@@ -829,10 +828,10 @@ export function SettingsTeamTab({
                 const matchedUser = orgUsers.find((u) => u.id === g.subject_id);
                 const permLabel =
                   g.permission === "admin"
-                    ? tOps("ops.settings.grants.perm.admin")
+                    ? t("ops.settings.grants.perm.admin")
                     : g.permission === "write"
-                      ? tOps("ops.settings.grants.perm.write")
-                      : tOps("ops.settings.grants.perm.read");
+                      ? t("ops.settings.grants.perm.write")
+                      : t("ops.settings.grants.perm.read");
                 return (
                   <ToneListCell
                     key={g.id}
@@ -1049,7 +1048,7 @@ export function SettingsTeamTab({
           if (!creatingUser) setUserDialogOpen(false);
         }}
         closeDisabled={creatingUser}
-        title={tOps("ops.settings.team.addUser")}
+        title={t("ops.settings.team.addUser")}
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -1087,7 +1086,7 @@ export function SettingsTeamTab({
           <div className="grid gap-3 sm:grid-cols-2">
             <ToneField
               controlId="new-user-username"
-              label={tOps("ops.settings.team.username")}
+              label={t("ops.settings.team.username")}
               required
             >
               <ToneInput
@@ -1098,19 +1097,19 @@ export function SettingsTeamTab({
                 className="font-mono"
               />
             </ToneField>
-            <ToneField controlId="new-user-role" label={tOps("ops.settings.team.role")}>
+            <ToneField controlId="new-user-role" label={t("ops.settings.team.role")}>
               <ToneSelect
                 id="new-user-role"
                 value={newUserRole}
                 onValueChange={setNewUserRole}
                 options={roleOptions}
-                aria-label={tOps("ops.settings.team.role")}
+                aria-label={t("ops.settings.team.role")}
               />
             </ToneField>
           </div>
           <ToneField
             controlId="new-user-display"
-            label={tOps("ops.settings.team.displayName")}
+            label={t("ops.settings.team.displayName")}
             optionalLabel={t("common.optional")}
           >
             <ToneInput
@@ -1122,7 +1121,7 @@ export function SettingsTeamTab({
           </ToneField>
           <ToneField
             controlId="new-user-email"
-            label={tOps("ops.settings.team.email")}
+            label={t("ops.settings.team.email")}
             optionalLabel={t("common.optional")}
           >
             <ToneInput
@@ -1133,7 +1132,7 @@ export function SettingsTeamTab({
               onKeyDown={handleUserDialogKeyDown}
             />
           </ToneField>
-          <ToneField controlId="new-user-pass" label={tOps("ops.settings.team.password")} required>
+          <ToneField controlId="new-user-pass" label={t("ops.settings.team.password")} required>
             <ToneInput
               id="new-user-pass"
               type="password"
@@ -1155,8 +1154,8 @@ export function SettingsTeamTab({
         closeDisabled={resettingPw}
         title={
           resetPwTarget
-            ? `${tOps("ops.settings.team.resetPasswordTitle")} · @${resetPwTarget.username}`
-            : tOps("ops.settings.team.resetPasswordTitle")
+            ? `${t("ops.settings.team.resetPasswordTitle")} · @${resetPwTarget.username}`
+            : t("ops.settings.team.resetPasswordTitle")
         }
         maxWidth="sm"
         locale={toneLocale}
@@ -1176,7 +1175,7 @@ export function SettingsTeamTab({
               loading={resettingPw}
               onClick={() => void handleResetUserPassword()}
             >
-              {tOps("ops.settings.team.resetPasswordBtn")}
+              {t("ops.settings.team.resetPasswordBtn")}
             </ToneButton>
           </>
         }
@@ -1207,14 +1206,14 @@ export function SettingsTeamTab({
                 if (resetPwError) setResetPwError(null);
               }}
               onKeyDown={handleResetPwKeyDown}
-              placeholder={tOps("ops.settings.team.resetPasswordOptional")}
+              placeholder={t("ops.settings.team.resetPasswordOptional")}
             />
           </ToneField>
           <ToneSwitch
             tone="primary"
             checked={resetPwRequireChange}
             onCheckedChange={setResetPwRequireChange}
-            label={tOps("ops.settings.team.requireChange")}
+            label={t("ops.settings.team.requireChange")}
             locale={toneLocale}
           />
         </div>
@@ -1227,13 +1226,13 @@ export function SettingsTeamTab({
           if (!disablingUser) setDisableUserTarget(null);
         }}
         onConfirm={() => void handleDisableUser()}
-        title={tOps("ops.settings.team.disableBtn")}
+        title={t("ops.settings.team.disableBtn")}
         message={
           disableUserTarget
-            ? tOps("ops.settings.team.disableConfirm", { username: disableUserTarget.username })
+            ? t("ops.settings.team.disableConfirm", { username: disableUserTarget.username })
             : undefined
         }
-        confirmLabel={tOps("ops.settings.team.disableBtn")}
+        confirmLabel={t("ops.settings.team.disableBtn")}
         cancelLabel={t("common.cancel")}
         destructive
         loading={disablingUser}

@@ -19,7 +19,6 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneTagInput } from "@/components/ui/tag-input";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import {
   type DesktopSpooledAudioEntry,
   getDesktopBridge,
@@ -106,7 +105,6 @@ export function MeetingLiveRecorderDialog({
   onCreated,
 }: MeetingLiveRecorderDialogProps) {
   const { t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
   const { allowed: micAllowed, isHttpBlocked } = useMemo(() => canUseLiveMicrophone(), []);
   const isDesktop = useMemo(() => isFDBaseDesktop(), []);
@@ -121,7 +119,7 @@ export function MeetingLiveRecorderDialog({
   const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
   const [captureMode, setCaptureMode] = useState<AudioCaptureMode>("mic");
   const [title, setTitle] = useState(() =>
-    td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }),
+    t("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }),
   );
   const [language, setLanguage] = useState("auto");
   const [templateKey, setTemplateKey] = useState<MeetingTemplateKey>("general");
@@ -187,9 +185,9 @@ export function MeetingLiveRecorderDialog({
     () =>
       MEETING_PRESET_TEMPLATES.map((tpl) => ({
         value: tpl.key,
-        label: td(tpl.labelKey),
+        label: t(tpl.labelKey),
       })),
-    [td],
+    [t],
   );
 
   const refreshSpooledRecordings = useCallback(async () => {
@@ -259,7 +257,7 @@ export function MeetingLiveRecorderDialog({
   // Anti-accidental close guard while recording or paused
   useEffect(() => {
     if (phase !== "recording" && phase !== "paused") return;
-    const guardMsg = td("meetings.ext.recorderUnloadGuard");
+    const guardMsg = t("meetings.ext.recorderUnloadGuard");
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = guardMsg;
@@ -267,7 +265,7 @@ export function MeetingLiveRecorderDialog({
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [phase, td]);
+  }, [phase, t]);
 
   useEffect(() => {
     return () => {
@@ -345,7 +343,7 @@ export function MeetingLiveRecorderDialog({
     if (typeof bridge?.startNativeRecording === "function") {
       try {
         const finalTitle =
-          title.trim() || td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
+          title.trim() || t("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
         await bridge.startNativeRecording({
           title: finalTitle,
           spaceSlug,
@@ -537,7 +535,7 @@ export function MeetingLiveRecorderDialog({
 
     const ext = mimeTypeRef.current.includes("mp4") ? "m4a" : "webm";
     const finalTitle =
-      title.trim() || td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
+      title.trim() || t("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() });
     const cleanedHotwords = hotwords.map((s) => s.trim()).filter(Boolean);
 
     try {
@@ -557,14 +555,14 @@ export function MeetingLiveRecorderDialog({
       });
 
       if (created.status === "audio_only") {
-        toneToast.success(td("meetings.ext.recorderCreatedAudioOnly"));
+        toneToast.success(t("meetings.ext.recorderCreatedAudioOnly"));
       } else {
         toneToast.success(t("meetings.transcribeDialog.successToast", { title: created.title }));
       }
       setPhase("idle");
       setElapsedMs(0);
       elapsedMsRef.current = 0;
-      setTitle(td("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }));
+      setTitle(t("meetings.ext.recorderDefaultTitle", { time: defaultMeetingStamp() }));
       setHotwords([]);
       setConsentAck(false);
       setError(null);
@@ -637,7 +635,7 @@ export function MeetingLiveRecorderDialog({
         if (!isBusy) onClose();
       }}
       closeDisabled={isBusy}
-      title={td("meetings.ext.recorderTitle")}
+      title={t("meetings.ext.recorderTitle")}
       maxWidth="md"
       locale={toneLocale}
       footer={
@@ -659,7 +657,7 @@ export function MeetingLiveRecorderDialog({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("meetings.ext.recorderStart")}
+                {t("meetings.ext.recorderStart")}
               </ToneButton>
             </>
           ) : (
@@ -676,7 +674,7 @@ export function MeetingLiveRecorderDialog({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("meetings.ext.recorderDiscard")}
+                {t("meetings.ext.recorderDiscard")}
               </ToneButton>
               <ToneButton
                 variant="secondary"
@@ -692,7 +690,7 @@ export function MeetingLiveRecorderDialog({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("meetings.ext.recorderResume")}
+                    {t("meetings.ext.recorderResume")}
                   </>
                 ) : (
                   <>
@@ -702,7 +700,7 @@ export function MeetingLiveRecorderDialog({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("meetings.ext.recorderPause")}
+                    {t("meetings.ext.recorderPause")}
                   </>
                 )}
               </ToneButton>
@@ -718,7 +716,7 @@ export function MeetingLiveRecorderDialog({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("meetings.ext.recorderStopAndCreate")}
+                {t("meetings.ext.recorderStopAndCreate")}
               </ToneButton>
             </>
           )}
@@ -728,13 +726,13 @@ export function MeetingLiveRecorderDialog({
       <div className="space-y-4">
         {isHttpBlocked && (
           <ToneCallout tone="warning" title={null}>
-            {td("meetings.ext.recorderHttpBlocked")}
+            {t("meetings.ext.recorderHttpBlocked")}
           </ToneCallout>
         )}
 
         {asrStatus && !asrStatus.configured && (
           <ToneCallout tone="info" title={null}>
-            {resolveAsrUnconfiguredHint(asrStatus.hint, isZh, td("meetings.ext.audioOnlyNotice"))}
+            {resolveAsrUnconfiguredHint(asrStatus.hint, isZh, t("meetings.ext.audioOnlyNotice"))}
           </ToneCallout>
         )}
 
@@ -826,12 +824,12 @@ export function MeetingLiveRecorderDialog({
                 />
               )}
               {phase === "recording"
-                ? td("meetings.ext.recorderLive")
+                ? t("meetings.ext.recorderLive")
                 : phase === "paused"
-                  ? td("meetings.ext.recorderPaused")
+                  ? t("meetings.ext.recorderPaused")
                   : phase === "submitting"
                     ? t("meetings.transcribeDialog.submitting")
-                    : td("meetings.ext.recorderReady")}
+                    : t("meetings.ext.recorderReady")}
             </ToneBadge>
             <span className="tone-tabular text-[length:var(--tone-text-lg)] font-semibold text-[var(--tone-ink)]">
               {formatMsToTimecode(elapsedMs)}
@@ -916,7 +914,7 @@ export function MeetingLiveRecorderDialog({
 
             <ToneField
               htmlFor="rec-hotwords"
-              label={td("meetings.ext.recorderHotwords")}
+              label={t("meetings.ext.recorderHotwords")}
               optionalLabel={t("common.optional")}
             >
               <ToneTagInput
@@ -926,7 +924,7 @@ export function MeetingLiveRecorderDialog({
                 locale={toneLocale}
                 value={hotwords}
                 onChange={setHotwords}
-                placeholder={td("meetings.ext.recorderHotwordsPlaceholder")}
+                placeholder={t("meetings.ext.recorderHotwordsPlaceholder")}
               />
             </ToneField>
 

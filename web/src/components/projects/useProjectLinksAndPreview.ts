@@ -3,7 +3,6 @@ import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/api";
 import type { ToneCitationSource } from "@/components/tone/sources-bar";
 import { toneToast } from "@/components/ui/toaster";
-import type { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import { parseFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
@@ -31,7 +30,6 @@ interface UseProjectLinksAndPreviewArgs {
   resolveUriDisplayLabel: (uri: string, resolvedTitle?: string) => string;
   onNavigateUri?: FdbNavigateHandler;
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useProjectLinksAndPreview({
@@ -48,7 +46,6 @@ export function useProjectLinksAndPreview({
   resolveUriDisplayLabel,
   onNavigateUri,
   t,
-  td,
 }: UseProjectLinksAndPreviewArgs) {
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [sourcePickerQuery, setSourcePickerQuery] = useState("");
@@ -79,7 +76,7 @@ export function useProjectLinksAndPreview({
     () =>
       links.map((link, idx) => {
         const label = resolveUriDisplayLabel(link.target_uri, link.resolved_title);
-        const relLabel = td(getRelationKey(link.relation));
+        const relLabel = t(getRelationKey(link.relation));
         return {
           id: link.id,
           index: idx + 1,
@@ -89,7 +86,7 @@ export function useProjectLinksAndPreview({
           excerpt: link.note ? `${relLabel} · ${link.note}` : `${relLabel} · ${link.target_uri}`,
         };
       }),
-    [links, resolveUriDisplayLabel, td],
+    [links, resolveUriDisplayLabel, t],
   );
 
   const effectiveSourceRaw = newLinkUri.trim() || sourcePickerQuery.trim();
@@ -168,7 +165,7 @@ export function useProjectLinksAndPreview({
     const raw = (overrideUri ?? newLinkUri).trim() || sourcePickerQuery.trim();
     const normalized = normalizeProjectTargetUri(raw, activeSpaceSlug);
     if (!normalized) {
-      const msg = td("projects.ext.uriHttpsOnlyError");
+      const msg = t("projects.ext.uriHttpsOnlyError");
       setDetailError(msg);
       toneToast.error(msg);
       return;
@@ -208,7 +205,7 @@ export function useProjectLinksAndPreview({
       });
       setLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...updated } : l)));
       setPackResult(null);
-      toneToast.success(td("projects.ext.linkUpdatedToast"));
+      toneToast.success(t("projects.ext.linkUpdatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
@@ -238,7 +235,7 @@ export function useProjectLinksAndPreview({
       setLinks((prev) => prev.map((l) => (l.id === editingLink.id ? { ...l, ...updated } : l)));
       setPackResult(null);
       setEditingLink(null);
-      toneToast.success(td("projects.ext.linkUpdatedToast"));
+      toneToast.success(t("projects.ext.linkUpdatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);

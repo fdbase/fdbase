@@ -8,9 +8,9 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgress } from "@/components/ui/progress";
 import { ToneStepper, type ToneStepperStep } from "@/components/ui/stepper";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { useDataT } from "@/lib/api-data";
 import type { ToneLocale } from "@/lib/tone-format";
 import type { MeetingItem } from "@/types";
+import { useI18n } from "@/lib/i18n";
 
 interface MeetingStageBannerProps {
   meeting: MeetingItem;
@@ -27,7 +27,7 @@ export function MeetingStageBanner({
   onRetryTranscribe,
   onOpenImportTranscript,
 }: MeetingStageBannerProps) {
-  const td = useDataT();
+  const { t } = useI18n();
   const status = meeting.status || "ready";
 
   const stageState = useMemo(() => {
@@ -51,12 +51,12 @@ export function MeetingStageBanner({
     const steps: ToneStepperStep[] = [
       {
         id: "upload",
-        label: td("meetings.ext.stage.upload"),
+        label: t("meetings.ext.stage.upload"),
         status: currentIndex > 0 ? "done" : status === "failed" ? "error" : "active",
       },
       {
         id: "transcribe",
-        label: td("meetings.ext.stage.transcribe"),
+        label: t("meetings.ext.stage.transcribe"),
         status:
           currentIndex > 1
             ? "done"
@@ -68,12 +68,12 @@ export function MeetingStageBanner({
       },
       {
         id: "diarize",
-        label: td("meetings.ext.stage.diarize"),
+        label: t("meetings.ext.stage.diarize"),
         status: currentIndex > 2 ? "done" : currentIndex === 2 ? "active" : "pending",
       },
       {
         id: "analyze",
-        label: td("meetings.ext.stage.analyze"),
+        label: t("meetings.ext.stage.analyze"),
         status:
           status === "ready"
             ? "done"
@@ -92,7 +92,7 @@ export function MeetingStageBanner({
     }));
 
     return { progress, currentIndex, steps, planSteps };
-  }, [meeting.progress_pct, status, td]);
+  }, [meeting.progress_pct, status, t]);
 
   if (status === "ready") return null;
 
@@ -101,7 +101,7 @@ export function MeetingStageBanner({
       <ToneAlert
         tone="info"
         locale={toneLocale}
-        title={td("meetings.ext.status.audio_only")}
+        title={t("meetings.ext.status.audio_only")}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <ToneButton
@@ -116,7 +116,7 @@ export function MeetingStageBanner({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {td("meetings.ext.retryTranscribe")}
+              {t("meetings.ext.retryTranscribe")}
             </ToneButton>
             <ToneButton variant="ghost" size="xs" onClick={onOpenImportTranscript}>
               <Upload
@@ -125,7 +125,7 @@ export function MeetingStageBanner({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {td("meetings.ext.importSubtitleQuick")}
+              {t("meetings.ext.importSubtitleQuick")}
             </ToneButton>
           </div>
         }
@@ -137,7 +137,7 @@ export function MeetingStageBanner({
             </p>
           ) : null}
           <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-            {td("meetings.ext.audioOnlyNotice")}
+            {t("meetings.ext.audioOnlyNotice")}
           </p>
         </div>
       </ToneAlert>
@@ -149,7 +149,7 @@ export function MeetingStageBanner({
       <ToneAlert
         tone="destructive"
         locale={toneLocale}
-        title={td("meetings.ext.status.failed")}
+        title={t("meetings.ext.status.failed")}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <ToneButton
@@ -164,7 +164,7 @@ export function MeetingStageBanner({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {td("meetings.ext.retryTranscribe")}
+              {t("meetings.ext.retryTranscribe")}
             </ToneButton>
             <ToneButton variant="ghost" size="xs" onClick={onOpenImportTranscript}>
               <Upload
@@ -173,14 +173,14 @@ export function MeetingStageBanner({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {td("meetings.ext.importSubtitleQuick")}
+              {t("meetings.ext.importSubtitleQuick")}
             </ToneButton>
           </div>
         }
       >
         <div className="space-y-2">
           <p className="text-[length:var(--tone-text-caption)]">
-            {meeting.error_message || meeting.stage_message || td("meetings.ext.status.failed")}
+            {meeting.error_message || meeting.stage_message || t("meetings.ext.status.failed")}
           </p>
           <div className="min-w-0 max-w-full overflow-x-auto pb-0.5">
             <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
@@ -193,7 +193,7 @@ export function MeetingStageBanner({
   // Active processing states: uploaded | transcribing | analyzing
   const activeStageLabel =
     meeting.stage_message ||
-    td(
+    t(
       status === "analyzing"
         ? "meetings.ext.status.analyzing"
         : status === "uploaded"

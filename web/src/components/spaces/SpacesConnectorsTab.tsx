@@ -32,7 +32,8 @@ import {
 } from "@/lib/api-kb-connectors";
 import { formatHumanError } from "@/lib/human-error";
 import { isAbortError } from "@/lib/http";
-import { useI18n } from "@/lib/i18n";
+import { pickLocalized, useI18n } from "@/lib/i18n";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { isImeComposing } from "@/lib/tone-runtime";
 
 export interface SpacesConnectorsTabProps {
@@ -40,43 +41,44 @@ export interface SpacesConnectorsTabProps {
   onCountChange?: (count: number) => void;
 }
 
-function statusLabel(status: string, isZh: boolean): string {
+type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+function statusLabel(status: string, t: TranslateFn): string {
   switch (status) {
     case "ready":
-      return isZh ? "已就绪" : "Ready";
+      return t("spaces.connectors.status.ready");
     case "syncing":
-      return isZh ? "同步中" : "Syncing";
+      return t("spaces.connectors.status.syncing");
     case "reauth_required":
-      return isZh ? "需重新授权" : "Re-auth Required";
+      return t("spaces.connectors.status.reauth");
     case "paused":
-      return isZh ? "已暂停" : "Paused";
+      return t("spaces.connectors.status.paused");
     case "error":
-      return isZh ? "同步异常" : "Error";
+      return t("spaces.connectors.status.error");
     default:
-      return isZh ? "待同步" : "Pending";
+      return t("spaces.connectors.status.pending");
   }
 }
 
-function syncModeLabel(mode: KBConnectorSyncMode, isZh: boolean): string {
+function syncModeLabel(mode: KBConnectorSyncMode, t: TranslateFn): string {
   if (mode === "federated_live") {
-    return isZh ? "实时联邦查询" : "Federated Live";
+    return t("spaces.connectors.syncMode.federated");
   }
-  return isZh ? "镜像索引" : "Mirror Index";
+  return t("spaces.connectors.syncMode.mirror");
 }
 
-function aclModeLabel(mode: KBConnectorACLMirrorMode, isZh: boolean): string {
+function aclModeLabel(mode: KBConnectorACLMirrorMode, t: TranslateFn): string {
   if (mode === "space_only") {
-    return isZh ? "仅空间权限" : "Space Grants Only";
+    return t("spaces.connectors.aclMode.spaceOnly");
   }
   if (mode === "strict_external") {
-    return isZh ? "严格外部权限" : "Strict External ACL";
+    return t("spaces.connectors.aclMode.strictExternal");
   }
-  return isZh ? "空间与外部交集" : "Space ∩ External ACL";
+  return t("spaces.connectors.aclMode.intersection");
 }
 
 export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnectorsTabProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const [bindings, setBindings] = useState<KBConnectorBinding[]>([]);
   const [available, setAvailable] = useState<AvailableKBConnector[]>([]);
@@ -163,41 +165,42 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
     for (const preset of KB_CONNECTOR_PRESETS) {
       seen.add(preset.pluginSlug);
       const isOnline = available.some((a) => a.plugin_slug === preset.pluginSlug && a.connected);
-      const baseLabel = isZh ? preset.labelZh : preset.labelEn;
+      const baseLabel = pickLocalized(toneLocale, preset.labelZh, preset.labelEn);
       opts.push({
         value: preset.pluginSlug,
-        label: isOnline ? `${baseLabel} (${isZh ? "在线" : "Online"})` : baseLabel,
+        label: isOnline ? `${baseLabel} (${t("spaces.connectors.online")})` : baseLabel,
       });
     }
     for (const item of available) {
       if (seen.has(item.plugin_slug)) continue;
-      const localizedName = (isZh ? item.name?.["zh-CN"] : item.name?.en) || item.plugin_slug;
+      const localizedName =
+        pickLocalized(toneLocale, item.name?.["zh-CN"], item.name?.en) || item.plugin_slug;
       opts.push({
         value: item.plugin_slug,
         label: localizedName,
       });
     }
     return opts;
-  }, [available, isZh]);
+  }, [available, t, toneLocale]);
 
   const syncModeOptions = useMemo<ToneSelectOption[]>(
     () => [
-      { value: "mirror_index", label: isZh ? "镜像索引（推荐）" : "Mirror Index (Recommended)" },
-      { value: "federated_live", label: isZh ? "实时联邦查询（不落盘）" : "Federated Live" },
+      { value: "mirror_index", label: t("spaces.connectors.mirrorIndexRecommended") },
+      { value: "federated_live", label: t("spaces.connectors.federatedLive") },
     ],
-    [isZh],
+    [t],
   );
 
   const aclModeOptions = useMemo<ToneSelectOption[]>(
     () => [
       {
         value: "intersection",
-        label: isZh ? "空间与外部权限交集（默认）" : "Space ∩ External ACL",
+        label: t("spaces.connectors.spaceExternalAcl"),
       },
-      { value: "strict_external", label: isZh ? "严格外部文档权限" : "Strict External ACL" },
-      { value: "space_only", label: isZh ? "仅按空间成员权限" : "Space Grants Only" },
+      { value: "strict_external", label: t("spaces.connectors.strictExternalAcl") },
+      { value: "space_only", label: t("spaces.connectors.spaceGrantsOnly") },
     ],
-    [isZh],
+    [t],
   );
 
   const handleSelectPlugin = (nextSlug: string) => {
@@ -233,11 +236,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
       extraConfig,
     });
     if (!payload) {
-      setCreateError(
-        isZh
-          ? "请填写连接名称和外部知识库根标识。"
-          : "Please enter a connector name and root reference.",
-      );
+      setCreateError(t("spaces.connectors.pleaseEnterAConnectorName"));
       return;
     }
 
@@ -251,7 +250,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
       setSecretValue("");
       setAppIdOrEmail("");
       setBaseUrlInput("");
-      toneToast.success(isZh ? "外部知识库连接器已绑定" : "External KB connector bound");
+      toneToast.success(t("spaces.connectors.externalKbConnectorBound"));
       await loadConnectors();
     } catch (err) {
       setCreateError(formatHumanError(err, t).message);
@@ -266,9 +265,10 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
     try {
       const run = await apiKbConnectors.sync(spaceSlug, item.id, "manual");
       toneToast.success(
-        isZh
-          ? `增量同步完成：更新 ${run.stats.upserted} 篇，清理 ${run.stats.deleted} 篇`
-          : `Sync finished: ${run.stats.upserted} upserted, ${run.stats.deleted} deleted`,
+        t("spaces.connectors.syncFinishedUpsertedDeleted", {
+          upserted: run.stats.upserted,
+          deleted: run.stats.deleted,
+        }),
       );
       await loadConnectors();
     } catch (err) {
@@ -285,13 +285,9 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
       const res = await apiKbConnectors.probe(spaceSlug, item.id);
       setProbeResults((prev) => ({ ...prev, [item.id]: res }));
       if (res.reauth_required) {
-        toneToast.warning(
-          isZh
-            ? "外部凭据已失效，请重新授权更新密钥"
-            : "Credentials expired; re-authorization required",
-        );
+        toneToast.warning(t("spaces.connectors.credentialsExpiredReAuthorizationRequi"));
       } else if (res.ok) {
-        toneToast.success(isZh ? "连接器凭据与连通性正常" : "Connector health probe passed");
+        toneToast.success(t("spaces.connectors.connectorHealthProbePassed"));
       }
       await loadConnectors();
     } catch (err) {
@@ -321,7 +317,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
     try {
       await apiKbConnectors.remove(spaceSlug, pendingDelete.id);
       setPendingDelete(null);
-      toneToast.success(isZh ? "连接器绑定已移除" : "Connector binding removed");
+      toneToast.success(t("spaces.connectors.connectorBindingRemoved"));
       await loadConnectors();
     } catch (err) {
       setError(formatHumanError(err, t).message);
@@ -336,18 +332,17 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
         id: run.id,
         title:
           run.status === "succeeded"
-            ? isZh
-              ? `同步成功（更新 ${run.stats.upserted} / 删除 ${run.stats.deleted}）`
-              : `Succeeded (${run.stats.upserted} upserted, ${run.stats.deleted} deleted)`
-            : isZh
-              ? `同步状态：${run.status}`
-              : `Status: ${run.status}`,
+            ? t("spaces.connectors.succeededUpsertedDeleted", {
+                upserted: run.stats.upserted,
+                deleted: run.stats.deleted,
+              })
+            : t("spaces.connectors.status", { status: run.status }),
         detail: run.error || undefined,
         time: new Date(run.started_at).toLocaleString(),
         tone:
           run.status === "succeeded" ? "success" : run.status === "failed" ? "destructive" : "info",
       })),
-    [isZh, syncRuns],
+    [syncRuns, t],
   );
 
   return (
@@ -355,9 +350,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {isZh
-              ? "连接飞书文档、Notion、Confluence 等外部企业知识库，自动同步增量内容并继承文档级权限。"
-              : "Connect Feishu Docs, Notion, and Confluence with incremental delta sync and document-level ACL mirroring."}
+            {t("spaces.connectors.connectFeishuDocsNotionAnd")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -368,11 +361,11 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
             disabled={loading}
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "刷新" : "Refresh"}
+            {t("spaces.connectors.refresh")}
           </ToneButton>
           <ToneButton variant="primary" size="xs" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "绑定知识库" : "Connect KB"}
+            {t("spaces.connectors.connectKb")}
           </ToneButton>
         </div>
       </div>
@@ -380,7 +373,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
       {error && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "连接器操作失败" : "Connector action failed"}
+          title={t("spaces.connectors.connectorActionFailed")}
           dismissible
           onDismiss={() => setError(null)}
         >
@@ -394,16 +387,12 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
         </div>
       ) : bindings.length === 0 ? (
         <ToneEmptyState
-          title={isZh ? "尚未绑定外部企业知识库" : "No external KB connectors yet"}
-          description={
-            isZh
-              ? "支持飞书云文档、Notion 与 Confluence 连接器，凭据由安全密钥库加密托管。"
-              : "Bind Feishu Docs, Notion, or Confluence with encrypted Vault credentials."
-          }
+          title={t("spaces.connectors.noExternalKbConnectorsYet")}
+          description={t("spaces.connectors.bindFeishuDocsNotionOr")}
           action={
             <ToneButton variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
               <PlugZap className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {isZh ? "立即绑定" : "Bind Connector"}
+              {t("spaces.connectors.bindConnector")}
             </ToneButton>
           }
         />
@@ -421,7 +410,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                         {item.name}
                       </span>
                       <ToneBadge tone={resolveConnectorStatusTone(item.status)} size="sm">
-                        {statusLabel(item.status, isZh)}
+                        {statusLabel(item.status, t)}
                       </ToneBadge>
                       {item.has_credentials && (
                         <ToneBadge tone="neutral" size="sm">
@@ -430,14 +419,16 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {isZh ? "密钥已托管" : "Vault Secured"}
+                          {t("spaces.connectors.vaultSecured")}
                         </ToneBadge>
                       )}
                     </div>
                     <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                      {preset ? (isZh ? preset.labelZh : preset.labelEn) : item.plugin_slug}
+                      {preset
+                        ? pickLocalized(toneLocale, preset.labelZh, preset.labelEn)
+                        : item.plugin_slug}
                       {" · "}
-                      {syncModeLabel(item.sync_mode, isZh)}
+                      {syncModeLabel(item.sync_mode, t)}
                     </p>
                   </div>
 
@@ -453,7 +444,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      {isZh ? "增量同步" : "Sync Delta"}
+                      {t("spaces.connectors.syncDelta")}
                     </ToneButton>
                     <ToneButton
                       variant="ghost"
@@ -466,7 +457,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      {isZh ? "探活" : "Probe"}
+                      {t("spaces.connectors.probe")}
                     </ToneButton>
                     <ToneButton variant="ghost" size="xs" onClick={() => void handleOpenRuns(item)}>
                       <History
@@ -474,14 +465,14 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      {isZh ? "记录" : "Runs"}
+                      {t("spaces.connectors.runs")}
                     </ToneButton>
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
                       className="tone-touch-target"
                       onClick={() => setPendingDelete(item)}
-                      aria-label={isZh ? "删除连接器" : "Delete connector"}
+                      aria-label={t("spaces.connectors.deleteConnector")}
                     >
                       <Trash2
                         className="h-3.5 w-3.5 text-[var(--tone-danger)]"
@@ -494,12 +485,12 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                   <span>
-                    {isZh ? "权限策略：" : "ACL: "}
-                    {aclModeLabel(item.acl_mirror_mode, isZh)}
+                    {t("spaces.connectors.acl")}
+                    {aclModeLabel(item.acl_mirror_mode, t)}
                   </span>
                   {item.last_synced_at && (
                     <span className="tone-tabular">
-                      {isZh ? "最近同步：" : "Last synced: "}
+                      {t("spaces.connectors.lastSynced")}
                       {new Date(item.last_synced_at).toLocaleString()}
                     </span>
                   )}
@@ -507,12 +498,12 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
 
                 {probe && (
                   <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                    {probe.message || (probe.ok ? (isZh ? "连接正常" : "Healthy") : "")}
+                    {probe.message || (probe.ok ? t("spaces.connectors.healthy") : "")}
                   </p>
                 )}
 
                 {item.last_error && (
-                  <ToneAlert tone="warning" title={isZh ? "最近提示" : "Last notice"}>
+                  <ToneAlert tone="warning" title={t("spaces.connectors.lastNotice")}>
                     {item.last_error}
                   </ToneAlert>
                 )}
@@ -528,16 +519,12 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
           setCreateOpen(open);
           if (!open) setCreateError(null);
         }}
-        title={isZh ? "绑定外部企业知识库" : "Bind External Knowledge Base"}
-        description={
-          isZh
-            ? "凭据将直接加密存入安全密钥库，不在界面或日志中明文回显。"
-            : "Secrets are encrypted in the Vault and never echoed back to the UI."
-        }
+        title={t("spaces.connectors.bindExternalKnowledgeBase")}
+        description={t("spaces.connectors.secretsAreEncryptedInThe")}
         footer={
           <div className="flex items-center justify-end gap-2">
             <ToneButton variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
-              {isZh ? "取消" : "Cancel"}
+              {t("spaces.connectors.cancel")}
             </ToneButton>
             <ToneButton
               variant="primary"
@@ -545,20 +532,20 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               loading={creating}
               onClick={() => void handleCreate()}
             >
-              {isZh ? "确认绑定" : "Save Binding"}
+              {t("spaces.connectors.saveBinding")}
             </ToneButton>
           </div>
         }
       >
         <div className="space-y-3">
           {createError && (
-            <ToneAlert tone="destructive" title={isZh ? "保存失败" : "Save failed"}>
+            <ToneAlert tone="destructive" title={t("spaces.connectors.saveFailed")}>
               {createError}
             </ToneAlert>
           )}
 
           <div className="space-y-1.5">
-            <ToneLabel>{isZh ? "连接器类型" : "Connector"}</ToneLabel>
+            <ToneLabel>{t("spaces.connectors.connector")}</ToneLabel>
             <ToneSelect
               value={pluginSlug}
               onValueChange={handleSelectPlugin}
@@ -567,7 +554,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
           </div>
 
           <div className="space-y-1.5">
-            <ToneLabel>{isZh ? "显示名称" : "Display Name"}</ToneLabel>
+            <ToneLabel>{t("spaces.connectors.displayName")}</ToneLabel>
             <ToneInput
               value={bindingName}
               onChange={(e) => setBindingName(e.target.value)}
@@ -578,12 +565,12 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                   void handleCreate();
                 }
               }}
-              placeholder={isZh ? "例如：研发中心飞书知识库" : "e.g. Engineering Wiki"}
+              placeholder={t("spaces.connectors.eGEngineeringWiki")}
             />
           </div>
 
           <div className="space-y-1.5">
-            <ToneLabel>{isZh ? "外部空间 / 根标识" : "Root Space / Page Ref"}</ToneLabel>
+            <ToneLabel>{t("spaces.connectors.rootSpacePageRef")}</ToneLabel>
             <ToneInput
               value={rootRef}
               onChange={(e) => setRootRef(e.target.value)}
@@ -596,9 +583,11 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               }}
               placeholder={
                 activePreset
-                  ? isZh
-                    ? activePreset.rootPlaceholderZh
-                    : activePreset.rootPlaceholderEn
+                  ? pickLocalized(
+                      toneLocale,
+                      activePreset.rootPlaceholderZh,
+                      activePreset.rootPlaceholderEn,
+                    )
                   : "root_ref"
               }
             />
@@ -607,12 +596,8 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
           <div className="space-y-1.5">
             <ToneLabel>
               {activePreset
-                ? isZh
-                  ? activePreset.secretLabelZh
-                  : activePreset.secretLabelEn
-                : isZh
-                  ? "访问密钥"
-                  : "API Token"}
+                ? pickLocalized(toneLocale, activePreset.secretLabelZh, activePreset.secretLabelEn)
+                : t("spaces.connectors.apiToken")}
             </ToneLabel>
             <ToneInput
               type="password"
@@ -626,16 +611,14 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                   void handleCreate();
                 }
               }}
-              placeholder={isZh ? "输入密钥（加密存储）" : "Enter secret token (encrypted at rest)"}
+              placeholder={t("spaces.connectors.enterSecretTokenEncryptedAt")}
             />
           </div>
 
           <ToneCollapsible
             trigger={
               <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                {isZh
-                  ? "高级选项（同步模式、权限策略与出网域名白名单）"
-                  : "Advanced (Sync Mode, ACL & Egress Domains)"}
+                {t("spaces.connectors.advancedSyncModeAclEgress")}
               </span>
             }
           >
@@ -644,12 +627,8 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                 <div className="space-y-1.5">
                   <ToneLabel>
                     {pluginSlug === "ext-conn-feishu-docs"
-                      ? isZh
-                        ? "飞书 App ID"
-                        : "Feishu App ID"
-                      : isZh
-                        ? "Atlassian 邮箱"
-                        : "Atlassian Account Email"}
+                      ? t("spaces.connectors.feishuAppId")
+                      : t("spaces.connectors.atlassianAccountEmail")}
                   </ToneLabel>
                   <ToneInput
                     value={appIdOrEmail}
@@ -663,7 +642,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
 
               {pluginSlug === "ext-conn-confluence" && (
                 <div className="space-y-1.5">
-                  <ToneLabel>{isZh ? "Confluence 站点地址" : "Confluence Base URL"}</ToneLabel>
+                  <ToneLabel>{t("spaces.connectors.confluenceBaseUrl")}</ToneLabel>
                   <ToneInput
                     value={baseUrlInput}
                     onChange={(e) => setBaseUrlInput(e.target.value)}
@@ -673,7 +652,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               )}
 
               <div className="space-y-1.5">
-                <ToneLabel>{isZh ? "同步消费模式" : "Consumption Mode"}</ToneLabel>
+                <ToneLabel>{t("spaces.connectors.consumptionMode")}</ToneLabel>
                 <ToneSelect
                   value={syncMode}
                   onValueChange={(v) => setSyncMode(v as KBConnectorSyncMode)}
@@ -682,7 +661,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               </div>
 
               <div className="space-y-1.5">
-                <ToneLabel>{isZh ? "权限镜像模式" : "ACL Mirror Mode"}</ToneLabel>
+                <ToneLabel>{t("spaces.connectors.aclMirrorMode")}</ToneLabel>
                 <ToneSelect
                   value={aclMode}
                   onValueChange={(v) => setAclMode(v as KBConnectorACLMirrorMode)}
@@ -691,9 +670,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               </div>
 
               <div className="space-y-1.5">
-                <ToneLabel>
-                  {isZh ? "定时同步表达式（可选）" : "Schedule Cron (Optional)"}
-                </ToneLabel>
+                <ToneLabel>{t("spaces.connectors.scheduleCronOptional")}</ToneLabel>
                 <ToneInput
                   value={scheduleCron}
                   onChange={(e) => setScheduleCron(e.target.value)}
@@ -702,7 +679,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               </div>
 
               <div className="space-y-1.5">
-                <ToneLabel>{isZh ? "允许访问的域名白名单" : "Allowed Egress Domains"}</ToneLabel>
+                <ToneLabel>{t("spaces.connectors.allowedEgressDomains")}</ToneLabel>
                 <ToneInput
                   value={egressRaw}
                   onChange={(e) => setEgressRaw(e.target.value)}
@@ -721,24 +698,16 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
         }}
         title={
           runsBinding
-            ? isZh
-              ? `同步记录 · ${runsBinding.name}`
-              : `Sync Runs · ${runsBinding.name}`
-            : isZh
-              ? "同步记录"
-              : "Sync Runs"
+            ? t("spaces.connectors.syncRuns", { name: runsBinding.name })
+            : t("spaces.connectors.syncRuns2")
         }
       >
         {loadingRuns ? (
           <ToneSkeleton variant="text" lines={4} />
         ) : syncRuns.length === 0 ? (
           <ToneEmptyState
-            title={isZh ? "暂无同步记录" : "No sync runs yet"}
-            description={
-              isZh
-                ? "点击“增量同步”即可触发首次增量拉取。"
-                : "Trigger Sync Delta to record the first run."
-            }
+            title={t("spaces.connectors.noSyncRunsYet")}
+            description={t("spaces.connectors.triggerSyncDeltaToRecord")}
           />
         ) : (
           <ToneTimeline items={timelineItems} />
@@ -750,14 +719,10 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
         onOpenChange={(open) => {
           if (!open) setPendingDelete(null);
         }}
-        title={isZh ? "确认移除外部知识库绑定？" : "Remove KB connector binding?"}
-        message={
-          isZh
-            ? "移除后将停止增量同步，已同步的历史空间文件不受影响。"
-            : "Incremental sync will stop; previously created workspace files remain intact."
-        }
-        confirmLabel={isZh ? "移除" : "Remove"}
-        cancelLabel={isZh ? "取消" : "Cancel"}
+        title={t("spaces.connectors.removeKbConnectorBinding")}
+        message={t("spaces.connectors.incrementalSyncWillStopPreviously")}
+        confirmLabel={t("spaces.connectors.remove")}
+        cancelLabel={t("spaces.connectors.cancel")}
         destructive
         loading={deleting}
         onConfirm={() => void handleConfirmDelete()}

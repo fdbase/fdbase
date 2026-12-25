@@ -1,40 +1,20 @@
-import {
-  Check,
-  ExternalLink,
-  KeyRound,
-  Laptop,
-  LogOut,
-  Monitor,
-  Plus,
-  Save,
-  Shield,
-  Smartphone,
-  Trash2,
-} from "lucide-react";
+import { KeyRound, LogOut, Save, Shield } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api } from "@/api";
-import { ToneApiKeyList, type ToneApiKeyItem } from "@/components/tone/api-key-list";
+import { api } from "@/api";
+import type { ToneApiKeyItem } from "@/components/tone/api-key-list";
 import { ToneSettingsSection } from "@/components/tone/settings-section";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneAvatar } from "@/components/ui/avatar";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCallout } from "@/components/ui/callout";
-import { ToneCheckbox } from "@/components/ui/checkbox";
-import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneCopyButton } from "@/components/ui/copy-button";
-import { ToneDialog } from "@/components/ui/dialog";
-import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneListCell } from "@/components/ui/list-cell";
-import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps, type PersonalAccessTokenItem, useOpsT } from "@/lib/api-ops";
+import { apiOps, type PersonalAccessTokenItem } from "@/lib/api-ops";
 import { formatRoleLabel } from "@/lib/api-settings-ops";
 import type { AppLocale } from "@/lib/brand";
 import { isFDBaseDesktop } from "@/lib/desktop-bridge";
@@ -42,7 +22,6 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildTimezoneOptions } from "@/lib/locale-defaults";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
-import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
 import { useShellCapabilities } from "@/shell/plugin-registry";
 import type {
@@ -52,6 +31,14 @@ import type {
   ComputeNodeItem,
   PairCodeResponse,
 } from "@/types";
+
+import {
+  AccountSecurityDialogs,
+  formatScopeLabel,
+  isSsoOnlyPasswordError,
+  MIN_PASSWORD_LENGTH,
+} from "./account/AccountSecurityDialogs";
+import { AccountSessionsAndDevicesSection } from "./account/AccountSessionsAndDevicesSection";
 
 export interface AccountSecurityViewProps {
   auth: AuthMeResponse | null;
@@ -66,61 +53,6 @@ const LOCALE_OPTIONS: ReadonlyArray<ToneSegmentedOption<AppLocale>> = [
   { value: "en", label: "English" },
 ];
 
-const MIN_PASSWORD_LENGTH = 8;
-
-function summarizeUserAgent(session: AuthSessionItem): string {
-  if (session.client_label?.trim()) return session.client_label.trim();
-  const ua = session.user_agent || "";
-  if (!ua) return "Session";
-  const client = /FDBaseDesktop|Electron/i.test(ua)
-    ? "FDBase Desktop"
-    : /Edg\//i.test(ua)
-      ? "Edge"
-      : /Chrome\//i.test(ua)
-        ? "Chrome"
-        : /Firefox\//i.test(ua)
-          ? "Firefox"
-          : /Safari\//i.test(ua)
-            ? "Safari"
-            : "Client";
-  const os = /iPhone|iPad/i.test(ua)
-    ? "iOS"
-    : /Android/i.test(ua)
-      ? "Android"
-      : /Mac OS X|Macintosh/i.test(ua)
-        ? "macOS"
-        : /Windows/i.test(ua)
-          ? "Windows"
-          : /Linux/i.test(ua)
-            ? "Linux"
-            : "";
-  return os ? `${client} · ${os}` : client;
-}
-
-function formatScopeLabel(scopes?: string[]): string {
-  if (!scopes || scopes.length === 0 || scopes.includes("*")) return "Full";
-  const labels = scopes.map((s) => {
-    const lower = s.toLowerCase();
-    if (lower === "cli") return "CLI";
-    if (lower === "mcp") return "MCP";
-    if (lower === "read") return "Read";
-    return s;
-  });
-  return labels.join(" · ");
-}
-
-function isSsoOnlyPasswordError(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false;
-  const hay = `${err.code || ""} ${err.message || ""} ${err.detail || ""}`.toLowerCase();
-  return (
-    err.status === 400 &&
-    (hay.includes("sso") ||
-      hay.includes("password_not_configured") ||
-      hay.includes("no local password") ||
-      hay.includes("not configured"))
-  );
-}
-
 export function AccountSecurityView({
   auth,
   authDisabled,
@@ -129,8 +61,7 @@ export function AccountSecurityView({
   onUserUpdated,
 }: AccountSecurityViewProps) {
   const { locale, setLocale, toneLocale, t } = useI18n();
-  const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
+  const isZhLocale = locale === "zh-CN";
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const inDesktop = isFDBaseDesktop();
 
@@ -195,7 +126,6 @@ export function AccountSecurityView({
   const [nowMs] = useState(() => Date.now());
 
   const effectiveTick = refreshTick + localRefreshTick;
-
   const loadAccountData = useCallback(() => {
     setLocalRefreshTick((n) => n + 1);
   }, []);
@@ -244,11 +174,11 @@ export function AccountSecurityView({
 
   const themeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<ColorModePreference>>>(
     () => [
-      { value: "light", label: tOps("ops.settings.appearance.light") },
-      { value: "dark", label: tOps("ops.settings.appearance.dark") },
-      { value: "system", label: tOps("ops.settings.appearance.system") },
+      { value: "light", label: t("ops.settings.appearance.light") },
+      { value: "dark", label: t("ops.settings.appearance.dark") },
+      { value: "system", label: t("ops.settings.appearance.system") },
     ],
-    [tOps],
+    [t],
   );
 
   const scopeSelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -422,7 +352,7 @@ export function AccountSecurityView({
       setNewRawToken(created.raw_token);
       setTokenDialogOpen(false);
       setTokenName("");
-      toneToast.success(tOps("ops.settings.tokens.createdToast"));
+      toneToast.success(t("ops.settings.tokens.createdToast"));
     } catch (err) {
       setTokenFormError(formatHumanError(err, t, "settings.saveFailed").message);
     } finally {
@@ -436,7 +366,7 @@ export function AccountSecurityView({
     try {
       await apiOps.deleteAuthToken(id);
       setTokens((prev) => prev.filter((item) => item.id !== id));
-      toneToast.success(tOps("ops.settings.tokens.revokedToast"));
+      toneToast.success(t("ops.settings.tokens.revokedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "settings.deleteFailed").message;
       setTokensError(msg);
@@ -473,16 +403,16 @@ export function AccountSecurityView({
         prefix: tok.token_prefix,
         scope: formatScopeLabel(tok.scopes),
         createdAt: createdDate
-          ? tOps("ops.settings.tokens.createdAt", { date: createdDate })
+          ? t("ops.settings.tokens.createdAt", { date: createdDate })
           : undefined,
         lastUsed: lastUsedDate
-          ? tOps("ops.settings.tokens.lastUsedAt", { date: lastUsedDate })
-          : tOps("ops.settings.tokens.neverUsed"),
+          ? t("ops.settings.tokens.lastUsedAt", { date: lastUsedDate })
+          : t("ops.settings.tokens.neverUsed"),
         expiresAt,
         status,
       };
     });
-  }, [nowMs, tOps, tokens, toneLocale]);
+  }, [nowMs, t, tokens, toneLocale]);
 
   const otherSessionsCount = useMemo(
     () => sessions.filter((s) => !(s.is_current || s.current)).length,
@@ -510,8 +440,6 @@ export function AccountSecurityView({
     }
   }
 
-  const newPasswordMet = newPassword.length >= MIN_PASSWORD_LENGTH;
-
   return (
     <div className="min-w-0 space-y-7">
       {/* 1. Profile & Roaming Preferences */}
@@ -521,7 +449,7 @@ export function AccountSecurityView({
           authDisabled ? (
             <ToneBadge tone="neutral">{t("common.devMode")}</ToneBadge>
           ) : auth ? (
-            <ToneBadge tone="neutral">{formatRoleLabel(auth.user.role, isZh)}</ToneBadge>
+            <ToneBadge tone="neutral">{formatRoleLabel(auth.user.role, isZhLocale)}</ToneBadge>
           ) : undefined
         }
         action={
@@ -630,7 +558,7 @@ export function AccountSecurityView({
 
           <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
-              {tOps("ops.settings.appearance.theme")}
+              {t("ops.settings.appearance.theme")}
             </span>
             <div className="flex w-full min-w-0 sm:w-auto sm:shrink-0 sm:justify-end">
               <ToneSegmentedControl
@@ -638,14 +566,14 @@ export function AccountSecurityView({
                 options={themeOptions}
                 value={colorMode}
                 onChange={setColorMode}
-                aria-label={tOps("ops.settings.appearance.theme")}
+                aria-label={t("ops.settings.appearance.theme")}
               />
             </div>
           </div>
 
           <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
-              {tOps("ops.settings.appearance.language")}
+              {t("ops.settings.appearance.language")}
             </span>
             <div className="flex w-full min-w-0 sm:w-auto sm:shrink-0 sm:justify-end">
               <ToneSegmentedControl
@@ -653,7 +581,7 @@ export function AccountSecurityView({
                 options={LOCALE_OPTIONS}
                 value={locale}
                 onChange={(next) => void handleLocaleChange(next)}
-                aria-label={tOps("ops.settings.appearance.language")}
+                aria-label={t("ops.settings.appearance.language")}
               />
             </div>
           </div>
@@ -664,7 +592,7 @@ export function AccountSecurityView({
                 htmlFor="account-timezone"
                 className="min-w-0 cursor-pointer text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]"
               >
-                {isZh ? "个人时区" : "Personal Timezone"}
+                {t("account.personalTimezone")}
               </label>
               <div className="w-full sm:w-[260px] sm:shrink-0">
                 <ToneSelect
@@ -676,7 +604,7 @@ export function AccountSecurityView({
                     if (profileError) setProfileError(null);
                   }}
                   options={timezoneOptions}
-                  aria-label={isZh ? "个人时区" : "Personal Timezone"}
+                  aria-label={t("account.personalTimezone")}
                 />
               </div>
             </div>
@@ -710,7 +638,7 @@ export function AccountSecurityView({
                   absoluteStrokeWidth
                 />
                 <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
-                  {isZh ? "本地账号密码" : "Local password"}
+                  {t("account.localPassword")}
                 </span>
               </div>
               <div className="flex shrink-0 sm:justify-end">
@@ -735,569 +663,86 @@ export function AccountSecurityView({
         </ToneSettingsSection>
       )}
 
-      {/* 3. Active Sessions */}
       {!authDisabled && (
-        <ToneSettingsSection
-          title={t("account.sessionsTitle")}
-          bordered
-          contentClassName="p-0"
-          action={
-            otherSessionsCount > 0 || !inDesktop ? (
-              <>
-                {!inDesktop && (
-                  <ToneButton
-                    variant="secondary"
-                    size="xs"
-                    loading={creatingPair}
-                    onClick={() => void handleOpenInDesktop()}
-                  >
-                    <ExternalLink
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("account.openInDesktop")}
-                  </ToneButton>
-                )}
-                {otherSessionsCount > 0 && (
-                  <ToneButton
-                    variant="ghost"
-                    size="xs"
-                    loading={revokingOthers}
-                    className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                    onClick={() => setConfirmRevokeOthersOpen(true)}
-                  >
-                    {t("account.revokeOthers")}
-                  </ToneButton>
-                )}
-              </>
-            ) : undefined
-          }
-        >
-          {securityError && (
-            <div className="p-4 pb-0">
-              <ToneAlert
-                tone="destructive"
-                title={isZh ? "操作未能完成" : "Action failed"}
-                dismissible
-                locale={toneLocale}
-                onDismiss={() => setSecurityError(null)}
-              >
-                {securityError}
-              </ToneAlert>
-            </div>
-          )}
-
-          {pairCode && !inDesktop && (
-            <div className="p-4 pb-0">
-              <ToneCallout
-                tone="info"
-                title={t("account.pairCodeReady")}
-                action={
-                  <ToneButton variant="ghost" size="xs" onClick={() => setPairCode(null)}>
-                    {t("common.close")}
-                  </ToneButton>
-                }
-                locale={toneLocale}
-              >
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
-                    {pairCode.code}
-                  </code>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <ToneCopyButton
-                      value={pairCode.code}
-                      label={t("settings.ops.copy")}
-                      copiedLabel={t("settings.ops.copied")}
-                      size="sm"
-                      locale={toneLocale}
-                    />
-                    <ToneCopyButton
-                      value={pairCode.pair_uri}
-                      label={t("account.pairUriCopy")}
-                      copiedLabel={t("settings.ops.copied")}
-                      size="sm"
-                      locale={toneLocale}
-                    />
-                  </div>
-                </div>
-              </ToneCallout>
-            </div>
-          )}
-
-          {sessions.length === 0 ? (
-            <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {t("account.sessionsEmpty")}
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--tone-border-subtle)]">
-              {sessions.map((s) => {
-                const isCurrent = Boolean(s.is_current || s.current);
-                const Icon =
-                  s.client_kind === "desktop"
-                    ? Laptop
-                    : s.client_kind === "mobile"
-                      ? Smartphone
-                      : Monitor;
-                return (
-                  <div
-                    key={s.id}
-                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Icon
-                        aria-hidden="true"
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                            {summarizeUserAgent(s)}
-                          </span>
-                          {isCurrent && (
-                            <ToneBadge tone="success">{t("account.currentSession")}</ToneBadge>
-                          )}
-                        </div>
-                        <div className="tone-tabular mt-0.5 break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                          {[s.ip_addr, formatTimestamp(s.last_seen_at || s.created_at)]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </div>
-                    </div>
-                    {!isCurrent && (
-                      <div className="flex shrink-0 justify-end">
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          loading={revokingSessionId === s.id}
-                          className="tone-touch-target text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                          onClick={() => setRevokeSessionTarget(s)}
-                        >
-                          {t("account.revokeSession")}
-                        </ToneButton>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </ToneSettingsSection>
+        <AccountSessionsAndDevicesSection
+          inDesktop={inDesktop}
+          sessions={sessions}
+          otherSessionsCount={otherSessionsCount}
+          creatingPair={creatingPair}
+          pairCode={pairCode}
+          revokingSessionId={revokingSessionId}
+          revokingOthers={revokingOthers}
+          securityError={securityError}
+          devices={devices}
+          tokensCount={tokens.length}
+          tokensError={tokensError}
+          newRawToken={newRawToken}
+          apiKeyItems={apiKeyItems}
+          formatTimestamp={formatTimestamp}
+          onOpenInDesktop={() => void handleOpenInDesktop()}
+          onOpenRevokeOthers={() => setConfirmRevokeOthersOpen(true)}
+          onDismissSecurityError={() => setSecurityError(null)}
+          onClearPairCode={() => setPairCode(null)}
+          onRequestRevokeSession={setRevokeSessionTarget}
+          onRequestDisconnectDevice={setDisconnectTarget}
+          onOpenNewTokenDialog={() => {
+            setTokenFormError(null);
+            setTokenName("");
+            setTokenScope("cli_mcp");
+            setTokenExpiryDays("90");
+            setTokenDialogOpen(true);
+          }}
+          onDismissTokensError={() => setTokensError(null)}
+          onReloadAccountData={loadAccountData}
+          onClearNewRawToken={() => setNewRawToken(null)}
+          onRevokeToken={(id) => void handleRevokeTokenById(id)}
+        />
       )}
 
-      {/* 4. My Compute Devices */}
-      {!authDisabled && (
-        <ToneSettingsSection title={t("account.devicesTitle")} bordered contentClassName="p-0">
-          {devices.length === 0 ? (
-            <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {t("account.devicesEmpty")}
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--tone-border-subtle)]">
-              {devices.map((node) => {
-                const online = node.status === "online";
-                return (
-                  <div
-                    key={node.slug}
-                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Laptop
-                        aria-hidden="true"
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                            {node.name || node.slug}
-                          </span>
-                          <ToneBadge tone={online ? "success" : "neutral"}>
-                            {online ? t("account.online") : t("account.offline")}
-                          </ToneBadge>
-                        </div>
-                        {node.last_heartbeat_at && (
-                          <div
-                            title={`@${node.slug}`}
-                            className="tone-tabular mt-0.5 break-words text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]"
-                          >
-                            {formatTimestamp(node.last_heartbeat_at)}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 justify-end">
-                      <ToneButton
-                        variant="ghost"
-                        size="xs"
-                        className="tone-touch-target text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                        onClick={() => setDisconnectTarget(node)}
-                      >
-                        <Trash2
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {t("account.deviceDisconnect")}
-                      </ToneButton>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </ToneSettingsSection>
-      )}
-
-      {/* 5. Personal Access Tokens (L2 Developer / External Tool Keys — collapsed by default) */}
-      {!authDisabled && (
-        <ToneL2Disclosure
-          variant="bordered"
-          label={tOps("ops.settings.tokens.title")}
-          count={tokens.length > 0 ? tokens.length : undefined}
-          defaultOpen={Boolean(newRawToken || tokensError)}
-          locale={toneLocale}
-        >
-          <div className="space-y-3 pt-1">
-            <div className="flex justify-end">
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setTokenFormError(null);
-                  setTokenName("");
-                  setTokenScope("cli_mcp");
-                  setTokenExpiryDays("90");
-                  setTokenDialogOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {tOps("ops.settings.tokens.newBtn")}
-              </ToneButton>
-            </div>
-            {tokensError && (
-              <ToneAlert
-                tone="destructive"
-                title={t("settings.loadFailed")}
-                dismissible
-                locale={toneLocale}
-                onDismiss={() => setTokensError(null)}
-                action={
-                  <ToneButton variant="secondary" size="xs" onClick={loadAccountData}>
-                    {t("common.retry")}
-                  </ToneButton>
-                }
-              >
-                {tokensError}
-              </ToneAlert>
-            )}
-
-            {newRawToken && (
-              <ToneCallout
-                tone="success"
-                title={tOps("ops.settings.tokens.createdBanner")}
-                action={
-                  <ToneButton variant="ghost" size="xs" onClick={() => setNewRawToken(null)}>
-                    {t("common.close")}
-                  </ToneButton>
-                }
-                locale={toneLocale}
-              >
-                <div className="mt-1 flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
-                    {newRawToken}
-                  </code>
-                  <div className="shrink-0">
-                    <ToneCopyButton
-                      value={newRawToken}
-                      label={t("settings.ops.copy")}
-                      copiedLabel={t("settings.ops.copied")}
-                      size="sm"
-                      locale={toneLocale}
-                    />
-                  </div>
-                </div>
-              </ToneCallout>
-            )}
-
-            <ToneApiKeyList
-              items={apiKeyItems}
-              onRevoke={(id) => void handleRevokeTokenById(id)}
-              locale={toneLocale}
-            />
-          </div>
-        </ToneL2Disclosure>
-      )}
-
-      {/* Change Password Dialog */}
-      <ToneDialog
-        open={pwDialogOpen}
-        onClose={() => {
-          if (!changingPassword) setPwDialogOpen(false);
-        }}
-        closeDisabled={changingPassword}
-        title={t("auth.changePasswordBtn")}
-        maxWidth="sm"
-        locale={toneLocale}
-        footer={
-          <>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={changingPassword}
-              onClick={() => setPwDialogOpen(false)}
-            >
-              {t("common.cancel")}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={changingPassword}
-              disabled={!currentPassword || !newPasswordMet || newPassword !== confirmPassword}
-              onClick={() => void handleChangePassword()}
-            >
-              {t("auth.changePasswordBtn")}
-            </ToneButton>
-          </>
-        }
-      >
-        <div className="space-y-3.5">
-          {pwError && (
-            <ToneAlert
-              tone="destructive"
-              title={toneLocale === "zh" ? "修改密码失败" : "Password Update Failed"}
-              dismissible
-              onDismiss={() => setPwError(null)}
-            >
-              {pwError}
-            </ToneAlert>
-          )}
-
-          <ToneField controlId="acct-cur-pw" label={t("auth.currentPassword")} required>
-            <ToneInput
-              id="acct-cur-pw"
-              type="password"
-              togglePassword
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => {
-                setCurrentPassword(e.target.value);
-                if (pwError) setPwError(null);
-              }}
-              onKeyDown={handlePasswordKeyDown}
-            />
-          </ToneField>
-
-          <div className="space-y-1.5">
-            <ToneField controlId="acct-new-pw" label={t("auth.newPassword")} required>
-              <ToneInput
-                id="acct-new-pw"
-                type="password"
-                togglePassword
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => {
-                  setNewPassword(e.target.value);
-                  if (pwError) setPwError(null);
-                }}
-                onKeyDown={handlePasswordKeyDown}
-              />
-            </ToneField>
-            <div
-              className={toneCn(
-                "tone-tabular flex items-center gap-1.5 text-[length:var(--tone-text-xs)]",
-                newPasswordMet ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
-              )}
-            >
-              <Check
-                className={toneCn(
-                  "h-3.5 w-3.5 shrink-0",
-                  newPasswordMet ? "text-[var(--tone-success)]" : "text-[var(--tone-ink-faint)]",
-                )}
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span>
-                {newPasswordMet
-                  ? t("setup.passwordRuleMet")
-                  : t("setup.passwordRuleProgress", {
-                      count: Math.min(newPassword.length, MIN_PASSWORD_LENGTH),
-                    })}
-              </span>
-            </div>
-          </div>
-
-          <ToneField controlId="acct-confirm-pw" label={t("auth.confirmPassword")} required>
-            <ToneInput
-              id="acct-confirm-pw"
-              type="password"
-              togglePassword
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => {
-                setConfirmPassword(e.target.value);
-                if (pwError) setPwError(null);
-              }}
-              onKeyDown={handlePasswordKeyDown}
-            />
-          </ToneField>
-
-          <ToneCheckbox
-            checked={revokeTokensAndNodes}
-            onCheckedChange={setRevokeTokensAndNodes}
-            label={t("auth.revokeTokensAndNodes")}
-            locale={toneLocale}
-          />
-        </div>
-      </ToneDialog>
-
-      {/* Revoke Single Session Confirm */}
-      <ToneConfirmDialog
-        open={revokeSessionTarget !== null}
-        onClose={() => {
-          if (!revokingSessionId) setRevokeSessionTarget(null);
-        }}
-        onConfirm={() => {
-          if (revokeSessionTarget) void handleRevokeSession(revokeSessionTarget.id);
-        }}
-        title={t("account.revokeSessionTitle")}
-        message={
-          revokeSessionTarget
-            ? t("account.revokeSessionConfirm", { name: summarizeUserAgent(revokeSessionTarget) })
-            : undefined
-        }
-        confirmLabel={t("account.revokeSession")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        loading={Boolean(revokingSessionId)}
-        locale={toneLocale}
+      <AccountSecurityDialogs
+        pwDialogOpen={pwDialogOpen}
+        onClosePwDialog={() => setPwDialogOpen(false)}
+        changingPassword={changingPassword}
+        pwError={pwError}
+        onDismissPwError={() => setPwError(null)}
+        currentPassword={currentPassword}
+        onCurrentPasswordChange={setCurrentPassword}
+        newPassword={newPassword}
+        onNewPasswordChange={setNewPassword}
+        confirmPassword={confirmPassword}
+        onConfirmPasswordChange={setConfirmPassword}
+        revokeTokensAndNodes={revokeTokensAndNodes}
+        onRevokeTokensAndNodesChange={setRevokeTokensAndNodes}
+        onPasswordKeyDown={handlePasswordKeyDown}
+        onChangePassword={() => void handleChangePassword()}
+        revokeSessionTarget={revokeSessionTarget}
+        revokingSessionId={revokingSessionId}
+        onCloseRevokeSession={() => setRevokeSessionTarget(null)}
+        onConfirmRevokeSession={(id) => void handleRevokeSession(id)}
+        confirmRevokeOthersOpen={confirmRevokeOthersOpen}
+        otherSessionsCount={otherSessionsCount}
+        revokingOthers={revokingOthers}
+        onCloseRevokeOthers={() => setConfirmRevokeOthersOpen(false)}
+        onConfirmRevokeOthers={() => void handleRevokeOtherSessions()}
+        disconnectTarget={disconnectTarget}
+        disconnectingDevice={disconnectingDevice}
+        onCloseDisconnect={() => setDisconnectTarget(null)}
+        onConfirmDisconnect={() => void handleDisconnectDevice()}
+        tokenDialogOpen={tokenDialogOpen}
+        onCloseTokenDialog={() => setTokenDialogOpen(false)}
+        creatingToken={creatingToken}
+        tokenFormError={tokenFormError}
+        onDismissTokenFormError={() => setTokenFormError(null)}
+        tokenName={tokenName}
+        onTokenNameChange={setTokenName}
+        tokenScope={tokenScope}
+        onTokenScopeChange={setTokenScope}
+        scopeSelectOptions={scopeSelectOptions}
+        tokenExpiryDays={tokenExpiryDays}
+        onTokenExpiryDaysChange={setTokenExpiryDays}
+        onTokenKeyDown={handleTokenKeyDown}
+        onCreateToken={() => void handleCreateToken()}
       />
-
-      {/* Revoke Other Sessions Confirm */}
-      <ToneConfirmDialog
-        open={confirmRevokeOthersOpen}
-        onClose={() => {
-          if (!revokingOthers) setConfirmRevokeOthersOpen(false);
-        }}
-        onConfirm={() => void handleRevokeOtherSessions()}
-        title={t("account.revokeOthersTitle")}
-        message={t("account.revokeOthersConfirm", { count: otherSessionsCount })}
-        confirmLabel={t("account.revokeOthers")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        loading={revokingOthers}
-        locale={toneLocale}
-      />
-
-      {/* Disconnect Compute Node Confirm */}
-      <ToneConfirmDialog
-        open={disconnectTarget !== null}
-        onClose={() => {
-          if (!disconnectingDevice) setDisconnectTarget(null);
-        }}
-        onConfirm={() => void handleDisconnectDevice()}
-        title={t("account.deviceDisconnect")}
-        message={
-          disconnectTarget
-            ? t("account.deviceDisconnectConfirm", {
-                name: disconnectTarget.name || disconnectTarget.slug,
-              })
-            : undefined
-        }
-        confirmLabel={t("account.deviceDisconnect")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        loading={disconnectingDevice}
-        locale={toneLocale}
-      />
-
-      {/* Create Personal Access Token Dialog */}
-      <ToneDialog
-        open={tokenDialogOpen}
-        onClose={() => {
-          if (!creatingToken) setTokenDialogOpen(false);
-        }}
-        closeDisabled={creatingToken}
-        title={tOps("ops.settings.tokens.newBtn")}
-        maxWidth="sm"
-        locale={toneLocale}
-        footer={
-          <>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={creatingToken}
-              onClick={() => setTokenDialogOpen(false)}
-            >
-              {t("common.cancel")}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={creatingToken}
-              disabled={!tokenName.trim()}
-              onClick={() => void handleCreateToken()}
-            >
-              {t("common.create")}
-            </ToneButton>
-          </>
-        }
-      >
-        <div className="space-y-3.5">
-          {tokenFormError && (
-            <ToneAlert
-              tone="destructive"
-              title={toneLocale === "zh" ? "创建访问令牌失败" : "Unable to create access token"}
-              dismissible
-              onDismiss={() => setTokenFormError(null)}
-            >
-              {tokenFormError}
-            </ToneAlert>
-          )}
-          <ToneField controlId="pat-name" label={tOps("ops.settings.tokens.name")} required>
-            <ToneInput
-              id="pat-name"
-              value={tokenName}
-              onChange={(e) => setTokenName(e.target.value)}
-              onKeyDown={handleTokenKeyDown}
-              placeholder={tOps("ops.settings.tokens.namePlaceholder")}
-            />
-          </ToneField>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <ToneField controlId="pat-scope" label={t("account.tokenScope")}>
-              <ToneSelect
-                id="pat-scope"
-                size="sm"
-                value={tokenScope}
-                onValueChange={(val) => setTokenScope(val as "full" | "cli_mcp" | "read")}
-                options={scopeSelectOptions}
-                aria-label={t("account.tokenScope")}
-              />
-            </ToneField>
-            <ToneField
-              controlId="pat-expiry"
-              label={tOps("ops.settings.tokens.expiresDays")}
-              optionalLabel={t("common.optional")}
-            >
-              <ToneNumberField
-                id="pat-expiry"
-                size="sm"
-                layout="stacked"
-                min={1}
-                max={365}
-                step={1}
-                value={tokenExpiryDays.trim() ? Number(tokenExpiryDays) : null}
-                onValueChange={(val) => setTokenExpiryDays(val === null ? "" : String(val))}
-                locale={toneLocale}
-              />
-            </ToneField>
-          </div>
-        </div>
-      </ToneDialog>
     </div>
   );
 }

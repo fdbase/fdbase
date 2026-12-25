@@ -40,7 +40,7 @@ import { ToneToolTrace, type ToneToolTraceStep } from "@/components/ui/tool-trac
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
-import { useI18n } from "@/lib/i18n";
+import { pickLocalized, useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import type { WorkflowItem } from "@/types";
@@ -92,7 +92,6 @@ export function WorkflowRunTraceSheet({
   onRunsChanged,
 }: WorkflowRunTraceSheetProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const [runs, setRuns] = useState<WorkflowRunDetailV2[]>([]);
   const [reloadTick, setReloadTick] = useState(0);
@@ -190,11 +189,7 @@ export function WorkflowRunTraceSheet({
     setRetrying(true);
     try {
       const retried = await apiWorkflowsStudio.retryWorkflowRun(runId);
-      toneToast.success(
-        isZh
-          ? `已从失败节点续跑：${retried.status}`
-          : `Resumed from failed step: ${retried.status}`,
-      );
+      toneToast.success(t("workflows.trace.resumedFromFailedStep", { status: retried.status }));
       loadRuns();
       setSelectedRunId(retried.id);
       setDetailCache({ id: retried.id, data: retried });
@@ -220,7 +215,8 @@ export function WorkflowRunTraceSheet({
     return activeNodes.map((node, idx) => {
       const meta = STEP_TYPE_META[node.step_type];
       const label =
-        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+        node.step_name ||
+        (meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type);
       const st: ToneAgentPlanStep["status"] =
         node.status === "succeeded"
           ? "done"
@@ -236,13 +232,14 @@ export function WorkflowRunTraceSheet({
         status: st,
       };
     });
-  }, [activeNodes, isZh]);
+  }, [activeNodes, toneLocale]);
 
   const toolTraceSteps = useMemo<ReadonlyArray<ToneToolTraceStep>>(() => {
     return activeNodes.map((node, idx) => {
       const meta = STEP_TYPE_META[node.step_type];
       const label =
-        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+        node.step_name ||
+        (meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type);
       const st: ToneToolTraceStep["status"] =
         node.status === "succeeded"
           ? "done"
@@ -265,7 +262,7 @@ export function WorkflowRunTraceSheet({
           : (node.output_json ?? node.output),
       };
     });
-  }, [activeNodes, isZh]);
+  }, [activeNodes, toneLocale]);
 
   const runStartedAt = selectedDetail?.started_at;
   const agentTreeNodes = useMemo<ReadonlyArray<ToneAgentTreeNode>>(() => {
@@ -273,7 +270,8 @@ export function WorkflowRunTraceSheet({
     return activeNodes.map((node, idx) => {
       const meta = STEP_TYPE_META[node.step_type];
       const label =
-        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+        node.step_name ||
+        (meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type);
       const nodeStartMs = node.started_at ? new Date(node.started_at).getTime() : runStartMs;
       const offsetMs = Number.isFinite(nodeStartMs - runStartMs)
         ? Math.max(0, nodeStartMs - runStartMs)
@@ -298,7 +296,7 @@ export function WorkflowRunTraceSheet({
         error: node.error || undefined,
       };
     });
-  }, [activeNodes, isZh, runStartedAt]);
+  }, [activeNodes, runStartedAt, toneLocale]);
 
   const runGraphData = useMemo<{
     nodes: ToneAgentGraphNode[];
@@ -307,7 +305,8 @@ export function WorkflowRunTraceSheet({
     const nodes: ToneAgentGraphNode[] = activeNodes.map((node, idx) => {
       const meta = STEP_TYPE_META[node.step_type];
       const label =
-        node.step_name || (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type);
+        node.step_name ||
+        (meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : node.step_type);
       const st: ToneAgentGraphNode["status"] =
         node.status === "succeeded"
           ? "done"
@@ -338,7 +337,7 @@ export function WorkflowRunTraceSheet({
       });
     }
     return { nodes, edges };
-  }, [activeNodes, isZh]);
+  }, [activeNodes, toneLocale]);
 
   return (
     <ToneSheet
@@ -350,18 +349,8 @@ export function WorkflowRunTraceSheet({
       side="right"
       locale={toneLocale}
       className="w-full sm:max-w-4xl"
-      title={
-        workflow
-          ? isZh
-            ? `执行追踪与步骤日志 · ${workflow.name}`
-            : `Execution Trace · ${workflow.name}`
-          : ""
-      }
-      subtitle={
-        isZh
-          ? "自动展开最新一次执行，支持按节点查看输入/输出 JSON、耗时瀑布图、审批直达与失败节点续跑。"
-          : "Auto-expands the latest execution with per-step I/O traces, latency waterfall, direct approval jump, and failed-step retry."
-      }
+      title={workflow ? t("workflows.trace.executionTrace", { name: workflow.name }) : ""}
+      subtitle={t("workflows.trace.autoExpandsTheLatestExecution")}
     >
       <div className="min-w-0 max-w-full space-y-4">
         {/* Toolbar */}
@@ -370,7 +359,7 @@ export function WorkflowRunTraceSheet({
             <ToneSegmentedControl
               size="sm"
               locale={toneLocale}
-              aria-label={isZh ? "按执行类型筛选" : "Filter runs"}
+              aria-label={t("workflows.trace.filterRuns")}
               value={filter}
               onChange={(val) => {
                 setFilter(val);
@@ -378,10 +367,10 @@ export function WorkflowRunTraceSheet({
               }}
               className="w-max"
               options={[
-                { value: "all", label: isZh ? "全部" : "All" },
-                { value: "real", label: isZh ? "真实执行" : "Live" },
-                { value: "dry", label: isZh ? "模拟 Dry-Run" : "Dry-Run" },
-                { value: "failed", label: isZh ? "失败" : "Failed" },
+                { value: "all", label: t("workflows.trace.all") },
+                { value: "real", label: t("workflows.trace.live") },
+                { value: "dry", label: t("workflows.trace.dryRun") },
+                { value: "failed", label: t("workflows.trace.failed") },
               ]}
             />
           </div>
@@ -393,7 +382,7 @@ export function WorkflowRunTraceSheet({
             disabled={loading}
           >
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {isZh ? "刷新" : "Refresh"}
+            {t("workflows.trace.refresh")}
           </ToneButton>
         </div>
 
@@ -405,12 +394,8 @@ export function WorkflowRunTraceSheet({
         ) : filteredRuns.length === 0 ? (
           <ToneEmptyState
             icon={<Clock className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
-            title={isZh ? "暂无匹配的执行记录" : "No matching workflow runs"}
-            description={
-              isZh
-                ? "点击「Dry-Run 试跑」或「立即触发」生成第一条可视化步骤追踪记录。"
-                : "Click Dry-Run or Trigger Now to produce your first execution trace."
-            }
+            title={t("workflows.trace.noMatchingWorkflowRuns")}
+            description={t("workflows.trace.clickDryRunOrTrigger")}
           />
         ) : (
           <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-12">
@@ -496,7 +481,7 @@ export function WorkflowRunTraceSheet({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  <span>{isZh ? "返回执行列表" : "Back to runs"}</span>
+                  <span>{t("workflows.trace.backToRuns")}</span>
                 </ToneButton>
               </div>
               <ToneScrollArea maxHeight="68vh" viewportClassName="space-y-3 pr-1">
@@ -539,7 +524,7 @@ export function WorkflowRunTraceSheet({
                               }}
                             >
                               <ShieldAlert className="mr-1.5 h-3.5 w-3.5" />
-                              {isZh ? "立即前往审批" : "Open Approval"}
+                              {t("workflows.trace.openApproval")}
                               <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
                             </ToneButton>
                           )}
@@ -553,7 +538,7 @@ export function WorkflowRunTraceSheet({
                               <RotateCcw
                                 className={`mr-1.5 h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`}
                               />
-                              {isZh ? "从失败节点续跑" : "Retry Failed Step"}
+                              {t("workflows.trace.retryFailedStep")}
                             </ToneButton>
                           )}
                         </div>
@@ -561,7 +546,7 @@ export function WorkflowRunTraceSheet({
 
                       {selectedDetail.parent_run_id && (
                         <p className="mt-1.5 break-all font-mono text-sm text-[var(--tone-ink-muted)]">
-                          {isZh ? "续跑自父执行：" : "Retried from: "}
+                          {t("workflows.trace.retriedFrom")}
                           {selectedDetail.parent_run_id}
                         </p>
                       )}
@@ -569,9 +554,7 @@ export function WorkflowRunTraceSheet({
                       {(selectedDetail.status === "running" ||
                         selectedDetail.status === "queued") && (
                         <div className="mt-2">
-                          <ToneThinkingShimmer
-                            text={isZh ? "工作流节点执行中…" : "Executing workflow steps…"}
-                          />
+                          <ToneThinkingShimmer text={t("workflows.trace.executingWorkflowSteps")} />
                         </div>
                       )}
 
@@ -579,7 +562,7 @@ export function WorkflowRunTraceSheet({
                         <div className="mt-2">
                           <ToneAlert
                             tone="destructive"
-                            title={isZh ? "运行错误" : "Run Error"}
+                            title={t("workflows.trace.runError")}
                             action={
                               !selectedDetail.is_dry_run ? (
                                 <ToneButton
@@ -588,7 +571,7 @@ export function WorkflowRunTraceSheet({
                                   onClick={() => handleRetryRun(selectedDetail.id)}
                                   disabled={retrying}
                                 >
-                                  {isZh ? "从失败节点续跑" : "Retry Failed Step"}
+                                  {t("workflows.trace.retryFailedStep")}
                                 </ToneButton>
                               ) : undefined
                             }
@@ -604,7 +587,7 @@ export function WorkflowRunTraceSheet({
                       Object.keys(selectedDetail.trigger_event).length > 0 && (
                         <div className="min-w-0 max-w-full overflow-x-auto">
                           <ToneCodeBlock
-                            title={isZh ? "触发载荷 (trigger_event)" : "Trigger Event Payload"}
+                            title={t("workflows.trace.triggerEventPayload")}
                             language="json"
                             code={JSON.stringify(selectedDetail.trigger_event, null, 2)}
                             showLineNumbers={false}
@@ -621,24 +604,24 @@ export function WorkflowRunTraceSheet({
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                            {isZh ? "步骤执行追踪" : "Step Execution Trace"}
+                            {t("workflows.trace.stepExecutionTrace")}
                           </span>
                           <ToneSegmentedControl<"trace" | "tree" | "graph">
                             size="sm"
                             locale={toneLocale}
-                            aria-label={isZh ? "执行追踪视图" : "Execution trace view"}
+                            aria-label={t("workflows.trace.executionTraceView")}
                             value={traceViewMode}
                             onChange={setTraceViewMode}
                             options={[
-                              { value: "trace", label: isZh ? "轨迹明细" : "Trace" },
-                              { value: "tree", label: isZh ? "耗时树" : "Tree" },
-                              { value: "graph", label: isZh ? "拓扑图" : "Graph" },
+                              { value: "trace", label: t("workflows.trace.trace") },
+                              { value: "tree", label: t("workflows.trace.tree") },
+                              { value: "graph", label: t("workflows.trace.graph") },
                             ]}
                           />
                         </div>
 
                         <ToneAgentPlanCard
-                          title={isZh ? "流程执行计划" : "Workflow Execution Plan"}
+                          title={t("workflows.trace.workflowExecutionPlan")}
                           steps={runPlanSteps}
                           locale={toneLocale}
                         />
@@ -651,7 +634,7 @@ export function WorkflowRunTraceSheet({
                           />
                         ) : traceViewMode === "graph" ? (
                           <ToneAgentGraph
-                            title={workflow?.name || (isZh ? "执行拓扑" : "Execution Graph")}
+                            title={workflow?.name || t("workflows.trace.executionGraph")}
                             nodes={runGraphData.nodes}
                             edges={runGraphData.edges}
                             locale={toneLocale}
@@ -659,7 +642,7 @@ export function WorkflowRunTraceSheet({
                           />
                         ) : (
                           <ToneToolTrace
-                            title={isZh ? "步骤调用轨迹" : "Step Tool Trace"}
+                            title={t("workflows.trace.stepToolTrace")}
                             steps={toolTraceSteps}
                             defaultOpen
                             locale={toneLocale}
@@ -672,9 +655,7 @@ export function WorkflowRunTraceSheet({
                     <div className="space-y-2.5">
                       {activeNodes.length === 0 ? (
                         <p className="text-sm text-[var(--tone-ink-muted)]">
-                          {isZh
-                            ? "本次执行尚未产生步骤节点轨迹。"
-                            : "No step traces recorded for this run."}
+                          {t("workflows.trace.noStepTracesRecordedFor")}
                         </p>
                       ) : traceViewMode === "trace" ? (
                         activeNodes.map((node, idx) => {
@@ -715,9 +696,7 @@ export function WorkflowRunTraceSheet({
                                     #{node.step_index + 1}{" "}
                                     {node.step_name ||
                                       (meta
-                                        ? isZh
-                                          ? meta.labelZh
-                                          : meta.labelEn
+                                        ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn)
                                         : node.step_type)}
                                   </span>
                                   <ToneBadge tone={statusTone(node.status)} className="text-xs">
@@ -743,7 +722,9 @@ export function WorkflowRunTraceSheet({
                                 }
                                 ariaLabel={
                                   node.step_name ||
-                                  (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)
+                                  (meta
+                                    ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn)
+                                    : node.step_type)
                                 }
                                 locale={toneLocale}
                                 className="mt-2"
@@ -752,7 +733,7 @@ export function WorkflowRunTraceSheet({
                               {node.error && (
                                 <ToneAlert
                                   tone="destructive"
-                                  title={isZh ? "步骤执行报错" : "Step Error"}
+                                  title={t("workflows.trace.stepError")}
                                   className="mt-2"
                                 >
                                   {node.error}
@@ -763,7 +744,7 @@ export function WorkflowRunTraceSheet({
                                 <div className="mt-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
                                   <div className="mb-1 flex items-center justify-between">
                                     <span className="text-xs font-semibold text-[var(--tone-ink-muted)]">
-                                      {isZh ? "AI 员工输出" : "AI Output"}
+                                      {t("workflows.trace.aiOutput")}
                                     </span>
                                     {convId && onNavigateUri && (
                                       <ToneButton
@@ -780,7 +761,7 @@ export function WorkflowRunTraceSheet({
                                           onClose();
                                         }}
                                       >
-                                        {isZh ? "查看对话" : "Open Chat"}
+                                        {t("workflows.trace.openChat")}
                                         <ArrowUpRight className="ml-1 h-3 w-3" />
                                       </ToneButton>
                                     )}
@@ -797,7 +778,7 @@ export function WorkflowRunTraceSheet({
                               <div className="mt-2.5 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                                 <div className="min-w-0 max-w-full overflow-x-auto">
                                   <ToneCodeBlock
-                                    title={isZh ? "输入 (Input)" : "Input"}
+                                    title={t("workflows.trace.input")}
                                     language="json"
                                     code={JSON.stringify(
                                       node.input_json ?? node.input ?? {},
@@ -813,7 +794,7 @@ export function WorkflowRunTraceSheet({
                                 </div>
                                 <div className="min-w-0 max-w-full overflow-x-auto">
                                   <ToneCodeBlock
-                                    title={isZh ? "输出 (Output)" : "Output"}
+                                    title={t("workflows.trace.output")}
                                     language="json"
                                     code={JSON.stringify(outputObj, null, 2)}
                                     showLineNumbers={false}

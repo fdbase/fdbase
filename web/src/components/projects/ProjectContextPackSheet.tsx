@@ -17,7 +17,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -63,7 +62,6 @@ export function ProjectContextPackSheet({
   onOpenInHub,
 }: ProjectContextPackSheetProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const packAccordionItems = useMemo<ReadonlyArray<ToneAccordionItem>>(
     () =>
@@ -72,10 +70,10 @@ export function ProjectContextPackSheet({
         const secTitle = labelKey ? t(labelKey) : section.title || section.name;
         const trimNotes: string[] = [];
         if (section.compressed_count && section.compressed_count > 0) {
-          trimNotes.push(td("projects.ext.packCompressed", { count: section.compressed_count }));
+          trimNotes.push(t("projects.ext.packCompressed", { count: section.compressed_count }));
         }
         if (section.dropped_count && section.dropped_count > 0) {
-          trimNotes.push(td("projects.ext.packDropped", { count: section.dropped_count }));
+          trimNotes.push(t("projects.ext.packDropped", { count: section.dropped_count }));
         }
         return {
           id: section.name,
@@ -174,7 +172,7 @@ export function ProjectContextPackSheet({
             ),
         };
       }),
-    [onClose, onNavigateUri, orderedPackSections, resolveUriDisplayLabel, t, td],
+    [onClose, onNavigateUri, orderedPackSections, resolveUriDisplayLabel, t],
   );
 
   return (
@@ -200,7 +198,7 @@ export function ProjectContextPackSheet({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("projects.ext.packOpenInHub")}
+            {t("projects.ext.packOpenInHub")}
           </ToneButton>
         ) : undefined
       }
@@ -268,7 +266,7 @@ export function ProjectContextPackSheet({
           <ToneCollapsible
             trigger={
               <span className="flex w-full items-center justify-between gap-2 text-[var(--tone-ink-secondary)]">
-                <span>{td("projects.ext.packAdvanced")}</span>
+                <span>{t("projects.ext.packAdvanced")}</span>
                 <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                   {packBudget || "32000"} tok
                 </span>
@@ -412,7 +410,7 @@ export function ProjectContextPackSheet({
             {packResult.l1_invariants && packResult.l1_invariants.length > 0 && (
               <ToneCallout
                 tone="neutral"
-                title={`${td("projects.ext.packL1Invariants")} (${packResult.l1_invariants.length})`}
+                title={`${t("projects.ext.packL1Invariants")} (${packResult.l1_invariants.length})`}
               >
                 <ul className="list-disc space-y-1 pl-4 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                   {packResult.l1_invariants.map((inv, idx) => (

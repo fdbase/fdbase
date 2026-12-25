@@ -8,7 +8,6 @@ import { ToneCollapsible } from "@/components/ui/collapsible";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneMeter } from "@/components/ui/meter";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { BackupDryRunResult, BackupRecord, BackupVerifyResult } from "@/types";
 
@@ -55,7 +54,6 @@ export function OpsBackupsSection({
 }: OpsBackupsSectionProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <ToneSettingsSection title={t("settings.ops.backup.title")}>
@@ -95,7 +93,7 @@ export function OpsBackupsSection({
               max={realStorageBudgetBytes}
               tone="usage"
               size="sm"
-              label={tOps("ops.settings.ops.backupWatermark")}
+              label={t("ops.settings.ops.backupWatermark")}
               formatValue={(val) =>
                 `${formatBytes(val)} (${backups.length} ${isZh ? "份快照" : "snapshots"})`
               }

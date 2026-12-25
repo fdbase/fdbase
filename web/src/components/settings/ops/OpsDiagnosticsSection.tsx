@@ -10,7 +10,7 @@ import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { type OrgUserItem, useOpsT } from "@/lib/api-ops";
+import { type OrgUserItem } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { AuthMeResponse, DSAREraseResponse, DSARExportResponse } from "@/types";
 
@@ -69,7 +69,6 @@ export function OpsDiagnosticsSection({
 }: OpsDiagnosticsSectionProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <div className="space-y-6">
@@ -165,7 +164,7 @@ export function OpsDiagnosticsSection({
               controlId="gdpr-user-id"
               label={
                 isAdmin && gdprUsers.length > 0 && !gdprCustomMode
-                  ? tOps("ops.settings.ops.gdprSelectUser")
+                  ? t("ops.settings.ops.gdprSelectUser")
                   : t("settings.ops.targetUserId")
               }
               hint={
@@ -176,7 +175,7 @@ export function OpsDiagnosticsSection({
                     className="h-auto px-0 py-0 text-[length:var(--tone-text-xs)]"
                     onClick={() => onUseCurrentUser(auth.user.id)}
                   >
-                    {tOps("ops.settings.ops.useCurrentUser")}
+                    {t("ops.settings.ops.useCurrentUser")}
                   </ToneButton>
                 ) : undefined
               }
@@ -191,7 +190,7 @@ export function OpsDiagnosticsSection({
                   }
                   onValueChange={onSelectGdprUser}
                   options={gdprUserOptions}
-                  aria-label={tOps("ops.settings.ops.gdprSelectUser")}
+                  aria-label={t("ops.settings.ops.gdprSelectUser")}
                 />
               ) : (
                 <ToneInput
@@ -241,7 +240,7 @@ export function OpsDiagnosticsSection({
           {lastExport && (
             <ToneCallout
               tone="info"
-              title={tOps("ops.settings.ops.dsarReady")}
+              title={t("ops.settings.ops.dsarReady")}
               action={
                 <ToneButton
                   variant="secondary"
@@ -253,13 +252,13 @@ export function OpsDiagnosticsSection({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {tOps("ops.settings.ops.dsarDownloadAgain")}
+                  {t("ops.settings.ops.dsarDownloadAgain")}
                 </ToneButton>
               }
               locale={toneLocale}
             >
               <span className="tone-tabular text-[length:var(--tone-text-xs)]">
-                {tOps("ops.settings.ops.dsarSummaryRecords", {
+                {t("ops.settings.ops.dsarSummaryRecords", {
                   spaces: Array.isArray(lastExport.spaces) ? lastExport.spaces.length : 0,
                   conversations: Array.isArray(lastExport.conversations)
                     ? lastExport.conversations.length

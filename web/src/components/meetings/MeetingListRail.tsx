@@ -15,7 +15,6 @@ import {
   MeetingsWaveIllustration,
   SearchRadarIllustration,
 } from "@/components/visuals/WorkspaceIllustrations";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
@@ -57,7 +56,6 @@ export function MeetingListRail({
   onSelectMeeting,
 }: MeetingListRailProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   return (
     <div
@@ -124,7 +122,7 @@ export function MeetingListRail({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("meetings.ext.recordBtn")}
+                    {t("meetings.ext.recordBtn")}
                   </ToneButton>
                 }
               />

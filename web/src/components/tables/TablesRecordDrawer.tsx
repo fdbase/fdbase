@@ -36,7 +36,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { apiData, type TableRevisionItem, useDataT } from "@/lib/api-data";
+import { apiData, type TableRevisionItem } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
@@ -127,7 +127,6 @@ export function TablesRecordDrawer({
   onOpenSourceInspector,
 }: TablesRecordDrawerProps) {
   const { locale, toneLocale, t } = useI18n();
-  const td = useDataT();
   const recordKey = record ? `${record.id}:${record.data_version ?? 0}` : "";
 
   const [activeTab, setActiveTab] = useState<DrawerTab>("details");
@@ -370,25 +369,25 @@ export function TablesRecordDrawer({
     if (primaryVal && primaryVal !== "—") {
       return `${primaryVal} · #${record.auto_number}`;
     }
-    return td("tables.ext.recordDetailTitle", { num: record.auto_number });
-  }, [fields, locale, record, td]);
+    return t("tables.ext.recordDetailTitle", { num: record.auto_number });
+  }, [fields, locale, record, t]);
 
   const actorLabelFor = useCallback(
     (actorType?: string) => {
       switch (actorType) {
         case "agent":
-          return td("tables.ext.actorAgent");
+          return t("tables.ext.actorAgent");
         case "workflow":
-          return td("tables.ext.actorWorkflow");
+          return t("tables.ext.actorWorkflow");
         case "import":
-          return td("tables.ext.actorImport");
+          return t("tables.ext.actorImport");
         case "system":
-          return td("tables.ext.actorSystem");
+          return t("tables.ext.actorSystem");
         default:
-          return td("tables.ext.actorUser");
+          return t("tables.ext.actorUser");
       }
     },
-    [td],
+    [t],
   );
 
   const revisionTimelineItems = useMemo<ToneTimelineItem[]>(() => {
@@ -504,7 +503,7 @@ export function TablesRecordDrawer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("tables.ext.deleteRow")}
+                  {t("tables.ext.deleteRow")}
                 </ToneButton>
               )}
               <div className="flex-1" />
@@ -619,7 +618,7 @@ export function TablesRecordDrawer({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("tables.ext.askAiRecord")}
+                    {t("tables.ext.askAiRecord")}
                   </ToneButton>
                 )}
               </div>
@@ -637,7 +636,7 @@ export function TablesRecordDrawer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  <span>{td("tables.ext.recordLockedNotice")}</span>
+                  <span>{t("tables.ext.recordLockedNotice")}</span>
                 </span>
               </ToneAlert>
             )}
@@ -699,7 +698,7 @@ export function TablesRecordDrawer({
                             {field.name}
                             {field.sensitive && (
                               <span className="ml-1.5 text-[var(--tone-warning-ink)]">
-                                ({td("tables.ext.sensitiveTag")})
+                                ({t("tables.ext.sensitiveTag")})
                               </span>
                             )}
                           </ToneLabel>
@@ -1047,9 +1046,9 @@ export function TablesRecordDrawer({
         open={discardConfirmOpen}
         onClose={() => setDiscardConfirmOpen(false)}
         onConfirm={handleConfirmDiscard}
-        title={td("tables.ext.unsavedRecordTitle")}
-        message={td("tables.ext.unsavedRecordMessage")}
-        confirmLabel={td("tables.ext.discardChanges")}
+        title={t("tables.ext.unsavedRecordTitle")}
+        message={t("tables.ext.unsavedRecordMessage")}
+        confirmLabel={t("tables.ext.discardChanges")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

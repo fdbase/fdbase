@@ -24,13 +24,13 @@ import {
   type FitoutEffectiveConfig,
   type FitoutRelease,
   resolveStorageIsolation,
+  formatFitoutTimestamp,
 } from "@/lib/api-fitout";
 import { isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary } from "@/types";
 
-import { type FitoutI18nKey, formatFitoutText, formatFitoutTimestamp } from "./fitout-i18n";
 import { FitoutImportPanel } from "./FitoutImportPanel";
 import { FitoutOverlayInspector } from "./FitoutOverlayInspector";
 import { FitoutReleaseTimeline } from "./FitoutReleaseTimeline";
@@ -52,11 +52,6 @@ export function FitoutCenterTab({
 }: FitoutCenterTabProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tf = useCallback(
-    (key: FitoutI18nKey, vars?: Record<string, string | number>) =>
-      formatFitoutText(locale, key, vars),
-    [locale],
-  );
 
   const [bundles, setBundles] = useState<FitoutBundle[]>([]);
   const [overlaySummaries, setOverlaySummaries] = useState<
@@ -148,8 +143,7 @@ export function FitoutCenterTab({
       } catch (err) {
         if (!active || isAbortError(err)) return;
         setEffectiveError(
-          formatHumanError(err, t, "settings.loadFailed").message ||
-            tf("fitout.overlay.loadFailed"),
+          formatHumanError(err, t, "settings.loadFailed").message || t("fitout.overlay.loadFailed"),
         );
       } finally {
         if (active) setLoadingEffective(false);
@@ -160,7 +154,7 @@ export function FitoutCenterTab({
       active = false;
       controller.abort();
     };
-  }, [selectedSlug, activeSpaceId, refreshTick, reloadNonce, t, tf]);
+  }, [selectedSlug, activeSpaceId, refreshTick, reloadNonce, t]);
 
   // Load selected bundle's immutable release history
   useEffect(() => {
@@ -188,7 +182,7 @@ export function FitoutCenterTab({
         if (!active || isAbortError(err)) return;
         setReleasesError(
           formatHumanError(err, t, "settings.loadFailed").message ||
-            tf("fitout.releases.loadFailed"),
+            t("fitout.releases.loadFailed"),
         );
       } finally {
         if (active) setLoadingReleases(false);
@@ -199,7 +193,7 @@ export function FitoutCenterTab({
       active = false;
       controller.abort();
     };
-  }, [selectedSlug, refreshTick, reloadNonce, t, tf]);
+  }, [selectedSlug, refreshTick, reloadNonce, t]);
 
   const selectedBundle = useMemo(
     () => bundles.find((b) => b.slug === selectedSlug) ?? null,
@@ -208,16 +202,16 @@ export function FitoutCenterTab({
 
   const detailOptions = useMemo<ReadonlyArray<ToneSegmentedOption<DetailSection>>>(
     () => [
-      { value: "overlay", label: tf("fitout.detail.overlayTab") },
+      { value: "overlay", label: t("fitout.detail.overlayTab") },
       {
         value: "releases",
         label:
           releases.length > 0
-            ? `${tf("fitout.detail.releasesTab")} (${releases.length})`
-            : tf("fitout.detail.releasesTab"),
+            ? `${t("fitout.detail.releasesTab")} (${releases.length})`
+            : t("fitout.detail.releasesTab"),
       },
     ],
-    [releases.length, tf],
+    [releases.length, t],
   );
 
   const triggerReload = useCallback((focusSlug?: string) => {
@@ -229,13 +223,13 @@ export function FitoutCenterTab({
     <div className="min-w-0 space-y-6">
       {/* Section 1: Installed Fit-Out Bundles (L0 Overview) */}
       <ToneSettingsSection
-        title={tf("fitout.tab.title")}
-        hint={tf("fitout.tab.subtitle")}
+        title={t("fitout.tab.title")}
+        hint={t("fitout.tab.subtitle")}
         surface={false}
         status={
           bundles.length > 0 ? (
             <ToneBadge tone="neutral" className="tone-tabular">
-              {tf("fitout.installed.count", { count: bundles.length })}
+              {t("fitout.installed.count", { count: bundles.length })}
             </ToneBadge>
           ) : undefined
         }
@@ -247,7 +241,7 @@ export function FitoutCenterTab({
               onClick={() => setShowImport((prev) => !prev)}
             >
               <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {showImport ? tf("fitout.action.hideImport") : tf("fitout.action.import")}
+              {showImport ? t("fitout.action.hideImport") : t("fitout.action.import")}
             </ToneButton>
           ) : undefined
         }
@@ -256,7 +250,7 @@ export function FitoutCenterTab({
           {listError && (
             <ToneAlert
               tone="destructive"
-              title={tf("fitout.installed.title")}
+              title={t("fitout.installed.title")}
               dismissible
               onDismiss={() => setListError(null)}
               locale={toneLocale}
@@ -275,8 +269,8 @@ export function FitoutCenterTab({
               icon={
                 <Package className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               }
-              title={tf("fitout.installed.emptyTitle")}
-              description={tf("fitout.installed.emptyDesc")}
+              title={t("fitout.installed.emptyTitle")}
+              description={t("fitout.installed.emptyDesc")}
               action={
                 canManage && !showImport ? (
                   <ToneButton variant="primary" size="sm" onClick={() => setShowImport(true)}>
@@ -285,7 +279,7 @@ export function FitoutCenterTab({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {tf("fitout.installed.emptyAction")}
+                    {t("fitout.installed.emptyAction")}
                   </ToneButton>
                 ) : undefined
               }
@@ -334,7 +328,7 @@ export function FitoutCenterTab({
                         >
                           {isolation.isolated && isolation.schemaName
                             ? isolation.schemaName
-                            : tf("fitout.card.isolation.shared")}
+                            : t("fitout.card.isolation.shared")}
                         </ToneBadge>
                         {overlayInfo && (
                           <ToneBadge
@@ -349,8 +343,8 @@ export function FitoutCenterTab({
                             }
                           >
                             {overlayInfo.active
-                              ? tf("fitout.card.overlay.active", { count: overlayInfo.count })
-                              : tf("fitout.card.overlay.clean")}
+                              ? t("fitout.card.overlay.active", { count: overlayInfo.count })
+                              : t("fitout.card.overlay.clean")}
                           </ToneBadge>
                         )}
                       </div>
@@ -362,12 +356,12 @@ export function FitoutCenterTab({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {tf("fitout.card.updatedAt", {
+                          {t("fitout.card.updatedAt", {
                             time: formatFitoutTimestamp(bundle.updated_at, isZh),
                           })}
                         </span>
                         <span className="inline-flex items-center gap-0.5 font-medium text-[var(--tone-ink-secondary)]">
-                          {isSelected ? tf("fitout.card.selected") : tf("fitout.card.inspect")}
+                          {isSelected ? t("fitout.card.selected") : t("fitout.card.inspect")}
                           <ChevronRight
                             className="h-3.5 w-3.5"
                             strokeWidth={TONE_ICON_STROKE}
@@ -399,14 +393,14 @@ export function FitoutCenterTab({
       {selectedBundle && (
         <ToneSettingsSection
           title={selectedBundle.display_name || selectedBundle.slug}
-          hint={tf("fitout.card.version", { version: selectedBundle.version })}
+          hint={t("fitout.card.version", { version: selectedBundle.version })}
           surface={false}
           status={
             <ToneBadge
               tone="neutral"
               icon={<Layers strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
             >
-              {selectedBundle.schema_name || tf("fitout.card.isolation.shared")}
+              {selectedBundle.schema_name || t("fitout.card.isolation.shared")}
             </ToneBadge>
           }
           bordered

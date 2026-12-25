@@ -2,7 +2,6 @@ import { useState, type Dispatch, type SetStateAction } from "react";
 
 import { api } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import type { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import type {
@@ -31,7 +30,6 @@ interface UseProjectLifecycleAndMembersArgs {
   loadProjectDetail: () => void;
   commitSelectProject: (proj: ProjectItem) => void;
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useProjectLifecycleAndMembers({
@@ -48,7 +46,6 @@ export function useProjectLifecycleAndMembers({
   loadProjectDetail,
   commitSelectProject,
   t,
-  td,
 }: UseProjectLifecycleAndMembersArgs) {
   const [updatingMeta, setUpdatingMeta] = useState(false);
 
@@ -88,7 +85,7 @@ export function useProjectLifecycleAndMembers({
       return;
     }
     if (slug && !PROJECT_SLUG_RE.test(slug)) {
-      setCreateError(td("projects.ext.slugInvalidError"));
+      setCreateError(t("projects.ext.slugInvalidError"));
       return;
     }
     setCreatingProject(true);
@@ -133,7 +130,7 @@ export function useProjectLifecycleAndMembers({
         return next;
       });
       setPendingDeleteProject(null);
-      toneToast.success(td("projects.ext.projectDeletedToast"));
+      toneToast.success(t("projects.ext.projectDeletedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
@@ -150,7 +147,7 @@ export function useProjectLifecycleAndMembers({
     try {
       const updated = await api.updateProject(selectedProject.id, { status: nextStatus });
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
-      toneToast.success(td("projects.ext.statusUpdatedToast"));
+      toneToast.success(t("projects.ext.statusUpdatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
@@ -167,7 +164,7 @@ export function useProjectLifecycleAndMembers({
     try {
       const updated = await api.updateProject(selectedProject.id, { visibility: nextVis });
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)));
-      toneToast.success(td("projects.ext.visibilityUpdatedToast"));
+      toneToast.success(t("projects.ext.visibilityUpdatedToast"));
       loadProjectDetail();
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
@@ -209,7 +206,7 @@ export function useProjectLifecycleAndMembers({
       });
       setMembers((prev) => [...prev.filter((m) => m.user_id !== added.user_id), added]);
       setNewMemberUserId("");
-      toneToast.success(td("projects.ext.memberAddedToast"));
+      toneToast.success(t("projects.ext.memberAddedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
@@ -231,7 +228,7 @@ export function useProjectLifecycleAndMembers({
       setMembers((prev) =>
         prev.map((m) => (m.user_id === member.user_id ? { ...m, ...updated } : m)),
       );
-      toneToast.success(td("projects.ext.memberRoleUpdatedToast"));
+      toneToast.success(t("projects.ext.memberRoleUpdatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);
@@ -249,7 +246,7 @@ export function useProjectLifecycleAndMembers({
     try {
       await api.removeProjectMember(projectId, member.user_id);
       setMembers((prev) => prev.filter((m) => m.user_id !== member.user_id));
-      toneToast.success(td("projects.ext.memberRemovedToast"), {
+      toneToast.success(t("projects.ext.memberRemovedToast"), {
         action: {
           label: t("common.undo"),
           onClick: () => {

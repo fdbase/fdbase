@@ -24,7 +24,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { DevstudioBlocksIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { apiOps, type MCPProbeResult, useOpsT } from "@/lib/api-ops";
+import { apiOps, type MCPProbeResult } from "@/lib/api-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type {
@@ -66,7 +66,6 @@ export function SkillsMcpTab({
   onTestInPlayground,
 }: SkillsMcpTabProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   // Spaces for scope selection & badge labels
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
@@ -133,13 +132,13 @@ export function SkillsMcpTab({
 
   const skillScopeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: ORG_SCOPE_VALUE, label: tOps("ops.devStudio.skills.scopeOrg") },
+      { value: ORG_SCOPE_VALUE, label: t("ops.devStudio.skills.scopeOrg") },
       ...spaces.map((sp) => ({
         value: sp.id,
         label: sp.name || sp.slug,
       })),
     ],
-    [spaces, tOps],
+    [spaces, t],
   );
 
   const hasSpaceScopedSkills = useMemo(() => skills.some((s) => Boolean(s.space_id)), [skills]);
@@ -147,10 +146,10 @@ export function SkillsMcpTab({
   const filterScopeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
       buildSkillFilterScopeOptions(skills, spaceNameById, {
-        all: tOps("ops.devStudio.skills.filterScopeAll"),
-        org: tOps("ops.devStudio.skills.filterScopeOrg"),
+        all: t("ops.devStudio.skills.filterScopeAll"),
+        org: t("ops.devStudio.skills.filterScopeOrg"),
       }),
-    [skills, spaceNameById, tOps],
+    [skills, spaceNameById, t],
   );
 
   const filteredSkills = useMemo(
@@ -250,7 +249,7 @@ export function SkillsMcpTab({
     if (localFm?.name && !skillName.trim()) setSkillName(localFm.name);
     if (localFm?.description && !skillDescription.trim()) setSkillDescription(localFm.description);
     if (localFm?.version) setSkillVersion(localFm.version);
-    toneToast.success(tOps("ops.devStudio.skills.importLoadedToast", { name: file.name }));
+    toneToast.success(t("ops.devStudio.skills.importLoadedToast", { name: file.name }));
     void runSkillScan(text);
   }
 
@@ -295,7 +294,7 @@ export function SkillsMcpTab({
         onSkillsChange((prev) =>
           prev.map((s) => (s.id === editingSkill.id ? { ...s, ...updated } : s)),
         );
-        toneToast.success(tOps("ops.devStudio.skills.updatedToast", { slug: editingSkill.slug }));
+        toneToast.success(t("ops.devStudio.skills.updatedToast", { slug: editingSkill.slug }));
       } else {
         const created = await api.createSkill({
           slug: validated.slug,
@@ -327,7 +326,7 @@ export function SkillsMcpTab({
           s.id === skill.id ? { ...s, enabled: updated.enabled ?? !skill.enabled } : s,
         ),
       );
-      toneToast.success(tOps("ops.devStudio.skills.updatedToast", { slug: skill.slug }));
+      toneToast.success(t("ops.devStudio.skills.updatedToast", { slug: skill.slug }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
     } finally {
@@ -343,7 +342,7 @@ export function SkillsMcpTab({
       await apiOps.deleteSkill(target.id);
       onSkillsChange((prev) => prev.filter((s) => s.id !== target.id));
       setDeleteSkillTarget(null);
-      toneToast.success(tOps("ops.devStudio.skills.deletedToast", { slug: target.slug }));
+      toneToast.success(t("ops.devStudio.skills.deletedToast", { slug: target.slug }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
     } finally {
@@ -402,7 +401,7 @@ export function SkillsMcpTab({
         onMcpServersChange((prev) =>
           prev.map((m) => (m.id === editingMcp.id ? { ...m, ...updated } : m)),
         );
-        toneToast.success(tOps("ops.devStudio.mcp.updatedToast", { slug: editingMcp.slug }));
+        toneToast.success(t("ops.devStudio.mcp.updatedToast", { slug: editingMcp.slug }));
       } else {
         const created = await api.createMCPServer({
           slug: validated.slug,
@@ -432,7 +431,7 @@ export function SkillsMcpTab({
       onMcpServersChange((prev) =>
         prev.map((m) => (m.id === srv.id ? { ...m, enabled: updated.enabled ?? !srv.enabled } : m)),
       );
-      toneToast.success(tOps("ops.devStudio.mcp.updatedToast", { slug: srv.slug }));
+      toneToast.success(t("ops.devStudio.mcp.updatedToast", { slug: srv.slug }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
     } finally {
@@ -448,7 +447,7 @@ export function SkillsMcpTab({
       await apiOps.deleteMCPServer(target.id);
       onMcpServersChange((prev) => prev.filter((m) => m.id !== target.id));
       setDeleteMcpTarget(null);
-      toneToast.success(tOps("ops.devStudio.mcp.deletedToast", { slug: target.slug }));
+      toneToast.success(t("ops.devStudio.mcp.deletedToast", { slug: target.slug }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
     } finally {
@@ -463,10 +462,10 @@ export function SkillsMcpTab({
       const res = await apiOps.probeMCPServer(srv.id);
       setProbeResults((prev) => ({ ...prev, [srv.id]: res }));
       if (res.ok) {
-        toneToast.success(tOps("ops.devStudio.mcp.probeOk", { count: res.tools?.length ?? 0 }));
+        toneToast.success(t("ops.devStudio.mcp.probeOk", { count: res.tools?.length ?? 0 }));
       } else {
         toneToast.error(
-          tOps("ops.devStudio.mcp.probeFail", { error: res.error || res.message || "unreachable" }),
+          t("ops.devStudio.mcp.probeFail", { error: res.error || res.message || "unreachable" }),
         );
       }
     } catch (err) {
@@ -475,7 +474,7 @@ export function SkillsMcpTab({
         ...prev,
         [srv.id]: { ok: false, reachable: false, error: msg },
       }));
-      toneToast.error(tOps("ops.devStudio.mcp.probeFail", { error: msg }));
+      toneToast.error(t("ops.devStudio.mcp.probeFail", { error: msg }));
     } finally {
       setProbingMcpId(null);
     }
@@ -516,7 +515,7 @@ export function SkillsMcpTab({
                   value={scopeFilter}
                   onValueChange={setScopeFilter}
                   options={filterScopeOptions}
-                  aria-label={tOps("ops.devStudio.skills.scopeLabel")}
+                  aria-label={t("ops.devStudio.skills.scopeLabel")}
                 />
               </div>
             )}
@@ -546,10 +545,10 @@ export function SkillsMcpTab({
                   skill.frontmatter ||
                   (skill.content_md ? extractLocalFrontmatterPreview(skill.content_md) : null);
                 const scopeLabel = skill.space_id
-                  ? tOps("ops.devStudio.skills.scopeSpaceBadge", {
+                  ? t("ops.devStudio.skills.scopeSpaceBadge", {
                       name: spaceNameById.get(skill.space_id) || skill.space_id.slice(0, 8),
                     })
-                  : tOps("ops.devStudio.skills.scopeOrgBadge");
+                  : t("ops.devStudio.skills.scopeOrgBadge");
                 const desc = skill.description || fm?.description;
                 const triggers = fm?.triggers ?? [];
                 const allowedTools = fm?.allowed_tools ?? [];
@@ -570,7 +569,7 @@ export function SkillsMcpTab({
                       <ToneBadge tone="neutral">{scopeLabel}</ToneBadge>
                       {skill.scan_report?.safe !== false && skill.scan_safe !== false && (
                         <ToneBadge tone="success">
-                          {tOps("ops.devStudio.skills.scanBadgePassed")}
+                          {t("ops.devStudio.skills.scanBadgePassed")}
                         </ToneBadge>
                       )}
                     </span>
@@ -588,7 +587,7 @@ export function SkillsMcpTab({
                         <div className="flex flex-wrap items-center gap-1.5 text-[length:var(--tone-text-xs)]">
                           {triggers.length > 0 && (
                             <span className="inline-flex flex-wrap items-center gap-1 text-[var(--tone-ink-muted)]">
-                              <span>{tOps("ops.devStudio.skills.triggersLabel")}:</span>
+                              <span>{t("ops.devStudio.skills.triggersLabel")}:</span>
                               {triggers.map((tr) => (
                                 <ToneBadge key={tr} tone="neutral" className="font-mono">
                                   {tr}
@@ -598,7 +597,7 @@ export function SkillsMcpTab({
                           )}
                           {allowedTools.length > 0 && (
                             <span className="inline-flex flex-wrap items-center gap-1 text-[var(--tone-ink-muted)]">
-                              <span>{tOps("ops.devStudio.skills.allowedToolsLabel")}:</span>
+                              <span>{t("ops.devStudio.skills.allowedToolsLabel")}:</span>
                               {allowedTools.map((tool) => (
                                 <ToneBadge key={tool} tone="neutral" className="font-mono">
                                   {tool}
@@ -610,7 +609,7 @@ export function SkillsMcpTab({
                       )}
 
                       <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-2.5 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {tOps("ops.devStudio.skills.progressiveHint", { slug: skill.slug })}
+                        {t("ops.devStudio.skills.progressiveHint", { slug: skill.slug })}
                       </div>
 
                       {skill.source_path && (
@@ -639,19 +638,19 @@ export function SkillsMcpTab({
                           label={skill.enabled ? t("common.enabled") : t("common.disabled")}
                           aria-label={
                             skill.enabled
-                              ? tOps("ops.devStudio.togglePause")
-                              : tOps("ops.devStudio.toggleEnable")
+                              ? t("ops.devStudio.togglePause")
+                              : t("ops.devStudio.toggleEnable")
                           }
                           onCheckedChange={() => void handleToggleSkill(skill)}
                           locale={toneLocale}
                         />
                         <span className="inline-flex items-center gap-1.5">
-                          <ToneTooltip content={tOps("ops.workflows.editBtn")}>
+                          <ToneTooltip content={t("ops.workflows.editBtn")}>
                             <ToneButton
                               variant="ghost"
                               size="icon-sm"
                               className="tone-touch-target"
-                              aria-label={`${tOps("ops.workflows.editBtn")} ${skill.slug}`}
+                              aria-label={`${t("ops.workflows.editBtn")} ${skill.slug}`}
                               onClick={() => openEditSkillDialog(skill)}
                             >
                               <Pencil
@@ -714,10 +713,10 @@ export function SkillsMcpTab({
                 const hintKind = resolveMcpRuntimeHintKind(srv.transport, srv.exposure);
                 const runtimeHint =
                   hintKind === "stdio"
-                    ? tOps("ops.devStudio.mcp.stdioHint")
+                    ? t("ops.devStudio.mcp.stdioHint")
                     : hintKind === "eager"
-                      ? tOps("ops.devStudio.mcp.runtimeHintEager", { slug: srv.slug })
-                      : tOps("ops.devStudio.mcp.runtimeHintDeferred");
+                      ? t("ops.devStudio.mcp.runtimeHintEager", { slug: srv.slug })
+                      : t("ops.devStudio.mcp.runtimeHintDeferred");
                 return {
                   id: srv.id || srv.slug,
                   title: (
@@ -751,8 +750,8 @@ export function SkillsMcpTab({
                           label={srv.enabled ? t("common.enabled") : t("common.disabled")}
                           aria-label={
                             srv.enabled
-                              ? tOps("ops.devStudio.togglePause")
-                              : tOps("ops.devStudio.toggleEnable")
+                              ? t("ops.devStudio.togglePause")
+                              : t("ops.devStudio.toggleEnable")
                           }
                           onCheckedChange={() => void handleToggleMcp(srv)}
                           locale={toneLocale}
@@ -784,15 +783,15 @@ export function SkillsMcpTab({
                               absoluteStrokeWidth
                             />
                             {probingMcpId === srv.id
-                              ? tOps("ops.devStudio.mcp.probing")
-                              : tOps("ops.devStudio.mcp.probeBtn")}
+                              ? t("ops.devStudio.mcp.probing")
+                              : t("ops.devStudio.mcp.probeBtn")}
                           </ToneButton>
-                          <ToneTooltip content={tOps("ops.workflows.editBtn")}>
+                          <ToneTooltip content={t("ops.workflows.editBtn")}>
                             <ToneButton
                               variant="ghost"
                               size="icon-sm"
                               className="tone-touch-target"
-                              aria-label={`${tOps("ops.workflows.editBtn")} ${srv.slug}`}
+                              aria-label={`${t("ops.workflows.editBtn")} ${srv.slug}`}
                               onClick={() => openEditMcpDialog(srv)}
                             >
                               <Pencil
@@ -842,7 +841,7 @@ export function SkillsMcpTab({
                             <div className="space-y-1 text-[length:var(--tone-text-xs)]">
                               <div className="flex flex-wrap items-center gap-2 text-[var(--tone-ink)]">
                                 <ToneBadge tone="neutral" className="tone-tabular">
-                                  {tOps("ops.devStudio.mcp.toolsFound", {
+                                  {t("ops.devStudio.mcp.toolsFound", {
                                     count: probe.tools?.length ?? 0,
                                   })}
                                 </ToneBadge>

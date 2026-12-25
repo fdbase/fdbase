@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { fitoutDicts, formatFitoutText } from "../components/fitout/fitout-i18n.ts";
+import { en } from "../lib/locales/en.ts";
+import { zhCN } from "../lib/locales/zh-CN.ts";
+import { fitoutEn } from "../lib/locales/en/fitout.ts";
+import { fitoutZh } from "../lib/locales/zh-CN/fitout.ts";
 import {
   apiFitout,
   arrayBufferToBase64,
@@ -440,17 +443,19 @@ describe("Fit-Out Center Tone UI v1.3 static compliance & bilingual parity", () 
     );
   });
 
-  it("verifies 100% en / zh-CN bilingual key parity in fitout-i18n.ts", () => {
-    const enKeys = Object.keys(fitoutDicts.en).sort();
-    const zhKeys = Object.keys(fitoutDicts["zh-CN"]).sort();
+  it("verifies 100% en / zh-CN bilingual key parity for unified fitout.* locale keys", () => {
+    const enKeys = Object.keys(fitoutEn).sort();
+    const zhKeys = Object.keys(fitoutZh).sort();
     assert.deepEqual(zhKeys, enKeys);
     for (const key of enKeys) {
-      const k = key as keyof typeof fitoutDicts.en;
-      assert.ok(fitoutDicts.en[k].trim().length > 0, `Empty en value for ${key}`);
-      assert.ok(fitoutDicts["zh-CN"][k].trim().length > 0, `Empty zh-CN value for ${key}`);
+      const k = key as keyof typeof fitoutZh;
+      assert.ok(fitoutEn[k].trim().length > 0, `Empty en value for ${key}`);
+      assert.ok(fitoutZh[k].trim().length > 0, `Empty zh-CN value for ${key}`);
+      assert.equal(en[k], fitoutEn[k], `en dictionary missing unified key ${key}`);
+      assert.equal(zhCN[k], fitoutZh[k], `zh-CN dictionary missing unified key ${key}`);
     }
-    assert.equal(formatFitoutText("en", "fitout.tab.title"), "Fit-Out Center");
-    assert.equal(formatFitoutText("zh-CN", "fitout.tab.title"), "精装中心");
+    assert.equal(en["fitout.tab.title"], "Fit-Out Center");
+    assert.equal(zhCN["fitout.tab.title"], "精装中心");
   });
 
   it("verifies SettingsView lazy-loads FitoutCenterTab to protect main bundle budget", () => {

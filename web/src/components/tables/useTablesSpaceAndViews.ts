@@ -11,7 +11,7 @@ import {
 
 import { api, isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type TableColumnSummary, type useDataT } from "@/lib/api-data";
+import { apiData, type TableColumnSummary } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import {
@@ -63,7 +63,6 @@ interface UseTablesSpaceAndViewsArgs {
   onResetSelectionOverlays: () => void;
   t: ReturnType<typeof useI18n>["t"];
   tRef: MutableRefObject<ReturnType<typeof useI18n>["t"]>;
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useTablesSpaceAndViews({
@@ -96,7 +95,6 @@ export function useTablesSpaceAndViews({
   onResetSelectionOverlays,
   t,
   tRef,
-  td,
 }: UseTablesSpaceAndViewsArgs) {
   const [loadedSpaceKey, setLoadedSpaceKey] = useState<string | null>(null);
   const [spaceRefreshTick, setSpaceRefreshTick] = useState(0);
@@ -305,7 +303,7 @@ export function useTablesSpaceAndViews({
     });
     setSavedViews((prev) => [...prev, created]);
     applySavedView(created, selectedTableId);
-    toneToast.success(td("tables.ext.viewSavedToast"));
+    toneToast.success(t("tables.ext.viewSavedToast"));
   }
 
   async function handleSaveCurrentView() {
@@ -318,7 +316,7 @@ export function useTablesSpaceAndViews({
         config: serializeTableViewConfig(viewConfig),
       });
       setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-      toneToast.success(td("tables.ext.viewUpdatedToast"));
+      toneToast.success(t("tables.ext.viewUpdatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
@@ -344,7 +342,7 @@ export function useTablesSpaceAndViews({
       setActiveSavedViewId(created.id);
       setNewViewName("");
       setSaveViewOpen(false);
-      toneToast.success(td("tables.ext.viewSavedToast"));
+      toneToast.success(t("tables.ext.viewSavedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
@@ -357,7 +355,7 @@ export function useTablesSpaceAndViews({
     try {
       const updated = await apiData.updateTableView(selectedTableId, view.id, { name: nextName });
       setSavedViews((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-      toneToast.success(td("tables.ext.viewUpdatedToast"));
+      toneToast.success(t("tables.ext.viewUpdatedToast"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
@@ -373,7 +371,7 @@ export function useTablesSpaceAndViews({
       });
       setSavedViews((prev) => [...prev, created]);
       applySavedView(created, selectedTableId);
-      toneToast.success(td("tables.ext.viewSavedToast"));
+      toneToast.success(t("tables.ext.viewSavedToast"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     }
@@ -391,7 +389,7 @@ export function useTablesSpaceAndViews({
         else setActiveSavedViewId(null);
       }
       setPendingDeleteView(null);
-      toneToast.success(td("tables.ext.viewDeletedToast"));
+      toneToast.success(t("tables.ext.viewDeletedToast"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
