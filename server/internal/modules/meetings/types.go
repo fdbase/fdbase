@@ -332,11 +332,15 @@ type Meeting struct {
 	RetentionPolicy  string              `json:"retention_policy"`
 	PurgeRawAt       *time.Time          `json:"purge_raw_at,omitempty"`
 	RawPurgedAt      *time.Time          `json:"raw_purged_at,omitempty"`
-	DurationSec      int                 `json:"duration_sec"`
-	CreatedBy        string              `json:"created_by,omitempty"`
-	SourceURI        string              `json:"source_uri,omitempty"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	DurationSec           int        `json:"duration_sec"`
+	CreatedBy             string     `json:"created_by,omitempty"`
+	PromotedFromMeetingID string     `json:"promoted_from_meeting_id,omitempty"`
+	PromotedBy            string     `json:"promoted_by,omitempty"`
+	PromotedAt            *time.Time `json:"promoted_at,omitempty"`
+	CaptureSessionID      string     `json:"capture_session_id,omitempty"`
+	SourceURI             string     `json:"source_uri,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // MeetingRule maps to the mod-meetings `meeting_rules` table (`template` or `recipe`).

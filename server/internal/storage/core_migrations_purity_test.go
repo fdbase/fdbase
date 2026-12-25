@@ -17,7 +17,7 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (8)
+	// meetings (10)
 	"meetings",
 	"meeting_rules",
 	"meeting_attachments",
@@ -26,6 +26,8 @@ var forbiddenCoreL3Tables = []string{
 	"voiceprint_prototypes",
 	"asr_glossary_terms",
 	"asr_evolution_candidates",
+	"capture_sessions",
+	"audio_segments",
 	// calendar (5)
 	"calendars",
 	"calendar_events",
