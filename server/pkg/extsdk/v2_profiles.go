@@ -221,7 +221,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	case ProfileWorkspace:
 		return ProfileConfig{
 			Name:        ProfileWorkspace,
-			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab, Channels, Samples, Ontology). Standard PG17, zero pgvector.",
+			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab, Channels, Ontology). Standard PG17, zero pgvector.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
@@ -229,7 +229,6 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-projects",
 				"ext-collab",
 				"ext-channels",
-				"ext-samples",
 				"ext-ontology",
 			},
 			OptionalPlugins: []string{
@@ -244,7 +243,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	case ProfileEnterprise:
 		return ProfileConfig{
 			Name:        ProfileEnterprise,
-			Description: "Full workspace plus Ontology, Connectors, Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, Samples, and optional Refinery/RAG.",
+			Description: "Full workspace plus Ontology, Connectors, Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
@@ -252,7 +251,6 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-projects",
 				"ext-collab",
 				"ext-channels",
-				"ext-samples",
 				"ext-ontology",
 				"ext-connectors",
 				"ext-git",

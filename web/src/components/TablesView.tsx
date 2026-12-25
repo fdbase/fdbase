@@ -53,7 +53,6 @@ export function TablesView({
   currentUserId,
   onSelectSpace,
   onOpenSourceFile,
-  onSampleInstalled,
   onNavigateUri,
   initialTargetId,
   initialRecordId,
@@ -254,8 +253,6 @@ export function TablesView({
   const sv = useTablesSpaceAndViews({
     selectedSpaceSlug,
     initialTargetId,
-    onSampleInstalled,
-    tables,
     setTables,
     selectedTableId,
     setSelectedTableId,

@@ -12,7 +12,7 @@ const SRC_DIR = path.resolve(__dirname, "..");
  * Baseline before Wave 3 cleanup: 2,107 occurrences across 181 files.
  * Lower these numbers whenever more files are migrated to useI18n(); never raise them.
  */
-const MAX_TOTAL_INLINE_IS_ZH = 1130;
+const MAX_TOTAL_INLINE_IS_ZH = 1129;
 
 const ZERO_LOCKED_FILES = [
   "components/dev-studio/PluginCenterTab.tsx",
@@ -109,7 +109,6 @@ const PER_FILE_IS_ZH_BUDGET: Readonly<Record<string, number>> = {
   "components/spaces/SpacesTreeRow.tsx": 21,
   "components/spaces/SpacesTreeSections.tsx": 25,
   "components/spaces/spaces-view-helpers.ts": 3,
-  "components/tables/table-diff-utils.ts": 1,
   "components/tables/table-format.ts": 1,
   "components/tone/agent-graph.tsx": 12,
   "components/tone/agent-plan-card.tsx": 7,

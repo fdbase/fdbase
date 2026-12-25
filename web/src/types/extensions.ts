@@ -226,7 +226,7 @@ export interface ExtensionsCatalogResponse {
   };
 }
 
-// --- M6: Dev Studio, Tone Blocks IR, Skills, MCP, Read-Only ERP, Compute & SQPKG (mod-dev-studio) ---
+// --- M6: Dev Studio, Tone Blocks IR, Skills, MCP & Compute (mod-dev-studio) ---
 
 export type DevAppKind = "view_app" | "static_microapp" | "container" | "first_party" | string;
 
@@ -364,115 +364,4 @@ export interface CreateMCPServerRequest {
   exposure: MCPExposure;
   auth_token?: string;
   enabled?: boolean;
-}
-
-export type ERPDriver = "postgres" | "mysql";
-
-export interface ERPConnectorItem {
-  id: string;
-  org_id?: string;
-  slug: string;
-  name?: string;
-  driver: ERPDriver;
-  allowed_tables: string[];
-  row_limit: number;
-  timeout_ms: number;
-  enabled: boolean;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface CreateERPConnectorRequest {
-  slug: string;
-  name?: string;
-  driver: ERPDriver;
-  dsn: string;
-  allowed_tables: string[];
-  row_limit?: number;
-  timeout_ms?: number;
-  enabled?: boolean;
-}
-
-export interface ERPQueryResponse {
-  columns: string[];
-  rows: Array<Array<unknown>>;
-  row_count: number;
-  duration_ms?: number;
-  truncated?: boolean;
-}
-
-export interface SqpkgImportResponse {
-  imported?: boolean;
-  safe?: boolean;
-  package_name?: string;
-  version?: string;
-  files_checked?: number;
-  files_imported?: number;
-  tables_imported?: number;
-  skills_imported?: number;
-  apps_imported?: number;
-  binary_files_blocked?: number;
-  findings?: SkillSecurityFinding[];
-  summary?: string;
-}
-
-// --- P2: Dev Studio L2 Online Build, L3 Blue/Green Deploy & Live Logs ---
-
-export interface BuildL2AppRequest {
-  version?: string;
-  entry_html: string;
-  script_js?: string;
-  styles_css?: string;
-  assets?: Record<string, string>;
-  notes?: string;
-}
-
-export interface L2BuildResult {
-  app_id: string;
-  slug: string;
-  version: string;
-  status?: string;
-  entry_url: string;
-  sha256: string;
-  size_bytes: number;
-  builder: "esbuild" | "builtin" | string;
-  files: string[];
-  built_at?: string;
-  warnings?: string[];
-  error?: string;
-}
-
-export interface DeployL3AppRequest {
-  version: string;
-  image?: string;
-  healthcheck_path?: string;
-  notes?: string;
-}
-
-export type L3Slot = "blue" | "green" | string;
-
-export interface L3DeployResult {
-  app_id: string;
-  slug?: string;
-  version: string;
-  active_version?: string;
-  previous_active_version?: string | null;
-  slot?: L3Slot;
-  status: string;
-  healthy?: boolean;
-  health_status?: string;
-  health_message?: string;
-  healthcheck_path?: string;
-  image?: string;
-  deployed_at?: string;
-  error?: string;
-}
-
-export interface DeployLogEntry {
-  seq: number;
-  app_id: string;
-  level: "info" | "warn" | "error" | "debug" | string;
-  stage?: string;
-  message: string;
-  timestamp: string;
 }

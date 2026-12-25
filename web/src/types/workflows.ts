@@ -40,28 +40,6 @@ export interface ImpactSummaryResponse {
   days?: number;
 }
 
-// --- M3: Sample Kits ---
-
-export interface SampleKitInfo {
-  kit?: string;
-  slug?: string;
-  id?: string;
-  name: string;
-  name_zh?: string;
-  description?: string;
-  description_zh?: string;
-  tables_count?: number;
-  files_count?: number;
-  approvals_count?: number;
-}
-
-export interface SampleInstallResponse {
-  installed: boolean;
-  tables_created: number;
-  files_created: number;
-  approvals_created: number;
-}
-
 // --- M4: Boss Dual Ledger, Ops Support Bundle & GDPR DSAR ---
 
 export interface DualLedgerSpaceCost {

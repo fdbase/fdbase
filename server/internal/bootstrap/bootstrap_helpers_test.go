@@ -18,7 +18,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -464,7 +463,6 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 	SetService(bag, CapRefineryService, kbRef)
 	SetService(bag, CapKBSearch, kbSearch)
 	SetService(bag, CapTablesStore, tblStore)
-	SetService(bag, CapDevLogHub, devstudio.NewLogHub(16))
 
 	st := &BuiltinBootstrapState{
 		Cfg:            cfg,

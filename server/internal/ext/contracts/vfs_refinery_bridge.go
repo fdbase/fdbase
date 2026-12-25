@@ -75,7 +75,7 @@ type RefineryTriggerResult struct {
 }
 
 // RefineryTrigger is a narrow Layer 2 callback interface provided by ext-refinery when mounted
-// so upstream HTTP adapters (e.g. api/kb upload complete, api/samples, channels inbound) can
+// so upstream HTTP adapters (e.g. api/kb upload complete, channels inbound) can
 // trigger optional synchronous refinement without importing internal/modules/refinery.
 // When ext-refinery is disabled or unmounted, callers see a nil trigger and operate cleanly with zero errors.
 type RefineryTrigger interface {

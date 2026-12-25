@@ -25,15 +25,12 @@ import {
 export interface PluginCatalogCardProps {
   item: ExtensionCatalogItem;
   canManage: boolean;
-  selectedSpaceSlug: string;
   builtinModule?: BuiltinModuleItem;
   togglingBuiltinSlug?: string | null;
-  installingPackSlug: string | null;
   installingPluginSlug: string | null;
   uninstallingPluginSlug: string | null;
   onInspect: (item: ExtensionCatalogItem) => void;
   onConfigureChannel: (item: ExtensionCatalogItem) => void;
-  onInstallPack: (item: ExtensionCatalogItem) => void;
   onInstallRegistryPlugin: (item: ExtensionCatalogItem) => void;
   onRequestUninstallPlugin: (item: ExtensionCatalogItem) => void;
   onToggleBuiltinModule?: (mod: BuiltinModuleItem, nextEnabled: boolean) => void;
@@ -43,15 +40,12 @@ export interface PluginCatalogCardProps {
 export function PluginCatalogCard({
   item,
   canManage,
-  selectedSpaceSlug,
   builtinModule,
   togglingBuiltinSlug,
-  installingPackSlug,
   installingPluginSlug,
   uninstallingPluginSlug,
   onInspect,
   onConfigureChannel,
-  onInstallPack,
   onInstallRegistryPlugin,
   onRequestUninstallPlugin,
   onToggleBuiltinModule,
@@ -77,7 +71,7 @@ export function PluginCatalogCard({
             : resolvedStatus.kind === "degraded"
               ? t("ext.center.statusDegraded")
               : resolvedStatus.kind === "pack"
-                ? "SQPKG"
+                ? "Template"
                 : resolvedStatus.kind === "theme"
                   ? t("ext.center.themeBadge")
                   : resolvedStatus.kind === "enabled"
@@ -174,20 +168,6 @@ export function PluginCatalogCard({
           {item.category === "channel" && (
             <ToneButton variant="secondary" size="xs" onClick={() => onConfigureChannel(item)}>
               {t("ext.center.configureChannelBtn")}
-            </ToneButton>
-          )}
-
-          {item.category === "pack" && (
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              loading={installingPackSlug === item.slug}
-              disabled={!selectedSpaceSlug || Boolean(installingPackSlug)}
-              onClick={() => onInstallPack(item)}
-            >
-              {installingPackSlug === item.slug
-                ? t("ext.center.installingPack")
-                : t("ext.center.installPackBtn")}
             </ToneButton>
           )}
 

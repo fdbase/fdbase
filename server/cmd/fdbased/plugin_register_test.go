@@ -113,13 +113,13 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 		t.Fatalf("unexpected workspace modules: %+v", wsMods)
 	}
 
-	// enterprise (legacy compat) -> all 12 retained builtin L3 modules (5 office/cloud-drive modules excised to workspace-suite; mod-meetings retained in Stage 3A for ADR-0011)
+	// enterprise (legacy compat) -> all 11 retained builtin L3 modules (5 office/cloud-drive modules excised to workspace-suite + samples retired; mod-meetings retained in Stage 3A for ADR-0011)
 	entMods, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
 		t.Fatalf("enterprise profile: %v", err)
 	}
-	if len(entMods) != 12 {
-		t.Fatalf("enterprise profile expected 12 retained modules, got %d (%+v)", len(entMods), entMods)
+	if len(entMods) != 11 {
+		t.Fatalf("enterprise profile expected 11 retained modules, got %d (%+v)", len(entMods), entMods)
 	}
 
 	// patch file overlay: minimal + enable ext-git
@@ -149,7 +149,7 @@ func TestCordisContainer_RegistersAndDisposesRetainedModules(t *testing.T) {
 	} else {
 		t.Fatalf("gitkb.NewModule: %v", err)
 	}
-	if d, err := devstudio.NewModule(devstudio.ServiceConfig{ArtifactsDir: t.TempDir()}); err == nil {
+	if d, err := devstudio.NewModule(devstudio.ServiceConfig{}); err == nil {
 		mods = append(mods, d)
 	} else {
 		t.Fatalf("devstudio.NewModule: %v", err)

@@ -36,6 +36,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -140,12 +141,12 @@ func sliceWorkflows() BuiltinSlice {
 				slog.Warn("workflows mcp publisher initial sync failed", "error", err)
 			}
 			s.Defer(func(context.Context) error { mcpPub.Close(); return nil })
-			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, NodeCatalog: wfExecutor.ToolBridge(), MCPPublisher: mcpPub}
-			extruntime.Inject(s, CapDevStudioService, func(child *extruntime.Scope, ds *devstudio.Service) error {
-				wfHandler.SetDevStudio(ds)
-				child.Defer(func(context.Context) error { wfHandler.SetDevStudio(nil); return nil })
-				return nil
+			whSvc := platformwebhooks.NewService(platformwebhooks.Config{
+				Pool:                 st.DBMgr.Pooled(),
+				Vault:                st.Vault,
+				AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
 			})
+			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, Vault: st.Vault, Webhooks: whSvc, NodeCatalog: wfExecutor.ToolBridge(), MCPPublisher: mcpPub}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(wfHandler))
 			return nil
 		},
@@ -383,19 +384,11 @@ func sliceDevStudio() BuiltinSlice {
 		Manifest:         devstudio.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apidevstudio.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			logHub := resolveService(st, CapDevLogHub)
-			if logHub == nil {
-				logHub = devstudio.NewLogHub(devstudio.DefaultLogHubCapacity)
-				extruntime.Provide(s, CapDevLogHub, logHub)
-			}
 			mod, err := devstudio.NewModule(devstudio.ServiceConfig{
-				Pool:         st.DBMgr.Pooled(),
-				DirectPool:   st.DBMgr.Direct(),
-				Vault:        st.Vault,
-				EventBus:     st.EventBus,
-				ArtifactsDir: st.Cfg.EffectiveAppsDir(),
-				LogHub:       logHub,
-				Compute:      st.ComputeSvc,
+				Pool:       st.DBMgr.Pooled(),
+				DirectPool: st.DBMgr.Direct(),
+				Vault:      st.Vault,
+				EventBus:   st.EventBus,
 			})
 			if err != nil {
 				return err
@@ -405,9 +398,13 @@ func sliceDevStudio() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
+			whSvc := platformwebhooks.NewService(platformwebhooks.Config{
+				Pool:                 st.DBMgr.Pooled(),
+				Vault:                st.Vault,
+				AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
+			})
 			extruntime.Provide(s, CapDevStudioService, svc)
 			extruntime.Provide(s, extruntime.CapSkillCatalogReader, apibridge.NewSkillCatalog(svc))
-			extruntime.Provide(s, CapDevStudioComputeSource, svc.Compute)
 			extruntime.Provide(s, CapExtDevStudioLister, buildExtDevStudioLister(svc))
 			s.RegisterSearchProvider(&providers.DevStudioSearchProvider{DevStudio: svc}, extruntime.WithSearchKinds("apps", "skills", "mcp_servers"), extruntime.WithSearchPriority(55))
 			s.RegisterResolver([]string{"devstudio", "apps"}, &providers.DevStudioResolver{Store: st.Store, DevStudio: svc})
@@ -417,19 +414,11 @@ func sliceDevStudio() BuiltinSlice {
 				})
 			}
 			devHandler := &apidevstudio.Handler{
-				PublicURL:      st.Cfg.PublicURL,
-				TrustedProxies: st.Cfg.TrustedProxies,
-				Auth:           st.AuthSvc,
-				Store:          st.Store,
-				DevStudio:      svc,
-				Tables:         apibridge.NewTables(resolveService(st, CapTablesStore)),
-				KBVFS:          apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
+				Auth:      st.AuthSvc,
+				Store:     st.Store,
+				DevStudio: svc,
+				Webhooks:  whSvc,
 			}
-			extruntime.Inject(s, CapWorkflowsService, func(child *extruntime.Scope, wf *workflows.Service) error {
-				devHandler.SetWorkflows(apibridge.NewWorkflowExport(wf))
-				child.Defer(func(context.Context) error { devHandler.SetWorkflows(nil); return nil })
-				return nil
-			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(devHandler))
 			return nil
 		},

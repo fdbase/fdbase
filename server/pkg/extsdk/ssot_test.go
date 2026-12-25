@@ -63,9 +63,9 @@ func TestStandard12UISlotsSSOTAndManifestV2Rejection(t *testing.T) {
 		}
 	}
 
-	// ResolveUISlot backward compatibility for sidebar.nav in non-strict mode only.
-	if canonical, ok := extsdk.ResolveUISlot("sidebar.nav", false); !ok || canonical != extsdk.UISlotNavWorkspace {
-		t.Fatalf("ResolveUISlot(sidebar.nav, false) = (%q, %v), want (%q, true)", canonical, ok, extsdk.UISlotNavWorkspace)
+	// ResolveUISlot rejects retired legacy alias "sidebar.nav" in both modes.
+	if _, ok := extsdk.ResolveUISlot("sidebar.nav", false); ok {
+		t.Fatal("ResolveUISlot(sidebar.nav, false) must return false")
 	}
 	if _, ok := extsdk.ResolveUISlot("sidebar.nav", true); ok {
 		t.Fatal("ResolveUISlot(sidebar.nav, true) must return false")

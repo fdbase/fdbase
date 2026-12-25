@@ -10,18 +10,17 @@ export type StudioTab =
   | "plugins"
   | "apps"
   | "skills_mcp"
-  | "erp_compute"
-  | "sqpkg";
+  | "erp_compute";
 
 export type StudioScope = "extensions" | "developer";
 
-export type StudioSlice = "apps" | "skills" | "mcp" | "erp" | "nodes";
+export type StudioSlice = "apps" | "skills" | "mcp" | "nodes";
 
 export const TAB_REQUIRED_SLICES: Partial<Record<StudioTab, ReadonlyArray<StudioSlice>>> = {
   apps: ["apps"],
   skills_mcp: ["skills", "mcp"],
   playground: ["mcp"],
-  erp_compute: ["erp", "nodes"],
+  erp_compute: ["nodes"],
 };
 
 export const EXTENSIONS_TABS: ReadonlyArray<StudioTab> = ["plugins", "skills_mcp"];
@@ -32,7 +31,6 @@ export const DEVELOPER_TABS: ReadonlyArray<StudioTab> = [
   "playground",
   "webhooks",
   "erp_compute",
-  "sqpkg",
 ];
 
 export const STUDIO_TAB_ORDER: ReadonlyArray<StudioTab> = [...EXTENSIONS_TABS, ...DEVELOPER_TABS];

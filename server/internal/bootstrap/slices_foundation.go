@@ -16,7 +16,6 @@ import (
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
-	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
@@ -32,7 +31,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
-	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -312,27 +310,6 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 		return nil
 	}
 	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
-}
-func sliceSamples() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             samples.ModuleSlug,
-		Manifest:         samples.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apisamples.Handler{} },
-		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			samplesHandler := &apisamples.Handler{
-				Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc,
-				Tables: apibridge.NewTables(resolveService(st, CapTablesStore)), KBVFS: apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
-			}
-			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
-				samplesHandler.SetKBRefinery(trig)
-				child.Defer(func(context.Context) error { samplesHandler.SetKBRefinery(nil); return nil })
-				return nil
-			})
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(samplesHandler))
-			s.MountRoute("/api/v1/ext/routes/"+samples.ModuleSlug, PluginStatusHandler(samples.ModuleSlug))
-			return nil
-		},
-	}
 }
 
 func buildStagedBatchLister(tblStore *tables.Store) apiapprovals.StagedBatchLister {

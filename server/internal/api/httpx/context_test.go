@@ -521,7 +521,7 @@ func TestUIManifestHelpersAndAuthenticateOptional_PG17(t *testing.T) {
 		slots: []extsdk.UISlotContribution{
 			{
 				ID:    "slot-zh",
-				Slot:  "sidebar.nav",
+				Slot:  extsdk.UISlotNavWorkspace,
 				Title: map[string]string{"zh-CN": "中文导航"},
 				Props: map[string]any{"nav_key": "zh", "capability": "fts", "render_tier": "l1_native"},
 			},

@@ -750,12 +750,6 @@ type registryIndexPayload struct {
 	Templates []registryIndexEntry `json:"templates"`
 	Themes    []registryIndexEntry `json:"themes"`
 	Presets   []rawRegistryPreset  `json:"presets"`
-	// Legacy top-level arrays:
-	Items      []registryIndexEntry `json:"items"`
-	Extensions []registryIndexEntry `json:"extensions"`
-	Channels   []registryIndexEntry `json:"channels"`
-	Packs      []registryIndexEntry `json:"packs"`
-	Sidecars   []registryIndexEntry `json:"sidecars"`
 }
 
 type registryIndexEntry struct {
@@ -1045,19 +1039,12 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 		}
 	}
 
-	// Official fdbase.registry.index/v1 sections (primary).
+	// Official fdbase.registry.index/v1 sections.
 	appendEntries(payload.Plugins, "plugin", "")
 	appendEntries(payload.Templates, "template", "pack")
 	appendEntries(payload.Themes, "theme", "theme")
 
-	// Legacy registry sections (backwards compatible).
-	appendEntries(payload.Items, "", "")
-	appendEntries(payload.Extensions, "", "")
-	appendEntries(payload.Channels, "plugin", "channel")
-	appendEntries(payload.Packs, "template", "pack")
-	appendEntries(payload.Sidecars, "plugin", "sidecar")
-
-	// Declarative ADR-0014 Presets section (optional for legacy index compatibility).
+	// Declarative ADR-0014 Presets section.
 	cat.presets = parseRegistryPresets(payload.Presets)
 	return cat, nil
 }

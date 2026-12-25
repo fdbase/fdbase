@@ -563,8 +563,6 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		{"eliminated Wave 3 edge (meetings -> modules/projects)", "internal/api/meetings", modulePrefix + "internal/modules/projects"},
 		{"eliminated Wave 3 edge (meetings -> modules/tables)", "internal/api/meetings", modulePrefix + "internal/modules/tables"},
 		{"eliminated Wave 3 edge (projects -> modules/kb)", "internal/api/projects", modulePrefix + "internal/modules/kb"},
-		{"eliminated Wave 3 edge (samples -> modules/kb)", "internal/api/samples", modulePrefix + "internal/modules/kb"},
-		{"eliminated Wave 3 edge (samples -> modules/tables)", "internal/api/samples", modulePrefix + "internal/modules/tables"},
 		{"eliminated Wave 3 edge (tables -> modules/kb)", "internal/api/tables", modulePrefix + "internal/modules/kb"},
 	}
 	for _, tc := range forbiddenNewEdges {
@@ -657,7 +655,7 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: api/httpx imports modules", "internal/api/httpx", modulePrefix + "internal/modules/tables"},
 		{"Rule 8: api/httpx subpackage imports modules", "internal/api/httpx/sub", modulePrefix + "internal/modules/kb"},
 		{"Rule 8: api/auth imports modules", "internal/api/auth", modulePrefix + "internal/modules/kb"},
-		{"Rule 8: api/approvals imports modules", "internal/api/approvals", modulePrefix + "internal/modules/samples"},
+		{"Rule 8: api/approvals imports modules", "internal/api/approvals", modulePrefix + "internal/modules/tables"},
 		{"Rule 8: api/ops imports compose", "internal/api/ops", modulePrefix + "internal/compose"},
 		{"Rule 8: api/ops imports modules", "internal/api/ops", modulePrefix + "internal/modules/conversations"},
 		{"Rule 8: api/agent imports modules", "internal/api/agent", modulePrefix + "internal/modules/conversations"},

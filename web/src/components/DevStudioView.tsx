@@ -30,13 +30,11 @@ import type {
   ComputeNodeItem,
   DevAppItem,
   DevAppKind,
-  ERPConnectorItem,
   MCPServerItem,
   SkillItem,
   SpaceSummary,
 } from "@/types";
 
-import type { WorkbenchMode } from "./DevStudioL2L3Drawer";
 import { DevStudioAppDialogs } from "./dev-studio/DevStudioAppDialogs";
 import { DevStudioAppsSection } from "./dev-studio/DevStudioAppsSection";
 import {
@@ -53,9 +51,6 @@ import type { ToneBlocksDocument } from "./dev-studio/L1BlockComposer";
 const LazyPluginCenterTab = lazy(() =>
   import("./dev-studio/PluginCenterTab").then((mod) => ({ default: mod.PluginCenterTab })),
 );
-const LazyDevStudioL2L3Drawer = lazy(() =>
-  import("./DevStudioL2L3Drawer").then((mod) => ({ default: mod.DevStudioL2L3Drawer })),
-);
 const LazyApiKeysTab = lazy(() =>
   import("./dev-studio/ApiKeysTab").then((mod) => ({ default: mod.ApiKeysTab })),
 );
@@ -70,9 +65,6 @@ const LazySkillsMcpTab = lazy(() =>
 );
 const LazyErpComputeTab = lazy(() =>
   import("./dev-studio/ErpComputeTab").then((mod) => ({ default: mod.ErpComputeTab })),
-);
-const LazySqpkgTab = lazy(() =>
-  import("./dev-studio/SqpkgTab").then((mod) => ({ default: mod.SqpkgTab })),
 );
 
 export interface DevStudioViewProps {
@@ -126,9 +118,7 @@ export function DevStudioView({
     },
     [activeScope, handleTabChange],
   );
-  const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [drawerSyncTick, setDrawerSyncTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ summary: string; technicalDetail?: string } | null>(
     null,
@@ -142,7 +132,6 @@ export function DevStudioView({
   const [apps, setApps] = useState<DevAppItem[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [mcpServers, setMcpServers] = useState<MCPServerItem[]>([]);
-  const [erpConnectors, setErpConnectors] = useState<ERPConnectorItem[]>([]);
   const [computeNodes, setComputeNodes] = useState<ComputeNodeItem[]>([]);
   const [deleteAppTarget, setDeleteAppTarget] = useState<DevAppItem | null>(null);
   const [deletingApp, setDeletingApp] = useState(false);
@@ -173,22 +162,7 @@ export function DevStudioView({
   const [publishError, setPublishError] = useState<string | null>(null);
   const [rollbackTarget, setRollbackTarget] = useState<DevAppItem | null>(null);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
-  const [workbenchTarget, setWorkbenchTarget] = useState<DevAppItem | null>(null);
-  const [workbenchMode, setWorkbenchMode] = useState<WorkbenchMode>("l2");
   const [editingL1App, setEditingL1App] = useState<DevAppItem | null>(null);
-
-  const matchedInitialApp = useMemo(() => {
-    if (!initialTargetId || dismissedTargetId === initialTargetId) return null;
-    return apps.find((a) => a.id === initialTargetId || a.slug === initialTargetId) ?? null;
-  }, [apps, dismissedTargetId, initialTargetId]);
-
-  const effectiveWorkbenchTarget = workbenchTarget ?? matchedInitialApp;
-  const effectiveWorkbenchMode: WorkbenchMode = workbenchTarget
-    ? workbenchMode
-    : matchedInitialApp &&
-        (matchedInitialApp.kind === "container" || matchedInitialApp.kind === "container_fullstack")
-      ? "l3"
-      : "l2";
 
   const triggerReload = useCallback(() => {
     setLoadError(null);
@@ -220,10 +194,6 @@ export function DevStudioView({
       mcp: async () => {
         const val = await api.listMCPServers();
         if (active) setMcpServers(val);
-      },
-      erp: async () => {
-        const val = await api.listERPConnectors();
-        if (active) setErpConnectors(val);
       },
       nodes: async () => {
         const val = await api.listComputeNodes();
@@ -279,8 +249,7 @@ export function DevStudioView({
             { value: "access", label: t("devStudio.tab.apiKeys") },
             { value: "playground", label: t("devStudio.tab.playground") },
             { value: "webhooks", label: "Webhooks" },
-            { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
-            { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
+            { value: "erp_compute", label: t("devStudio.compute.title") },
           ],
     [activeScope, t],
   );
@@ -457,9 +426,7 @@ export function DevStudioView({
         target_version: app.previous_version || undefined,
       });
       setApps((prev) => prev.map((a) => (a.id === app.id ? { ...a, ...updated } : a)));
-      setWorkbenchTarget((prev) => (prev && prev.id === app.id ? { ...prev, ...updated } : prev));
       setEditingL1App((prev) => (prev && prev.id === app.id ? { ...prev, ...updated } : prev));
-      setDrawerSyncTick((tick) => tick + 1);
       setRollbackTarget(null);
       toneToast.success(
         t("devStudio.apps.rolledBackToast", {
@@ -611,7 +578,6 @@ export function DevStudioView({
               onSelectSpace={onSelectSpace}
               refreshTick={refreshTick}
               onOpenSkillsMcp={() => handleTabChange("skills_mcp")}
-              onOpenSqpkg={() => handleTabChange("sqpkg")}
               onWorkspaceChanged={onWorkspaceChanged}
             />
           </Suspense>
@@ -624,12 +590,6 @@ export function DevStudioView({
             editingL1App={editingL1App}
             onOpenNewApp={openNewAppDialog}
             onEditL1App={setEditingL1App}
-            onOpenWorkbench={(app) => {
-              setWorkbenchMode(
-                app.kind === "container" || app.kind === "container_fullstack" ? "l3" : "l2",
-              );
-              setWorkbenchTarget(app);
-            }}
             onOpenPublish={(app, version, manifestDraft) => {
               setPublishError(null);
               setPublishTarget(app);
@@ -660,47 +620,10 @@ export function DevStudioView({
 
         {tab === "erp_compute" && (
           <Suspense fallback={tabFallback}>
-            <LazyErpComputeTab
-              erpConnectors={erpConnectors}
-              computeNodes={computeNodes}
-              onErpConnectorsChange={setErpConnectors}
-            />
-          </Suspense>
-        )}
-
-        {tab === "sqpkg" && (
-          <Suspense fallback={tabFallback}>
-            <LazySqpkgTab
-              spaces={spaces}
-              selectedSpaceSlug={selectedSpaceSlug}
-              onSelectSpace={onSelectSpace}
-              onImported={triggerReload}
-              onWorkspaceChanged={onWorkspaceChanged}
-            />
+            <LazyErpComputeTab computeNodes={computeNodes} />
           </Suspense>
         )}
       </ToneTransitionPanel>
-
-      {/* Lazy L2/L3 Workbench Drawer */}
-      {effectiveWorkbenchTarget && (
-        <Suspense fallback={null}>
-          <LazyDevStudioL2L3Drawer
-            app={effectiveWorkbenchTarget}
-            initialMode={effectiveWorkbenchMode}
-            externalSyncTick={drawerSyncTick}
-            onClose={() => {
-              setWorkbenchTarget(null);
-              if (initialTargetId) setDismissedTargetId(initialTargetId);
-            }}
-            onAppMutated={(appId, patch) => {
-              setApps((prev) => prev.map((a) => (a.id === appId ? { ...a, ...patch } : a)));
-              setWorkbenchTarget((prev) =>
-                prev && prev.id === appId ? { ...prev, ...patch } : prev,
-              );
-            }}
-          />
-        </Suspense>
-      )}
 
       <DevStudioAppDialogs
         appDialogOpen={appDialogOpen}

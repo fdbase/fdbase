@@ -128,9 +128,8 @@ func TestPlatformGovOpsE2E(t *testing.T) {
 	collabSvc := collab.NewService(pool, bus)
 	tblStore := tables.NewStore(pool, tables.WithEventBus(bus))
 	devStudioSvc, err := devstudio.NewService(devstudio.ServiceConfig{
-		Pool:         pool,
-		EventBus:     bus,
-		ArtifactsDir: dir,
+		Pool:     pool,
+		EventBus: bus,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewService: %v", err)

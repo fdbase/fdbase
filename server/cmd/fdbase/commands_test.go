@@ -1,17 +1,13 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -167,9 +163,6 @@ func TestAllM8CommandsMockHTTP(t *testing.T) {
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/apps/app_1/rollback":
 			_, _ = w.Write([]byte(`{"id":"app_1","slug":"quote-portal","kind":"l2_microapp","active_release_version":"v1.0.0","previous_version":"v2.0.0","enabled":true}`))
-
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/erp-connectors/erp_1/query":
-			_, _ = w.Write([]byte(`{"connector_id":"erp_1","columns":["id","customer","amount"],"rows":[{"id":101,"customer":"Acme","amount":4500}],"row_count":1,"row_limit":100,"referenced_tables":["orders"],"executed_sql":"SELECT id, customer, amount FROM orders","duration_ms":14}`))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/compute-nodes":
 			_, _ = w.Write([]byte(`{"items":[{"id":"nd_1","slug":"gpu-worker-01","name":"GPU Worker 01","kind":"gpu","runtime_driver":"docker","max_slots":8,"active_slots":2,"status":"online","endpoint_url":"http://10.0.1.9:9000"}]}`))
@@ -327,16 +320,6 @@ func TestAllM8CommandsMockHTTP(t *testing.T) {
 		t.Fatalf("app rollback without --version failed: code=%d body=%s err=%s", code, string(lastReqBody), errOut)
 	}
 
-	// 10. erp query (table + json)
-	code, out, errOut = runCLI("erp", "query", "erp_1", "--sql", "SELECT id, customer, amount FROM orders", "--table")
-	if code != ExitOK || !strings.Contains(out, "Acme") || !strings.Contains(out, "4500") || !strings.Contains(out, "(1 rows, 14ms)") {
-		t.Fatalf("erp query --table failed: code=%d out=%s err=%s", code, out, errOut)
-	}
-	code, out, _ = runCLI("erp", "query", "erp_1", "--sql", "SELECT id FROM orders")
-	if code != ExitOK || !json.Valid([]byte(out)) || !strings.Contains(out, `"connector_id": "erp_1"`) {
-		t.Fatalf("erp query default json failed: code=%d out=%s", code, out)
-	}
-
 	// 12. node list (default json + --table)
 	code, out, errOut = runCLI("node", "list")
 	if code != ExitOK || !json.Valid([]byte(out)) || !strings.Contains(out, `"runtime_driver": "docker"`) {
@@ -348,19 +331,10 @@ func TestAllM8CommandsMockHTTP(t *testing.T) {
 	}
 }
 
-func TestERPQueryAndErrorExitCodes(t *testing.T) {
+func TestCommandErrorExitCodes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/erp-connectors/erp_bad_sql/query":
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"only read-only SELECT queries are permitted"}`))
-		case "/api/v1/erp-connectors/erp_denied/query":
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"table salaries is not in allowed_tables whitelist"}`))
-		case "/api/v1/erp-connectors/erp_missing/query":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"connector not found"}`))
 		case "/api/v1/workflows/wf_hitl/trigger":
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"approval_id":"apv_wf_99","status":"waiting_approval"}`))
@@ -397,14 +371,10 @@ func TestERPQueryAndErrorExitCodes(t *testing.T) {
 		args []string
 		want int
 	}{
-		{"erp 400 unsafe SQL", []string{"erp", "query", "erp_bad_sql", "--sql", "DROP TABLE orders"}, ExitBadArgs},
-		{"erp 403 table forbidden", []string{"erp", "query", "erp_denied", "--sql", "SELECT * FROM salaries"}, ExitForbidden},
-		{"erp 404 connector not found", []string{"erp", "query", "erp_missing", "--sql", "SELECT 1"}, ExitNotFound},
 		{"workflow 202 HITL pending", []string{"workflow", "trigger", "wf_hitl"}, ExitApprovalPending},
 		{"cluster 401 unauthorized", []string{"cluster", "status"}, ExitForbidden},
 		{"app publish 409 conflict", []string{"app", "publish", "app_conflict", "--version", "v1"}, ExitConflict},
 		{"node list 500 server error", []string{"node", "list"}, ExitServerError},
-		{"missing --sql", []string{"erp", "query", "erp_1"}, ExitBadArgs},
 		{"invalid --input JSON", []string{"workflow", "trigger", "wf_1", "--input", "{bad"}, ExitBadArgs},
 		{"invalid --payload JSON", []string{"app", "publish", "app_1", "--version", "v1", "--payload", "not-json"}, ExitBadArgs},
 		{"invalid --format", []string{"ext", "list", "--format", "xml"}, ExitBadArgs},
@@ -419,148 +389,6 @@ func TestERPQueryAndErrorExitCodes(t *testing.T) {
 				t.Fatalf("expected exit %d, got %d (stdout=%s stderr=%s)", tc.want, code, out, errOut)
 			}
 		})
-	}
-}
-
-func makeSampleSQPKGZip(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create("sqpkg.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = w.Write([]byte(`{"schemaVersion":"1.0","slug":"trade-kit","name":"Trade Kit","version":"1.0.0"}`))
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func TestSQPKGExportAndImport(t *testing.T) {
-	sampleZip := makeSampleSQPKGZip(t)
-	expectedSum := sha256.Sum256(sampleZip)
-	expectedHex := hex.EncodeToString(expectedSum[:])
-
-	var uploadedBytes []byte
-	var uploadedFilename string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/sales/sqpkg/export":
-			w.Header().Set("Content-Type", "application/zip")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(sampleZip)
-
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/missing/sqpkg/export":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"space not found"}`))
-
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/sales/sqpkg/import":
-			if err := r.ParseMultipartForm(10 << 20); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":"bad multipart"}`))
-				return
-			}
-			f, hdr, err := r.FormFile("file")
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":"missing file field"}`))
-				return
-			}
-			defer f.Close()
-			uploadedFilename = hdr.Filename
-			uploadedBytes, _ = io.ReadAll(f)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"imported":true,"safe":true,"package_name":"Trade Kit","slug":"trade-kit","version":"1.0.0","files_checked":1,"tables_imported":2,"skills_imported":1,"apps_imported":1}`))
-
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/unsafe/sqpkg/import":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"unsafe sqpkg: binary executable blocked"}`))
-
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	tmp := t.TempDir()
-	outZip := filepath.Join(tmp, "nested", "sales.sqpkg.zip")
-
-	runCLI := func(args ...string) (int, string, string) {
-		var out, errBuf bytes.Buffer
-		env := cliEnv{
-			getenv:     mapEnv(map[string]string{"FDBASE_URL": srv.URL, "FDBASE_TOKEN": "tok"}),
-			stdout:     &out,
-			stderr:     &errBuf,
-			httpClient: srv.Client(),
-			tmpDir:     tmp,
-		}
-		return run(context.Background(), args, env), out.String(), errBuf.String()
-	}
-
-	// 1. Export ZIP (--json)
-	code, out, errOut := runCLI("sqpkg", "export", "--space", "sales", "--out", outZip, "--json")
-	if code != ExitOK {
-		t.Fatalf("sqpkg export failed: code=%d out=%s err=%s", code, out, errOut)
-	}
-	var exportMeta struct {
-		Exported   bool   `json:"exported"`
-		Space      string `json:"space"`
-		OutputPath string `json:"output_path"`
-		Bytes      int    `json:"bytes"`
-		SHA256     string `json:"sha256"`
-	}
-	if err := json.Unmarshal([]byte(out), &exportMeta); err != nil {
-		t.Fatalf("invalid export JSON: %v raw=%s", err, out)
-	}
-	if !exportMeta.Exported || exportMeta.Bytes != len(sampleZip) || exportMeta.SHA256 != expectedHex {
-		t.Fatalf("unexpected export metadata: %+v", exportMeta)
-	}
-	gotDisk, err := os.ReadFile(outZip)
-	if err != nil || !bytes.Equal(gotDisk, sampleZip) {
-		t.Fatalf("exported zip file mismatch: err=%v len=%d want=%d", err, len(gotDisk), len(sampleZip))
-	}
-
-	// 2. Export error (404 -> exit 4) must NOT create file
-	badOut := filepath.Join(tmp, "should-not-exist.sqpkg.zip")
-	code, _, _ = runCLI("sqpkg", "export", "--space", "missing", "--out", badOut)
-	if code != ExitNotFound {
-		t.Fatalf("expected ExitNotFound (4), got %d", code)
-	}
-	if _, statErr := os.Stat(badOut); !os.IsNotExist(statErr) {
-		t.Fatalf("expected output file not to exist after failed export")
-	}
-
-	// 3. Import ZIP (default json + --table mode)
-	code, out, errOut = runCLI("sqpkg", "import", "--space", "sales", "--file", outZip)
-	if code != ExitOK {
-		t.Fatalf("sqpkg import failed: code=%d out=%s err=%s", code, out, errOut)
-	}
-	if !json.Valid([]byte(out)) || !strings.Contains(out, `"imported": true`) {
-		t.Fatalf("expected valid JSON output from sqpkg import, got: %s", out)
-	}
-	if uploadedFilename != "sales.sqpkg.zip" || !bytes.Equal(uploadedBytes, sampleZip) {
-		t.Fatalf("uploaded multipart mismatch: filename=%q len=%d want=%d", uploadedFilename, len(uploadedBytes), len(sampleZip))
-	}
-	code, out, errOut = runCLI("sqpkg", "import", "--space", "sales", "--file", outZip, "--table")
-	if code != ExitOK || !strings.Contains(out, "Trade Kit") || !strings.Contains(out, "PACKAGE") {
-		t.Fatalf("expected table output with Trade Kit, got code=%d out=%s err=%s", code, out, errOut)
-	}
-
-	// 4. Import blocked by security audit (400 -> ExitBadArgs)
-	code, out, _ = runCLI("sqpkg", "import", "--space", "unsafe", "--file", outZip)
-	if code != ExitBadArgs || !strings.Contains(out, "binary executable blocked") {
-		t.Fatalf("expected ExitBadArgs (2) on unsafe sqpkg, got code=%d out=%s", code, out)
-	}
-
-	// 5. Missing local file -> ExitBadArgs
-	code, _, _ = runCLI("sqpkg", "import", "--space", "sales", "--file", filepath.Join(tmp, "nope.sqpkg.zip"))
-	if code != ExitBadArgs {
-		t.Fatalf("expected ExitBadArgs for missing local file, got %d", code)
 	}
 }
 

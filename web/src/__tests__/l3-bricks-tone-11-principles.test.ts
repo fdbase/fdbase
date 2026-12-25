@@ -17,7 +17,6 @@ const OWNED_BRICK_ROOTS = [
   "components/MeetingsView.tsx",
   "components/DashboardView.tsx",
   "components/DevStudioView.tsx",
-  "components/DevStudioL2L3Drawer.tsx",
   "components/spaces",
   "components/kb",
   "components/tables",
@@ -272,9 +271,6 @@ describe("Web OS L3 Business Bricks — Tone UI v1.3 11-Principle Ratchet", () =
       "utf8",
     );
     assert.match(webhooks, /variant=\{endpoints\.length > 0 \? "primary" : "secondary"\}/);
-
-    const sqpkg = fs.readFileSync(path.join(SRC_DIR, "components/dev-studio/SqpkgTab.tsx"), "utf8");
-    assert.match(sqpkg, /variant=\{inspectPreview \? "secondary" : "primary"\}/);
 
     const wfCanvas = fs.readFileSync(
       path.join(SRC_DIR, "components/workflows/WorkflowCanvasEditor.tsx"),

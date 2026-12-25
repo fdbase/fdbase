@@ -33,7 +33,6 @@ import {
 export interface PluginCenterDialogsProps {
   inspectItem: ExtensionCatalogItem | null;
   onCloseInspect: () => void;
-  onOpenSqpkg: () => void;
 
   configTarget: ExtensionCatalogItem | null;
   onCloseConfig: () => void;
@@ -83,7 +82,6 @@ export interface PluginCenterDialogsProps {
 export function PluginCenterDialogs({
   inspectItem,
   onCloseInspect,
-  onOpenSqpkg,
   configTarget,
   onCloseConfig,
   configSlug,
@@ -142,16 +140,9 @@ export function PluginCenterDialogs({
         maxWidth="lg"
         locale={toneLocale}
         footer={
-          <>
-            {inspectItem?.category === "pack" && (
-              <ToneButton variant="secondary" size="sm" onClick={onOpenSqpkg}>
-                SQPKG
-              </ToneButton>
-            )}
-            <ToneButton variant="secondary" size="sm" onClick={onCloseInspect}>
-              {t("common.close")}
-            </ToneButton>
-          </>
+          <ToneButton variant="secondary" size="sm" onClick={onCloseInspect}>
+            {t("common.close")}
+          </ToneButton>
         }
       >
         {inspectItem && (

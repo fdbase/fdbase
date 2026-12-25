@@ -177,7 +177,6 @@ func TestGitKBHTTPHandlers_WhenModuleUnavailable(t *testing.T) {
 		{http.MethodGet, "/api/v1/git/repositories/" + fakeID + "/blob?path=README.md", nil},
 		{http.MethodGet, "/api/v1/git-repos/" + fakeID + "/blob?path=README.md", nil},
 		{http.MethodGet, "/api/v1/git/repositories/" + fakeID + "/tree", nil},
-		{http.MethodGet, "/api/v1/git-repos/" + fakeID + "/tree", nil},
 	}
 	for _, tc := range unavailCases {
 		resp, raw := tk.AuthRequest(t, tk.Owner, tc.method, tc.path, tc.body)
@@ -464,23 +463,23 @@ func TestGitKBHTTPHandlers_EndToEndCRUDACLAndAliases_PG17(t *testing.T) {
 		t.Fatalf("missing repo blob status=%d want 404", resp.StatusCode)
 	}
 
-	// --- 7. Tree browser (canonical & legacy alias + subdir + ACL + 400 traversal + 404) ---
-	for _, base := range []string{
-		"/api/v1/git/repositories/" + bound.ID + "/tree",
-		"/api/v1/git-repos/" + bound.ID + "/tree",
-	} {
-		resp, _ = tk.AuthRequest(t, noAccess, http.MethodGet, base, nil)
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("noAccess GET %s status=%d want 403", base, resp.StatusCode)
-		}
-		resp, raw = tk.AuthRequest(t, reader, http.MethodGet, base+"?ref=main", nil)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("reader GET %s status=%d body=%s", base, resp.StatusCode, raw)
-		}
-		var tree coregitkb.RepoTreeResult
-		if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Entries) != 2 || tree.Entries[0].Kind != "tree" || tree.Entries[0].Name != "pkg" {
-			t.Fatalf("unexpected root tree from %s: %s (err=%v)", base, raw, err)
-		}
+	// --- 7. Tree browser (canonical route + subdir + ACL + 400 traversal + 404; retired /git-repos/{id}/tree alias returns 404) ---
+	base := "/api/v1/git/repositories/" + bound.ID + "/tree"
+	resp, _ = tk.AuthRequest(t, noAccess, http.MethodGet, base, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("noAccess GET %s status=%d want 403", base, resp.StatusCode)
+	}
+	resp, raw = tk.AuthRequest(t, reader, http.MethodGet, base+"?ref=main", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reader GET %s status=%d body=%s", base, resp.StatusCode, raw)
+	}
+	var tree coregitkb.RepoTreeResult
+	if err := json.Unmarshal(raw, &tree); err != nil || len(tree.Entries) != 2 || tree.Entries[0].Kind != "tree" || tree.Entries[0].Name != "pkg" {
+		t.Fatalf("unexpected root tree from %s: %s (err=%v)", base, raw, err)
+	}
+	resp, _ = tk.AuthRequest(t, reader, http.MethodGet, "/api/v1/git-repos/"+bound.ID+"/tree?ref=main", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("retired legacy alias GET /api/v1/git-repos/{id}/tree status=%d want 404", resp.StatusCode)
 	}
 	resp, raw = tk.AuthRequest(t, reader, http.MethodGet, "/api/v1/git/repositories/"+bound.ID+"/tree?ref=main&path=pkg", nil)
 	if resp.StatusCode != http.StatusOK {

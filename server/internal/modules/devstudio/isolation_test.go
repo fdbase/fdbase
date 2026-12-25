@@ -14,8 +14,8 @@ func TestBuildAppProvisionPlanValidAndSecure(t *testing.T) {
 	if plan.NormalizedSlug != "omni_crm" {
 		t.Fatalf("NormalizedSlug = %q, want omni_crm", plan.NormalizedSlug)
 	}
-	if plan.RoleName != "fdbase_app_omni_crm" {
-		t.Fatalf("RoleName = %q, want fdbase_app_omni_crm", plan.RoleName)
+	if plan.RoleName != "role_app_omni_crm" {
+		t.Fatalf("RoleName = %q, want role_app_omni_crm", plan.RoleName)
 	}
 	if plan.SchemaName != "app_omni_crm" {
 		t.Fatalf("SchemaName = %q, want app_omni_crm", plan.SchemaName)
@@ -23,13 +23,13 @@ func TestBuildAppProvisionPlanValidAndSecure(t *testing.T) {
 
 	joined := strings.Join(plan.Statements, "\n")
 	requiredFragments := []string{
-		"CREATE ROLE fdbase_app_omni_crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 15",
-		"ALTER ROLE fdbase_app_omni_crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 15",
+		"CREATE ROLE role_app_omni_crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 15",
+		"ALTER ROLE role_app_omni_crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 15",
 		"PASSWORD 'Sup3r$ecret!Pass''2026'",
-		"CREATE SCHEMA IF NOT EXISTS app_omni_crm AUTHORIZATION fdbase_app_omni_crm;",
-		"REVOKE ALL ON SCHEMA public FROM fdbase_app_omni_crm;",
-		"ALTER ROLE fdbase_app_omni_crm SET search_path = app_omni_crm;",
-		"ALTER ROLE fdbase_app_omni_crm SET statement_timeout = '30s';",
+		"CREATE SCHEMA IF NOT EXISTS app_omni_crm AUTHORIZATION role_app_omni_crm;",
+		"REVOKE ALL ON SCHEMA public FROM role_app_omni_crm;",
+		"ALTER ROLE role_app_omni_crm SET search_path = app_omni_crm;",
+		"ALTER ROLE role_app_omni_crm SET statement_timeout = '30s';",
 	}
 	for _, frag := range requiredFragments {
 		if !strings.Contains(joined, frag) {
@@ -48,7 +48,7 @@ func TestBuildAppProvisionPlanValidAndSecure(t *testing.T) {
 }
 
 func TestBuildAppProvisionPlanDollarQuoteBreakoutDefense(t *testing.T) {
-	trickyPwd := "abc$fdbase_iso_0$; GRANT SUPERUSER TO fdbase_app_crm; --"
+	trickyPwd := "abc$fdbase_iso_0$; GRANT SUPERUSER TO role_app_crm; --"
 	plan, err := BuildAppProvisionPlan("crm", trickyPwd, 10, 15)
 	if err != nil {
 		t.Fatalf("BuildAppProvisionPlan failed: %v", err)
@@ -115,7 +115,7 @@ func TestBuildAppDisableRoleSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildAppDisableRoleSQL failed: %v", err)
 	}
-	if !strings.Contains(sql, "ALTER ROLE fdbase_app_git_kb WITH NOLOGIN CONNECTION LIMIT 0") {
+	if !strings.Contains(sql, "ALTER ROLE role_app_git_kb WITH NOLOGIN CONNECTION LIMIT 0") {
 		t.Fatalf("unexpected disable role SQL: %s", sql)
 	}
 	if _, err := BuildAppDisableRoleSQL("bad;sql"); err == nil {

@@ -64,16 +64,13 @@ export interface PluginCenterTabProps {
   onSelectSpace: (slug: string) => void;
   refreshTick: number;
   onOpenSkillsMcp: () => void;
-  onOpenSqpkg: () => void;
   onWorkspaceChanged?: () => void;
   initialSection?: PluginCenterSection;
 }
 
 export function PluginCenterTab({
-  selectedSpaceSlug,
   refreshTick,
   onOpenSkillsMcp,
-  onOpenSqpkg,
   onWorkspaceChanged,
   initialSection = "all",
 }: PluginCenterTabProps) {
@@ -106,12 +103,10 @@ export function PluginCenterTab({
   const [savingConfig, setSavingConfig] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // Pack & Registry plugin installation / uninstallation state
-  const [installingPackSlug, setInstallingPackSlug] = useState<string | null>(null);
+  // Registry plugin installation / uninstallation state
   const [installingPluginSlug, setInstallingPluginSlug] = useState<string | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<ExtensionCatalogItem | null>(null);
   const [uninstallingPluginSlug, setUninstallingPluginSlug] = useState<string | null>(null);
-
   // Manifest validator & scaffold dialogs
   const [validateOpen, setValidateOpen] = useState(false);
   const [scaffoldOpen, setScaffoldOpen] = useState(false);
@@ -369,29 +364,6 @@ export function PluginCenterTab({
       setConfigError(formatHumanError(err, t).message);
     } finally {
       setSavingConfig(false);
-    }
-  }
-
-  async function handleInstallPack(item: ExtensionCatalogItem) {
-    const kitSlug =
-      (typeof item.install_kit_slug === "string" && item.install_kit_slug) || item.slug;
-    if (!selectedSpaceSlug || installingPackSlug) return;
-    setInstallingPackSlug(item.slug);
-    try {
-      await api.installSampleKit(selectedSpaceSlug, kitSlug);
-      await refreshShellUIManifest();
-      toneToast.success(
-        t("ext.center.packInstalledToast", {
-          name: localizedTitle(item, toneLocale),
-          space: selectedSpaceSlug,
-        }),
-      );
-      reloadCatalog();
-      onWorkspaceChanged?.();
-    } catch (err) {
-      toneToast.error(formatHumanError(err, t).message);
-    } finally {
-      setInstallingPackSlug(null);
     }
   }
 
@@ -678,15 +650,12 @@ export function PluginCenterTab({
                     <PluginCatalogCard
                       item={item}
                       canManage={canManage}
-                      selectedSpaceSlug={selectedSpaceSlug}
                       builtinModule={builtinModules.find((m) => m.slug === item.slug)}
                       togglingBuiltinSlug={togglingBuiltinSlug}
-                      installingPackSlug={installingPackSlug}
                       installingPluginSlug={installingPluginSlug}
                       uninstallingPluginSlug={uninstallingPluginSlug}
                       onInspect={setInspectItem}
                       onConfigureChannel={openChannelConfigDialog}
-                      onInstallPack={(it) => void handleInstallPack(it)}
                       onInstallRegistryPlugin={(it) => void handleInstallRegistryPlugin(it)}
                       onRequestUninstallPlugin={setUninstallTarget}
                       onToggleBuiltinModule={(mod, next) =>
@@ -726,7 +695,6 @@ export function PluginCenterTab({
       <PluginCenterDialogs
         inspectItem={inspectItem}
         onCloseInspect={() => setInspectItem(null)}
-        onOpenSqpkg={onOpenSqpkg}
         configTarget={configTarget}
         onCloseConfig={() => setConfigTarget(null)}
         configSlug={configSlug}

@@ -5,7 +5,6 @@ import {
   Download,
   GitCompareArrows,
   MoreHorizontal,
-  PackagePlus,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,12 +30,7 @@ import { apiData } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary, TableSummary } from "@/types";
 
-import {
-  DEFAULT_SAMPLE_KIT,
-  formatSampleKitLabel,
-  triggerUrlDownload,
-  type CommittedBatchInfo,
-} from "./table-diff-utils";
+import { triggerUrlDownload, type CommittedBatchInfo } from "./table-diff-utils";
 import { TablesStatusBanners } from "./TablesStatusBanners";
 import type { TableAiDiffBatchesSlice } from "./useTableAiDiffBatches";
 import type { PendingApprovalNotice } from "./useTableRecordsAndBatches";
@@ -235,31 +229,6 @@ export function TablesTopHeaderAndBanners({
                   `${tableDetail?.slug || "table"}.xlsx`,
                 ),
             },
-            ...(sv.samples.length > 0
-              ? [
-                  { type: "separator" as const },
-                  {
-                    type: "submenu" as const,
-                    id: "sample-kits",
-                    label: t("tables.ext.sampleKits"),
-                    icon: (
-                      <PackagePlus
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    ),
-                    children: sv.samples.map((kit) => {
-                      const kid = kit.kit || kit.slug || kit.id || DEFAULT_SAMPLE_KIT;
-                      return {
-                        id: `sample-${kid}`,
-                        label: kit.name || kid,
-                        onSelect: () => void sv.handleInstallSampleKit(kid),
-                      };
-                    }),
-                  },
-                ]
-              : []),
             { type: "separator" },
             {
               id: "delete-table",
@@ -422,40 +391,7 @@ export function TablesTopHeaderAndBanners({
             description={t("tables.emptyDesc")}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2.5">
-                {(sv.samples.length > 0
-                  ? sv.samples
-                  : [{ id: DEFAULT_SAMPLE_KIT, name: t("tables.installSample") }]
-                ).map((kit, idx) => {
-                  const kid = kit.kit || kit.slug || kit.id || DEFAULT_SAMPLE_KIT;
-                  return (
-                    <ToneButton
-                      key={kid}
-                      variant={idx === 0 ? "primary" : "secondary"}
-                      size="sm"
-                      loading={sv.installingSampleKit === kid}
-                      disabled={Boolean(sv.installingSampleKit)}
-                      onClick={() => void sv.handleInstallSampleKit(kid)}
-                    >
-                      <PackagePlus
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <span className="max-w-[200px] truncate">
-                        {sv.installingSampleKit === kid
-                          ? t("tables.installingSample")
-                          : sv.samples.length <= 1
-                            ? t("tables.ext.installSampleShort")
-                            : formatSampleKitLabel(
-                                kit.name,
-                                toneLocale === "zh",
-                                t("tables.ext.installSampleShort"),
-                              )}
-                      </span>
-                    </ToneButton>
-                  );
-                })}
-                <ToneButton variant="secondary" size="sm" onClick={openCreateTable}>
+                <ToneButton variant="primary" size="sm" onClick={openCreateTable}>
                   <Plus
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}

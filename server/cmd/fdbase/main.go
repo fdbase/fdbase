@@ -314,10 +314,6 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdCloud(ctx, env, opts, subArgs)
 	case "app":
 		return cmdApp(ctx, env, opts, subArgs)
-	case "erp":
-		return cmdERP(ctx, env, opts, subArgs)
-	case "sqpkg":
-		return cmdSQPKG(ctx, env, opts, subArgs)
 	case "node":
 		return cmdNode(ctx, env, opts, subArgs)
 	case "mcp":
@@ -389,9 +385,6 @@ Platform, Extension & Module Commands (M4-M8):
   app list [--space <slug>]                               List Dev Studio applications
   app publish <appId> --version <v> [--payload '{}']      Publish immutable application release
   app rollback <appId> [--version <v>]                    Roll back application release (1s)
-  erp query <connectorId> --sql <SELECT ...>              Execute read-only whitelisted ERP query
-  sqpkg export --space <slug> --out <file.sqpkg.zip>      Export declarative SQPKG archive
-  sqpkg import --space <slug> --file <file.sqpkg.zip>     Security-scan and import SQPKG archive
 
 Global Flags:
   --url, --gateway <url>  Override FDBase gateway base URL

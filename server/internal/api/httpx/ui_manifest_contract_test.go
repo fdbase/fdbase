@@ -45,8 +45,27 @@ func TestUIManifestContract_All12StandardSlotsAndFailClosedRejection(t *testing.
 		t.Fatal("expected ActivatePlugin to fail-closed for non-standard UI slots")
 	}
 
-	// Register all 12 standard slots PLUS deprecated legacy alias "sidebar.nav".
-	slots := make([]extsdk.UISlotContribution, 0, 13)
+	// Retired legacy alias "sidebar.nav" must also fail-closed during plugin activation.
+	if err := c.Register(&fakeUnsafeUIPlugin{
+		slug: "ext-legacy-sidebar",
+		slots: []extsdk.UISlotContribution{
+			{ID: "legacy-alias", Slot: "sidebar.nav", Title: map[string]string{"en": "Legacy Nav"}},
+		},
+	}); err != nil {
+		t.Fatalf("register legacy sidebar plugin: %v", err)
+	}
+	if err := c.ActivatePlugin(ctx, "ext-legacy-sidebar"); err == nil {
+		t.Fatal("expected ActivatePlugin to fail-closed for retired legacy slot sidebar.nav")
+	}
+	if _, ok := resolveManifestSlotName("sidebar.nav", false); ok {
+		t.Fatal("resolveManifestSlotName(sidebar.nav, false) must return false")
+	}
+	if _, ok := resolveManifestSlotName("sidebar.nav", true); ok {
+		t.Fatal("resolveManifestSlotName(sidebar.nav, true) must return false")
+	}
+
+	// Register all 12 standard slots.
+	slots := make([]extsdk.UISlotContribution, 0, 12)
 	for i, s := range standard {
 		slots = append(slots, extsdk.UISlotContribution{
 			ID:    "std-" + s,
@@ -55,9 +74,6 @@ func TestUIManifestContract_All12StandardSlotsAndFailClosedRejection(t *testing.
 			Order: i + 1,
 		})
 	}
-	slots = append(slots,
-		extsdk.UISlotContribution{ID: "legacy-alias", Slot: "sidebar.nav", Title: map[string]string{"en": "Legacy Nav"}},
-	)
 
 	if err := c.Register(&fakeUnsafeUIPlugin{slug: "ext-12-slots", slots: slots}); err != nil {
 		t.Fatalf("register plugin: %v", err)
@@ -66,26 +82,25 @@ func TestUIManifestContract_All12StandardSlotsAndFailClosedRejection(t *testing.
 		t.Fatalf("activate plugin: %v", err)
 	}
 
-	// 1. Default mode: drops unknown slots ("shell.adminOverride", "custom.injected") fail-closed;
-	// canonicalizes deprecated "sidebar.nav" -> "nav.workspace" for backwards compatibility.
+	// 1. Default mode: admits ONLY the exact 12 standard slots.
 	defaultMan := BuildUIManifest(ctx, UIManifestOptions{
 		Profile:   "enterprise",
 		Container: c,
 		Principal: extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
 	})
-	if len(defaultMan.Slots) != 13 {
-		t.Fatalf("expected 12 standard + 1 canonicalized legacy slot, got %d: %+v", len(defaultMan.Slots), defaultMan.Slots)
+	if len(defaultMan.Slots) != 12 {
+		t.Fatalf("expected exactly 12 standard slots, got %d: %+v", len(defaultMan.Slots), defaultMan.Slots)
 	}
 	for _, s := range defaultMan.Slots {
 		if !IsStandardUISlot(s.Slot) {
 			t.Fatalf("non-standard slot leaked into manifest: %+v", s)
 		}
-		if s.ID == "evil-unknown" || s.ID == "evil-custom" {
-			t.Fatalf("unknown slot was not rejected fail-closed: %+v", s)
+		if s.ID == "evil-unknown" || s.ID == "evil-custom" || s.ID == "legacy-alias" {
+			t.Fatalf("non-standard/retired slot was not rejected fail-closed: %+v", s)
 		}
 	}
 
-	// 2. StrictSlots mode: rejects even deprecated "sidebar.nav", admitting ONLY the exact 12 standard slots.
+	// 2. StrictSlots mode: admits ONLY the exact 12 standard slots.
 	strictMan := BuildUIManifest(ctx, UIManifestOptions{
 		Profile:     "enterprise",
 		Container:   c,

@@ -1,11 +1,8 @@
 package server_test
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,6 +29,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -167,13 +165,11 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	t.Cleanup(func() { _ = wfMod.Stop(context.Background()) })
 
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{
-		Pool:           pool,
-		DirectPool:     pool,
-		Vault:          vault,
-		EventBus:       bus,
-		ArtifactsDir:   dir + "/apps",
-		AllowSelfDBERP: true,
-		MCPNetPolicy:   &netsec.Policy{AllowLoopback: true, DisableProxy: true},
+		Pool:         pool,
+		DirectPool:   pool,
+		Vault:        vault,
+		EventBus:     bus,
+		MCPNetPolicy: &netsec.Policy{AllowLoopback: true, DisableProxy: true},
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)
@@ -612,7 +608,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create outbound webhook failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var createdHook devstudio.CreatedWebhookEndpoint
+	var createdHook platformwebhooks.CreatedWebhookEndpoint
 	_ = json.Unmarshal(rec.Body.Bytes(), &createdHook)
 	if createdHook.ID == "" || !strings.HasPrefix(createdHook.SigningSecret, "whsec_") {
 		t.Fatalf("expected signing secret with whsec_ prefix, got %+v", createdHook)
@@ -622,7 +618,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("test outbound webhook failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var testDel devstudio.WebhookDelivery
+	var testDel platformwebhooks.WebhookDelivery
 	_ = json.Unmarshal(rec.Body.Bytes(), &testDel)
 	if testDel.Status != "succeeded" || testDel.ResponseStatus != 200 || webhookHits.Load() != 1 {
 		t.Fatalf("expected succeeded test delivery, got %+v hits=%d", testDel, webhookHits.Load())
@@ -643,7 +639,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 		t.Fatalf("list webhook deliveries failed: %d %s", rec.Code, rec.Body.String())
 	}
 	var delList struct {
-		Items []devstudio.WebhookDelivery `json:"items"`
+		Items []platformwebhooks.WebhookDelivery `json:"items"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &delList)
 	hasInbound, hasOutbound := false, false
@@ -699,91 +695,12 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 		t.Fatalf("GET /apps/{id}/releases failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Export SQPKG -> should contain normalized blocks/*.json AND workflows/*.json!
-	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/spaces/ops-lab/sqpkg/export", `{"name":"Ops Suite","version":"1.0.0"}`, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("export sqpkg failed: %d %s", rec.Code, rec.Body.String())
-	}
-	zipBytes := rec.Body.Bytes()
-	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
-	if err != nil {
-		t.Fatalf("exported sqpkg not valid zip: %v", err)
-	}
-	hasBlocks, hasWorkflows := false, false
-	for _, f := range zr.File {
-		if strings.HasPrefix(f.Name, "blocks/") {
-			hasBlocks = true
-		}
-		if strings.HasPrefix(f.Name, "workflows/") {
-			hasWorkflows = true
-		}
-	}
-	if !hasBlocks || !hasWorkflows {
-		t.Fatalf("expected exported sqpkg to include blocks/ and workflows/ entries (blocks=%v workflows=%v)", hasBlocks, hasWorkflows)
-	}
-
-	// Dry-run Inspect SQPKG archive
-	inspectPayload, _ := json.Marshal(map[string]string{
-		"archive_base64": base64.StdEncoding.EncodeToString(zipBytes),
-	})
-	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/spaces/ops-lab/sqpkg/inspect", string(inspectPayload), nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("inspect sqpkg failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var inspectResp struct {
-		Valid     bool     `json:"valid"`
-		Apps      []string `json:"apps"`
-		Workflows []string `json:"workflows"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &inspectResp)
-	if !inspectResp.Valid || len(inspectResp.Apps) == 0 || len(inspectResp.Workflows) == 0 {
-		t.Fatalf("unexpected sqpkg inspect output: %+v", inspectResp)
-	}
-
-	// Probe L3 (on L1 app returns 400 cleanly; delete app succeeds)
-	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/apps/"+l1App.ID+"/probe-l3", "", nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 probing non-L3 app, got %d %s", rec.Code, rec.Body.String())
-	}
 	rec = doReq(ownerCookie, http.MethodDelete, "/api/v1/apps/"+l1App.ID, "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete app failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 11. ERP Connector Create / Update / Test / Schema / Delete against isolated temp PG17.
-	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/erp-connectors", fmt.Sprintf(`{
-		"slug":"isolated-pg17-erp",
-		"name":"Isolated PG17 ERP",
-		"driver":"postgres",
-		"dsn":"%s",
-		"allowed_tables":["workflows"],
-		"row_limit":50,
-		"timeout_ms":5000
-	}`, tempDSN), nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create erp connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var erpConn devstudio.ERPConnector
-	_ = json.Unmarshal(rec.Body.Bytes(), &erpConn)
-
-	rec = doReq(ownerCookie, http.MethodPatch, "/api/v1/erp-connectors/"+erpConn.ID, `{"name":"Isolated PG17 ERP v2","row_limit":100}`, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update erp connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/erp-connectors/"+erpConn.ID+"/test", "", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
-		t.Fatalf("test erp connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(ownerCookie, http.MethodGet, "/api/v1/erp-connectors/"+erpConn.ID+"/schema", "", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "workflows") {
-		t.Fatalf("erp schema inspect failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(ownerCookie, http.MethodDelete, "/api/v1/erp-connectors/"+erpConn.ID, "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete erp connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// 12. Extension Manifest Scaffold generator.
+	// 11. Extension Manifest Scaffold generator.
 	rec = doReq(ownerCookie, http.MethodPost, "/api/v1/extensions/scaffold", `{
 		"template":"mcp_bridge",
 		"slug":"crm-bridge",

@@ -28,7 +28,6 @@ import (
 	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
-	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apisearch "github.com/fdbase/fdbase/server/internal/api/search"
 	apispaces "github.com/fdbase/fdbase/server/internal/api/spaces"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
@@ -56,9 +55,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -100,6 +101,8 @@ type TestDeps struct {
 	RefineryEnabled     bool
 	Collab              *collab.Service
 	DevStudio           *devstudio.Service
+	Vault               *platformcrypto.Vault
+	Webhooks            *platformwebhooks.Service
 	Channels            *channels.Service
 	Metrics             *coreops.MetricsCollector
 	DualLedger          *coreops.DualLedgerService
@@ -221,11 +224,21 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	}
 
 	computeSvc := d.Compute
-	if computeSvc == nil && d.DevStudio != nil {
-		computeSvc = d.DevStudio.Compute()
-	}
 	if computeSvc == nil && pool != nil {
 		computeSvc = compute.NewService(compute.Config{Pool: pool, EventBus: d.EventBus})
+	}
+	vault := d.Vault
+	if vault == nil && d.DevStudio != nil {
+		vault = d.DevStudio.Vault()
+	}
+	webhookSvc := d.Webhooks
+	if webhookSvc == nil && pool != nil {
+		webhookSvc = platformwebhooks.NewService(platformwebhooks.Config{
+			Pool:                 pool,
+			Vault:                vault,
+			AllowPrivateWebhooks: true,
+			AllowLoopback:        true,
+		})
 	}
 
 	revokeUserNodes := func(ctx context.Context, orgID, userID, reason string, closeCode int) {
@@ -621,19 +634,12 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			HA:                d.HA,
 			Jobs:              d.Jobs,
 		},
-		&apisamples.Handler{
-			Auth:       d.Auth,
-			Store:      d.Store,
-			Approvals:  d.Approvals,
-			Tables:     apibridge.NewTables(d.Tables),
-			KBVFS:      apibridge.NewKBVFS(d.KBVFS),
-			KBRefinery: d.KBRefinery,
-		},
 		&apiworkflows.Handler{
 			Auth:      d.Auth,
 			Store:     d.Store,
 			Workflows: d.Workflows,
-			DevStudio: d.DevStudio,
+			Vault:     vault,
+			Webhooks:  webhookSvc,
 		},
 		&apichannels.Handler{
 			Auth:     d.Auth,
@@ -665,14 +671,10 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			RefineryEnabled: d.RefineryEnabled,
 		},
 		&apidevstudio.Handler{
-			PublicURL:      d.Config.PublicURL,
-			TrustedProxies: d.Config.TrustedProxies,
-			Auth:           d.Auth,
-			Store:          d.Store,
-			DevStudio:      d.DevStudio,
-			Tables:         apibridge.NewTables(d.Tables),
-			KBVFS:          apibridge.NewKBVFS(d.KBVFS),
-			Workflows:      apibridge.NewWorkflowExport(d.Workflows),
+			Auth:      d.Auth,
+			Store:     d.Store,
+			DevStudio: d.DevStudio,
+			Webhooks:  webhookSvc,
 		},
 		&apiops.Handler{
 			DataDir:       d.Config.DataDir,

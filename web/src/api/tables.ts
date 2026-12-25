@@ -4,8 +4,6 @@ import type {
   BatchOperation,
   BatchProposeResponse,
   BatchUndoResponse,
-  SampleInstallResponse,
-  SampleKitInfo,
   ShadowDiffReport,
   TableDetailResponse,
   TableField,
@@ -219,23 +217,6 @@ export const tablesApi = {
 
   getTableExportUrl(tableId: string): string {
     return `/api/v1/tables/${encodeURIComponent(tableId)}/export.xlsx`;
-  },
-
-  async listSamples(): Promise<SampleKitInfo[]> {
-    const data = await requestJSON<{ items?: SampleKitInfo[] } | SampleKitInfo[]>(
-      "/api/v1/samples",
-    );
-    return unwrapItems(data);
-  },
-
-  installSampleKit(slug: string, kit: string): Promise<SampleInstallResponse> {
-    return requestJSON<SampleInstallResponse>(
-      `/api/v1/spaces/${encodeURIComponent(slug)}/samples/${encodeURIComponent(kit)}/install`,
-      {
-        method: "POST",
-        body: JSON.stringify({}),
-      },
-    );
   },
 
   discoverTableTakeover(

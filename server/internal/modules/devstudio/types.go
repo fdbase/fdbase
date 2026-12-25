@@ -27,7 +27,6 @@ const (
 	DevWorkKindStaticMicroapp = "static_microapp"
 	DevWorkKindContainerApp   = "container_app"
 	DevWorkKindWidget         = "widget"
-	DevWorkKindSQPKG          = "sqpkg"
 
 	// DevWork lifecycle statuses stored in dev_works.status.
 	DevWorkStatusDraft         = "draft"
@@ -41,15 +40,6 @@ const (
 	MCPTransportStdio          = "stdio"
 	MCPExposureDeferred        = "deferred"
 	MCPExposureEager           = "eager"
-
-	// External ERP database connector drivers & guardrails.
-	ERPDriverPostgres  = "postgres"
-	ERPDriverMySQL     = "mysql"
-	DefaultERPRowLimit = 200
-	MaxERPRowLimit     = 200
-	DefaultERPTimeout  = 5000
-	MinERPTimeout      = 100
-	MaxERPTimeout      = 60000
 
 	// DefaultAppPGConnLimit and DefaultAppPGStmtTimeoutSec are safe defaults for isolated PG roles.
 	DefaultAppPGConnLimit      = 10
@@ -67,13 +57,6 @@ var (
 	ErrReleaseExists     = errors.New("devstudio: release version already exists and is immutable")
 	ErrReleaseNotFound   = errors.New("devstudio: release version not found")
 	ErrMaliciousSkill    = errors.New("devstudio: skill failed static security scan")
-	ErrUnsafeSQL         = errors.New("devstudio: SQL query blocked by read-only ERP policy")
-	ErrTableNotAllowed   = errors.New("devstudio: table is not in connector allowed_tables whitelist")
-	ErrUnsupportedDriver = errors.New("devstudio: external database driver execution is not compiled in")
-	ErrUnsafeSQPKG       = errors.New("devstudio: SQPKG archive failed declarative security validation")
-	ErrUnsafeArtifact    = errors.New("devstudio: L2 artifact failed security validation")
-	ErrHealthCheckFailed = errors.New("devstudio: L3 deployment health check failed")
-	ErrInvalidNodeToken  = errors.New("devstudio: invalid or revoked compute node token")
 	ErrPermissionDenied  = errors.New("devstudio: permission denied")
 )
 
@@ -197,34 +180,6 @@ type MCPProbeResult struct {
 	CheckedAt       time.Time        `json:"checked_at"`
 }
 
-// ERPConnector represents a read-only external database connector in `external_db_connectors`.
-type ERPConnector struct {
-	ID            string    `json:"id"`
-	OrgID         string    `json:"org_id"`
-	Slug          string    `json:"slug"`
-	Name          string    `json:"name"`
-	Driver        string    `json:"driver"`
-	HasDSN        bool      `json:"has_dsn"`
-	AllowedTables []string  `json:"allowed_tables"`
-	RowLimit      int       `json:"row_limit"`
-	TimeoutMS     int       `json:"timeout_ms"`
-	Enabled       bool      `json:"enabled"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-// ERPQueryResult carries the bounded rows returned from a read-only external ERP query.
-type ERPQueryResult struct {
-	ConnectorID      string           `json:"connector_id"`
-	Columns          []string         `json:"columns"`
-	Rows             []map[string]any `json:"rows"`
-	RowCount         int              `json:"row_count"`
-	RowLimit         int              `json:"row_limit"`
-	ReferencedTables []string         `json:"referenced_tables"`
-	ExecutedSQL      string           `json:"executed_sql"`
-	DurationMS       int64            `json:"duration_ms"`
-}
-
 // IsValidAppKind checks whether kind is a supported apps.kind value.
 func IsValidAppKind(kind string) bool {
 	switch kind {
@@ -248,7 +203,7 @@ func IsValidIsolationMode(mode string) bool {
 // IsValidDevWorkKind checks whether kind is a supported dev_works.kind value.
 func IsValidDevWorkKind(kind string) bool {
 	switch kind {
-	case DevWorkKindViewApp, DevWorkKindStaticMicroapp, DevWorkKindContainerApp, DevWorkKindWidget, DevWorkKindSQPKG:
+	case DevWorkKindViewApp, DevWorkKindStaticMicroapp, DevWorkKindContainerApp, DevWorkKindWidget:
 		return true
 	default:
 		return false

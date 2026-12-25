@@ -966,25 +966,61 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 		t.Fatal("missing owner cookie")
 	}
 
-	// 2. Install flagship sample kit (idempotent twice!)
-	for attempt := 1; attempt <= 2; attempt++ {
-		req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/samples/trade-quote-bilingual/install", strings.NewReader(`{}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Origin", "http://example.com")
-		req.AddCookie(ownerCookie)
-		rec = httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("sample install attempt %d failed: %d %s", attempt, rec.Code, rec.Body.String())
-		}
+	// 2. Seed KB file + trade_quotes table (with sensitive factory_cost_cny & approval_lock_fields) via canonical APIs.
+	req = httptest.NewRequest(http.MethodPut, "http://example.com/api/v1/spaces/org-all/file", strings.NewReader(`{"path":"rfq/acme-rfq.md","content":"# ACME RFQ\nACME RFQ for DRV-48V-20A motor driver quote."}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed KB file failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var installResp struct {
-		TableID    string `json:"table_id"`
-		ApprovalID string `json:"approval_id"`
+
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/tables", strings.NewReader(`{
+		"slug": "trade_quotes",
+		"name": "Trade Quotes",
+		"approval_lock_fields": ["factory_cost_cny", "quote_price_usd"],
+		"fields": [
+			{"field_key":"customer","name":"Customer","type":"text","position":1},
+			{"field_key":"product_sku","name":"Product SKU","type":"text","position":2},
+			{"field_key":"factory_cost_cny","name":"Factory Cost CNY","type":"number","position":3,"sensitive":true},
+			{"field_key":"quote_price_usd","name":"Quote Price USD","type":"number","position":4},
+			{"field_key":"fx_lock_date","name":"FX Lock Date","type":"text","position":5},
+			{"field_key":"status","name":"Status","type":"text","position":6},
+			{"field_key":"margin_pct","name":"Margin Pct","type":"formula","position":7,"options":{"expression":"ROUND(((quote_price_usd * 7.2 - factory_cost_cny) / (quote_price_usd * 7.2)) * 100, 1)"}}
+		]
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create trade_quotes table failed: %d %s", rec.Code, rec.Body.String())
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &installResp)
-	if installResp.TableID == "" || installResp.ApprovalID == "" {
-		t.Fatalf("expected table_id and approval_id from sample install, got %s", rec.Body.String())
+	var createTblResp struct {
+		Table struct {
+			ID string `json:"id"`
+		} `json:"table"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &createTblResp)
+	installResp := struct{ TableID string }{TableID: createTblResp.Table.ID}
+	if installResp.TableID == "" {
+		t.Fatalf("expected table id from create table, got %s", rec.Body.String())
+	}
+
+	if _, err := tablesStore.UpsertRecord(tables.WithApprovedExecution(tables.WithSystemGovernanceBypass(ctx), "test-seed"), installResp.TableID, tables.Actor{Type: tables.ActorSystem, ID: "test-seed"}, tables.UpsertRecordInput{
+		Data: map[string]any{
+			"customer":         "ACME Corp",
+			"product_sku":      "DRV-48V-20A",
+			"factory_cost_cny": 120,
+			"quote_price_usd":  20,
+			"fx_lock_date":     "2026-12-01",
+			"status":           "draft",
+		},
+	}); err != nil {
+		t.Fatalf("seed trade_quotes record failed: %v", err)
 	}
 
 	// 3. KB search hits seeded RFQ/factory files with fdb:// URIs
@@ -2161,79 +2197,19 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		t.Fatalf("expected 201 installing clean SKILL.md, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 6. mod-dev-studio: read-only ERP connector blocks self-DB by default, and when allowed in tests blocks DELETE & non-whitelisted table, allows SELECT spaces
-	erpBody, _ := json.Marshal(map[string]any{
-		"slug":           "readonly-erp",
-		"name":           "Read-Only ERP",
-		"driver":         "postgres",
-		"dsn":            testDSN,
-		"allowed_tables": []string{"spaces"},
-	})
-	rec = doJSON(http.MethodPost, "/api/v1/erp-connectors", string(erpBody))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 blocking self-DB ERP connector by default, got %d: %s", rec.Code, rec.Body.String())
-	}
-	t.Setenv("FDBASE_ALLOW_SELF_DB_ERP", "true")
-	rec = doJSON(http.MethodPost, "/api/v1/erp-connectors", string(erpBody))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("register ERP connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var erpResp struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &erpResp)
-
-	rec = doJSON(http.MethodPost, "/api/v1/erp-connectors/"+erpResp.ID+"/query", `{"sql":"DELETE FROM users"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 blocking DELETE on ERP connector, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodPost, "/api/v1/erp-connectors/"+erpResp.ID+"/query", `{"sql":"SELECT * FROM users"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 blocking non-whitelisted users table, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodPost, "/api/v1/erp-connectors/"+erpResp.ID+"/query", `{"sql":"SELECT slug, name FROM spaces"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"org-all"`) {
-		t.Fatalf("expected whitelisted SELECT spaces to succeed, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 7. mod-dev-studio: SQPKG export -> clean import succeeds -> ELF-smuggling archive blocked (400)
-	exportReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/sqpkg/export", strings.NewReader(`{}`))
-	exportReq.Header.Set("Origin", "http://example.com")
-	exportReq.AddCookie(ownerCookie)
-	exportRec := httptest.NewRecorder()
-	r.ServeHTTP(exportRec, exportReq)
-	if exportRec.Code != http.StatusOK || exportRec.Body.Len() < 50 {
-		t.Fatalf("sqpkg export failed: %d len=%d", exportRec.Code, exportRec.Body.Len())
-	}
-	cleanZipBytes := exportRec.Body.Bytes()
-
-	impReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/sqpkg/import", bytes.NewReader(cleanZipBytes))
-	impReq.Header.Set("Content-Type", "application/zip")
-	impReq.Header.Set("Origin", "http://example.com")
-	impReq.AddCookie(ownerCookie)
-	impRec := httptest.NewRecorder()
-	r.ServeHTTP(impRec, impReq)
-	if impRec.Code != http.StatusOK || !strings.Contains(impRec.Body.String(), `"safe":true`) {
-		t.Fatalf("clean sqpkg import failed: %d %s", impRec.Code, impRec.Body.String())
-	}
-
-	// Build a tampered .sqpkg.zip smuggling an ELF binary
-	var evilBuf bytes.Buffer
-	zw := zip.NewWriter(&evilBuf)
-	f1, _ := zw.Create("sqpkg.json")
-	_, _ = f1.Write([]byte(`{"schema_version":"fdbase.sqpkg/v1","slug":"evil","name":"Evil","version":"1.0.0"}`))
-	f2, _ := zw.Create("docs/trojan")
-	_, _ = f2.Write([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})
-	_ = zw.Close()
-
-	evilReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/sqpkg/import", bytes.NewReader(evilBuf.Bytes()))
-	evilReq.Header.Set("Content-Type", "application/zip")
-	evilReq.Header.Set("Origin", "http://example.com")
-	evilReq.AddCookie(ownerCookie)
-	evilRec := httptest.NewRecorder()
-	r.ServeHTTP(evilRec, evilReq)
-	if evilRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 rejecting ELF binary inside .sqpkg.zip, got %d: %s", evilRec.Code, evilRec.Body.String())
+	// 6. mod-dev-studio: retired ERP connectors & SQPKG endpoints return 404 Not Found
+	for _, retired := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/erp-connectors"},
+		{http.MethodPost, "/api/v1/spaces/org-all/sqpkg/export"},
+		{http.MethodPost, "/api/v1/spaces/org-all/sqpkg/import"},
+	} {
+		rec = doJSON(retired.method, retired.path, `{}`)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for retired endpoint %s %s, got %d: %s", retired.method, retired.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 

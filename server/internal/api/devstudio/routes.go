@@ -2,12 +2,8 @@ package devstudio
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
 	"net/http"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,72 +12,23 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
-// Handler exposes Dev Studio Apps, Releases, Skills, MCP Servers, ERP Connectors, Webhooks, Compute Nodes, SQPKG & L2 Sandbox Hosting HTTP endpoints.
+// Handler exposes Dev Studio Apps, Releases, Skills, MCP Servers & Developer Portal Webhooks HTTP endpoints.
 type Handler struct {
-	PublicURL      string
-	TrustedProxies []string
 	Auth      *auth.Service
 	Store     storage.Store
 	DevStudio *moddevstudio.Service
-	Tables    contracts.TablesBridge
-	KBVFS     contracts.KBVFSBridge
-	Workflows contracts.WorkflowExportBridge
-
-	mu sync.RWMutex
+	Webhooks  *platformwebhooks.Service
 }
 
-// SetWorkflows safely attaches or detaches the optional Workflows bridge across Cordis lifecycles.
-func (h *Handler) SetWorkflows(w contracts.WorkflowExportBridge) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	h.Workflows = w
-	h.mu.Unlock()
-}
+var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) workflows() contracts.WorkflowExportBridge {
-	if h == nil {
-		return nil
-	}
-	h.mu.RLock()
-	w := h.Workflows
-	h.mu.RUnlock()
-	return w
-}
-
-var (
-	_ httpx.RouteRegistrar      = (*Handler)(nil)
-	_ httpx.PublicRouteDeclarer = (*Handler)(nil)
-)
-
-// PublicRoutes declares the node-token-authenticated legacy devstudio heartbeat path
-// so Layer 1 server/router.go never hardcodes L3 plugin paths.
-func (h *Handler) PublicRoutes() []httpx.PublicRoute {
-	return []httpx.PublicRoute{
-		{Method: http.MethodPost, Path: "/api/v1/devstudio/compute-nodes/heartbeat", RequireNodeToken: true},
-	}
-}
-
-func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
-	appAssetTokens := newAppAssetTokenSigner()
-	if h.Auth != nil {
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
-	} else {
-		r.Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
-		r.Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
-	}
-	mountStreaming(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/export", h.handleSQPKGExport)
-	mountStreaming(http.MethodPost, "/api/v1/spaces/{slug}/sqpkg/import", h.handleSQPKGImport)
-	mountStreaming(http.MethodGet, "/api/v1/apps/{id}/logs", h.handleAppLogs)
-}
+func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
 
 type DevAppView struct {
 	ID                   string                    `json:"id"`
@@ -296,34 +243,9 @@ type ListAppReleasesOutput struct {
 	}
 }
 
-type ProbeL3AppBodyInput struct {
-	ID   string `path:"id"`
-	Body struct {
-		StagingURL      string `json:"staging_url,omitempty"`
-		HealthcheckPath string `json:"healthcheck_path,omitempty"`
-	}
-}
-
-type ProbeL3AppOutput struct {
-	Body moddevstudio.L3HealthProbeResult
-}
-
-type UpdateERPConnectorBodyInput struct {
-	ID   string `path:"id"`
-	Body moddevstudio.UpdateERPConnectorInput
-}
-
-type TestERPConnectorOutput struct {
-	Body moddevstudio.ERPTestResult
-}
-
-type ERPSchemaOutput struct {
-	Body moddevstudio.ERPSchemaResult
-}
-
 type ListWebhookEndpointsOutput struct {
 	Body struct {
-		Items []moddevstudio.WebhookEndpoint `json:"items"`
+		Items []platformwebhooks.WebhookEndpoint `json:"items"`
 	}
 }
 
@@ -339,16 +261,16 @@ type CreateWebhookEndpointBodyInput struct {
 }
 
 type CreatedWebhookEndpointOutput struct {
-	Body moddevstudio.CreatedWebhookEndpoint
+	Body platformwebhooks.CreatedWebhookEndpoint
 }
 
 type UpdateWebhookEndpointBodyInput struct {
 	ID   string `path:"id"`
-	Body moddevstudio.UpdateWebhookEndpointInput
+	Body platformwebhooks.UpdateEndpointInput
 }
 
 type WebhookEndpointOutput struct {
-	Body moddevstudio.WebhookEndpoint
+	Body platformwebhooks.WebhookEndpoint
 }
 
 type TestWebhookEndpointBodyInput struct {
@@ -359,7 +281,7 @@ type TestWebhookEndpointBodyInput struct {
 }
 
 type WebhookDeliveryOutput struct {
-	Body moddevstudio.WebhookDelivery
+	Body platformwebhooks.WebhookDelivery
 }
 
 type ListWebhookDeliveriesInput struct {
@@ -371,172 +293,8 @@ type ListWebhookDeliveriesInput struct {
 
 type ListWebhookDeliveriesOutput struct {
 	Body struct {
-		Items []moddevstudio.WebhookDelivery `json:"items"`
+		Items []platformwebhooks.WebhookDelivery `json:"items"`
 	}
-}
-
-type InspectSQPKGBodyInput struct {
-	Slug string `path:"slug"`
-	Body struct {
-		Filename      string `json:"filename,omitempty"`
-		ArchiveBase64 string `json:"archive_base64" minLength:"1"`
-	}
-}
-
-type InspectSQPKGOutput struct {
-	Body struct {
-		Valid          bool                            `json:"valid"`
-		Manifest       moddevstudio.SQPKGManifest      `json:"manifest"`
-		Audit          *moddevstudio.SQPKGAuditSummary `json:"audit,omitempty"`
-		Tables         []string                        `json:"tables"`
-		ExistingTables []string                        `json:"existing_tables"`
-		Skills         []string                        `json:"skills"`
-		ExistingSkills []string                        `json:"existing_skills"`
-		Apps           []string                        `json:"apps"`
-		ExistingApps   []string                        `json:"existing_apps"`
-		Workflows      []string                        `json:"workflows"`
-		ExtraFiles     []string                        `json:"extra_files"`
-	}
-}
-
-type ListERPConnectorsOutput struct {
-	Body struct {
-		Items []moddevstudio.ERPConnector `json:"items"`
-	}
-}
-
-type CreateERPConnectorBodyInput struct {
-	Body struct {
-		Slug          string   `json:"slug" minLength:"1"`
-		Name          string   `json:"name,omitempty"`
-		Driver        string   `json:"driver,omitempty"`
-		DSN           string   `json:"dsn" minLength:"1"`
-		AllowedTables []string `json:"allowed_tables"`
-		RowLimit      int      `json:"row_limit,omitempty"`
-		TimeoutMS     int      `json:"timeout_ms,omitempty"`
-		Enabled       *bool    `json:"enabled,omitempty"`
-	}
-}
-
-type ERPConnectorOutput struct {
-	Body moddevstudio.ERPConnector
-}
-
-type QueryERPConnectorBodyInput struct {
-	ID   string `path:"id"`
-	Body struct {
-		SQL string `json:"sql" minLength:"1"`
-	}
-}
-
-type ERPQueryOutput struct {
-	Body moddevstudio.ERPQueryResult
-}
-
-type HeartbeatComputeNodeBodyInput struct {
-	Body struct {
-		Slug            string                              `json:"slug" minLength:"1"`
-		Name            string                              `json:"name,omitempty"`
-		Kind            string                              `json:"kind,omitempty"`
-		RuntimeDriver   string                              `json:"runtime_driver,omitempty"`
-		Transport       string                              `json:"transport,omitempty"`
-		Labels          map[string]any                      `json:"labels,omitempty"`
-		Capabilities    map[string]any                      `json:"capabilities,omitempty"`
-		InstalledAgents []moddevstudio.InstalledAgentInfo   `json:"installed_agents,omitempty"`
-		LocalModels     []moddevstudio.LocalModelServerInfo `json:"local_models,omitempty"`
-		MaxSlots        int                                 `json:"max_slots,omitempty"`
-		ActiveSlots     int                                 `json:"active_slots,omitempty"`
-		EndpointURL     string                              `json:"endpoint_url,omitempty"`
-		Status          string                              `json:"status,omitempty"`
-		LeaseTTLSec     int                                 `json:"lease_ttl_sec,omitempty"`
-	}
-}
-
-type ComputeNodeOutput struct {
-	Body moddevstudio.ComputeNode
-}
-
-type BuildL2AppBodyInput struct {
-	ID   string `path:"id"`
-	Body struct {
-		Version   string            `json:"version,omitempty"`
-		EntryHTML string            `json:"entry_html,omitempty"`
-		ScriptJS  string            `json:"script_js,omitempty"`
-		StylesCSS string            `json:"styles_css,omitempty"`
-		Assets    map[string]string `json:"assets,omitempty"`
-		Notes     string            `json:"notes,omitempty"`
-	}
-}
-
-type BuildL2AppOutput struct {
-	Body moddevstudio.L2BuildResult
-}
-
-type DeployL3AppBodyInput struct {
-	ID   string `path:"id"`
-	Body struct {
-		Version         string `json:"version" minLength:"1"`
-		Image           string `json:"image,omitempty"`
-		HealthcheckPath string `json:"healthcheck_path,omitempty"`
-		StagingURL      string `json:"staging_url,omitempty"`
-		Notes           string `json:"notes,omitempty"`
-	}
-}
-
-type L3DeployView struct {
-	AppID                 string    `json:"app_id"`
-	Slug                  string    `json:"slug"`
-	Version               string    `json:"version"`
-	Image                 string    `json:"image"`
-	Slot                  string    `json:"slot"`
-	PreviousSlot          string    `json:"previous_slot,omitempty"`
-	PreviousActiveVersion string    `json:"previous_active_version,omitempty"`
-	ActiveVersion         string    `json:"active_version"`
-	Stage                 string    `json:"stage"`
-	Status                string    `json:"status"`
-	Stages                []string  `json:"stages"`
-	HealthcheckPath       string    `json:"healthcheck_path"`
-	HealthPassed          bool      `json:"health_passed"`
-	Healthy               bool      `json:"healthy"`
-	HealthStatus          string    `json:"health_status"`
-	RolledBack            bool      `json:"rolled_back"`
-	Error                 string    `json:"error,omitempty"`
-	DeployedAt            time.Time `json:"deployed_at"`
-}
-
-func toL3DeployView(res moddevstudio.L3DeployResult) L3DeployView {
-	stages := res.Stages
-	if stages == nil {
-		stages = []string{}
-	}
-	healthStatus := "unhealthy"
-	if res.HealthPassed {
-		healthStatus = "healthy"
-	}
-	return L3DeployView{
-		AppID:                 res.AppID,
-		Slug:                  res.Slug,
-		Version:               res.Version,
-		Image:                 res.Image,
-		Slot:                  res.Slot,
-		PreviousSlot:          res.PreviousSlot,
-		PreviousActiveVersion: res.PreviousActiveVersion,
-		ActiveVersion:         res.ActiveVersion,
-		Stage:                 res.Stage,
-		Status:                res.Stage,
-		Stages:                stages,
-		HealthcheckPath:       res.HealthcheckPath,
-		HealthPassed:          res.HealthPassed,
-		Healthy:               res.HealthPassed,
-		HealthStatus:          healthStatus,
-		RolledBack:            res.RolledBack,
-		Error:                 res.Error,
-		DeployedAt:            res.DeployedAt,
-	}
-}
-
-type DeployL3AppOutput struct {
-	Body L3DeployView
 }
 
 func (h *Handler) requireOrgApp(ctx context.Context, idOrSlug string) (*moddevstudio.App, error) {
@@ -679,8 +437,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		return &AppOutput{Body: toDevAppView(*app)}, nil
 	})
 
-	h.registerDevStudioP2Routes(api)
-
 	huma.Register(api, huma.Operation{
 		OperationID: "delete-app",
 		Method:      http.MethodDelete,
@@ -726,27 +482,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.ActiveVersion = activeVer
 		out.Body.Items = items
 		return out, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "probe-l3-app",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/apps/{id}/probe-l3",
-		Summary:     "Run a non-destructive L3 health check against staging or upstream URL",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *ProbeL3AppBodyInput) (*ProbeL3AppOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-		if err != nil {
-			return nil, err
-		}
-		res, err := h.DevStudio.ProbeL3Health(ctx, p.Org.ID, in.ID, in.Body.StagingURL, in.Body.HealthcheckPath)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ProbeL3AppOutput{Body: *res}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1033,180 +768,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		return out, nil
 	})
 
-	huma.Register(api, huma.Operation{
-		OperationID: "list-erp-connectors",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/erp-connectors",
-		Summary:     "List read-only external ERP database connectors",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, _ *struct{}) (*ListERPConnectorsOutput, error) {
-		out := &ListERPConnectorsOutput{}
-		out.Body.Items = []moddevstudio.ERPConnector{}
-		if h.DevStudio == nil {
-			return out, nil
-		}
-		items, err := h.DevStudio.ListERPConnectors(ctx, httpx.CurrentOrgID(ctx))
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if items != nil {
-			out.Body.Items = items
-		}
-		return out, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID:   "create-erp-connector",
-		Method:        http.MethodPost,
-		Path:          "/api/v1/erp-connectors",
-		Summary:       "Register a read-only external ERP connector with encrypted DSN and allowed_tables whitelist",
-		Tags:          []string{"DevStudio"},
-		DefaultStatus: http.StatusCreated,
-	}, func(ctx context.Context, in *CreateERPConnectorBodyInput) (*ERPConnectorOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
-			return nil, err
-		}
-		conn, err := h.DevStudio.RegisterERPConnector(ctx, moddevstudio.RegisterERPConnectorInput{
-			OrgID:         httpx.CurrentOrgID(ctx),
-			Slug:          in.Body.Slug,
-			Name:          in.Body.Name,
-			Driver:        in.Body.Driver,
-			DSN:           in.Body.DSN,
-			AllowedTables: in.Body.AllowedTables,
-			RowLimit:      in.Body.RowLimit,
-			TimeoutMS:     in.Body.TimeoutMS,
-			Enabled:       in.Body.Enabled,
-		})
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ERPConnectorOutput{Body: *conn}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "query-erp-connector",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/erp-connectors/{id}/query",
-		Summary:     "Execute a strictly whitelisted read-only SELECT query against an external ERP connector",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *QueryERPConnectorBodyInput) (*ERPQueryOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireMemberOrWriteAccess(ctx, h.Auth, h.Store)
-		if err != nil {
-			return nil, err
-		}
-		conns, err := h.DevStudio.ListERPConnectors(ctx, p.Org.ID)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		target := strings.TrimSpace(in.ID)
-		matchedID := ""
-		for _, c := range conns {
-			if c.ID == target || c.Slug == target {
-				matchedID = c.ID
-				break
-			}
-		}
-		if matchedID == "" {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "erp connector not found")
-		}
-		res, err := h.DevStudio.ExecuteReadOnlyQueryForOrg(ctx, p.Org.ID, matchedID, in.Body.SQL)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ERPQueryOutput{Body: *res}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "update-erp-connector",
-		Method:      http.MethodPatch,
-		Path:        "/api/v1/erp-connectors/{id}",
-		Summary:     "Update a read-only external ERP connector configuration",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *UpdateERPConnectorBodyInput) (*ERPConnectorOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-		if err != nil {
-			return nil, err
-		}
-		updated, err := h.DevStudio.UpdateERPConnector(ctx, p.Org.ID, in.ID, in.Body)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ERPConnectorOutput{Body: *updated}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "delete-erp-connector",
-		Method:      http.MethodDelete,
-		Path:        "/api/v1/erp-connectors/{id}",
-		Summary:     "Delete a read-only external ERP connector",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-		if err != nil {
-			return nil, err
-		}
-		if err := h.DevStudio.DeleteERPConnector(ctx, p.Org.ID, in.ID); err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		out := &httpx.DeletedOutput{}
-		out.Body.Deleted = in.ID
-		return out, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "test-erp-connector",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/erp-connectors/{id}/test",
-		Summary:     "Run a live read-only connectivity check against an external ERP connector",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *httpx.IDPathInput) (*TestERPConnectorOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-		if err != nil {
-			return nil, err
-		}
-		res, err := h.DevStudio.TestERPConnector(ctx, p.Org.ID, in.ID)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &TestERPConnectorOutput{Body: *res}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "inspect-erp-connector-schema",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/erp-connectors/{id}/schema",
-		Summary:     "Introspect columns strictly for whitelisted allowed_tables on an external ERP connector",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *httpx.IDPathInput) (*ERPSchemaOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		p, err := httpx.RequireMemberOrWriteAccess(ctx, h.Auth, h.Store)
-		if err != nil {
-			return nil, err
-		}
-		res, err := h.DevStudio.InspectERPSchema(ctx, p.Org.ID, in.ID)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ERPSchemaOutput{Body: *res}, nil
-	})
-
 	// --- Developer Portal: Outbound Webhook Endpoints, Delivery Audit & One-Click Replay ---
 
 	huma.Register(api, huma.Operation{
@@ -1217,11 +778,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, _ *struct{}) (*ListWebhookEndpointsOutput, error) {
 		out := &ListWebhookEndpointsOutput{}
-		out.Body.Items = []moddevstudio.WebhookEndpoint{}
-		if h.DevStudio == nil {
+		out.Body.Items = []platformwebhooks.WebhookEndpoint{}
+		if h.Webhooks == nil {
 			return out, nil
 		}
-		items, err := h.DevStudio.ListWebhookEndpoints(ctx, httpx.CurrentOrgID(ctx))
+		items, err := h.Webhooks.ListEndpoints(ctx, httpx.CurrentOrgID(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1237,14 +798,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:          []string{"DevStudio"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateWebhookEndpointBodyInput) (*CreatedWebhookEndpointOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		created, err := h.DevStudio.CreateWebhookEndpoint(ctx, moddevstudio.CreateWebhookEndpointInput{
+		created, err := h.Webhooks.CreateEndpoint(ctx, platformwebhooks.CreateEndpointInput{
 			OrgID:       p.Org.ID,
 			SpaceID:     in.Body.SpaceID,
 			Name:        in.Body.Name,
@@ -1266,14 +827,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Update an outbound Developer Portal webhook endpoint",
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *UpdateWebhookEndpointBodyInput) (*WebhookEndpointOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		updated, err := h.DevStudio.UpdateWebhookEndpoint(ctx, p.Org.ID, in.ID, in.Body)
+		updated, err := h.Webhooks.UpdateEndpoint(ctx, p.Org.ID, in.ID, in.Body)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1287,14 +848,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Delete an outbound Developer Portal webhook endpoint",
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		if err := h.DevStudio.DeleteWebhookEndpoint(ctx, p.Org.ID, in.ID); err != nil {
+		if err := h.Webhooks.DeleteEndpoint(ctx, p.Org.ID, in.ID); err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		out := &httpx.DeletedOutput{}
@@ -1309,14 +870,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Rotate HMAC signing secret for an outbound webhook endpoint",
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*CreatedWebhookEndpointOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		res, err := h.DevStudio.RotateWebhookEndpointSecret(ctx, p.Org.ID, in.ID)
+		res, err := h.Webhooks.RotateEndpointSecret(ctx, p.Org.ID, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1330,14 +891,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Send a signed test ping event to an outbound webhook endpoint and record delivery",
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *TestWebhookEndpointBodyInput) (*WebhookDeliveryOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		del, err := h.DevStudio.TestWebhookEndpoint(ctx, p.Org.ID, in.ID, in.Body.Payload)
+		del, err := h.Webhooks.TestEndpoint(ctx, p.Org.ID, in.ID, in.Body.Payload)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1352,11 +913,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *ListWebhookDeliveriesInput) (*ListWebhookDeliveriesOutput, error) {
 		out := &ListWebhookDeliveriesOutput{}
-		out.Body.Items = []moddevstudio.WebhookDelivery{}
-		if h.DevStudio == nil {
+		out.Body.Items = []platformwebhooks.WebhookDelivery{}
+		if h.Webhooks == nil {
 			return out, nil
 		}
-		items, err := h.DevStudio.ListWebhookDeliveries(ctx, moddevstudio.ListWebhookDeliveriesFilter{
+		items, err := h.Webhooks.ListDeliveries(ctx, platformwebhooks.ListDeliveriesFilter{
 			OrgID:      httpx.CurrentOrgID(ctx),
 			EndpointID: in.EndpointID,
 			Direction:  in.Direction,
@@ -1377,249 +938,17 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Replay a prior outbound webhook delivery with a fresh timestamp and HMAC signature",
 		Tags:        []string{"DevStudio"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*WebhookDeliveryOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
+		if h.Webhooks == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "webhooks service unavailable")
 		}
 		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
 		if err != nil {
 			return nil, err
 		}
-		del, err := h.DevStudio.ReplayWebhookDelivery(ctx, p.Org.ID, in.ID)
+		del, err := h.Webhooks.ReplayDelivery(ctx, p.Org.ID, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		return &WebhookDeliveryOutput{Body: *del}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "inspect-sqpkg-archive",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/spaces/{slug}/sqpkg/inspect",
-		Summary:     "Dry-run security audit and conflict preview for an SQPKG archive prior to import",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *InspectSQPKGBodyInput) (*InspectSQPKGOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
-			return nil, err
-		}
-		zipBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Body.ArchiveBase64))
-		if err != nil {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "archive_base64 must be valid base64")
-		}
-		pkg, err := h.DevStudio.ValidateAndImportSQPKG(ctx, zipBytes)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		orgID := httpx.CurrentOrgID(ctx)
-		out := &InspectSQPKGOutput{}
-		out.Body.Valid = true
-		out.Body.Manifest = pkg.Manifest
-		out.Body.Audit = pkg.Audit
-		out.Body.Tables = []string{}
-		out.Body.ExistingTables = []string{}
-		out.Body.Skills = []string{}
-		out.Body.ExistingSkills = []string{}
-		out.Body.Apps = []string{}
-		out.Body.ExistingApps = []string{}
-		out.Body.Workflows = []string{}
-		out.Body.ExtraFiles = []string{}
-
-		for _, tbl := range pkg.Tables {
-			out.Body.Tables = append(out.Body.Tables, tbl.Slug)
-			if h.Tables != nil {
-				if _, gErr := h.Tables.GetTableBySlug(ctx, sp.ID, tbl.Slug); gErr == nil {
-					out.Body.ExistingTables = append(out.Body.ExistingTables, tbl.Slug)
-				}
-			}
-		}
-		existingSkillSet := map[string]bool{}
-		if skList, sErr := h.DevStudio.ListSkills(ctx, moddevstudio.ListSkillsFilter{OrgID: orgID, SpaceID: sp.ID, Limit: 200}); sErr == nil {
-			for _, sk := range skList {
-				existingSkillSet[sk.Slug] = true
-			}
-		}
-		for _, sk := range pkg.Skills {
-			out.Body.Skills = append(out.Body.Skills, sk.Slug)
-			if existingSkillSet[sk.Slug] {
-				out.Body.ExistingSkills = append(out.Body.ExistingSkills, sk.Slug)
-			}
-		}
-		for i, tb := range pkg.ToneBlocks {
-			appSlug := sanitizeSQPKGAppSlug(tb.ID, pkg.Manifest.Slug, i+1)
-			out.Body.Apps = append(out.Body.Apps, appSlug)
-			if _, gErr := h.DevStudio.GetApp(ctx, orgID, appSlug); gErr == nil {
-				out.Body.ExistingApps = append(out.Body.ExistingApps, appSlug)
-			}
-		}
-		for rel := range pkg.ExtraFiles {
-			if strings.HasPrefix(rel, "workflows/") && strings.HasSuffix(rel, ".json") {
-				out.Body.Workflows = append(out.Body.Workflows, rel)
-			} else {
-				out.Body.ExtraFiles = append(out.Body.ExtraFiles, rel)
-			}
-		}
-		sort.Strings(out.Body.Workflows)
-		sort.Strings(out.Body.ExtraFiles)
-		return out, nil
-	})
-
-	// Legacy DevStudio-prefixed compute-node heartbeat alias (canonical /api/v1/compute-nodes*
-	// routes are always mounted by Layer 1/2 api/fabric, even when mod-dev-studio is disabled).
-	huma.Register(api, huma.Operation{
-		OperationID: "heartbeat-devstudio-compute-node",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/devstudio/compute-nodes/heartbeat",
-		Summary:     "Alias for registering or renewing a heterogeneous compute node heartbeat lease",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *HeartbeatComputeNodeBodyInput) (*ComputeNodeOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-
-		meta := httpx.MetaFromContext(ctx)
-		lease := time.Duration(in.Body.LeaseTTLSec) * time.Second
-		hbIn := moddevstudio.HeartbeatNodeInput{
-			Slug:            in.Body.Slug,
-			Name:            strings.TrimSpace(in.Body.Name),
-			Kind:            strings.TrimSpace(in.Body.Kind),
-			RuntimeDriver:   strings.TrimSpace(in.Body.RuntimeDriver),
-			Transport:       in.Body.Transport,
-			Labels:          in.Body.Labels,
-			Capabilities:    in.Body.Capabilities,
-			InstalledAgents: in.Body.InstalledAgents,
-			LocalModels:     in.Body.LocalModels,
-			MaxSlots:        in.Body.MaxSlots,
-			ActiveSlots:     in.Body.ActiveSlots,
-			EndpointURL:     in.Body.EndpointURL,
-			Status:          in.Body.Status,
-			LeaseTTL:        lease,
-		}
-		if strings.HasPrefix(meta.BearerToken, moddevstudio.NodeTokenPrefix) {
-			node, err := h.DevStudio.HeartbeatNodeByToken(ctx, meta.BearerToken, hbIn)
-			if err != nil {
-				return nil, httpx.MapErr(err)
-			}
-			return &ComputeNodeOutput{Body: *node}, nil
-		}
-		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
-		if err != nil {
-			return nil, err
-		}
-		hbIn.OrgID = p.Org.ID
-		node, err := h.DevStudio.HeartbeatNode(ctx, hbIn)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &ComputeNodeOutput{Body: *node}, nil
-	})
-}
-
-func (h *Handler) registerDevStudioP2Routes(api huma.API) {
-	huma.Register(api, huma.Operation{
-		OperationID: "build-l2-app",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/apps/{id}/build-l2",
-		Summary:     "Build and publish an immutable L2 static microapp bundle with strict CSP sandbox hosting",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *BuildL2AppBodyInput) (*BuildL2AppOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
-			return nil, err
-		}
-		owned, err := h.requireOrgApp(ctx, in.ID)
-		if err != nil {
-			return nil, err
-		}
-		version := strings.TrimSpace(in.Body.Version)
-		if version == "" {
-			version = fmt.Sprintf("v0.1.%d", time.Now().UTC().Unix())
-		}
-		res, err := h.DevStudio.BuildAndPublishL2(ctx, moddevstudio.L2BuildInput{
-			AppID:     owned.ID,
-			Version:   version,
-			EntryHTML: in.Body.EntryHTML,
-			ScriptJS:  in.Body.ScriptJS,
-			StylesCSS: in.Body.StylesCSS,
-			Assets:    in.Body.Assets,
-			Notes:     in.Body.Notes,
-		})
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &BuildL2AppOutput{Body: *res}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "deploy-l3-app",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/apps/{id}/deploy-l3",
-		Summary:     "Execute L3 blue-green deployment with staging health probe and zero-downtime fallback",
-		Tags:        []string{"DevStudio"},
-	}, func(ctx context.Context, in *DeployL3AppBodyInput) (*DeployL3AppOutput, error) {
-		if h.DevStudio == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
-		}
-		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
-			return nil, err
-		}
-		owned, err := h.requireOrgApp(ctx, in.ID)
-		if err != nil {
-			return nil, err
-		}
-		image := strings.TrimSpace(in.Body.Image)
-		if image == "" && strings.TrimSpace(owned.UpstreamURL) != "" {
-			image = fmt.Sprintf("fdbase-local/%s:%s", owned.Slug, strings.TrimSpace(in.Body.Version))
-		}
-		res, err := h.DevStudio.DeployL3BlueGreen(ctx, moddevstudio.L3DeployInput{
-			AppID:           owned.ID,
-			Version:         strings.TrimSpace(in.Body.Version),
-			Image:           image,
-			HealthcheckPath: strings.TrimSpace(in.Body.HealthcheckPath),
-			StagingURL:      strings.TrimSpace(in.Body.StagingURL),
-		})
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &DeployL3AppOutput{Body: toL3DeployView(*res)}, nil
-	})
-
-	api.OpenAPI().AddOperation(&huma.Operation{
-		OperationID: "get-app-logs",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/apps/{id}/logs",
-		Summary:     "Fetch Dev Studio build/deploy log history (JSON) or live SSE stream (?stream=1 or Accept: text/event-stream)",
-		Tags:        []string{"DevStudio"},
-		Parameters: []*huma.Param{
-			{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "stream", In: "query", Required: false, Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "limit", In: "query", Required: false, Schema: &huma.Schema{Type: huma.TypeInteger}},
-		},
-		Responses: map[string]*huma.Response{
-			"200": {
-				Description: "JSON deploy log history or live SSE log stream",
-				Content: map[string]*huma.MediaType{
-					"application/json": {
-						Schema: &huma.Schema{
-							Type: huma.TypeObject,
-							Properties: map[string]*huma.Schema{
-								"items": {Type: huma.TypeArray, Items: &huma.Schema{Type: huma.TypeObject}},
-							},
-						},
-					},
-					"text/event-stream": {
-						Schema: &huma.Schema{Type: huma.TypeString},
-					},
-				},
-			},
-			"404": {Description: "Application not found"},
-		},
 	})
 }

@@ -635,12 +635,4 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "List immediate directory and file entries in a synced Git bare mirror repository via non-recursive ls-tree",
 		Tags:        []string{"GitKB"},
 	}, listGitTreeHandler)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "list-git-repo-tree",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/git-repos/{id}/tree",
-		Summary:     "List immediate directory and file entries in a synced Git bare mirror repository (legacy alias)",
-		Tags:        []string{"GitKB"},
-	}, listGitTreeHandler)
 }
