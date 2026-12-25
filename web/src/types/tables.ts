@@ -50,7 +50,7 @@ export interface TableField {
   sensitive?: boolean;
 }
 
-export type TableViewKind = "grid" | "kanban" | "calendar" | "form";
+export type TableViewKind = "grid" | "kanban" | "calendar" | "gallery" | "form";
 
 export interface TableView {
   id: string;

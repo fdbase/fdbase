@@ -153,9 +153,17 @@ func IsValidFieldType(t string) bool {
 	return ok
 }
 
-// IsComputedFieldType reports whether a field stores its value in table_records.computed.
+// IsComputedFieldType reports whether a field is synchronously derived by the formula/lookup/rollup
+// engine and stored in table_records.computed.
+// FieldTypeAI values are stored in table_records.data (with provenance in cell_sources) so
+// formula recalculation never overwrites AI outputs.
 func IsComputedFieldType(t string) bool {
 	return t == FieldTypeFormula || t == FieldTypeLookup || t == FieldTypeRollup
+}
+
+// IsAIFieldType reports whether t is the AI-assisted column type.
+func IsAIFieldType(t string) bool {
+	return NormalizeFieldType(t) == FieldTypeAI
 }
 
 // IsValidViewKind reports whether k is a valid view kind.

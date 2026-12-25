@@ -30,6 +30,9 @@ const TablesKanban = lazy(() =>
 const TablesCalendarView = lazy(() =>
   import("./TablesCalendarView").then((m) => ({ default: m.TablesCalendarView })),
 );
+const TablesGalleryView = lazy(() =>
+  import("./TablesGalleryView").then((m) => ({ default: m.TablesGalleryView })),
+);
 const TablesFormView = lazy(() =>
   import("./TablesFormView").then((m) => ({ default: m.TablesFormView })),
 );
@@ -64,11 +67,9 @@ export interface TablesWorkspaceBodyProps {
   hasActiveServerFilters: boolean;
   filterKey: string;
   loadingData: boolean;
-  recordAnomalyStats: {
-    anomalyRows: number;
-    criticalRows: number;
-    warningRows: number;
-  };
+  calendarCursor: { year: number; month: number };
+  onChangeCalendarMonth: (year: number, month: number) => void;
+  recordAnomalyStats: { anomalyRows: number; criticalRows: number; warningRows: number };
   selectedRowIds: Set<string>;
   setSelectedRowIds: Dispatch<SetStateAction<Set<string>>>;
   serverColumnSummaries: Record<string, TableColumnSummary> | undefined;
@@ -109,6 +110,8 @@ export function TablesWorkspaceBody({
   hasActiveServerFilters,
   filterKey,
   loadingData,
+  calendarCursor,
+  onChangeCalendarMonth,
   recordAnomalyStats,
   selectedRowIds,
   setSelectedRowIds,
@@ -122,26 +125,57 @@ export function TablesWorkspaceBody({
   const { toneLocale, t } = useI18n();
   const td = useDataT();
 
+  const openFieldEditor = (field: TableField | null) => {
+    sm.setEditingField(field);
+    sm.setFieldModalErr(null);
+    sm.setFieldModalOpen(true);
+  };
   const openRecordDetail = (rec: TableRecord) => {
     ai.setDetailError(null);
     ai.setDetailRecordId(rec.id);
   };
-
   const hasAnyActiveFilter =
     Boolean(debouncedSearch) || hasActiveServerFilters || viewConfig.anomaly_filter !== "all";
-
   const resetAllFilters = () => {
     setRowSearch("");
     setDebouncedSearch("");
     setViewConfig((prev) => ({ ...prev, filters: [], anomaly_filter: "all" }));
   };
-
   const lazyViewFallback = (
     <div className="space-y-3 py-6">
       <ToneSkeleton className="h-48 w-full" />
     </div>
   );
-
+  const paginationFooter =
+    totalRecords > TABLE_PAGE_SIZE ||
+    Boolean(debouncedSearch) ||
+    hasActiveServerFilters ||
+    viewConfig.anomaly_filter !== "all" ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          {viewConfig.anomaly_filter !== "all"
+            ? td("tables.ext.filteredRange", {
+                visible: displayRecords.length,
+                pageCount: records.length,
+                total: totalRecords,
+              })
+            : td("tables.ext.pageRange", {
+                start: totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
+                end: Math.min(totalRecords, effectiveOffset + records.length),
+                total: totalRecords,
+              })}
+        </span>
+        {totalRecords > TABLE_PAGE_SIZE && (
+          <TonePagination
+            page={page}
+            pageCount={Math.max(1, Math.ceil(totalRecords / TABLE_PAGE_SIZE))}
+            totalItems={totalRecords}
+            onPageChange={setPage}
+            locale={toneLocale}
+          />
+        )}
+      </div>
+    ) : null;
   const copyRecordRef = (rec: TableRecord) => {
     const uri = buildFdbUri({
       spaceSlug: selectedSpaceSlug,
@@ -150,9 +184,9 @@ export function TablesWorkspaceBody({
       subTarget: rec.id,
     });
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(uri).then(() => {
-        toneToast.success(td("vault.ext.copiedUri"));
-      });
+      void navigator.clipboard
+        .writeText(uri)
+        .then(() => toneToast.success(td("vault.ext.copiedUri")));
     }
   };
 
@@ -223,7 +257,7 @@ export function TablesWorkspaceBody({
         onQuickAddRow={() => void rc.handleQuickAddRow()}
       />
 
-      {loadingData ? (
+      {loadingData && !(viewMode === "calendar" && orderedFields.length > 0) ? (
         <div className="space-y-3 py-6">
           <ToneSkeleton className="h-8 w-full" />
           <ToneSkeleton variant="text" lines={6} />
@@ -300,18 +334,10 @@ export function TablesWorkspaceBody({
                     ai.setExceptionOnly(true);
                     ai.setDiffSheetOpen(true);
                   }}
-                  onEditField={(field) => {
-                    sm.setEditingField(field);
-                    sm.setFieldModalErr(null);
-                    sm.setFieldModalOpen(true);
-                  }}
+                  onEditField={(field) => openFieldEditor(field)}
                   onDeleteField={(field) => sm.setPendingDeleteField(field)}
                   onQuickCreateField={sm.handleCreateField}
-                  onOpenAdvancedAddField={() => {
-                    sm.setEditingField(null);
-                    sm.setFieldModalErr(null);
-                    sm.setFieldModalOpen(true);
-                  }}
+                  onOpenAdvancedAddField={() => openFieldEditor(null)}
                   onResetAnomalyFilter={() =>
                     setViewConfig((prev) => ({ ...prev, anomaly_filter: "all" }))
                   }
@@ -327,36 +353,7 @@ export function TablesWorkspaceBody({
                 />
               </ToneCard>
 
-              {(totalRecords > TABLE_PAGE_SIZE ||
-                Boolean(debouncedSearch) ||
-                hasActiveServerFilters ||
-                viewConfig.anomaly_filter !== "all") && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    {viewConfig.anomaly_filter !== "all"
-                      ? td("tables.ext.filteredRange", {
-                          visible: displayRecords.length,
-                          pageCount: records.length,
-                          total: totalRecords,
-                        })
-                      : td("tables.ext.pageRange", {
-                          start:
-                            totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
-                          end: Math.min(totalRecords, effectiveOffset + records.length),
-                          total: totalRecords,
-                        })}
-                  </span>
-                  {totalRecords > TABLE_PAGE_SIZE && (
-                    <TonePagination
-                      page={page}
-                      pageCount={Math.max(1, Math.ceil(totalRecords / TABLE_PAGE_SIZE))}
-                      totalItems={totalRecords}
-                      onPageChange={setPage}
-                      locale={toneLocale}
-                    />
-                  )}
-                </div>
-              )}
+              {paginationFooter}
             </div>
           ) : viewMode === "kanban" ? (
             <Suspense fallback={lazyViewFallback}>
@@ -409,6 +406,10 @@ export function TablesWorkspaceBody({
                 totalRecords={totalRecords}
                 maxLimit={500}
                 hasActiveFilters={hasAnyActiveFilter}
+                loading={loadingData}
+                viewYear={calendarCursor.year}
+                viewMonth={calendarCursor.month}
+                onViewMonthChange={onChangeCalendarMonth}
                 calendarConfig={viewConfig.calendar}
                 onChangeCalendarConfig={(patch) =>
                   setViewConfig((prev) => ({
@@ -420,14 +421,29 @@ export function TablesWorkspaceBody({
                 onCreateRecordOnDate={async (dateField, dateValue) => {
                   await rc.handleQuickAddRow({ [dateField.field_key]: dateValue });
                 }}
-                onAddDateField={() => {
-                  sm.setEditingField(null);
-                  sm.setFieldModalErr(null);
-                  sm.setFieldModalOpen(true);
-                }}
+                onAddDateField={() => openFieldEditor(null)}
                 onResetFilters={resetAllFilters}
               />
             </Suspense>
+          ) : viewMode === "gallery" ? (
+            <div className="min-w-0 max-w-full space-y-3">
+              <Suspense fallback={lazyViewFallback}>
+                <TablesGalleryView
+                  fields={orderedFields}
+                  visibleFields={visibleFields}
+                  records={displayRecords}
+                  hasActiveFilters={hasAnyActiveFilter}
+                  onOpenRecordDetail={openRecordDetail}
+                  onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
+                  onCopyRecordRef={copyRecordRef}
+                  onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
+                  onResetFilters={resetAllFilters}
+                  onQuickAddRow={() => rc.handleQuickAddRow()}
+                />
+              </Suspense>
+
+              {paginationFooter}
+            </div>
           ) : (
             <Suspense fallback={lazyViewFallback}>
               <TablesFormView

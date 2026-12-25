@@ -415,14 +415,20 @@ func (s *Store) QueryRecords(ctx context.Context, tableID string, in QueryRecord
 	}
 
 	orderParts := make([]string, 0, len(in.Sorts)+1)
+	hasAutoNumberSort := false
 	for _, srt := range in.Sorts {
+		if strings.TrimSpace(srt.Field) == "auto_number" {
+			hasAutoNumberSort = true
+		}
 		clause, err := buildSortClause(srt, fieldByKey, in.CanViewSensitive)
 		if err != nil {
 			return QueryRecordsResult{}, err
 		}
 		orderParts = append(orderParts, clause)
 	}
-	orderParts = append(orderParts, `auto_number DESC`)
+	if !hasAutoNumberSort {
+		orderParts = append(orderParts, `auto_number DESC`)
+	}
 	orderSQL := strings.Join(orderParts, ", ")
 
 	// Prefer GIN FTS search fast-path when searching non-sensitive tables with indexable tokens.

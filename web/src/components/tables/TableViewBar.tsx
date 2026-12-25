@@ -30,7 +30,7 @@ import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableView } from "@/types";
 
-export type ActiveTableViewMode = "grid" | "kanban" | "calendar" | "form";
+export type ActiveTableViewMode = "grid" | "kanban" | "calendar" | "gallery" | "form";
 
 interface TableViewBarProps {
   savedViews: ReadonlyArray<TableView>;
@@ -96,6 +96,7 @@ export function TableViewBar({
   const hasSavedGrid = savedViews.some((v) => v.kind === "grid");
   const hasSavedKanban = savedViews.some((v) => v.kind === "kanban");
   const hasSavedCalendar = savedViews.some((v) => v.kind === "calendar");
+  const hasSavedGallery = savedViews.some((v) => v.kind === "gallery");
   const hasSavedForm = savedViews.some((v) => v.kind === "form");
 
   async function submitCreate() {
@@ -122,6 +123,7 @@ export function TableViewBar({
     { kind: "grid", label: t("tables.view.grid") },
     { kind: "kanban", label: t("tables.view.kanban") },
     { kind: "calendar", label: t("tables.view.calendar") },
+    { kind: "gallery", label: t("tables.view.gallery") },
     { kind: "form", label: t("tables.view.form") },
   ];
 
@@ -129,6 +131,7 @@ export function TableViewBar({
     ...(!hasSavedGrid ? [{ mode: "grid" as const, label: t("tables.view.grid") }] : []),
     ...(!hasSavedKanban ? [{ mode: "kanban" as const, label: t("tables.view.kanban") }] : []),
     ...(!hasSavedCalendar ? [{ mode: "calendar" as const, label: t("tables.view.calendar") }] : []),
+    ...(!hasSavedGallery ? [{ mode: "gallery" as const, label: t("tables.view.gallery") }] : []),
     ...(!hasSavedForm ? [{ mode: "form" as const, label: t("tables.view.form") }] : []),
   ];
 

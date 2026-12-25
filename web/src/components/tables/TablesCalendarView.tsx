@@ -22,6 +22,7 @@ import { ToneLabel } from "@/components/ui/label";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import {
@@ -65,6 +66,10 @@ export interface TablesCalendarViewProps {
   totalRecords?: number;
   maxLimit?: number;
   hasActiveFilters?: boolean;
+  loading?: boolean;
+  viewYear?: number;
+  viewMonth?: number;
+  onViewMonthChange?: (year: number, month: number) => void;
   calendarConfig?: CalendarViewConfig;
   onChangeCalendarConfig?: (patch: Partial<CalendarViewConfig>) => void;
   onOpenRecordDetail: (record: TableRecord) => void;
@@ -86,6 +91,10 @@ export function TablesCalendarView({
   totalRecords,
   maxLimit = 500,
   hasActiveFilters = false,
+  loading = false,
+  viewYear: controlledYear,
+  viewMonth: controlledMonth,
+  onViewMonthChange,
   calendarConfig = {},
   onChangeCalendarConfig,
   onOpenRecordDetail,
@@ -97,8 +106,15 @@ export function TablesCalendarView({
   const todayKey = useMemo(() => getTodayDateKey(), []);
   const todayParsed = useMemo(() => parseDateKey(todayKey)!, [todayKey]);
 
-  const [viewYear, setViewYear] = useState<number>(todayParsed.year);
-  const [viewMonth, setViewMonth] = useState<number>(todayParsed.month);
+  const [internalYear, setInternalYear] = useState<number>(todayParsed.year);
+  const [internalMonth, setInternalMonth] = useState<number>(todayParsed.month);
+  const viewYear = controlledYear ?? internalYear;
+  const viewMonth = controlledMonth ?? internalMonth;
+  const updateViewMonth = (nextYear: number, nextMonth: number) => {
+    setInternalYear(nextYear);
+    setInternalMonth(nextMonth);
+    onViewMonthChange?.(nextYear, nextMonth);
+  };
   const [focusedDateKey, setFocusedDateKey] = useState<DateKey>(todayKey);
   const [localSubView, setLocalSubView] = useState<"month" | "agenda">("month");
   const [localWeekStartsOn, setLocalWeekStartsOn] = useState<WeekStartDay>(() =>
@@ -188,8 +204,7 @@ export function TablesCalendarView({
 
   function shiftMonth(delta: number) {
     const next = addMonths(viewYear, viewMonth, delta);
-    setViewYear(next.year);
-    setViewMonth(next.month);
+    updateViewMonth(next.year, next.month);
     setFocusedDateKey(makeDateKey(next.year, next.month, 1));
     setOverflowDateKey(null);
   }
@@ -198,8 +213,7 @@ export function TablesCalendarView({
     const freshToday = getTodayDateKey();
     const parsed = parseDateKey(freshToday);
     if (!parsed) return;
-    setViewYear(parsed.year);
-    setViewMonth(parsed.month);
+    updateViewMonth(parsed.year, parsed.month);
     setFocusedDateKey(freshToday);
     setOverflowDateKey(null);
   }
@@ -241,8 +255,7 @@ export function TablesCalendarView({
     pendingFocusKeyRef.current = action.dateKey;
     setFocusedDateKey(action.dateKey);
     if (action.year !== viewYear || action.month !== viewMonth) {
-      setViewYear(action.year);
-      setViewMonth(action.month);
+      updateViewMonth(action.year, action.month);
       setOverflowDateKey(null);
     }
   }
@@ -380,9 +393,10 @@ export function TablesCalendarView({
 
           <h2
             aria-live="polite"
-            className="tone-tabular px-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
+            className="tone-tabular inline-flex items-center gap-1.5 px-1.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
           >
-            {monthHeading}
+            <span>{monthHeading}</span>
+            {loading && <ToneSpinner size="xs" />}
           </h2>
 
           {resolved.dateFields.length > 1 ? (

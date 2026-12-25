@@ -8,6 +8,49 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
+// DiscoverConnectorSchema invokes `connector.discover_schema` on the connected sidecar plugin for slug.
+func (h *Hub) DiscoverConnectorSchema(
+	ctx context.Context,
+	slug string,
+	principal extsdk.Principal,
+	req extsdk.DiscoverSchemaRequest,
+) (*extsdk.DiscoverSchemaResponse, error) {
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("wire: invalid connector.discover_schema request: %w", err)
+	}
+	peer, ok := h.GetPeer(slug)
+	if !ok || peer == nil {
+		return nil, fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	}
+	return discoverConnectorSchemaPeer(ctx, peer, principal, req)
+}
+
+func discoverConnectorSchemaPeer(
+	ctx context.Context,
+	peer *Peer,
+	principal extsdk.Principal,
+	req extsdk.DiscoverSchemaRequest,
+) (*extsdk.DiscoverSchemaResponse, error) {
+	payload, err := json.Marshal(ConnectorDiscoverSchemaParams{
+		Principal: principal,
+		Request:   req,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("wire: marshal connector.discover_schema: %w", err)
+	}
+	raw, _, err := peer.Call(ctx, MethodConnectorDiscoverSchema, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp extsdk.DiscoverSchemaResponse
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("wire: decode connector.discover_schema result: %w", err)
+		}
+	}
+	return &resp, nil
+}
+
 // SyncConnectorBatch invokes `connector.sync_batch` on the connected sidecar plugin for slug.
 func (h *Hub) SyncConnectorBatch(
 	ctx context.Context,

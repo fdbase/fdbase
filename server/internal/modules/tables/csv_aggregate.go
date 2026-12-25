@@ -56,14 +56,21 @@ func (s *Store) ExportCSV(ctx context.Context, tableID string, canViewSensitive 
 		return fmt.Errorf("write csv header: %w", err)
 	}
 
-	offset := 0
+	var (
+		hasCursor      bool
+		lastAutoNumber int64
+	)
 	for {
-		res, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
+		qIn := QueryRecordsInput{
 			Limit:            exportBatchSize,
-			Offset:           offset,
 			CanViewSensitive: canViewSensitive,
+			SkipTotal:        true,
 			Sorts:            []QuerySort{{Field: "auto_number", Desc: false}},
-		})
+		}
+		if hasCursor {
+			qIn.Filters = []QueryFilter{{Field: "auto_number", Op: "gt", Value: lastAutoNumber}}
+		}
+		res, err := s.QueryRecords(ctx, schema.Table.ID, qIn)
 		if err != nil {
 			return err
 		}
@@ -90,8 +97,9 @@ func (s *Store) ExportCSV(ctx context.Context, tableID string, canViewSensitive 
 			}
 		}
 
-		offset += len(res.Items)
-		if int64(offset) >= res.Total || len(res.Items) < exportBatchSize {
+		lastAutoNumber = res.Items[len(res.Items)-1].AutoNumber
+		hasCursor = true
+		if len(res.Items) < exportBatchSize || res.NextCursor == "" {
 			break
 		}
 	}

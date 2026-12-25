@@ -139,24 +139,31 @@ interface TablesGridProps {
 }
 
 interface MemoizedGridRowWrapperProps {
-  recordId: string;
+  record: TableRecord;
   isSelected: boolean;
   rowHeight: number;
-  onContextMenu: (e: ReactMouseEvent<HTMLTableRowElement>) => void;
+  onRowContextMenu: (e: ReactMouseEvent<HTMLTableRowElement>, record: TableRecord) => void;
   children: React.ReactNode;
 }
 
 const MemoizedGridRowWrapper = memo(function MemoizedGridRowWrapper({
+  record,
   isSelected,
   rowHeight,
-  onContextMenu,
+  onRowContextMenu,
   children,
 }: MemoizedGridRowWrapperProps) {
+  const handleContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLTableRowElement>) => {
+      onRowContextMenu(e, record);
+    },
+    [onRowContextMenu, record],
+  );
   return (
     <ToneTableRow
       data-state={isSelected ? "selected" : undefined}
       style={{ height: `${rowHeight}px` }}
-      onContextMenu={onContextMenu}
+      onContextMenu={handleContextMenu}
       className="group/row"
     >
       {children}
@@ -253,7 +260,7 @@ export function TablesGrid({
     (e: React.UIEvent<HTMLDivElement>) => {
       const target = e.currentTarget;
       pendingScrollRef.current = { top: target.scrollTop, left: target.scrollLeft };
-      if (rowContextMenu) setRowContextMenu(null);
+      setRowContextMenu((prev) => (prev ? null : prev));
       if (scrollRafRef.current === null) {
         scrollRafRef.current = window.requestAnimationFrame(() => {
           scrollRafRef.current = null;
@@ -268,7 +275,7 @@ export function TablesGrid({
         });
       }
     },
-    [resetScrollKey, rowContextMenu],
+    [resetScrollKey],
   );
 
   useEffect(() => {
@@ -369,13 +376,40 @@ export function TablesGrid({
     [selectionRange],
   );
 
+  const handleRowContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLTableRowElement>, record: TableRecord) => {
+      e.preventDefault();
+      setRowContextMenu({ x: e.clientX, y: e.clientY, record });
+    },
+    [],
+  );
+
+  const handleChangeEditingDraft = useCallback(
+    (nextDraft: string) => {
+      setEditingCell((prev) => (prev ? { ...prev, draft: nextDraft } : prev));
+    },
+    [setEditingCell],
+  );
+
+  const handleCancelEditing = useCallback(() => {
+    setEditingCell(null);
+  }, [setEditingCell]);
+
+  const handleSetFocusedCell = useCallback((row: number, col: number) => {
+    setFocusedCell((prev) => (prev && prev.row === row && prev.col === col ? prev : { row, col }));
+  }, []);
+
   const focusGridCell = useCallback(
     (rowIdx: number, colIdx: number, extendSelection = false) => {
       if (records.length === 0 || fields.length === 0) return;
       const clampedRow = Math.max(0, Math.min(records.length - 1, rowIdx));
       const clampedCol = Math.max(0, Math.min(fields.length - 1, colIdx));
-      setFocusedCell({ row: clampedRow, col: clampedCol });
-      if (extendSelection && selectionRange) {
+      setFocusedCell((prev) =>
+        prev && prev.row === clampedRow && prev.col === clampedCol
+          ? prev
+          : { row: clampedRow, col: clampedCol },
+      );
+      if (extendSelection) {
         setSelectionRange((prev) =>
           prev
             ? { ...prev, endRow: clampedRow, endCol: clampedCol }
@@ -423,7 +457,7 @@ export function TablesGrid({
       };
       tryFocus(2);
     },
-    [fields.length, records.length, rowHeight, selectionRange, setScrollTop],
+    [fields.length, records.length, rowHeight, setScrollTop],
   );
 
   // Focus newly added row automatically when inline "+ Add row" completes
@@ -676,13 +710,10 @@ export function TablesGrid({
             return (
               <MemoizedGridRowWrapper
                 key={record.id}
-                recordId={record.id}
+                record={record}
                 isSelected={isSelected}
                 rowHeight={rowHeight}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setRowContextMenu({ x: e.clientX, y: e.clientY, record });
-                }}
+                onRowContextMenu={handleRowContextMenu}
               >
                 {/* Opaque sticky index column (prevents horizontal scroll bleed-through) */}
                 <ToneTableCell
@@ -732,6 +763,8 @@ export function TablesGrid({
                   const isEditing =
                     editingCell?.recordId === record.id &&
                     editingCell?.fieldKey === field.field_key;
+                  const isFocused = focusedCell?.row === rowIdx && focusedCell?.col === colIdx;
+                  const inSelection = isGridCellInSelection(normalizedRange, rowIdx, colIdx);
 
                   return (
                     <Fragment key={field.id}>
@@ -748,20 +781,18 @@ export function TablesGrid({
                         isEditing={isEditing}
                         editingDraft={isEditing ? editingCell.draft : ""}
                         isSaving={savingCellKey === cellId}
-                        isFocused={focusedCell?.row === rowIdx && focusedCell?.col === colIdx}
-                        inSelection={isGridCellInSelection(normalizedRange, rowIdx, colIdx)}
+                        isFocused={isFocused}
+                        inSelection={inSelection}
                         isFrozenCol={freezePrimary && colIdx === 0}
                         rowDensity={rowDensity}
-                        selectionRange={selectionRange}
+                        selectionRange={isFocused ? selectionRange : null}
                         relationLabels={relationLabels}
                         isComposingRef={isComposingRef}
                         lastCompositionEndAtRef={lastCompositionEndAtRef}
                         skipNextBlurCommitRef={skipNextBlurCommitRef}
-                        onChangeEditingDraft={(nextDraft) =>
-                          setEditingCell((prev) => (prev ? { ...prev, draft: nextDraft } : prev))
-                        }
-                        onCancelEditing={() => setEditingCell(null)}
-                        onSetFocusedCell={(r, c) => setFocusedCell({ row: r, col: c })}
+                        onChangeEditingDraft={handleChangeEditingDraft}
+                        onCancelEditing={handleCancelEditing}
+                        onSetFocusedCell={handleSetFocusedCell}
                         onFocusGridCell={focusGridCell}
                         onStartEditing={startEditing}
                         onMoveNextAfterCommit={moveNextAfterCommit}

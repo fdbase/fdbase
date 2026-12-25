@@ -260,19 +260,18 @@ func (s *Store) CommitBatch(
 		return BatchCommitResult{}, err
 	}
 
-	// Pre-evaluate anomalies (non-blocking warnings for caller visibility) while rejecting oversize values.
-	proposal, err := s.ProposeUpsertBatch(ctx, tableID, actor, rows)
-	if err != nil {
-		return BatchCommitResult{}, err
-	}
-	allExceptions := make([]CellException, 0)
-	for _, pr := range proposal.Rows {
-		for _, exc := range pr.Exceptions {
-			if exc.Code == "value_too_large" {
-				return BatchCommitResult{}, fmt.Errorf("%w: row %d field %s", ErrCellValueTooLarge, exc.RowIndex, exc.FieldKey)
-			}
-			allExceptions = append(allExceptions, exc)
+	// Fail fast on oversize cells (>32KB) before opening a DB transaction.
+	// Avoid redundantly re-running ProposeUpsertBatch (which duplicates schema/row reads,
+	// N+1 lookup loads, and formula dry-runs that RecalculateRecords performs once after commit).
+	for idx, row := range rows {
+		if err := ValidateCellSizes(row.Data); err != nil {
+			return BatchCommitResult{}, fmt.Errorf("row %d: %w", idx, err)
 		}
+	}
+
+	fieldByKey := make(map[string]Field, len(schema.Fields))
+	for _, f := range schema.Fields {
+		fieldByKey[f.FieldKey] = f
 	}
 
 	tx, err := s.pooled.Begin(ctx)
@@ -284,10 +283,10 @@ func (s *Store) CommitBatch(
 	result := BatchCommitResult{
 		BatchID:    bID,
 		RecordIDs:  make([]string, 0, len(rows)),
-		Exceptions: allExceptions,
+		Exceptions: make([]CellException, 0),
 	}
 
-	for _, row := range rows {
+	for idx, row := range rows {
 		isInsert := strings.TrimSpace(row.RecordID) == ""
 		rec, err := s.upsertRecordTx(ctx, tx, schema, actor, UpsertRecordInput{
 			RecordID:            row.RecordID,
@@ -306,6 +305,7 @@ func (s *Store) CommitBatch(
 			result.Updated++
 		}
 		result.RecordIDs = append(result.RecordIDs, rec.ID)
+		result.Exceptions = append(result.Exceptions, collectCommitRowExceptions(idx, rec.ID, schema.Fields, fieldByKey, row.Data, rec.Data, row.CellSources)...)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -891,6 +891,67 @@ func detectBusinessThresholdExceptions(
 		}
 	}
 	return out
+}
+
+func collectCommitRowExceptions(
+	rowIdx int,
+	recID string,
+	fields []Field,
+	fieldByKey map[string]Field,
+	inputData map[string]any,
+	mergedData map[string]any,
+	inputSources map[string]CellSource,
+) []CellException {
+	var exceptions []CellException
+	for k, v := range inputData {
+		if v == nil {
+			continue
+		}
+		if f, known := fieldByKey[k]; known {
+			if msg := validateCellType(f, v); msg != "" {
+				exceptions = append(exceptions, CellException{
+					RowIndex:  rowIdx,
+					RecordID:  recID,
+					FieldKey:  f.FieldKey,
+					FieldName: f.Name,
+					Code:      "type_mismatch",
+					Severity:  "error",
+					Message:   msg,
+					Value:     v,
+				})
+			}
+		}
+	}
+	for _, f := range fields {
+		if isFieldRequired(f) && isCellValueEmpty(mergedData[f.FieldKey]) {
+			exceptions = append(exceptions, CellException{
+				RowIndex:  rowIdx,
+				RecordID:  recID,
+				FieldKey:  f.FieldKey,
+				FieldName: f.Name,
+				Code:      "required_missing",
+				Severity:  "error",
+				Message:   fmt.Sprintf("required field %q is missing", f.Name),
+			})
+		}
+	}
+	for k, rawSrc := range inputSources {
+		src := NormalizeCellSource(rawSrc)
+		if src.Confidence > 0 && src.Confidence < DefaultLowConfidenceThreshold {
+			exceptions = append(exceptions, CellException{
+				RowIndex:   rowIdx,
+				RecordID:   recID,
+				FieldKey:   k,
+				FieldName:  fieldNameOrKey(fieldByKey, k),
+				Code:       "low_confidence",
+				Severity:   "warning",
+				Message:    fmt.Sprintf("AI extraction confidence %.2f is below %.2f", src.Confidence, DefaultLowConfidenceThreshold),
+				Value:      mergedData[k],
+				Confidence: src.Confidence,
+			})
+		}
+	}
+	return exceptions
 }
 
 func fieldNameOrKey(byKey map[string]Field, key string) string {

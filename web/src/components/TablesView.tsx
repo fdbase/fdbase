@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
 import { apiData, type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { getTodayDateKey, parseDateKey } from "@/lib/calendar-grid";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/lib/tables-ux";
 import type { CellSource, TableField, TableRecord, TableSummary, TableView } from "@/types";
 
+import { buildEffectiveQueryFiltersForView } from "./tables/table-calendar-utils";
 import {
   TABLE_PAGE_SIZE,
   type CommittedBatchInfo,
@@ -72,6 +74,10 @@ export function TablesView({
   const [viewConfig, setViewConfig] = useState<NormalizedTableViewConfig>(() =>
     createDefaultViewConfig(),
   );
+  const [calendarCursor, setCalendarCursor] = useState<{ year: number; month: number }>(() => {
+    const parsed = parseDateKey(getTodayDateKey())!;
+    return { year: parsed.year, month: parsed.month };
+  });
 
   const [rowSearch, setRowSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -134,14 +140,41 @@ export function TablesView({
     () => toServerQueryFilters(viewConfig.filters, fieldMap),
     [fieldMap, viewConfig.filters],
   );
+  const effectiveQueryFilters = useMemo(
+    () =>
+      buildEffectiveQueryFiltersForView({
+        viewMode,
+        fields: orderedFields,
+        calendarConfig: viewConfig.calendar,
+        calendarYear: calendarCursor.year,
+        calendarMonth: calendarCursor.month,
+        locale,
+        userFilters: serverQueryFilters,
+        conjunction: viewConfig.filter_conjunction,
+      }),
+    [
+      calendarCursor.month,
+      calendarCursor.year,
+      locale,
+      orderedFields,
+      serverQueryFilters,
+      viewConfig.calendar,
+      viewConfig.filter_conjunction,
+      viewMode,
+    ],
+  );
   const serverQuerySorts = useMemo(
     () => viewConfig.sorts.map((s) => ({ field: s.field, dir: s.dir, desc: s.dir === "desc" })),
     [viewConfig.sorts],
   );
 
   const filterKey = useMemo(
-    () => JSON.stringify({ c: viewConfig.filter_conjunction, f: serverQueryFilters }),
-    [serverQueryFilters, viewConfig.filter_conjunction],
+    () =>
+      JSON.stringify({
+        c: effectiveQueryFilters.conjunction,
+        f: effectiveQueryFilters.filters,
+      }),
+    [effectiveQueryFilters.conjunction, effectiveQueryFilters.filters],
   );
   const sortKey = useMemo(() => JSON.stringify(serverQuerySorts), [serverQuerySorts]);
 
@@ -505,6 +538,8 @@ export function TablesView({
           hasActiveServerFilters={serverQueryFilters.length > 0}
           filterKey={filterKey}
           loadingData={loadingData}
+          calendarCursor={calendarCursor}
+          onChangeCalendarMonth={(year, month) => setCalendarCursor({ year, month })}
           recordAnomalyStats={recordAnomalyStats}
           selectedRowIds={selectedRowIds}
           setSelectedRowIds={setSelectedRowIds}

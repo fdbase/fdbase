@@ -12,8 +12,20 @@ const (
 	// ConnectorSchemaVersionV1 is the canonical schemaVersion for FDBase Enterprise Data Connectors.
 	ConnectorSchemaVersionV1 = "fdbase.connector/v1"
 
+	// MethodConnectorDiscoverSchema is the canonical wire v2 RPC method for external connector schema discovery.
+	MethodConnectorDiscoverSchema = "connector.discover_schema"
+
 	// MaxConnectorBatchSize caps records returned in a single sync batch RPC frame.
 	MaxConnectorBatchSize = 5000
+
+	// MaxDiscoverTables caps tables returned in a single discover_schema response.
+	MaxDiscoverTables = 128
+
+	// MaxDiscoverFieldsPerTable caps fields returned for a single discovered table.
+	MaxDiscoverFieldsPerTable = 500
+
+	// MaxDiscoverFieldOptions caps select options returned for a single discovered field.
+	MaxDiscoverFieldOptions = 500
 )
 
 // ConnectorDriverKind identifies the driver implementing an Enterprise Data Connector.
@@ -360,4 +372,213 @@ type ActionExecuteResponse struct {
 	Events      []ActionEmittedEvent `json:"events,omitempty"`
 	Output      map[string]any       `json:"output,omitempty"`
 	Error       string               `json:"error,omitempty"`
+}
+
+// DiscoverSchemaRequest requests schema metadata discovery from a built-in driver or wire v2 sidecar
+// (`connector.discover_schema`), e.g. resolving a Feishu Bitable / Wiki node URL or listing SQL tables.
+type DiscoverSchemaRequest struct {
+	ConnectorID  string         `json:"connector_id"`
+	SpaceSlug    string         `json:"space_slug"`
+	SourceURL    string         `json:"source_url,omitempty"`
+	SourceTable  string         `json:"source_table,omitempty"`
+	IncludeViews bool           `json:"include_views,omitempty"`
+	Config       map[string]any `json:"config,omitempty"`
+}
+
+// Validate checks DiscoverSchemaRequest invariants.
+func (r DiscoverSchemaRequest) Validate() error {
+	if strings.TrimSpace(r.ConnectorID) == "" {
+		return errors.New("discover schema request requires connector_id")
+	}
+	if !isValidSpaceSegment(r.SpaceSlug) {
+		return fmt.Errorf("discover schema request has invalid space_slug %q", r.SpaceSlug)
+	}
+	if strings.TrimSpace(r.SourceTable) != "" && !isValidSourceTableIdent(r.SourceTable) {
+		return fmt.Errorf("discover schema request has invalid source_table %q", r.SourceTable)
+	}
+	if rawURL := strings.TrimSpace(r.SourceURL); rawURL != "" {
+		if len(rawURL) > 2048 {
+			return errors.New("discover schema request source_url exceeds 2048 bytes")
+		}
+		for i := 0; i < len(rawURL); i++ {
+			if rawURL[i] < 0x20 || rawURL[i] == 0x7f {
+				return errors.New("discover schema request source_url contains control character")
+			}
+		}
+		lower := strings.ToLower(rawURL)
+		if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+			return fmt.Errorf("discover schema request source_url must use http:// or https:// scheme")
+		}
+	}
+	return nil
+}
+
+// FieldOptionDescriptor describes one single_select / multi_select option with optional color metadata.
+type FieldOptionDescriptor struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+}
+
+// FieldRelationMeta describes cross-table link/lookup metadata for relational external fields.
+type FieldRelationMeta struct {
+	TargetTableID   string `json:"target_table_id"`
+	TargetTableName string `json:"target_table_name,omitempty"`
+	TargetFieldKey  string `json:"target_field_key,omitempty"`
+	Bidirectional   bool   `json:"bidirectional,omitempty"`
+	Multiple        bool   `json:"multiple,omitempty"`
+}
+
+// FieldSchemaDescriptor describes a single normalized field returned by `connector.discover_schema`.
+type FieldSchemaDescriptor struct {
+	Key           string                  `json:"key"`
+	SourceFieldID string                  `json:"source_field_id,omitempty"`
+	Name          string                  `json:"name"`
+	Type          string                  `json:"type"`
+	SourceType    string                  `json:"source_type,omitempty"`
+	Required      bool                    `json:"required,omitempty"`
+	Primary       bool                    `json:"primary,omitempty"`
+	ReadOnly      bool                    `json:"read_only,omitempty"`
+	Description   string                  `json:"description,omitempty"`
+	Options       []FieldOptionDescriptor `json:"options,omitempty"`
+	Relation      *FieldRelationMeta      `json:"relation,omitempty"`
+	CurrencyCode  string                  `json:"currency_code,omitempty"`
+	Precision     int                     `json:"precision,omitempty"`
+	Metadata      map[string]any          `json:"metadata,omitempty"`
+}
+
+// IsValidDiscoverFieldType reports whether t is a canonical FDBase field type supported in schema discovery.
+func IsValidDiscoverFieldType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "text", "long_text", "number", "integer", "currency", "percent", "rating",
+		"boolean", "checkbox", "date", "datetime", "select", "single_select", "multi_select",
+		"user", "url", "email", "phone", "attachment", "link", "object_ref",
+		"formula", "lookup", "rollup", "ai", "auto_number",
+		"created_time", "updated_time", "created_by", "updated_by",
+		"button", "json", "uri":
+		return true
+	default:
+		return false
+	}
+}
+
+// Validate checks FieldSchemaDescriptor invariants.
+func (f FieldSchemaDescriptor) Validate() error {
+	if !isValidSourceColumnIdent(f.Key) {
+		return fmt.Errorf("field schema descriptor has invalid key %q", f.Key)
+	}
+	if strings.TrimSpace(f.Name) == "" {
+		return fmt.Errorf("field %q requires non-empty name", f.Key)
+	}
+	if !IsValidDiscoverFieldType(f.Type) {
+		return fmt.Errorf("field %q has unsupported type %q", f.Key, f.Type)
+	}
+	if f.Precision < 0 || f.Precision > 12 {
+		return fmt.Errorf("field %q precision %d must be between 0 and 12", f.Key, f.Precision)
+	}
+	if len(f.Options) > MaxDiscoverFieldOptions {
+		return fmt.Errorf("field %q options count %d exceeds limit %d", f.Key, len(f.Options), MaxDiscoverFieldOptions)
+	}
+	seenOpts := make(map[string]struct{}, len(f.Options))
+	for i, opt := range f.Options {
+		name := strings.TrimSpace(opt.Name)
+		if name == "" {
+			return fmt.Errorf("field %q options[%d] requires non-empty name", f.Key, i)
+		}
+		if _, dup := seenOpts[name]; dup {
+			return fmt.Errorf("field %q has duplicate option %q", f.Key, name)
+		}
+		seenOpts[name] = struct{}{}
+	}
+	if f.Relation != nil {
+		if strings.TrimSpace(f.Relation.TargetTableID) == "" {
+			return fmt.Errorf("field %q relation requires target_table_id", f.Key)
+		}
+		if f.Relation.TargetFieldKey != "" && !isValidSourceColumnIdent(f.Relation.TargetFieldKey) {
+			return fmt.Errorf("field %q relation has invalid target_field_key %q", f.Key, f.Relation.TargetFieldKey)
+		}
+	}
+	return nil
+}
+
+// TableSchemaDescriptor describes one external table discovered by `connector.discover_schema`.
+type TableSchemaDescriptor struct {
+	SourceTable     string                  `json:"source_table"`
+	SourceAppID     string                  `json:"source_app_id,omitempty"`
+	Name            string                  `json:"name"`
+	Description     string                  `json:"description,omitempty"`
+	PrimaryKeyField string                  `json:"primary_key_field,omitempty"`
+	CursorField     string                  `json:"cursor_field,omitempty"`
+	ReadOnly        bool                    `json:"read_only,omitempty"`
+	Fields          []FieldSchemaDescriptor `json:"fields"`
+	Metadata        map[string]any          `json:"metadata,omitempty"`
+}
+
+// Validate checks TableSchemaDescriptor invariants.
+func (t TableSchemaDescriptor) Validate() error {
+	if !isValidSourceTableIdent(t.SourceTable) {
+		return fmt.Errorf("table schema descriptor has invalid source_table %q", t.SourceTable)
+	}
+	if strings.TrimSpace(t.Name) == "" {
+		return fmt.Errorf("table %q requires non-empty name", t.SourceTable)
+	}
+	if len(t.Fields) == 0 {
+		return fmt.Errorf("table %q must declare at least one field", t.SourceTable)
+	}
+	if len(t.Fields) > MaxDiscoverFieldsPerTable {
+		return fmt.Errorf("table %q fields count %d exceeds limit %d", t.SourceTable, len(t.Fields), MaxDiscoverFieldsPerTable)
+	}
+	fieldKeys := make(map[string]struct{}, len(t.Fields))
+	for _, f := range t.Fields {
+		if err := f.Validate(); err != nil {
+			return fmt.Errorf("table %q: %w", t.SourceTable, err)
+		}
+		if _, dup := fieldKeys[f.Key]; dup {
+			return fmt.Errorf("table %q has duplicate field key %q", t.SourceTable, f.Key)
+		}
+		fieldKeys[f.Key] = struct{}{}
+	}
+	if t.PrimaryKeyField != "" {
+		if _, ok := fieldKeys[t.PrimaryKeyField]; !ok {
+			return fmt.Errorf("table %q primary_key_field %q not found in fields", t.SourceTable, t.PrimaryKeyField)
+		}
+	}
+	if t.CursorField != "" {
+		if _, ok := fieldKeys[t.CursorField]; !ok {
+			return fmt.Errorf("table %q cursor_field %q not found in fields", t.SourceTable, t.CursorField)
+		}
+	}
+	return nil
+}
+
+// DiscoverSchemaResponse is the structured output of `connector.discover_schema`.
+type DiscoverSchemaResponse struct {
+	SourceSystem string                  `json:"source_system"`
+	SourceAppID  string                  `json:"source_app_id,omitempty"`
+	Tables       []TableSchemaDescriptor `json:"tables"`
+	DiscoveredAt time.Time               `json:"discovered_at,omitempty"`
+}
+
+// Validate checks DiscoverSchemaResponse invariants.
+func (r DiscoverSchemaResponse) Validate() error {
+	if strings.TrimSpace(r.SourceSystem) == "" {
+		return errors.New("discover schema response requires source_system")
+	}
+	if len(r.Tables) == 0 {
+		return errors.New("discover schema response requires at least one table")
+	}
+	if len(r.Tables) > MaxDiscoverTables {
+		return fmt.Errorf("discover schema response tables count %d exceeds limit %d", len(r.Tables), MaxDiscoverTables)
+	}
+	seenTables := make(map[string]struct{}, len(r.Tables))
+	for _, tbl := range r.Tables {
+		if err := tbl.Validate(); err != nil {
+			return err
+		}
+		if _, dup := seenTables[tbl.SourceTable]; dup {
+			return fmt.Errorf("discover schema response has duplicate source_table %q", tbl.SourceTable)
+		}
+		seenTables[tbl.SourceTable] = struct{}{}
+	}
+	return nil
 }

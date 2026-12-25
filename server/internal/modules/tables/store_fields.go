@@ -730,30 +730,5 @@ func execConcurrentDDL(ctx context.Context, pool *pgxpool.Pool, ddl string) erro
 }
 
 func buildIndexExpression(f Field) string {
-	col := "data"
-	if IsComputedFieldType(f.Type) {
-		col = "computed"
-	}
-	// FieldKey is strictly validated against ^[a-zA-Z_][a-zA-Z0-9_]{0,62}$.
-	jsonAccess := fmt.Sprintf("%s -> '%s'", col, f.FieldKey)
-	switch f.Type {
-	case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent, FieldTypeAutoNumber:
-		return fmt.Sprintf("(fdbase_jsonb_num(%s))", jsonAccess)
-	case FieldTypeDate:
-		return fmt.Sprintf("(fdbase_jsonb_iso_utc(%s)) COLLATE \"C\"", jsonAccess)
-	case FieldTypeFormula, FieldTypeRollup:
-		if f.Options != nil {
-			if rt, ok := f.Options["return_type"].(string); ok {
-				switch rt {
-				case FieldTypeNumber, FieldTypeCurrency, FieldTypePercent:
-					return fmt.Sprintf("(fdbase_jsonb_num(%s))", jsonAccess)
-				case FieldTypeDate:
-					return fmt.Sprintf("(fdbase_jsonb_iso_utc(%s)) COLLATE \"C\"", jsonAccess)
-				}
-			}
-		}
-		return fmt.Sprintf("(fdbase_jsonb_num(%s))", jsonAccess)
-	default:
-		return fmt.Sprintf("(fdbase_jsonb_text(%s))", jsonAccess)
-	}
+	return CompileFieldSQLExpr(f).IndexSQL()
 }

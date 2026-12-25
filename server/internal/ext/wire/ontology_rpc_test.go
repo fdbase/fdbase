@@ -15,6 +15,7 @@ import (
 
 func TestWireV2OntologyAndConnectorMethodsSupported(t *testing.T) {
 	methods := []string{
+		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
 		MethodActionExecute,
@@ -102,6 +103,28 @@ func TestHubOntologyAndConnectorRPCRoundTrip(t *testing.T) {
 	clientPeer, err := DialUDS(ctx, sock, PeerOptions{
 		PluginSlug: "ext-erp-bridge",
 		Handler: func(ctx context.Context, method string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			if method == MethodConnectorDiscoverSchema {
+				var p ConnectorDiscoverSchemaParams
+				if err := json.Unmarshal(params, &p); err != nil {
+					return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+				}
+				resp := extsdk.DiscoverSchemaResponse{
+					SourceSystem: "feishu_bitable",
+					SourceAppID:  "bascn123",
+					Tables: []extsdk.TableSchemaDescriptor{
+						{
+							SourceTable: "tblOrders",
+							Name:        "Orders",
+							Fields: []extsdk.FieldSchemaDescriptor{
+								{Key: "fld_order_no", Name: "Order No", Type: "text", Primary: true},
+								{Key: "fld_updated_at", Name: "Updated At", Type: "updated_time", ReadOnly: true},
+							},
+						},
+					},
+				}
+				out, _ := json.Marshal(resp)
+				return out, nil, nil
+			}
 			res, rpcErr := cli.Dispatch(ctx, method, params)
 			if rpcErr != nil {
 				return nil, nil, &RPCError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data}
@@ -121,6 +144,30 @@ func TestHubOntologyAndConnectorRPCRoundTrip(t *testing.T) {
 	})
 	if _, _, err := clientPeer.Call(ctx, MethodPluginRegister, regPayload); err != nil {
 		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	// 0. DiscoverConnectorSchema round-trip + offline/preflight checks.
+	discResp, err := hub.DiscoverConnectorSchema(ctx, "ext-erp-bridge", extsdk.Principal{UserID: "u-sync"}, extsdk.DiscoverSchemaRequest{
+		ConnectorID: "feishu_bitable_prod",
+		SpaceSlug:   "trade",
+		SourceURL:   "https://example.feishu.cn/base/bascn123",
+	})
+	if err != nil {
+		t.Fatalf("DiscoverConnectorSchema failed: %v", err)
+	}
+	if err := discResp.Validate(); err != nil {
+		t.Fatalf("DiscoverConnectorSchema response invalid: %v", err)
+	}
+	if discResp.SourceSystem != "feishu_bitable" || len(discResp.Tables) != 1 || !discResp.Tables[0].Fields[1].ReadOnly {
+		t.Fatalf("unexpected discResp: %+v", discResp)
+	}
+	if _, err := hub.DiscoverConnectorSchema(ctx, "offline-plugin", extsdk.Principal{UserID: "u-sync"}, extsdk.DiscoverSchemaRequest{
+		ConnectorID: "c1", SpaceSlug: "trade",
+	}); !errors.Is(err, ErrPluginOffline) {
+		t.Fatalf("expected ErrPluginOffline for DiscoverConnectorSchema, got %v", err)
+	}
+	if _, err := hub.DiscoverConnectorSchema(ctx, "ext-erp-bridge", extsdk.Principal{UserID: "u-sync"}, extsdk.DiscoverSchemaRequest{}); err == nil {
+		t.Fatalf("expected preflight validation error for empty DiscoverSchemaRequest")
 	}
 
 	// 1. SyncConnectorBatch round-trip.

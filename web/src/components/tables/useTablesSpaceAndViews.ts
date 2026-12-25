@@ -119,7 +119,10 @@ export function useTablesSpaceAndViews({
       setActiveSavedViewId(view.id);
       setPage(1);
       const nextKind: ActiveTableViewMode =
-        view.kind === "kanban" || view.kind === "calendar" || view.kind === "form"
+        view.kind === "kanban" ||
+        view.kind === "calendar" ||
+        view.kind === "gallery" ||
+        view.kind === "form"
           ? view.kind
           : "grid";
       setViewMode(nextKind);

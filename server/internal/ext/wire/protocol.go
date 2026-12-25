@@ -36,11 +36,12 @@ const (
 	MethodResourceResolve = "resource.resolve"
 	MethodSearchQuery     = "search.query"
 	MethodEventDeliver       = "event.deliver"
-	MethodHTTPInvoke         = "http.invoke"
-	MethodConnectorSyncBatch = "connector.sync_batch"
-	MethodConnectorWriteback = "connector.writeback"
-	MethodActionExecute      = "action.execute"
-	MethodRPCCancel          = "rpc.cancel"
+	MethodHTTPInvoke              = "http.invoke"
+	MethodConnectorDiscoverSchema = extsdk.MethodConnectorDiscoverSchema
+	MethodConnectorSyncBatch      = "connector.sync_batch"
+	MethodConnectorWriteback      = "connector.writeback"
+	MethodActionExecute           = "action.execute"
+	MethodRPCCancel               = "rpc.cancel"
 )
 
 // Backward-compatible channel.* and node.* namespace methods supported natively on wire v2.
@@ -79,6 +80,7 @@ func CanonicalPrimitives() []string {
 		MethodSearchQuery,
 		MethodEventDeliver,
 		MethodHTTPInvoke,
+		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
 		MethodActionExecute,
@@ -99,6 +101,7 @@ func IsSupportedMethod(method string) bool {
 		MethodSearchQuery,
 		MethodEventDeliver,
 		MethodHTTPInvoke,
+		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
 		MethodActionExecute,
@@ -329,6 +332,8 @@ func internWireString(b []byte) string {
 		return MethodEventDeliver
 	case MethodHTTPInvoke:
 		return MethodHTTPInvoke
+	case MethodConnectorDiscoverSchema:
+		return MethodConnectorDiscoverSchema
 	case MethodConnectorSyncBatch:
 		return MethodConnectorSyncBatch
 	case MethodConnectorWriteback:
@@ -653,6 +658,12 @@ type HealthAckResult struct {
 type CancelParams struct {
 	ID     uint64 `json:"id"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ConnectorDiscoverSchemaParams is the wire v2 RPC payload for `connector.discover_schema`.
+type ConnectorDiscoverSchemaParams struct {
+	Principal extsdk.Principal             `json:"principal,omitempty"`
+	Request   extsdk.DiscoverSchemaRequest `json:"request"`
 }
 
 // ConnectorSyncBatchParams is the wire v2 RPC payload for `connector.sync_batch`.
