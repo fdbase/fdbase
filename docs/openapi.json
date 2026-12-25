@@ -1212,6 +1212,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "space_slug_added": {
+            "type": "boolean"
+          },
+          "space_slug_updated": {
+            "format": "int64",
+            "type": "integer"
+          },
           "table_name": {
             "type": "string"
           }
@@ -8690,6 +8697,9 @@
           "created_index": {
             "type": "string"
           },
+          "direction": {
+            "type": "string"
+          },
           "dropped": {
             "type": "boolean"
           },
@@ -8700,6 +8710,12 @@
             "type": "string"
           },
           "ref_table": {
+            "type": "string"
+          },
+          "source_schema": {
+            "type": "string"
+          },
+          "source_table": {
             "type": "string"
           }
         },
