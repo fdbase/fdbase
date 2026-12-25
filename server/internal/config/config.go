@@ -222,6 +222,8 @@ type Config struct {
 	// Model gateway outbound SSRF policy: allows non-local providers to reach RFC1918/ULA/Tailnet
 	// private LAN gateways when explicitly enabled (FDBASE_GATEWAY_ALLOW_PRIVATE_LAN, default false).
 	GatewayAllowPrivateLAN bool
+	// Dev/test-only opt-in to register the built-in mock_erp connector driver (FDBASE_CONNECTORS_ENABLE_MOCK_ERP, default false).
+	ConnectorsEnableMockERP bool
 	// Extra allowlisted ACP CLI binaries (comma-separated, FDBASE_ACP_ALLOWED_BINS).
 	ACPAllowedBins []string
 	// Optional remote catalog JSON refresh URL (FDBASE_CATALOG_REFRESH_URL).
@@ -314,7 +316,8 @@ func Load() Config {
 		AgentSupervisorSocket:  envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
 		RequireDualUID:         envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
 		PluginLocalExecEnabled: envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
-		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
+		GatewayAllowPrivateLAN:  envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
+		ConnectorsEnableMockERP: envBoolOrDefaultFirst(false, "FDBASE_CONNECTORS_ENABLE_MOCK_ERP"),
 		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
 		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
 		NodeID:                 envFirstOrDefault(defaultNodeID, "FDBASE_NODE_ID"),

@@ -202,9 +202,10 @@ func TestTriggerSync_ConcurrentMutexAndDBCAS_PreventsCursorOverwrite(t *testing.
 
 	// 2. Simulated second HA replica (fresh Service instance without in-memory lock) MUST be rejected by DB CAS!
 	replicaSvc := connectors.NewService(connectors.ServiceConfig{
-		Pool:       tk.Pool,
-		DirectPool: tk.Pool,
-		Vault:      tk.Vault,
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EnableMockERP: true,
 	})
 	if _, err := replicaSvc.TriggerSync(ctx, connectors.TriggerSyncInput{
 		OrgID:       tk.Org.ID,
@@ -356,13 +357,12 @@ func TestDeclaredNonBuiltinDrivers_ValidationAndSidecarRouting(t *testing.T) {
 		Wire:       spyWire,
 	})
 
-	// 1. Declared non-built-in drivers without plugin_slug MUST fail fast at CreateSource with ErrUnsupportedDriver.
+	// 1. Declared non-built-in drivers (and default-disabled mock_erp) without plugin_slug MUST fail fast at CreateSource with ErrUnsupportedDriver.
 	for _, drv := range []extsdk.ConnectorDriverKind{
 		extsdk.ConnectorDriverMySQL,
 		extsdk.ConnectorDriverSQLServer,
-		extsdk.ConnectorDriverS3,
-		extsdk.ConnectorDriverWebDAV,
 		extsdk.ConnectorDriverLocalFS,
+		extsdk.ConnectorDriverMockERP,
 	} {
 		if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
 			OrgID:       tk.Org.ID,
@@ -374,6 +374,35 @@ func TestDeclaredNonBuiltinDrivers_ValidationAndSidecarRouting(t *testing.T) {
 		}); !errors.Is(err, connectors.ErrUnsupportedDriver) {
 			t.Fatalf("expected ErrUnsupportedDriver for %s without plugin_slug, got %v", drv, err)
 		}
+	}
+
+	// 1b. Native built-in s3 and webdav drivers succeed WITHOUT plugin_slug when configured with valid endpoints.
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID:       tk.Org.ID,
+		SpaceID:     sp.ID,
+		Slug:        "native-s3",
+		Name:        "Native S3",
+		Driver:      extsdk.ConnectorDriverS3,
+		SourceTable: "objects",
+		Config: map[string]any{
+			"endpoint": "https://s3.example.com",
+			"bucket":   "enterprise-assets",
+		},
+	}); err != nil {
+		t.Fatalf("expected built-in s3 driver without plugin_slug to succeed, got %v", err)
+	}
+	if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID:       tk.Org.ID,
+		SpaceID:     sp.ID,
+		Slug:        "native-webdav",
+		Name:        "Native WebDAV",
+		Driver:      extsdk.ConnectorDriverWebDAV,
+		SourceTable: "files",
+		Config: map[string]any{
+			"endpoint": "https://dav.example.com/remote.php/dav",
+		},
+	}); err != nil {
+		t.Fatalf("expected built-in webdav driver without plugin_slug to succeed, got %v", err)
 	}
 
 	// 2. Declared non-built-in driver WITH valid plugin_slug succeeds and routes cleanly through wire_sidecar!

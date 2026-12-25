@@ -26,13 +26,14 @@ func setupConnectorsAPI(t *testing.T) (*testkernel.TestKernel, *modconnectors.Se
 		t.Fatalf("connectors.Migrate: %v", err)
 	}
 	svc = modconnectors.NewService(modconnectors.ServiceConfig{
-		Pool:         tk.Pool,
-		DirectPool:   tk.Pool,
-		Vault:        tk.Vault,
-		EventBus:     tk.EventBus,
-		Approvals:    tk.Approvals,
-		NetsecPolicy: netsec.Policy{},
-		RetryBase:    10 * time.Millisecond,
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EventBus:      tk.EventBus,
+		Approvals:     tk.Approvals,
+		NetsecPolicy:  netsec.Policy{},
+		RetryBase:     10 * time.Millisecond,
+		EnableMockERP: true,
 	})
 	handler.Auth = tk.Auth
 	handler.Store = tk.Store
@@ -360,5 +361,111 @@ func TestConnectorsAPI_OmittedSpaceFilter_ACLSafeAcrossAccessibleSpaces(t *testi
 	})
 	if postNoSpace.StatusCode != http.StatusBadRequest || strings.Contains(string(postNoSpaceBody), "auth:") {
 		t.Fatalf("expected clean 400 without auth: prefix for missing space on POST, got %d: %s", postNoSpace.StatusCode, string(postNoSpaceBody))
+	}
+}
+
+func TestConnectorsAPI_ProductionDefaults_RejectMockERP_AllowNativeS3AndWebDAV(t *testing.T) {
+	handler := &apiconnectors.Handler{}
+	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(handler))
+	if err := modconnectors.Migrate(context.Background(), tk.Pool); err != nil {
+		t.Fatalf("connectors.Migrate: %v", err)
+	}
+	// Production defaults: EnableMockERP=false and strict default netsec.Policy{}.
+	svc := modconnectors.NewService(modconnectors.ServiceConfig{
+		Pool:         tk.Pool,
+		DirectPool:   tk.Pool,
+		Vault:        tk.Vault,
+		EventBus:     tk.EventBus,
+		Approvals:    tk.Approvals,
+		NetsecPolicy: netsec.Policy{},
+	})
+	handler.Auth = tk.Auth
+	handler.Store = tk.Store
+	handler.Connectors = svc
+
+	sp := tk.CreateSpace(t, "prod-defaults", "Production Defaults")
+
+	// 1. Default production instance MUST reject mock_erp with 400 CONNECTOR_UNSUPPORTED_DRIVER.
+	mockResp, mockBody := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "prod-mock",
+		"name":         "Prod Mock ERP",
+		"driver":       "mock_erp",
+		"source_table": "customers",
+	})
+	if mockResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(mockBody), "CONNECTOR_UNSUPPORTED_DRIVER") {
+		t.Fatalf("expected 400 CONNECTOR_UNSUPPORTED_DRIVER for mock_erp in default prod mode, got %d: %s", mockResp.StatusCode, string(mockBody))
+	}
+
+	// 2. S3 & WebDAV SSRF endpoints MUST fail with 403 CONNECTOR_SSRF_BLOCKED.
+	s3SSRFResp, s3SSRFBody := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "s3-imds",
+		"name":         "S3 IMDS",
+		"driver":       "s3",
+		"source_table": "objects",
+		"config":       map[string]any{"endpoint": "http://169.254.169.254", "bucket": "meta"},
+	})
+	if s3SSRFResp.StatusCode != http.StatusForbidden || !strings.Contains(string(s3SSRFBody), "CONNECTOR_SSRF_BLOCKED") {
+		t.Fatalf("expected 403 CONNECTOR_SSRF_BLOCKED for S3 IMDS, got %d: %s", s3SSRFResp.StatusCode, string(s3SSRFBody))
+	}
+
+	davSSRFResp, davSSRFBody := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "dav-loopback",
+		"name":         "WebDAV Loopback",
+		"driver":       "webdav",
+		"source_table": "files",
+		"config":       map[string]any{"endpoint": "http://127.0.0.1:8080/dav"},
+	})
+	if davSSRFResp.StatusCode != http.StatusForbidden || !strings.Contains(string(davSSRFBody), "CONNECTOR_SSRF_BLOCKED") {
+		t.Fatalf("expected 403 CONNECTOR_SSRF_BLOCKED for WebDAV loopback, got %d: %s", davSSRFResp.StatusCode, string(davSSRFBody))
+	}
+
+	// 3. Valid S3 & WebDAV sources WITHOUT plugin_slug succeed with 201 and zero secret leakage.
+	const s3Secret = "s3-super-secret-never-leak-777"
+	s3Resp, s3Body := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "prod-s3",
+		"name":         "Prod S3 Bucket",
+		"driver":       "s3",
+		"source_table": "objects",
+		"config": map[string]any{
+			"endpoint": "https://s3.example.com",
+			"bucket":   "enterprise-bucket",
+			"prefix":   "exports/",
+		},
+		"secrets": map[string]string{
+			"access_key_id":     "AKIA_PROD_EXAMPLE",
+			"secret_access_key": s3Secret,
+		},
+	})
+	if s3Resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating native s3 source without plugin_slug, got %d: %s", s3Resp.StatusCode, string(s3Body))
+	}
+	if strings.Contains(string(s3Body), s3Secret) {
+		t.Fatalf("CRITICAL: S3 secret leaked in response: %s", string(s3Body))
+	}
+
+	const davSecret = "dav-super-secret-never-leak-888"
+	davResp, davBody := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "prod-webdav",
+		"name":         "Prod WebDAV Share",
+		"driver":       "webdav",
+		"source_table": "files",
+		"config": map[string]any{
+			"endpoint":  "https://dav.example.com/remote.php/dav",
+			"base_path": "team-docs",
+		},
+		"secrets": map[string]string{
+			"bearer_token": davSecret,
+		},
+	})
+	if davResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating native webdav source without plugin_slug, got %d: %s", davResp.StatusCode, string(davBody))
+	}
+	if strings.Contains(string(davBody), davSecret) {
+		t.Fatalf("CRITICAL: WebDAV secret leaked in response: %s", string(davBody))
 	}
 }

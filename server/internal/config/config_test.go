@@ -21,6 +21,7 @@ func clearConfigEnv(t *testing.T) {
 		"FDBASE_HOST_MEMORY_LIMIT_MB",
 		"FDBASE_AGENT_UID", "FDBASE_AGENT_GID",
 		"FDBASE_GATEWAY_ALLOW_PRIVATE_LAN",
+		"FDBASE_CONNECTORS_ENABLE_MOCK_ERP",
 		"FDBASE_ACP_ALLOWED_BINS",
 		"FDBASE_CATALOG_REFRESH_URL",
 		"FDBASE_DEPLOY_MODE",
@@ -65,6 +66,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.GatewayAllowPrivateLAN {
 		t.Fatalf("expected default GatewayAllowPrivateLAN false, got true")
 	}
+	if cfg.ConnectorsEnableMockERP {
+		t.Fatalf("expected default ConnectorsEnableMockERP false, got true")
+	}
 	if cfg.EffectiveDirectDatabaseURL() != "" {
 		t.Fatalf("expected empty EffectiveDirectDatabaseURL, got %q", cfg.EffectiveDirectDatabaseURL())
 	}
@@ -100,6 +104,7 @@ func TestLoadPrecedenceAndDualDSN(t *testing.T) {
 	t.Setenv("FDBASE_AGENT_UID", "20001")
 	t.Setenv("FDBASE_AGENT_GID", "20002")
 	t.Setenv("FDBASE_GATEWAY_ALLOW_PRIVATE_LAN", "true")
+	t.Setenv("FDBASE_CONNECTORS_ENABLE_MOCK_ERP", "true")
 	t.Setenv("FDBASE_ACP_ALLOWED_BINS", "opencode, custom-acp , opencode, ")
 	t.Setenv("FDBASE_CATALOG_REFRESH_URL", "https://catalog.example.com/v1/providers.json")
 
@@ -124,6 +129,9 @@ func TestLoadPrecedenceAndDualDSN(t *testing.T) {
 	}
 	if !cfg.GatewayAllowPrivateLAN {
 		t.Fatalf("expected GatewayAllowPrivateLAN true when FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=true")
+	}
+	if !cfg.ConnectorsEnableMockERP {
+		t.Fatalf("expected ConnectorsEnableMockERP true when FDBASE_CONNECTORS_ENABLE_MOCK_ERP=true")
 	}
 	if len(cfg.ACPAllowedBins) != 2 || cfg.ACPAllowedBins[0] != "opencode" || cfg.ACPAllowedBins[1] != "custom-acp" {
 		t.Fatalf("expected trimmed deduplicated ACPAllowedBins, got %+v", cfg.ACPAllowedBins)
