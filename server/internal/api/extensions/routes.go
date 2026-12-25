@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -21,6 +22,7 @@ import (
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/ext/supervisor"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -201,6 +203,14 @@ type Handler struct {
 	RefineryEnabled     bool
 	AllowedEntryOrigins []string
 	StrictSlots         bool
+	BlobStore           drivers.BlobStore
+	BlobDataDir         string
+	PluginCASMaxBytes   int64
+	PluginTokenVerifier func(ctx context.Context, rawToken string) (coreauth.Principal, error)
+
+	casMu         sync.Mutex
+	lazyBlobStore drivers.BlobStore
+	casLimiter    *casRateLimiter
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -210,6 +220,7 @@ func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounte
 	r.Get("/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}", h.handleTrustedESMAsset)
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
+	h.registerCASRawRoutes(r)
 	h.registerSupervisorRawRoutes(r, mountStreaming)
 }
 
@@ -381,6 +392,7 @@ func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
 			"403": {Description: "Token lacks ext:manage scope or slug binding"},
 		},
 	})
+	h.registerCASRawOpenAPI(api)
 	h.registerSupervisorRawOpenAPI(api)
 }
 

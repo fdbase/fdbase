@@ -192,3 +192,62 @@ type MeetingActionApprovalBridge interface {
 	CreateApproval(ctx context.Context, req MeetingActionApprovalRequest) (*MeetingActionApprovalReceipt, error)
 	ExecuteOntologyAction(ctx context.Context, req MeetingActionExecuteRequest) (*MeetingActionExecuteResult, error)
 }
+
+// MeetingOntologyActionRequest carries a verified meeting-evidence-backed Ontology action or object request
+// across the Layer 2 boundary so mod-meetings never imports internal/modules/ontology.
+type MeetingOntologyActionRequest struct {
+	OrgID      string
+	SpaceID    string
+	SpaceSlug  string
+	UserID     string
+	UserRole   string
+	Namespace  string
+	TargetKind string         // ontology_object | ontology_action | approval_card
+	TargetType string         // e.g. ProposeDecisionFromTranscript | CreateCommitmentWithHITL | EscalateRiskBlocker
+	TargetID   string         // optional target object ID
+	Parameters map[string]any // structured action parameters + verified anchor provenance
+}
+
+// MeetingOntologyActionResult captures the outcome of an Ontology bridge invocation.
+type MeetingOntologyActionResult struct {
+	ExecutionID string         `json:"execution_id,omitempty"`
+	Status      string         `json:"status"` // committed | pending_approval | rejected | skipped
+	TargetID    string         `json:"target_id,omitempty"`
+	ApprovalID  string         `json:"approval_id,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Detail      map[string]any `json:"detail,omitempty"`
+}
+
+// MeetingOntologyActionBridge is a thin Layer 2 contract implemented in internal/compose/meetingswire
+// over *ontology.Service so mod-meetings can commit verified evidence actions without importing modules/ontology.
+type MeetingOntologyActionBridge interface {
+	ExecuteMeetingOntologyAction(ctx context.Context, req MeetingOntologyActionRequest) (*MeetingOntologyActionResult, error)
+}
+
+// MeetingHITLApprovalRequest carries a meeting evidence HITL approval card payload across Layer 2
+// so mod-meetings never imports internal/core/approvals.
+type MeetingHITLApprovalRequest struct {
+	OrgID          string
+	SpaceID        string
+	SpaceSlug      string
+	Kind           string // e.g. "meetings.evidence_action"
+	Title          string
+	RiskLevel      string // low | medium | high | critical
+	RequestedBy    string
+	ActorType      string // "user" | "agent"
+	ActorID        string
+	ContextSummary map[string]any
+	Payload        map[string]any
+}
+
+// MeetingHITLApprovalResult returns the L1 approval_requests ID created for a proposed meeting evidence action.
+type MeetingHITLApprovalResult struct {
+	ApprovalID string `json:"approval_id"`
+	Status     string `json:"status"`
+}
+
+// MeetingHITLApprovalBridge is a thin Layer 2 contract implemented in internal/compose/meetingswire
+// over *approvals.Service so mod-meetings creates L1 HITL approval cards without importing internal/core/approvals.
+type MeetingHITLApprovalBridge interface {
+	CreateMeetingHITLApproval(ctx context.Context, req MeetingHITLApprovalRequest) (*MeetingHITLApprovalResult, error)
+}

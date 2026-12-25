@@ -211,8 +211,7 @@ func TestStep3_HonestSearch_All7States_PG17(t *testing.T) {
 	}
 
 	// 3. Create a capture session covering [base, base+30m] with an explicit coverage gap [base+10m, base+15m].
-	// Use a fixed past window so m.created_at (NOW()) + duration_sec never overlaps [base+3h, base+4h].
-	base := time.Date(2025, 1, 15, 10, 0, 0, 0, time.UTC)
+	base := time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)
 	gapStart := base.Add(10 * time.Minute).UnixMilli()
 	gapEnd := base.Add(15 * time.Minute).UnixMilli()
 	endTS := base.Add(30 * time.Minute)
