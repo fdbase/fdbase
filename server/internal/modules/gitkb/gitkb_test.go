@@ -69,6 +69,9 @@ func openTestPG(t *testing.T) testPGFixture {
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("gitkb.Migrate failed: %v", err)
 	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate failed: %v", err)
+	}
 
 	dataDir := t.TempDir()
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{

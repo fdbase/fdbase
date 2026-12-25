@@ -27,7 +27,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/brand"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
@@ -124,30 +123,6 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 	}
 	gdprSvc := coreops.NewGDPRService(pool, evBus)
 
-	// Mock ASR HTTP endpoint (OpenAI-compatible /audio/transcriptions)
-	var asrReceivedBytes int
-	mockASR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		asrReceivedBytes = len(body)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"probe ok","language":"en","duration":0.3,"segments":[]}`))
-	}))
-	t.Cleanup(mockASR.Close)
-
-	asrClient, err := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-		BaseURL: mockASR.URL,
-		APIKey:  "test-asr-key",
-		Model:   "whisper-probe",
-	})
-	if err != nil {
-		t.Fatalf("init mock asr client: %v", err)
-	}
-	meetingsSvc := meetings.NewService(pool, evBus, meetings.WithASRClient(asrClient))
-
 	// Mock OIDC IdP with discovery + JWKS
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -194,7 +169,6 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 		Gateway:  gwStore,
 		Backups:  backupMgr,
 		GDPR:     gdprSvc,
-		Meetings: meetingsSvc,
 		EventBus: evBus,
 	})
 	ts := httptest.NewServer(router)
@@ -420,25 +394,7 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 		}
 	})
 
-	// 4. ASR Live Probe
-	t.Run("ASR_LiveProbe", func(t *testing.T) {
-		resp, raw := doReq(http.MethodPost, "/api/v1/meetings/asr/test", ownerCookie, "", nil)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("asr test status=%d body=%s", resp.StatusCode, raw)
-		}
-		var res struct {
-			OK         bool   `json:"ok"`
-			Configured bool   `json:"configured"`
-			Source     string `json:"source"`
-			Model      string `json:"model"`
-		}
-		_ = json.Unmarshal(raw, &res)
-		if !res.OK || !res.Configured || res.Source != "env" || asrReceivedBytes < 9600 {
-			t.Fatalf("unexpected ASR test result: %+v receivedBytes=%d", res, asrReceivedBytes)
-		}
-	})
-
-	// 5. Audit Logs Query, Redaction & CSV/JSON Export + Health Overview + Backup Delete
+	// 4. Audit Logs Query, Redaction & CSV/JSON Export + Health Overview + Backup Delete
 	t.Run("AuditLogs_HealthOverview_And_BackupLifecycle", func(t *testing.T) {
 		// Seed a sensitive detail audit row to verify recursive redaction & CSV formula neutralization
 		coreops.RecordAudit(ctx, pool, coreops.AuditWriteInput{

@@ -859,3 +859,81 @@ func TestAuthHandler_PG17_FullLifecycleTokensUsersGrantsAndOIDC(t *testing.T) {
 		t.Fatalf("DELETE /oidc/providers/corp-sso expected 200, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAuthHandler_PG17_ModeConsistencyAndMultiMemberOPCDowngradeGuard(t *testing.T) {
+	mgr := openIsolatedAuthPG(t)
+	authSvc := coreauth.NewService(mgr.Pooled(), nil)
+	pgStore := storage.NewPostgresStore(mgr.Pooled())
+	ctx := context.Background()
+
+	// 1. Before bootstrap, SetupStatus falls back to DefaultOrgMode (opc).
+	stBefore, err := authSvc.SetupStatus(ctx)
+	if err != nil {
+		t.Fatalf("SetupStatus before bootstrap: %v", err)
+	}
+	if !coreauth.ValidMode(stBefore.Mode) {
+		t.Fatalf("unexpected SetupStatus mode: %q", stBefore.Mode)
+	}
+	if coreauth.NormalizeMode("") != coreauth.ModeOPC || coreauth.NormalizeMode("unknown") != coreauth.ModeOPC || coreauth.NormalizeMode("ENTERPRISE") != coreauth.ModeEnterprise {
+		t.Fatalf("NormalizeMode invariant violated")
+	}
+
+	// 2. Bootstrap without explicit Mode defaults to opc (aligned with /setup and shell_bootstrap).
+	boot, err := authSvc.Bootstrap(ctx, coreauth.BootstrapInput{
+		OrgName:  "Solo Workspace",
+		Username: "solo_owner",
+		Password: "StrongPass!1234",
+	})
+	if err != nil {
+		t.Fatalf("Bootstrap default mode: %v", err)
+	}
+	if boot.Org.Mode != coreauth.ModeOPC {
+		t.Fatalf("expected Bootstrap default mode=%q, got %q", coreauth.ModeOPC, boot.Org.Mode)
+	}
+
+	h := &Handler{
+		Auth:  authSvc,
+		Store: pgStore,
+	}
+	ownerP := coreauth.Principal{Org: boot.Org, User: boot.User, AuthMethod: coreauth.AuthMethodCookie}
+	ownerRouter := mountAuthRouter(h, &ownerP)
+
+	// 3. Upgrade to enterprise -> 200 OK.
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/auth/organization", strings.NewReader(`{"mode":"enterprise"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"enterprise"`) {
+		t.Fatalf("upgrade to enterprise expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Add a second active member -> attempting to downgrade back to opc MUST fail with 409 ORG_DOWNGRADE_REQUIRES_SINGLE_MEMBER.
+	member2, err := authSvc.CreateUser(ctx, boot.User, coreauth.CreateUserInput{
+		Username:    "teammate1",
+		DisplayName: "Teammate One",
+		Password:    "StrongPass!1234",
+		Role:        coreauth.RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser teammate1: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/organization", strings.NewReader(`{"mode":"opc"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"ORG_DOWNGRADE_REQUIRES_SINGLE_MEMBER"`) {
+		t.Fatalf("multi-member downgrade to opc expected 409 ORG_DOWNGRADE_REQUIRES_SINGLE_MEMBER, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. After disabling the second member (leaving 1 active user), switching back to opc succeeds -> 200 OK.
+	if err := authSvc.DisableUser(ctx, boot.User, member2.ID); err != nil {
+		t.Fatalf("DisableUser teammate1: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/auth/organization", strings.NewReader(`{"mode":"opc"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"opc"`) {
+		t.Fatalf("single-active-member downgrade to opc expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

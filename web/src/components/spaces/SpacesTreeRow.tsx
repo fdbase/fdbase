@@ -1,5 +1,4 @@
 import {
-  Briefcase,
   ChevronDown,
   ChevronRight,
   Download,
@@ -169,7 +168,6 @@ export interface SpacesTreeRowProps {
   toneLocale: "zh" | "en";
   isZh: boolean;
   refineryEnabled: boolean;
-  projectsEnabled: boolean;
   isSelected: boolean;
   isFocused: boolean;
   isLoadingThisDir: boolean;
@@ -188,7 +186,6 @@ export interface SpacesTreeRowProps {
   onDeleteSingle: (entry: KBTreeEntry) => void;
   onDownloadFile: (entry: KBTreeEntry) => void;
   onCopyUri: (relPath: string) => void;
-  onMountToProject: (entry: KBTreeEntry) => void;
   onCreateInDir: (mode: "file" | "folder", targetDir: string) => void;
   onOpenUploadDialog: (targetDir: string) => void;
   onRowClick: (e: MouseEvent, row: FlattenedTreeRow<KBTreeEntry>, index: number) => void;
@@ -222,7 +219,6 @@ function SpacesTreeRowInner({
   toneLocale,
   isZh,
   refineryEnabled,
-  projectsEnabled,
   isSelected,
   isFocused,
   isLoadingThisDir,
@@ -241,7 +237,6 @@ function SpacesTreeRowInner({
   onDeleteSingle,
   onDownloadFile,
   onCopyUri,
-  onMountToProject,
   onCreateInDir,
   onOpenUploadDialog,
   onRowClick,
@@ -388,22 +383,6 @@ function SpacesTreeRowInner({
             ),
             onSelect: () => onCopyUri(row.relPath),
           },
-          ...(projectsEnabled
-            ? [
-                {
-                  id: "mount-project",
-                  label: isZh ? "挂载到项目" : "Mount to Project",
-                  icon: (
-                    <Briefcase
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  ),
-                  onSelect: () => onMountToProject(row.entry),
-                },
-              ]
-            : []),
         ]
       : []),
     { type: "separator" },

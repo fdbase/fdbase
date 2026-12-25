@@ -12,22 +12,17 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
-	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
+	apiworkflows "github.com/fdbase/fdbase/server/internal/api/workflows"
 	"github.com/fdbase/fdbase/server/internal/bootstrap"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -109,22 +104,22 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 		t.Fatalf("minimal profile expected 0 modules, got %+v", minMods)
 	}
 
-	// workspace -> projects + collab
+	// workspace (legacy compat) -> retained foundation/collab modules without devstudio
 	wsMods, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileWorkspace})
 	if err != nil {
 		t.Fatalf("workspace profile: %v", err)
 	}
-	if !wsMods[projects.ModuleSlug] || !wsMods[collab.ModuleSlug] || wsMods[devstudio.ModuleSlug] {
+	if !wsMods[kb.ModuleSlug] || !wsMods[collab.ModuleSlug] || wsMods[devstudio.ModuleSlug] {
 		t.Fatalf("unexpected workspace modules: %+v", wsMods)
 	}
 
-	// enterprise -> all 17 builtin L3 modules (5 extracted foundation + 12 vertical bricks incl. kb-connectors, mod-calendar, ontology, connectors)
+	// enterprise (legacy compat) -> all 12 retained builtin L3 modules (5 office/cloud-drive modules excised to workspace-suite; mod-meetings retained in Stage 3A for ADR-0011)
 	entMods, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
 		t.Fatalf("enterprise profile: %v", err)
 	}
-	if len(entMods) != 17 {
-		t.Fatalf("enterprise profile expected 17 modules, got %d (%+v)", len(entMods), entMods)
+	if len(entMods) != 12 {
+		t.Fatalf("enterprise profile expected 12 retained modules, got %d (%+v)", len(entMods), entMods)
 	}
 
 	// patch file overlay: minimal + enable ext-git
@@ -141,17 +136,13 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 	}
 }
 
-func TestCordisContainer_RegistersAndDisposesAll8Modules(t *testing.T) {
+func TestCordisContainer_RegistersAndDisposesRetainedModules(t *testing.T) {
 	c := extruntime.NewContainer()
 	reg := registry.New()
 
 	mods := []extsdk.Extension{
-		agentrooms.NewModule(nil),
 		workflows.NewModule(nil, nil, nil),
-		projects.NewModule(nil, nil),
 		collab.NewModule(nil, nil),
-		meetings.NewModule(nil, nil),
-		cloudassets.NewModule(cloudassets.ServiceConfig{}),
 	}
 	if g, err := gitkb.NewModule(gitkb.ServiceConfig{DataDir: t.TempDir()}); err == nil {
 		mods = append(mods, g)
@@ -173,8 +164,8 @@ func TestCordisContainer_RegistersAndDisposesAll8Modules(t *testing.T) {
 			t.Fatalf("RegisterInScope %s failed: %v", mod.Manifest().Slug, err)
 		}
 	}
-	if got := len(reg.List()); got != 8 {
-		t.Fatalf("expected 8 registered modules in extRegistry, got %d", got)
+	if got := len(reg.List()); got != 4 {
+		t.Fatalf("expected 4 registered modules in extRegistry, got %d", got)
 	}
 	if err := c.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Container.Shutdown failed: %v", err)
@@ -261,20 +252,20 @@ func TestControlPlaneRouter_EnabledModuleMountsViaCordisScopeAndUnmounts404(t *t
 	c := extruntime.NewContainer()
 	reg := registry.New()
 
-	modScope := c.RootScope().Fork("plugin:mod-meetings", extsdk.ScopeLevelHost)
-	modScope.MountRoute("/api/v1/ext/routes/mod-meetings", bootstrap.PluginStatusHandler("mod-meetings"))
-	extruntime.Provide(modScope, bootstrap.CapRouteRegistrar, httpx.RouteRegistrar(&apimeetings.Handler{}))
+	modScope := c.RootScope().Fork("plugin:mod-workflows", extsdk.ScopeLevelHost)
+	modScope.MountRoute("/api/v1/ext/routes/mod-workflows", bootstrap.PluginStatusHandler("mod-workflows"))
+	extruntime.Provide(modScope, bootstrap.CapRouteRegistrar, httpx.RouteRegistrar(&apiworkflows.Handler{}))
 
 	router, _ := bootstrap.BuildControlPlaneRouter(bootstrap.ControlPlaneRuntime{
-		Cfg:             config.Config{Profile: config.ProfileEnterprise},
+		Cfg:             config.Config{Profile: config.ProfileFDE},
 		ExtRegistry:     reg,
 		CordisContainer: c,
 	})
 
 	// Active dynamic route returns 200.
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-meetings", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mod-meetings"`) {
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-workflows", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mod-workflows"`) {
 		t.Fatalf("expected 200 on active plugin dynamic route, got %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -283,7 +274,7 @@ func TestControlPlaneRouter_EnabledModuleMountsViaCordisScopeAndUnmounts404(t *t
 		t.Fatalf("modScope.Dispose: %v", err)
 	}
 	rec2 := httptest.NewRecorder()
-	router.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-meetings", nil))
+	router.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/mod-workflows", nil))
 	if rec2.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after dynamic route unmount, got %d", rec2.Code)
 	}
@@ -510,7 +501,6 @@ func TestBuiltinModules_RegisterAndLIFODisposeStorageSpaceHooks(t *testing.T) {
 		t.Fatalf("kb.NewVFSService: %v", err)
 	}
 	t.Cleanup(func() { _ = vfsSvc.Close() })
-	convSvc := conversations.NewService(conversations.NewPGStore(nil), conversations.NewHub(0), nil, nil)
 	tblStore := tables.NewStore(nil)
 
 	// Bare core activation registers ZERO Layer 3 storage space hooks.
@@ -528,34 +518,32 @@ func TestBuiltinModules_RegisterAndLIFODisposeStorageSpaceHooks(t *testing.T) {
 	// Register L3 foundation module hooks inside their own Cordis plugin scopes.
 	kbScope := c.RootScope().Fork("plugin:"+kb.ModuleSlug, extsdk.ScopeLevelHost)
 	bootstrap.RegisterSpaceInUseGuardInScope(kbScope, pgStore, "kb", vfsSvc.HasSpaceFiles)
-	convScope := c.RootScope().Fork("plugin:"+conversations.ModuleSlug, extsdk.ScopeLevelHost)
-	bootstrap.RegisterSpaceInUseGuardInScope(convScope, pgStore, "conversations", convSvc.HasSpaceConversations)
 	tblScope := c.RootScope().Fork("plugin:"+tables.ModuleSlug, extsdk.ScopeLevelHost)
 	bootstrap.RegisterSpaceInUseGuardInScope(tblScope, pgStore, "tables", tblStore.HasSpaceTables)
 	bootstrap.RegisterSpaceDeleteHookInScope(tblScope, pgStore, "tables", tblStore.OnSpaceDelete)
 
-	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 3 {
-		t.Fatalf("expected 3 foundation SpaceInUseGuards (kb, conversations, tables), got %v", guards)
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 2 {
+		t.Fatalf("expected 2 foundation SpaceInUseGuards (kb, tables), got %v", guards)
 	}
 	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 1 || hooks[0] != "tables" {
 		t.Fatalf("expected [tables] SpaceDeleteHook, got %v", hooks)
 	}
 
 	// Register optional Layer 3 brick guards in separate plugin scopes and verify deactivation unregisters only that brick.
-	projScope := c.RootScope().Fork("plugin:"+projects.ModuleSlug, extsdk.ScopeLevelHost)
-	bootstrap.RegisterSpaceInUseGuardInScope(projScope, pgStore, "projects", (&projects.Service{}).HasSpaceProjects)
-	mtgScope := c.RootScope().Fork("plugin:"+meetings.ModuleSlug, extsdk.ScopeLevelHost)
-	bootstrap.RegisterSpaceInUseGuardInScope(mtgScope, pgStore, "meetings", (&meetings.Service{}).HasSpaceMeetings)
+	wfScope := c.RootScope().Fork("plugin:"+workflows.ModuleSlug, extsdk.ScopeLevelHost)
+	bootstrap.RegisterSpaceInUseGuardInScope(wfScope, pgStore, "workflows", (&workflows.Service{}).HasSpaceWorkflows)
+	gitScope := c.RootScope().Fork("plugin:"+gitkb.ModuleSlug, extsdk.ScopeLevelHost)
+	bootstrap.RegisterSpaceInUseGuardInScope(gitScope, pgStore, "gitkb", (&gitkb.Service{}).HasSpaceRepositories)
 
-	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 5 {
-		t.Fatalf("expected 5 SpaceInUseGuards after mounting projects+meetings, got %v", guards)
-	}
-
-	if err := mtgScope.Dispose(ctx); err != nil {
-		t.Fatalf("mtgScope.Dispose: %v", err)
-	}
 	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 4 {
-		t.Fatalf("expected 4 SpaceInUseGuards after disposing meetings scope, got %v", guards)
+		t.Fatalf("expected 4 SpaceInUseGuards after mounting workflows+gitkb, got %v", guards)
+	}
+
+	if err := gitScope.Dispose(ctx); err != nil {
+		t.Fatalf("gitScope.Dispose: %v", err)
+	}
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 3 {
+		t.Fatalf("expected 3 SpaceInUseGuards after disposing gitkb scope, got %v", guards)
 	}
 
 	// Full Cordis Shutdown disposes all remaining scopes (including coreScope) back to bare-kernel 0 hooks.

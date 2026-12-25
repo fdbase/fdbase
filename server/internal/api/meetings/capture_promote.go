@@ -25,8 +25,9 @@ type CreateCaptureSessionBodyInput struct {
 		ChannelLayout string         `json:"channel_layout,omitempty" enum:",mono,stereo,dual_track,dual_track_lr"`
 		StartedAt     *time.Time     `json:"started_at,omitempty"`
 		QualityScore  *float64       `json:"quality_score,omitempty"`
-		Title         string         `json:"title,omitempty"`
-		Metadata      map[string]any `json:"metadata,omitempty"`
+		Title         string                    `json:"title,omitempty"`
+		CoverageGaps  []modmeetings.CoverageGap `json:"coverage_gaps,omitempty"`
+		Metadata      map[string]any            `json:"metadata,omitempty"`
 	}
 }
 
@@ -73,8 +74,9 @@ type FinalizeCaptureSessionBodyInput struct {
 		ConsentMode      string         `json:"consent_mode,omitempty"`
 		ConsentAck       *bool          `json:"consent_ack,omitempty"`
 		RetentionPolicy  string         `json:"retention_policy,omitempty"`
-		AutoTranscribe   *bool          `json:"auto_transcribe,omitempty"`
-		Metadata         map[string]any `json:"metadata,omitempty"`
+		AutoTranscribe   *bool                     `json:"auto_transcribe,omitempty"`
+		CoverageGaps     []modmeetings.CoverageGap `json:"coverage_gaps,omitempty"`
+		Metadata         map[string]any            `json:"metadata,omitempty"`
 	}
 }
 
@@ -89,6 +91,7 @@ type PromoteMeetingBodyInput struct {
 		TargetSpaceSlug          string `json:"target_space_slug,omitempty"`
 		StripRawAudio            bool   `json:"strip_raw_audio,omitempty"`
 		RedactSpeakers           bool   `json:"redact_speakers,omitempty"`
+		RedactPII                bool   `json:"redact_pii,omitempty"`
 		IncludeVoiceprintMatches bool   `json:"include_voiceprint_matches,omitempty"`
 		Note                     string `json:"note,omitempty"`
 	}
@@ -187,6 +190,7 @@ func (h *Handler) registerCaptureAndPromoteRoutes(api huma.API) {
 			StartedAt:     in.Body.StartedAt,
 			QualityScore:  in.Body.QualityScore,
 			Title:         in.Body.Title,
+			CoverageGaps:  in.Body.CoverageGaps,
 			Metadata:      in.Body.Metadata,
 		})
 		if err != nil {
@@ -268,6 +272,7 @@ func (h *Handler) registerCaptureAndPromoteRoutes(api huma.API) {
 			ConsentAck:       in.Body.ConsentAck,
 			RetentionPolicy:  in.Body.RetentionPolicy,
 			AutoTranscribe:   in.Body.AutoTranscribe,
+			CoverageGaps:     in.Body.CoverageGaps,
 			Metadata:         in.Body.Metadata,
 		})
 		if err != nil {
@@ -327,6 +332,7 @@ func (h *Handler) registerCaptureAndPromoteRoutes(api huma.API) {
 			TargetSpaceID:            targetSpace.ID,
 			StripRawAudio:            in.Body.StripRawAudio,
 			RedactSpeakers:           in.Body.RedactSpeakers,
+			RedactPII:                in.Body.RedactPII,
 			IncludeVoiceprintMatches: in.Body.IncludeVoiceprintMatches,
 			Note:                     in.Body.Note,
 			PromotedBy:               httpx.CurrentUserID(ctx),

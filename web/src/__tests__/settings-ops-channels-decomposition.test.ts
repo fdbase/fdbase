@@ -24,7 +24,6 @@ import {
   resolveMentionUuids,
 } from "../components/collab/collab-utils.ts";
 import {
-  BUILTIN_PRESETS,
   OFFICIAL_PLUGIN_PRESETS,
   buildChannelCopyTarget,
   buildChannelMetaParts,
@@ -37,7 +36,6 @@ import {
   resolveActivePluginSchema,
   resolveChannelKindForCreate,
   resolveChannelLogoKey,
-  resolveEmailPresetHosts,
 } from "../components/settings/channels/channels-utils.ts";
 import {
   METRIC_HIGHLIGHTS,
@@ -145,20 +143,26 @@ function makeComment(overrides: Partial<CollabCommentV2> = {}): CollabCommentV2 
 }
 
 describe("SettingsChannelsTab pure helpers (channels-utils.ts)", () => {
-  it("exposes all 3 builtin presets and 7 official Tier C sidecar plugin presets", () => {
-    assert.equal(BUILTIN_PRESETS.length, 3);
-    assert.deepEqual(
-      BUILTIN_PRESETS.map((p) => p.driver),
-      ["feishu_larkws", "wecom_openws", "email_imap_smtp"],
-    );
-    assert.equal(OFFICIAL_PLUGIN_PRESETS.length, 7);
+  it("exposes all 10 official external Tier C sidecar plugin presets (zero hardcoded builtin drivers)", () => {
+    assert.equal(OFFICIAL_PLUGIN_PRESETS.length, 10);
     assert.deepEqual(
       OFFICIAL_PLUGIN_PRESETS.map((p) => p.provider),
-      ["dingtalk", "discord", "slack", "teams", "telegram", "wechat_clawbot", "whatsapp_cloud"],
+      [
+        "feishu",
+        "wecom",
+        "email",
+        "dingtalk",
+        "discord",
+        "slack",
+        "teams",
+        "telegram",
+        "wechat_clawbot",
+        "whatsapp_cloud",
+      ],
     );
     for (const preset of OFFICIAL_PLUGIN_PRESETS) {
       assert.ok(preset.id.startsWith("fdbase.channel-"));
-      assert.ok(preset.fields.length >= 3);
+      assert.ok(preset.fields.length >= 2);
       assert.ok(preset.fields.some((f) => f.required));
     }
   });
@@ -280,7 +284,7 @@ describe("SettingsChannelsTab pure helpers (channels-utils.ts)", () => {
     assert.equal(findOfficialPluginPreset(unknown), null);
   });
 
-  it("generates deduplicated slugs, resolves email preset hosts, and computes channel kind", () => {
+  it("generates deduplicated slugs and computes external plugin channel kind", () => {
     assert.equal(nextAvailableSlug("feishu-main", []), "feishu-main");
     assert.equal(nextAvailableSlug("feishu-main", [{ slug: "feishu-main" }]), "feishu-main-2");
     assert.equal(
@@ -288,106 +292,16 @@ describe("SettingsChannelsTab pure helpers (channels-utils.ts)", () => {
       "feishu-main-3",
     );
 
-    assert.deepEqual(resolveEmailPresetHosts("gmail"), {
-      imapHost: "imap.gmail.com",
-      smtpHost: "smtp.gmail.com",
-    });
-    assert.deepEqual(resolveEmailPresetHosts("microsoft365"), {
-      imapHost: "outlook.office365.com",
-      smtpHost: "smtp.office365.com",
-    });
-    assert.equal(resolveEmailPresetHosts("generic"), null);
-
-    assert.equal(resolveChannelKindForCreate("feishu_larkws", "official_api"), "official_builtin");
     assert.equal(resolveChannelKindForCreate("plugin", "official_api"), "official_plugin");
     assert.equal(resolveChannelKindForCreate("plugin", "unofficial_bridge"), "external_plugin");
   });
 
-  it("collects trimmed credentials per driver without leaking blank fields", () => {
-    const emptyDraft = {
-      driver: "feishu_larkws" as const,
-      appId: "",
-      appSecret: "",
-      corpId: "",
-      agentId: "",
-      wecomSecret: "",
-      emailPreset: "generic",
-      emailUser: "",
-      emailPass: "",
-      imapHost: "",
-      smtpHost: "",
-      oauthClientId: "",
-      oauthClientSecret: "",
-      oauthRefreshToken: "",
-    };
-
-    assert.deepEqual(
-      collectChannelCredentials({
-        ...emptyDraft,
-        driver: "feishu_larkws",
-        appId: " cli_123 ",
-        appSecret: " sec_456 ",
-      }),
-      { app_id: "cli_123", app_secret: "sec_456" },
-    );
-
-    assert.deepEqual(
-      collectChannelCredentials({
-        ...emptyDraft,
-        driver: "wecom_openws",
-        corpId: " ww999 ",
-        agentId: " 1000002 ",
-        wecomSecret: "  ",
-      }),
-      { corp_id: "ww999", agent_id: "1000002" },
-    );
-
-    assert.deepEqual(
-      collectChannelCredentials({
-        ...emptyDraft,
-        driver: "email_imap_smtp",
-        emailUser: " ops@acme.io ",
-        emailPass: " pass123 ",
-        imapHost: " imap.acme.io ",
-        smtpHost: " smtp.acme.io ",
-      }),
-      {
-        username: "ops@acme.io",
-        imap_host: "imap.acme.io",
-        smtp_host: "smtp.acme.io",
-        password: "pass123",
-      },
-    );
-
-    assert.deepEqual(
-      collectChannelCredentials({
-        ...emptyDraft,
-        driver: "email_oauth2",
-        emailPreset: "gmail",
-        emailUser: "ops@gmail.com",
-        imapHost: "imap.gmail.com",
-        smtpHost: "smtp.gmail.com",
-        oauthClientId: "cid-1",
-        oauthClientSecret: "",
-        oauthRefreshToken: "rt-9",
-      }),
-      {
-        provider_preset: "gmail",
-        username: "ops@gmail.com",
-        imap_host: "imap.gmail.com",
-        smtp_host: "smtp.gmail.com",
-        oauth_client_id: "cid-1",
-        oauth_refresh_token: "rt-9",
-      },
-    );
-
-    assert.deepEqual(
-      collectChannelCredentials(
-        { ...emptyDraft, driver: "plugin" },
-        { bot_token: "xoxb-1", signing_secret: "s1" },
-      ),
-      { bot_token: "xoxb-1", signing_secret: "s1" },
-    );
+  it("collects plugin credentials cleanly", () => {
+    assert.deepEqual(collectChannelCredentials(), {});
+    assert.deepEqual(collectChannelCredentials({ bot_token: "xoxb-1", signing_secret: "s1" }), {
+      bot_token: "xoxb-1",
+      signing_secret: "s1",
+    });
   });
 
   it("builds channel metadata summary parts and transport-aware copy targets", () => {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -264,7 +265,6 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
-	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken: rt.Cfg.SetupToken, PublicURL: rt.Cfg.PublicURL, TrustedProxies: rt.Cfg.TrustedProxies,
@@ -350,12 +350,23 @@ func buildExtensionsHandler(
 	}
 	allowUnsigned := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")), "true") || strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")) == "1"
 	trustedKeys := resolveDefaultTrustedPublicKeys(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS"), allowUnsigned)
+	auditSvc := coreops.NewAuditService(rt.Pool)
 	pluginSup := supervisor.NewFromHost(supervisor.HostOptions{
-		Cfg: rt.Cfg, Auth: rt.AuthSvc, WireHub: rt.WireHub, OverlayStore: ovStore, DirectPool: fitoutPool,
+		Cfg: rt.Cfg, Auth: rt.AuthSvc, Audit: auditSvc, WireHub: rt.WireHub, OverlayStore: ovStore, DirectPool: fitoutPool,
 		TrustedPublicKeys: trustedKeys, AllowUnsigned: allowUnsigned,
 	})
 	if rt.CordisContainer != nil {
 		rt.CordisContainer.RootScope().Defer(pluginSup.Close)
+	}
+	if !rt.IncludeAllForOpenAPI && pluginSup.LocalExecEnabled() && strings.TrimSpace(rt.Cfg.DataDir) != "" {
+		restoreCtx, restoreCancel := context.WithCancel(context.Background())
+		if rt.CordisContainer != nil {
+			rt.CordisContainer.RootScope().Defer(func(context.Context) error {
+				restoreCancel()
+				return nil
+			})
+		}
+		go runPluginSupervisorStartupRestore(restoreCtx, restoreCancel, pluginSup)
 	}
 	blobStore, _ := extruntime.LookupOne(rt.CordisContainer, CapBlobStore)
 	var blobDataDir string
@@ -363,7 +374,7 @@ func buildExtensionsHandler(
 		blobDataDir = filepath.Join(rt.Cfg.DataDir, "blobs")
 	}
 	extHandler := &apiext.Handler{
-		Auth: rt.AuthSvc, Audit: coreops.NewAuditService(rt.Pool), ExtRegistry: rt.ExtRegistry,
+		Auth: rt.AuthSvc, Audit: auditSvc, ExtRegistry: rt.ExtRegistry,
 		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,
 		PluginSupervisor: pluginSup, FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
 		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
@@ -390,6 +401,18 @@ func resolveDefaultTrustedPublicKeys(envCSV string, allowUnsigned bool) []ed2551
 		}
 	}
 	return merged
+}
+
+func runPluginSupervisorStartupRestore(parent context.Context, parentCancel context.CancelFunc, pluginSup *supervisor.PluginProcessSupervisor) {
+	defer parentCancel()
+	if pluginSup == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+	if err := pluginSup.RestoreFromDisk(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("bootstrap: managed Tier 2 plugin startup recovery completed with warnings", "error", err)
+	}
 }
 
 func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, computeSvc *compute.Service) server.HACallbacks {
@@ -435,9 +458,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
-					_ = ctrl.AbortConversation(cCtx, sig.ConvID)
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
 					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
 				}
@@ -447,9 +467,6 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			go func() {
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
-					_ = ctrl.KillSwitchAll(ksCtx, sig.OrgID)
-				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
 					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)
 				}

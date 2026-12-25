@@ -5,6 +5,12 @@ export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
 export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
 export const IFRAME_RPC_THEME_EVENT = "theme_state_changed";
 export const IFRAME_RPC_ROUTE_EVENT = "route_state_changed";
+export const IFRAME_RPC_COLLAB_EVENT = "collab_channel_event";
+export const COLLAB_MAX_FRAME_BYTES = 2 * 1024 * 1024;
+export const COLLAB_MAX_ACTIVE_CHANNELS = 4;
+
+const COLLAB_TICKET_TOKEN_RE = /^fdct_v1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}$/;
+const COLLAB_CHANNEL_PATH_PREFIX = "/api/v1/ext/collab-channel/";
 
 const BOUND_PLUGIN_SLUG_RE = /^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$/;
 const API_PROXY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -419,6 +425,34 @@ export interface IframeRpcResourceSessionRequest {
   readonly ttlSeconds?: number;
 }
 
+export interface IframeRpcCollabTicketRequest {
+  readonly role?: "auto" | "editor" | "viewer";
+  readonly ttlSeconds?: number;
+}
+
+export interface IframeRpcCollabTicketResponse {
+  readonly ticket: string;
+  readonly room_id: string;
+  readonly role: "editor" | "viewer" | string;
+  readonly expires_at: string;
+  readonly channel_url: string;
+  readonly space_slug?: string;
+  readonly rel_path?: string;
+  readonly plugin_id?: string;
+  readonly max_frame_bytes?: number;
+}
+
+export interface IframeRpcWebSocketLike {
+  readonly readyState: number;
+  binaryType: string;
+  onopen: ((event: unknown) => unknown) | null;
+  onmessage: ((event: { data: unknown }) => unknown) | null;
+  onerror: ((event: unknown) => unknown) | null;
+  onclose: ((event: { code?: number; reason?: string; wasClean?: boolean }) => unknown) | null;
+  send(data: string | Uint8Array | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+}
+
 export interface IframeThemeStateSnapshot {
   readonly mode: "light" | "dark";
   readonly tokens: Readonly<Record<string, string>>;
@@ -732,8 +766,13 @@ export interface IframeRpcContextSnapshot {
   readonly onOpenResourceDrawer?: (req: IframeResourceDrawerRequest) => void;
   readonly getThemeState?: () => IframeThemeStateSnapshot;
   readonly fetchImpl?: typeof fetch;
+  readonly createWebSocket?: (url: string) => IframeRpcWebSocketLike;
+  readonly currentOrigin?: string;
   readonly onRequestResourceSession?: (
     params: IframeRpcResourceSessionRequest,
+  ) => Promise<unknown> | unknown;
+  readonly onRequestCollabTicket?: (
+    params: IframeRpcCollabTicketRequest,
   ) => Promise<unknown> | unknown;
 }
 
@@ -979,6 +1018,157 @@ function buildRouteStateSnapshot(opts: IframeRpcContextSnapshot): IframeRouteSta
   };
 }
 
+/**
+ * Validates an L2 collaboration ticket token or relative `/api/v1/ext/collab-channel/<ticket>` path.
+ * Strictly rejects arbitrary URLs, schemes, query/hash injection, and path traversal.
+ */
+export function validateCollabChannelTarget(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed !== raw || hasControlOrSpaceChar(trimmed)) return null;
+  if (COLLAB_TICKET_TOKEN_RE.test(trimmed)) {
+    return `${COLLAB_CHANNEL_PATH_PREFIX}${trimmed}`;
+  }
+  if (trimmed.startsWith(COLLAB_CHANNEL_PATH_PREFIX)) {
+    const token = trimmed.slice(COLLAB_CHANNEL_PATH_PREFIX.length);
+    if (COLLAB_TICKET_TOKEN_RE.test(token)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a validated same-origin `/api/v1/ext/collab-channel/<ticket>` path into a host `ws:`/`wss:` URL.
+ */
+export function resolveCollabWebSocketUrl(
+  channelPath: string,
+  currentOrigin?: string,
+): string | null {
+  const safePath = validateCollabChannelTarget(channelPath);
+  if (!safePath) return null;
+  const rawOrigin =
+    currentOrigin ?? (typeof window !== "undefined" ? window.location.origin : undefined);
+  if (!rawOrigin || rawOrigin === "null") return null;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const wsProtocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+    return `${wsProtocol}//${parsed.host}${safePath}`;
+  } catch {
+    return null;
+  }
+}
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToBytes(raw: string): Uint8Array | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return new Uint8Array(0);
+  // Pre-check decoded length ceiling before allocating to prevent memory bombs.
+  const estimatedBytes = Math.ceil((trimmed.length * 3) / 4);
+  if (estimatedBytes > COLLAB_MAX_FRAME_BYTES + 4) {
+    return null;
+  }
+  try {
+    const binary = atob(trimmed);
+    if (binary.length > COLLAB_MAX_FRAME_BYTES) return null;
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCollabTicketResult(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const ticket = typeof src.ticket === "string" ? src.ticket.trim() : "";
+  const channelUrl = validateCollabChannelTarget(src.channel_url ?? src.channelUrl ?? ticket) ?? "";
+  if (!channelUrl) return null;
+  const out: Record<string, unknown> = {
+    ticket: ticket || channelUrl.slice(COLLAB_CHANNEL_PATH_PREFIX.length),
+    channel_url: channelUrl,
+    max_frame_bytes:
+      typeof src.max_frame_bytes === "number" && src.max_frame_bytes > 0
+        ? Math.min(Math.trunc(src.max_frame_bytes), COLLAB_MAX_FRAME_BYTES)
+        : COLLAB_MAX_FRAME_BYTES,
+  };
+  if (typeof src.room_id === "string") out.room_id = src.room_id;
+  if (typeof src.role === "string") out.role = src.role;
+  if (typeof src.expires_at === "string") out.expires_at = src.expires_at;
+  if (typeof src.space_slug === "string") out.space_slug = src.space_slug;
+  if (typeof src.rel_path === "string") out.rel_path = src.rel_path;
+  if (typeof src.plugin_id === "string") out.plugin_id = src.plugin_id;
+  return out;
+}
+
+interface CollabChannelSocketEntry {
+  ws: IframeRpcWebSocketLike;
+  encoding: "binary" | "base64";
+}
+
+interface CollabChannelRegistry {
+  readonly sockets: Map<string, CollabChannelSocketEntry>;
+  nextId(): string;
+  emitEvent(params: Record<string, unknown>): void;
+  closeAll(): void;
+}
+
+function createCollabChannelRegistry(
+  getPort: () => Pick<IframeRpcMessagePortLike, "postMessage"> | null,
+  isActive: () => boolean,
+): CollabChannelRegistry {
+  const sockets = new Map<string, CollabChannelSocketEntry>();
+  let seq = 0;
+  return {
+    sockets,
+    nextId() {
+      seq += 1;
+      return `cc_${seq}`;
+    },
+    emitEvent(params: Record<string, unknown>) {
+      if (!isActive()) return;
+      const port = getPort();
+      if (!port) return;
+      try {
+        port.postMessage({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          event: IFRAME_RPC_COLLAB_EVENT,
+          params,
+        });
+      } catch {
+        // Ignore closed MessagePort errors
+      }
+    },
+    closeAll() {
+      for (const [id, entry] of sockets.entries()) {
+        sockets.delete(id);
+        entry.ws.onopen = null;
+        entry.ws.onmessage = null;
+        entry.ws.onerror = null;
+        entry.ws.onclose = null;
+        try {
+          entry.ws.close(1000, "iframe disposed");
+        } catch {
+          // Ignore already-closed WebSocket errors
+        }
+      }
+    },
+  };
+}
+
 function handleIframeRpcPayload(
   data: unknown,
   opts: IframeRpcContextSnapshot,
@@ -987,6 +1177,7 @@ function handleIframeRpcPayload(
     readonly allowApiProxy: boolean;
     readonly isActive?: () => boolean;
     readonly signal?: AbortSignal;
+    readonly collab?: CollabChannelRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -1335,6 +1526,417 @@ function handleIframeRpcPayload(
     }
   }
 
+  if (msg.method === "request_collab_ticket") {
+    if (!channelControls?.allowApiProxy) {
+      reply(
+        false,
+        undefined,
+        "COLLAB_PORT_REQUIRED",
+        "request_collab_ticket requires a bound MessageChannel port",
+      );
+      return rpcReject("collab_port_required");
+    }
+    if (typeof opts.onRequestCollabTicket !== "function") {
+      reply(false, undefined, "COLLAB_UNAVAILABLE", "Collaboration ticket provider is unavailable");
+      return rpcReject("collab_unavailable");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const rawRole = typeof params.role === "string" ? params.role.trim().toLowerCase() : "auto";
+    if (rawRole !== "" && rawRole !== "auto" && rawRole !== "editor" && rawRole !== "viewer") {
+      reply(false, undefined, "INVALID_ROLE", "role must be editor, viewer, or auto");
+      return rpcReject("invalid_role");
+    }
+    const role = (rawRole || "auto") as "auto" | "editor" | "viewer";
+    if (role === "editor" && opts.file && !opts.file.canWrite) {
+      reply(false, undefined, "FORBIDDEN", "Write permission is required for editor collab role");
+      return rpcReject("forbidden");
+    }
+    const rawTtl =
+      typeof params.ttl_seconds === "number"
+        ? params.ttl_seconds
+        : typeof params.ttlSeconds === "number"
+          ? params.ttlSeconds
+          : undefined;
+    const ttlSeconds =
+      rawTtl !== undefined && Number.isFinite(rawTtl) ? Math.trunc(rawTtl) : undefined;
+    try {
+      const ticketResult = opts.onRequestCollabTicket({
+        role,
+        ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      });
+      const finish = (resolved: unknown) => {
+        const sanitized = sanitizeCollabTicketResult(resolved);
+        if (!sanitized) {
+          reply(false, undefined, "COLLAB_TICKET_INVALID", "Invalid collaboration ticket response");
+          return;
+        }
+        reply(true, sanitized);
+      };
+      if (ticketResult && typeof (ticketResult as Promise<unknown>).then === "function") {
+        void (ticketResult as Promise<unknown>).then(finish, () =>
+          reply(false, undefined, "COLLAB_TICKET_FAILED", "Failed to issue collaboration ticket"),
+        );
+      } else {
+        finish(ticketResult);
+      }
+      return RPC_ACCEPTED;
+    } catch {
+      reply(false, undefined, "COLLAB_TICKET_FAILED", "Failed to issue collaboration ticket");
+      return rpcReject("collab_ticket_failed");
+    }
+  }
+
+  if (msg.method === "collab_channel_open") {
+    if (!channelControls?.allowApiProxy || !channelControls.collab) {
+      reply(
+        false,
+        undefined,
+        "COLLAB_PORT_REQUIRED",
+        "collab_channel_open requires a bound MessageChannel port",
+      );
+      return rpcReject("collab_port_required");
+    }
+    const collab = channelControls.collab;
+    if (collab.sockets.size >= COLLAB_MAX_ACTIVE_CHANNELS) {
+      reply(
+        false,
+        undefined,
+        "TOO_MANY_CHANNELS",
+        `Maximum of ${COLLAB_MAX_ACTIVE_CHANNELS} concurrent collaboration channels exceeded`,
+      );
+      return rpcReject("too_many_channels");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const encoding: "binary" | "base64" = params.encoding === "base64" ? "base64" : "binary";
+    const explicitTarget = params.channel_url ?? params.channelUrl ?? params.ticket;
+
+    const openSocketForTarget = (
+      channelPath: string,
+      meta?: { roomId?: string; role?: string },
+    ) => {
+      if (channelControls.isActive && !channelControls.isActive()) return;
+      if (collab.sockets.size >= COLLAB_MAX_ACTIVE_CHANNELS) {
+        reply(false, undefined, "TOO_MANY_CHANNELS", "Active collaboration channel limit reached");
+        return;
+      }
+      const wsUrl = resolveCollabWebSocketUrl(channelPath, opts.currentOrigin);
+      if (!wsUrl) {
+        reply(false, undefined, "INVALID_CHANNEL_URL", "Invalid collaboration channel URL");
+        return;
+      }
+      const wsFactory =
+        opts.createWebSocket ??
+        (typeof WebSocket !== "undefined"
+          ? (u: string) => new WebSocket(u) as unknown as IframeRpcWebSocketLike
+          : null);
+      if (!wsFactory) {
+        reply(false, undefined, "WS_UNAVAILABLE", "Host WebSocket runtime is unavailable");
+        return;
+      }
+      let ws: IframeRpcWebSocketLike;
+      try {
+        ws = wsFactory(wsUrl);
+      } catch {
+        reply(false, undefined, "WS_CONNECT_FAILED", "Failed to open collaboration WebSocket");
+        return;
+      }
+      ws.binaryType = "arraybuffer";
+      const channelId = collab.nextId();
+      collab.sockets.set(channelId, { ws, encoding });
+
+      ws.onopen = () => {
+        collab.emitEvent({ channelId, type: "open" });
+      };
+      ws.onmessage = (ev) => {
+        if (!collab.sockets.has(channelId)) return;
+        const payload = ev.data;
+        if (typeof payload === "string") {
+          const byteLen = new TextEncoder().encode(payload).byteLength;
+          if (byteLen > COLLAB_MAX_FRAME_BYTES) {
+            collab.emitEvent({
+              channelId,
+              type: "error",
+              error: "FRAME_TOO_LARGE",
+              message: "Inbound collaboration frame exceeds 2 MiB limit",
+            });
+            return;
+          }
+          collab.emitEvent({ channelId, type: "frame", encoding: "text", data: payload });
+          return;
+        }
+        let bytes: Uint8Array | null = null;
+        if (payload instanceof Uint8Array) {
+          bytes = payload;
+        } else if (payload instanceof ArrayBuffer) {
+          bytes = new Uint8Array(payload);
+        } else if (ArrayBuffer.isView(payload)) {
+          bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+        }
+        if (!bytes) return;
+        if (bytes.byteLength > COLLAB_MAX_FRAME_BYTES) {
+          collab.emitEvent({
+            channelId,
+            type: "error",
+            error: "FRAME_TOO_LARGE",
+            message: "Inbound collaboration frame exceeds 2 MiB limit",
+          });
+          return;
+        }
+        if (encoding === "base64") {
+          const b64 = encodeBytesBase64(bytes);
+          collab.emitEvent({
+            channelId,
+            type: "frame",
+            encoding: "base64",
+            data: b64,
+            base64: b64,
+          });
+        } else {
+          collab.emitEvent({ channelId, type: "frame", encoding: "binary", data: bytes });
+        }
+      };
+      ws.onerror = () => {
+        if (!collab.sockets.has(channelId)) return;
+        collab.emitEvent({
+          channelId,
+          type: "error",
+          error: "WS_ERROR",
+          message: "Collaboration channel transport error",
+        });
+      };
+      ws.onclose = (ev) => {
+        collab.sockets.delete(channelId);
+        collab.emitEvent({
+          channelId,
+          type: "close",
+          code: typeof ev?.code === "number" ? ev.code : 1000,
+          reason: typeof ev?.reason === "string" ? ev.reason : "",
+          wasClean: Boolean(ev?.wasClean),
+        });
+      };
+
+      reply(true, {
+        channelId,
+        ...(meta?.roomId ? { roomId: meta.roomId } : {}),
+        ...(meta?.role ? { role: meta.role } : {}),
+        maxFrameBytes: COLLAB_MAX_FRAME_BYTES,
+      });
+    };
+
+    if (explicitTarget !== undefined && explicitTarget !== null && explicitTarget !== "") {
+      const safePath = validateCollabChannelTarget(explicitTarget);
+      if (!safePath) {
+        reply(
+          false,
+          undefined,
+          "INVALID_CHANNEL_URL",
+          "Collaboration channel target must be a valid host collab ticket or /api/v1/ext/collab-channel/<ticket> path",
+        );
+        return rpcReject("invalid_channel_url");
+      }
+      openSocketForTarget(safePath);
+      return RPC_ACCEPTED;
+    }
+
+    if (typeof opts.onRequestCollabTicket !== "function") {
+      reply(false, undefined, "COLLAB_UNAVAILABLE", "Collaboration ticket provider is unavailable");
+      return rpcReject("collab_unavailable");
+    }
+    const rawRole = typeof params.role === "string" ? params.role.trim().toLowerCase() : "auto";
+    if (rawRole !== "" && rawRole !== "auto" && rawRole !== "editor" && rawRole !== "viewer") {
+      reply(false, undefined, "INVALID_ROLE", "role must be editor, viewer, or auto");
+      return rpcReject("invalid_role");
+    }
+    const role = (rawRole || "auto") as "auto" | "editor" | "viewer";
+    if (role === "editor" && opts.file && !opts.file.canWrite) {
+      reply(false, undefined, "FORBIDDEN", "Write permission is required for editor collab role");
+      return rpcReject("forbidden");
+    }
+    const rawTtl =
+      typeof params.ttl_seconds === "number"
+        ? params.ttl_seconds
+        : typeof params.ttlSeconds === "number"
+          ? params.ttlSeconds
+          : undefined;
+    const ttlSeconds =
+      rawTtl !== undefined && Number.isFinite(rawTtl) ? Math.trunc(rawTtl) : undefined;
+    try {
+      const ticketRes = opts.onRequestCollabTicket({
+        role,
+        ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      });
+      const afterTicket = (resolved: unknown) => {
+        const sanitized = sanitizeCollabTicketResult(resolved);
+        if (!sanitized || typeof sanitized.channel_url !== "string") {
+          reply(false, undefined, "COLLAB_TICKET_INVALID", "Invalid collaboration ticket response");
+          return;
+        }
+        openSocketForTarget(sanitized.channel_url, {
+          roomId: typeof sanitized.room_id === "string" ? sanitized.room_id : undefined,
+          role: typeof sanitized.role === "string" ? sanitized.role : undefined,
+        });
+      };
+      if (ticketRes && typeof (ticketRes as Promise<unknown>).then === "function") {
+        void (ticketRes as Promise<unknown>).then(afterTicket, () =>
+          reply(false, undefined, "COLLAB_TICKET_FAILED", "Failed to issue collaboration ticket"),
+        );
+      } else {
+        afterTicket(ticketRes);
+      }
+      return RPC_ACCEPTED;
+    } catch {
+      reply(false, undefined, "COLLAB_TICKET_FAILED", "Failed to issue collaboration ticket");
+      return rpcReject("collab_ticket_failed");
+    }
+  }
+
+  if (msg.method === "collab_channel_send") {
+    if (!channelControls?.allowApiProxy || !channelControls.collab) {
+      reply(
+        false,
+        undefined,
+        "COLLAB_PORT_REQUIRED",
+        "collab_channel_send requires a bound MessageChannel port",
+      );
+      return rpcReject("collab_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    const channelId =
+      typeof params?.channelId === "string"
+        ? params.channelId.trim()
+        : typeof params?.channel_id === "string"
+          ? params.channel_id.trim()
+          : "";
+    const entry = channelId ? channelControls.collab.sockets.get(channelId) : undefined;
+    if (!entry) {
+      reply(false, undefined, "CHANNEL_NOT_FOUND", "Unknown collaboration channelId");
+      return rpcReject("channel_not_found");
+    }
+    if (entry.ws.readyState !== 1) {
+      reply(false, undefined, "CHANNEL_NOT_OPEN", "Collaboration WebSocket is not open");
+      return rpcReject("channel_not_open");
+    }
+
+    let outbound: Uint8Array | string | null = null;
+    let byteLength = 0;
+    const rawBase64 = typeof params?.base64 === "string" ? params.base64 : undefined;
+    const rawData = params?.data;
+    const rawEnc = typeof params?.encoding === "string" ? params.encoding.toLowerCase() : "";
+
+    if (rawData instanceof Uint8Array) {
+      byteLength = rawData.byteLength;
+      outbound = rawData;
+    } else if (rawData instanceof ArrayBuffer) {
+      byteLength = rawData.byteLength;
+      outbound = new Uint8Array(rawData);
+    } else if (ArrayBuffer.isView(rawData)) {
+      byteLength = rawData.byteLength;
+      outbound = new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+    } else if (rawBase64 !== undefined || (typeof rawData === "string" && rawEnc === "base64")) {
+      const srcB64 = rawBase64 ?? (rawData as string);
+      if (Math.ceil((srcB64.trim().length * 3) / 4) > COLLAB_MAX_FRAME_BYTES + 4) {
+        reply(
+          false,
+          undefined,
+          "FRAME_TOO_LARGE",
+          `Collaboration frame exceeds ${COLLAB_MAX_FRAME_BYTES} byte limit`,
+        );
+        return rpcReject("frame_too_large");
+      }
+      const decoded = decodeBase64ToBytes(srcB64);
+      if (!decoded) {
+        reply(false, undefined, "INVALID_FRAME", "Invalid base64 collaboration frame");
+        return rpcReject("invalid_frame");
+      }
+      byteLength = decoded.byteLength;
+      outbound = decoded;
+    } else if (typeof rawData === "string") {
+      byteLength = new TextEncoder().encode(rawData).byteLength;
+      outbound = rawData;
+    }
+
+    if (outbound === null) {
+      reply(
+        false,
+        undefined,
+        "INVALID_FRAME",
+        "Frame payload (Uint8Array, base64, or string) is required",
+      );
+      return rpcReject("invalid_frame");
+    }
+    if (byteLength > COLLAB_MAX_FRAME_BYTES) {
+      reply(
+        false,
+        undefined,
+        "FRAME_TOO_LARGE",
+        `Collaboration frame exceeds ${COLLAB_MAX_FRAME_BYTES} byte limit`,
+      );
+      return rpcReject("frame_too_large");
+    }
+
+    try {
+      entry.ws.send(outbound);
+      reply(true, { sent: true, byteLength });
+      return RPC_ACCEPTED;
+    } catch {
+      reply(false, undefined, "WS_SEND_FAILED", "Failed to send collaboration frame");
+      return rpcReject("ws_send_failed");
+    }
+  }
+
+  if (msg.method === "collab_channel_close") {
+    if (!channelControls?.allowApiProxy || !channelControls.collab) {
+      reply(
+        false,
+        undefined,
+        "COLLAB_PORT_REQUIRED",
+        "collab_channel_close requires a bound MessageChannel port",
+      );
+      return rpcReject("collab_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    const channelId =
+      typeof params?.channelId === "string"
+        ? params.channelId.trim()
+        : typeof params?.channel_id === "string"
+          ? params.channel_id.trim()
+          : "";
+    const entry = channelId ? channelControls.collab.sockets.get(channelId) : undefined;
+    if (!entry) {
+      reply(false, undefined, "CHANNEL_NOT_FOUND", "Unknown collaboration channelId");
+      return rpcReject("channel_not_found");
+    }
+    const rawCode = typeof params?.code === "number" ? Math.trunc(params.code) : 1000;
+    const safeCode = rawCode === 1000 || (rawCode >= 3000 && rawCode <= 4999) ? rawCode : 1000;
+    const safeReason =
+      typeof params?.reason === "string" ? params.reason.trim().slice(0, 120) : "closed by client";
+
+    channelControls.collab.sockets.delete(channelId);
+    entry.ws.onopen = null;
+    entry.ws.onmessage = null;
+    entry.ws.onerror = null;
+    entry.ws.onclose = null;
+    try {
+      entry.ws.close(safeCode, safeReason);
+    } catch {
+      // Ignore close errors
+    }
+    reply(true, { closed: true, channelId });
+    return RPC_ACCEPTED;
+  }
+
   if (msg.method === "navigate_uri") {
     const params =
       msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
@@ -1365,6 +1967,7 @@ export function dispatchIframeRpcPortMessage(
   channelControls?: {
     readonly isActive?: () => boolean;
     readonly signal?: AbortSignal;
+    readonly collab?: CollabChannelRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!port) {
@@ -1380,6 +1983,7 @@ export function dispatchIframeRpcPortMessage(
       allowApiProxy: true,
       isActive: channelControls?.isActive,
       signal: channelControls?.signal,
+      collab: channelControls?.collab,
     },
   );
 }
@@ -1387,8 +1991,8 @@ export function dispatchIframeRpcPortMessage(
 /**
  * Creates a per-mount `MessageChannel` RPC host for a sandboxed L2/L3 iframe.
  * Transfers `port2` at most once on initial load, processes RPC strictly on `port1.onmessage`,
- * and immediately tears down the port (and aborts any in-flight `api_proxy` requests)
- * on any subsequent load (navigation/reload) or unmount.
+ * and immediately tears down the port (and aborts any in-flight `api_proxy` requests and
+ * active `collab_channel` WebSockets) on any subsequent load (navigation/reload) or unmount.
  */
 export function createIframeRpcChannelHost(
   opts: IframeRpcChannelHostOptions,
@@ -1396,9 +2000,14 @@ export function createIframeRpcChannelHost(
   let state: "pending" | "bound" | "closed" = "pending";
   let activePort: IframeRpcMessagePortLike | null = null;
   let activeAbort: AbortController | null = null;
+  let activeCollab: CollabChannelRegistry | null = null;
 
   const dispose = () => {
     state = "closed";
+    if (activeCollab) {
+      activeCollab.closeAll();
+      activeCollab = null;
+    }
     if (activeAbort) {
       try {
         activeAbort.abort();
@@ -1443,14 +2052,20 @@ export function createIframeRpcChannelHost(
 
       const port1 = channel.port1;
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const collab = createCollabChannelRegistry(
+        () => activePort,
+        () => state === "bound" && activePort === port1,
+      );
       activePort = port1;
       activeAbort = controller;
+      activeCollab = collab;
       state = "bound";
       port1.onmessage = (event) => {
         if (state !== "bound" || activePort !== port1) return;
         const result = dispatchIframeRpcPortMessage(event.data, port1, opts.getContext(), {
           isActive: () => state === "bound" && activePort === port1,
           signal: controller?.signal,
+          collab,
         });
         opts.onDispatchResult?.(result);
       };

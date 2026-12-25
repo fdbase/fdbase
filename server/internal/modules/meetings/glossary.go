@@ -349,15 +349,18 @@ func (s *Service) ApplyEvolutionCandidates(ctx context.Context, in ApplyEvolutio
 		Terms: make([]GlossaryTerm, 0),
 	}
 
-	// Optional: run 0-GPU `asr.evolve_diff` when raw_text & edited_text are supplied.
+	// Optional: run 0-GPU `asr.evolve_diff` when raw_text & edited_text are supplied,
+	// falling back to built-in pure-Go deterministic diff extraction when no plugin is online.
 	pairs := append([]ApplyEvolutionPair(nil), in.Pairs...)
 	if strings.TrimSpace(in.RawText) != "" && strings.TrimSpace(in.EditedText) != "" {
+		extractedFromPlugin := false
 		if plugin := s.resolveASRPlugin(); plugin != nil {
 			if _, ok := plugin.Available(ctx); ok {
 				if diffRes, dErr := plugin.EvolveDiff(ctx, ASRPluginEvolveDiffRequest{
 					RawText:    in.RawText,
 					EditedText: in.EditedText,
 				}); dErr == nil && diffRes != nil {
+					extractedFromPlugin = true
 					for _, dc := range diffRes.DiffCandidates {
 						if strings.TrimSpace(dc.Wrong) != "" && strings.TrimSpace(dc.Right) != "" {
 							pairs = append(pairs, ApplyEvolutionPair{
@@ -367,6 +370,17 @@ func (s *Service) ApplyEvolutionCandidates(ctx context.Context, in ApplyEvolutio
 							})
 						}
 					}
+				}
+			}
+		}
+		if !extractedFromPlugin {
+			for _, dc := range ExtractDeterministicDiffCandidates(in.RawText, in.EditedText) {
+				if strings.TrimSpace(dc.Wrong) != "" && strings.TrimSpace(dc.Right) != "" {
+					pairs = append(pairs, ApplyEvolutionPair{
+						WrongText: dc.Wrong,
+						RightText: dc.Right,
+						MatchMode: GlossaryModeLiteral,
+					})
 				}
 			}
 		}

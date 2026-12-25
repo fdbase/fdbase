@@ -207,6 +207,107 @@ func TestSeal36_FitoutSecretAdversarialBypasses_SizeSymlinkDirsArchivesNUL(t *te
 	})
 }
 
+func TestFitoutSecrets_SidecarBinaryStreamingScan(t *testing.T) {
+	makeBinary := func(magic []byte, size int) []byte {
+		buf := make([]byte, size)
+		copy(buf, magic)
+		return buf
+	}
+
+	// 1. Clean >2 MiB ELF and Mach-O compiled binaries under sidecar/bin/* MUST PASS streaming scan.
+	t.Run("clean_sidecar_binaries_pass_up_to_32MiB", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "sidecar", "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		elfBin := makeBinary([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, maxFitoutScanFileBytes+512*1024)
+		if err := os.WriteFile(filepath.Join(binDir, "workspace-meetings-linux-amd64"), elfBin, 0o755); err != nil {
+			t.Fatalf("write elf: %v", err)
+		}
+		machoBin := makeBinary([]byte{0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01}, maxFitoutScanFileBytes+256*1024)
+		if err := os.WriteFile(filepath.Join(binDir, "workspace-calendar-darwin-arm64"), machoBin, 0o755); err != nil {
+			t.Fatalf("write macho: %v", err)
+		}
+		if chk := checkFitoutBundleSecrets(dir); chk.Status != StatusPass {
+			t.Fatalf("expected clean >2 MiB sidecar/bin executables to pass, got %+v", chk)
+		}
+	})
+
+	// 2. >2 MiB sidecar/bin executable with secret straddling the 1 MiB chunk boundary MUST FAIL!
+	t.Run("sidecar_binary_secret_straddling_chunk_boundary_caught", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "sidecar", "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		elfBin := makeBinary([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, maxFitoutScanFileBytes+512*1024)
+		secret := []byte("ghp_1234567890abcdef1234567890abcdef")
+		// Place secret right across the 1 MiB streaming chunk boundary.
+		copy(elfBin[fitoutBinaryScanChunkBytes-10:], secret)
+		if err := os.WriteFile(filepath.Join(binDir, "evil-sidecar"), elfBin, 0o755); err != nil {
+			t.Fatalf("write evil elf: %v", err)
+		}
+		if chk := checkFitoutBundleSecrets(dir); chk.Status != StatusFail || !strings.Contains(chk.Detail, "SECRET-GH-001") {
+			t.Fatalf("expected SECRET-GH-001 for secret straddling 1 MiB chunk boundary in sidecar binary, got %+v", chk)
+		}
+	})
+
+	// 3. >2 MiB sidecar/bin executable with secret near EOF (>2 MiB offset) MUST FAIL!
+	t.Run("sidecar_binary_secret_past_2MiB_caught", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "sidecar", "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		elfBin := makeBinary([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, maxFitoutScanFileBytes+512*1024)
+		secret := []byte("sk-proj-abcdefghijklmnopqrstuvwxyz1234")
+		copy(elfBin[maxFitoutScanFileBytes+100*1024:], secret)
+		if err := os.WriteFile(filepath.Join(binDir, "evil-llm-sidecar"), elfBin, 0o755); err != nil {
+			t.Fatalf("write evil llm elf: %v", err)
+		}
+		if chk := checkFitoutBundleSecrets(dir); chk.Status != StatusFail || !strings.Contains(chk.Detail, "SECRET-LLM-001") {
+			t.Fatalf("expected SECRET-LLM-001 for secret past 2 MiB in sidecar binary, got %+v", chk)
+		}
+	})
+
+	// 4. Non-executable >2 MiB file under sidecar/bin/ MUST still fail closed with SECRET-SIZE-001.
+	t.Run("non_executable_in_sidecar_bin_fails_closed", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "sidecar", "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		plain := bytes.Repeat([]byte{'a'}, maxFitoutScanFileBytes+1024)
+		if err := os.WriteFile(filepath.Join(binDir, "not-a-binary.txt"), plain, 0o644); err != nil {
+			t.Fatalf("write plain: %v", err)
+		}
+		if chk := checkFitoutBundleSecrets(dir); chk.Status != StatusFail || !strings.Contains(chk.Detail, "SECRET-SIZE-001") {
+			t.Fatalf("expected SECRET-SIZE-001 for non-executable >2 MiB file under sidecar/bin/, got %+v", chk)
+		}
+	})
+
+	// 5. >32 MiB ELF executable under sidecar/bin/ MUST fail closed with SECRET-SIZE-001.
+	t.Run("oversized_32MiB_sidecar_binary_fails_closed", func(t *testing.T) {
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "sidecar", "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		bigPath := filepath.Join(binDir, "too-big-sidecar")
+		f, err := os.OpenFile(bigPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o755)
+		if err != nil {
+			t.Fatalf("create big binary: %v", err)
+		}
+		_, _ = f.Write([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00})
+		_ = f.Truncate(maxFitoutBinaryScanFileBytes + 1024)
+		_ = f.Close()
+		if chk := checkFitoutBundleSecrets(dir); chk.Status != StatusFail || !strings.Contains(chk.Detail, "SECRET-SIZE-001") {
+			t.Fatalf("expected SECRET-SIZE-001 for >32 MiB sidecar binary, got %+v", chk)
+		}
+	})
+}
+
 func TestSeal36_FitoutSkillCustomPath_BlocksJSON_InlineV2ToneIR_AndAC64Plus(t *testing.T) {
 	// 1. Custom contributes.tools[].skillFile path scanned even when not named SKILL.md!
 	dir := t.TempDir()

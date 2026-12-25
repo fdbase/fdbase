@@ -12,13 +12,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	apiagentrooms "github.com/fdbase/fdbase/server/internal/api/agentrooms"
+	apiagent "github.com/fdbase/fdbase/server/internal/api/agent"
 	apiapprovals "github.com/fdbase/fdbase/server/internal/api/approvals"
 	apiauth "github.com/fdbase/fdbase/server/internal/api/auth"
 	apichannels "github.com/fdbase/fdbase/server/internal/api/channels"
-	apicloudassets "github.com/fdbase/fdbase/server/internal/api/cloudassets"
 	apicollab "github.com/fdbase/fdbase/server/internal/api/collab"
-	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
 	apidevstudio "github.com/fdbase/fdbase/server/internal/api/devstudio"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 	apifabric "github.com/fdbase/fdbase/server/internal/api/fabric"
@@ -29,7 +27,6 @@ import (
 	apimcp "github.com/fdbase/fdbase/server/internal/api/mcp"
 	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
-	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apisearch "github.com/fdbase/fdbase/server/internal/api/search"
@@ -42,38 +39,33 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
+	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // TestDeps is a test-only convenience builder used exclusively by internal/server/*_test.go
-// to wire all decomposed internal/api/* handlers and internal/compose/* services into NewRouter.
+// to wire all retained internal/api/* handlers and internal/compose/* services into NewRouter.
 type TestDeps struct {
 	Config              config.Config
 	DBPool              *pgxpool.Pool
@@ -87,11 +79,11 @@ type TestDeps struct {
 	Gateway             *gateway.Store
 	RunTokens           *gateway.RunTokenManager
 	GatewayProxy        *gateway.ProxyHandler
-	Conversations       *conversations.Service
+	Agent               *agent.Service
 	RunnerRegistry      *agent.RunnerRegistry
 	Compute             *compute.Service
 	ComputeNodeHub      *bridge.ComputeNodeWSHub
-	LocalModelProbe     func(ctx context.Context) []contracts.RemoteLocalModel
+	LocalModelProbe     func(ctx context.Context) []agent.RemoteLocalModel
 	KBVFS               *kb.VFSService
 	KBRefinery          *refinery.RefineryService
 	KBSearch            *kb.SearchService
@@ -99,8 +91,6 @@ type TestDeps struct {
 	Tables              *tables.Store
 	Approvals           *approvals.Service
 	Workflows           *workflows.Service
-	Projects            *projects.Service
-	AgentRooms          *agentrooms.Service
 	GitKB               *gitkb.Service
 	Meetings            *meetings.Service
 	ExtRegistry         *registry.Registry
@@ -109,7 +99,6 @@ type TestDeps struct {
 	HasPGVector         bool
 	RefineryEnabled     bool
 	Collab              *collab.Service
-	CloudAssets         *cloudassets.Service
 	DevStudio           *devstudio.Service
 	Channels            *channels.Service
 	Metrics             *coreops.MetricsCollector
@@ -124,8 +113,8 @@ type TestDeps struct {
 	SetSpaceModelPolicy func(ctx context.Context, spaceID, policy string) error
 }
 
-// MigrateTestFoundationModules applies the 5 extracted Layer 3 foundation module migrations
-// (kb, tables, channels, conversations, rag-pgvector) in dependency order for full-stack server E2E tests.
+// MigrateTestFoundationModules applies the retained Layer 3 foundation module migrations
+// (kb, tables, channels, rag-pgvector) in dependency order for full-stack server E2E tests.
 // Bare-kernel tests MUST NOT call this helper.
 func MigrateTestFoundationModules(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := kb.Migrate(ctx, pool); err != nil {
@@ -137,16 +126,13 @@ func MigrateTestFoundationModules(ctx context.Context, pool *pgxpool.Pool) error
 	if err := channels.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("channels.Migrate: %w", err)
 	}
-	if err := conversations.Migrate(ctx, pool); err != nil {
-		return fmt.Errorf("conversations.Migrate: %w", err)
-	}
 	if err := ragpgvector.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("ragpgvector.Migrate: %w", err)
 	}
 	return nil
 }
 
-// NewTestRouter wires all 20 domain api/* handlers and compose/* services around NewRouter for E2E tests.
+// NewTestRouter wires all retained domain api/* handlers and compose/* services around NewRouter for E2E tests.
 func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	authEvents := d.AuthEvents
 	if authEvents == nil {
@@ -166,9 +152,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 	auditSvc := coreops.NewAuditService(pool)
 
 	if pool != nil {
-		// Wire optional Layer 3 RAG ChunkIndex, CloudFileWriter, DSAR hook, and SupportBundle hook
-		// explicitly for full-stack test harnesses (zero package-global init() backdoors).
-		if d.KBVFS != nil || d.KBRefinery != nil || d.KBSearch != nil || d.Meetings != nil || d.GitKB != nil || d.AgentRooms != nil {
+		// Wire optional Layer 3 RAG ChunkIndex and SupportBundle hook explicitly for full-stack test harnesses.
+		if d.KBVFS != nil || d.KBRefinery != nil || d.KBSearch != nil || d.GitKB != nil || d.Meetings != nil {
 			chunkIdx := ragpgvector.NewStore(pool, nil)
 			if d.KBVFS != nil {
 				d.KBVFS.SetChunkIndex(chunkIdx)
@@ -179,49 +164,12 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			if d.KBSearch != nil {
 				d.KBSearch.SetChunkIndex(chunkIdx)
 			}
-			if d.Meetings != nil {
-				d.Meetings.SetChunkIndex(chunkIdx)
-				if d.Container != nil {
-					d.Meetings.SetResolverRegistry(d.Container.Resolvers())
-				}
-			}
 			if d.GitKB != nil {
 				d.GitKB.SetChunkIndex(chunkIdx)
 			}
-			if d.AgentRooms != nil {
-				d.AgentRooms.SetChunkIndex(chunkIdx)
+			if d.Meetings != nil {
+				d.Meetings.SetChunkIndex(chunkIdx)
 			}
-		}
-		if d.AgentRooms != nil && !d.AgentRooms.HasConversationRoomBridge() {
-			d.AgentRooms.SetConversationRoomBridge(conversations.NewPGRoomBridge(pool))
-		}
-		if d.Projects != nil {
-			if !d.Projects.HasVFSBridge() {
-				if d.KBVFS != nil {
-					d.Projects.SetVFSBridge(d.KBVFS)
-				} else {
-					d.Projects.SetVFSBridge(kb.NewPGProjectVFSBridge(pool))
-				}
-			}
-			if !d.Projects.HasConversationBridge() {
-				d.Projects.SetConversationBridge(conversations.NewPGProjectConversationBridge(pool))
-			}
-			if !d.Projects.HasApprovalBridge() {
-				if d.Approvals != nil {
-					d.Projects.SetApprovalBridge(d.Approvals)
-				} else {
-					d.Projects.SetApprovalBridge(approvals.NewService(pool, nil))
-				}
-			}
-			if d.Container != nil {
-				d.Projects.SetResolverRegistry(d.Container.Resolvers())
-			}
-		}
-		if d.CloudAssets != nil {
-			d.CloudAssets.SetVFSFileWriter(kb.NewPGCloudFileWriter(pool))
-		}
-		if d.GDPR != nil && d.Conversations != nil {
-			d.GDPR.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
 		}
 		if d.SupportBundle != nil && d.Channels != nil {
 			d.SupportBundle.RegisterSectionProvider("channels_sanitized.json", channels.NewSupportBundleSectionProvider(pool))
@@ -260,24 +208,12 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		if d.KBVFS != nil {
 			deferUnsub(pgStore.RegisterSpaceInUseGuard("kb", d.KBVFS.HasSpaceFiles))
 		}
-		if d.Conversations != nil {
-			deferUnsub(pgStore.RegisterSpaceInUseGuard("conversations", d.Conversations.HasSpaceConversations))
-		}
 		if d.Tables != nil {
 			deferUnsub(pgStore.RegisterSpaceInUseGuard("tables", d.Tables.HasSpaceTables))
 			deferUnsub(pgStore.RegisterSpaceDeleteHook("tables", d.Tables.OnSpaceDelete))
 		}
-		if d.Projects != nil {
-			deferUnsub(pgStore.RegisterSpaceInUseGuard("projects", d.Projects.HasSpaceProjects))
-		}
-		if d.Meetings != nil {
-			deferUnsub(pgStore.RegisterSpaceInUseGuard("meetings", d.Meetings.HasSpaceMeetings))
-		}
 		if d.Workflows != nil {
 			deferUnsub(pgStore.RegisterSpaceInUseGuard("workflows", d.Workflows.HasSpaceWorkflows))
-		}
-		if d.CloudAssets != nil {
-			deferUnsub(pgStore.RegisterSpaceInUseGuard("cloudassets", d.CloudAssets.HasSpaceAssetStores))
 		}
 		if d.GitKB != nil {
 			deferUnsub(pgStore.RegisterSpaceInUseGuard("gitkb", d.GitKB.HasSpaceRepositories))
@@ -316,9 +252,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			return
 		}
 		revokeUserNodes(ctx, orgID, userID, reason, closeCode)
-		if d.Conversations != nil {
-			d.Conversations.BroadcastAuthRevoked(userID)
-		}
 		authEvents.BroadcastAuthRevoked(userID, reason)
 		if d.HA != nil {
 			_ = d.HA.Publish(ctx, ha.ControlSignal{
@@ -375,21 +308,19 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		Backups:    d.Backups,
 	}
 	searchSvc := &compose.SearchService{
-		Auth:          d.Auth,
-		Store:         d.Store,
-		KBVFS:         d.KBVFS,
-		KBSearch:      d.KBSearch,
-		KBEmbedder:    d.KBEmbedder,
-		Tables:        d.Tables,
-		Approvals:     d.Approvals,
-		Conversations: d.Conversations,
-		Projects:      d.Projects,
-		Meetings:      d.Meetings,
-		Workflows:     d.Workflows,
-		DevStudio:     d.DevStudio,
-		Collab:        d.Collab,
-		ExtRegistry:   d.ExtRegistry,
-		Container:     d.Container,
+		Auth:        d.Auth,
+		Store:       d.Store,
+		KBVFS:       d.KBVFS,
+		KBSearch:    d.KBSearch,
+		KBEmbedder:  d.KBEmbedder,
+		Tables:      d.Tables,
+		Approvals:   d.Approvals,
+		Workflows:   d.Workflows,
+		Meetings:    d.Meetings,
+		DevStudio:   d.DevStudio,
+		Collab:      d.Collab,
+		ExtRegistry: d.ExtRegistry,
+		Container:   d.Container,
 	}
 	var toolReg *extruntime.ToolRegistry
 	if d.Container != nil {
@@ -406,19 +337,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		ToolRegistry:   toolReg,
 	})
 
-	var probeASR apiops.ASRStatusProbe
-	if d.Meetings != nil {
-		probeASR = func(ctx context.Context, orgID string) (bool, string, string) {
-			_, st := d.Meetings.ResolveASR(ctx, orgID)
-			return st.Configured, st.Source, st.Model
-		}
-	}
-
-	var onOpsAuthRevoked func(userID string)
-	if d.Conversations != nil {
-		cs := d.Conversations
-		onOpsAuthRevoked = func(userID string) { _ = cs.BroadcastAuthRevoked(userID) }
-	}
 	var probeChannels apiops.ChannelStatusProbe
 	var listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
 	if d.Channels != nil && d.Channels.Store() != nil {
@@ -628,6 +546,15 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			ListenPort:      d.Config.Port,
 			AllowPrivateLAN: d.Config.GatewayAllowPrivateLAN,
 		},
+		&apiagent.Handler{
+			Auth:    d.Auth,
+			Store:   d.Store,
+			Gateway: d.Gateway,
+			Audit:   auditSvc,
+			Agent:   d.Agent,
+			Compute: computeSvc,
+			HA:      d.HA,
+		},
 		&apifabric.Handler{
 			Port:            d.Config.Port,
 			Auth:            d.Auth,
@@ -639,25 +566,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			ComputeNodeHub:  d.ComputeNodeHub,
 			LocalModelProbe: d.LocalModelProbe,
 			HA:              d.HA,
-		},
-		&apiconv.Handler{
-			Auth:          d.Auth,
-			Store:         d.Store,
-			Gateway:       d.Gateway,
-			Audit:         auditSvc,
-			Conversations: d.Conversations,
-			AgentRooms:    apibridge.NewAgentProfiles(d.AgentRooms),
-			Compute:       computeSvc,
-			HA:            d.HA,
-			CheckProjectAccess: func(ctx context.Context, projectID, spaceID string) error {
-				return apiprojects.CheckProjectIDAccess(ctx, d.Auth, d.Projects, projectID, spaceID)
-			},
-		},
-		&apiagentrooms.Handler{
-			Auth:          d.Auth,
-			Store:         d.Store,
-			AgentRooms:    d.AgentRooms,
-			Conversations: apibridge.NewRoomConversations(d.Conversations),
 		},
 		&apispaces.Handler{
 			Auth:                d.Auth,
@@ -684,15 +592,17 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Refinery: d.KBRefinery,
 			Jobs:     d.Jobs,
 		},
+		&apimeetings.Handler{
+			Auth:     d.Auth,
+			Store:    d.Store,
+			Meetings: d.Meetings,
+			KBVFS:    apibridge.NewKBVFS(d.KBVFS),
+			Tables:   apibridge.NewTables(d.Tables),
+		},
 		&apigitkb.Handler{
 			Auth:  d.Auth,
 			Store: d.Store,
 			GitKB: d.GitKB,
-		},
-		&apicloudassets.Handler{
-			Auth:        d.Auth,
-			Store:       d.Store,
-			CloudAssets: d.CloudAssets,
 		},
 		&apitables.Handler{
 			Auth:     d.Auth,
@@ -729,58 +639,15 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:     d.Auth,
 			Channels: d.Channels,
 		},
-		&apiprojects.Handler{
-			Auth:       d.Auth,
-			Store:      d.Store,
-			Projects:   d.Projects,
-			KBSearch:   apibridge.NewKBSearch(d.KBSearch),
-			KBEmbedder: d.KBEmbedder,
-		},
-		&apimeetings.Handler{
-			Auth:     d.Auth,
-			Store:    d.Store,
-			Meetings: d.Meetings,
-			KBVFS:    apibridge.NewKBVFS(d.KBVFS),
-			Tables:   apibridge.NewTables(d.Tables),
-			Projects: apibridge.NewProjects(d.Projects),
-			CheckProjectAccess: func(ctx context.Context, projectID string, write bool) error {
-				if d.Projects == nil {
-					return nil
-				}
-				proj, err := d.Projects.GetProject(ctx, projectID)
-				if err != nil {
-					return httpx.MapErr(err)
-				}
-				return apiprojects.CheckProjectAccess(ctx, d.Auth, d.Projects, proj, write)
-			},
-		},
 		&apicollab.Handler{
 			Auth:      d.Auth,
 			Store:     d.Store,
 			Collab:    d.Collab,
 			Approvals: d.Approvals,
-			CheckURIProjectAccess: func(ctx context.Context, rawURI string, write bool) error {
-				return apiprojects.CheckCollabURIProjectAccess(ctx, d.Auth, d.Projects, rawURI, write)
-			},
 			ResolveURITitle: func(ctx context.Context, parsed extsdk.ResourceURI) string {
 				if parsed.Kind == "table" && d.Tables != nil {
 					if tws, err := d.Tables.GetTableWithSchema(ctx, parsed.ResourceID); err == nil {
 						return tws.Table.Name
-					}
-				}
-				if parsed.Kind == "conversation" && d.Conversations != nil {
-					if cv, err := d.Conversations.GetConversation(ctx, parsed.ResourceID); err == nil {
-						return cv.Title
-					}
-				}
-				if (parsed.Provider == "projects" || parsed.Provider == "ext:projects") && parsed.Kind == "project" && d.Projects != nil {
-					if proj, err := d.Projects.GetProject(ctx, parsed.ResourceID); err == nil {
-						return proj.Name
-					}
-				}
-				if (parsed.Provider == "meetings" || parsed.Provider == "ext:meetings") && parsed.Kind == "meeting" && d.Meetings != nil {
-					if m, err := d.Meetings.GetMeeting(ctx, parsed.ResourceID); err == nil {
-						return m.Title
 					}
 				}
 				return ""
@@ -821,9 +688,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			HA:            d.HA,
 			Gateway:       d.Gateway,
 			RunTokens:     d.RunTokens,
-			OnAuthRevoked: onOpsAuthRevoked,
 			ProbeChannels: probeChannels,
-			ProbeASR:      probeASR,
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
@@ -858,9 +723,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 				if d.RunTokens != nil {
 					d.RunTokens.RevokeUser(sig.UserID)
 				}
-				if d.Conversations != nil {
-					d.Conversations.BroadcastAuthRevoked(sig.UserID)
-				}
 				authEvents.BroadcastAuthRevoked(sig.UserID, sig.Reason)
 				if computeSvc != nil {
 					go func(orgID, userID string) {
@@ -883,23 +745,25 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 				}
 			},
 			OnRunCancel: func(sig ha.ControlSignal) {
-				if d.Conversations == nil {
+				if d.Agent == nil {
 					return
 				}
-				go func(convID string) {
+				go func(runID string) {
 					abortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					_ = d.Conversations.AbortConversation(abortCtx, convID)
-				}(sig.ConvID)
+					if runID != "" {
+						_, _ = d.Agent.CancelRun(abortCtx, runID, "ha_cancel")
+					}
+				}(sig.RunID)
 			},
 			OnKillSwitch: func(sig ha.ControlSignal) {
-				if d.Conversations == nil {
+				if d.Agent == nil {
 					return
 				}
 				go func(orgID string) {
 					ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					_, _ = d.Conversations.KillSwitchAll(ksCtx, orgID)
+					_, _ = d.Agent.KillSwitchAll(ksCtx, orgID)
 				}(sig.OrgID)
 			},
 		},

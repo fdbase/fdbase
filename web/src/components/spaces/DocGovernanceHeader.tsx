@@ -25,7 +25,7 @@ export interface DocGovernanceHeaderProps {
   spaceSlug: string;
   relPath: string;
   isZh: boolean;
-  onOpenAcl: (targetKind: "file" | "folder", targetPath: string) => void;
+  onOpenAcl?: (targetKind: "file" | "folder", targetPath: string) => void;
   onOpenVersions?: (relPath: string) => void;
   onGovernanceUpdated?: (gov: KBDocGovernance) => void;
 }
@@ -113,13 +113,17 @@ export function DocGovernanceHeader({
           },
         ]
       : []),
-    {
-      id: "access",
-      label: t("kbLiving.gov.accessAction"),
-      icon: <Shield {...ICO} />,
-      disabled,
-      onSelect: () => onOpenAcl("file", relPath),
-    },
+    ...(onOpenAcl
+      ? [
+          {
+            id: "access",
+            label: t("kbLiving.gov.accessAction"),
+            icon: <Shield {...ICO} />,
+            disabled,
+            onSelect: () => onOpenAcl("file", relPath),
+          },
+        ]
+      : []),
     ...(gov.lifecycle_status === "published"
       ? [
           { type: "separator" as const },

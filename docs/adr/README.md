@@ -23,7 +23,8 @@
 | **ADR-0011** | `Accepted` | `DECISIONS.md` #33 | [ADR-0011: 100% 纯软件四层全插件化语音架构、`ext-local-asr` 与企业声纹策略治理](ADR-0011-pure-software-voice-plugins-and-enterprise-voiceprints.md) |
 | **ADR-0012** | `Accepted` | `DECISIONS.md` #35 | [ADR-0012: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）](ADR-0012-feedback-crash-reporting-and-transparent-telemetry.md) |
 | **ADR-0013** | `Accepted` | `DECISIONS.md` #36 | [ADR-0013: 双栖开源办公引擎仓（`open-office-kit`）、双向转换器与 70/20/10 合规分流架构](ADR-0013-open-office-kit-and-bidirectional-converter.md) |
-| **ADR-0014** | `Accepted` | `DECISIONS.md` #37 | [ADR-0014: 100% 纯外置「百倍优化（100x）」企业邮件归档与行动双插件架构及主仓行业中立 `L2-CAS-01` 数据面](ADR-0014-100x-mail-archive-and-action-plugins.md) |
+| **ADR-0014** | `Accepted` | `DECISIONS.md` #37 | [ADR-0014: 个人/企业 AI-Native 双模式模块化数字化底座与 4 项架构裁决](ADR-0014-dual-mode-modular-ai-base.md) |
+| **ADR-0015** | `Accepted` | `DECISIONS.md` #38 | [ADR-0015: 100% 纯外置「百倍优化（100x）」企业邮件归档与行动双插件架构及主仓行业中立 `L2-CAS-01` 数据面](ADR-0015-100x-mail-archive-and-action-plugins.md) |
 
 ## 标准模板
 

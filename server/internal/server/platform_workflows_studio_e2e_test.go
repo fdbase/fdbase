@@ -26,13 +26,11 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
-	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -142,7 +140,6 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	dir := t.TempDir()
 	bus := drivers.NewMemoryEventBus()
 	t.Cleanup(func() { _ = bus.Close() })
-	memAdm := platformmem.NewAdmission(platformmem.Config{HostMemoryMB: 4096})
 
 	var masterKey [32]byte
 	_, _ = rand.Read(masterKey[:])
@@ -152,8 +149,6 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	}
 
 	authSvc := auth.NewService(pool, bus)
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memAdm, nil)
-	t.Cleanup(func() { _ = convSvc.Close(context.Background()) })
 	approvalsSvc := approvals.NewService(pool, bus)
 
 	reg := registry.New()
@@ -195,16 +190,15 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	t.Cleanup(func() { _ = devMod.Stop(context.Background()) })
 
 	r, _ := server.NewTestRouter(server.TestDeps{
-		Config:        config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
-		DBPool:        pool,
-		Store:         storage.NewPostgresStore(pool),
-		Auth:          authSvc,
-		Brand:         brand.NewManager(dir),
-		Conversations: convSvc,
-		Approvals:     approvalsSvc,
-		Workflows:     wfMod.Service(),
-		DevStudio:     devMod.Service(),
-		ExtRegistry:   reg,
+		Config:      config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
+		DBPool:      pool,
+		Store:       storage.NewPostgresStore(pool),
+		Auth:        authSvc,
+		Brand:       brand.NewManager(dir),
+		Approvals:   approvalsSvc,
+		Workflows:   wfMod.Service(),
+		DevStudio:   devMod.Service(),
+		ExtRegistry: reg,
 	})
 
 	doReq := func(cookie *http.Cookie, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {

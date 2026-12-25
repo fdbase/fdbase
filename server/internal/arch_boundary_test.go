@@ -774,30 +774,12 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 	}
 }
 
-// conversationsExternalImportAllowlist is a strict shrink-only ratchet of external production Go
-// files still permitted to import internal/modules/conversations during ADR-0006 P1→P4 transition.
-//
-// Rules:
-//   - NEVER add new files to this map.
-//   - toolproviders/*, compose/tools.go, compose/mcp.go, clusterbridge/*, providers/mcp_builtin.go,
-//     bootstrap/runtime_helpers.go, api/fabric/*, and runtime/agent/* are PERMANENTLY forbidden from
-//     importing internal/modules/conversations (must use internal/ext/contracts + internal/runtime/agent).
-var conversationsExternalImportAllowlist = map[string]bool{
-	// Own Layer 3 HTTP adapter for mod-conversations.
-	"internal/api/conversations/channels_routes.go": true,
-	"internal/api/conversations/routes.go":          true,
-
-	// Bootstrap composition root wiring for optional mod-conversations plugin lifecycle.
-	"internal/bootstrap/migrate.go":  true,
-	"internal/bootstrap/plugins.go":  true,
-	"internal/bootstrap/profiles.go": true,
-}
+// conversationsExternalImportAllowlist is PERMANENTLY LOCKED AT ZERO after Stage 3 physical excision.
+// No Go file anywhere under server/ may import internal/modules/conversations.
+var conversationsExternalImportAllowlist = map[string]bool{}
 
 func checkConversationsExternalImport(relFile, importPath string) string {
 	relFile = filepath.ToSlash(strings.Trim(relFile, "/"))
-	if strings.HasPrefix(relFile, "internal/modules/conversations/") {
-		return ""
-	}
 	if !strings.HasPrefix(importPath, modulePrefix) {
 		return ""
 	}
@@ -808,7 +790,7 @@ func checkConversationsExternalImport(relFile, importPath string) string {
 	if conversationsExternalImportAllowlist[relFile] {
 		return ""
 	}
-	return fmt.Sprintf("ADR-0006 P1 ratchet: %s must not import %s (use internal/ext/contracts or internal/runtime/agent)", relFile, relImport)
+	return fmt.Sprintf("ADR-0006 Stage 3 ratchet: %s must not import excised %s (use internal/ext/contracts or internal/runtime/agent)", relFile, relImport)
 }
 
 // TestConversationsModuleExternalImportRatchet locks the ADR-0006 P1 surgical split so no external
@@ -913,11 +895,10 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 		}
 	}
 
-	// Positive self-tests: internal/modules/conversations itself and explicit allowlist entries pass.
-	if reason := checkConversationsExternalImport("internal/modules/conversations/service.go", convImp); reason != "" {
-		t.Errorf("expected own package allowed, got: %s", reason)
-	}
-	if reason := checkConversationsExternalImport("internal/api/conversations/routes.go", convImp); reason != "" {
-		t.Errorf("expected own API adapter allowed, got: %s", reason)
+	// Negative self-test: even formerly allowlisted files must now fail the Stage 3 zero-allowlist ratchet.
+	for _, f := range []string{"internal/bootstrap/daemon.go", "internal/api/conversations/routes.go"} {
+		if reason := checkConversationsExternalImport(f, convImp); reason == "" {
+			t.Errorf("expected Stage 3 ratchet violation for %s importing %s, got none", f, convImp)
+		}
 	}
 }

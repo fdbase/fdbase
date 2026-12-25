@@ -16,9 +16,12 @@ import (
 )
 
 const (
-	maxFitoutScanFileBytes  = 2 << 20 // 2 MiB per scanned bundle file
-	maxFitoutArchiveEntries = 256     // safety cap for embedded archive entries
-	maxFitoutArchiveTotal   = 8 << 20 // 8 MiB max total decompressed bytes per embedded archive
+	maxFitoutScanFileBytes       = 2 << 20                   // 2 MiB per general scanned bundle file
+	maxFitoutBinaryScanFileBytes = maxFitoutArchiveFileBytes // 32 MiB streaming scan cap for sidecar/bin/* executables (aligned with fitout_archive.go)
+	fitoutBinaryScanChunkBytes   = 1 << 20                   // 1 MiB streaming chunk size
+	fitoutBinaryScanOverlapBytes = 4096                      // 4 KiB overlap window so secrets straddling chunk boundaries are always caught
+	maxFitoutArchiveEntries      = 256                       // safety cap for embedded archive entries
+	maxFitoutArchiveTotal        = 8 << 20                   // 8 MiB max total decompressed bytes per embedded archive
 )
 
 var forbiddenBundleFileNames = map[string]bool{
@@ -253,6 +256,25 @@ func checkFitoutBundleSecrets(bundleDir string) CheckResult {
 			return nil
 		}
 		if oversized {
+			if isSidecarBinaryPath(rel) {
+				streamFindings, scannedBinary, binOversized, binErr := scanOversizedSidecarBinaryForSecrets(evalRoot, path, rel, isSymlink)
+				if binErr != nil {
+					return binErr
+				}
+				if scannedBinary {
+					filesScanned++
+					findings = append(findings, streamFindings...)
+					return nil
+				}
+				if binOversized {
+					findings = append(findings, fitoutFinding{
+						RuleID: "SECRET-SIZE-001",
+						File:   rel,
+						Detail: fmt.Sprintf("sidecar binary exceeds max streaming scan size (%d bytes) and cannot be verified secret-free", maxFitoutBinaryScanFileBytes),
+					})
+					return nil
+				}
+			}
 			findings = append(findings, fitoutFinding{
 				RuleID: "SECRET-SIZE-001",
 				File:   rel,
@@ -418,6 +440,110 @@ func isSafePlaceholderSecret(val string) bool {
 		}
 	}
 	return false
+}
+
+func isSidecarBinaryPath(rel string) bool {
+	slashed := filepath.ToSlash(strings.TrimPrefix(rel, "./"))
+	return strings.HasPrefix(slashed, "sidecar/bin/") && len(slashed) > len("sidecar/bin/")
+}
+
+func isCompiledExecutableMagic(header []byte) bool {
+	if len(header) < 4 {
+		return false
+	}
+	// ELF (\x7fELF)
+	if bytes.HasPrefix(header, []byte{0x7f, 'E', 'L', 'F'}) {
+		return true
+	}
+	// Mach-O 32/64-bit & universal fat binaries
+	if bytes.HasPrefix(header, []byte{0xfe, 0xed, 0xfa, 0xce}) ||
+		bytes.HasPrefix(header, []byte{0xce, 0xfa, 0xed, 0xfe}) ||
+		bytes.HasPrefix(header, []byte{0xfe, 0xed, 0xfa, 0xcf}) ||
+		bytes.HasPrefix(header, []byte{0xcf, 0xfa, 0xed, 0xfe}) ||
+		bytes.HasPrefix(header, []byte{0xca, 0xfe, 0xba, 0xbe}) ||
+		bytes.HasPrefix(header, []byte{0xbe, 0xba, 0xfe, 0xca}) {
+		return true
+	}
+	// Windows PE/COFF (MZ)
+	if header[0] == 'M' && header[1] == 'Z' {
+		return true
+	}
+	return false
+}
+
+// scanOversizedSidecarBinaryForSecrets streams compiled Tier-2 sidecar executables under sidecar/bin/*
+// up to maxFitoutBinaryScanFileBytes (32 MiB) in overlapping 1 MiB windows (4 KiB overlap) so large
+// static Go binaries are genuinely scanned for leaked secrets without OOM or skipping security checks.
+// Returns (findings, scannedBinary=true, oversized=false, nil) when the file is a valid executable <= 32 MiB.
+func scanOversizedSidecarBinaryForSecrets(evalRoot, path, rel string, isSymlink bool) (findings []fitoutFinding, scannedBinary bool, oversized bool, err error) {
+	targetPath := path
+	if isSymlink {
+		resolved, rErr := filepath.EvalSymlinks(path)
+		if rErr != nil || !isWithinDir(evalRoot, resolved) {
+			return nil, false, false, nil
+		}
+		targetPath = resolved
+	}
+	st, statErr := os.Stat(targetPath)
+	if statErr != nil || st.IsDir() {
+		return nil, false, false, statErr
+	}
+	f, openErr := os.Open(targetPath)
+	if openErr != nil {
+		return nil, false, false, openErr
+	}
+	defer f.Close()
+
+	// Inspect header first: non-executables stuffed under sidecar/bin/* still fail closed at 2 MiB.
+	var hdr [16]byte
+	hn, hErr := io.ReadFull(f, hdr[:])
+	if hErr != nil && hErr != io.ErrUnexpectedEOF && hErr != io.EOF {
+		return nil, false, false, hErr
+	}
+	if !isCompiledExecutableMagic(hdr[:hn]) {
+		return nil, false, false, nil
+	}
+	if st.Size() > maxFitoutBinaryScanFileBytes {
+		return nil, false, true, nil
+	}
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, false, false, seekErr
+	}
+
+	readBuf := make([]byte, fitoutBinaryScanChunkBytes)
+	window := make([]byte, 0, fitoutBinaryScanChunkBytes+fitoutBinaryScanOverlapBytes)
+	seenRules := make(map[string]bool)
+	var totalRead int64
+
+	for {
+		n, rErr := f.Read(readBuf)
+		if n > 0 {
+			totalRead += int64(n)
+			if totalRead > maxFitoutBinaryScanFileBytes {
+				return nil, false, true, nil
+			}
+			window = append(window, readBuf[:n]...)
+			for _, hit := range scanBytesForSecrets(rel, window) {
+				if seenRules[hit.RuleID] {
+					continue
+				}
+				seenRules[hit.RuleID] = true
+				hit.Line = 0 // byte-stream offset in compiled binary; line numbers are not meaningful
+				findings = append(findings, hit)
+			}
+			if len(window) > fitoutBinaryScanOverlapBytes {
+				keep := window[len(window)-fitoutBinaryScanOverlapBytes:]
+				window = append(window[:0], keep...)
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			return nil, false, false, rErr
+		}
+	}
+	return findings, true, false, nil
 }
 
 func isWithinDir(root, candidate string) bool {

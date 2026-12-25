@@ -14,11 +14,14 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
+import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { formatRoleLabel, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { detectBrowserTimezone } from "@/lib/locale-defaults";
+import { shellPluginRegistry, useShellCapabilities } from "@/shell/plugin-registry";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import type { AuthMeResponse, AuthOrg, OrgMode } from "@/types";
 
 export interface SettingsWorkspaceTabProps {
@@ -36,6 +39,8 @@ export function SettingsWorkspaceTab({
 }: SettingsWorkspaceTabProps) {
   const { locale, toneLocale, brand, brandName, brandTagline, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const shellAuth = useOptionalShellAuth();
+  const shellCapabilities = useShellCapabilities();
 
   const [orgNameDraft, setOrgNameDraft] = useState<string | null>(null);
   const [orgModeDraft, setOrgModeDraft] = useState<OrgMode | null>(null);
@@ -57,7 +62,9 @@ export function SettingsWorkspaceTab({
 
   const browserTimezone = useMemo(() => detectBrowserTimezone(), []);
   const isOwner = authDisabled || auth?.user.role === "owner";
-  const isOpcMode = Boolean(auth && auth.org.mode === "opc");
+  const isOpcMode = shellAuth ? shellAuth.isPersonalMode : Boolean(auth && auth.org.mode === "opc");
+  const approvalsNavPinned = shellCapabilities.isPersonalNavEnabled("approvals");
+  const dashboardNavPinned = shellCapabilities.isPersonalNavEnabled("dashboard");
 
   const orgPrefsDirty =
     Boolean(auth) &&
@@ -295,8 +302,40 @@ export function SettingsWorkspaceTab({
         )}
       </ToneSettingsSection>
 
-      {/* Organization Identity & Deployment Posture */}
-      {metaItems.length > 0 && (
+      {/* Personal mode quiet sidebar opt-in toggles */}
+      {isOpcMode && (
+        <ToneSettingsSection
+          title={t("ops.settings.workspace.personalNavTitle")}
+          hint={t("ops.settings.workspace.personalNavHint")}
+          bordered
+        >
+          <div className="space-y-4">
+            <ToneSwitch
+              checked={approvalsNavPinned}
+              onCheckedChange={(checked) =>
+                shellPluginRegistry.setPersonalNavEnabled("approvals", checked)
+              }
+              label={t("ops.settings.workspace.showApprovalsNav")}
+              description={t("ops.settings.workspace.showApprovalsNavDesc")}
+              size="sm"
+              locale={toneLocale}
+            />
+            <ToneSwitch
+              checked={dashboardNavPinned}
+              onCheckedChange={(checked) =>
+                shellPluginRegistry.setPersonalNavEnabled("dashboard", checked)
+              }
+              label={t("ops.settings.workspace.showDashboardNav")}
+              description={t("ops.settings.workspace.showDashboardNavDesc")}
+              size="sm"
+              locale={toneLocale}
+            />
+          </div>
+        </ToneSettingsSection>
+      )}
+
+      {/* Organization Identity & Deployment Posture (enterprise mode only — hidden in personal mode) */}
+      {!isOpcMode && metaItems.length > 0 && (
         <ToneSettingsSection title={isZh ? "实例与租户信息" : "Tenant & Instance Posture"} bordered>
           <div className="space-y-3">
             <ToneDescriptions bordered={false} columns={4} items={metaItems} />
@@ -308,12 +347,8 @@ export function SettingsWorkspaceTab({
                   absoluteStrokeWidth
                 />
                 {savedOrgMode === "enterprise"
-                  ? isZh
-                    ? "团队模式已启用：支持多成员 RBAC、空间授权、OIDC 单点登录与会话审计"
-                    : "Enterprise mode active: multi-member RBAC, space grants, OIDC SSO & session governance"
-                  : isZh
-                    ? "单人模式运行中：所有者可随时升级为团队模式以开启成员与 SSO 管理"
-                    : "Solo mode active: owner can upgrade to Enterprise mode anytime to enable team & SSO"}
+                  ? t("ops.settings.workspace.enterpriseHint")
+                  : t("ops.settings.workspace.personalHint")}
               </span>
               {healthOverview && (
                 <span className="tone-tabular inline-flex items-center gap-1.5">

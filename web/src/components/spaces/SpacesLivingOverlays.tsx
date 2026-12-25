@@ -13,6 +13,9 @@ const LazyKbProposalsDrawer = lazy(() =>
 const LazyWashOnIngestModal = lazy(() =>
   import("./WashOnIngestModal").then((m) => ({ default: m.WashOnIngestModal })),
 );
+const LazySharePortalDialog = lazy(() =>
+  import("./SharePortalDialog").then((m) => ({ default: m.SharePortalDialog })),
+);
 
 export interface OpenProposalsOptions {
   statusFilter?: ProposalStatusFilter | ProposalStatus | string | null;
@@ -21,6 +24,7 @@ export interface OpenProposalsOptions {
 
 export interface SpacesLivingOverlaysProps {
   spaceSlug: string;
+  spaceName?: string;
   healthOpen: boolean;
   onCloseHealth: () => void;
   proposalsOpen: boolean;
@@ -29,6 +33,9 @@ export interface SpacesLivingOverlaysProps {
   onCloseProposals: () => void;
   washTargetPath: string | null;
   onCloseWash: () => void;
+  sharePortalOpen?: boolean;
+  sharePortalFolderPath?: string;
+  onCloseSharePortal?: () => void;
   onOpenDocument: (relPath: string, opts?: { page?: number; sheet?: string }) => void;
   onOpenProposals: (opts?: OpenProposalsOptions) => void;
   onCreateHandbookForGap?: (gap: KBKnowledgeGap) => void;
@@ -40,6 +47,7 @@ export interface SpacesLivingOverlaysProps {
 
 export function SpacesLivingOverlays({
   spaceSlug,
+  spaceName,
   healthOpen,
   onCloseHealth,
   proposalsOpen,
@@ -48,6 +56,9 @@ export function SpacesLivingOverlays({
   onCloseProposals,
   washTargetPath,
   onCloseWash,
+  sharePortalOpen = false,
+  sharePortalFolderPath = "",
+  onCloseSharePortal,
   onOpenDocument,
   onOpenProposals,
   onCreateHandbookForGap,
@@ -99,6 +110,17 @@ export function SpacesLivingOverlays({
               onWashCommitted?.(res.source_rel_path);
               onRefreshAfterMutation();
             }}
+          />
+        </Suspense>
+      )}
+      {sharePortalOpen && onCloseSharePortal && (
+        <Suspense fallback={null}>
+          <LazySharePortalDialog
+            open={sharePortalOpen}
+            spaceSlug={spaceSlug}
+            spaceName={spaceName}
+            folderPath={sharePortalFolderPath}
+            onClose={onCloseSharePortal}
           />
         </Suspense>
       )}

@@ -437,3 +437,131 @@ workflow:
 		t.Fatalf("unexpected persisted v2 workflow: %+v", persistImportResp.Workflow)
 	}
 }
+
+func TestWorkflowsV2_Phase3N8nImportOpenAPIPreviewAndMCPHooks(t *testing.T) {
+	h := &Handler{}
+	router := mountWorkflowsUnitRouter(h)
+
+	sampleN8n := `{
+		"name": "Lead Enrichment",
+		"nodes": [
+			{"id": "1", "name": "Webhook", "type": "n8n-nodes-base.webhook", "position": [0, 0], "parameters": {"path": "leads"}},
+			{"id": "2", "name": "Fetch CRM", "type": "n8n-nodes-base.httpRequest", "position": [220, 0], "parameters": {"url": "https://api.example.com/leads", "method": "GET"}},
+			{"id": "3", "name": "AI Agent", "type": "@n8n/n8n-nodes-langchain.agent", "position": [440, 0], "parameters": {}}
+		],
+		"connections": {
+			"Webhook": {"main": [[{"node": "Fetch CRM", "type": "main", "index": 0}]]},
+			"Fetch CRM": {"main": [[{"node": "AI Agent", "type": "main", "index": 0}]]}
+		}
+	}`
+
+	// 1. n8n import dry-run succeeds without DB and flags LangChain node.
+	bodyBytes, _ := json.Marshal(map[string]any{"json": sampleN8n, "dry_run": true})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/spaces/ops/workflows/import/n8n", strings.NewReader(string(bodyBytes)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST import/n8n dry_run expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var n8nResp struct {
+		DryRun bool                         `json:"dry_run"`
+		Result modworkflows.N8nImportResult `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &n8nResp); err != nil || !n8nResp.DryRun {
+		t.Fatalf("unexpected import/n8n response: err=%v body=%s", err, rec.Body.String())
+	}
+	if n8nResp.Result.TotalNodes != 3 || len(n8nResp.Result.UnsupportedNodes) == 0 {
+		t.Fatalf("expected 3 nodes and LangChain unsupported diagnostic, got %+v", n8nResp.Result)
+	}
+
+	// 2. n8n import non-dry-run with nil Workflows service returns 503.
+	bodyBytes, _ = json.Marshal(map[string]any{"json": sampleN8n, "dry_run": false})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/spaces/ops/workflows/import/n8n", strings.NewReader(string(bodyBytes)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST import/n8n nil svc expected 503, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Oversized n8n JSON (> 2 MiB) returns 413.
+	bigBody, _ := json.Marshal(map[string]any{"json": strings.Repeat("a", modworkflows.MaxN8nJSONBytes+16), "dry_run": true})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/spaces/ops/workflows/import/n8n", strings.NewReader(string(bigBody)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge && rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized n8n JSON expected 413/400, got %d", rec.Code)
+	}
+
+	// 4. OpenAPI 3.0 YAML preview extracts declarative operations.
+	sampleOpenAPI := `openapi: 3.0.3
+info:
+  title: CRM API
+  version: 1.0.0
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /customers/{id}:
+    get:
+      operationId: getCustomer
+      summary: Fetch customer by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+`
+	oapiBody, _ := json.Marshal(map[string]any{"spec": sampleOpenAPI, "slug_prefix": "crm"})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/spaces/ops/workflows/openapi/preview", strings.NewReader(string(oapiBody)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST openapi/preview expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var oapiResp modworkflows.OpenAPIConnectorPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &oapiResp); err != nil {
+		t.Fatalf("unmarshal openapi/preview: %v", err)
+	}
+	if len(oapiResp.Operations) != 1 || oapiResp.Operations[0].OperationID != "getCustomer" {
+		t.Fatalf("unexpected OpenAPI preview operations: %+v", oapiResp)
+	}
+
+	// 5. OpenAPI oversized spec (> 2 MiB) returns 413.
+	bigSpec, _ := json.Marshal(map[string]any{"spec": strings.Repeat("x", modworkflows.MaxOpenAPISpecBytes+16)})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/spaces/ops/workflows/openapi/preview", strings.NewReader(string(bigSpec)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge && rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized OpenAPI spec expected 413/400, got %d", rec.Code)
+	}
+
+	// 6. MCP publisher hook delegation on Handler.
+	rt := extruntime.NewToolRegistry()
+	pub := workflowexec.NewWorkflowMCPPublisher(rt, nil, nil, nil)
+	h.SetMCPPublisher(pub)
+	wf := modworkflows.Workflow{
+		ID:              "33333333-4444-5555-6666-777777777777",
+		OrgID:           "org-1",
+		SpaceID:         "sp-1",
+		SpaceSlug:       "ops",
+		Name:            "Order Router",
+		PublishedAsTool: true,
+		Enabled:         true,
+	}
+	h.syncWorkflowMCP(context.Background(), wf)
+	if _, ok := rt.Lookup("wf__ops__order_router"); !ok {
+		t.Fatalf("expected wf__ops__order_router registered via handler sync hook")
+	}
+	h.unregisterWorkflowMCP(wf.ID)
+	if _, still := rt.Lookup("wf__ops__order_router"); still {
+		t.Fatalf("expected wf__ops__order_router removed via handler unregister hook")
+	}
+}

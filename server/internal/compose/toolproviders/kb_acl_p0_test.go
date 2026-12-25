@@ -10,7 +10,6 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
@@ -105,7 +104,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 
 	// 1. Dept B (L1 read, L2 denied on finance/) in private DM:
 	//    MUST NOT see finance/ in kb_search, space_read_file list, or space_read_file read!
-	res, err := kp.Execute(ctx, makeInv(userB, deptBID, conversations.VisibilityPrivate, "kb_search", map[string]any{"query": "handbook"}))
+	res, err := kp.Execute(ctx, makeInv(userB, deptBID, "private", "kb_search", map[string]any{"query": "handbook"}))
 	if err != nil || res.IsError {
 		t.Fatalf("userB kb_search unexpected err: res=%+v err=%v", res, err)
 	}
@@ -116,7 +115,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 		t.Fatalf("userB kb_search should return public/handbook.md, got: %s", res.Content)
 	}
 
-	res, err = kp.Execute(ctx, makeInv(userB, deptBID, conversations.VisibilityPrivate, "space_read_file", map[string]any{"path": ""}))
+	res, err = kp.Execute(ctx, makeInv(userB, deptBID, "private", "space_read_file", map[string]any{"path": ""}))
 	if err != nil || res.IsError {
 		t.Fatalf("userB list unexpected err: res=%+v err=%v", res, err)
 	}
@@ -124,7 +123,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 		t.Fatalf("L2 ACL BYPASS: userB space_read_file root listing leaked restricted folder: %s", res.Content)
 	}
 
-	res, err = kp.Execute(ctx, makeInv(userB, deptBID, conversations.VisibilityPrivate, "space_read_file", map[string]any{"path": "finance/handbook.md"}))
+	res, err = kp.Execute(ctx, makeInv(userB, deptBID, "private", "space_read_file", map[string]any{"path": "finance/handbook.md"}))
 	if err != nil {
 		t.Fatalf("userB read err: %v", err)
 	}
@@ -134,7 +133,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 
 	// 2. Org Owner (L1 admin, L2 admin on finance/) inside a PUBLIC #channel (visibility == 'space'):
 	//    DECISIONS #20 strictly narrows principals to ['space:<id>'] -> MUST NOT leak finance/!
-	res, err = kp.Execute(ctx, makeInv(k.Owner, "", conversations.VisibilitySpace, "kb_search", map[string]any{"query": "handbook"}))
+	res, err = kp.Execute(ctx, makeInv(k.Owner, "", "space", "kb_search", map[string]any{"query": "handbook"}))
 	if err != nil || res.IsError {
 		t.Fatalf("owner public channel kb_search err: res=%+v err=%v", res, err)
 	}
@@ -145,7 +144,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 		t.Fatalf("owner public channel kb_search should return public/handbook.md, got: %s", res.Content)
 	}
 
-	res, err = kp.Execute(ctx, makeInv(k.Owner, "", conversations.VisibilitySpace, "space_read_file", map[string]any{"path": ""}))
+	res, err = kp.Execute(ctx, makeInv(k.Owner, "", "space", "space_read_file", map[string]any{"path": ""}))
 	if err != nil || res.IsError {
 		t.Fatalf("owner public channel list err: res=%+v err=%v", res, err)
 	}
@@ -153,7 +152,7 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 		t.Fatalf("DECISIONS #20 VIOLATION: owner space_read_file list in public #channel leaked finance folder: %s", res.Content)
 	}
 
-	res, err = kp.Execute(ctx, makeInv(k.Owner, "", conversations.VisibilitySpace, "space_read_file", map[string]any{"path": "finance/handbook.md"}))
+	res, err = kp.Execute(ctx, makeInv(k.Owner, "", "space", "space_read_file", map[string]any{"path": "finance/handbook.md"}))
 	if err != nil {
 		t.Fatalf("owner public channel read err: %v", err)
 	}
@@ -162,11 +161,11 @@ func TestKBProvider_EnforcesL2PathACL_And_Decisions20PublicChannelNarrowing(t *t
 	}
 
 	// 3. Dept A user in PRIVATE DM CAN search, list, and read finance/handbook.md.
-	res, err = kp.Execute(ctx, makeInv(userA, deptAID, conversations.VisibilityPrivate, "kb_search", map[string]any{"query": "handbook"}))
+	res, err = kp.Execute(ctx, makeInv(userA, deptAID, "private", "kb_search", map[string]any{"query": "handbook"}))
 	if err != nil || res.IsError || !strings.Contains(res.Content, "finance/handbook.md") {
 		t.Fatalf("userA private kb_search should see finance/handbook.md, got res=%+v err=%v", res, err)
 	}
-	res, err = kp.Execute(ctx, makeInv(userA, deptAID, conversations.VisibilityPrivate, "space_read_file", map[string]any{"path": "finance/handbook.md"}))
+	res, err = kp.Execute(ctx, makeInv(userA, deptAID, "private", "space_read_file", map[string]any{"path": "finance/handbook.md"}))
 	if err != nil || res.IsError || !strings.Contains(res.Content, "TOP SECRET PAYROLL 2026") {
 		t.Fatalf("userA private space_read_file should read finance/handbook.md, got res=%+v err=%v", res, err)
 	}

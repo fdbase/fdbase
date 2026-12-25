@@ -3,47 +3,14 @@ package channels
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
-
-type countingBuiltinDriver struct {
-	mu    sync.Mutex
-	cards []*extsdk.AbstractCardIR
-}
-
-func (d *countingBuiltinDriver) DriverName() string { return "stub" }
-func (d *countingBuiltinDriver) Capability() bridge.CardCapability {
-	return bridge.CardCapability{SupportsNativeCard: true}
-}
-func (d *countingBuiltinDriver) Start(context.Context, func(context.Context, DriverEvent)) error {
-	return nil
-}
-func (d *countingBuiltinDriver) Stop(context.Context) error { return nil }
-func (d *countingBuiltinDriver) UpdateCard(context.Context, string, string, *extsdk.AbstractCardIR) error {
-	return nil
-}
-func (d *countingBuiltinDriver) Health() DriverHealth { return DriverHealth{} }
-
-func (d *countingBuiltinDriver) SendCard(_ context.Context, _ string, card *extsdk.AbstractCardIR) (string, error) {
-	d.mu.Lock()
-	d.cards = append(d.cards, card)
-	d.mu.Unlock()
-	return "msg-ok", nil
-}
-
-func (d *countingBuiltinDriver) count() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.cards)
-}
 
 func TestCardPosterAdapter_SendAndBroadcast(t *testing.T) {
 	if NewCardPosterAdapter(nil) != nil {
@@ -51,22 +18,22 @@ func TestCardPosterAdapter_SendAndBroadcast(t *testing.T) {
 	}
 
 	svc := NewService(ServiceConfig{PublicBaseURL: "https://workspace.example.com"})
-	drv := &countingBuiltinDriver{}
-	svc.RegisterBuiltin("feishu-ops", drv, "oc_ops")
+	t.Cleanup(func() { _ = svc.Hub().Close() })
+	plug := startMockReverseWSPlugin(t, svc, "channel-feishu", "oc_ops", nil, "")
 
 	poster := NewCardPosterAdapter(svc)
 	card := &extsdk.AbstractCardIR{CardID: "c1", Title: "Deploy", Summary: "Ready", FallbackText: "Deploy: Ready"}
 
-	res, err := poster.SendCardToChannel(context.Background(), "", "feishu-ops", "oc_ops", card)
-	if err != nil || !res.OK || res.Slug != "feishu-ops" {
+	res, err := poster.SendCardToChannel(context.Background(), "", "channel-feishu", "oc_ops", card)
+	if err != nil || !res.OK || res.Slug != "channel-feishu" {
 		t.Fatalf("SendCardToChannel: got res=%+v err=%v", res, err)
 	}
 	results, err := poster.BroadcastApprovalCard(context.Background(), card)
 	if err != nil || len(results) != 1 || !results[0].OK {
 		t.Fatalf("BroadcastApprovalCard: got results=%+v err=%v", results, err)
 	}
-	if drv.count() != 2 {
-		t.Fatalf("expected 2 delivered cards, got %d", drv.count())
+	if plug.count() != 2 {
+		t.Fatalf("expected 2 delivered cards, got %d", plug.count())
 	}
 }
 
@@ -79,8 +46,8 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 	c := extruntime.NewContainer(extruntime.WithDriverEventBus(bus))
 
 	svc := NewService(ServiceConfig{PublicBaseURL: "https://workspace.example.com"})
-	drv := &countingBuiltinDriver{}
-	svc.RegisterBuiltin("feishu", drv, "oc_admin")
+	t.Cleanup(func() { _ = svc.Hub().Close() })
+	plug := startMockReverseWSPlugin(t, svc, "channel-feishu", "oc_admin", nil, "")
 
 	m := ManifestV2()
 	pluginScope := c.RootScope().ForkPlugin("plugin:channels", ModuleSlug, extsdk.ScopeLevelHost, &m)
@@ -113,8 +80,8 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 		t.Fatalf("PublishEvent(card): %v", err)
 	}
 
-	if drv.count() != 2 {
-		t.Fatalf("expected exactly 2 card deliveries (1 update notice + 1 approval card), got %d", drv.count())
+	if plug.count() != 2 {
+		t.Fatalf("expected exactly 2 card deliveries (1 update notice + 1 approval card), got %d", plug.count())
 	}
 
 	// Dispose pluginScope (LIFO unsubscribe) -> subsequent events must produce 0 deliveries.
@@ -136,8 +103,8 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 	})
 	_ = c.RootScope().PublishEvent(ctx, cardEvt2)
 
-	if drv.count() != 2 {
-		t.Fatalf("expected 0 deliveries after LIFO Dispose, got total %d", drv.count())
+	if plug.count() != 2 {
+		t.Fatalf("expected 0 deliveries after LIFO Dispose, got total %d", plug.count())
 	}
 
 	// 2. Unbridged drivers.EventBus fallback + LIFO unsubscribe.
@@ -145,8 +112,8 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 	t.Cleanup(func() { _ = unbridgedBus.Close() })
 	c2 := extruntime.NewContainer()
 	svc2 := NewService(ServiceConfig{PublicBaseURL: "https://workspace.example.com"})
-	drv2 := &countingBuiltinDriver{}
-	svc2.RegisterBuiltin("wecom", drv2, "wecom_group")
+	t.Cleanup(func() { _ = svc2.Hub().Close() })
+	plug2 := startMockReverseWSPlugin(t, svc2, "channel-wecom", "wecom_group", nil, "")
 	scope2 := c2.RootScope().ForkPlugin("plugin:channels", ModuleSlug, extsdk.ScopeLevelHost, &m)
 	BindCloudEventSubscriptions(scope2, unbridgedBus, svc2)
 
@@ -162,8 +129,8 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 		Time:        time.Now().UTC(),
 		Data:        rawCard,
 	})
-	if drv2.count() != 1 {
-		t.Fatalf("expected 1 unbridged delivery, got %d", drv2.count())
+	if plug2.count() != 1 {
+		t.Fatalf("expected 1 unbridged delivery, got %d", plug2.count())
 	}
 	_ = scope2.Dispose(ctx)
 	_ = unbridgedBus.Publish(ctx, drivers.Event{
@@ -174,7 +141,7 @@ func TestBindCloudEventSubscriptions_BridgedLIFOAndUnbridged(t *testing.T) {
 		Time:        time.Now().UTC(),
 		Data:        rawCard,
 	})
-	if drv2.count() != 1 {
-		t.Fatalf("expected 0 unbridged deliveries after Dispose, got %d", drv2.count())
+	if plug2.count() != 1 {
+		t.Fatalf("expected 0 unbridged deliveries after Dispose, got %d", plug2.count())
 	}
 }

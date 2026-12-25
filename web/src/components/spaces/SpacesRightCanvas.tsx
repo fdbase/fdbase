@@ -14,6 +14,7 @@ import {
   shellPluginRegistry,
   useVisibleShellSlots,
 } from "@/shell/plugin-registry";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import { resolveLocalizedSlotTitle } from "@/shell/slot-helpers";
 import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
@@ -48,6 +49,7 @@ export interface SpaceRightPanelPayload {
 export interface SpacesRightCanvasProps {
   space: SpaceSummary;
   currentUserId?: string;
+  isPersonalMode?: boolean;
   isZh: boolean;
   effectiveRightPanel: RightPanelMode;
   activeFolderPath?: string;
@@ -85,6 +87,7 @@ export interface SpacesRightCanvasProps {
   onWashFile?: (relPath: string) => void;
   onOpenProposals?: (opts?: OpenProposalsOptions) => void;
   onProposalsCreated?: (count: number) => void;
+  onSharePortal?: (folderPath: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -186,6 +189,7 @@ function SpaceRightPanelSlotBody({
 export function SpacesRightCanvas({
   space,
   currentUserId,
+  isPersonalMode,
   isZh,
   effectiveRightPanel,
   activeFolderPath = "",
@@ -220,14 +224,13 @@ export function SpacesRightCanvas({
   onWashFile,
   onOpenProposals,
   onProposalsCreated,
+  onSharePortal,
   onNavigateUri,
 }: SpacesRightCanvasProps) {
   const { t } = useI18n();
+  const shellAuth = useOptionalShellAuth();
+  const isPersonal = isPersonalMode ?? shellAuth?.isPersonalMode ?? false;
   const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
-  const cloudPanelSlot = useMemo(
-    () => registeredRightPanels.find((slot) => slot.id === "space.panel.cloud"),
-    [registeredRightPanels],
-  );
   const connectorsPanelSlot = useMemo(
     () => registeredRightPanels.find((slot) => slot.id === "spaces.kb-connectors"),
     [registeredRightPanels],
@@ -235,10 +238,7 @@ export function SpacesRightCanvas({
   const pluginPanels = useMemo(
     () =>
       registeredRightPanels.filter(
-        (slot) =>
-          slot.id !== "space.panel.git" &&
-          slot.id !== "space.panel.cloud" &&
-          slot.id !== "spaces.kb-connectors",
+        (slot) => slot.id !== "space.panel.git" && slot.id !== "spaces.kb-connectors",
       ),
     [registeredRightPanels],
   );
@@ -290,46 +290,6 @@ export function SpacesRightCanvas({
             />
           </Suspense>
         </div>
-      ) : effectiveRightPanel === "cloud" ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
-            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-              {isZh ? "外部云盘与同步冲突" : "Cloud Drives & Sync Conflicts"}
-            </span>
-            <ToneButton variant="ghost" size="xs" onClick={() => onSetRightPanel("preview")}>
-              <ArrowLeft
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {isZh ? "返回文件预览" : "Back to Preview"}
-            </ToneButton>
-          </div>
-          <Suspense
-            fallback={
-              <div className="py-6">
-                <ToneSkeleton variant="text" lines={4} />
-              </div>
-            }
-          >
-            {cloudPanelSlot ? (
-              <SpaceRightPanelSlotBody
-                slot={cloudPanelSlot}
-                payload={{
-                  space,
-                  preview,
-                  isZh,
-                  onNavigateUri,
-                  onCountChange: onSourcesCountChange,
-                  onOpenConflictFile: (relPath) => {
-                    onSetRightPanel("preview");
-                    void onOpenByRelPath(relPath);
-                  },
-                }}
-              />
-            ) : null}
-          </Suspense>
-        </div>
       ) : effectiveRightPanel === "connectors" ? (
         <div className="space-y-3">
           <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
@@ -374,7 +334,11 @@ export function SpacesRightCanvas({
               spaceSlug={space.slug}
               relPath={activeRelPath}
               isZh={isZh}
-              onOpenAcl={(kind, targetPath) => setAclTarget({ kind, path: targetPath })}
+              onOpenAcl={
+                isPersonal
+                  ? undefined
+                  : (kind, targetPath) => setAclTarget({ kind, path: targetPath })
+              }
               onOpenVersions={onOpenVersions}
             />
           )}
@@ -404,8 +368,9 @@ export function SpacesRightCanvas({
                 onCreateStorefront={onCreateStorefront}
                 onFolderMetaUpdated={onFolderMetaUpdated}
                 onWashFile={onWashFile}
-                onOpenProposals={onOpenProposals}
-                onProposalsCreated={onProposalsCreated}
+                onOpenProposals={isPersonal ? undefined : onOpenProposals}
+                onProposalsCreated={isPersonal ? undefined : onProposalsCreated}
+                onSharePortal={onSharePortal}
                 onNavigateUri={onNavigateUri}
               />
             </Suspense>
@@ -501,7 +466,7 @@ export function SpacesRightCanvas({
               />
             </section>
           ) : null}
-          {aclTarget && (
+          {!isPersonal && aclTarget && (
             <Suspense fallback={null}>
               <DocAclDialog
                 open={true}

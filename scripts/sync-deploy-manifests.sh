@@ -312,31 +312,59 @@ for rel in compose_targets:
                 errors.append(f"{rel}: {svc_name} must set read_only: true")
             if not svc_cfg.get("pids_limit"):
                 errors.append(f"{rel}: {svc_name} must set pids_limit")
+            if str(svc_cfg.get("user") or "").strip() != "10002:10002":
+                errors.append(f"{rel}: {svc_name} must run as user '10002:10002', found {svc_cfg.get('user')!r}")
+            cap_drop = svc_cfg.get("cap_drop") or []
+            if "ALL" not in cap_drop:
+                errors.append(f"{rel}: {svc_name} must set cap_drop: [ALL]")
+            sec_opt = svc_cfg.get("security_opt") or []
+            if "no-new-privileges:true" not in sec_opt:
+                errors.append(f"{rel}: {svc_name} must set security_opt: [no-new-privileges:true]")
+            env_cfg = svc_cfg.get("environment") or {}
+            env_keys = list(env_cfg.keys()) if isinstance(env_cfg, dict) else [str(x).split("=", 1)[0] for x in env_cfg]
+            for forbidden_env in ("FDBASE_MASTER_KEY", "FDBASE_MASTER_KEY_PREV", "FDBASE_DATABASE_URL", "FDBASE_DATABASE_DIRECT_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MINIMAX_API_KEY"):
+                if forbidden_env in env_keys:
+                    errors.append(f"{rel}: {svc_name} must NOT receive control-plane secret env {forbidden_env!r}")
             nets = svc_cfg.get("networks") or []
             if isinstance(nets, dict):
                 nets = list(nets.keys())
-            if not nets:
-                errors.append(f"{rel}: {svc_name} must join an isolated fdbase-agent network")
-            for n in nets:
-                if not str(n).startswith("fdbase-agent"):
+            if svc_name == "fdbase-plugin-supervisor":
+                # Tier 2 .fdbpkg plugin supervisor joins ONLY fdbase-internal (for scoped role_app_<slug>
+                # PG17 access & fdbase:8080 ext/wire v2 / netsec), never fdbase-edge or fdbase-agent*.
+                if nets != ["fdbase-internal"]:
                     errors.append(
-                        f"{rel}: {svc_name} must ONLY join fdbase-agent* isolated network(s), found {n!r}"
+                        f"{rel}: {svc_name} must ONLY join ['fdbase-internal'], found {nets!r}"
                     )
-                net_def = top_nets.get(n) if isinstance(top_nets, dict) else None
-                if not isinstance(net_def, dict) or net_def.get("internal") is not True:
-                    errors.append(
-                        f"{rel}: isolated agent network {n!r} must set internal: true"
-                    )
+                if rel == "deploy/compose/docker-compose.prod.yml":
+                    net_def = top_nets.get("fdbase-internal") if isinstance(top_nets, dict) else None
+                    if not isinstance(net_def, dict) or net_def.get("internal") is not True:
+                        errors.append(f"{rel}: fdbase-internal network must set internal: true")
+            else:
+                if not nets:
+                    errors.append(f"{rel}: {svc_name} must join an isolated fdbase-agent network")
+                for n in nets:
+                    if not str(n).startswith("fdbase-agent"):
+                        errors.append(
+                            f"{rel}: {svc_name} must ONLY join fdbase-agent* isolated network(s), found {n!r}"
+                        )
+                    net_def = top_nets.get(n) if isinstance(top_nets, dict) else None
+                    if not isinstance(net_def, dict) or net_def.get("internal") is not True:
+                        errors.append(
+                            f"{rel}: isolated agent network {n!r} must set internal: true"
+                        )
     else:
         for tok in ("read_only: true", "pids_limit:", "fdbase-agent"):
             if tok not in txt:
                 errors.append(f"{rel} missing agent-supervisor isolation token {tok!r}")
 
-# 4. Refinery sidecar must use Kreuzberg (MIT) in root & prod compose
+# 4. Refinery sidecar (Kreuzberg MIT) & dedicated plugin supervisor in root & prod compose
 for rel in ("docker-compose.yml", "deploy/compose/docker-compose.prod.yml"):
     txt = (root / rel).read_text(encoding="utf-8")
     if "ghcr.io/kreuzberg-dev/kreuzberg" not in txt:
         errors.append(f"Refinery profile in {rel} must default to ghcr.io/kreuzberg-dev/kreuzberg")
+    for tok in ("fdbase-plugin-supervisor:", "FDBASE_PLUGIN_SUPERVISOR_SOCKET"):
+        if tok not in txt:
+            errors.append(f"{rel} missing required Tier 2 plugin supervisor token {tok!r}")
 
 # 5. Dockerfile dual-target, Dual-UID & --init-dirs checks
 dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
@@ -357,6 +385,7 @@ for tok in (
     "FDBASE_AGENT_UID=10002",
     "usermod -aG fdbase-agent fdbased",
     "/data/runtime/supervisor",
+    "/data/runtime/plugins",
     "github.com/fdbase/fdbase/server/internal/config.Version=",
     "FDBASE_PROFILE=enterprise",
     "FDBASE_PATCH_FILE=",
@@ -455,9 +484,21 @@ else:
     if re.search(r"(?m)^\s*EnvironmentFile\s*=", sutxt):
         errors.append("deploy/systemd/fdbase-agent-supervisor.service must NOT load EnvironmentFile (zero-secret rule)")
 
+plugin_supervisor_unit = root / "deploy/systemd/fdbase-plugin-supervisor.service"
+if not plugin_supervisor_unit.is_file():
+    errors.append("Missing deploy/systemd/fdbase-plugin-supervisor.service")
+else:
+    putxt = plugin_supervisor_unit.read_text(encoding="utf-8")
+    for tok in ("User=fdbase-agent", "Group=fdbase-agent", "--agent-supervisor", "RuntimeDirectoryPreserve=yes", "/var/lib/fdbase/runtime/plugins"):
+        if tok not in putxt:
+            errors.append(f"deploy/systemd/fdbase-plugin-supervisor.service missing required token: {tok!r}")
+    if re.search(r"(?m)^\s*EnvironmentFile\s*=", putxt):
+        errors.append("deploy/systemd/fdbase-plugin-supervisor.service must NOT load EnvironmentFile (zero-secret rule)")
+
 fdbased_unit = (root / "deploy/systemd/fdbased.service").read_text(encoding="utf-8")
-if "FDBASE_AGENT_SUPERVISOR_SOCKET" not in fdbased_unit:
-    errors.append("deploy/systemd/fdbased.service missing required token: 'FDBASE_AGENT_SUPERVISOR_SOCKET'")
+for tok in ("FDBASE_AGENT_SUPERVISOR_SOCKET", "FDBASE_PLUGIN_SUPERVISOR_SOCKET"):
+    if tok not in fdbased_unit:
+        errors.append(f"deploy/systemd/fdbased.service missing required token: {tok!r}")
 
 helm_cm = (root / "deploy/helm/fdbase/templates/configmap.yaml").read_text(encoding="utf-8")
 if "FDBASE_AGENT_SUPERVISOR_SOCKET" not in helm_cm:

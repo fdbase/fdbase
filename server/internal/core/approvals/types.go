@@ -3,6 +3,7 @@ package approvals
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -60,6 +61,16 @@ const (
 	defaultHoursPerDraftAccept = 0.20
 )
 
+type codedStatusError struct {
+	msg    string
+	status int
+	code   string
+}
+
+func (e *codedStatusError) Error() string     { return e.msg }
+func (e *codedStatusError) HTTPStatus() int   { return e.status }
+func (e *codedStatusError) ErrorCode() string { return e.code }
+
 // Sentinel errors returned by Service methods.
 var (
 	// ErrNotFound is returned when the requested approval record or space does not exist (HTTP 404).
@@ -72,7 +83,20 @@ var (
 	ErrExpired = errors.New("approvals: request has expired")
 	// ErrSelfApprovalForbidden is returned when the requester attempts to self-approve a high/critical-risk request (HTTP 403).
 	ErrSelfApprovalForbidden = errors.New("approvals: requester cannot self-approve high-risk request")
+	// ErrSelfApprovalConfirmationRequired is returned when the sole owner in personal (opc) mode
+	// attempts to self-approve a high/critical-risk request without explicit self_confirm_ack=true (HTTP 400).
+	ErrSelfApprovalConfirmationRequired error = &codedStatusError{
+		msg:    "approvals: explicit self_confirm_ack confirmation is required to self-approve a high-risk request",
+		status: http.StatusBadRequest,
+		code:   "APPROVAL_SELF_CONFIRM_REQUIRED",
+	}
 )
+
+// DecideOptions configures optional governance acknowledgements for Service.DecideWithOptions.
+type DecideOptions struct {
+	// SelfConfirmAck explicitly confirms high-risk self-approval for the sole active owner in opc mode.
+	SelfConfirmAck bool
+}
 
 var reApprovalKindSlug = regexp.MustCompile(`^[a-z][a-z0-9_.:-]{1,63}$`)
 
@@ -120,11 +144,12 @@ type ApprovalRequest struct {
 	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
 	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
 	SLARemainingSec *int64          `json:"sla_remaining_sec,omitempty"`
-	IsExpiringSoon  bool            `json:"is_expiring_soon,omitempty"`
-	IsOverdue       bool            `json:"is_overdue,omitempty"`
-	CanDecide       bool            `json:"can_decide,omitempty"`
-	CanCancel       bool            `json:"can_cancel,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
+	IsExpiringSoon      bool            `json:"is_expiring_soon,omitempty"`
+	IsOverdue           bool            `json:"is_overdue,omitempty"`
+	CanDecide           bool            `json:"can_decide,omitempty"`
+	CanCancel           bool            `json:"can_cancel,omitempty"`
+	RequiresSelfConfirm bool            `json:"requires_self_confirm,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 }
 

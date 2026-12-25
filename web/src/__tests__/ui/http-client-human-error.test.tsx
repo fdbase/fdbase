@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { calendarApi } from "@/api/calendar";
 import { devstudioApi } from "@/api/devstudio";
 import { kbApi } from "@/api/kb";
 import { meetingsApi } from "@/api/meetings";
@@ -115,10 +114,6 @@ describe("lib/http.ts unified Blob/FormData/Response client (401 revocation + RF
       {
         name: "kbApi.uploadPart (Response)",
         run: () => kbApi.uploadPart("sales", "up-1", 1, dummyBlob),
-      },
-      {
-        name: "calendarApi.exportCalendarIcsText (Response)",
-        run: () => calendarApi.exportCalendarIcsText("cal-1"),
       },
     ];
 

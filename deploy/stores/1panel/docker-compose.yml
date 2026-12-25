@@ -1,4 +1,8 @@
 # 1Panel One-Click Docker Compose Stack for FDBase
+# License: FDBase Open Source License (free for personal & single-organization self-hosting; see COMMERCIAL_LICENSE.md)
+# Image Tag: Default FDBASE_VERSION fallback is synced from root `VERSION` via `make sync-deploy`;
+#            override `FDBASE_VERSION` (or `FDBASE_IMAGE`) to pin/upgrade to a newer release tag.
+# Personal Lightweight Option: For low-RAM NAS/2C4G hosts without RustFS, see deploy/compose/docker-compose.personal.yml.
 services:
   fdbase-postgres:
     image: pgvector/pgvector:pg17
@@ -42,7 +46,7 @@ services:
       - fdbase-net
 
   fdbase:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -115,7 +119,7 @@ services:
       createdBy: "Apps"
 
   fdbase-agent-supervisor:
-    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -181,6 +185,41 @@ services:
       FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - fdbase-net
+    labels:
+      createdBy: "Apps"
+
+  # Optional Profile: --profile ext-js (UID 10002 Node 22 Activepieces MIT + n8n MIT shim sidecar)
+  fdbase-js-connectors:
+    image: ${FDBASE_JS_CONNECTORS_IMAGE:-ghcr.io/fdbase/ext-js-connectors:latest}
+    profiles: ["ext-js"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+      - /var/lib/fdbase-js-connectors:size=1024M,nosuid,nodev
+    environment:
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_JS_CONNECTORS_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_JS_CONNECTORS_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_JS_CONNECTORS_PLUGIN_TOKEN:-}
+      FDBASE_JS_DATA_DIR: ${FDBASE_JS_DATA_DIR:-/var/lib/fdbase-js-connectors}
+      FDBASE_JS_HTTP_LISTEN: ${FDBASE_JS_HTTP_LISTEN:-0.0.0.0:8092}
+      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

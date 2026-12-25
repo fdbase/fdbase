@@ -239,23 +239,23 @@ describe("Profile Gating & Optional Backend Module Slugs (#200)", () => {
         false,
       );
 
-      // Enterprise with conversations, channels, kb-connectors, cloud-assets enabled -> all visible
+      // Enterprise with meetings, channels, kb-connectors enabled -> all retained slots visible; excised hub & cloud stay absent
       registry.applyUIManifest({
         profile: "enterprise",
         capabilities: {},
         extensions: [
           { slug: "kb", enabled: true },
           { slug: "ontology", enabled: true },
-          { slug: "conversations", enabled: true },
+          { slug: "meetings", enabled: true },
           { slug: "channels", enabled: true },
-          { slug: "cloud-assets", enabled: true },
           { slug: "kb-connectors", enabled: true },
         ],
         slots: [],
       });
       const enabledCaps = registry.getCapabilitiesSnapshot();
-      assert.equal(enabledCaps.isNavEnabled("hub"), true);
-      assert.equal(enabledCaps.defaultNav, "hub");
+      assert.equal(enabledCaps.isNavEnabled("hub"), false);
+      assert.equal(enabledCaps.isNavEnabled("meetings"), true);
+      assert.equal(enabledCaps.defaultNav, "ontology");
       assert.equal(
         enabledCaps.isExtensionEnabled("ext-channels", ["mod-channels", "channels"]),
         true,
@@ -266,7 +266,7 @@ describe("Profile Gating & Optional Backend Module Slugs (#200)", () => {
       );
       assert.equal(
         registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "space.panel.cloud"),
-        true,
+        false,
       );
       assert.equal(
         registry.getVisibleSlots("space.rightPanel").some((s) => s.id === "spaces.kb-connectors"),

@@ -1,4 +1,4 @@
-import { FilePlus2, Pencil, ScanSearch, Upload } from "lucide-react";
+import { FilePlus2, Globe, Pencil, ScanSearch, Upload } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
@@ -34,6 +34,7 @@ export interface FolderStorefrontViewProps {
   onWashFile?: (relPath: string) => void;
   onOpenProposals?: (opts?: { statusFilter?: ProposalStatus; proposalId?: string }) => void;
   onProposalsCreated?: (count: number) => void;
+  onSharePortal?: (folderPath: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
 
@@ -51,6 +52,7 @@ export function FolderStorefrontView({
   onWashFile,
   onOpenProposals,
   onProposalsCreated,
+  onSharePortal,
   onNavigateUri,
 }: FolderStorefrontViewProps) {
   const { t, toneLocale } = useI18n();
@@ -324,6 +326,19 @@ export function FolderStorefrontView({
                   absoluteStrokeWidth
                 />
                 {t("kbLiving.gardener.scanButton")}
+              </ToneButton>
+            )}
+            {data.can_edit && onSharePortal && (
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                onClick={() => onSharePortal(folderPath)}
+                data-slot="storefront-share-portal-trigger"
+              >
+                <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {data.is_root
+                  ? t("kbLiving.portal.shareButton")
+                  : t("kbLiving.portal.shareFolderButton")}
               </ToneButton>
             )}
             <ToneButton variant="ghost" size="sm" onClick={() => onUploadToFolder(folderPath)}>

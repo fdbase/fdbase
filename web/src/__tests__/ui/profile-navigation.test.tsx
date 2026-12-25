@@ -177,7 +177,7 @@ describe("CommandPalette & ShellPluginRegistry profile strictGate & unified navi
     }
   });
 
-  it("enforces strictGate for workflows in fde profile and exposes ontology + calendar in workspace profile", async () => {
+  it("enforces strictGate for workflows in fde profile and exposes ontology + tables in workspace profile (with excised office suite absent)", async () => {
     window.localStorage.setItem("fdbase-locale", "en");
     const { registry, dispose } = createRegistryWithBuiltins();
 
@@ -232,13 +232,13 @@ describe("CommandPalette & ShellPluginRegistry profile strictGate & unified navi
         within(screen.getByRole("listbox")).queryByRole("option", { name: /Meetings/i }),
       ).toBeNull();
 
-      // 3. workspace WITH mod-calendar -> both Ontology and Calendar appear in CommandPalette
+      // 3. workspace WITH mod-tables -> Ontology and Tables appear in CommandPalette; excised builtin office views stay absent
       registry.applyUIManifest({
         profile: "workspace",
         capabilities: {},
         extensions: [
           { slug: "mod-ontology", enabled: true },
-          { slug: "mod-calendar", enabled: true },
+          { slug: "mod-tables", enabled: true },
         ],
         slots: [],
       });
@@ -262,15 +262,16 @@ describe("CommandPalette & ShellPluginRegistry profile strictGate & unified navi
 
       listbox = screen.getByRole("listbox");
       expect(await within(listbox).findByRole("option", { name: /Ontology/i })).toBeTruthy();
-      const calendarOpt = await within(listbox).findByRole("option", { name: /^Calendar$/i });
-      fireEvent.click(calendarOpt);
-      expect(onNavigateNav).toHaveBeenCalledWith("calendar");
+      expect(within(listbox).queryByRole("option", { name: /^Calendar$/i })).toBeNull();
+      const tablesOpt = await within(listbox).findByRole("option", { name: /Tables/i });
+      fireEvent.click(tablesOpt);
+      expect(onNavigateNav).toHaveBeenCalledWith("tables");
     } finally {
       dispose();
     }
   });
 
-  it("renders ontology and calendar in ShellWorkspace mobile bottom dock and routes brand home via defaultNav", async () => {
+  it("renders ontology and tables in ShellWorkspace mobile bottom dock and routes brand home via defaultNav", async () => {
     window.localStorage.setItem("fdbase-locale", "en");
     const { registry, dispose } = createRegistryWithBuiltins();
     const probe = registry.createPluginContext("test:ui-markers");
@@ -289,7 +290,7 @@ describe("CommandPalette & ShellPluginRegistry profile strictGate & unified navi
         capabilities: {},
         extensions: [
           { slug: "mod-ontology", enabled: true },
-          { slug: "mod-calendar", enabled: true },
+          { slug: "mod-tables", enabled: true },
         ],
         slots: [],
       });
@@ -343,7 +344,8 @@ describe("CommandPalette & ShellPluginRegistry profile strictGate & unified navi
 
       const mobileDock = await screen.findByRole("tablist");
       expect(await within(mobileDock).findByRole("tab", { name: /Ontology/i })).toBeTruthy();
-      expect(within(mobileDock).getByRole("tab", { name: /Calendar/i })).toBeTruthy();
+      expect(within(mobileDock).getByRole("tab", { name: /Vault & Base/i })).toBeTruthy();
+      expect(within(mobileDock).queryByRole("tab", { name: /Calendar/i })).toBeNull();
       expect(within(mobileDock).queryByRole("tab", { name: /AI Assistant|Hub/i })).toBeNull();
 
       // Clicking brand home button in ShellSidebar must route to defaultNav ("ontology"), never hardcoded "hub"

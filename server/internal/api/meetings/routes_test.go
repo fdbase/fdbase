@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -26,7 +27,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
-	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -34,6 +34,32 @@ import (
 
 type stubASRClient struct {
 	fn func(ctx context.Context, req modmeetings.TranscribeRequest) (*modmeetings.TranscribeResult, error)
+}
+
+type stubMeetingsProjectsBridge struct {
+	projects map[string]*contracts.ProjectBridgeSummary
+	links    int
+}
+
+func (s *stubMeetingsProjectsBridge) GetProject(_ context.Context, projectID string) (*contracts.ProjectBridgeSummary, error) {
+	p, ok := s.projects[projectID]
+	if !ok {
+		return nil, contracts.ErrSynergyNotFound
+	}
+	return p, nil
+}
+
+func (s *stubMeetingsProjectsBridge) AddLink(_ context.Context, _ contracts.ProjectBridgeAddLinkInput) (*contracts.ProjectBridgeLinkResult, error) {
+	s.links++
+	return &contracts.ProjectBridgeLinkResult{ID: fmt.Sprintf("stub-link-%d", s.links)}, nil
+}
+
+func (s *stubMeetingsProjectsBridge) CanReadProject(_ context.Context, _, _, _ string, _ string) (bool, error) {
+	return true, nil
+}
+
+func (s *stubMeetingsProjectsBridge) CanWriteProject(_ context.Context, _, _, spacePerm string, _ string) (bool, error) {
+	return spacePerm == "write" || spacePerm == "admin" || spacePerm == "owner", nil
 }
 
 func (s *stubASRClient) Transcribe(ctx context.Context, req modmeetings.TranscribeRequest) (*modmeetings.TranscribeResult, error) {
@@ -326,9 +352,6 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	if err := tables.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := modprojects.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("projects.Migrate: %v", err)
-	}
 	if err := modmeetings.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("meetings.Migrate: %v", err)
 	}
@@ -343,7 +366,7 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	tableStore := tables.NewStore(k.Pool)
-	projSvc := modprojects.NewService(k.Pool, k.EventBus)
+	projBridge := &stubMeetingsProjectsBridge{projects: map[string]*contracts.ProjectBridgeSummary{}}
 	mtgSvc := modmeetings.NewService(
 		k.Pool, k.EventBus,
 		modmeetings.WithVFSFileReader(meetingswire.BuildVFSFileReader(vfs)),
@@ -370,7 +393,7 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	h.Meetings = mtgSvc
 	h.KBVFS = apibridge.NewKBVFS(vfs)
 	h.Tables = apibridge.NewTables(tableStore)
-	h.Projects = apibridge.NewProjects(projSvc)
+	h.Projects = projBridge
 
 	spaceAlpha := k.CreateSpace(t, "alpha-meetings", "Alpha Meetings")
 	spaceBeta := k.CreateSpace(t, "beta-meetings", "Beta Meetings")
@@ -394,15 +417,13 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTable: %v", err)
 	}
-	proj, err := projSvc.CreateProject(ctx, modprojects.CreateProjectInput{
+	proj := &contracts.ProjectBridgeSummary{
+		ID:      "11111111-1111-4111-8111-111111111111",
 		OrgID:   k.Org.ID,
 		SpaceID: spaceAlpha.ID,
 		Name:    "Q4 Launch",
-		OwnerID: k.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProject: %v", err)
 	}
+	projBridge.projects[proj.ID] = proj
 
 	// 1. ASR status & test endpoints (unconfigured -> configured -> failure; non-admin 403).
 	resp, raw := k.AuthRequest(t, alice, http.MethodGet, "/api/v1/meetings/asr/status", nil)

@@ -126,25 +126,32 @@ func TestDifyExternalRetrieval_PG17_PATAuthSpaceACLAndSlugUUIDLookup(t *testing.
 		t.Fatalf("vfs.CompleteUpload: %v", err)
 	}
 
-	// Mint real Bearer PATs for reader and outsider.
-	readerPAT, err := tk.Auth.CreateAPIToken(ctx, reader.User, "dify-reader-pat", []string{"read", "write"}, nil)
+	// Mint least-privilege kb:read PATs, a non-KB scoped PAT (tables:read), and an outsider kb:read PAT.
+	readerPAT, err := tk.Auth.CreateAPIToken(ctx, reader.User, "dify-reader-pat", []string{"kb:read"}, nil)
 	if err != nil {
 		t.Fatalf("CreateAPIToken reader: %v", err)
 	}
-	outsiderPAT, err := tk.Auth.CreateAPIToken(ctx, outsider.User, "dify-outsider-pat", []string{"read", "write"}, nil)
+	tablesOnlyPAT, err := tk.Auth.CreateAPIToken(ctx, reader.User, "dify-tables-only-pat", []string{"tables:read"}, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIToken tablesOnly: %v", err)
+	}
+	outsiderPAT, err := tk.Auth.CreateAPIToken(ctx, outsider.User, "dify-outsider-pat", []string{"kb:read"}, nil)
 	if err != nil {
 		t.Fatalf("CreateAPIToken outsider: %v", err)
 	}
 
-	doDifyReq := func(bearer string, payload map[string]any) (*http.Response, []byte) {
+	doDifyReqRaw := func(authHeader string, cookie *http.Cookie, payload map[string]any) (*http.Response, []byte) {
 		raw, _ := json.Marshal(payload)
 		req, err := http.NewRequest(http.MethodPost, tk.Server.URL+"/api/v1/kb/external/dify/retrieval", bytes.NewReader(raw))
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -156,8 +163,47 @@ func TestDifyExternalRetrieval_PG17_PATAuthSpaceACLAndSlugUUIDLookup(t *testing.
 		return resp, buf.Bytes()
 	}
 
-	// 1. Reader PAT with space slug succeeds and returns matching record.
-	resp, body := doDifyReq(readerPAT.RawToken, map[string]any{
+	doDifyReq := func(bearer string, payload map[string]any) (*http.Response, []byte) {
+		hdr := ""
+		if bearer != "" {
+			hdr = "Bearer " + bearer
+		}
+		return doDifyReqRaw(hdr, nil, payload)
+	}
+
+	// 0. Production apiAuthGate parity: missing/malformed Authorization -> 403 error_code=1001 (even with valid session cookie);
+	//    invalid PAT or wrong-scope PAT (tables:read) -> 403 error_code=1002.
+	resp, body := doDifyReqRaw("", reader.Cookie, map[string]any{
+		"knowledge_id": space.Slug,
+		"query":        "refund",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `"error_code":1001`) {
+		t.Fatalf("SECURITY: missing Authorization (with cookie) must return 403 error_code=1001, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = doDifyReqRaw("Basic dXNlcjpwYXNz", nil, map[string]any{
+		"knowledge_id": space.Slug,
+		"query":        "refund",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `"error_code":1001`) {
+		t.Fatalf("malformed Authorization must return 403 error_code=1001, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = doDifyReq("fdb_invalid_token_value", map[string]any{
+		"knowledge_id": space.Slug,
+		"query":        "refund",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `"error_code":1002`) {
+		t.Fatalf("invalid Bearer PAT must return 403 error_code=1002, got %d %s", resp.StatusCode, body)
+	}
+	resp, body = doDifyReq(tablesOnlyPAT.RawToken, map[string]any{
+		"knowledge_id": space.Slug,
+		"query":        "refund",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `"error_code":1002`) || strings.Contains(string(body), "refund-handbook") {
+		t.Fatalf("SECURITY: tables:read-only PAT must return 403 error_code=1002 with zero leak, got %d %s", resp.StatusCode, body)
+	}
+
+	// 1. Least-privilege kb:read reader PAT with space slug succeeds and returns matching record.
+	resp, body = doDifyReq(readerPAT.RawToken, map[string]any{
 		"knowledge_id": space.Slug,
 		"query":        "refund",
 		"retrieval_setting": map[string]any{
@@ -165,7 +211,7 @@ func TestDifyExternalRetrieval_PG17_PATAuthSpaceACLAndSlugUUIDLookup(t *testing.
 		},
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("reader slug retrieval failed: %d %s", resp.StatusCode, body)
+		t.Fatalf("reader kb:read slug retrieval failed: %d %s", resp.StatusCode, body)
 	}
 	var out struct {
 		Records []DifyExternalRetrievalRecord `json:"records"`
@@ -177,7 +223,7 @@ func TestDifyExternalRetrieval_PG17_PATAuthSpaceACLAndSlugUUIDLookup(t *testing.
 		t.Fatalf("expected space_slug metadata %q, got %+v", space.Slug, out.Records[0].Metadata)
 	}
 
-	// 2. Reader PAT with space UUID also succeeds.
+	// 2. Reader kb:read PAT with space UUID also succeeds.
 	resp, body = doDifyReq(readerPAT.RawToken, map[string]any{
 		"knowledge_id": space.ID,
 		"query":        "refund",
@@ -215,5 +261,18 @@ func TestDifyExternalRetrieval_PG17_PATAuthSpaceACLAndSlugUUIDLookup(t *testing.
 	})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"records":[]`) {
 		t.Fatalf("expected empty records above 0.9999 threshold, got %d %s", resp.StatusCode, body)
+	}
+
+	// 6. Account flagged must_change_password=true is rejected with 403 error_code=1002.
+	if _, err := tk.Pool.Exec(ctx, `UPDATE users SET must_change_password = true WHERE id = $1`, reader.User.ID); err != nil {
+		t.Fatalf("set must_change_password: %v", err)
+	}
+	tk.Auth.InvalidateUser(reader.User.ID)
+	resp, body = doDifyReq(readerPAT.RawToken, map[string]any{
+		"knowledge_id": space.Slug,
+		"query":        "refund",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), `"error_code":1002`) {
+		t.Fatalf("SECURITY: must_change_password user must return 403 error_code=1002, got %d %s", resp.StatusCode, body)
 	}
 }

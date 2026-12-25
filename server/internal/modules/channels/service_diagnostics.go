@@ -2,7 +2,6 @@ package channels
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -152,121 +151,22 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 		return recordAndReturn(res)
 
 	default:
-		// Official builtin drivers: validate decrypted credentials schema + live supervised health
-		if healthMap := s.BuiltinHealth(); len(healthMap) > 0 {
-			if h, ok := healthMap[strings.ToLower(ch.Slug)]; ok {
-				if h.State == "running" {
-					res.OK = true
-					res.Connected = true
-					res.Status = "running"
-					res.Detail = "Builtin driver running"
-					res.Checks = append(res.Checks, ChannelDiagnosticCheck{
-						Key:    "supervisor",
-						OK:     true,
-						Detail: "Supervised builtin driver active",
-					})
-					return recordAndReturn(res)
-				}
-				if h.State == "tripped" {
-					res.OK = false
-					res.Status = "tripped"
-					res.Detail = firstNonEmpty(h.LastPanic, "Builtin driver circuit breaker tripped")
-					res.Checks = append(res.Checks, ChannelDiagnosticCheck{
-						Key:    "supervisor",
-						OK:     false,
-						Detail: res.Detail,
-					})
-					return recordAndReturn(res)
-				}
-			}
-		}
-
+		// Legacy in-process builtin channels (Feishu/WeCom/Email) were extracted to external
+		// fdbase/plugins/channel-* Reverse WS sidecars per ADR-0006 & DECISIONS #24.
 		raw := sec.CredentialsRaw
 		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
 			Key:    "credentials",
 			OK:     len(raw) > 0,
-			Detail: map[bool]string{true: "Encrypted credentials decrypted in memory", false: "No encrypted credentials configured"}[len(raw) > 0],
+			Detail: map[bool]string{true: "Encrypted credentials stored in im_channels", false: "No encrypted credentials configured"}[len(raw) > 0],
 		})
-		if len(raw) == 0 {
-			res.OK = false
-			res.Status = "missing_credentials"
-			res.Detail = "No encrypted credentials configured for this builtin channel"
-			return recordAndReturn(res)
-		}
-		var cfgErr error
-		switch ch.Driver {
-		case DriverFeishuLarkWS:
-			var cfg FeishuConfig
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				cfgErr = err
-			} else {
-				cfgErr = cfg.Validate()
-			}
-		case DriverWeComOpenWS, DriverWeComApp:
-			var cfg WeComConfig
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				cfgErr = err
-			} else {
-				// Backward compatibility if legacy UI stored app_id/app_secret
-				if strings.TrimSpace(cfg.CorpID) == "" {
-					if v, ok := sec.Credentials["app_id"].(string); ok {
-						cfg.CorpID = strings.TrimSpace(v)
-					}
-				}
-				if strings.TrimSpace(cfg.Secret) == "" {
-					if v, ok := sec.Credentials["app_secret"].(string); ok {
-						cfg.Secret = strings.TrimSpace(v)
-					}
-				}
-				cfgErr = cfg.Validate()
-			}
-		case DriverEmailIMAPSMTP, DriverEmailOAuth2:
-			var cfg EmailConfig
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				cfgErr = err
-			} else {
-				if cfg.Driver == "" {
-					cfg.Driver = ch.Driver
-				}
-				if strings.TrimSpace(cfg.Username) == "" {
-					if v, ok := sec.Credentials["app_id"].(string); ok {
-						cfg.Username = strings.TrimSpace(v)
-					}
-				}
-				if strings.TrimSpace(cfg.Password) == "" {
-					if v, ok := sec.Credentials["app_secret"].(string); ok {
-						cfg.Password = strings.TrimSpace(v)
-					}
-				}
-				cfgErr = cfg.Validate()
-			}
-		}
 		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
-			Key: "schema",
-			OK:  cfgErr == nil,
-			Detail: func() string {
-				if cfgErr != nil {
-					return cfgErr.Error()
-				}
-				return "Driver configuration schema validated"
-			}(),
+			Key:    "transport",
+			OK:     false,
+			Detail: fmt.Sprintf("In-process builtin driver %q was moved to external fdbase/plugins/channel-* (switch transport to reverse_ws or webhook)", ch.Driver),
 		})
-		if cfgErr != nil {
-			res.OK = false
-			res.Status = "invalid_config"
-			res.Detail = cfgErr.Error()
-			return recordAndReturn(res)
-		}
-		res.OK = true
-		res.Status = "ready"
-		res.Detail = "Builtin driver credentials validated"
+		res.OK = false
+		res.Status = "migrated_to_plugin"
+		res.Detail = fmt.Sprintf("Builtin driver %q is now provided by external fdbase/plugins/channel-* over reverse_ws or webhook", ch.Driver)
 		return recordAndReturn(res)
 	}
-}
-
-func transportLabel(isBuiltin bool) string {
-	if isBuiltin {
-		return TransportBuiltin
-	}
-	return TransportReverseWS
 }

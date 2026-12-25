@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  buildAgentCompletedSseNotification,
   buildApprovalNativeNotification,
   buildDesktopAutoEnrollRequest,
   buildMeetingReadySseNotification,
@@ -115,7 +114,7 @@ describe("App shell pure helpers: route parsing & navigation resolution", () => 
     const dispose = registerBuiltinShellPlugins(registry, { connectNavigation: true });
     try {
       assert.ok(BUILTIN_SHELL_PLUGIN_IDS.length > 0);
-      assert.deepEqual(readInitialHash(), { nav: "hub" });
+      assert.deepEqual(readInitialHash(), { nav: "ontology" });
       assert.deepEqual(readInitialHash("#/meetings/mtg-42?space=ops"), {
         nav: "meetings",
         spaceSlug: "ops",
@@ -391,7 +390,7 @@ describe("App shell pure helpers: SSE parsing, notifications, snooze, and deskto
     assert.equal(parseApprovalSseCount(""), null);
   });
 
-  it("builds localized meeting-ready and agent-completed SSE notifications", () => {
+  it("builds localized meeting-ready SSE notifications", () => {
     assert.deepEqual(buildMeetingReadySseNotification('{"title":"Q4 Planning"}', "en"), {
       title: "FDBase · Meeting Transcript Ready",
       body: "Q4 Planning",
@@ -405,24 +404,6 @@ describe("App shell pure helpers: SSE parsing, notifications, snooze, and deskto
       routePath: "/meetings",
       tag: "meeting-ready-latest",
       category: "meeting",
-    });
-
-    assert.deepEqual(
-      buildAgentCompletedSseNotification('{"summary":"Drafted contract review"}', "en"),
-      {
-        title: "FDBase · AI Agent Task Done",
-        body: "Drafted contract review",
-        routePath: "/hub",
-        tag: "agent-done-Drafted contract review",
-        category: "agent",
-      },
-    );
-    assert.deepEqual(buildAgentCompletedSseNotification('{"title":"  "}', "zh-CN"), {
-      title: "FDBase · AI 员工任务已完成",
-      body: "后台任务已执行完毕，点击查看结果",
-      routePath: "/hub",
-      tag: "agent-done-latest",
-      category: "agent",
     });
   });
 

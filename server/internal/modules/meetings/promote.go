@@ -28,6 +28,7 @@ type PromoteMeetingInput struct {
 	TargetSpaceID            string
 	StripRawAudio            bool
 	RedactSpeakers           bool
+	RedactPII                bool
 	IncludeVoiceprintMatches bool
 	Note                     string
 	PromotedBy               string
@@ -122,6 +123,51 @@ func (s *Service) PromoteMeeting(ctx context.Context, in PromoteMeetingInput) (*
 		segments, rawSegments, summary, actionItems, chapters, transcriptMD, userNotesMD, enhancedMD = redactMeetingSpeakers(
 			segments, rawSegments, summary, actionItems, chapters, transcriptMD, userNotesMD, enhancedMD,
 		)
+		keywords = extractKeywordsFromSegments(segments, 12)
+	}
+
+	piiRedactedCount := 0
+	if in.RedactPII {
+		redactor := s.resolvePIIRedactor()
+		if redactor == nil {
+			return nil, fmt.Errorf("%w: redact_pii requested but PII redactor is not configured", ErrInvalidInput)
+		}
+		redactStr := func(v string) string {
+			if strings.TrimSpace(v) == "" {
+				return v
+			}
+			out, cnt := redactor.RedactText(v)
+			piiRedactedCount += cnt
+			return out
+		}
+		title = redactStr(title)
+		transcriptMD = redactStr(transcriptMD)
+		userNotesMD = redactStr(userNotesMD)
+		enhancedMD = redactStr(enhancedMD)
+		summary.Overview = redactStr(summary.Overview)
+		for i := range summary.KeyPoints {
+			summary.KeyPoints[i] = redactStr(summary.KeyPoints[i])
+		}
+		for i := range summary.Decisions {
+			summary.Decisions[i] = redactStr(summary.Decisions[i])
+		}
+		for i := range summary.Risks {
+			summary.Risks[i] = redactStr(summary.Risks[i])
+		}
+		for i := range segments {
+			segments[i].Text = redactStr(segments[i].Text)
+			segments[i].BookmarkNote = redactStr(segments[i].BookmarkNote)
+		}
+		for i := range rawSegments {
+			rawSegments[i].Text = redactStr(rawSegments[i].Text)
+		}
+		for i := range chapters {
+			chapters[i].Title = redactStr(chapters[i].Title)
+			chapters[i].Summary = redactStr(chapters[i].Summary)
+		}
+		for i := range actionItems {
+			actionItems[i].Title = redactStr(actionItems[i].Title)
+		}
 		keywords = extractKeywordsFromSegments(segments, 12)
 	}
 
@@ -272,6 +318,8 @@ func (s *Service) PromoteMeeting(ctx context.Context, in PromoteMeetingInput) (*
 			"target_space_slug":          targetSpaceSlug,
 			"strip_raw_audio":            in.StripRawAudio,
 			"redact_speakers":            in.RedactSpeakers,
+			"redact_pii":                 in.RedactPII,
+			"pii_findings_redacted":      piiRedactedCount,
 			"include_voiceprint_matches": in.IncludeVoiceprintMatches,
 			"voiceprint_policy":          vpState.Policy,
 			"voiceprints_stripped":       stripVoiceprints,

@@ -75,18 +75,10 @@ export function SpacesView({
     "git-kb",
     "gitkb",
   ]);
-  const cloudEnabled = shellCaps.isExtensionEnabled("mod-cloud-assets", [
-    "ext-cloud-assets",
-    "cloud-assets",
-    "cloudassets",
-  ]);
   const connectorsEnabled = shellCaps.isExtensionEnabled("kb-connectors", [
     "ext-kb-connectors",
+    "mod-kb-connectors",
     "kbconnectors",
-  ]);
-  const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
-    "ext-projects",
-    "projects",
   ]);
 
   const normalizedInitialPanel = normalizeInitialPanel(initialTab);
@@ -110,12 +102,14 @@ export function SpacesView({
   const [error, setError] = useState<string | null>(null);
   const [activeFolderPath, setActiveFolderPath] = useState("");
   const [healthDrawerOpen, setHealthDrawerOpen] = useState(false);
+  const [sharePortalFolder, setSharePortalFolder] = useState<string | null>(null);
   const [storefrontTick, setStorefrontTick] = useState(0);
   const [prevSpaceSlug, setPrevSpaceSlug] = useState(space.slug);
   if (prevSpaceSlug !== space.slug) {
     setPrevSpaceSlug(space.slug);
     setActiveFolderPath("");
     setHealthDrawerOpen(false);
+    setSharePortalFolder(null);
   }
   const [isDesktopMd, setIsDesktopMd] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
@@ -137,7 +131,6 @@ export function SpacesView({
     rightPanel,
     normalizedInitialPanel,
     gitEnabled,
-    cloudEnabled,
     tRef,
     onError: setError,
   });
@@ -210,7 +203,6 @@ export function SpacesView({
   const crud = useSpacesCrudDialogs({
     spaceSlug: space.slug,
     activeFilePath,
-    projectsEnabled,
     refineryEnabled,
     t,
     tRef,
@@ -253,7 +245,6 @@ export function SpacesView({
 
   const effectiveRightPanel = resolveEffectiveRightPanel(rightPanel, {
     gitEnabled,
-    cloudEnabled,
     connectorsEnabled,
   });
   const mobileDetailTitle = resolveMobileDetailTitle({
@@ -281,7 +272,6 @@ export function SpacesView({
       gitRepos={treeState.gitRepos}
       gitTreeByKey={treeState.gitTreeByKey}
       loadingGitKeys={treeState.loadingGitKeys}
-      cloudStores={treeState.cloudStores}
       isInitialLoading={treeState.isInitialLoading}
       onToggleDir={treeState.handleToggleDir}
       onExpandDir={treeState.handleExpandDir}
@@ -304,7 +294,6 @@ export function SpacesView({
       onDeleteSingle={(entry) => crud.setPendingDelete(entry)}
       onDownloadFile={crud.handleDownloadFile}
       onCopyUri={crud.handleCopyFileUri}
-      onMountToProject={crud.openMountToProjectDialog}
       onCreateInDir={(mode, targetDir) => crud.openCreateDialog(mode, targetDir)}
       onOpenUploadDialog={(targetDir) => {
         uploadState.setUploadTargetDir(targetDir);
@@ -317,11 +306,6 @@ export function SpacesView({
       onToggleCompactFolders={() => treeState.setCompactFolders((prev) => !prev)}
       onRefresh={treeState.refreshTree}
       onOpenTrash={() => void drawersState.openTrashDrawer()}
-      onOpenCloudPanel={() => {
-        treeState.setCloudSourcesRequested(true);
-        setRightPanel("cloud");
-        setMobilePane("detail");
-      }}
       onOpenGitPanel={() => {
         treeState.setGitSourcesRequested(true);
         setRightPanel("git");
@@ -331,7 +315,6 @@ export function SpacesView({
         setRightPanel("connectors");
         setMobilePane("detail");
       }}
-      onExpandCloudSection={() => treeState.setCloudSourcesRequested(true)}
       onExpandGitSection={() => treeState.setGitSourcesRequested(true)}
       onToggleGitFolder={(repo, dirPath) => void treeState.handleToggleGitFolder(repo, dirPath)}
       onOpenGitBlob={previewState.handleOpenGitBlob}
@@ -384,6 +367,7 @@ export function SpacesView({
       onWashFile={livingP1.setWashTargetPath}
       onOpenProposals={livingP1.openProposalsDrawer}
       onProposalsCreated={() => livingP1.refreshProposalCount()}
+      onSharePortal={(folderPath) => setSharePortalFolder(folderPath)}
       onNavigateUri={onNavigateUri}
     />
   );
@@ -409,6 +393,7 @@ export function SpacesView({
             onAskAssistant={() => onStartAgentInSpace(space.slug)}
             onOpenProposals={() => livingP1.openProposalsDrawer()}
             onOpenHealth={() => setHealthDrawerOpen(true)}
+            onOpenSharePortal={() => setSharePortalFolder(activeFolderPath)}
             onRefresh={() => {
               treeState.refreshTree();
               setStorefrontTick((n) => n + 1);
@@ -583,22 +568,6 @@ export function SpacesView({
         onCancelUpload={uploadState.cancelUpload}
         onClearWashablePath={uploadState.clearWashablePath}
         onWashUploadedFile={livingP1.setWashTargetPath}
-        mountFileTarget={crud.mountFileTarget}
-        spaceProjects={crud.spaceProjects}
-        loadingSpaceProjects={crud.loadingSpaceProjects}
-        mountProjectId={crud.mountProjectId}
-        mountRelation={crud.mountRelation}
-        mountPinned={crud.mountPinned}
-        mountNote={crud.mountNote}
-        mountingToProject={crud.mountingToProject}
-        mountError={crud.mountError}
-        onCloseMountDialog={() => crud.setMountFileTarget(null)}
-        onDismissMountError={() => crud.setMountError(null)}
-        onChangeMountProjectId={crud.setMountProjectId}
-        onChangeMountRelation={crud.setMountRelation}
-        onChangeMountNote={crud.setMountNote}
-        onChangeMountPinned={crud.setMountPinned}
-        onSubmitMountToProject={() => void crud.handleMountFileToProject()}
         moveSourcePaths={crud.moveSourcePaths}
         moveTargetInput={crud.moveTargetInput}
         moving={crud.moving}
@@ -653,6 +622,7 @@ export function SpacesView({
 
       <SpacesLivingOverlays
         spaceSlug={space.slug}
+        spaceName={space.name}
         healthOpen={healthDrawerOpen}
         onCloseHealth={() => setHealthDrawerOpen(false)}
         proposalsOpen={livingP1.proposalsDrawerOpen}
@@ -661,6 +631,9 @@ export function SpacesView({
         onCloseProposals={livingP1.closeProposalsDrawer}
         washTargetPath={livingP1.washTargetPath}
         onCloseWash={() => livingP1.setWashTargetPath(null)}
+        sharePortalOpen={sharePortalFolder !== null}
+        sharePortalFolderPath={sharePortalFolder ?? ""}
+        onCloseSharePortal={() => setSharePortalFolder(null)}
         onOpenDocument={(relPath, opts) => {
           setRightPanel("preview");
           setMobilePane("detail");

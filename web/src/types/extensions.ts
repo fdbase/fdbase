@@ -190,6 +190,7 @@ export interface ExtensionCatalogItem {
   license?: string;
   platforms?: string[];
   egress_domains?: string[];
+  requires_plugins?: string[];
   artifacts?: RegistryArtifacts;
   status?: string;
   scope?: string;

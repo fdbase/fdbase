@@ -135,9 +135,10 @@ type CreateApprovalOutput struct {
 type DecideApprovalInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Decision string `json:"decision" minLength:"1"`
-		Note     string `json:"note,omitempty"`
-		Reason   string `json:"reason,omitempty"`
+		Decision       string `json:"decision" minLength:"1"`
+		Note           string `json:"note,omitempty"`
+		Reason         string `json:"reason,omitempty"`
+		SelfConfirmAck bool   `json:"self_confirm_ack,omitempty" doc:"Explicit secondary confirmation required for single-owner high-risk self-approval in personal (opc) mode"`
 	}
 }
 
@@ -232,9 +233,12 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if items == nil {
 			items = []approvals.ApprovalRequest{}
 		}
+		allowSingleOwnerSelfApprove := canDecide && callerID != "" &&
+			h.Approvals.CanSingleOwnerSelfApprove(ctx, httpx.CurrentOrgID(ctx), callerID)
 		for i := range items {
 			selfHighRisk := callerID != "" && strings.EqualFold(items[i].RequestedBy, callerID) && approvals.IsHighRisk(items[i].RiskLevel)
-			items[i].CanDecide = canDecide && items[i].Status == approvals.StatusPending && !selfHighRisk
+			items[i].CanDecide = canDecide && items[i].Status == approvals.StatusPending && (!selfHighRisk || allowSingleOwnerSelfApprove)
+			items[i].RequiresSelfConfirm = items[i].CanDecide && selfHighRisk && allowSingleOwnerSelfApprove
 			items[i].CanCancel = items[i].Status == approvals.StatusPending &&
 				(canDecide || (callerID != "" && items[i].RequestedBy == callerID))
 		}
@@ -513,7 +517,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if note == "" {
 			note = strings.TrimSpace(in.Body.Reason)
 		}
-		updated, err := h.Approvals.Decide(ctx, in.ID, httpx.CurrentUserID(ctx), decision, note)
+		updated, err := h.Approvals.DecideWithOptions(ctx, in.ID, httpx.CurrentUserID(ctx), decision, note, approvals.DecideOptions{
+			SelfConfirmAck: in.Body.SelfConfirmAck,
+		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

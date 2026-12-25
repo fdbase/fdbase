@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -124,4 +125,70 @@ type AuditRecorder interface {
 func IsMeetingsInternalPath(relPath string) bool {
 	cleaned := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"), "/")
 	return cleaned == ".meetings" || strings.HasPrefix(cleaned, ".meetings/")
+}
+
+// PIIRedactor is a thin Layer 2 contract implemented in internal/compose over Layer 1
+// core/gateway PII Guard so Layer 3 modules (such as mod-meetings explicit promotion)
+// can redact sensitive PII without importing internal/core/gateway directly.
+type PIIRedactor interface {
+	RedactText(text string) (redacted string, findingsCount int)
+}
+
+// MeetingActionApprovalRequest carries all context needed to submit a meeting-evidence
+// action proposal into Layer 1 core/approvals with an L1 Tone IR preview card and
+// 15-second raw audio playback anchor.
+type MeetingActionApprovalRequest struct {
+	OrgID          string
+	SpaceID        string
+	SpaceSlug      string
+	ProposalID     string
+	MeetingID      string
+	Title          string
+	Summary        string
+	RiskLevel      string // low | medium | high | critical (default high)
+	ActionURI      string // canonical action://<namespace>/<action_type>
+	EvidenceURI    string // canonical fdb://<space>/ext:meetings/meeting/<id>#t=<start_ms>-<end_ms>
+	PlaybackAnchor string // 15s raw audio playback anchor URI
+	RequestedBy    string
+	ContextSummary json.RawMessage
+	Payload        json.RawMessage
+}
+
+// MeetingActionApprovalReceipt is returned after persisting a Layer 1 HITL approval request.
+type MeetingActionApprovalReceipt struct {
+	ApprovalID string
+	Status     string
+}
+
+// MeetingActionExecuteRequest triggers execution of an approved Ontology ActionType
+// through Layer 2 composition without creating L3 cross-module imports.
+type MeetingActionExecuteRequest struct {
+	OrgID       string
+	SpaceID     string
+	SpaceSlug   string
+	ProposalID  string
+	MeetingID   string
+	ActionURI   string // canonical action://<namespace>/<action_type>
+	EvidenceURI string
+	Payload     map[string]any
+	ActorUserID string
+	ActorRole   string
+	ApprovalID  string
+}
+
+// MeetingActionExecuteResult captures the outcome of executing an Ontology ActionType.
+type MeetingActionExecuteResult struct {
+	ExecutionID string         `json:"execution_id,omitempty"`
+	ActionURI   string         `json:"action_uri"`
+	Status      string         `json:"status"` // executed | succeeded | rejected | failed | pending_approval
+	Output      map[string]any `json:"output,omitempty"`
+	Error       string         `json:"error,omitempty"`
+}
+
+// MeetingActionApprovalBridge is a thin Layer 2 bridge wired in internal/compose/meetingswire
+// connecting mod-meetings to Layer 1 core/approvals and Layer 3 modules/ontology with zero
+// cross-module Go imports or cross-owner SQL.
+type MeetingActionApprovalBridge interface {
+	CreateApproval(ctx context.Context, req MeetingActionApprovalRequest) (*MeetingActionApprovalReceipt, error)
+	ExecuteOntologyAction(ctx context.Context, req MeetingActionExecuteRequest) (*MeetingActionExecuteResult, error)
 }

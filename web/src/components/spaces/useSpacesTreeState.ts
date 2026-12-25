@@ -6,7 +6,7 @@ import { type GitTreeEntry, type KBQuota, type KBTreeEntry, apiKb } from "@/lib/
 import { createAbortRegistry } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import type { AssetStoreItem, GitRepository } from "@/types";
+import type { GitRepository } from "@/types";
 import { type TreeSortBy, getAncestorPaths } from "./kb-tree-utils";
 import {
   type RightPanelMode,
@@ -24,7 +24,6 @@ export interface UseSpacesTreeStateOptions {
   rightPanel: RightPanelMode;
   normalizedInitialPanel: RightPanelMode | null;
   gitEnabled: boolean;
-  cloudEnabled: boolean;
   tRef: RefObject<TranslateFn>;
   onError: (msg: string | null) => void;
 }
@@ -34,7 +33,6 @@ export function useSpacesTreeState({
   rightPanel,
   normalizedInitialPanel,
   gitEnabled,
-  cloudEnabled,
   tRef,
   onError,
 }: UseSpacesTreeStateOptions) {
@@ -71,17 +69,13 @@ export function useSpacesTreeState({
   const [loadedSpaceSlug, setLoadedSpaceSlug] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Multi-source: Git & Cloud state (lazy-loaded only when expanded or tab active)
+  // Multi-source: Git state (lazy-loaded only when expanded or tab active)
   const [gitRepos, setGitRepos] = useState<GitRepository[]>([]);
   const [gitTreeByKey, setGitTreeByKey] = useState<Record<string, GitTreeEntry[]>>({});
   const [loadingGitKeys, setLoadingGitKeys] = useState<Set<string>>(() => new Set());
-  const [cloudStores, setCloudStores] = useState<AssetStoreItem[]>([]);
   const [sourcesTick, setSourcesTick] = useState(0);
   const [gitSourcesRequested, setGitSourcesRequested] = useState(
     () => normalizedInitialPanel === "git",
-  );
-  const [cloudSourcesRequested, setCloudSourcesRequested] = useState(
-    () => normalizedInitialPanel === "cloud",
   );
 
   const loadedSpaceSlugRef = useRef<string | null>(null);
@@ -214,23 +208,6 @@ export function useSpacesTreeState({
       active = false;
     };
   }, [gitEnabled, gitSourcesRequested, rightPanel, spaceSlug, sourcesTick, refreshTick]);
-
-  // Lazy-load Cloud stores only when mod-cloud-assets is active and Cloud panel/section is opened
-  useEffect(() => {
-    if (!cloudEnabled || (!cloudSourcesRequested && rightPanel !== "cloud")) return;
-    let active = true;
-    void api
-      .listAssetStores(spaceSlug)
-      .then((list) => {
-        if (active) setCloudStores(list ?? []);
-      })
-      .catch(() => {
-        if (active) setCloudStores([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [cloudEnabled, cloudSourcesRequested, rightPanel, spaceSlug, sourcesTick, refreshTick]);
 
   const loadDirectoryChildren = useCallback(
     async (dirPath: string) => {
@@ -405,9 +382,7 @@ export function useSpacesTreeState({
     gitRepos,
     gitTreeByKey,
     loadingGitKeys,
-    cloudStores,
     setGitSourcesRequested,
-    setCloudSourcesRequested,
     refreshTree,
     bumpSourcesTick,
     handleExpandDir,

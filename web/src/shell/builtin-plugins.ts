@@ -41,11 +41,6 @@ export interface SpaceRightPanelBuiltinPayload {
 const SpacesView = lazy(() =>
   import("../components/SpacesView.tsx").then((m) => ({ default: m.SpacesView })),
 );
-const SpacesCloudTab = lazy(() =>
-  import("../components/spaces/SpacesCloudTab.tsx").then((m) => ({
-    default: m.SpacesCloudTab,
-  })),
-);
 const SpacesConnectorsTab = lazy(() =>
   import("../components/spaces/SpacesConnectorsTab.tsx").then((m) => ({
     default: m.SpacesConnectorsTab,
@@ -81,25 +76,25 @@ const SettingsChannelsTab = lazy(() =>
 );
 
 /**
- * Compile-time Vite profile gate (`VITE_FDBASE_PROFILE=base|fde|workspace`).
- * When set to `"base"` or `"fde"`, Vite replaces `import.meta.env.VITE_FDBASE_PROFILE` at build
- * time and Rollup dead-code-eliminates `builtin-plugins-workspace.ts` plus every lazy office-suite
- * view chunk. Defaults to `true` (full workspace suite included) when unset or `"workspace"`.
+ * Explicit opt-in compile-time stripping gate (`VITE_FDBASE_STRIP_WORKSPACE=1`).
+ * By default (Decision 4 Option A), FDBase ships a single full lazy-loaded Web bundle so all
+ * workspace views stay code-split in async chunks (~0 B impact on `dist/assets/index-*.js`)
+ * and runtime profiles/modes toggle views dynamically via `ui-manifest`.
+ * Only when `VITE_FDBASE_STRIP_WORKSPACE=1|true` is explicitly set does Vite prune the 4
+ * workspace lazy view chunks at build time.
  */
-function readCompileTimeProfile(): string | undefined {
+function readCompileTimeStripWorkspace(): string | undefined {
   try {
-    return import.meta.env.VITE_FDBASE_PROFILE;
+    return (import.meta.env as Record<string, string | undefined>).VITE_FDBASE_STRIP_WORKSPACE;
   } catch {
     return undefined;
   }
 }
 
-const COMPILE_TIME_FDBASE_PROFILE = (readCompileTimeProfile() ?? "").trim().toLowerCase();
+const COMPILE_TIME_STRIP_WORKSPACE = (readCompileTimeStripWorkspace() ?? "").trim().toLowerCase();
 
 export const WORKSPACE_SUITE_COMPILED_IN: boolean =
-  COMPILE_TIME_FDBASE_PROFILE !== "minimal" &&
-  COMPILE_TIME_FDBASE_PROFILE !== "base" &&
-  COMPILE_TIME_FDBASE_PROFILE !== "fde";
+  COMPILE_TIME_STRIP_WORKSPACE !== "1" && COMPILE_TIME_STRIP_WORKSPACE !== "true";
 
 export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
@@ -495,25 +490,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         renderTier: "builtin",
       });
       ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
-        id: "space.panel.cloud",
-        slot: "space.rightPanel",
-        order: 20,
-        title: "Cloud Drives & Sync Conflicts",
-        titleZh: "外部云盘与同步冲突",
-        icon: "cloud",
-        extensionSlug: "mod-cloud-assets",
-        extensionAliases: ["ext-cloud-assets", "ext-cloudassets", "cloud-assets", "cloudassets"],
-        renderTier: "builtin",
-        lazyComponent: SpacesCloudTab,
-        render: (payload) =>
-          createElement(SpacesCloudTab, {
-            spaceSlug: payload.space.slug,
-            isLocalOnlySpace: payload.space.model_policy === "local_only",
-            onCountChange: payload.onCountChange,
-            onOpenConflictFile: payload.onOpenConflictFile ?? (() => {}),
-          }),
-      });
-      ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
         id: "spaces.kb-connectors",
         slot: "space.rightPanel",
         order: 30,
@@ -647,7 +623,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "待我拍板",
         icon: "check-square",
         iconComponent: CheckSquare,
-        alwaysEnabled: true,
         renderTier: "builtin",
         resolveBadgeCount: ({ pendingApprovalsCount }) =>
           pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
@@ -662,7 +637,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         hashFormat: "standard",
         uriKinds: ["approval"],
         uriProviders: ["approvals", "ext:approvals"],
-        alwaysEnabled: true,
         keepNavOnSpaceSwitch: false,
         renderTier: "builtin",
         lazyComponent: ApprovalsView,
@@ -774,7 +748,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "概览",
         icon: "bar-chart-3",
         iconComponent: BarChart3,
-        alwaysEnabled: true,
         renderTier: "builtin",
       });
       ctx.registerSlot({
@@ -787,7 +760,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         hashFormat: "standard",
         uriKinds: ["dashboard"],
         keepNavOnSpaceSwitch: false,
-        alwaysEnabled: true,
         renderTier: "builtin",
         lazyComponent: DashboardView,
         component: BuiltinDashboardRouteView,

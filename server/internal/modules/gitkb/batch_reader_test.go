@@ -136,6 +136,9 @@ func TestPG17_CopyFromFullIncrementalAndIssuesSync(t *testing.T) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate: %v", err)
+	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("gitkb.Migrate: %v", err)
 	}

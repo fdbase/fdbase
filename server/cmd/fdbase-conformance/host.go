@@ -45,13 +45,13 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/auth/me",
 	"/api/v1/system/info",
 	"/api/v1/spaces",
-	"/api/v1/conversations",
 	"/api/v1/approvals",
 	"/api/v1/extensions/ui-manifest",
 	"/api/v1/shell/bootstrap",
 	"/api/v1/ext/wire/ws",
 	"/api/v1/ext/wire/stream",
 	"/api/v1/resources/resolve",
+	"/api/v1/channels",
 }
 
 func normalizeHostProfile(raw string) (string, error) {

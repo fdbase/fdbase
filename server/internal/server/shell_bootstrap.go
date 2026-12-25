@@ -88,7 +88,7 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 			Setup: ShellSetupStatus{
 				Initialized:        true,
 				SetupTokenRequired: strings.TrimSpace(cfg.Config.SetupToken) != "",
-				Mode:               auth.ModeOPC,
+				Mode:               auth.DefaultOrgMode,
 				BaseCurrency:       "USD",
 				DefaultLocale:      "en",
 				DefaultTimezone:    "UTC",
@@ -109,9 +109,11 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 			if strings.TrimSpace(p.Org.ID) != "" {
 				orgID = p.Org.ID
 			}
+			normalizedOrg := p.Org
+			normalizedOrg.Mode = auth.NormalizeMode(normalizedOrg.Mode)
 			resp.Me = &ShellAuthMe{
 				User:               p.User,
-				Org:                p.Org,
+				Org:                normalizedOrg,
 				AuthMethod:         p.AuthMethod,
 				SessionID:          p.SessionID,
 				HasPassword:        p.User.HasPassword,
@@ -130,7 +132,7 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 					resp.Setup.Initialized = st.Initialized
 					resp.Setup.OrgID = st.OrgID
 					resp.Setup.OrgName = st.OrgName
-					resp.Setup.Mode = st.Mode
+					resp.Setup.Mode = auth.NormalizeMode(st.Mode)
 					resp.Setup.BaseCurrency = st.BaseCurrency
 					resp.Setup.DefaultLocale = st.DefaultLocale
 					resp.Setup.DefaultTimezone = st.DefaultTimezone

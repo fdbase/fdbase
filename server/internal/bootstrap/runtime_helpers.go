@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
@@ -573,4 +574,47 @@ func (a *ChannelApprovalAdapter) DecideByShortID(ctx context.Context, shortID, a
 		DecisionNote: updated.DecisionNote,
 		UpdatedCard:  card,
 	}, nil
+}
+
+// activateHeadlessAgentKernel binds Layer 1/2 Agent Execution Kernel tokens and
+// MCP runtime tools (`fdbase_list_runtimes`) onto the Cordis core scope when
+// provided via `st.Services` (or initialized by `InitCoreAgentKernel`).
+func activateHeadlessAgentKernel(coreScope *extruntime.Scope, st *BuiltinBootstrapState) {
+	if coreScope == nil || st == nil {
+		return
+	}
+	runnerReg, _ := GetService(st.Services, CapRunnerRegistry)
+	if runnerReg == nil && st.Container != nil {
+		runnerReg, _ = extruntime.LookupOne(st.Container, CapRunnerRegistry)
+	}
+	agentSvc, _ := GetService(st.Services, CapAgentService)
+	if agentSvc == nil && st.Container != nil {
+		agentSvc, _ = extruntime.LookupOne(st.Container, CapAgentService)
+	}
+	if runnerReg != nil {
+		if st.Container == nil {
+			extruntime.Provide(coreScope, CapRunnerRegistry, runnerReg)
+			extruntime.Provide(coreScope, CapRuntimeLister, drivers.RuntimeLister(runnerReg))
+		} else {
+			if _, ok := extruntime.LookupOne(st.Container, CapRunnerRegistry); !ok {
+				extruntime.Provide(coreScope, CapRunnerRegistry, runnerReg)
+			}
+			if _, ok := extruntime.LookupOne(st.Container, CapRuntimeLister); !ok {
+				extruntime.Provide(coreScope, CapRuntimeLister, drivers.RuntimeLister(runnerReg))
+			}
+		}
+		providers.RegisterMCPRuntimeToolsInScope(coreScope, providers.MCPBuiltinDeps{
+			Auth:           st.AuthSvc,
+			Store:          st.Store,
+			Gateway:        st.GWStore,
+			RunnerRegistry: runnerReg,
+		})
+	}
+	if agentSvc != nil {
+		if st.Container == nil {
+			extruntime.Provide(coreScope, CapAgentService, agentSvc)
+		} else if _, ok := extruntime.LookupOne(st.Container, CapAgentService); !ok {
+			extruntime.Provide(coreScope, CapAgentService, agentSvc)
+		}
+	}
 }

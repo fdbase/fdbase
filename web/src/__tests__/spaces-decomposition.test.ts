@@ -45,7 +45,6 @@ import {
   resolveEffectiveRightPanel,
   resolveMobileDetailTitle,
   resolveRenameTargetPath,
-  selectDefaultProjectForMount,
   storageKeyForSpace,
 } from "../components/spaces/spaces-view-helpers.ts";
 
@@ -99,31 +98,23 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
 
   it("normalizes initial tab, gates right panel by capabilities, and formats mobile detail titles", () => {
     assert.equal(normalizeInitialPanel("git"), "git");
-    assert.equal(normalizeInitialPanel("cloud"), "cloud");
+    assert.equal(normalizeInitialPanel("connectors"), "connectors");
     assert.equal(normalizeInitialPanel("files"), "preview");
+    assert.equal(normalizeInitialPanel("cloud"), null);
     assert.equal(normalizeInitialPanel("other"), null);
     assert.equal(normalizeInitialPanel(null), null);
 
+    assert.equal(resolveEffectiveRightPanel("git", { gitEnabled: false }), "preview");
+    assert.equal(resolveEffectiveRightPanel("git", { gitEnabled: true }), "git");
     assert.equal(
-      resolveEffectiveRightPanel("git", { gitEnabled: false, cloudEnabled: true }),
+      resolveEffectiveRightPanel("connectors", { gitEnabled: false, connectorsEnabled: false }),
       "preview",
     );
     assert.equal(
-      resolveEffectiveRightPanel("git", { gitEnabled: true, cloudEnabled: false }),
-      "git",
+      resolveEffectiveRightPanel("connectors", { gitEnabled: false, connectorsEnabled: true }),
+      "connectors",
     );
-    assert.equal(
-      resolveEffectiveRightPanel("cloud", { gitEnabled: true, cloudEnabled: false }),
-      "preview",
-    );
-    assert.equal(
-      resolveEffectiveRightPanel("cloud", { gitEnabled: false, cloudEnabled: true }),
-      "cloud",
-    );
-    assert.equal(
-      resolveEffectiveRightPanel("preview", { gitEnabled: false, cloudEnabled: false }),
-      "preview",
-    );
+    assert.equal(resolveEffectiveRightPanel("preview", { gitEnabled: false }), "preview");
 
     assert.equal(
       resolveMobileDetailTitle({
@@ -145,12 +136,12 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
     );
     assert.equal(
       resolveMobileDetailTitle({
-        rightPanel: "cloud",
+        rightPanel: "connectors",
         activeFilePath: null,
         activeGitKey: null,
         isZh: false,
       }),
-      "Cloud Drives",
+      "External KB Connectors",
     );
     assert.equal(
       resolveMobileDetailTitle({
@@ -299,21 +290,6 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
       { partIndex: 2, start: 5, end: 10, startPct: 33, donePct: 67 },
       { partIndex: 3, start: 10, end: 12, startPct: 67, donePct: 100 },
     ]);
-
-    const activePick = selectDefaultProjectForMount([
-      { id: "p1", status: "archived" },
-      { id: "p2", status: "active" },
-      { id: "p3", status: "active" },
-    ]);
-    assert.equal(activePick.defaultProjectId, "p2");
-    assert.deepEqual(
-      activePick.usable.map((p) => p.id),
-      ["p2", "p3"],
-    );
-
-    const archivedOnly = selectDefaultProjectForMount([{ id: "p1", status: "archived" }]);
-    assert.equal(archivedOnly.defaultProjectId, "p1");
-    assert.equal(archivedOnly.usable.length, 1);
 
     assert.equal(formatVersionTimelineDetail("Initial import", 2048), "Initial import · 2.0 KB");
     assert.equal(formatVersionTimelineDetail(undefined, 512), "512 B");

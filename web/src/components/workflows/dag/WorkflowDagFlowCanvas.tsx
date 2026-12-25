@@ -33,7 +33,6 @@ import { formatHumanError } from "@/lib/human-error";
 import { pickLocalized, useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type {
-  AgentProfile,
   ChannelItem,
   TableSummary,
   WorkflowCredentialSummary,
@@ -63,7 +62,7 @@ export interface WorkflowDagFlowCanvasProps {
   graph: WorkflowGraph;
   onChangeGraph: (updater: (prev: WorkflowGraph) => WorkflowGraph) => void;
   eventCatalog: WorkflowEventCatalogItem[];
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
   onWebhookRotated?: (workflowId: string, token: string) => void;
@@ -79,7 +78,7 @@ function WorkflowDagFlowInner({
   graph,
   onChangeGraph,
   eventCatalog,
-  agents,
+  agents = [],
   channels,
   tables,
   onWebhookRotated,
@@ -102,14 +101,10 @@ function WorkflowDagFlowInner({
   useEffect(() => {
     if (!spaceSlug) return;
     let active = true;
-    apiWorkflowsStudio
+    void apiWorkflowsStudio
       .listWorkflowNodeCatalog(spaceSlug)
-      .then((items) => {
-        if (active) setRemoteCatalog(items);
-      })
-      .catch(() => {
-        if (active) setRemoteCatalog([]);
-      });
+      .then((items) => active && setRemoteCatalog(items))
+      .catch(() => active && setRemoteCatalog([]));
     return () => {
       active = false;
     };
@@ -118,14 +113,10 @@ function WorkflowDagFlowInner({
   useEffect(() => {
     if (!spaceSlug) return;
     let active = true;
-    apiWorkflowsStudio
+    void apiWorkflowsStudio
       .listWorkflowCredentials(spaceSlug)
-      .then((items) => {
-        if (active) setCredentials(items);
-      })
-      .catch(() => {
-        if (active) setCredentials([]);
-      });
+      .then((items) => active && setCredentials(items))
+      .catch(() => active && setCredentials([]));
     return () => {
       active = false;
     };
@@ -460,12 +451,19 @@ function WorkflowDagFlowInner({
             </div>
           </Panel>
           <Panel position="top-right">
-            <ToneBadge tone="neutral" className="text-xs">
-              {L(
-                `${graph.nodes.length} 节点 · ${graph.edges.length} 连线`,
-                `${graph.nodes.length} nodes · ${graph.edges.length} edges`,
+            <div className="flex items-center gap-1.5">
+              {draft.published_as_tool && (
+                <ToneBadge tone="info" className="text-xs">
+                  {t("workflows.mcp.toolBadge")}
+                </ToneBadge>
               )}
-            </ToneBadge>
+              <ToneBadge tone="neutral" className="text-xs">
+                {L(
+                  `${graph.nodes.length} 节点 · ${graph.edges.length} 连线`,
+                  `${graph.nodes.length} nodes · ${graph.edges.length} edges`,
+                )}
+              </ToneBadge>
+            </div>
           </Panel>
         </ReactFlow>
       </div>
@@ -507,9 +505,6 @@ function WorkflowDagFlowInner({
   );
 }
 
-/**
- * SSR-safe client-only wrapper for the @xyflow/react DAG canvas.
- */
 export function WorkflowDagFlowCanvas(props: WorkflowDagFlowCanvasProps) {
   const { toneLocale } = useI18n();
   const isMounted = useSyncExternalStore(

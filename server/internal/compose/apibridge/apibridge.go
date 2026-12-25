@@ -2,14 +2,13 @@ package apibridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
@@ -293,169 +292,35 @@ func (a *workflowExportAdapter) ListSpaceWorkflowsForExport(ctx context.Context,
 	}
 	out := make([]contracts.WorkflowExportRecord, 0, len(wfs))
 	for _, wf := range wfs {
-		out = append(out, contracts.WorkflowExportRecord{
+		rec := contracts.WorkflowExportRecord{
 			Name:                  wf.Name,
 			Description:           wf.Description,
 			RunAsServicePrincipal: wf.RunAsServicePrincipal,
 			TriggerType:           wf.TriggerType,
 			TriggerConfig:         wf.TriggerConfig,
 			Steps:                 wf.Steps,
+			SchemaVersion:         wf.SchemaVersion,
+			PublishedAsTool:       wf.PublishedAsTool,
 			Enabled:               wf.Enabled,
 			Schedule:              wf.Schedule,
-		})
+		}
+		if wf.Graph != nil && len(wf.Graph.Nodes) > 0 {
+			rec.Graph = wf.Graph
+		}
+		if len(wf.ToolSchema) > 0 {
+			rec.ToolSchema = wf.ToolSchema
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
 
-// --- Projects Bridge ---
-
-type projectsAdapter struct {
-	svc *modprojects.Service
-}
-
-// NewProjects wraps a concrete projects.Service into contracts.ProjectsBridge (returns nil when svc is nil).
-func NewProjects(svc *modprojects.Service) contracts.ProjectsBridge {
-	if svc == nil {
-		return nil
+// ValidateWorkflowGraphJSON validates a raw Workflow v2 DAG JSON document via modworkflows.ValidateWorkflowGraph.
+func (a *workflowExportAdapter) ValidateWorkflowGraphJSON(raw json.RawMessage) error {
+	var g modworkflows.WorkflowGraph
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return fmt.Errorf("invalid workflow v2 graph JSON: %w", err)
 	}
-	return &projectsAdapter{svc: svc}
+	return modworkflows.ValidateWorkflowGraph(modworkflows.NormalizeWorkflowGraph(g))
 }
 
-func (a *projectsAdapter) GetProject(ctx context.Context, projectID string) (*contracts.ProjectBridgeSummary, error) {
-	proj, err := a.svc.GetProject(ctx, projectID)
-	if err != nil {
-		if errors.Is(err, modprojects.ErrNotFound) {
-			return nil, fmt.Errorf("%w: %w", contracts.ErrSynergyNotFound, err)
-		}
-		return nil, err
-	}
-	return &contracts.ProjectBridgeSummary{
-		ID:      proj.ID,
-		OrgID:   proj.OrgID,
-		SpaceID: proj.SpaceID,
-		Name:    proj.Name,
-	}, nil
-}
-
-func (a *projectsAdapter) AddLink(ctx context.Context, in contracts.ProjectBridgeAddLinkInput) (*contracts.ProjectBridgeLinkResult, error) {
-	link, err := a.svc.AddLink(ctx, modprojects.AddLinkInput{
-		ProjectID: in.ProjectID,
-		TargetURI: in.TargetURI,
-		Relation:  in.Relation,
-		Note:      in.Note,
-		AddedBy:   in.AddedBy,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &contracts.ProjectBridgeLinkResult{ID: link.ID}, nil
-}
-
-func (a *projectsAdapter) CanReadProject(ctx context.Context, userID, userRole, spacePerm, projectID string) (bool, error) {
-	return a.svc.CanReadProject(ctx, userID, userRole, spacePerm, projectID)
-}
-
-func (a *projectsAdapter) CanWriteProject(ctx context.Context, userID, userRole, spacePerm, projectID string) (bool, error) {
-	return a.svc.CanWriteProject(ctx, userID, userRole, spacePerm, projectID)
-}
-
-// --- Room Conversation Lookup Bridge ---
-
-type roomConvAdapter struct {
-	svc contracts.ConversationReadStore
-}
-
-// NewRoomConversations wraps a contracts.ConversationReadStore into contracts.RoomConversationLookupBridge.
-func NewRoomConversations(svc contracts.ConversationReadStore) contracts.RoomConversationLookupBridge {
-	if svc == nil {
-		return nil
-	}
-	return &roomConvAdapter{svc: svc}
-}
-
-func (a *roomConvAdapter) GetConversation(ctx context.Context, convID string) (*contracts.RoomConversationSummary, error) {
-	conv, err := a.svc.GetConversation(ctx, convID)
-	if err != nil {
-		return nil, err
-	}
-	return &contracts.RoomConversationSummary{
-		ID:      conv.ID,
-		OrgID:   conv.OrgID,
-		SpaceID: conv.SpaceID,
-	}, nil
-}
-
-func (a *roomConvAdapter) ListMessageSeqs(ctx context.Context, convID string, limit int) ([]int64, error) {
-	msgs, err := a.svc.ListMessages(ctx, convID, 0, limit)
-	if err != nil {
-		return nil, err
-	}
-	seqs := make([]int64, 0, len(msgs))
-	for _, m := range msgs {
-		seqs = append(seqs, m.Seq)
-	}
-	return seqs, nil
-}
-
-// --- Agent Profile Lookup Bridge ---
-
-type agentProfilesAdapter struct {
-	svc *modagentrooms.Service
-}
-
-// NewAgentProfiles wraps a concrete agentrooms.Service into contracts.AgentProfileLookupBridge.
-func NewAgentProfiles(svc *modagentrooms.Service) contracts.AgentProfileLookupBridge {
-	if svc == nil {
-		return nil
-	}
-	return &agentProfilesAdapter{svc: svc}
-}
-
-func (a *agentProfilesAdapter) GetProfile(ctx context.Context, orgID, profileID string) (*contracts.AgentProfileBridgeSnapshot, error) {
-	prof, err := a.svc.GetProfile(ctx, orgID, profileID)
-	if err != nil {
-		if errors.Is(err, modagentrooms.ErrNotFound) {
-			return nil, fmt.Errorf("%w: %w", contracts.ErrSynergyNotFound, err)
-		}
-		return nil, err
-	}
-	return &contracts.AgentProfileBridgeSnapshot{
-		ID:             prof.ID,
-		OrgID:          prof.OrgID,
-		SpaceID:        prof.SpaceID,
-		Slug:           prof.Slug,
-		Name:           prof.Name,
-		Kind:           prof.Kind,
-		Engine:         prof.Engine,
-		ModelAlias:     prof.ModelAlias,
-		BillingMode:    prof.BillingMode,
-		AvatarRef:      prof.AvatarRef,
-		PersonaMD:      prof.PersonaMD,
-		TargetNodeSlug: modagentrooms.ExtractTargetNodeSlug(prof.NodeSelector),
-		ToolScope:      prof.ToolScope,
-		DefaultPolicy:  prof.DefaultPolicy,
-		NodeSelector:   prof.NodeSelector,
-	}, nil
-}
-
-func (a *agentProfilesAdapter) ValidateProfileForSpace(prof contracts.AgentProfileBridgeSnapshot, spacePolicy string) error {
-	err := modagentrooms.ValidateProfileForSpace(modagentrooms.AgentProfile{
-		ID:           prof.ID,
-		OrgID:        prof.OrgID,
-		SpaceID:      prof.SpaceID,
-		Slug:         prof.Slug,
-		Name:         prof.Name,
-		Kind:         prof.Kind,
-		Engine:       prof.Engine,
-		ModelAlias:   prof.ModelAlias,
-		BillingMode:  prof.BillingMode,
-		NodeSelector: prof.NodeSelector,
-	}, spacePolicy)
-	if err != nil {
-		if errors.Is(err, modagentrooms.ErrExternalAgentBlocked) {
-			return fmt.Errorf("%w: %w", contracts.ErrSynergyForbidden, err)
-		}
-		return fmt.Errorf("%w: %w", contracts.ErrSynergyInvalid, err)
-	}
-	return nil
-}

@@ -428,8 +428,8 @@ func TestLoadUpdateAndOfflineSettings(t *testing.T) {
 func TestLoadProfileAndPatchFile(t *testing.T) {
 	clearConfigEnv(t)
 	cfg := Load()
-	if cfg.Profile != ProfileEnterprise {
-		t.Fatalf("default profile = %q, want %q", cfg.Profile, ProfileEnterprise)
+	if cfg.Profile != ProfileFDE {
+		t.Fatalf("default profile = %q, want %q", cfg.Profile, ProfileFDE)
 	}
 	if cfg.PatchFile != "" {
 		t.Fatalf("default PatchFile = %q, want empty", cfg.PatchFile)
@@ -460,9 +460,14 @@ func TestLoadProfileAndPatchFile(t *testing.T) {
 		t.Fatalf("profile = %q, want %q", got, ProfileWorkspace)
 	}
 
-	t.Setenv("FDBASE_PROFILE", "unknown-profile")
+	t.Setenv("FDBASE_PROFILE", "enterprise")
 	if got := Load().Profile; got != ProfileEnterprise {
-		t.Fatalf("unknown profile fallback = %q, want %q", got, ProfileEnterprise)
+		t.Fatalf("profile = %q, want %q", got, ProfileEnterprise)
+	}
+
+	t.Setenv("FDBASE_PROFILE", "unknown-profile")
+	if got := Load().Profile; got != ProfileFDE {
+		t.Fatalf("unknown profile fallback = %q, want %q", got, ProfileFDE)
 	}
 }
 
@@ -510,6 +515,32 @@ func TestPluginLocalExecEnabledAndPluginsDir(t *testing.T) {
 	}
 	if !StandardDataDirGroupShared("runtime/plugins") {
 		t.Fatalf("expected runtime/plugins to be group-shared with AgentGID")
+	}
+}
+
+func TestPluginSupervisorSocketPrecedenceAndFallback(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "")
+	t.Setenv("FDBASE_PLUGIN_SUPERVISOR_SOCKET", "")
+
+	cfgEmpty := Load()
+	if cfgEmpty.PluginSupervisorSocket != "" || cfgEmpty.EffectivePluginSupervisorSocket() != "" {
+		t.Fatalf("expected empty plugin supervisor socket by default, got %q / %q", cfgEmpty.PluginSupervisorSocket, cfgEmpty.EffectivePluginSupervisorSocket())
+	}
+
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "/data/runtime/supervisor/agent-supervisor.sock")
+	cfgFallback := Load()
+	if got := cfgFallback.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/agent-supervisor.sock" {
+		t.Fatalf("EffectivePluginSupervisorSocket fallback = %q, want agent socket", got)
+	}
+
+	t.Setenv("FDBASE_PLUGIN_SUPERVISOR_SOCKET", "/data/runtime/supervisor/plugin-supervisor.sock")
+	cfgDedicated := Load()
+	if cfgDedicated.PluginSupervisorSocket != "/data/runtime/supervisor/plugin-supervisor.sock" {
+		t.Fatalf("PluginSupervisorSocket = %q, want dedicated plugin socket", cfgDedicated.PluginSupervisorSocket)
+	}
+	if got := cfgDedicated.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/plugin-supervisor.sock" {
+		t.Fatalf("EffectivePluginSupervisorSocket dedicated = %q, want dedicated plugin socket", got)
 	}
 }
 

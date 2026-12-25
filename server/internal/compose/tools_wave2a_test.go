@@ -6,9 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -18,7 +17,7 @@ type phantomProvider struct {
 }
 
 func (p phantomProvider) Name() string { return p.name }
-func (p phantomProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
+func (p phantomProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	return nil
 }
 func (p phantomProvider) Handles(toolName string) bool { return toolName == p.handles }
@@ -88,7 +87,7 @@ func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testi
 	reg.RegisterInScope(modScope, pV2)
 
 	// ListTools must contain mod_x_op and kb_search with zero duplicates.
-	defs := reg.ListTools(ctx, conversations.RunRequest{})
+	defs := reg.ListTools(ctx, contracts.RunRequest{})
 	counts := map[string]int{}
 	for _, d := range defs {
 		counts[d.Name]++

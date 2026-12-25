@@ -5,92 +5,12 @@ import (
 	"testing"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 )
 
 var (
-	benchToolsSink  []contracts.ToolDef
-	benchSlugsSink  []string
 	benchSkillsSink []contracts.SkillPrompt
 	benchPackMDSink string
 )
-
-func BenchmarkFilterRoomTools(b *testing.B) {
-	defs := []contracts.ToolDef{
-		{Name: "kb_search"},
-		{Name: "kb_read_file"},
-		{Name: "kb_list_files"},
-		{Name: "table_query"},
-		{Name: "table_upsert_record"},
-		{Name: "table_list"},
-		{Name: "conversation_history"},
-		{Name: "approval_create"},
-		{Name: "approval_list"},
-		{Name: "resource_resolve"},
-		{Name: "git_read_file"},
-		{Name: "git_search"},
-		{Name: "meeting_list"},
-		{Name: "meeting_summary"},
-		{Name: "project_context_pack"},
-		{Name: "project_memory_write"},
-		{Name: "collab_read_doc"},
-		{Name: "workflow_trigger"},
-		{Name: "workflow_list"},
-		{Name: "mcp_slack_post"},
-		{Name: "mcp_github_issue"},
-		{Name: "mcp_jira_search"},
-		{Name: "mcp_notion_query"},
-		{Name: "mcp_linear_issue"},
-	}
-
-	b.Run("NilPolicy", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			benchToolsSink = filterRoomTools(defs, nil)
-		}
-	})
-
-	policy := &conversations.AgentPolicy{
-		AllowedTools: []string{
-			"kb_search", "kb_read_file", "table_query", "meeting_summary",
-			"project_context_pack", "workflow_trigger", "mcp_github_issue",
-		},
-		DeniedTools: []string{"mcp_github_issue", "approval_create"},
-	}
-	b.Run("WithPolicy", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			benchToolsSink = filterRoomTools(defs, policy)
-		}
-	})
-}
-
-func BenchmarkExtractMentionSlugs(b *testing.B) {
-	msg := `主持人拆解本轮议题：
-1. 请 @architect-lead 评估 Layer 3 插件隔离边界与 schema 迁移成本；
-2. 请 @Security_Reviewer 和 @perf-engineer 复核并发锁与热路径分配；
-3. 请 @architect-lead 补充与 @product_pm 的交付排期对齐，并同步 @qa-bot 跑回归；
-注意普通文本和孤立 @ 符号以及中文语境下的@data_analyst分析。`
-
-	b.Run("WithMentions", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			benchSlugsSink = extractMentionSlugs(msg)
-		}
-	})
-
-	plain := "这是一段不包含任何智能体提及的普通中文和 English 会议纪要文本，用于测试无提及快路径。"
-	b.Run("NoMentions", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			benchSlugsSink = extractMentionSlugs(plain)
-		}
-	})
-}
 
 func BenchmarkResolveProgressiveSkills(b *testing.B) {
 	skills := make([]contracts.SkillEntry, 0, 40)
@@ -105,7 +25,7 @@ func BenchmarkResolveProgressiveSkills(b *testing.B) {
 			),
 		})
 	}
-	policy := &conversations.AgentPolicy{
+	policy := &contracts.AgentPolicy{
 		SkillSlugs: []string{"skill-domain-02", "skill-domain-17"},
 	}
 	prompt := "请帮我执行 /skill-domain-10 并结合 业务场景25 输出本周季度复盘报告与行动项。"

@@ -17,7 +17,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	modcollab "github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -123,13 +122,9 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 	if err := tables.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 
 	collabSvc := modcollab.NewService(tk.Pool, tk.EventBus)
 	tablesStore := tables.NewStore(tk.Pool)
-	convSvc := conversations.NewService(conversations.NewPGStore(tk.Pool), nil, nil, nil)
 
 	// Private project URI gate: any URI containing "secret-proj" is denied to non-owners.
 	h.Auth = tk.Auth
@@ -149,8 +144,8 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 				return tws.Table.Name
 			}
 		case "conversation":
-			if cv, cErr := convSvc.GetConversation(rCtx, parsed.ResourceID); cErr == nil {
-				return cv.Title
+			if parsed.ResourceID == "conv-arch-review" {
+				return "Architecture Review Thread"
 			}
 		case "project":
 			return "Project-" + parsed.ResourceID
@@ -182,20 +177,11 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTable: %v", err)
 	}
-	conv, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID:   tk.Org.ID,
-		SpaceID: sp1.ID,
-		OwnerID: tk.Owner.User.ID,
-		Title:   "Architecture Review Thread",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation: %v", err)
-	}
 	apv, err := tk.Approvals.Create(ctx, approvals.CreateInput{
-		OrgID:       tk.Org.ID,
-		SpaceID:     sp1.ID,
-		Kind:        "file_delete",
-		RequestedBy: tk.Owner.User.ID,
+		OrgID:          tk.Org.ID,
+		SpaceID:        sp1.ID,
+		Kind:           "file_delete",
+		RequestedBy:    tk.Owner.User.ID,
 		ContextSummary: json.RawMessage(`{"title":"Approve Q4 Spec Release"}`),
 	})
 	if err != nil {
@@ -204,7 +190,7 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 
 	fileURI := "fdb://" + sp1.Slug + "/vfs/file/docs/design.md"
 	tableURI := "fdb://" + sp1.Slug + "/base/table/" + tbl.Table.ID
-	convURI := "fdb://" + sp1.Slug + "/chat/conversation/" + conv.ID
+	convURI := "fdb://" + sp1.Slug + "/chat/conversation/conv-arch-review"
 	apvURI := "fdb://" + sp1.Slug + "/core/approval/" + apv.ID
 	projURI := "fdb://" + sp1.Slug + "/ext:projects/project/p42"
 	secretURI := "fdb://" + sp1.Slug + "/vfs/file/secret-proj/hidden.md"

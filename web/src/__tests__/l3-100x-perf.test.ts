@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
-import { api } from "../api.ts";
-import {
-  CANONICAL_PACK_SECTIONS,
-  buildOrderedPackSections,
-  listSpaceFilesRecursive,
-  normalizeProjectTargetUri,
-  slugifyNameClient,
-} from "../components/projects/project-utils.ts";
 import {
   buildClearRangePlan,
   buildInitialRowPayload,
@@ -17,13 +9,7 @@ import {
   buildPasteMatrixPlan,
   computeDiffStats,
 } from "../components/tables/table-diff-utils.ts";
-import type { ContextPackResponse, TableField, TableRecord } from "../types.ts";
-
-const originalListSpaceFiles = api.listSpaceFiles;
-
-afterEach(() => {
-  api.listSpaceFiles = originalListSpaceFiles;
-});
+import type { TableField, TableRecord } from "../types.ts";
 
 function buildLargeWorkspaceFixture(rowCount: number, colCount: number) {
   const fields: TableField[] = [];
@@ -346,78 +332,10 @@ describe("Layer 3 Web 100x hot-path parity & edge cases", () => {
     assert.equal(live[1]?.anomalyLevel, "critical");
     assert.equal(live[2]?.anomalyLevel, "critical");
   });
-
-  it("preserves exact parity in project-utils (buildOrderedPackSections, slugify, normalizeProjectTargetUri, batched listSpaceFilesRecursive)", async () => {
-    // Duplicate canonical section keeps last occurrence; extras keep relative order
-    const pack: ContextPackResponse = {
-      manifest: {
-        project_id: "p1",
-        space_slug: "sales",
-        budget_tokens: 1000,
-        used_tokens: 500,
-        generated_at: "2026-01-01T00:00:00Z",
-      },
-      sections: [
-        { name: "extra_a", items: [], used_tokens: 10, budget_tokens: 20 },
-        { name: "decisions", items: [], used_tokens: 1, budget_tokens: 10 },
-        { name: "decisions", items: [], used_tokens: 99, budget_tokens: 200 },
-        { name: "extra_b", items: [], used_tokens: 20, budget_tokens: 30 },
-      ],
-    } as unknown as ContextPackResponse;
-    const ordered = buildOrderedPackSections(pack);
-    assert.equal(ordered.length, CANONICAL_PACK_SECTIONS.length + 2);
-    assert.equal(ordered[1]?.name, "decisions");
-    assert.equal(ordered[1]?.used_tokens, 99);
-    assert.equal(ordered[ordered.length - 2]?.name, "extra_a");
-    assert.equal(ordered[ordered.length - 1]?.name, "extra_b");
-
-    assert.equal(slugifyNameClient("  Q4__EU / Plan.2026! --- "), "q4-eu-plan-2026");
-    assert.equal(slugifyNameClient("中文标题 only"), "only");
-    assert.equal(
-      normalizeProjectTargetUri("HTTPS://Example.COM/Spec", "sales"),
-      "HTTPS://Example.COM/Spec",
-    );
-    assert.equal(normalizeProjectTargetUri("https://user:pass@example.com/a", "sales"), null);
-    assert.equal(
-      normalizeProjectTargetUri("FDB://sales/file/docs/spec.md#p=2", "eng"),
-      "fdb://sales/vfs/file/docs/spec.md#p=2",
-    );
-
-    // Concurrent batched BFS preserves deterministic file order and respects maxDirs/maxDepth
-    const tree: Record<string, Array<{ rel_path: string; name: string; is_dir: boolean }>> = {
-      "": [
-        { rel_path: "a", name: "a", is_dir: true },
-        { rel_path: "b", name: "b", is_dir: true },
-        { rel_path: "root.md", name: "root.md", is_dir: false },
-      ],
-      a: [
-        { rel_path: "a/1.md", name: "1.md", is_dir: false },
-        { rel_path: "a/sub", name: "sub", is_dir: true },
-      ],
-      b: [{ rel_path: "b/2.md", name: "2.md", is_dir: false }],
-      "a/sub": [{ rel_path: "a/sub/3.md", name: "3.md", is_dir: false }],
-    };
-    let inFlight = 0;
-    let peakConcurrency = 0;
-    api.listSpaceFiles = (async (_slug: string, dir = "") => {
-      inFlight += 1;
-      if (inFlight > peakConcurrency) peakConcurrency = inFlight;
-      await new Promise((r) => setTimeout(r, 5));
-      inFlight -= 1;
-      return { items: tree[dir] ?? [] };
-    }) as typeof api.listSpaceFiles;
-
-    const files = await listSpaceFilesRecursive("sales");
-    assert.ok(peakConcurrency >= 2, `expected concurrent BFS batching, peak=${peakConcurrency}`);
-    assert.deepEqual(
-      files.map((f) => f.rel_path),
-      ["root.md", "a/1.md", "b/2.md", "a/sub/3.md"],
-    );
-  });
 });
 
-describe("Layer 3 Web 100x deterministic performance benchmarks (5,000 rows x 500 cols & 1,500 sources)", () => {
-  it("completes 5,000-row x 500-column diff normalization, live source scan, paste matrix, clear range, and 1,500-section pack ordering in milliseconds", () => {
+describe("Layer 3 Web 100x deterministic performance benchmarks (5,000 rows x 500 cols)", () => {
+  it("completes 5,000-row x 500-column diff normalization, live source scan, paste matrix, and clear range in milliseconds", () => {
     const ROWS = 5000;
     const COLS = 500;
     const { fields, fieldMap, records, recordVersions } = buildLargeWorkspaceFixture(ROWS, COLS);
@@ -502,37 +420,5 @@ describe("Layer 3 Web 100x deterministic performance benchmarks (5,000 rows x 50
     assert.equal(clearPlan.valuesList.length, ROWS);
     assert.equal(clearPlan.clearedCells, ROWS * 19);
     assert.ok(clearMs < 80, `5,000-row clear range took ${clearMs.toFixed(1)}ms (budget < 80ms)`);
-
-    // 1,500-section Context Pack ordering x 200 iterations
-    const largePack = {
-      manifest: {
-        project_id: "p-perf",
-        space_slug: "sales",
-        budget_tokens: 100000,
-        used_tokens: 50000,
-        generated_at: "2026-01-01T00:00:00Z",
-      },
-      sections: [
-        ...Array.from({ length: 1500 }, (_, i) => ({
-          name: `extra_source_${i}`,
-          items: [],
-          used_tokens: 10,
-          budget_tokens: 20,
-        })),
-        { name: "brief", items: [], used_tokens: 100, budget_tokens: 200 },
-        { name: "decisions", items: [], used_tokens: 100, budget_tokens: 200 },
-      ],
-    } as unknown as ContextPackResponse;
-    const tPack0 = performance.now();
-    let totalOrdered = 0;
-    for (let i = 0; i < 200; i += 1) {
-      totalOrdered += buildOrderedPackSections(largePack).length;
-    }
-    const packMs = performance.now() - tPack0;
-    assert.equal(totalOrdered, 200 * (1500 + CANONICAL_PACK_SECTIONS.length));
-    assert.ok(
-      packMs < 100,
-      `200x 1,500-section buildOrderedPackSections took ${packMs.toFixed(1)}ms (budget < 100ms)`,
-    );
   });
 });

@@ -946,6 +946,79 @@ func (s *Service) HasSpaceSchemas(ctx context.Context, spaceID string) (bool, er
 	return exists, err
 }
 
+// claimPreApprovedExecutionRow atomically enforces single-use replay protection on an upstream
+// L1 pre-approved approval_id before executing any Ontology Action effects.
+func (s *Service) claimPreApprovedExecutionRow(
+	ctx context.Context,
+	execID, orgID, spaceID, namespace, actionType string,
+	principal extsdk.Principal,
+	params map[string]any,
+	stagingDiff, snapshotBefore []StagingDiffItem,
+	preApprovedID string,
+) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("ontology: begin pre-approval claim tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "fdbase_ont_preapv:"+preApprovedID); err != nil {
+		return fmt.Errorf("ontology: lock pre-approval %s: %w", preApprovedID, err)
+	}
+
+	var exists int
+	err = tx.QueryRow(ctx, `
+		SELECT 1
+		FROM ontology_action_executions
+		WHERE approval_id = $1
+		  AND status IN ('executing', 'succeeded')
+		LIMIT 1
+	`, preApprovedID).Scan(&exists)
+	if err == nil {
+		return fmt.Errorf("%w: pre-approved approval_id %s has already been consumed", ErrConflict, preApprovedID)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("ontology: check pre-approval replay %s: %w", preApprovedID, err)
+	}
+
+	pJSON, _ := json.Marshal(principal)
+	paramsJSON, _ := json.Marshal(params)
+	if stagingDiff == nil {
+		stagingDiff = []StagingDiffItem{}
+	}
+	if snapshotBefore == nil {
+		snapshotBefore = []StagingDiffItem{}
+	}
+	stagingJSON, _ := json.Marshal(stagingDiff)
+	snapJSON, _ := json.Marshal(snapshotBefore)
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO ontology_action_executions (
+			id, org_id, space_id, namespace, action_type, status,
+			actor_id, actor_role, principal_json, parameters_json,
+			staging_diff_json, snapshot_before_json, effects_result_json,
+			approval_id, error_message, completed_at
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
+			$7, $8, $9::jsonb, $10::jsonb,
+			$11::jsonb, $12::jsonb, '[]'::jsonb,
+			$13, '', NULL
+		)
+	`, execID, orgID, spaceID, namespace, actionType, ActionStatusExecuting,
+		principal.UserID, principal.Role, string(pJSON), string(paramsJSON),
+		string(stagingJSON), string(snapJSON), preApprovedID); err != nil {
+		return fmt.Errorf("ontology: insert pre-approved execution row: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("ontology: commit pre-approval claim tx: %w", err)
+	}
+	return nil
+}
+
 // --- Internal Helpers ---
 
 func hydrateOntologyRecord(rec OntologyRecord, baseRaw, overlayRaw, effRaw []byte, createdBy string) (*OntologyRecord, error) {

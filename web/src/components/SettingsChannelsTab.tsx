@@ -17,7 +17,6 @@ import { useI18n } from "@/lib/i18n";
 import type {
   ChannelDriver,
   ChannelItem,
-  ChannelKind,
   ChannelRiskLevel,
   ChannelTestResult,
   ChannelTransport,
@@ -33,7 +32,6 @@ import { ChannelCatalogDialog } from "./settings/channels/ChannelCatalogDialog";
 import { ChannelEditorDialog } from "./settings/channels/ChannelEditorDialog";
 import { ChannelListCard } from "./settings/channels/ChannelListCard";
 import {
-  type BuiltinPreset,
   collectChannelCredentials,
   findOfficialPluginPreset,
   getPluginUrls,
@@ -60,36 +58,20 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   const loading = loadedTick !== effectiveRefreshTick;
   const [error, setError] = useState<string | null>(null);
 
-  // Add / Edit channel dialog state
+  // Add / Edit channel dialog state (external channel-* plugin control plane)
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<ChannelItem | null>(null);
   const [activePluginPreset, setActivePluginPreset] = useState<OfficialPluginPreset | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [formKind, setFormKind] = useState<ChannelKind>("official_builtin");
-  const [formDriver, setFormDriver] = useState<ChannelDriver>("feishu_larkws");
-  const [formTransport, setFormTransport] = useState<ChannelTransport>("builtin");
+  const [formDriver, setFormDriver] = useState<ChannelDriver>("plugin");
+  const [formTransport, setFormTransport] = useState<ChannelTransport>("reverse_ws");
   const [formRiskLevel, setFormRiskLevel] = useState<ChannelRiskLevel>("official_api");
   const [formRiskAck, setFormRiskAck] = useState(false);
   const [formName, setFormName] = useState("");
   const [formSlug, setFormSlug] = useState("");
   const [formEndpointUrl, setFormEndpointUrl] = useState("");
   const [formWebhookSecret, setFormWebhookSecret] = useState("");
-
-  // Builtin driver fields (aligned with server/internal/core/channels/drivers_builtin.go)
-  const [formAppId, setFormAppId] = useState("");
-  const [formAppSecret, setFormAppSecret] = useState("");
-  const [formCorpId, setFormCorpId] = useState("");
-  const [formAgentId, setFormAgentId] = useState("");
-  const [formWecomSecret, setFormWecomSecret] = useState("");
-  const [formEmailPreset, setFormEmailPreset] = useState("generic");
-  const [formEmailUser, setFormEmailUser] = useState("");
-  const [formEmailPass, setFormEmailPass] = useState("");
-  const [formImapHost, setFormImapHost] = useState("");
-  const [formSmtpHost, setFormSmtpHost] = useState("");
-  const [formOauthClientId, setFormOauthClientId] = useState("");
-  const [formOauthClientSecret, setFormOauthClientSecret] = useState("");
-  const [formOauthRefreshToken, setFormOauthRefreshToken] = useState("");
 
   // Official plugin schema field values & server-backed configSchema catalog
   const [pluginFields, setPluginFields] = useState<SchemaFormValues>({});
@@ -143,33 +125,12 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     };
   }, [effectiveRefreshTick]);
 
-  const driverOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "feishu_larkws", label: t("ops.settings.channels.driver.feishu_larkws") },
-      { value: "wecom_openws", label: t("ops.settings.channels.driver.wecom_openws") },
-      { value: "email_imap_smtp", label: t("ops.settings.channels.driver.email_imap_smtp") },
-      { value: "email_oauth2", label: t("ops.settings.channels.driver.email_oauth2") },
-      { value: "plugin", label: t("ops.settings.channels.driver.plugin") },
-    ],
-    [t],
-  );
-
   const transportOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "builtin", label: t("ops.settings.channels.transport.builtin") },
       { value: "reverse_ws", label: t("ops.settings.channels.transport.reverse_ws") },
       { value: "webhook", label: t("ops.settings.channels.transport.webhook") },
     ],
     [t],
-  );
-
-  const emailPresetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "generic", label: "IMAP / SMTP" },
-      { value: "gmail", label: "Gmail (XOAUTH2)" },
-      { value: "microsoft365", label: "Microsoft 365 (XOAUTH2)" },
-    ],
-    [],
   );
 
   const riskOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -235,39 +196,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   function resetAllCredentialFields() {
     setFormEndpointUrl("");
     setFormWebhookSecret("");
-    setFormAppId("");
-    setFormAppSecret("");
-    setFormCorpId("");
-    setFormAgentId("");
-    setFormWecomSecret("");
-    setFormEmailPreset("generic");
-    setFormEmailUser("");
-    setFormEmailPass("");
-    setFormImapHost("");
-    setFormSmtpHost("");
-    setFormOauthClientId("");
-    setFormOauthClientSecret("");
-    setFormOauthRefreshToken("");
     setPluginFields({});
-  }
-
-  function openBuiltinDialog(preset: BuiltinPreset) {
-    resetAllCredentialFields();
-    setEditingChannel(null);
-    setActivePluginPreset(null);
-    setFormError(null);
-    setFormKind("official_builtin");
-    setFormDriver(preset.driver);
-    setFormTransport("builtin");
-    setFormRiskLevel("official_api");
-    setFormRiskAck(false);
-    setFormName(t(preset.titleKey));
-    setFormSlug(nextAvailableSlug(preset.slug, channels));
-    if (preset.driver === "email_imap_smtp") {
-      setFormImapHost("imap.exmail.qq.com");
-      setFormSmtpHost("smtp.exmail.qq.com");
-    }
-    setDialogOpen(true);
   }
 
   const activePluginSchema = useMemo<ExtensionConfigSchema | null>(
@@ -280,7 +209,6 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     setEditingChannel(null);
     setActivePluginPreset(preset);
     setFormError(null);
-    setFormKind("official_plugin");
     setFormDriver("plugin");
     setFormTransport("reverse_ws");
     setFormRiskLevel("official_api");
@@ -300,7 +228,6 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     setEditingChannel(null);
     setActivePluginPreset(null);
     setFormError(null);
-    setFormKind("external_plugin");
     setFormDriver("plugin");
     setFormTransport("reverse_ws");
     setFormRiskLevel("official_api");
@@ -313,11 +240,10 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   function openEditDialog(ch: ChannelItem) {
     resetAllCredentialFields();
     setEditingChannel(ch);
-    setActivePluginPreset(ch.driver === "plugin" ? findOfficialPluginPreset(ch) : null);
+    setActivePluginPreset(findOfficialPluginPreset(ch));
     setFormError(null);
-    setFormKind(ch.kind);
     setFormDriver(ch.driver);
-    setFormTransport(ch.transport);
+    setFormTransport(ch.transport === "builtin" ? "reverse_ws" : ch.transport);
     setFormRiskLevel(ch.risk_level);
     setFormRiskAck(Boolean(ch.risk_ack_at));
     setFormName(ch.name || ch.slug);
@@ -338,29 +264,10 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       return;
     }
 
-    const pluginStringValues =
-      formDriver === "plugin" && activePluginSchema
-        ? collectSchemaStringValues(activePluginSchema, pluginFields)
-        : undefined;
-    const credentials = collectChannelCredentials(
-      {
-        driver: formDriver,
-        appId: formAppId,
-        appSecret: formAppSecret,
-        corpId: formCorpId,
-        agentId: formAgentId,
-        wecomSecret: formWecomSecret,
-        emailPreset: formEmailPreset,
-        emailUser: formEmailUser,
-        emailPass: formEmailPass,
-        imapHost: formImapHost,
-        smtpHost: formSmtpHost,
-        oauthClientId: formOauthClientId,
-        oauthClientSecret: formOauthClientSecret,
-        oauthRefreshToken: formOauthRefreshToken,
-      },
-      pluginStringValues,
-    );
+    const pluginStringValues = activePluginSchema
+      ? collectSchemaStringValues(activePluginSchema, pluginFields)
+      : undefined;
+    const credentials = collectChannelCredentials(pluginStringValues);
     const manifestJson = activePluginPreset
       ? {
           plugin_id: activePluginPreset.id,
@@ -375,7 +282,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       if (editingChannel) {
         await api.updateChannel(editingChannel.id, {
           name,
-          ...(formDriver === "plugin" ? { plugin_endpoint_url: formEndpointUrl.trim() } : {}),
+          plugin_endpoint_url: formEndpointUrl.trim(),
           ...(manifestJson ? { manifest_json: manifestJson } : {}),
           ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
           ...(formWebhookSecret.trim() ? { webhook_secret: formWebhookSecret.trim() } : {}),
@@ -386,11 +293,11 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         toneToast.success(t("ops.settings.channels.updatedToast", { name }));
         await loadChannels();
       } else {
-        const kind = resolveChannelKindForCreate(formDriver, formRiskLevel);
+        const kind = resolveChannelKindForCreate("plugin", formRiskLevel);
         await api.createChannel({
           kind,
-          driver: formDriver,
-          transport: formDriver === "plugin" ? formTransport : "builtin",
+          driver: "plugin",
+          transport: formTransport === "builtin" ? "reverse_ws" : formTransport,
           slug,
           name,
           ...(formEndpointUrl.trim() ? { plugin_endpoint_url: formEndpointUrl.trim() } : {}),
@@ -520,21 +427,19 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         <ToneAccordion type="multiple" items={protocolAccordionItems} />
       </ToneSettingsSection>
 
-      {/* Channel Presets Directory Dialog */}
+      {/* Channel Plugin Directory Dialog */}
       <ChannelCatalogDialog
         open={catalogDialogOpen}
         onClose={() => setCatalogDialogOpen(false)}
-        onSelectBuiltin={openBuiltinDialog}
         onSelectOfficialPlugin={openOfficialPluginDialog}
       />
 
-      {/* Add / Edit Channel Dialog */}
+      {/* Add / Edit External Channel Plugin Dialog */}
       <ChannelEditorDialog
         open={dialogOpen}
         isEditing={editingChannel !== null}
         saving={saving}
         formError={formError}
-        formKind={formKind}
         formDriver={formDriver}
         formTransport={formTransport}
         formRiskLevel={formRiskLevel}
@@ -543,25 +448,10 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         formSlug={formSlug}
         formEndpointUrl={formEndpointUrl}
         formWebhookSecret={formWebhookSecret}
-        formAppId={formAppId}
-        formAppSecret={formAppSecret}
-        formCorpId={formCorpId}
-        formAgentId={formAgentId}
-        formWecomSecret={formWecomSecret}
-        formEmailPreset={formEmailPreset}
-        formEmailUser={formEmailUser}
-        formEmailPass={formEmailPass}
-        formImapHost={formImapHost}
-        formSmtpHost={formSmtpHost}
-        formOauthClientId={formOauthClientId}
-        formOauthClientSecret={formOauthClientSecret}
-        formOauthRefreshToken={formOauthRefreshToken}
         activePluginPreset={activePluginPreset}
         activePluginSchema={activePluginSchema}
         pluginFields={pluginFields}
-        driverOptions={driverOptions}
         transportOptions={transportOptions}
-        emailPresetOptions={emailPresetOptions}
         riskOptions={riskOptions}
         onClose={() => setDialogOpen(false)}
         onDismissError={() => setFormError(null)}
@@ -572,19 +462,6 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         onChangeSlug={(v) => {
           setFormSlug(v);
           if (formError) setFormError(null);
-        }}
-        onChangeDriver={(next) => {
-          setFormDriver(next);
-          setActivePluginPreset(null);
-          if (next === "plugin") {
-            setFormTransport("reverse_ws");
-            setFormKind("external_plugin");
-          } else {
-            setFormTransport("builtin");
-            setFormKind("official_builtin");
-            setFormRiskLevel("official_api");
-            setFormRiskAck(false);
-          }
         }}
         onChangeTransport={setFormTransport}
         onChangeRiskLevel={(next) => {
@@ -597,25 +474,6 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         }}
         onChangeEndpointUrl={setFormEndpointUrl}
         onChangeWebhookSecret={setFormWebhookSecret}
-        onChangeAppId={setFormAppId}
-        onChangeAppSecret={setFormAppSecret}
-        onChangeCorpId={setFormCorpId}
-        onChangeAgentId={setFormAgentId}
-        onChangeWecomSecret={setFormWecomSecret}
-        onChangeEmailPreset={(val, hosts) => {
-          setFormEmailPreset(val);
-          if (hosts) {
-            setFormImapHost(hosts.imapHost);
-            setFormSmtpHost(hosts.smtpHost);
-          }
-        }}
-        onChangeEmailUser={setFormEmailUser}
-        onChangeEmailPass={setFormEmailPass}
-        onChangeImapHost={setFormImapHost}
-        onChangeSmtpHost={setFormSmtpHost}
-        onChangeOauthClientId={setFormOauthClientId}
-        onChangeOauthClientSecret={setFormOauthClientSecret}
-        onChangeOauthRefreshToken={setFormOauthRefreshToken}
         onChangePluginField={(k, v) =>
           setPluginFields((prev) => ({
             ...prev,

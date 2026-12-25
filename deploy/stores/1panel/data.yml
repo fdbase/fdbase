@@ -5,7 +5,7 @@ tags:
   - Tool
   - Productivity
 title: FDBase
-description: 100% Apache-2.0 开源企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工
+description: 开源私有 AI 工作台（FDBase Open Source License，个人与单企业私有化永久免费）：空间网盘 × AI 多维表格 × 满血原生 AI 员工
 additionalProperties:
   key: fdbase
   name: FDBase
@@ -13,8 +13,8 @@ additionalProperties:
     - AI
     - Tool
     - Productivity
-  shortDescZh: 开源企业级私有 AI 工作台（空间网盘 × AI 多维表格 × 原生 AI 员工）
-  shortDescEn: 100% Apache-2.0 open-source AI workspace (File Vault × AI Base × Full-Power Agent)
+  shortDescZh: 开源私有 AI 工作台（个人与单企业私有化永久免费：空间网盘 × AI 多维表格 × 原生 AI 员工）
+  shortDescEn: "Open-source AI workspace (FDBase Open Source License — free for personal & single-org self-hosting): File Vault × AI Base × Full-Power Agent"
   type: website
   crossVersionUpdate: true
   limit: 0
@@ -106,5 +106,19 @@ additionalProperties:
       envKey: FDBASE_UPDATE_CHANNEL
       labelEn: Update Channel (stable/beta/lts)
       labelZh: 版本更新通道（stable/beta/lts）
+      required: false
+      type: text
+    - default: ""
+      edit: true
+      envKey: FDBASE_VERSION
+      labelEn: Image Tag Override (optional, defaults to latest synced release)
+      labelZh: 镜像版本标签覆盖（可选，留空跟随当前同步发版）
+      required: false
+      type: text
+    - default: s3
+      edit: true
+      envKey: FDBASE_STORAGE_BACKEND
+      labelEn: Storage Backend (s3 for RustFS/S3, or local for lightweight single-node)
+      labelZh: 存储后端（s3 使用 RustFS/S3，或 local 轻量化单机盘）
       required: false
       type: text

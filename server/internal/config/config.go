@@ -144,12 +144,13 @@ func normalizeUpdateChannel(raw string) string {
 }
 
 // NormalizeProfile validates and normalizes FDBASE_PROFILE against extsdk.NormalizeProfileName SSOT.
-// Defaults to enterprise for full backwards compatibility.
+// Defaults to fde (Stage 3A DECISIONS #29) while remaining fully backward-compatible with legacy
+// enterprise and workspace profile values.
 func NormalizeProfile(raw string) string {
 	if p, ok := extsdk.NormalizeProfileName(raw); ok {
 		return string(p)
 	}
-	return ProfileEnterprise
+	return ProfileFDE
 }
 
 // NormalizeStorageBackend validates and normalizes FDBASE_STORAGE_BACKEND to local or s3.
@@ -218,6 +219,7 @@ type Config struct {
 	AgentUID               int
 	AgentGID               int
 	AgentSupervisorSocket  string
+	PluginSupervisorSocket string
 	RequireDualUID         *bool // nil = auto (true in production deploy modes, false in local binary dev)
 	PluginLocalExecEnabled *bool // nil = auto (false in kubernetes/helm pure-container modes, true otherwise)
 
@@ -322,6 +324,7 @@ func Load() Config {
 		AgentUID:                envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
 		AgentGID:                envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
 		AgentSupervisorSocket:   envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
+		PluginSupervisorSocket:  envFirstNonEmpty("FDBASE_PLUGIN_SUPERVISOR_SOCKET"),
 		RequireDualUID:          envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
 		PluginLocalExecEnabled:  envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
 		GatewayAllowPrivateLAN:  envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
@@ -360,7 +363,7 @@ func Load() Config {
 		TelemetryEnabled:        envOptionalBoolFirst("FDBASE_TELEMETRY_ENABLED"),
 		CrashReportEnabled:      envOptionalBoolFirst("FDBASE_CRASH_REPORT_ENABLED"),
 		IngestURL:               envFirstOrDefault(DefaultIngestURL, "FDBASE_INGEST_URL"),
-		Profile:                 NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
+		Profile:                 NormalizeProfile(envFirstOrDefault(ProfileFDE, "FDBASE_PROFILE")),
 		PatchFile:               envFirstNonEmpty("FDBASE_PATCH_FILE"),
 		StorageBackend:          NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),
 		S3Endpoint:              envFirstNonEmpty("FDBASE_S3_ENDPOINT"),
@@ -400,6 +403,15 @@ func (c Config) EffectivePluginLocalExecEnabled() bool {
 // EffectivePluginsDir returns the persistent directory for Tier 2 managed plugin packages (<DataDir>/runtime/plugins).
 func (c Config) EffectivePluginsDir() string {
 	return filepath.Join(c.DataDir, "runtime", "plugins")
+}
+
+// EffectivePluginSupervisorSocket returns PluginSupervisorSocket when explicitly configured,
+// otherwise falls back to AgentSupervisorSocket for backwards compatibility.
+func (c Config) EffectivePluginSupervisorSocket() string {
+	if v := strings.TrimSpace(c.PluginSupervisorSocket); v != "" {
+		return v
+	}
+	return strings.TrimSpace(c.AgentSupervisorSocket)
 }
 
 // StandardDataDirMode returns the canonical least-privilege POSIX permission mode for a

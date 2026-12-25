@@ -14,8 +14,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -200,7 +200,7 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 			t.Fatalf("Approvals.GetApproval: got=%+v err=%v", got, err)
 		}
 
-		// 2. Minimal profile must expose ZERO phantom kb/tables/conversations providers or tools.
+		// 2. Minimal profile must expose ZERO phantom kb/tables providers or tools.
 		toolReg := d.ToolRegistry()
 		if toolReg == nil {
 			t.Fatal("expected non-nil Daemon.ToolRegistry()")
@@ -210,7 +210,7 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 				t.Fatalf("minimal profile leaked phantom provider %q into CompositeToolRegistry", disabled)
 			}
 		}
-		listed := toolReg.ListTools(ctx, conversations.RunRequest{})
+		listed := toolReg.ListTools(ctx, agent.RunRequest{})
 		listedSet := map[string]int{}
 		for _, td := range listed {
 			listedSet[td.Name]++
@@ -282,13 +282,13 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 		defer func() { _ = plugScope.Dispose(ctx) }()
 
 		toolReg := d.ToolRegistry()
-		for _, wantProv := range []string{"kb", "tables", "conversations", "approvals", "resource_resolve", "workflows", "projects", "git", "meetings", "collab", "devstudio_mcp"} {
+		for _, wantProv := range []string{"kb", "tables", "approvals", "resource_resolve", "workflows", "git", "collab", "devstudio_mcp"} {
 			if !toolReg.HasProvider(wantProv) {
 				t.Fatalf("enterprise profile missing expected ToolProvider %q (have %v)", wantProv, toolReg.ProviderNames())
 			}
 		}
 
-		defs := toolReg.ListTools(ctx, conversations.RunRequest{})
+		defs := toolReg.ListTools(ctx, agent.RunRequest{})
 		counts := map[string]int{}
 		for _, td := range defs {
 			counts[td.Name]++
@@ -296,7 +296,7 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 				t.Fatalf("duplicate tool %q in enterprise CompositeToolRegistry.ListTools", td.Name)
 			}
 		}
-		for _, wantTool := range []string{"kb_search", "space_read_file", "table_list", "table_query", "conversations_list", "approval_request", "resource_resolve", "ent_cordis_tool"} {
+		for _, wantTool := range []string{"kb_search", "space_read_file", "table_list", "table_query", "approval_request", "resource_resolve", "ent_cordis_tool"} {
 			if counts[wantTool] != 1 {
 				t.Fatalf("enterprise profile expected tool %q once, got count=%d", wantTool, counts[wantTool])
 			}

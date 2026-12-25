@@ -27,7 +27,7 @@ const (
 	// read-only static assets served under /apps/<slug>/* (and HTML returned via http.invoke)
 	// inside sandboxed L2 iframes. Including `sandbox allow-scripts allow-forms` and
 	// `form-action 'none'` prevents same-origin escape even if opened as a top-level document.
-	PluginStaticAssetsCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
+	PluginStaticAssetsCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
 
 	// PluginSVGSandboxCSP disables script execution on image/svg+xml responses returned
 	// through /api/v1/ext/routes/<slug>/* to prevent same-origin SVG XSS.

@@ -20,6 +20,46 @@ type NodeCatalogProvider interface {
 	ListUnifiedNodeCatalog(ctx context.Context, q workflowexec.CatalogQuery) ([]workflowexec.NodeCatalogItem, error)
 }
 
+// WorkflowMCPPublisherSync refreshes live `/api/v1/mcp` tool registrations whenever
+// workflows are created, updated, toggled, imported, or deleted.
+type WorkflowMCPPublisherSync interface {
+	SyncWorkflow(ctx context.Context, wf modworkflows.Workflow) error
+	SyncSpace(ctx context.Context, orgID, spaceID string) error
+	UnregisterWorkflow(workflowID string)
+}
+
+// SetMCPPublisher safely attaches or detaches the Workflow-as-MCP-Tool publisher.
+func (h *Handler) SetMCPPublisher(p WorkflowMCPPublisherSync) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.MCPPublisher = p
+	h.mu.Unlock()
+}
+
+func (h *Handler) mcpPublisher() WorkflowMCPPublisherSync {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	p := h.MCPPublisher
+	h.mu.RUnlock()
+	return p
+}
+
+func (h *Handler) syncWorkflowMCP(ctx context.Context, wf modworkflows.Workflow) {
+	if pub := h.mcpPublisher(); pub != nil {
+		_ = pub.SyncWorkflow(ctx, wf)
+	}
+}
+
+func (h *Handler) unregisterWorkflowMCP(workflowID string) {
+	if pub := h.mcpPublisher(); pub != nil {
+		pub.UnregisterWorkflow(workflowID)
+	}
+}
+
 // SetNodeCatalog safely attaches or detaches the dynamic node catalog provider.
 func (h *Handler) SetNodeCatalog(p NodeCatalogProvider) {
 	if h == nil {
@@ -91,6 +131,37 @@ type ImportDifyWorkflowOutput struct {
 		Result   modworkflows.DifyImportResult `json:"result"`
 		Workflow *modworkflows.Workflow        `json:"workflow,omitempty"`
 	}
+}
+
+type ImportN8nWorkflowBodyInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		JSON        string `json:"json" minLength:"1"`
+		Name        string `json:"name,omitempty"`
+		Description string `json:"description,omitempty"`
+		DryRun      bool   `json:"dry_run,omitempty"`
+		Enabled     *bool  `json:"enabled,omitempty"`
+	}
+}
+
+type ImportN8nWorkflowOutput struct {
+	Body struct {
+		DryRun   bool                         `json:"dry_run"`
+		Result   modworkflows.N8nImportResult `json:"result"`
+		Workflow *modworkflows.Workflow       `json:"workflow,omitempty"`
+	}
+}
+
+type PreviewOpenAPISpecBodyInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		Spec       string `json:"spec" minLength:"1"`
+		SlugPrefix string `json:"slug_prefix,omitempty"`
+	}
+}
+
+type PreviewOpenAPISpecOutput struct {
+	Body modworkflows.OpenAPIConnectorPreview
 }
 
 func (h *Handler) registerV2Routes(api huma.API) {
@@ -366,7 +437,128 @@ func (h *Handler) registerV2Routes(api huma.API) {
 				wf.HasWebhookSecret = true
 			}
 		}
+		h.syncWorkflowMCP(ctx, wf)
 		out.Body.Workflow = &wf
 		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "import-n8n-workflow",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/workflows/import/n8n",
+		Summary:     "Import an n8n Workflow JSON export with dry-run diagnostics or create a v2 DAG workflow",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *ImportN8nWorkflowBodyInput) (*ImportN8nWorkflowOutput, error) {
+		if len(in.Body.JSON) > modworkflows.MaxN8nJSONBytes {
+			return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "n8n JSON payload exceeds 2 MiB limit")
+		}
+		if h.Workflows == nil && !in.Body.DryRun {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
+		}
+		orgID := httpx.CurrentOrgID(ctx)
+		var spaceID, spaceSlug string
+		if h.Store != nil {
+			sp, err := h.Store.GetSpaceBySlug(ctx, orgID, in.Slug)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
+				return nil, err
+			}
+			spaceID = sp.ID
+			spaceSlug = sp.Slug
+		} else {
+			if h.Auth != nil {
+				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "space store unavailable")
+			}
+			spaceSlug = strings.TrimSpace(in.Slug)
+		}
+
+		res, err := modworkflows.ImportN8nWorkflow([]byte(in.Body.JSON))
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if customName := strings.TrimSpace(in.Body.Name); customName != "" {
+			res.WorkflowName = customName
+		}
+		if customDesc := strings.TrimSpace(in.Body.Description); customDesc != "" {
+			res.Description = customDesc
+		}
+
+		out := &ImportN8nWorkflowOutput{}
+		out.Body.DryRun = in.Body.DryRun
+		out.Body.Result = res
+		if in.Body.DryRun {
+			return out, nil
+		}
+
+		enabledVal := len(res.MissingCredentials) == 0 && len(res.UnsupportedNodes) == 0
+		if in.Body.Enabled != nil {
+			enabledVal = *in.Body.Enabled
+		}
+		graphCopy := res.Graph
+		wf, err := h.Workflows.CreateWorkflow(ctx, modworkflows.CreateWorkflowInput{
+			OrgID:         orgID,
+			SpaceID:       spaceID,
+			SpaceSlug:     spaceSlug,
+			Name:          res.WorkflowName,
+			Description:   res.Description,
+			TriggerType:   res.TriggerType,
+			TriggerConfig: res.TriggerConfig,
+			SchemaVersion: 2,
+			Graph:         &graphCopy,
+			Enabled:       &enabledVal,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if wf.TriggerType == modworkflows.TriggerWebhook && wf.WebhookToken == "" {
+			if rot, rErr := h.Workflows.RotateWebhook(ctx, wf.ID); rErr == nil {
+				wf.WebhookToken = rot.WebhookToken
+				wf.HasWebhookSecret = true
+			}
+		}
+		h.syncWorkflowMCP(ctx, wf)
+		out.Body.Workflow = &wf
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "preview-openapi-connector",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/workflows/openapi/preview",
+		Summary:     "Parse an OpenAPI 3.x YAML/JSON specification and preview mountable declarative HTTP tool operations",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *PreviewOpenAPISpecBodyInput) (*PreviewOpenAPISpecOutput, error) {
+		if len(in.Body.Spec) > modworkflows.MaxOpenAPISpecBytes {
+			return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "OpenAPI spec payload exceeds 2 MiB limit")
+		}
+		orgID := httpx.CurrentOrgID(ctx)
+		if h.Store != nil {
+			sp, err := h.Store.GetSpaceBySlug(ctx, orgID, in.Slug)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
+				return nil, err
+			}
+		} else if h.Auth != nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "space store unavailable")
+		}
+
+		preview, err := modworkflows.ParseOpenAPISpec([]byte(in.Body.Spec), in.Body.SlugPrefix)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if preview.Operations == nil {
+			preview.Operations = []modworkflows.OpenAPIToolSpec{}
+		}
+		if preview.SecuritySchemes == nil {
+			preview.SecuritySchemes = []modworkflows.OpenAPISecurityScheme{}
+		}
+		if preview.Warnings == nil {
+			preview.Warnings = []string{}
+		}
+		return &PreviewOpenAPISpecOutput{Body: preview}, nil
 	})
 }
