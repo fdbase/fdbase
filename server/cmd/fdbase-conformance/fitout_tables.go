@@ -116,11 +116,11 @@ type fitoutTableDef struct {
 	Slug   string `json:"slug"`
 	Name   string `json:"name"`
 	Fields []struct {
-		FieldKey string         `json:"field_key"`
-		Key      string         `json:"key"`
-		Name     string         `json:"name"`
-		Type     string         `json:"type"`
-		Options  map[string]any `json:"options"`
+		FieldKey string          `json:"field_key"`
+		Key      string          `json:"key"`
+		Name     string          `json:"name"`
+		Type     string          `json:"type"`
+		Options  json.RawMessage `json:"options"`
 	} `json:"fields"`
 	Views []struct {
 		Slug string `json:"slug"`
@@ -350,13 +350,17 @@ func checkFitoutTablesAndCoreVersion(bundleDir, enforceCoreVersion string) Check
 	return res
 }
 
-func extractTableFormulaExpr(opts map[string]any) string {
-	if opts == nil {
+func extractTableFormulaExpr(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var opts map[string]any
+	if err := json.Unmarshal(raw, &opts); err != nil || opts == nil {
 		return ""
 	}
 	for _, k := range []string{"expression", "formula"} {
-		if raw, ok := opts[k]; ok {
-			if s, ok := raw.(string); ok {
+		if val, ok := opts[k]; ok {
+			if s, ok := val.(string); ok {
 				if trimmed := strings.TrimSpace(s); trimmed != "" {
 					return trimmed
 				}

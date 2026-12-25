@@ -170,3 +170,20 @@ func TestFitoutTablesContract_RejectsBadFXAritySyntaxViewAndCoreVersion(t *testi
 		})
 	}
 }
+
+func TestFitoutTablesContractAllowsArraySelectOptions(t *testing.T) {
+	tableJSON := `{
+		"slug": "starter",
+		"name": "Starter",
+		"fields": [
+			{"field_key": "fld_status", "name": "Status", "type": "single_select", "options": ["Open", "Done"]},
+			{"field_key": "fld_total", "name": "Total", "type": "formula", "options": {"expression": "ROUND(100, 2)"}}
+		],
+		"views": [{"slug": "grid", "name": "Grid", "type": "grid"}]
+	}`
+	dir := writeMinimalGoldFitoutBundle(t, ">=0.3.0", tableJSON)
+	rep := runFitoutBundleSuiteWithOpts(context.Background(), dir, fitoutSuiteOptions{CoreVersion: "0.3.0"})
+	if !rep.Passed {
+		t.Fatalf("expected array select options to pass fitout.tables_contract, got checks=%+v", rep.Checks)
+	}
+}
