@@ -208,6 +208,96 @@ func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([
 	return data, meta, nil
 }
 
+// StatFile returns active file metadata (including normalized RelPath, SizeBytes, MimeType, and
+// SHA256) without loading the full file into memory. Returns ErrFileNotFound when missing/deleted
+// and ErrIsDir when relPath points to a directory.
+func (s *VFSService) StatFile(ctx context.Context, spaceSlug, relPath string) (*SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+	if deletedOnly {
+		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+	if meta != nil && strings.TrimSpace(meta.SHA256) != "" {
+		cp := *meta
+		cp.RelPath = cleanPath
+		if strings.TrimSpace(cp.MimeType) == "" {
+			cp.MimeType = detectMimeType(cleanPath)
+		}
+		return &cp, nil
+	}
+
+	handle, err := s.getSpaceHandleForSpace(space)
+	if err != nil {
+		return nil, err
+	}
+	f, err := handle.root.Open(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if meta != nil {
+				cp := *meta
+				cp.RelPath = cleanPath
+				if strings.TrimSpace(cp.MimeType) == "" {
+					cp.MimeType = detectMimeType(cleanPath)
+				}
+				return &cp, nil
+			}
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: %s", ErrIsDir, cleanPath)
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
+		return nil, fmt.Errorf("kb: hash %s/%s: %w", spaceSlug, cleanPath, err)
+	}
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	if meta != nil {
+		cp := *meta
+		cp.RelPath = cleanPath
+		cp.SHA256 = digest
+		if cp.SizeBytes == 0 {
+			cp.SizeBytes = info.Size()
+		}
+		if strings.TrimSpace(cp.MimeType) == "" {
+			cp.MimeType = detectMimeType(cleanPath)
+		}
+		return &cp, nil
+	}
+	return &SpaceFile{
+		SpaceID:        space.ID,
+		SpaceSlug:      space.Slug,
+		RelPath:        cleanPath,
+		SizeBytes:      info.Size(),
+		MimeType:       detectMimeType(cleanPath),
+		SHA256:         digest,
+		RefineryTier:   "meta_only",
+		RefineryStatus: "pending",
+		UpdatedAt:      info.ModTime().UTC(),
+		CreatedAt:      info.ModTime().UTC(),
+	}, nil
+}
+
 // ListFiles enumerates direct children of relDir via drivers.LocalRootStorage (os.Root),
 // omitting internal .trash and temporary staging entries. Always returns a non-nil slice.
 func (s *VFSService) ListFiles(ctx context.Context, spaceSlug, relDir string) ([]FileEntry, error) {

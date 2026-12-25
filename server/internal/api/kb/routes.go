@@ -21,7 +21,10 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -72,13 +75,20 @@ type Handler struct {
 	Auth            *auth.Service
 	Store           storage.Store
 	Audit           *coreops.AuditService
+	Vault           *platformcrypto.Vault
+	ExtRegistry     *registry.Registry
+	Container       *extruntime.Container
 	KBVFS           *modkb.VFSService
 	RefineryTrigger contracts.RefineryTrigger
 	KBSearch        *modkb.SearchService
 	KBEmbedder      contracts.QueryEmbedder
 	Jobs            *platformjobs.WorkerPool
+	TicketNow       func() time.Time
 
-	mu sync.RWMutex
+	mu                sync.RWMutex
+	ticketMu          sync.Mutex
+	fallbackTicketKey []byte
+	previewCache      *previewStreamCache
 }
 
 // SetRefineryTrigger safely attaches or detaches the optional ext-refinery trigger callback.
@@ -123,9 +133,13 @@ func (h *Handler) queryEmbedder() contracts.QueryEmbedder {
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) RegisterRaw(_ chi.Router, mountStreaming httpx.StreamingMounter) {
+func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	mountStreaming(http.MethodPut, "/api/v1/spaces/{slug}/uploads/{upload_id}/parts/{part}", h.handleUploadPart)
 	mountStreaming(http.MethodGet, "/api/v1/spaces/{slug}/download", h.handleSpaceDownload)
+	mountStreaming(http.MethodGet, "/api/v1/spaces/{slug}/files/preview-stream/{ticket}", h.handleSpacePreviewStreamGet)
+	r.Get("/api/v1/ext/vfs-stream/{ticket}", h.handleExtVFSStreamGet)
+	r.Put("/api/v1/ext/vfs-stream/{ticket}", h.handleExtVFSStreamPut)
+	r.Put("/api/v1/ext/preview-stream/{ticket}", h.handleExtPreviewStreamPut)
 }
 
 // --- KB / Space VFS Chunked Uploads, Preview & Search Schemas ---
@@ -443,6 +457,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerKBRoutes(api)
 	h.registerSpaceRoutes(api)
 	h.registerGovernanceRoutes(api)
+	h.registerScopedTicketRoutes(api)
 }
 
 func (h *Handler) registerKBRoutes(api huma.API) {

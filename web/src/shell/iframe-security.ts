@@ -1,4 +1,6 @@
 export const IFRAME_SANDBOX_ATTR = "allow-scripts allow-forms";
+export const IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR =
+  "allow-scripts allow-same-origin allow-forms allow-downloads allow-modals";
 export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
 export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
 
@@ -160,16 +162,176 @@ export function resolveIframeExpectedOrigin(
   }
 }
 
+/**
+ * Validates a same-origin relative `session_endpoint` declared in `space.previewTab` slot meta.
+ * Mirrors Go `extsdk.ValidateUISlotSessionEndpoint`: must start with "/", reject "//",
+ * control/whitespace chars, backslashes, encoded traversal, and dot path segments.
+ */
+export function validateSessionEndpoint(raw?: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || !trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return null;
+  }
+  if (hasControlOrSpaceChar(trimmed) || trimmed.includes("\\")) return null;
+  if (ENCODED_TRAVERSAL_RE.test(trimmed)) return null;
+  const pathPart = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (hasDotPathSegment(pathPart)) return null;
+  return trimmed;
+}
+
+/**
+ * Returns true if the URL carries `access_token` in its query string or fragment.
+ * Tokens for cross-origin POST launch MUST travel exclusively in hidden POST form fields.
+ */
+export function hasForbiddenTokenInUrlQuery(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl, "https://fdbase.invalid");
+    for (const key of parsed.searchParams.keys()) {
+      if (key.toLowerCase() === "access_token") {
+        return true;
+      }
+    }
+    if (parsed.hash && /(?:^|[#&?])access_token=/i.test(parsed.hash)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export interface ResolvedSlotIframeSecurity {
+  readonly entryUrl: string;
+  readonly expectedOrigin: string | null;
+  readonly isSameOrigin: boolean;
+  readonly isTrustedCrossOrigin: boolean;
+  readonly sandbox: string;
+}
+
+/**
+ * Dual-track sandbox security resolver for plugin iframes:
+ * - Same-origin (`entryOrigin === currentOrigin` or relative `/apps/...`, `/api/v1/ext/...`):
+ *   STRICTLY forbids `allow-same-origin`, locking `sandbox="allow-scripts allow-forms"`.
+ * - Trusted allowlisted cross-origin HTTPS (`entryOrigin !== currentOrigin` and in `allowedOrigins`):
+ *   Permits controlled `allow-scripts allow-same-origin allow-forms allow-downloads allow-modals`
+ *   (strictly disabling `allow-top-navigation`).
+ */
+export function resolveSlotIframeSecurity(
+  rawEntryUrl: string | null | undefined,
+  allowedOrigins: ReadonlyArray<string> = [],
+  currentOrigin?: string,
+): ResolvedSlotIframeSecurity | null {
+  const validated = validateIframeEntryUrl(rawEntryUrl, allowedOrigins);
+  if (!validated) return null;
+
+  const expectedOrigin = resolveIframeExpectedOrigin(validated, currentOrigin);
+
+  let normalizedCurrentOrigin: string | null = null;
+  if (currentOrigin && currentOrigin !== "null") {
+    try {
+      normalizedCurrentOrigin = new URL(currentOrigin).origin;
+    } catch {
+      normalizedCurrentOrigin = null;
+    }
+  }
+
+  if (validated.startsWith("/")) {
+    return {
+      entryUrl: validated,
+      expectedOrigin,
+      isSameOrigin: true,
+      isTrustedCrossOrigin: false,
+      sandbox: IFRAME_SANDBOX_ATTR,
+    };
+  }
+
+  if (expectedOrigin && normalizedCurrentOrigin && expectedOrigin === normalizedCurrentOrigin) {
+    return {
+      entryUrl: validated,
+      expectedOrigin,
+      isSameOrigin: true,
+      isTrustedCrossOrigin: false,
+      sandbox: IFRAME_SANDBOX_ATTR,
+    };
+  }
+
+  const isTrustedCrossOrigin = Boolean(
+    isCanonicalHttpsOrigin(expectedOrigin) &&
+    normalizedCurrentOrigin !== null &&
+    expectedOrigin !== normalizedCurrentOrigin,
+  );
+
+  return {
+    entryUrl: validated,
+    expectedOrigin,
+    isSameOrigin: false,
+    isTrustedCrossOrigin,
+    sandbox: isTrustedCrossOrigin ? IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR : IFRAME_SANDBOX_ATTR,
+  };
+}
+
+/**
+ * Validates a cross-origin POST form `action_url` (e.g. WOPI launch):
+ * - Must be an allowlisted cross-origin HTTPS URL (never same-origin)
+ * - Must never leak `access_token` in URL query or hash
+ * - If `expectedEngineOrigin` is provided, its origin must match `action_url`
+ */
+export function validateTrustedPostActionUrl(
+  rawActionUrl: string | null | undefined,
+  allowedOrigins: ReadonlyArray<string> = [],
+  currentOrigin?: string,
+  expectedEngineOrigin?: string | null,
+): ResolvedSlotIframeSecurity | null {
+  if (typeof rawActionUrl !== "string" || hasForbiddenTokenInUrlQuery(rawActionUrl)) {
+    return null;
+  }
+  const resolved = resolveSlotIframeSecurity(rawActionUrl, allowedOrigins, currentOrigin);
+  if (!resolved || !resolved.isTrustedCrossOrigin || !resolved.expectedOrigin) {
+    return null;
+  }
+  if (expectedEngineOrigin && expectedEngineOrigin.trim()) {
+    try {
+      const engineOrigin = new URL(expectedEngineOrigin.trim()).origin;
+      if (engineOrigin !== resolved.expectedOrigin) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return resolved;
+}
+
 export interface IframeRpcMessageEventLike {
   readonly origin: string;
   readonly source: MessageEventSource | null;
   readonly data: unknown;
 }
 
+export interface IframeRpcFileContext {
+  readonly spaceSlug: string;
+  readonly relPath: string;
+  readonly fdbUri: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly sha256?: string;
+  readonly canWrite: boolean;
+}
+
+export interface IframeRpcResourceSessionRequest {
+  readonly mode?: "read" | "write";
+  readonly ttlSeconds?: number;
+}
+
 export interface IframeRpcContextSnapshot {
   readonly locale?: string;
   readonly spaceSlug?: string;
+  readonly file?: IframeRpcFileContext;
   readonly onNavigateUri?: (uri: string) => void;
+  readonly onRequestResourceSession?: (
+    params: IframeRpcResourceSessionRequest,
+  ) => Promise<unknown> | unknown;
 }
 
 export interface IframeRpcHostOptions extends IframeRpcContextSnapshot {
@@ -277,8 +439,66 @@ function handleIframeRpcPayload(
   }
 
   if (msg.method === "get_context") {
-    reply(true, { locale: opts.locale ?? "en", spaceSlug: opts.spaceSlug ?? "" });
+    const result: Record<string, unknown> = {
+      locale: opts.locale ?? "en",
+      spaceSlug: opts.file?.spaceSlug ?? opts.spaceSlug ?? "",
+    };
+    if (opts.file) {
+      result.relPath = opts.file.relPath;
+      result.fdbUri = opts.file.fdbUri;
+      result.fileName = opts.file.fileName;
+      result.mimeType = opts.file.mimeType;
+      result.sha256 = opts.file.sha256 ?? "";
+      result.canWrite = Boolean(opts.file.canWrite);
+    }
+    reply(true, result);
     return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "request_resource_session") {
+    if (typeof opts.onRequestResourceSession !== "function") {
+      reply(false, undefined, "SESSION_UNAVAILABLE");
+      return rpcReject("session_unavailable");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const rawMode = typeof params.mode === "string" ? params.mode.trim().toLowerCase() : "read";
+    if (rawMode !== "read" && rawMode !== "write") {
+      reply(false, undefined, "INVALID_MODE");
+      return rpcReject("invalid_mode");
+    }
+    if (rawMode === "write" && opts.file && !opts.file.canWrite) {
+      reply(false, undefined, "FORBIDDEN");
+      return rpcReject("forbidden");
+    }
+    const rawTtl =
+      typeof params.ttl_seconds === "number"
+        ? params.ttl_seconds
+        : typeof params.ttlSeconds === "number"
+          ? params.ttlSeconds
+          : undefined;
+    const ttlSeconds =
+      rawTtl !== undefined && Number.isFinite(rawTtl) ? Math.trunc(rawTtl) : undefined;
+    try {
+      const sessionResult = opts.onRequestResourceSession({
+        mode: rawMode,
+        ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      });
+      if (sessionResult && typeof (sessionResult as Promise<unknown>).then === "function") {
+        void (sessionResult as Promise<unknown>).then(
+          (resolved) => reply(true, resolved),
+          () => reply(false, undefined, "SESSION_FAILED"),
+        );
+      } else {
+        reply(true, sessionResult);
+      }
+      return RPC_ACCEPTED;
+    } catch {
+      reply(false, undefined, "SESSION_FAILED");
+      return rpcReject("session_failed");
+    }
   }
 
   if (msg.method === "navigate_uri") {

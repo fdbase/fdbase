@@ -40,6 +40,7 @@ export interface SpacesFileHeaderProps {
   saving: boolean;
   viewTab: PreviewViewTab;
   onChangeViewTab: (tab: PreviewViewTab) => void;
+  pluginPreviewTabs?: ReadonlyArray<{ id: string; label: string }>;
   mdMode: "preview" | "edit";
   onChangeMdMode: (mode: "preview" | "edit") => void;
   iconStatus: FileIconStatus | null;
@@ -74,6 +75,7 @@ export function SpacesFileHeader({
   saving,
   viewTab,
   onChangeViewTab,
+  pluginPreviewTabs,
   mdMode,
   onChangeMdMode,
   iconStatus,
@@ -104,6 +106,11 @@ export function SpacesFileHeader({
     const opts: Array<{ value: PreviewViewTab; label: string }> = [
       { value: "original", label: isZh ? "原文" : "Original" },
     ];
+    if (pluginPreviewTabs && pluginPreviewTabs.length > 0) {
+      for (const tab of pluginPreviewTabs) {
+        opts.push({ value: `slot:${tab.id}`, label: tab.label });
+      }
+    }
     if (refineryEnabled) {
       opts.push({ value: "parsed", label: isZh ? "纯文本内容" : "Extracted text" });
     }
@@ -111,7 +118,7 @@ export function SpacesFileHeader({
       opts.push({ value: "chunks", label: isZh ? "索引片段" : "Segments" });
     }
     return opts;
-  }, [isZh, ragChunksEnabled, refineryEnabled]);
+  }, [isZh, pluginPreviewTabs, ragChunksEnabled, refineryEnabled]);
 
   const sheetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     if (preview.kind !== "sheet") return [];

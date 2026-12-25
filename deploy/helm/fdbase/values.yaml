@@ -97,6 +97,8 @@ config:
   publicUrl: http://fdbase.local
   # Comma-separated trusted reverse-proxy IPs/CIDRs (e.g. "10.0.0.0/8" or exact ingress controller pod CIDR)
   trustedProxies: ""
+  # Comma-separated allowlisted HTTPS origins for cross-origin L2 plugin iframes & WOPI POST form-action/frame-src
+  allowedUiEntryOrigins: ""
   hostMemoryLimitMB: 0
   agentUid: 10002
   agentGid: 10002

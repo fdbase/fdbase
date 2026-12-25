@@ -38,6 +38,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // nodeTokenPrefix references Layer 1 compute.NodeTokenPrefix (zero optional module imports).
@@ -322,7 +323,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
-		var extHandler http.Handler = cfg.Container.Router()
+		var extHandler http.Handler = attachExtsdkPrincipalMiddleware(cfg.Auth, cfg.Store)(cfg.Container.Router())
 		if cfg.Auth != nil {
 			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)(extHandler)
 		}
@@ -807,16 +808,58 @@ func bootIDMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
+// attachExtsdkPrincipalMiddleware projects the verified Layer 1 auth.Principal (and optional
+// ACL-verified space_slug) into extsdk.Principal on the request context so out-of-process
+// ext/wire http.invoke peers receive authenticated identity without ever trusting client headers.
+func attachExtsdkPrincipalMiddleware(authSvc *auth.Service, store storage.Store) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, authed := auth.PrincipalFromContext(r.Context())
+			extP := httpx.ExtsdkPrincipalFromAuth(p, authed, authSvc != nil)
+
+			reqSpaceSlug := ""
+			if r.URL != nil && r.URL.RawQuery != "" {
+				reqSpaceSlug = strings.TrimSpace(r.URL.Query().Get("space_slug"))
+			}
+			if reqSpaceSlug == "" {
+				reqSpaceSlug = strings.TrimSpace(r.Header.Get("X-FDBase-Space-Slug"))
+			}
+			if reqSpaceSlug != "" && store != nil {
+				orgID := extP.OrgID
+				if orgID == "" {
+					orgID = httpx.DefaultOrgID
+				}
+				if sp, err := store.GetSpaceBySlug(r.Context(), orgID, reqSpaceSlug); err == nil {
+					if authSvc == nil {
+						extP.SpaceSlug = sp.Slug
+						extP.SpaceRoles = map[string]string{sp.Slug: auth.PermAdmin}
+					} else if authed {
+						if perm, pErr := authSvc.EffectiveSpacePerm(r.Context(), p.User.ID, sp.ID); pErr == nil && perm != "" && perm != auth.PermNone {
+							extP.SpaceSlug = sp.Slug
+							extP.SpaceRoles = map[string]string{sp.Slug: perm}
+						}
+					}
+				}
+			}
+
+			next.ServeHTTP(w, r.WithContext(extsdk.WithPrincipal(r.Context(), extP)))
+		})
+	}
+}
+
 // securityHeadersMiddleware applies standard defense-in-depth HTTP response headers across
 // all routes (including /api/v1/* JSON/SSE endpoints), while preserving route-specific framing
-// and Referrer-Policy overrides for sandboxed iframe previews under /apps/*.
+// and Referrer-Policy overrides for sandboxed iframe previews under /apps/* and same-origin
+// L2 plugin UI routes under /api/v1/ext/routes/*.
 func securityHeadersMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-			if !strings.HasPrefix(r.URL.Path, "/apps/") {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/routes/") {
+				h.Set("X-Frame-Options", "SAMEORIGIN")
+			} else if !strings.HasPrefix(r.URL.Path, "/apps/") {
 				h.Set("X-Frame-Options", "DENY")
 			}
 			next.ServeHTTP(w, r)
@@ -1153,7 +1196,7 @@ func isValidCSPOriginHost(host string) bool {
 	return true
 }
 
-func buildSPAFrameSrcDirective(configured []string) string {
+func resolveValidatedCSPOrigins(configured []string) []string {
 	var rawCandidates []string
 	if len(configured) > 0 {
 		rawCandidates = configured
@@ -1161,7 +1204,7 @@ func buildSPAFrameSrcDirective(configured []string) string {
 		rawCandidates = strings.Split(rawEnv, ",")
 	}
 	if len(rawCandidates) == 0 {
-		return "frame-src 'self'"
+		return nil
 	}
 	seen := make(map[string]struct{}, len(rawCandidates))
 	origins := make([]string, 0, len(rawCandidates))
@@ -1177,10 +1220,26 @@ func buildSPAFrameSrcDirective(configured []string) string {
 		origins = append(origins, norm)
 	}
 	if len(origins) == 0 {
-		return "frame-src 'self'"
+		return nil
 	}
 	sort.Strings(origins)
+	return origins
+}
+
+func buildSPAFrameSrcDirective(configured []string) string {
+	origins := resolveValidatedCSPOrigins(configured)
+	if len(origins) == 0 {
+		return "frame-src 'self'"
+	}
 	return "frame-src 'self' " + strings.Join(origins, " ")
+}
+
+func buildSPAFormActionDirective(configured []string) string {
+	origins := resolveValidatedCSPOrigins(configured)
+	if len(origins) == 0 {
+		return "form-action 'self'"
+	}
+	return "form-action 'self' " + strings.Join(origins, " ")
 }
 
 func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntryOrigins []string) {
@@ -1245,7 +1304,9 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 	)
 	spaCSPSuffix := "'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; " +
 		buildSPAFrameSrcDirective(allowedEntryOrigins) +
-		"; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		"; object-src 'none'; base-uri 'self'; " +
+		buildSPAFormActionDirective(allowedEntryOrigins) +
+		"; frame-ancestors 'none'"
 	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")

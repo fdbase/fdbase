@@ -30,14 +30,19 @@ type BindOptions struct {
 	OnMount func(slug string, scope *extruntime.Scope, params *RegisterParams)
 	// OnUnmount is invoked after a disconnected peer's Scope has been disposed.
 	OnUnmount func(slug string)
+	// PrincipalResolver optionally resolves the authenticated extsdk.Principal for incoming
+	// /api/v1/ext/routes/<slug> requests before forwarding via http.invoke. When nil or returning
+	// ok=false, the proxy falls back to extsdk.PrincipalFromContext(r.Context()).
+	PrincipalResolver func(r *http.Request) (extsdk.Principal, bool)
 }
 
 type runtimeBinding struct {
-	container       *extruntime.Container
-	reg             *registry.Registry
-	toolListTimeout time.Duration
-	onMount         func(slug string, scope *extruntime.Scope, params *RegisterParams)
-	onUnmount       func(slug string)
+	container         *extruntime.Container
+	reg               *registry.Registry
+	toolListTimeout   time.Duration
+	onMount           func(slug string, scope *extruntime.Scope, params *RegisterParams)
+	onUnmount         func(slug string)
+	principalResolver func(r *http.Request) (extsdk.Principal, bool)
 
 	mu     sync.Mutex
 	scopes map[*Peer]*peerScopeEntry
@@ -63,12 +68,13 @@ func (h *Hub) BindRuntime(opts BindOptions) {
 		timeout = 2 * time.Second
 	}
 	b := &runtimeBinding{
-		container:       opts.Container,
-		reg:             opts.Registry,
-		toolListTimeout: timeout,
-		onMount:         opts.OnMount,
-		onUnmount:       opts.OnUnmount,
-		scopes:          make(map[*Peer]*peerScopeEntry),
+		container:         opts.Container,
+		reg:               opts.Registry,
+		toolListTimeout:   timeout,
+		onMount:           opts.OnMount,
+		onUnmount:         opts.OnUnmount,
+		principalResolver: opts.PrincipalResolver,
+		scopes:            make(map[*Peer]*peerScopeEntry),
 	}
 	h.mu.Lock()
 	h.binding = b
@@ -274,7 +280,7 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke.
 	if hasCapTag(params, MethodHTTPInvoke, "http.route", "http") {
 		routePrefix := "/api/v1/ext/routes/" + slug
-		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer)); err != nil {
+		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer, b.principalResolver)); err != nil {
 			return rollback(fmt.Errorf("wire: mount http route %q: %w", routePrefix, err))
 		}
 	}
@@ -827,6 +833,7 @@ var (
 		"x-fdbase-org-id":       true,
 		"x-fdbase-user-id":      true,
 		"x-fdbase-user-role":    true,
+		"x-fdbase-space-slug":   true,
 	}
 	proxyStrippedResponseHeaders = map[string]bool{
 		"set-cookie":                       true,
@@ -837,7 +844,27 @@ var (
 	}
 )
 
-func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
+func cloneForwardedPrincipal(p extsdk.Principal) extsdk.Principal {
+	out := extsdk.Principal{
+		UserID:    strings.TrimSpace(p.UserID),
+		OrgID:     strings.TrimSpace(p.OrgID),
+		Role:      strings.TrimSpace(p.Role),
+		SpaceSlug: strings.TrimSpace(p.SpaceSlug),
+		Attrs:     p.CloneAttrs(),
+	}
+	if len(p.Scopes) > 0 {
+		out.Scopes = append([]string(nil), p.Scopes...)
+	}
+	if len(p.SpaceRoles) > 0 {
+		out.SpaceRoles = make(map[string]string, len(p.SpaceRoles))
+		for k, v := range p.SpaceRoles {
+			out.SpaceRoles[k] = v
+		}
+	}
+	return out
+}
+
+func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*http.Request) (extsdk.Principal, bool)) http.Handler {
 	const maxProxyBodyBytes = 4 << 20
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		relPath := strings.TrimPrefix(r.URL.Path, routePrefix)
@@ -873,12 +900,23 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
 				hdrs[k] = vals[0]
 			}
 		}
+		var principal extsdk.Principal
+		if principalResolver != nil {
+			if resolved, ok := principalResolver(r); ok {
+				principal = cloneForwardedPrincipal(resolved)
+			} else if ctxPrincipal, ok := extsdk.PrincipalFromContext(r.Context()); ok {
+				principal = cloneForwardedPrincipal(ctxPrincipal)
+			}
+		} else if ctxPrincipal, ok := extsdk.PrincipalFromContext(r.Context()); ok {
+			principal = cloneForwardedPrincipal(ctxPrincipal)
+		}
 		res, err := invokePeerHTTP(r.Context(), peer, HTTPInvokeParams{
-			Method:  r.Method,
-			Path:    relPath,
-			Query:   r.URL.RawQuery,
-			Headers: hdrs,
-			Body:    bodyRaw,
+			Principal: principal,
+			Method:    r.Method,
+			Path:      relPath,
+			Query:     r.URL.RawQuery,
+			Headers:   hdrs,
+			Body:      bodyRaw,
 		})
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")

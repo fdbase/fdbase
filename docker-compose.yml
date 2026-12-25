@@ -7,6 +7,8 @@
 # Optional profiles:
 #   docker compose --profile channels up -d
 #   docker compose --profile refinery up -d
+#   docker compose --profile office-preview up -d
+#   docker compose --profile office-wopi up -d
 #   docker compose --profile observability up -d
 #
 # For multi-node production HA & hardened images, see:
@@ -92,6 +94,7 @@ services:
       FDBASE_PATCH_FILE: ${FDBASE_PATCH_FILE:-}
       FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
       FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
+      FDBASE_ALLOWED_UI_ENTRY_ORIGINS: ${FDBASE_ALLOWED_UI_ENTRY_ORIGINS:-}
       FDBASE_GATEWAY_URL: http://fdbase:8080
       FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-}
@@ -244,6 +247,72 @@ services:
       retries: 3
     networks:
       - fdbase-internal
+
+  # Optional Profile: --profile office-preview
+  # Stateless LibreOffice document-to-PDF conversion sidecar (Gotenberg 9, MIT) consumed by
+  # external plugin `ext-office-preview` (https://github.com/fdbase/plugins).
+  # Hardened: macros disabled, bounded LibreOffice memory, automatic worker recycle every 100 jobs,
+  # internal-only network (no public port, no .master.key mount).
+  office-preview:
+    image: ${FDBASE_OFFICE_PREVIEW_IMAGE:-gotenberg/gotenberg:9-libreoffice}
+    profiles: ["office-preview"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - gotenberg
+      - --chromium-disable-routes=true
+      - --libreoffice-disable-routes=false
+      - --libreoffice-enable-macros=false
+      - --libreoffice-max-memory=${FDBASE_OFFICE_PREVIEW_MAX_MEMORY:-512M}
+      - --libreoffice-restart-after=${FDBASE_OFFICE_PREVIEW_RESTART_AFTER:-100}
+    tmpfs:
+      - /tmp:size=512M,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - fdbase-internal
+
+  # Optional Profile: --profile office-wopi
+  # Default: Collabora Online Development Edition (MPL-2.0, standard WOPI protocol) paired with
+  # external plugin `ext-office-wopi` (https://github.com/fdbase/plugins).
+  # Remember to add your public HTTPS WOPI origin to FDBASE_ALLOWED_UI_ENTRY_ORIGINS for CSP
+  # `frame-src` and `form-action` alignment.
+  #
+  # Alternative ONLYOFFICE Docs (AGPLv3 container-isolated) security baseline:
+  #   ONLY use `onlyoffice/documentserver >= 10.0.0` (earlier versions lack critical security fixes;
+  #   enforce JWT_ENABLED=true and note the 20 concurrent connection Community Edition limit).
+  #   Example override:
+  #     FDBASE_OFFICE_WOPI_IMAGE=onlyoffice/documentserver:10.0.0
+  office-wopi:
+    image: ${FDBASE_OFFICE_WOPI_IMAGE:-collabora/code:latest}
+    profiles: ["office-wopi"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      aliasgroup1: ${FDBASE_OFFICE_WOPI_ALIASGROUP:-https://localhost:8080}
+      extra_params: ${FDBASE_OFFICE_WOPI_EXTRA_PARAMS:---o:ssl.enable=false --o:ssl.termination=true --o:security.capabilities=false}
+      DONT_GEN_SSL_CERT: "true"
+    ports:
+      - "127.0.0.1:${OFFICE_WOPI_PORT:-9980}:9980"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9980/hosting/discovery >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - fdbase-internal
+      - fdbase-edge
 
   prometheus:
     image: prom/prometheus:v2.55.1

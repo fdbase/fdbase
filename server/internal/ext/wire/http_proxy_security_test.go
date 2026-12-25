@@ -100,6 +100,7 @@ func TestPeerHTTPProxy_StripsCredentialsSpoofHeadersAndSensitiveResponseHeaders(
 	req.Header.Set("X-FDBase-Org-Id", "spoofed-org-id")
 	req.Header.Set("X-FDBase-User-Id", "spoofed-user-id")
 	req.Header.Set("X-FDBase-User-Role", "owner")
+	req.Header.Set("X-FDBase-Space-Slug", "spoofed-space")
 	req.Header.Set("X-Custom-Trace", "trace-123")
 
 	rec := httptest.NewRecorder()
@@ -121,6 +122,7 @@ func TestPeerHTTPProxy_StripsCredentialsSpoofHeadersAndSensitiveResponseHeaders(
 		"x-fdbase-org-id",
 		"x-fdbase-user-id",
 		"x-fdbase-user-role",
+		"x-fdbase-space-slug",
 	} {
 		if v, exists := gotHdrs[forbidden]; exists {
 			t.Fatalf("SECURITY VIOLATION: forbidden request header %q=%q leaked to external peer", forbidden, v)
@@ -144,5 +146,110 @@ func TestPeerHTTPProxy_StripsCredentialsSpoofHeadersAndSensitiveResponseHeaders(
 	}
 	if rec.Header().Get("X-Plugin-Reply") != "clean-ok" {
 		t.Fatalf("expected benign response header X-Plugin-Reply=clean-ok, got %q", rec.Header().Get("X-Plugin-Reply"))
+	}
+}
+
+func TestPeerHTTPProxy_ForwardsAuthenticatedPrincipalSafely(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	container := extruntime.NewContainer()
+	defer func() { _ = container.Shutdown(context.Background()) }()
+
+	hub := NewHub(HubOptions{})
+	hub.BindRuntime(BindOptions{Container: container})
+	defer func() { _ = hub.Close() }()
+
+	sock := newShortSocketPath(t)
+	srv, err := ListenUDS(sock, hub, PeerOptions{})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	var mu sync.Mutex
+	var capturedPrincipal extsdk.Principal
+	var capturedHeaders map[string]string
+
+	pluginPeer, err := DialUDS(ctx, sock, PeerOptions{
+		Handler: func(_ context.Context, method string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			if method != MethodHTTPInvoke {
+				return nil, nil, &RPCError{Code: CodeMethodNotFound, Message: "unsupported"}
+			}
+			var req HTTPInvokeParams
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+			}
+			mu.Lock()
+			capturedPrincipal = req.Principal
+			capturedHeaders = req.Headers
+			mu.Unlock()
+			resRaw, _ := json.Marshal(HTTPInvokeResult{
+				StatusCode: http.StatusOK,
+				Body:       json.RawMessage(`{"ok":true}`),
+			})
+			return resRaw, nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+	defer func() { _ = pluginPeer.Close() }()
+
+	regPayload, _ := json.Marshal(RegisterParams{
+		PluginSlug:   "ext-principal-proxy",
+		Version:      "1.0.0",
+		Capabilities: []string{MethodHTTPInvoke},
+		Manifest: &extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
+			ID:            "test.ext-principal-proxy",
+			Slug:          "ext-principal-proxy",
+			Version:       "1.0.0",
+			Name:          map[string]string{"en": "Principal Proxy Test"},
+			License:       "Apache-2.0",
+			Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportUnixSocket},
+			Provides:      []string{MethodHTTPInvoke},
+		},
+	})
+	if _, _, err := pluginPeer.Call(ctx, MethodPluginRegister, regPayload); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	// Attach verified Principal via context while sending forged X-FDBase-* headers.
+	verifiedPrincipal := extsdk.Principal{
+		UserID:     "usr-123",
+		OrgID:      "org-456",
+		Role:       extsdk.RoleMember,
+		SpaceSlug:  "eng-docs",
+		Scopes:     []string{"space:read"},
+		SpaceRoles: map[string]string{"eng-docs": "write"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/routes/ext-principal-proxy/session", strings.NewReader(`{"rel_path":"spec.bin"}`))
+	req = req.WithContext(extsdk.WithPrincipal(req.Context(), verifiedPrincipal))
+	req.Header.Set("X-FDBase-User-Id", "forged-owner")
+	req.Header.Set("X-FDBase-User-Role", "owner")
+	req.Header.Set("X-FDBase-Space-Slug", "secret-board")
+
+	rec := httptest.NewRecorder()
+	container.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	gotP := capturedPrincipal
+	gotH := capturedHeaders
+	mu.Unlock()
+
+	if gotP.UserID != "usr-123" || gotP.OrgID != "org-456" || gotP.Role != extsdk.RoleMember || gotP.SpaceSlug != "eng-docs" {
+		t.Fatalf("expected verified principal forwarded via http.invoke, got %+v", gotP)
+	}
+	if gotP.SpaceRoles["eng-docs"] != "write" {
+		t.Fatalf("expected verified space_roles forwarded, got %+v", gotP.SpaceRoles)
+	}
+	for k := range gotH {
+		if strings.HasPrefix(strings.ToLower(k), "x-fdbase-") {
+			t.Fatalf("spoofed header %q leaked into http.invoke headers", k)
+		}
 	}
 }

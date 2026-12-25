@@ -30,9 +30,10 @@ const (
 	CiphertextPrefix = "enc:v1:"
 
 	// Standard HKDF derivation domains defined by FDBase architecture.
-	DomainSecrets  = "secrets:v1"
-	DomainAppHMAC  = "app-hmac:v1"
-	DomainRunToken = "run-token:v1"
+	DomainSecrets          = "secrets:v1"
+	DomainAppHMAC          = "app-hmac:v1"
+	DomainRunToken         = "run-token:v1"
+	DomainScopedFileTicket = "scoped-file-ticket:v1"
 )
 
 var (

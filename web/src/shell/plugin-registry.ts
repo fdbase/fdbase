@@ -8,7 +8,11 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { UIManifestResponse, UIManifestSlotContribution } from "../api/shell.ts";
+import type {
+  PreviewTabSlotMeta,
+  UIManifestResponse,
+  UIManifestSlotContribution,
+} from "../api/shell.ts";
 import type { TranslationKey } from "../lib/locales/zh-CN.ts";
 import type {
   FdbNavigateHandler,
@@ -270,7 +274,7 @@ export interface ShellSlotEntry<TPayload = unknown> {
   keepNavOnSpaceSwitch?: boolean;
   renderTier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entryUrl?: string;
-  meta?: Record<string, unknown>;
+  meta?: PreviewTabSlotMeta | Record<string, unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lazyComponent?: LazyExoticComponent<ComponentType<any>>;
   /** Granular hook-connected React component for built-in and modern plugin route views. */
@@ -830,6 +834,10 @@ export class ShellPluginRegistry {
     const frozen = Object.freeze(merged);
     this.visibleSlotCache.set(slot, frozen);
     return frozen as ReadonlyArray<ShellSlotEntry<TPayload>>;
+  }
+
+  getPreviewTabSlots(): ReadonlyArray<ShellSlotEntry> {
+    return this.getVisibleSlots("space.previewTab");
   }
 
   getRouteEntry(navKey: string): ShellSlotEntry | undefined {
