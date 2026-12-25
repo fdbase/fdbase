@@ -8,7 +8,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // ApprovalsProvider exposes `approval_request`.
@@ -23,11 +23,11 @@ func (p *ApprovalsProvider) Name() string { return "approvals" }
 
 func (p *ApprovalsProvider) Handles(toolName string) bool { return toolName == "approval_request" }
 
-func (p *ApprovalsProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *ApprovalsProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.Service == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "approval_request",
 			Description: "发起一条人工审批（HITL）请求，用于需要人类确认的敏感写操作或业务审批。",
@@ -36,9 +36,9 @@ func (p *ApprovalsProvider) ListTools(_ context.Context, _ conversations.RunRequ
 	}
 }
 
-func (p *ApprovalsProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ApprovalsProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.Service == nil {
-		return conversations.ToolResult{IsError: true, Content: "approvals service not configured"}, nil
+		return contracts.ToolResult{IsError: true, Content: "approvals service not configured"}, nil
 	}
 	var args struct {
 		Kind    string         `json:"kind"`
@@ -57,11 +57,11 @@ func (p *ApprovalsProvider) Execute(ctx context.Context, inv conversations.ToolI
 		title = "AI 发起的审批请求"
 	}
 	if summary == "" {
-		return conversations.ToolResult{IsError: true, Content: "summary is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "summary is required"}, nil
 	}
 
-	ctxSummary := conversations.FormatJSON(map[string]any{"title": title, "summary": summary})
-	payloadRaw := conversations.FormatJSON(args.Payload)
+	ctxSummary := contracts.FormatJSON(map[string]any{"title": title, "summary": summary})
+	payloadRaw := contracts.FormatJSON(args.Payload)
 	if len(payloadRaw) == 0 {
 		payloadRaw = json.RawMessage(`{}`)
 	}
@@ -80,12 +80,12 @@ func (p *ApprovalsProvider) Execute(ctx context.Context, inv conversations.ToolI
 		ActorID:        inv.RunID,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	uri := fmt.Sprintf("fdb://%s/approvals/approval/%s", spaceSlug, req.ID)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("已创建人工审批请求 **%s**（状态: `%s`，`%s`）。", title, req.Status, uri),
-		Citations: []conversations.CitationRef{{URI: uri, Title: title, Kind: "approval"}},
-		Data:      conversations.FormatJSON(req),
+		Citations: []contracts.CitationRef{{URI: uri, Title: title, Kind: "approval"}},
+		Data:      contracts.FormatJSON(req),
 	}, nil
 }

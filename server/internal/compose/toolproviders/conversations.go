@@ -7,13 +7,13 @@ import (
 	"strings"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // ConversationsProvider exposes native conversation browsing and recent-message recall tools
 // (`conversations_list`, `conversations_read_messages`) with zero dependency on document_chunks.
 type ConversationsProvider struct {
-	Store            conversations.Store
+	Store            contracts.ConversationReadStore
 	ResolveSpaceSlug SpaceSlugResolver
 }
 
@@ -25,11 +25,11 @@ func (p *ConversationsProvider) Handles(toolName string) bool {
 	return toolName == "conversations_list" || toolName == "conversations_read_messages"
 }
 
-func (p *ConversationsProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *ConversationsProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.Store == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "conversations_list",
 			Description: "列出当前空间近期的会话列表（支持标题/摘要关键词过滤）。",
@@ -43,9 +43,9 @@ func (p *ConversationsProvider) ListTools(_ context.Context, _ conversations.Run
 	}
 }
 
-func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ConversationsProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.Store == nil {
-		return conversations.ToolResult{IsError: true, Content: "conversations store unavailable"}, nil
+		return contracts.ToolResult{IsError: true, Content: "conversations store unavailable"}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 
@@ -63,16 +63,16 @@ func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.T
 		if limit > 30 {
 			limit = 30
 		}
-		convs, err := p.Store.ListConversations(ctx, conversations.ListConversationsFilter{
+		convs, err := p.Store.ListConversations(ctx, contracts.ListConversationsFilter{
 			OrgID:   inv.OrgID,
 			SpaceID: inv.SpaceID,
 			Limit:   limit * 2,
 		})
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		qLower := strings.ToLower(strings.TrimSpace(args.Query))
-		matched := make([]conversations.Conversation, 0, limit)
+		matched := make([]contracts.Conversation, 0, limit)
 		for _, c := range convs {
 			if qLower != "" &&
 				!strings.Contains(strings.ToLower(c.Title), qLower) &&
@@ -85,25 +85,25 @@ func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.T
 			}
 		}
 		if len(matched) == 0 {
-			return conversations.ToolResult{
+			return contracts.ToolResult{
 				Content: "当前空间未找到匹配的会话记录。",
 				Data:    json.RawMessage(`{"items":[]}`),
 			}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(matched))
+		citations := make([]contracts.CitationRef, 0, len(matched))
 		for i, c := range matched {
 			uri := fmt.Sprintf("fdb://%s/conversations/conversation/%s", spaceSlug, c.ID)
 			fmt.Fprintf(&sb, "%d. **%s** (`%s`, mode=`%s`)\n", i+1, c.Title, c.ID, c.Mode)
 			if s := strings.TrimSpace(c.SummaryText); s != "" {
 				fmt.Fprintf(&sb, "   %s\n", ClipRunes(CollapseWhitespace(s), 160))
 			}
-			citations = append(citations, conversations.CitationRef{URI: uri, Title: c.Title, Kind: "conversation"})
+			citations = append(citations, contracts.CitationRef{URI: uri, Title: c.Title, Kind: "conversation"})
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"items": matched}),
+			Data:      contracts.FormatJSON(map[string]any{"items": matched}),
 		}, nil
 
 	case "conversations_read_messages":
@@ -114,14 +114,14 @@ func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.T
 		_ = json.Unmarshal(inv.Arguments, &args)
 		convID := strings.TrimSpace(args.ConversationID)
 		if convID == "" {
-			return conversations.ToolResult{IsError: true, Content: "conversation_id is required"}, nil
+			return contracts.ToolResult{IsError: true, Content: "conversation_id is required"}, nil
 		}
 		conv, err := p.Store.GetConversation(ctx, convID)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if strings.TrimSpace(inv.SpaceID) != "" && conv.SpaceID != inv.SpaceID {
-			return conversations.ToolResult{IsError: true, Content: "conversation does not belong to current space"}, nil
+			return contracts.ToolResult{IsError: true, Content: "conversation does not belong to current space"}, nil
 		}
 		limit := args.Limit
 		if limit <= 0 {
@@ -130,16 +130,16 @@ func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.T
 		if limit > 80 {
 			limit = 80
 		}
-		var msgs []conversations.Message
+		var msgs []contracts.Message
 		if recent, ok := p.Store.(interface {
-			ListRecentMessages(ctx context.Context, convID string, limit int) ([]conversations.Message, error)
+			ListRecentMessages(ctx context.Context, convID string, limit int) ([]contracts.Message, error)
 		}); ok {
 			msgs, err = recent.ListRecentMessages(ctx, conv.ID, limit)
 		} else {
 			msgs, err = p.Store.ListMessages(ctx, conv.ID, 0, limit)
 		}
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "会话 **%s** (`%s`) 最新 %d 条消息:\n", conv.Title, conv.ID, len(msgs))
@@ -147,13 +147,13 @@ func (p *ConversationsProvider) Execute(ctx context.Context, inv conversations.T
 			fmt.Fprintf(&sb, "- [#%d %s] %s\n", m.Seq, m.SenderType, ClipRunes(CollapseWhitespace(m.ContentMD), 400))
 		}
 		uri := fmt.Sprintf("fdb://%s/conversations/conversation/%s", spaceSlug, conv.ID)
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
-			Citations: []conversations.CitationRef{{URI: uri, Title: conv.Title, Kind: "conversation"}},
-			Data:      conversations.FormatJSON(map[string]any{"conversation": conv, "messages": msgs}),
+			Citations: []contracts.CitationRef{{URI: uri, Title: conv.Title, Kind: "conversation"}},
+			Data:      contracts.FormatJSON(map[string]any{"conversation": conv, "messages": msgs}),
 		}, nil
 
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown conversations tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown conversations tool %q", inv.ToolName)}, nil
 	}
 }

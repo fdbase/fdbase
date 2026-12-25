@@ -1,4 +1,4 @@
-package conversations
+package agent
 
 import (
 	"context"
@@ -30,6 +30,7 @@ func (c *captureVisibilityGatewayClient) StreamChatCompletion(_ context.Context,
 }
 
 func TestGatewayRunner_PropagatesVisibilityAndCallerIdentityToToolInvocation(t *testing.T) {
+	const visibilitySpace = "space"
 	tools := &fakeToolExecutor{
 		tools: []ToolDef{{
 			Name:        "kb_search",
@@ -50,7 +51,7 @@ func TestGatewayRunner_PropagatesVisibilityAndCallerIdentityToToolInvocation(t *
 		Conversation: Conversation{
 			ID:         "conv-pub-1",
 			SpaceSlug:  "eng",
-			Visibility: VisibilitySpace,
+			Visibility: visibilitySpace,
 		},
 		Run: AgentRun{ID: "run-1"},
 		UserMessage: Message{
@@ -72,8 +73,8 @@ func TestGatewayRunner_PropagatesVisibilityAndCallerIdentityToToolInvocation(t *
 		t.Fatalf("expected 1 tool call, got %d", len(tools.calls))
 	}
 	got := tools.calls[0]
-	if got.ConversationVisibility != VisibilitySpace {
-		t.Fatalf("ConversationVisibility = %q, want %q", got.ConversationVisibility, VisibilitySpace)
+	if got.ConversationVisibility != visibilitySpace {
+		t.Fatalf("ConversationVisibility = %q, want %q", got.ConversationVisibility, visibilitySpace)
 	}
 	if got.CallerIdentity.OrgID != "org-1" || got.CallerIdentity.UserID != "user-admin-1" ||
 		got.CallerIdentity.DepartmentID != "dept-fin-1" || got.CallerIdentity.Role != "admin" {

@@ -6,17 +6,17 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 )
 
 // SpaceSlugResolver resolves the canonical space slug for a tool invocation.
-type SpaceSlugResolver func(ctx context.Context, inv conversations.ToolInvocation) string
+type SpaceSlugResolver func(ctx context.Context, inv contracts.ToolInvocation) string
 
 // CitationURINormalizer rewrites UUID-based vfs://file citations into readable rel_path URIs.
 type CitationURINormalizer func(ctx context.Context, rawURI string, anchorMeta map[string]any) string
 
-func resolveSlug(ctx context.Context, fn SpaceSlugResolver, inv conversations.ToolInvocation) string {
+func resolveSlug(ctx context.Context, fn SpaceSlugResolver, inv contracts.ToolInvocation) string {
 	if s := strings.TrimSpace(inv.SpaceSlug); s != "" {
 		return s
 	}

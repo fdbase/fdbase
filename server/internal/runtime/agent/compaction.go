@@ -1,4 +1,4 @@
-package conversations
+package agent
 
 import (
 	"encoding/json"

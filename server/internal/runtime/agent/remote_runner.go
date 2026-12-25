@@ -1,4 +1,4 @@
-package conversations
+package agent
 
 import (
 	"context"
@@ -7,25 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
-
-// RemoteInstalledAgent mirrors a discovered CLI agent reported by a connected ComputeNode.
-type RemoteInstalledAgent = drivers.RemoteInstalledAgent
-
-// RemoteLocalModel mirrors a loopback inference engine (Ollama / LM Studio / MLX / vLLM)
-// reported by a connected ComputeNode.
-type RemoteLocalModel = drivers.RemoteLocalModel
-
-// OnlineComputeNode is the live snapshot of a ComputeNode connected over Reverse WS.
-type OnlineComputeNode = drivers.OnlineComputeNode
-
-// RemoteDispatchRequest is handed to NodeDispatchBridge to execute an agent run on a remote node.
-type RemoteDispatchRequest = drivers.RemoteDispatchRequest
-
-// NodeDispatchBridge decouples agent harness modules from ext/bridge (ComputeNodeWSHub).
-type NodeDispatchBridge = drivers.NodeDispatchBridge
 
 // RemoteNodeRunnerConfig configures a RemoteNodeRunner.
 type RemoteNodeRunnerConfig struct {

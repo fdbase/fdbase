@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -18,9 +18,9 @@ import (
 // into FDBase's CompositeToolRegistry without centralizing every tool in cmd/fdbased/ai_wiring.go.
 type ToolProvider interface {
 	Name() string
-	ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef
+	ListTools(ctx context.Context, req contracts.RunRequest) []contracts.ToolDef
 	Handles(toolName string) bool
-	Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error)
+	Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error)
 }
 
 type toolDispatchSnap struct {
@@ -29,7 +29,7 @@ type toolDispatchSnap struct {
 }
 
 // CompositeToolRegistry aggregates self-registering ToolProviders, maintains an O(1) lock-free
-// dispatch index, bridges Cordis ext/runtime.ToolRegistry tools, and implements conversations.ToolExecutor.
+// dispatch index, bridges Cordis ext/runtime.ToolRegistry tools, and implements contracts.ToolExecutor.
 type CompositeToolRegistry struct {
 	mu           sync.RWMutex
 	providers    []ToolProvider
@@ -38,7 +38,7 @@ type CompositeToolRegistry struct {
 	snap         atomic.Pointer[toolDispatchSnap]
 }
 
-var _ conversations.ToolExecutor = (*CompositeToolRegistry)(nil)
+var _ contracts.ToolExecutor = (*CompositeToolRegistry)(nil)
 
 // NewCompositeToolRegistry constructs a tool registry preloaded with optional providers.
 func NewCompositeToolRegistry(providers ...ToolProvider) *CompositeToolRegistry {
@@ -205,7 +205,7 @@ func (r *CompositeToolRegistry) RegisterInScope(s *extruntime.Scope, p ToolProvi
 
 	provider := p
 	var toolDisposers []extsdk.Disposer
-	for _, def := range provider.ListTools(context.Background(), conversations.RunRequest{}) {
+	for _, def := range provider.ListTools(context.Background(), contracts.RunRequest{}) {
 		if def.Name == "" {
 			continue
 		}
@@ -228,13 +228,13 @@ func (r *CompositeToolRegistry) RegisterInScope(s *extruntime.Scope, p ToolProvi
 		toolName := def.Name
 		disp, err := s.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			deptID, _ := req.Principal.Attrs["department_id"].(string)
-			res, execErr := provider.Execute(ctx, conversations.ToolInvocation{
+			res, execErr := provider.Execute(ctx, contracts.ToolInvocation{
 				OrgID:                  req.Principal.OrgID,
 				SpaceSlug:              req.SpaceSlug,
 				ConversationVisibility: req.ConversationVisibility,
 				UserID:                 req.Principal.UserID,
 				UserRole:               req.Principal.Role,
-				CallerIdentity: conversations.CallerIdentity{
+				CallerIdentity: contracts.CallerIdentity{
 					OrgID:        req.Principal.OrgID,
 					UserID:       req.Principal.UserID,
 					DepartmentID: deptID,
@@ -279,7 +279,7 @@ func (r *CompositeToolRegistry) publishSnapLocked() {
 	copy(provs, r.providers)
 	byName := make(map[string]ToolProvider, len(provs)*3)
 	for _, p := range provs {
-		for _, def := range p.ListTools(context.Background(), conversations.RunRequest{}) {
+		for _, def := range p.ListTools(context.Background(), contracts.RunRequest{}) {
 			if def.Name != "" {
 				byName[def.Name] = p
 			}
@@ -297,7 +297,7 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 	}
 	provider := p
 	var disposers []extsdk.Disposer
-	for _, def := range provider.ListTools(context.Background(), conversations.RunRequest{}) {
+	for _, def := range provider.ListTools(context.Background(), contracts.RunRequest{}) {
 		if def.Name == "" {
 			continue
 		}
@@ -319,13 +319,13 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 		toolName := def.Name
 		regID, err := rt.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			deptID, _ := req.Principal.Attrs["department_id"].(string)
-			res, err := provider.Execute(ctx, conversations.ToolInvocation{
+			res, err := provider.Execute(ctx, contracts.ToolInvocation{
 				OrgID:                  req.Principal.OrgID,
 				SpaceSlug:              req.SpaceSlug,
 				ConversationVisibility: req.ConversationVisibility,
 				UserID:                 req.Principal.UserID,
 				UserRole:               req.Principal.Role,
-				CallerIdentity: conversations.CallerIdentity{
+				CallerIdentity: contracts.CallerIdentity{
 					OrgID:        req.Principal.OrgID,
 					UserID:       req.Principal.UserID,
 					DepartmentID: deptID,
@@ -383,9 +383,9 @@ func (r *CompositeToolRegistry) snapshot() *toolDispatchSnap {
 	return &toolDispatchSnap{}
 }
 
-func (r *CompositeToolRegistry) ListTools(ctx context.Context, req conversations.RunRequest) []conversations.ToolDef {
+func (r *CompositeToolRegistry) ListTools(ctx context.Context, req contracts.RunRequest) []contracts.ToolDef {
 	snap := r.snapshot()
-	defs := make([]conversations.ToolDef, 0, len(snap.byName)+4)
+	defs := make([]contracts.ToolDef, 0, len(snap.byName)+4)
 	seen := make(map[string]struct{}, len(snap.byName)+4)
 	for _, p := range snap.providers {
 		for _, d := range p.ListTools(ctx, req) {
@@ -415,7 +415,7 @@ func (r *CompositeToolRegistry) ListTools(ctx context.Context, req conversations
 				}
 			}
 			seen[spec.Name] = struct{}{}
-			defs = append(defs, conversations.ToolDef{
+			defs = append(defs, contracts.ToolDef{
 				Name:        spec.Name,
 				Description: spec.Description,
 				Parameters:  params,
@@ -425,9 +425,9 @@ func (r *CompositeToolRegistry) ListTools(ctx context.Context, req conversations
 	return defs
 }
 
-func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if r == nil {
-		return conversations.ToolResult{IsError: true, Content: "tool registry unavailable"}, nil
+		return contracts.ToolResult{IsError: true, Content: "tool registry unavailable"}, nil
 	}
 	snap := r.snapshot()
 	// 1. O(1) zero-lock fast path for static active provider tools.
@@ -474,14 +474,14 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 				},
 			})
 			if err == nil && res != nil {
-				return conversations.ToolResult{
+				return contracts.ToolResult{
 					Content: res.Content,
 					Data:    res.Data,
 					IsError: res.IsError,
 				}, nil
 			}
 			if err != nil && !errors.Is(err, extruntime.ErrToolNotFound) {
-				return conversations.ToolResult{
+				return contracts.ToolResult{
 					IsError: true,
 					Content: err.Error(),
 				}, nil
@@ -494,7 +494,7 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 			return p.Execute(ctx, inv)
 		}
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		IsError: true,
 		Content: fmt.Sprintf("unknown tool %q", inv.ToolName),
 	}, nil
