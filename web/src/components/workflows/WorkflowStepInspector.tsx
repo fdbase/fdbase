@@ -11,7 +11,7 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { formatHumanError } from "@/lib/human-error";
-import { useI18n } from "@/lib/i18n";
+import { pickLocalized, useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import type { AgentProfile, ChannelItem, TableSummary } from "@/types";
 
@@ -69,7 +69,6 @@ export function WorkflowStepInspector({
   tables,
 }: WorkflowStepInspectorProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const cfg = (step.config && typeof step.config === "object" ? step.config : {}) as Record<
     string,
@@ -176,7 +175,7 @@ export function WorkflowStepInspector({
     <div className="min-w-0 max-w-full space-y-4">
       <div className="flex items-center justify-between gap-2">
         <ToneBadge tone={meta?.tone || "neutral"}>
-          {meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type}
+          {meta ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn) : step.type}
         </ToneBadge>
         <span className="font-mono text-xs text-[var(--tone-ink-muted)]">#{stepIndex + 1}</span>
       </div>
@@ -184,16 +183,16 @@ export function WorkflowStepInspector({
       {/* Step Identity */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div className="space-y-1">
-          <ToneLabel>{isZh ? "步骤名称" : "Step Name"}</ToneLabel>
+          <ToneLabel>{t("workflows.inspector.stepName")}</ToneLabel>
           <ToneInput
             value={step.name || ""}
             onChange={(e) => onUpdateStep({ name: e.target.value })}
-            placeholder={isZh ? "步骤显示名" : "Step display name"}
+            placeholder={t("workflows.inspector.stepDisplayName")}
             className="sm:text-xs"
           />
         </div>
         <div className="space-y-1">
-          <ToneLabel>{isZh ? "步骤 ID（用于下游引用）" : "Step ID (Reference)"}</ToneLabel>
+          <ToneLabel>{t("workflows.inspector.stepIdReference")}</ToneLabel>
           <ToneInput
             value={step.id || ""}
             onChange={(e) =>
@@ -215,10 +214,10 @@ export function WorkflowStepInspector({
               className="h-3.5 w-3.5 text-[var(--tone-accent)]"
               strokeWidth={TONE_ICON_STROKE}
             />
-            {isZh ? "上游变量快捷插入" : "Insert Upstream Variable"}
+            {t("workflows.inspector.insertUpstreamVariable")}
           </span>
           <span className="truncate font-mono text-xs text-[var(--tone-ink-muted)]">
-            {isZh ? `目标: ${activeFieldKey}` : `Target: ${activeFieldKey}`}
+            {t("workflows.inspector.target", { activeFieldKey })}
           </span>
         </div>
         <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
@@ -241,7 +240,7 @@ export function WorkflowStepInspector({
       {step.type === "condition" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "左值表达式 (Left)" : "Left Expression"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.leftExpression")}</ToneLabel>
             <ToneInput
               value={String(cfg.left ?? "")}
               onFocus={() => setActiveFieldKey("left")}
@@ -251,19 +250,19 @@ export function WorkflowStepInspector({
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "比较运算符 (12种)" : "Operator (12 supported)"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.operator12Supported")}</ToneLabel>
             <ToneSelect
               value={String(cfg.operator || "equals")}
               onValueChange={(v) => onUpdateConfig({ operator: v })}
               options={CONDITION_OPERATORS.map((o) => ({
                 value: o.value,
-                label: isZh ? o.labelZh : o.labelEn,
+                label: pickLocalized(toneLocale, o.labelZh, o.labelEn),
               }))}
             />
           </div>
           {opMeta?.needsRight !== false && (
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "右值目标 (Right)" : "Right Value"}</ToneLabel>
+              <ToneLabel>{t("workflows.inspector.rightValue")}</ToneLabel>
               <ToneInput
                 value={String(cfg.right ?? "")}
                 onFocus={() => setActiveFieldKey("right")}
@@ -274,23 +273,23 @@ export function WorkflowStepInspector({
             </div>
           )}
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "条件不满足时行为 (on_false)" : "When False (on_false)"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.whenFalseOnFalse")}</ToneLabel>
             <ToneSelect
               value={String(cfg.on_false || "stop")}
               onValueChange={(v) => onUpdateConfig({ on_false: v })}
               options={CONDITION_ON_FALSE_OPTIONS.map((o) => ({
                 value: o.value,
-                label: isZh ? o.labelZh : o.labelEn,
+                label: pickLocalized(toneLocale, o.labelZh, o.labelEn),
               }))}
             />
           </div>
           {String(cfg.on_false || "") === "jump" && (
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "跳转目标步骤" : "Jump Target Step"}</ToneLabel>
+              <ToneLabel>{t("workflows.inspector.jumpTargetStep")}</ToneLabel>
               <ToneSelect
                 value={String(cfg.jump_to_step_id || "")}
                 onValueChange={(v) => onUpdateConfig({ jump_to_step_id: v })}
-                placeholder={isZh ? "选择后续步骤 ID..." : "Select downstream step..."}
+                placeholder={t("workflows.inspector.selectDownstreamStep")}
                 options={downstreamSteps.map((s) => ({
                   value: s.id,
                   label: `#${s.idx + 1} ${s.name} (${s.id})`,
@@ -305,7 +304,7 @@ export function WorkflowStepInspector({
       {step.type === "kb_search" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "检索查询词" : "Search Query"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.searchQuery")}</ToneLabel>
             <ToneTextarea
               rows={3}
               value={String(cfg.query ?? "")}
@@ -316,7 +315,7 @@ export function WorkflowStepInspector({
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "返回片段数 (top_k)" : "Top K Results"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.topKResults")}</ToneLabel>
             <ToneInput
               type="number"
               min={1}
@@ -335,31 +334,29 @@ export function WorkflowStepInspector({
       {step.type === "agent_prompt" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "指定 AI 员工（可选）" : "AI Employee (Optional)"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.aiEmployeeOptional")}</ToneLabel>
             <ToneSelect
               value={String(cfg.agent_id || "__default__")}
               onValueChange={(v) => onUpdateConfig({ agent_id: v === "__default__" ? "" : v })}
               options={[
-                { value: "__default__", label: isZh ? "空间默认 AI 员工" : "Default Space Agent" },
+                { value: "__default__", label: t("workflows.inspector.defaultSpaceAgent") },
                 ...agents.map((a) => ({ value: a.id, label: a.name })),
               ]}
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "提示词模板 (Prompt)" : "Prompt Template"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.promptTemplate")}</ToneLabel>
             <ToneTextarea
               rows={6}
               value={String(cfg.prompt ?? "")}
               onFocus={() => setActiveFieldKey("prompt")}
               onChange={(e) => onUpdateConfig({ prompt: e.target.value })}
-              placeholder={
-                isZh ? "请基于以下输入生成结论：{{trigger}}" : "Generate summary from {{trigger}}"
-              }
+              placeholder={t("workflows.inspector.generateSummaryFrom")}
               className="font-mono sm:text-xs"
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "最大推理轮次 (max_turns)" : "Max Turns"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.maxTurns")}</ToneLabel>
             <ToneInput
               type="number"
               min={1}
@@ -380,20 +377,18 @@ export function WorkflowStepInspector({
       {step.type === "table_upsert" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "目标业务表" : "Target Business Table"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.targetBusinessTable")}</ToneLabel>
             <ToneSelect
               value={tableSlug || "__none__"}
               onValueChange={(v) => onUpdateConfig({ table_slug: v === "__none__" ? "" : v })}
               options={[
-                { value: "__none__", label: isZh ? "请选择业务表..." : "Select a table..." },
+                { value: "__none__", label: t("workflows.inspector.selectATable") },
                 ...tables.map((t) => ({ value: t.slug, label: `${t.name} (${t.slug})` })),
               ]}
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>
-              {isZh ? "幂等匹配字段键（可选，用于更新）" : "Match Field Key (Optional Upsert)"}
-            </ToneLabel>
+            <ToneLabel>{t("workflows.inspector.matchFieldKeyOptionalUpsert")}</ToneLabel>
             {tableFields.length > 0 ? (
               <ToneSelect
                 value={String(cfg.match_field || "__insert__")}
@@ -401,7 +396,7 @@ export function WorkflowStepInspector({
                 options={[
                   {
                     value: "__insert__",
-                    label: isZh ? "总是新增记录" : "Always insert new record",
+                    label: t("workflows.inspector.alwaysInsertNewRecord"),
                   },
                   ...tableFields.map((f) => ({ value: f.key, label: `${f.name} (${f.key})` })),
                 ]}
@@ -417,7 +412,7 @@ export function WorkflowStepInspector({
           </div>
 
           <div className="space-y-1.5">
-            <ToneLabel>{isZh ? "写入字段映射 (fields)" : "Record Field Mapping"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.recordFieldMapping")}</ToneLabel>
             <div className="space-y-2">
               {Object.entries(recordFields).map(([fk, fv]) => (
                 <div
@@ -432,7 +427,7 @@ export function WorkflowStepInspector({
                       size="icon-sm"
                       variant="ghost"
                       className="shrink-0 sm:hidden"
-                      aria-label={isZh ? "移除字段" : "Remove field"}
+                      aria-label={t("workflows.inspector.removeField")}
                       onClick={() => {
                         const next = { ...recordFields };
                         delete next[fk];
@@ -460,7 +455,7 @@ export function WorkflowStepInspector({
                     size="icon-sm"
                     variant="ghost"
                     className="hidden shrink-0 sm:inline-flex"
-                    aria-label={isZh ? "移除字段" : "Remove field"}
+                    aria-label={t("workflows.inspector.removeField")}
                     onClick={() => {
                       const next = { ...recordFields };
                       delete next[fk];
@@ -481,7 +476,7 @@ export function WorkflowStepInspector({
                   value={newRecordKey || "__pick__"}
                   onValueChange={(v) => setNewRecordKey(v === "__pick__" ? "" : v)}
                   options={[
-                    { value: "__pick__", label: isZh ? "选表字段..." : "Pick field..." },
+                    { value: "__pick__", label: t("workflows.inspector.pickField") },
                     ...tableFields.map((f) => ({ value: f.key, label: `${f.name} (${f.key})` })),
                   ]}
                 />
@@ -489,7 +484,7 @@ export function WorkflowStepInspector({
                 <ToneInput
                   value={newRecordKey}
                   onChange={(e) => setNewRecordKey(e.target.value)}
-                  placeholder={isZh ? "字段键" : "field key"}
+                  placeholder={t("workflows.inspector.fieldKey")}
                   className="font-mono sm:text-xs"
                 />
               )}
@@ -504,7 +499,7 @@ export function WorkflowStepInspector({
                 size="sm"
                 variant="secondary"
                 className="min-h-[44px] shrink-0 sm:min-h-0"
-                aria-label={isZh ? "添加字段映射" : "Add field mapping"}
+                aria-label={t("workflows.inspector.addFieldMapping")}
                 onClick={() => {
                   if (!newRecordKey.trim()) return;
                   onUpdateConfig({
@@ -525,14 +520,14 @@ export function WorkflowStepInspector({
       {step.type === "notify" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "推送渠道" : "Notification Channel"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.notificationChannel")}</ToneLabel>
             <ToneSelect
               value={String(cfg.channel || "default")}
               onValueChange={(v) => onUpdateConfig({ channel: v })}
               options={[
                 {
                   value: "default",
-                  label: isZh ? "默认站内与空间通知 (default)" : "Default Workspace Channel",
+                  label: t("workflows.inspector.defaultWorkspaceChannel"),
                 },
                 ...channels.map((ch) => ({
                   value: ch.id,
@@ -542,17 +537,17 @@ export function WorkflowStepInspector({
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "消息标题" : "Title"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.title")}</ToneLabel>
             <ToneInput
               value={String(cfg.title ?? "")}
               onFocus={() => setActiveFieldKey("title")}
               onChange={(e) => onUpdateConfig({ title: e.target.value })}
-              placeholder={isZh ? "自动流程通知" : "Workflow Notification"}
+              placeholder={t("workflows.inspector.workflowNotification")}
               className="sm:text-xs"
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "消息正文 (支持 Markdown 与变量)" : "Message Body"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.messageBody")}</ToneLabel>
             <ToneTextarea
               rows={5}
               value={String(cfg.message ?? "")}
@@ -569,17 +564,17 @@ export function WorkflowStepInspector({
       {step.type === "approval_gate" && (
         <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "审批单标题" : "Approval Title"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.approvalTitle")}</ToneLabel>
             <ToneInput
               value={String(cfg.title ?? "")}
               onFocus={() => setActiveFieldKey("title")}
               onChange={(e) => onUpdateConfig({ title: e.target.value })}
-              placeholder={isZh ? "确认执行敏感操作" : "Approve Automated Action"}
+              placeholder={t("workflows.inspector.approveAutomatedAction")}
               className="sm:text-xs"
             />
           </div>
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "审批上下文摘要" : "Approval Summary"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.approvalSummary")}</ToneLabel>
             <ToneTextarea
               rows={4}
               value={String(cfg.summary ?? "")}
@@ -597,7 +592,7 @@ export function WorkflowStepInspector({
         <div className="min-w-0 space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="min-w-0 space-y-1">
-              <ToneLabel>{isZh ? "方法" : "Method"}</ToneLabel>
+              <ToneLabel>{t("workflows.inspector.method")}</ToneLabel>
               <ToneSelect
                 value={String(cfg.method || "POST")}
                 onValueChange={(v) => onUpdateConfig({ method: v })}
@@ -610,7 +605,7 @@ export function WorkflowStepInspector({
               />
             </div>
             <div className="min-w-0 space-y-1 sm:col-span-2">
-              <ToneLabel>{isZh ? "目标 URL" : "Target URL"}</ToneLabel>
+              <ToneLabel>{t("workflows.inspector.targetUrl")}</ToneLabel>
               <ToneInput
                 value={String(cfg.url ?? "")}
                 onFocus={() => setActiveFieldKey("url")}
@@ -622,7 +617,7 @@ export function WorkflowStepInspector({
           </div>
 
           <div className="space-y-1.5">
-            <ToneLabel>{isZh ? "自定义请求头 (Headers)" : "Custom Headers"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.customHeaders")}</ToneLabel>
             {Object.entries(headersMap).map(([hk, hv]) => (
               <div
                 key={hk}
@@ -636,7 +631,7 @@ export function WorkflowStepInspector({
                     size="icon-sm"
                     variant="ghost"
                     className="shrink-0 sm:hidden"
-                    aria-label={isZh ? "移除请求头" : "Remove header"}
+                    aria-label={t("workflows.inspector.removeHeader")}
                     onClick={() => {
                       const next = { ...headersMap };
                       delete next[hk];
@@ -662,7 +657,7 @@ export function WorkflowStepInspector({
                   size="icon-sm"
                   variant="ghost"
                   className="hidden shrink-0 sm:inline-flex"
-                  aria-label={isZh ? "移除请求头" : "Remove header"}
+                  aria-label={t("workflows.inspector.removeHeader")}
                   onClick={() => {
                     const next = { ...headersMap };
                     delete next[hk];
@@ -693,7 +688,7 @@ export function WorkflowStepInspector({
                 size="sm"
                 variant="secondary"
                 className="min-h-[44px] shrink-0 sm:min-h-0"
-                aria-label={isZh ? "添加请求头" : "Add header"}
+                aria-label={t("workflows.inspector.addHeader")}
                 onClick={() => {
                   if (!newHeaderKey.trim()) return;
                   onUpdateConfig({
@@ -709,7 +704,7 @@ export function WorkflowStepInspector({
           </div>
 
           <div className="space-y-1">
-            <ToneLabel>{isZh ? "请求体 JSON (Body)" : "JSON Body"}</ToneLabel>
+            <ToneLabel>{t("workflows.inspector.jsonBody")}</ToneLabel>
             <ToneTextarea
               rows={5}
               value={webhookBodyDraft}
@@ -732,7 +727,7 @@ export function WorkflowStepInspector({
             {webhookBodyErr && (
               <ToneAlert
                 tone="destructive"
-                title={isZh ? "请求体 JSON 格式有误" : "Invalid JSON Body"}
+                title={t("workflows.inspector.invalidJsonBody")}
                 dismissible
                 onDismiss={() => setWebhookBodyErr("")}
               >
@@ -746,7 +741,7 @@ export function WorkflowStepInspector({
       {/* RETRY POLICY */}
       <div className="grid grid-cols-1 gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
-          <ToneLabel>{isZh ? "失败重试次数" : "Max Retries"}</ToneLabel>
+          <ToneLabel>{t("workflows.inspector.maxRetries")}</ToneLabel>
           <ToneInput
             type="number"
             min={0}
@@ -761,7 +756,7 @@ export function WorkflowStepInspector({
           />
         </div>
         <div className="space-y-1">
-          <ToneLabel>{isZh ? "退避间隔 (ms)" : "Backoff (ms)"}</ToneLabel>
+          <ToneLabel>{t("workflows.inspector.backoffMs")}</ToneLabel>
           <ToneInput
             type="number"
             min={0}

@@ -21,7 +21,6 @@ import { ToneInput } from "@/components/ui/input";
 import type { ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneToolbar, ToneToolbarButton, ToneToolbarSeparator } from "@/components/ui/toolbar";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
 import type { LeaderStreamState } from "@/lib/sse-leader";
@@ -96,7 +95,6 @@ export function HubConversationHeader({
   onToggleRoomPanel,
 }: HubConversationHeaderProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const threadSearchTrimmed = threadSearchQuery.trim();
 
   const renderStatusLabel = (status: string): string => {
@@ -299,17 +297,17 @@ export function HubConversationHeader({
                 side="bottom"
                 align="start"
                 mobileSheet
-                mobileTitle={td("projects.ext.hubSelectProject")}
+                mobileTitle={t("projects.ext.hubSelectProject")}
                 locale={toneLocale}
                 items={[
                   {
                     type: "radio-group",
                     id: "hub-project-select",
-                    label: td("projects.ext.hubSelectProject"),
+                    label: t("projects.ext.hubSelectProject"),
                     value: activeProjectId ?? "__none__",
                     onValueChange: (val) => onSelectProject(val === "__none__" ? null : val),
                     options: [
-                      { value: "__none__", label: td("projects.ext.hubNoProject") },
+                      { value: "__none__", label: t("projects.ext.hubNoProject") },
                       ...spaceProjects.map((p) => ({
                         value: p.id,
                         label: p.name,
@@ -321,7 +319,7 @@ export function HubConversationHeader({
                   <ToneButton
                     variant="ghost"
                     size="sm"
-                    aria-label={td("projects.ext.hubSelectProject")}
+                    aria-label={t("projects.ext.hubSelectProject")}
                     className="tone-touch-target max-w-[180px] shrink-0 gap-1 px-2 text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
                   >
                     <Briefcase
@@ -331,7 +329,7 @@ export function HubConversationHeader({
                       absoluteStrokeWidth
                       className="shrink-0 text-[var(--tone-ink-muted)]"
                     />
-                    <span className="truncate">{td("projects.ext.hubNoProject")}</span>
+                    <span className="truncate">{t("projects.ext.hubNoProject")}</span>
                     <ChevronDown
                       aria-hidden="true"
                       size={12}

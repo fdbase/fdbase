@@ -20,7 +20,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import { ToneSelect } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type MeetingRecipeRunResult, useDataT } from "@/lib/api-data";
+import { apiData, type MeetingRecipeRunResult } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -60,7 +60,6 @@ export function MeetingRecipeAndRulesDialogs({
   onRuleCreated,
 }: MeetingRecipeAndRulesDialogsProps) {
   const { t } = useI18n();
-  const td = useDataT();
   const retryLabel = t("common.retry");
 
   // Rules / Templates state
@@ -173,7 +172,7 @@ export function MeetingRecipeAndRulesDialogs({
       });
       setRecipeResult(res);
       if (res.target_table_id) setRecipeTableId(res.target_table_id);
-      toneToast.success(td("meetings.ext.recipeSuccess"));
+      toneToast.success(t("meetings.ext.recipeSuccess"));
     } catch (err) {
       setRecipeError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
@@ -192,7 +191,7 @@ export function MeetingRecipeAndRulesDialogs({
         recipeResult.proposed_rows.map((row) => api.createTableRecord(targetTable, row)),
       );
       toneToast.success(
-        td("meetings.ext.recipeCommittedToast", { count: recipeResult.proposed_rows.length }),
+        t("meetings.ext.recipeCommittedToast", { count: recipeResult.proposed_rows.length }),
       );
       handleCloseRecipeDialog();
     } catch (err) {
@@ -211,7 +210,7 @@ export function MeetingRecipeAndRulesDialogs({
           if (!runningRecipe && !committingRecipeRows) handleCloseRecipeDialog();
         }}
         closeDisabled={runningRecipe || committingRecipeRows}
-        title={td("meetings.ext.runRecipe")}
+        title={t("meetings.ext.runRecipe")}
         maxWidth="lg"
         locale={toneLocale}
         footer={
@@ -235,7 +234,7 @@ export function MeetingRecipeAndRulesDialogs({
                   disabled={!activeRecipeRuleId || committingRecipeRows}
                   onClick={() => void handleRunRecipe()}
                 >
-                  {td("meetings.ext.recipeRunBtn")}
+                  {t("meetings.ext.recipeRunBtn")}
                 </ToneButton>
                 <ToneButton
                   variant="primary"
@@ -244,7 +243,7 @@ export function MeetingRecipeAndRulesDialogs({
                   disabled={runningRecipe}
                   onClick={() => void handleCommitRecipeRows()}
                 >
-                  {td("meetings.ext.recipeCommitRows", {
+                  {t("meetings.ext.recipeCommitRows", {
                     count: recipeResult.proposed_rows.length,
                   })}
                 </ToneButton>
@@ -257,7 +256,7 @@ export function MeetingRecipeAndRulesDialogs({
                 disabled={!activeRecipeRuleId}
                 onClick={() => void handleRunRecipe()}
               >
-                {td("meetings.ext.recipeRunBtn")}
+                {t("meetings.ext.recipeRunBtn")}
               </ToneButton>
             )}
           </>
@@ -289,23 +288,23 @@ export function MeetingRecipeAndRulesDialogs({
             </ToneAlert>
           )}
           {recipeRules.length === 0 ? (
-            <ToneEmptyState compact illustration="empty" title={td("meetings.ext.noRecipes")} />
+            <ToneEmptyState compact illustration="empty" title={t("meetings.ext.noRecipes")} />
           ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2">
-                <ToneField htmlFor="recipe-rule" label={td("meetings.ext.recipeSelect")}>
+                <ToneField htmlFor="recipe-rule" label={t("meetings.ext.recipeSelect")}>
                   <ToneSelect
                     id="recipe-rule"
                     value={activeRecipeRuleId}
                     onValueChange={setRecipeRuleId}
                     options={recipeRules.map((r) => ({ value: r.id, label: r.name }))}
-                    aria-label={td("meetings.ext.recipeSelect")}
+                    aria-label={t("meetings.ext.recipeSelect")}
                   />
                 </ToneField>
                 {spaceTables.length > 0 && (
                   <ToneField
                     htmlFor="recipe-table"
-                    label={td("meetings.ext.recipeTargetTable")}
+                    label={t("meetings.ext.recipeTargetTable")}
                     optionalLabel={t("common.optional")}
                   >
                     <ToneSelect
@@ -313,14 +312,14 @@ export function MeetingRecipeAndRulesDialogs({
                       value={activeRecipeTableId}
                       onValueChange={setRecipeTableId}
                       options={spaceTables.map((tb) => ({ value: tb.id, label: tb.name }))}
-                      aria-label={td("meetings.ext.recipeTargetTable")}
+                      aria-label={t("meetings.ext.recipeTargetTable")}
                     />
                   </ToneField>
                 )}
               </div>
 
               {meetings.length > 1 && (
-                <ToneField label={td("meetings.ext.recipeMeetings")}>
+                <ToneField label={t("meetings.ext.recipeMeetings")}>
                   <ToneScrollArea
                     maxHeight={160}
                     className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
@@ -372,7 +371,7 @@ export function MeetingRecipeAndRulesDialogs({
                   {recipeResult.proposed_rows.length > 0 && (
                     <div className="space-y-1.5">
                       <span className="tone-tabular text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
-                        {td("meetings.ext.recipeProposedRows", {
+                        {t("meetings.ext.recipeProposedRows", {
                           count: recipeResult.proposed_rows.length,
                         })}
                       </span>

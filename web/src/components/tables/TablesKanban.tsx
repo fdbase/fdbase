@@ -23,7 +23,6 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type KanbanViewConfig,
@@ -108,7 +107,6 @@ export function TablesKanban({
   onQuickAddRow,
 }: TablesKanbanProps) {
   const { locale, toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const boardRef = useRef<HTMLDivElement | null>(null);
   const [draggingRecordId, setDraggingRecordId] = useState<string | null>(null);
@@ -319,7 +317,7 @@ export function TablesKanban({
 
     if (succeeded) {
       setLiveAnnouncement(
-        td("tables.ext.kanbanMovedAnnounce", { num: rec.auto_number, lane: targetLane.label }),
+        t("tables.ext.kanbanMovedAnnounce", { num: rec.auto_number, lane: targetLane.label }),
       );
       if (restoreFocus && typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
@@ -328,7 +326,7 @@ export function TablesKanban({
         });
       }
     } else {
-      setLiveAnnouncement(td("tables.ext.kanbanMoveFailedAnnounce", { num: rec.auto_number }));
+      setLiveAnnouncement(t("tables.ext.kanbanMoveFailedAnnounce", { num: rec.auto_number }));
     }
   }
 
@@ -369,7 +367,7 @@ export function TablesKanban({
           title={toneLocale === "zh" ? "看板已截断显示" : "Board view truncated"}
         >
           <span className="tone-tabular">
-            {td("tables.ext.kanbanTruncatedNotice", { shown: maxLimit, total: totalRecords })}
+            {t("tables.ext.kanbanTruncatedNotice", { shown: maxLimit, total: totalRecords })}
           </span>
         </ToneAlert>
       )}
@@ -377,7 +375,7 @@ export function TablesKanban({
       {kanbanGroupField && !isSingleSelectField(kanbanGroupField) && (
         <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
           {preferredGroupFieldKey
-            ? td("tables.ext.kanbanNoSelectCustomGroup", { field: kanbanGroupField.name })
+            ? t("tables.ext.kanbanNoSelectCustomGroup", { field: kanbanGroupField.name })
             : t("tables.kanbanNoSelectField")}
         </p>
       )}
@@ -387,8 +385,8 @@ export function TablesKanban({
           <ToneEmptyState
             compact
             illustration="empty"
-            title={td("tables.ext.kanbanEmptyBoardTitle")}
-            description={td("tables.ext.kanbanEmptyBoardDesc")}
+            title={t("tables.ext.kanbanEmptyBoardTitle")}
+            description={t("tables.ext.kanbanEmptyBoardDesc")}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {hasActiveFilters && onResetFilters && (
@@ -441,11 +439,11 @@ export function TablesKanban({
                     isDropTarget && "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)]/50",
                   )}
                 >
-                  <ToneTooltip content={td("tables.ext.kanbanExpandLane")}>
+                  <ToneTooltip content={t("tables.ext.kanbanExpandLane")}>
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`${td("tables.ext.kanbanExpandLane")}: ${lane.label}`}
+                      aria-label={`${t("tables.ext.kanbanExpandLane")}: ${lane.label}`}
                       onClick={() => toggleCollapseLane(lane.value)}
                       className="h-6 w-6 text-[var(--tone-ink-muted)]"
                     >
@@ -520,11 +518,11 @@ export function TablesKanban({
                         {metricText}
                       </span>
                     )}
-                    <ToneTooltip content={td("tables.ext.kanbanCollapseLane")}>
+                    <ToneTooltip content={t("tables.ext.kanbanCollapseLane")}>
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={`${td("tables.ext.kanbanCollapseLane")}: ${lane.label}`}
+                        aria-label={`${t("tables.ext.kanbanCollapseLane")}: ${lane.label}`}
                         onClick={() => toggleCollapseLane(lane.value)}
                         className="h-6 w-6 text-[var(--tone-ink-muted)]"
                       >
@@ -578,7 +576,7 @@ export function TablesKanban({
                       const cardMenuItems: ToneDropdownMenuItem[] = [
                         {
                           id: "open-detail",
-                          label: td("tables.ext.openDetails"),
+                          label: t("tables.ext.openDetails"),
                           icon: (
                             <Eye
                               className="h-3.5 w-3.5"
@@ -592,7 +590,7 @@ export function TablesKanban({
                           ? [
                               {
                                 id: "duplicate-card",
-                                label: td("tables.ext.duplicateRow"),
+                                label: t("tables.ext.duplicateRow"),
                                 icon: (
                                   <Copy
                                     className="h-3.5 w-3.5"
@@ -608,7 +606,7 @@ export function TablesKanban({
                           ? [
                               {
                                 id: "copy-ref",
-                                label: td("vault.ext.copyUri"),
+                                label: t("vault.ext.copyUri"),
                                 icon: (
                                   <Link2
                                     className="h-3.5 w-3.5"
@@ -626,8 +624,8 @@ export function TablesKanban({
                               {
                                 id: "move-prev",
                                 label: prevLane
-                                  ? td("tables.ext.kanbanMovePrev", { lane: prevLane.label })
-                                  : td("tables.ext.kanbanMovePrevFallback"),
+                                  ? t("tables.ext.kanbanMovePrev", { lane: prevLane.label })
+                                  : t("tables.ext.kanbanMovePrevFallback"),
                                 disabled: !prevLane,
                                 icon: (
                                   <ArrowLeft
@@ -643,8 +641,8 @@ export function TablesKanban({
                               {
                                 id: "move-next",
                                 label: nextLane
-                                  ? td("tables.ext.kanbanMoveNext", { lane: nextLane.label })
-                                  : td("tables.ext.kanbanMoveNextFallback"),
+                                  ? t("tables.ext.kanbanMoveNext", { lane: nextLane.label })
+                                  : t("tables.ext.kanbanMoveNextFallback"),
                                 disabled: !nextLane,
                                 icon: (
                                   <ArrowRight
@@ -662,7 +660,7 @@ export function TablesKanban({
                                     {
                                       type: "submenu" as const,
                                       id: "move-to-lane",
-                                      label: td("tables.ext.kanbanMoveToColumn"),
+                                      label: t("tables.ext.kanbanMoveToColumn"),
                                       children: otherLanes.map((target) => ({
                                         id: `lane-${target.value || "__empty__"}`,
                                         label: target.label,
@@ -678,7 +676,7 @@ export function TablesKanban({
                               { type: "separator" as const },
                               {
                                 id: "delete-card",
-                                label: td("tables.ext.deleteRow"),
+                                label: t("tables.ext.deleteRow"),
                                 destructive: true,
                                 disabled: Boolean(rec.locked),
                                 icon: (
@@ -701,10 +699,10 @@ export function TablesKanban({
                           data-kanban-card={rec.id}
                           tabIndex={0}
                           role="article"
-                          aria-roledescription={td("tables.ext.kanbanCardRole")}
+                          aria-roledescription={t("tables.ext.kanbanCardRole")}
                           aria-label={
                             canMoveThisCard
-                              ? td("tables.ext.kanbanCardAria", {
+                              ? t("tables.ext.kanbanCardAria", {
                                   title: cardTitle,
                                   num: rec.auto_number,
                                   lane: lane.label,
@@ -796,7 +794,7 @@ export function TablesKanban({
                                   <ToneButton
                                     variant="ghost"
                                     size="icon-sm"
-                                    aria-label={td("tables.ext.kanbanCardActions", {
+                                    aria-label={t("tables.ext.kanbanCardActions", {
                                       num: rec.auto_number,
                                     })}
                                     className="tone-touch-target h-6 w-6 text-[var(--tone-ink-muted)]"
@@ -889,7 +887,7 @@ export function TablesKanban({
                               setQuickCardTitle("");
                             }
                           }}
-                          placeholder={td("tables.ext.kanbanQuickCardPlaceholder")}
+                          placeholder={t("tables.ext.kanbanQuickCardPlaceholder")}
                         />
                         <div className="flex items-center justify-end gap-1.5">
                           <ToneButton
@@ -915,7 +913,7 @@ export function TablesKanban({
                             disabled={!quickCardTitle.trim()}
                             onClick={() => void submitQuickCard(lane)}
                           >
-                            {td("tables.ext.kanbanQuickCardAdd")}
+                            {t("tables.ext.kanbanQuickCardAdd")}
                           </ToneButton>
                         </div>
                       </div>
@@ -934,7 +932,7 @@ export function TablesKanban({
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                        {td("tables.ext.addCardInLane")}
+                        {t("tables.ext.addCardInLane")}
                       </ToneButton>
                     )}
                   </div>

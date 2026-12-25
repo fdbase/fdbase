@@ -4,16 +4,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 )
 
 func resolveProgressiveSkills(
-	skills []devstudio.Skill,
+	skills []contracts.SkillEntry,
 	userPrompt string,
-	policy *conversations.AgentPolicy,
-) []conversations.SkillPrompt {
+	policy *contracts.AgentPolicy,
+) []contracts.SkillPrompt {
 	if len(skills) == 0 {
 		return nil
 	}
@@ -33,7 +32,7 @@ func resolveProgressiveSkills(
 	if hasSlash {
 		slashTokens, slashTokenSet = extractPromptSlashTokens(promptLower)
 	}
-	out := make([]conversations.SkillPrompt, 0, len(skills))
+	out := make([]contracts.SkillPrompt, 0, len(skills))
 
 	for _, sk := range skills {
 		if strings.TrimSpace(sk.ContentMD) == "" {
@@ -79,7 +78,7 @@ func resolveProgressiveSkills(
 			}
 		}
 
-		sp := conversations.SkillPrompt{
+		sp := contracts.SkillPrompt{
 			Slug:         sk.Slug,
 			Name:         name,
 			Description:  desc,

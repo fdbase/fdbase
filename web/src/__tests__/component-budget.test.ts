@@ -9,10 +9,29 @@ const WEB_ROOT = path.resolve(__dirname, "../..");
 const SRC_DIR = path.join(WEB_ROOT, "src");
 
 const APP_MAX_LOC = 750;
-const COMPONENT_TSX_MAX_LOC = 1350;
+const COMPONENT_TSX_MAX_LOC = 1250;
 const DECOMPOSED_ENTRY_MAX_LOC = 1100;
+const WAVE3_DECOMPOSED_MAX_LOC = 800;
 const LIB_TSX_MAX_LOC = 1820;
 const SHELL_TSX_MAX_LOC = 1000;
+
+const WAVE3_DECOMPOSED_COMPONENTS = [
+  "components/dev-studio/PluginCenterTab.tsx",
+  "components/dev-studio/PluginCenterDialogs.tsx",
+  "components/ApprovalsView.tsx",
+  "components/approvals/ApprovalsFilterBar.tsx",
+  "components/approvals/ApprovalsQueueColumn.tsx",
+  "components/approvals/ApprovalsDialogsAndBar.tsx",
+  "components/AccountSecurityView.tsx",
+  "components/account/AccountSecurityDialogs.tsx",
+  "components/account/AccountSessionsAndDevicesSection.tsx",
+  "components/DevStudioView.tsx",
+  "components/dev-studio/DevStudioAppsSection.tsx",
+  "components/dev-studio/DevStudioAppDialogs.tsx",
+  "components/tables/TablesDiffSheet.tsx",
+  "components/tables/TablesDiffRecordCard.tsx",
+  "components/tables/TablesRevisionsTab.tsx",
+] as const;
 
 const DECOMPOSED_ENTRY_VIEWS = [
   "components/SpacesView.tsx",
@@ -110,6 +129,24 @@ describe("Web component size budget & Tone UI ratchet (Issue #67)", () => {
       offenders,
       [],
       `Decomposed entry views regressed above ${DECOMPOSED_ENTRY_MAX_LOC} LOC:\n${offenders.join("\n")}`,
+    );
+  });
+
+  it(`enforces all 5 Wave-3 decomposed monoliths and their extracted sub-components stay <= ${WAVE3_DECOMPOSED_MAX_LOC} LOC`, () => {
+    const offenders: string[] = [];
+    for (const rel of WAVE3_DECOMPOSED_COMPONENTS) {
+      const fullPath = path.join(SRC_DIR, rel);
+      assert.equal(fs.existsSync(fullPath), true, `Missing Wave-3 decomposed file src/${rel}`);
+      const loc = countLines(fullPath);
+      if (loc > WAVE3_DECOMPOSED_MAX_LOC) {
+        offenders.push(`src/${rel}: ${loc} LOC (max ${WAVE3_DECOMPOSED_MAX_LOC})`);
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `Wave-3 decomposed components regressed above ${WAVE3_DECOMPOSED_MAX_LOC} LOC:\n${offenders.join("\n")}`,
     );
   });
 

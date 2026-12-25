@@ -9,7 +9,6 @@ import { ToneInput } from "@/components/ui/input";
 import { TonePopover } from "@/components/ui/popover";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableField, TableRecord } from "@/types";
@@ -117,7 +116,7 @@ export function TableCellDisplay({
   wrapLines = false,
   relationLabels,
 }: TableCellDisplayProps) {
-  const td = useDataT();
+  const { t } = useI18n();
   const isEmpty = value === null || value === undefined || value === "";
 
   if (isEmpty) {
@@ -297,9 +296,9 @@ export function TableCellDisplay({
             value={raw}
             size="icon-sm"
             variant="ghost"
-            label={td("tables.ext.copyCell")}
-            copiedLabel={td("tables.ext.copiedValue")}
-            onCopied={() => toneToast.success(td("tables.ext.copiedValue"))}
+            label={t("tables.ext.copyCell")}
+            copiedLabel={t("tables.ext.copiedValue")}
+            onCopied={() => toneToast.success(t("tables.ext.copiedValue"))}
             className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
           />
         </span>
@@ -332,9 +331,9 @@ export function TableCellDisplay({
             value={raw}
             size="icon-sm"
             variant="ghost"
-            label={td("tables.ext.copyCell")}
-            copiedLabel={td("tables.ext.copiedValue")}
-            onCopied={() => toneToast.success(td("tables.ext.copiedValue"))}
+            label={t("tables.ext.copyCell")}
+            copiedLabel={t("tables.ext.copiedValue")}
+            onCopied={() => toneToast.success(t("tables.ext.copiedValue"))}
             className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
           />
         </span>
@@ -518,8 +517,7 @@ export function InlineSelectCellPopover({
   onCommitMulti,
   trigger,
 }: InlineSelectCellPopoverProps) {
-  const { locale, toneLocale } = useI18n();
-  const td = useDataT();
+  const { locale, toneLocale, t } = useI18n();
   const [query, setQuery] = useState("");
 
   const choices = useMemo(() => normalizeSelectChoices(field), [field]);
@@ -609,7 +607,7 @@ export function InlineSelectCellPopover({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={td("tables.ext.searchOrTypeOption")}
+            placeholder={t("tables.ext.searchOrTypeOption")}
             className="pl-8"
             onKeyDown={(e) => {
               if (e.key === "Escape") {
@@ -672,7 +670,7 @@ export function InlineSelectCellPopover({
               className="h-auto w-full justify-between gap-2 px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-secondary)]"
             >
               <span className="truncate">
-                {td("tables.ext.useCustomOption", { value: query.trim() })}
+                {t("tables.ext.useCustomOption", { value: query.trim() })}
               </span>
               <ToneBadge tone="neutral">+</ToneBadge>
             </ToneButton>
@@ -691,7 +689,7 @@ export function InlineSelectCellPopover({
               }}
             >
               <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {td("tables.ext.clearSelection")}
+              {t("tables.ext.clearSelection")}
             </ToneButton>
           </div>
         )}

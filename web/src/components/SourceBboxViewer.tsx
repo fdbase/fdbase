@@ -34,7 +34,6 @@ import {
   ToneToolbarLink,
   ToneToolbarSeparator,
 } from "@/components/ui/toolbar";
-import { useDataT } from "@/lib/api-data";
 import { apiKb } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -157,7 +156,6 @@ export function SourceBboxViewer({
   onNavigateUri,
 }: SourceBboxViewerProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const { refineryEnabled } = useShellCapabilities();
   const normalizedSource = useMemo(() => normalizeCellSource(target?.source), [target?.source]);
 
@@ -417,7 +415,7 @@ export function SourceBboxViewer({
                 <div className="flex max-w-full flex-wrap items-center gap-1.5">
                   {target.source.page !== undefined && (
                     <ToneBadge tone="info" className="tone-tabular">
-                      {td("tables.ext.sourcePageAnchor", { page: target.source.page })}
+                      {t("tables.ext.sourcePageAnchor", { page: target.source.page })}
                     </ToneBadge>
                   )}
                   {target.source.sheet && (
@@ -574,7 +572,7 @@ export function SourceBboxViewer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("tables.ext.sourceOpenInTab")}
+                  {t("tables.ext.sourceOpenInTab")}
                 </ToneToolbarLink>
               </ToneToolbar>
 
@@ -627,7 +625,7 @@ export function SourceBboxViewer({
                   compact
                   icon={<FileTypeIcon fileName={relPath || docTitle || "doc.pdf"} size="lg" />}
                   title={docTitle || "PDF"}
-                  description={td("tables.ext.sourcePdfFallback")}
+                  description={t("tables.ext.sourcePdfFallback")}
                   action={
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <ToneButton variant="ghost" size="sm" onClick={handleRetryPreview}>
@@ -648,7 +646,7 @@ export function SourceBboxViewer({
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                        {td("tables.ext.sourceOpenInTab")}
+                        {t("tables.ext.sourceOpenInTab")}
                       </ToneButton>
                     </div>
                   }
@@ -802,13 +800,13 @@ export function SourceBboxViewer({
               <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                 <span className="tone-tabular">
                   {textWindow.matchedIdx >= 0
-                    ? td("tables.ext.sourceLineMatch", {
+                    ? t("tables.ext.sourceLineMatch", {
                         line: textWindow.matchedIdx + 1,
                         start: textWindow.startIdx + 1,
                         end: textWindow.endIdx,
                         total: textWindow.totalLines,
                       })
-                    : td("tables.ext.sourceLineRange", {
+                    : t("tables.ext.sourceLineRange", {
                         start: textWindow.startIdx + 1,
                         end: textWindow.endIdx,
                         total: textWindow.totalLines,

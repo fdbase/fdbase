@@ -2,7 +2,7 @@ import { useState, type Dispatch, type SetStateAction } from "react";
 
 import { api } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import {
@@ -28,7 +28,6 @@ interface UseTableSchemaMutationsArgs {
   loadTablesForSpace: (slug: string, preferTableId?: string) => void;
   loadSelectedTableData: (tableId: string, opts?: { recordsOnly?: boolean }) => void;
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useTableSchemaMutations({
@@ -44,7 +43,6 @@ export function useTableSchemaMutations({
   loadTablesForSpace,
   loadSelectedTableData,
   t,
-  td,
 }: UseTableSchemaMutationsArgs) {
   const [renameTableOpen, setRenameTableOpen] = useState(false);
   const [renameTableDraft, setRenameTableDraft] = useState("");
@@ -70,12 +68,12 @@ export function useTableSchemaMutations({
     const name = newTableName.trim();
     const rawSlug = newTableSlug.trim();
     if (!name) {
-      setCreateTableErr(td("tables.ext.tableNameRequired"));
+      setCreateTableErr(t("tables.ext.tableNameRequired"));
       return;
     }
     const slug = rawSlug || deriveIdentifierFromName(name, "slug");
     if (rawSlug && !isValidTableSlug(rawSlug)) {
-      setCreateTableErr(td("tables.ext.tableSlugInvalid"));
+      setCreateTableErr(t("tables.ext.tableSlugInvalid"));
       return;
     }
     setCreatingTable(true);
@@ -111,7 +109,7 @@ export function useTableSchemaMutations({
         prev.map((tb) => (tb.id === updated.id ? { ...tb, name: updated.name } : tb)),
       );
       setRenameTableOpen(false);
-      toneToast.success(td("tables.ext.tableRenamedToast"));
+      toneToast.success(t("tables.ext.tableRenamedToast"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
@@ -126,7 +124,7 @@ export function useTableSchemaMutations({
     try {
       await apiData.deleteTable(selectedTableId);
       setDeleteTableOpen(false);
-      toneToast.success(td("tables.ext.tableDeletedToast"));
+      toneToast.success(t("tables.ext.tableDeletedToast"));
       loadTablesForSpace(selectedSpaceSlug);
     } catch (err) {
       setError(formatHumanError(err, t, "tables.loadFailed").message);
@@ -175,7 +173,7 @@ export function useTableSchemaMutations({
       await apiData.updateTableField(selectedTableId, fieldId, payload);
       setFieldModalOpen(false);
       setEditingField(null);
-      toneToast.success(td("tables.ext.fieldUpdatedToast"));
+      toneToast.success(t("tables.ext.fieldUpdatedToast"));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
       setFieldModalErr(formatHumanError(err, t, "tables.fieldCreateFailed").message);
@@ -191,7 +189,7 @@ export function useTableSchemaMutations({
     try {
       await apiData.deleteTableField(selectedTableId, field.id, force);
       setPendingDeleteField(null);
-      toneToast.success(td("tables.ext.fieldDeletedToast"));
+      toneToast.success(t("tables.ext.fieldDeletedToast"));
       loadSelectedTableData(selectedTableId);
     } catch (err) {
       setError(formatHumanError(err, t, "tables.loadFailed").message);
@@ -209,7 +207,7 @@ export function useTableSchemaMutations({
       setEditingField((prev) =>
         prev && prev.id === fieldId ? { ...prev, indexed: res.indexed } : prev,
       );
-      toneToast.success(td("tables.ext.fieldIndexedToast"));
+      toneToast.success(t("tables.ext.fieldIndexedToast"));
     } catch (err) {
       setFieldModalErr(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {

@@ -11,7 +11,7 @@ import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/
 import type { ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { apiKb, type KBRefineryStatusResponse } from "@/lib/api-kb";
-import { apiOps, type ClusterStatusSnapshot, type OrgUserItem, useOpsT } from "@/lib/api-ops";
+import { apiOps, type ClusterStatusSnapshot, type OrgUserItem } from "@/lib/api-ops";
 import {
   apiSettingsOps,
   formatStatusLabel,
@@ -75,7 +75,6 @@ export function SettingsOpsTab({
 }: SettingsOpsTabProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   const isAdmin = Boolean(
     authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin",
@@ -133,13 +132,13 @@ export function SettingsOpsTab({
     if (isAdmin) {
       items.push(
         { value: "health", label: isZh ? "系统体检" : "Health" },
-        { value: "backups", label: tOps("ops.settings.ops.navBackups") },
-        { value: "jobs", label: tOps("ops.settings.ops.navJobs") },
+        { value: "backups", label: t("ops.settings.ops.navBackups") },
+        { value: "jobs", label: t("ops.settings.ops.navJobs") },
       );
     }
-    items.push({ value: "diagnostics", label: tOps("ops.settings.ops.navDiagnostics") });
+    items.push({ value: "diagnostics", label: t("ops.settings.ops.navDiagnostics") });
     return items;
-  }, [isAdmin, isZh, tOps]);
+  }, [isAdmin, isZh, t]);
 
   const resolvedUserId = targetUserId.trim() || auth?.user.id || "";
   const totalBackupBytes = useMemo(() => computeTotalBackupBytes(backups), [backups]);
@@ -228,7 +227,7 @@ export function SettingsOpsTab({
             }
           : prev,
       );
-      toneToast.success(tOps("ops.settings.jobs.retriedToast"));
+      toneToast.success(t("ops.settings.jobs.retriedToast"));
     } catch (err) {
       setError(formatHumanError(err, t).message);
     } finally {
@@ -413,8 +412,8 @@ export function SettingsOpsTab({
   }
 
   const gdprUserOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => buildGdprUserOptions(gdprUsers, tOps("ops.settings.ops.gdprCustomUuid")),
-    [gdprUsers, tOps],
+    () => buildGdprUserOptions(gdprUsers, t("ops.settings.ops.gdprCustomUuid")),
+    [gdprUsers, t],
   );
 
   const resolvedUserDisplay = useMemo(
@@ -459,7 +458,7 @@ export function SettingsOpsTab({
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="secondary" size="xs" onClick={reloadEnterpriseOps}>
-              {tOps("ops.settings.ops.retryBtn")}
+              {t("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -593,7 +592,7 @@ export function SettingsOpsTab({
           {resolvedUserDisplay && (
             <ToneCallout tone="warning" title={null} locale={toneLocale}>
               <span className="font-mono text-[length:var(--tone-text-xs)]">
-                {tOps("ops.settings.ops.gdprEraseTarget", { target: resolvedUserDisplay })}
+                {t("ops.settings.ops.gdprEraseTarget", { target: resolvedUserDisplay })}
               </span>
             </ToneCallout>
           )}
@@ -602,7 +601,7 @@ export function SettingsOpsTab({
             disabled={erasingDsar || !resolvedUserId}
             locale={toneLocale}
             ariaLabel={t("settings.ops.eraseTitle")}
-            label={tOps("ops.settings.ops.gdprSlideLabel")}
+            label={t("ops.settings.ops.gdprSlideLabel")}
             onConfirm={handleEraseDsar}
           />
         </div>

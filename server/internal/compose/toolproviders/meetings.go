@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 )
 
@@ -25,11 +25,11 @@ func (p *MeetingsProvider) Handles(toolName string) bool {
 	return toolName == "meeting_list" || toolName == "meeting_get"
 }
 
-func (p *MeetingsProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *MeetingsProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.GetService == nil || p.GetService() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "meeting_list",
 			Description: "列出当前空间近期会议纪要、摘要与待办行动项。",
@@ -43,13 +43,13 @@ func (p *MeetingsProvider) ListTools(_ context.Context, _ conversations.RunReque
 	}
 }
 
-func (p *MeetingsProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *MeetingsProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var meetingsSvc *meetings.Service
 	if p.GetService != nil {
 		meetingsSvc = p.GetService()
 	}
 	if meetingsSvc == nil {
-		return conversations.ToolResult{IsError: true, Content: "meetings module not enabled"}, nil
+		return contracts.ToolResult{IsError: true, Content: "meetings module not enabled"}, nil
 	}
 	switch inv.ToolName {
 	case "meeting_list":
@@ -57,11 +57,11 @@ func (p *MeetingsProvider) Execute(ctx context.Context, inv conversations.ToolIn
 	case "meeting_get":
 		return p.execGet(ctx, meetingsSvc, inv)
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown meeting tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown meeting tool %q", inv.ToolName)}, nil
 	}
 }
 
-func (p *MeetingsProvider) execList(ctx context.Context, meetingsSvc *meetings.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *MeetingsProvider) execList(ctx context.Context, meetingsSvc *meetings.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		Limit int `json:"limit"`
 	}
@@ -72,14 +72,14 @@ func (p *MeetingsProvider) execList(ctx context.Context, meetingsSvc *meetings.S
 	}
 	items, err := meetingsSvc.ListMeetings(ctx, inv.SpaceID, limit, 0)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if len(items) == 0 {
-		return conversations.ToolResult{Content: "当前空间暂无会议纪要。", Data: json.RawMessage(`{"meetings":[]}`)}, nil
+		return contracts.ToolResult{Content: "当前空间暂无会议纪要。", Data: json.RawMessage(`{"meetings":[]}`)}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	var sb strings.Builder
-	citations := make([]conversations.CitationRef, 0, len(items))
+	citations := make([]contracts.CitationRef, 0, len(items))
 	for _, m := range items {
 		uri := fmt.Sprintf("fdb://%s/meetings/meeting/%s", spaceSlug, m.ID)
 		overview := strings.TrimSpace(m.SummaryJSON.Overview)
@@ -87,35 +87,35 @@ func (p *MeetingsProvider) execList(ctx context.Context, meetingsSvc *meetings.S
 			overview = ClipRunes(CollapseWhitespace(m.EnhancedMD), 140)
 		}
 		fmt.Fprintf(&sb, "- **%s** (`%s`, 行动项: %d) %s\n", m.Title, uri, len(m.ActionItems), overview)
-		citations = append(citations, conversations.CitationRef{
+		citations = append(citations, contracts.CitationRef{
 			URI:     uri,
 			Title:   m.Title,
 			Kind:    "meeting",
 			Snippet: ClipRunes(overview, 140),
 		})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"meetings": items}),
+		Data:      contracts.FormatJSON(map[string]any{"meetings": items}),
 	}, nil
 }
 
-func (p *MeetingsProvider) execGet(ctx context.Context, meetingsSvc *meetings.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *MeetingsProvider) execGet(ctx context.Context, meetingsSvc *meetings.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		MeetingID string `json:"meeting_id"`
 	}
 	_ = json.Unmarshal(inv.Arguments, &args)
 	mid := strings.TrimSpace(args.MeetingID)
 	if mid == "" {
-		return conversations.ToolResult{IsError: true, Content: "meeting_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "meeting_id is required"}, nil
 	}
 	m, err := meetingsSvc.GetMeeting(ctx, mid)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if inv.SpaceID != "" && m.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "meeting does not belong to current space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "meeting does not belong to current space"}, nil
 	}
 	spaceSlug := m.SpaceSlug
 	if spaceSlug == "" {
@@ -156,14 +156,14 @@ func (p *MeetingsProvider) execGet(ctx context.Context, meetingsSvc *meetings.Se
 			fmt.Fprintf(&sb, "- [%s] %s: %s (`%s#t=%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, uri, seg.StartMS)
 		}
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: strings.TrimSpace(sb.String()),
-		Citations: []conversations.CitationRef{{
+		Citations: []contracts.CitationRef{{
 			URI:     uri,
 			Title:   m.Title,
 			Kind:    "meeting",
 			Snippet: ClipRunes(m.SummaryJSON.Overview, 160),
 		}},
-		Data: conversations.FormatJSON(map[string]any{"meeting": m}),
+		Data: contracts.FormatJSON(map[string]any{"meeting": m}),
 	}, nil
 }

@@ -1,3 +1,5 @@
+import { useI18n } from "@/lib/i18n";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import {
   ArrowUpRight,
   Bot,
@@ -74,30 +76,30 @@ const HIDDEN_CTX_KEYS = new Set([
 function formatTimelineAction(
   action: string,
   detail: Record<string, unknown> | undefined,
-  isZh: boolean,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
 ): {
   title: string;
   tone: ToneTimelineItem["tone"];
 } {
   const lower = action.toLowerCase();
   if (lower === "approval.created") {
-    return { title: isZh ? "发起审批申请" : "Approval requested", tone: "info" };
+    return { title: t("approvals.detail.timeline.created"), tone: "info" };
   }
   if (lower === "approval.cancelled") {
-    return { title: isZh ? "申请已撤销" : "Request cancelled", tone: "neutral" };
+    return { title: t("approvals.detail.timeline.cancelled"), tone: "neutral" };
   }
   if (lower === "approval.expired") {
-    return { title: isZh ? "超时自动过期" : "Expired automatically", tone: "warning" };
+    return { title: t("approvals.detail.timeline.expired"), tone: "warning" };
   }
   if (lower === "approval.hitl_resumed") {
-    return { title: isZh ? "下游任务已恢复执行" : "Downstream execution resumed", tone: "success" };
+    return { title: t("approvals.detail.timeline.resumed"), tone: "success" };
   }
   if (lower === "approval.decided") {
     const dec = String(detail?.decision ?? "").toLowerCase();
     if (dec === "rejected") {
-      return { title: isZh ? "审批已拒绝" : "Approval rejected", tone: "danger" };
+      return { title: t("approvals.detail.timeline.rejected"), tone: "danger" };
     }
-    return { title: isZh ? "审批已批准" : "Approval approved", tone: "success" };
+    return { title: t("approvals.detail.timeline.approved"), tone: "success" };
   }
   return { title: action, tone: "neutral" };
 }
@@ -118,6 +120,7 @@ export function ApprovalDetailPane({
   onGoToTables,
   onOpenCollab,
 }: ApprovalDetailPaneProps) {
+  const { toneLocale, t } = useI18n();
   const timelineKey = `${item.id}\0${item.status}\0${item.updated_at}`;
   const [timelineState, setTimelineState] = useState<{
     key: string;
@@ -163,18 +166,18 @@ export function ApprovalDetailPane({
     kindLabel;
 
   const riskBadge = {
-    low: { label: isZh ? "低风险" : "Low risk", tone: "neutral" as const },
-    medium: { label: isZh ? "中风险" : "Medium risk", tone: "warning" as const },
-    high: { label: isZh ? "高风险" : "High risk", tone: "destructive" as const },
-    critical: { label: isZh ? "极高风险" : "Critical", tone: "destructive" as const },
+    low: { label: t("approvals.detail.lowRisk"), tone: "neutral" as const },
+    medium: { label: t("approvals.detail.mediumRisk"), tone: "warning" as const },
+    high: { label: t("approvals.detail.highRisk"), tone: "destructive" as const },
+    critical: { label: t("approvals.detail.critical"), tone: "destructive" as const },
   }[riskLevel];
 
   const statusLabel = {
-    pending: { label: isZh ? "待拍板" : "Pending", tone: "warning" as const },
-    approved: { label: isZh ? "已批准" : "Approved", tone: "success" as const },
-    rejected: { label: isZh ? "已拒绝" : "Rejected", tone: "neutral" as const },
-    expired: { label: isZh ? "已过期" : "Expired", tone: "neutral" as const },
-    cancelled: { label: isZh ? "已撤销" : "Cancelled", tone: "neutral" as const },
+    pending: { label: t("approvals.detail.pending"), tone: "warning" as const },
+    approved: { label: t("approvals.detail.approved"), tone: "success" as const },
+    rejected: { label: t("approvals.detail.rejected"), tone: "neutral" as const },
+    expired: { label: t("approvals.detail.expired"), tone: "neutral" as const },
+    cancelled: { label: t("approvals.detail.cancelled"), tone: "neutral" as const },
   }[item.status];
 
   const parameterRows = useMemo(() => {
@@ -246,33 +249,33 @@ export function ApprovalDetailPane({
     if (workflowId)
       push(
         "workflow",
-        isZh ? "查看关联流程" : "Open Workflow",
+        t("approvals.detail.openWorkflow"),
         buildFdbUri({ spaceSlug: effectiveSpace, kind: "workflow", target: workflowId }),
         "workflow",
       );
     if (conversationId)
       push(
         "conversation",
-        isZh ? "查看原始对话" : "Open Conversation",
+        t("approvals.detail.openConversation"),
         buildFdbUri({ spaceSlug: effectiveSpace, kind: "conversation", target: conversationId }),
         "conversation",
       );
     if (projectId)
       push(
         "project",
-        isZh ? "查看所属项目" : "Open Project",
+        t("approvals.detail.openProject"),
         buildFdbUri({ spaceSlug: effectiveSpace, kind: "project", target: projectId }),
         "project",
       );
     if (meetingId)
       push(
         "meeting",
-        isZh ? "查看关联会议" : "Open Meeting",
+        t("approvals.detail.openMeeting"),
         buildFdbUri({ spaceSlug: effectiveSpace, kind: "meeting", target: meetingId }),
         "meeting",
       );
     return links;
-  }, [ctx, effectiveSpace, isZh, item.conversation_id]);
+  }, [ctx, effectiveSpace, item.conversation_id, t]);
 
   const timelineItems = useMemo<ToneTimelineItem[]>(() => {
     const fmt = (iso: string) => {
@@ -289,10 +292,10 @@ export function ApprovalDetailPane({
     };
     if (timeline.length > 0) {
       return timeline.map((ev) => {
-        const mapped = formatTimelineAction(ev.action, ev.detail, isZh);
+        const mapped = formatTimelineAction(ev.action, ev.detail, t);
         const actor =
           ev.actor_name ||
-          (ev.actor_type === "system" ? (isZh ? "系统" : "System") : ev.actor_id.slice(0, 8));
+          (ev.actor_type === "system" ? t("approvals.detail.system") : ev.actor_id.slice(0, 8));
         const note = typeof ev.detail?.decision_note === "string" ? ev.detail.decision_note : "";
         return {
           id: String(ev.id),
@@ -306,10 +309,10 @@ export function ApprovalDetailPane({
     const fallback: ToneTimelineItem[] = [
       {
         id: "created",
-        title: isZh ? "发起审批申请" : "Approval requested",
+        title: t("approvals.detail.approvalRequested"),
         tone: "info",
         time: fmt(item.created_at),
-        detail: item.requested_by_name || (isZh ? "系统 / AI 员工" : "System / AI Agent"),
+        detail: item.requested_by_name || t("approvals.detail.systemAiAgent"),
       },
     ];
     if (item.decided_at) {
@@ -327,7 +330,7 @@ export function ApprovalDetailPane({
       });
     }
     return fallback;
-  }, [isZh, item, locale, statusLabel.label, timeline]);
+  }, [item, locale, statusLabel.label, t, timeline]);
 
   const showDecideButtons = isPending && canDecide && item.can_decide !== false;
   const showCancelButton = isPending && (item.can_cancel ?? canDecide);
@@ -397,7 +400,7 @@ export function ApprovalDetailPane({
                     absoluteStrokeWidth
                   />
                   <span className="break-words">
-                    {item.requested_by_name || (isZh ? "系统 / AI 员工" : "System / AI Agent")}
+                    {item.requested_by_name || t("approvals.detail.systemAiAgent")}
                   </span>
                 </span>
               </div>
@@ -469,7 +472,7 @@ export function ApprovalDetailPane({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              <span>{isZh ? "协作讨论与双链" : "Discuss & Backlinks"}</span>
+              <span>{t("approvals.detail.discussBacklinks")}</span>
             </ToneButton>
           )}
         </div>
@@ -519,23 +522,19 @@ export function ApprovalDetailPane({
         showDecideButtons ? (
           <div className="space-y-2.5">
             <ToneApprovalCard
-              title={isZh ? "人工审校与拍板" : "Human-in-the-loop Decision"}
+              title={t("approvals.detail.humanInTheLoopDecision")}
               riskLevel={riskLevel}
               scope={approvalScope}
               status="pending"
               noteValue={noteValue}
               onNoteChange={onNoteChange}
-              notePlaceholder={
-                isZh
-                  ? "填写审批意见或修改建议（可选）…"
-                  : "Add decision note or guidance (optional)…"
-              }
+              notePlaceholder={t("approvals.detail.addDecisionNoteOrGuidance")}
               submitting={submitting || batchBusy}
-              approveLabel={isZh ? "批准放行" : "Approve"}
-              rejectLabel={isZh ? "拒绝拦截" : "Reject"}
+              approveLabel={t("approvals.detail.approve")}
+              rejectLabel={t("approvals.detail.reject")}
               onApprove={() => onDecide(item, "approved")}
               onReject={() => onDecide(item, "rejected")}
-              locale={isZh ? "zh" : "en"}
+              locale={toneLocale}
             />
             {showCancelButton && (
               <div className="flex justify-end">
@@ -546,18 +545,14 @@ export function ApprovalDetailPane({
                   disabled={submitting || batchBusy}
                   onClick={() => onCancel(item)}
                 >
-                  {isZh ? "撤销申请" : "Cancel Request"}
+                  {t("approvals.detail.cancelRequest")}
                 </ToneButton>
               </div>
             )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-            <span>
-              {isZh
-                ? "当前账号为普通成员，仅组织管理员或所有者可拍板决定。"
-                : "Read-only view: only organization admins or owners can approve or reject."}
-            </span>
+            <span>{t("approvals.detail.readOnlyViewOnlyOrganization")}</span>
             {showCancelButton && (
               <ToneButton
                 variant="secondary"
@@ -566,19 +561,19 @@ export function ApprovalDetailPane({
                 disabled={submitting}
                 onClick={() => onCancel(item)}
               >
-                {isZh ? "撤销我的申请" : "Cancel My Request"}
+                {t("approvals.detail.cancelMyRequest")}
               </ToneButton>
             )}
           </div>
         )
       ) : item.status === "approved" || item.status === "rejected" ? (
         <ToneApprovalCard
-          title={isZh ? "人工审校结果" : "Decision Record"}
+          title={t("approvals.detail.decisionRecord")}
           riskLevel={riskLevel}
           scope={approvalScope}
           status={item.status}
           decisionSummary={decidedSummaryText}
-          locale={isZh ? "zh" : "en"}
+          locale={toneLocale}
         />
       ) : (
         <div className="space-y-1.5 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
@@ -607,7 +602,7 @@ export function ApprovalDetailPane({
       <ToneSeparator decorative />
       <div className="min-w-0 max-w-full space-y-2.5 overflow-x-hidden">
         <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
-          {isZh ? "审批流转记录" : "Approval Timeline"}
+          {t("approvals.detail.approvalTimeline")}
         </div>
         {loadingTimeline ? (
           <ToneSkeleton variant="text" lines={2} />

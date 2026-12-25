@@ -16,7 +16,7 @@ import {
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
-import { type ClusterStatusSnapshot, useOpsT } from "@/lib/api-ops";
+import { type ClusterStatusSnapshot } from "@/lib/api-ops";
 import { formatStatusLabel, type NormalizedOpsJobsSnapshot } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 
@@ -57,19 +57,18 @@ export function OpsJobsSection({
 }: OpsJobsSectionProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
   const clusterPeers = resolveClusterPeers(clusterStatus);
 
   return (
     <div className="space-y-6">
       <ToneSettingsSection
-        title={tOps("ops.settings.cluster.title")}
+        title={t("ops.settings.cluster.title")}
         status={
           clusterStatus ? (
             <ToneBadge tone={clusterStatus.ha_enabled ? "success" : "neutral"}>
               {clusterStatus.ha_enabled
-                ? tOps("ops.settings.cluster.haOn")
-                : tOps("ops.settings.cluster.standalone")}
+                ? t("ops.settings.cluster.haOn")
+                : t("ops.settings.cluster.standalone")}
             </ToneBadge>
           ) : undefined
         }
@@ -77,7 +76,7 @@ export function OpsJobsSection({
       >
         {!clusterStatus ? (
           <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-            {refreshingOps ? t("common.loading") : tOps("ops.settings.ops.clusterUnavailable")}
+            {refreshingOps ? t("common.loading") : t("ops.settings.ops.clusterUnavailable")}
           </p>
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)]">
@@ -92,7 +91,7 @@ export function OpsJobsSection({
                       {peer.node_id}
                     </span>
                     {peer.self && (
-                      <ToneBadge tone="info">{tOps("ops.settings.cluster.selfBadge")}</ToneBadge>
+                      <ToneBadge tone="info">{t("ops.settings.cluster.selfBadge")}</ToneBadge>
                     )}
                   </span>
                 }
@@ -115,13 +114,13 @@ export function OpsJobsSection({
       </ToneSettingsSection>
 
       <ToneSettingsSection
-        title={tOps("ops.settings.jobs.title")}
+        title={t("ops.settings.jobs.title")}
         status={
           jobsSnapshot ? (
             <ToneBadge tone={jobsSnapshot.connected ? "success" : "neutral"}>
               {jobsSnapshot.connected
-                ? tOps("ops.settings.jobs.connected")
-                : tOps("ops.settings.jobs.disconnected")}
+                ? t("ops.settings.jobs.connected")
+                : t("ops.settings.jobs.disconnected")}
             </ToneBadge>
           ) : undefined
         }
@@ -150,7 +149,7 @@ export function OpsJobsSection({
                 max={Math.max(100, backlogJobsCount)}
                 tone="usage"
                 size="sm"
-                label={tOps("ops.settings.ops.queueBacklog")}
+                label={t("ops.settings.ops.queueBacklog")}
                 formatValue={(val, pct) => `${val} (${pct}%)`}
                 locale={toneLocale}
               />
@@ -160,7 +159,7 @@ export function OpsJobsSection({
                 max={Math.max(1, totalJobsCount)}
                 tone="usage"
                 size="sm"
-                label={tOps("ops.settings.ops.failedJobRatio")}
+                label={t("ops.settings.ops.failedJobRatio")}
                 formatValue={(val, pct) =>
                   totalJobsCount > 0 ? `${val}/${totalJobsCount} (${pct}%)` : "0%"
                 }
@@ -212,16 +211,16 @@ export function OpsJobsSection({
 
         {!jobsSnapshot || filteredJobs.length === 0 ? (
           <p className="px-5 py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-            {tOps("ops.settings.jobs.empty")}
+            {t("ops.settings.jobs.empty")}
           </p>
         ) : (
           <div className="w-full max-w-full overflow-x-auto">
             <ToneTable bordered={false} density="compact">
               <ToneTableHeader>
                 <ToneTableRow>
-                  <ToneTableHead>{tOps("ops.settings.ops.jobColKind")}</ToneTableHead>
-                  <ToneTableHead>{tOps("ops.settings.ops.jobColState")}</ToneTableHead>
-                  <ToneTableHead>{tOps("ops.settings.ops.jobColQueue")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.settings.ops.jobColKind")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.settings.ops.jobColState")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.settings.ops.jobColQueue")}</ToneTableHead>
                   <ToneTableHead className="text-right" />
                 </ToneTableRow>
               </ToneTableHeader>
@@ -263,7 +262,7 @@ export function OpsJobsSection({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {tOps("ops.settings.jobs.retryBtn")}
+                            {t("ops.settings.jobs.retryBtn")}
                           </ToneButton>
                         )}
                       </ToneTableCell>

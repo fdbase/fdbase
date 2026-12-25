@@ -7,7 +7,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
-import { type FileVersionItem, type TrashedFileItem, useDataT } from "@/lib/api-data";
+import { type FileVersionItem, type TrashedFileItem } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { formatBytes } from "./space-utils";
 import { formatVersionTimelineDetail } from "./spaces-view-helpers";
@@ -51,7 +51,6 @@ export function SpacesDrawers({
   onRestoreTrashedFile,
 }: SpacesDrawersProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
 
   return (
@@ -61,7 +60,7 @@ export function SpacesDrawers({
         open={versionsPath !== null}
         onClose={onCloseVersions}
         side="right"
-        title={versionsPath ? `${td("vault.ext.versions")} · ${versionsPath}` : ""}
+        title={versionsPath ? `${t("vault.ext.versions")} · ${versionsPath}` : ""}
         locale={toneLocale}
       >
         {loadingVersions ? (
@@ -87,7 +86,7 @@ export function SpacesDrawers({
             {versionsError}
           </ToneAlert>
         ) : versionsList.length === 0 ? (
-          <ToneEmptyState compact illustration="empty" title={td("vault.ext.versionsEmpty")} />
+          <ToneEmptyState compact illustration="empty" title={t("vault.ext.versionsEmpty")} />
         ) : (
           <ToneTimeline
             items={versionsList.map((ver, idx): ToneTimelineItem => {
@@ -111,7 +110,7 @@ export function SpacesDrawers({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("vault.ext.restoreVersion")}
+                    {t("vault.ext.restoreVersion")}
                   </ToneButton>
                 ),
               };
@@ -125,7 +124,7 @@ export function SpacesDrawers({
         open={trashOpen}
         onClose={onCloseTrash}
         side="right"
-        title={td("vault.ext.trashTitle")}
+        title={t("vault.ext.trashTitle")}
         locale={toneLocale}
       >
         {loadingTrash ? (
@@ -145,7 +144,7 @@ export function SpacesDrawers({
             {trashError}
           </ToneAlert>
         ) : trashedFiles.length === 0 ? (
-          <ToneEmptyState compact illustration="empty" title={td("vault.ext.trashEmpty")} />
+          <ToneEmptyState compact illustration="empty" title={t("vault.ext.trashEmpty")} />
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             {trashedFiles.map((item) => (
@@ -177,7 +176,7 @@ export function SpacesDrawers({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("vault.ext.restoreVersion")}
+                  {t("vault.ext.restoreVersion")}
                 </ToneButton>
               </div>
             ))}

@@ -10,7 +10,7 @@ import {
   SearchRadarIllustration,
   TablesMatrixIllustration,
 } from "@/components/visuals/WorkspaceIllustrations";
-import { type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { type TableColumnSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { AnomalyFilterMode, ColumnSummaryFn } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
@@ -54,21 +54,20 @@ export function TablesGridSummaryFooter({
   hasQuickAddCol,
   onChangeColumnSummary,
 }: TablesGridSummaryFooterProps) {
-  const { locale, toneLocale } = useI18n();
-  const td = useDataT();
+  const { locale, toneLocale, t } = useI18n();
 
   const summaryLabels = useMemo<GridSummaryLabels>(
     () => ({
-      count: td("tables.ext.summaryCount"),
-      nonEmpty: td("tables.ext.summaryNonEmpty"),
-      empty: td("tables.ext.summaryEmpty"),
-      filledPct: td("tables.ext.summaryFilledPct"),
-      sum: td("tables.ext.summarySum"),
-      avg: td("tables.ext.summaryAvg"),
-      min: td("tables.ext.summaryMin"),
-      max: td("tables.ext.summaryMax"),
+      count: t("tables.ext.summaryCount"),
+      nonEmpty: t("tables.ext.summaryNonEmpty"),
+      empty: t("tables.ext.summaryEmpty"),
+      filledPct: t("tables.ext.summaryFilledPct"),
+      sum: t("tables.ext.summarySum"),
+      avg: t("tables.ext.summaryAvg"),
+      min: t("tables.ext.summaryMin"),
+      max: t("tables.ext.summaryMax"),
     }),
-    [td],
+    [t],
   );
 
   return (
@@ -83,8 +82,8 @@ export function TablesGridSummaryFooter({
             />
             <span className="truncate">
               {isServerSummaryScope
-                ? td("tables.ext.summaryScopeAll")
-                : td("tables.ext.summaryScopePage")}
+                ? t("tables.ext.summaryScopeAll")
+                : t("tables.ext.summaryScopePage")}
             </span>
           </span>
         </ToneTableCell>
@@ -108,7 +107,7 @@ export function TablesGridSummaryFooter({
           const summaryMenuItems: ToneDropdownMenuItem[] = [
             {
               id: "sum-none",
-              label: td("tables.ext.summaryNone"),
+              label: t("tables.ext.summaryNone"),
               onSelect: () => onChangeColumnSummary?.(field.field_key, "none"),
             },
             {
@@ -181,7 +180,7 @@ export function TablesGridSummaryFooter({
                     <ToneButton
                       variant="ghost"
                       size="xs"
-                      aria-label={`${field.name} ${td("tables.ext.summaryClickHint")}`}
+                      aria-label={`${field.name} ${t("tables.ext.summaryClickHint")}`}
                       className={toneCn(
                         "group/sum h-8 w-full gap-1.5 rounded-none px-2.5 text-[length:var(--tone-text-xs)] font-normal",
                         numericCapable ? "justify-end text-right" : "justify-between text-left",
@@ -198,7 +197,7 @@ export function TablesGridSummaryFooter({
                         </>
                       ) : (
                         <span className="invisible text-[var(--tone-ink-muted)] group-hover/sum:visible">
-                          {td("tables.ext.summaryClickHint")}
+                          {t("tables.ext.summaryClickHint")}
                         </span>
                       )}
                     </ToneButton>
@@ -241,7 +240,6 @@ export function TablesGridEmptyState({
   onQuickAddRow,
 }: TablesGridEmptyStateProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   return (
     <div className="p-8">
@@ -256,7 +254,7 @@ export function TablesGridEmptyState({
         }
         title={
           hasSearchQuery || hasActiveFilters
-            ? td("tables.ext.noSearchMatches")
+            ? t("tables.ext.noSearchMatches")
             : anomalyFilter !== "all"
               ? t("tables.noMatchingAnomalies")
               : t("vault.sheetEmpty")
@@ -266,12 +264,12 @@ export function TablesGridEmptyState({
             <div className="flex flex-wrap items-center justify-center gap-2">
               {hasSearchQuery && onClearSearch && (
                 <ToneButton variant="secondary" size="sm" onClick={onClearSearch}>
-                  {td("tables.ext.clearSearch")}
+                  {t("tables.ext.clearSearch")}
                 </ToneButton>
               )}
               {hasActiveFilters && onClearFilters && (
                 <ToneButton variant="secondary" size="sm" onClick={onClearFilters}>
-                  {td("tables.ext.filterClearAll")}
+                  {t("tables.ext.filterClearAll")}
                 </ToneButton>
               )}
               {anomalyFilter !== "all" && (
@@ -313,7 +311,7 @@ export function TablesGridRowContextMenu({
   onCopyRecordRef,
   onDeleteRecord,
 }: TablesGridRowContextMenuProps) {
-  const td = useDataT();
+  const { t } = useI18n();
   const pos = clampContextMenuPosition(
     menu.x,
     menu.y,
@@ -348,7 +346,7 @@ export function TablesGridRowContextMenu({
           strokeWidth={TONE_ICON_STROKE}
           absoluteStrokeWidth
         />
-        <span>{td("tables.ext.openDetails")}</span>
+        <span>{t("tables.ext.openDetails")}</span>
       </button>
       {onDuplicateRecord && (
         <button
@@ -366,7 +364,7 @@ export function TablesGridRowContextMenu({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          <span>{td("tables.ext.duplicateRow")}</span>
+          <span>{t("tables.ext.duplicateRow")}</span>
         </button>
       )}
       {onCopyRecordRef && (
@@ -385,7 +383,7 @@ export function TablesGridRowContextMenu({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          <span>{td("vault.ext.copyUri")}</span>
+          <span>{t("vault.ext.copyUri")}</span>
         </button>
       )}
       {onDeleteRecord && (
@@ -403,7 +401,7 @@ export function TablesGridRowContextMenu({
             className="tone-focus flex w-full cursor-pointer items-center gap-2 rounded-[var(--tone-radius-sm)] px-2.5 py-1.5 text-left text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-danger-soft)] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            <span>{td("tables.ext.deleteRow")}</span>
+            <span>{t("tables.ext.deleteRow")}</span>
           </button>
         </>
       )}

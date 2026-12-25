@@ -16,6 +16,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -533,13 +534,13 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	// Enforce space local_only policy up front for desktop_local runs before persisting messages or runs.
 	if executionLocality == LocalityDesktopLocal {
-		spacePolicy := normalizeSpaceModelPolicy(actor.SpaceModelPolicy)
+		spacePolicy := agent.NormalizeSpaceModelPolicy(actor.SpaceModelPolicy)
 		if spacePolicy == "" {
 			spacePolicy = SpaceModelPolicyFromContext(ctx)
 		}
 		if spacePolicy == "" {
 			if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
-				spacePolicy = reg.resolveSpacePolicy(ctx, conv.SpaceID)
+				spacePolicy = reg.ResolveSpacePolicy(ctx, conv.SpaceID)
 			}
 		}
 		if spacePolicy == SpaceModelPolicyLocalOnly && !s.isDesktopLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
@@ -905,13 +906,13 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 			}
 			s.hub.Publish(convID, EventRunCompleted, payload)
 			if convErr == nil && shouldAutoSummarize(conv.Policy) && strings.TrimSpace(in.ContentMD) != "" {
-				if sum := buildDeterministicSummary(conv.SummaryText, "", in.ContentMD); sum != "" {
+				if sum := agent.BuildDeterministicSummary(conv.SummaryText, "", in.ContentMD); sum != "" {
 					summary = sum
 					_ = s.store.UpdateConversationSummary(ctx, convID, sum)
 				}
 			}
 			if summary == "" {
-				summary = buildDeterministicSummary("", "", in.ContentMD)
+				summary = agent.BuildDeterministicSummary("", "", in.ContentMD)
 			}
 		case RunStatusAborted:
 			s.hub.Publish(convID, EventRunAborted, map[string]any{
@@ -957,7 +958,7 @@ func (s *Service) isDesktopLocalAllowedInLocalOnly(engine, billingMode, nodeSlug
 		return true
 	}
 	if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
-		if reg.remoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode) {
+		if reg.RemoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode) {
 			return true
 		}
 	}
@@ -1237,7 +1238,7 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 	}
 	summaryText := strings.TrimSpace(res.SummaryText)
 	if summaryText == "" {
-		summaryText = buildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalContent)
+		summaryText = agent.BuildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalContent)
 	}
 	if shouldAutoSummarize(req.Conversation.Policy) && summaryText != "" {
 		sCtx, sCancel := context.WithTimeout(context.Background(), dbTimeout)
@@ -1284,7 +1285,7 @@ func (s *Service) publishMessageCreatedEvent(ctx context.Context, conv Conversat
 	if spaceSeg != "" && conv.ID != "" {
 		subjectURI = fmt.Sprintf("fdb://%s/conv/msg/%s/%d", spaceSeg, conv.ID, msg.Seq)
 	}
-	preview := buildDeterministicSummary("", "", msg.ContentMD)
+	preview := agent.BuildDeterministicSummary("", "", msg.ContentMD)
 	payload, err := json.Marshal(extsdk.ConvMessageCreatedPayload{
 		OrgID:          conv.OrgID,
 		SpaceID:        conv.SpaceID,
@@ -1353,29 +1354,6 @@ func shouldAutoSummarize(policyRaw json.RawMessage) bool {
 		return *p.AutoSummary
 	}
 	return true
-}
-
-func buildDeterministicSummary(prevSummary, userMsg, assistantMsg string) string {
-	cleanLine := func(s string, maxRunes int) string {
-		s = strings.TrimSpace(strings.Join(strings.Fields(s), " "))
-		runes := []rune(s)
-		if len(runes) <= maxRunes {
-			return s
-		}
-		return string(runes[:maxRunes]) + "…"
-	}
-	q := cleanLine(userMsg, 120)
-	a := cleanLine(assistantMsg, 220)
-	if q == "" && a == "" {
-		return strings.TrimSpace(prevSummary)
-	}
-	if a == "" {
-		return q
-	}
-	if q == "" {
-		return a
-	}
-	return fmt.Sprintf("Q: %s | A: %s", q, a)
 }
 
 // AbortConversation cancels all active runs belonging to convID and guarantees their
@@ -1508,16 +1486,4 @@ func (s *Service) waitRuns(ctx context.Context, runs []*activeRun) {
 			return
 		}
 	}
-}
-
-// FormatJSON is a small helper to encode arbitrary payloads as json.RawMessage.
-func FormatJSON(v any) json.RawMessage {
-	if v == nil {
-		return nil
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return b
 }

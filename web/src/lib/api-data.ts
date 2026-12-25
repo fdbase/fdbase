@@ -1,7 +1,4 @@
-import { useCallback } from "react";
-
-import { useI18n } from "@/lib/i18n";
-import type { ExtraDataKey } from "@/lib/locales/extra-data";
+import { cloudassetsApi, type AssetConflictResolution } from "../api/cloudassets.ts";
 import { meetingsApi } from "../api/meetings.ts";
 import { projectsApi } from "../api/projects.ts";
 import { tablesApi } from "../api/tables.ts";
@@ -9,7 +6,6 @@ import { apiKb } from "./api-kb.ts";
 import { apiOps } from "./api-ops.ts";
 import { type ApiRequestOptions, requestJSON, unwrapItems } from "./http.ts";
 import type {
-  AssetSyncRun,
   BatchOperation,
   BatchProposeResponse,
   CellSource,
@@ -60,7 +56,7 @@ export interface TrashedFileItem {
   updated_at?: string;
 }
 
-export type AssetConflictResolution = "keep_local" | "keep_remote" | "keep_both";
+export { cloudassetsApi, type AssetConflictResolution };
 
 export interface GitFileBlob {
   repo_id: string;
@@ -462,32 +458,9 @@ export const apiData = {
     );
   },
 
-  deleteAssetStore(storeId: string): Promise<void> {
-    return requestJSON<void>(`/api/v1/asset-stores/${encodeURIComponent(storeId)}`, {
-      method: "DELETE",
-    });
-  },
-
-  async listAssetSyncRuns(storeId: string): Promise<AssetSyncRun[]> {
-    const res = await requestJSON<{ items?: AssetSyncRun[] | null } | AssetSyncRun[]>(
-      `/api/v1/asset-stores/${encodeURIComponent(storeId)}/sync-runs`,
-    );
-    return unwrapItems(res);
-  },
-
-  resolveAssetConflict(
-    spaceSlug: string,
-    fileId: string,
-    resolution: AssetConflictResolution,
-  ): Promise<Record<string, unknown>> {
-    return requestJSON(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/asset-conflicts/${encodeURIComponent(fileId)}/resolve`,
-      {
-        method: "POST",
-        body: JSON.stringify({ resolution }),
-      },
-    );
-  },
+  deleteAssetStore: cloudassetsApi.deleteAssetStore,
+  listAssetSyncRuns: cloudassetsApi.listAssetSyncRuns,
+  resolveAssetConflict: cloudassetsApi.resolveAssetConflict,
 
   // --- Tables Extended ---
   updateTable(tableId: string, patch: TableUpdateInput): Promise<TableSummary> {
@@ -1011,12 +984,4 @@ export function sanitizeBatchOperationForServer(op: BatchOperation): BatchOperat
     if (Object.keys(cleanedSources).length > 0) out.cell_sources = cleanedSources;
   }
   return out;
-}
-
-export function useDataT() {
-  const { t } = useI18n();
-  return useCallback(
-    (key: ExtraDataKey, vars?: Record<string, string | number>) => t(key, vars),
-    [t],
-  );
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // TestAIWiringFileLOCBudget enforces strict per-file LOC ceilings across server/internal/compose/aiwiring/
@@ -153,7 +153,7 @@ func TestSkillsLoader_ReusesManifestFrontmatterParsing(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := resolveProgressiveSkills([]devstudio.Skill{{
+			res := resolveProgressiveSkills([]contracts.SkillEntry{{
 				Slug:      tc.slug,
 				ContentMD: tc.content,
 			}}, tc.prompt, nil)

@@ -22,7 +22,6 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary } from "@/types";
 
-import { type FitoutI18nKey, formatFitoutText } from "./fitout-i18n";
 import { FitoutPlanPreview } from "./FitoutPlanPreview";
 
 const MAX_ARCHIVE_BYTES = 11 * 1024 * 1024; // 11 MiB raw -> ~14.7 MiB base64 JSON body (within 16 MiB server cap)
@@ -42,8 +41,6 @@ function formatBytes(bytes: number): string {
 export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tf = (key: FitoutI18nKey, vars?: Record<string, string | number>) =>
-    formatFitoutText(locale, key, vars);
 
   const [selectedFile, setSelectedFile] = useState<{
     id: string;
@@ -63,7 +60,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const base: ToneSelectOption[] = [
-      { value: ORG_SCOPE_VALUE, label: formatFitoutText(locale, "fitout.import.spaceOrgDefault") },
+      { value: ORG_SCOPE_VALUE, label: t("fitout.import.spaceOrgDefault") },
     ];
     if (spaces && spaces.length > 0) {
       for (const sp of spaces) {
@@ -71,7 +68,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
       }
     }
     return base;
-  }, [locale, spaces]);
+  }, [t, spaces]);
 
   const dropzoneFiles = useMemo<ReadonlyArray<ToneUploadFile>>(() => {
     if (!selectedFile) return [];
@@ -95,7 +92,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
     setErrorDetail(undefined);
     setPreview(null);
     if (file.size > MAX_ARCHIVE_BYTES) {
-      setErrorMsg(tf("fitout.import.tooLarge"));
+      setErrorMsg(t("fitout.import.tooLarge"));
       return;
     }
     try {
@@ -109,7 +106,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
       });
     } catch (err) {
       const presented = formatHumanError(err, t, "settings.loadFailed");
-      setErrorMsg(tf("fitout.import.readFailed"));
+      setErrorMsg(t("fitout.import.readFailed"));
       setErrorDetail(presented.technicalDetail);
     }
   }
@@ -131,7 +128,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
       setPreview(res);
     } catch (err) {
       const presented = formatHumanError(err, t, "settings.loadFailed");
-      setErrorMsg(presented.message || tf("fitout.import.previewFailed"));
+      setErrorMsg(presented.message || t("fitout.import.previewFailed"));
       setErrorDetail(presented.technicalDetail);
     } finally {
       setPreviewing(false);
@@ -154,7 +151,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
       });
       const displayName = getLocalizedFitoutText(res.spec.name, isZh, res.spec.slug);
       toneToast.success(
-        tf("fitout.import.applySuccess", {
+        t("fitout.import.applySuccess", {
           name: displayName,
           version: res.bundle?.version || res.spec.version,
         }),
@@ -164,7 +161,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
       onApplied(res);
     } catch (err) {
       const presented = formatHumanError(err, t, "settings.saveFailed");
-      setErrorMsg(presented.message || tf("fitout.import.applyFailed"));
+      setErrorMsg(presented.message || t("fitout.import.applyFailed"));
       setErrorDetail(presented.technicalDetail);
     } finally {
       setApplying(false);
@@ -172,12 +169,12 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
   }
 
   return (
-    <ToneSettingsSection title={tf("fitout.import.title")} hint={tf("fitout.import.hint")} bordered>
+    <ToneSettingsSection title={t("fitout.import.title")} hint={t("fitout.import.hint")} bordered>
       <div className="space-y-4">
         {errorMsg && (
           <ToneAlert
             tone="destructive"
-            title={tf("fitout.import.title")}
+            title={t("fitout.import.title")}
             dismissible
             onDismiss={() => {
               setErrorMsg(null);
@@ -206,7 +203,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
           multiple={false}
           maxFiles={1}
           maxSizeBytes={MAX_ARCHIVE_BYTES}
-          hint={tf("fitout.import.dropHint")}
+          hint={t("fitout.import.dropHint")}
           disabled={previewing || applying}
           locale={toneLocale}
           onFilesSelected={(files) => void handleFilesSelected(files)}
@@ -225,8 +222,8 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
               setRequireSignature(next);
               setPreview(null);
             }}
-            label={tf("fitout.import.requireSig")}
-            description={tf("fitout.import.requireSigDesc")}
+            label={t("fitout.import.requireSig")}
+            description={t("fitout.import.requireSigDesc")}
             disabled={previewing || applying}
             locale={toneLocale}
           />
@@ -237,15 +234,15 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
               setProvisionSchema(next);
               setPreview(null);
             }}
-            label={tf("fitout.import.provisionSchema")}
-            description={tf("fitout.import.provisionSchemaDesc")}
+            label={t("fitout.import.provisionSchema")}
+            description={t("fitout.import.provisionSchemaDesc")}
             disabled={previewing || applying}
             locale={toneLocale}
           />
         </div>
 
         {spaces && spaces.length > 0 && (
-          <ToneField label={tf("fitout.import.spaceLabel")}>
+          <ToneField label={t("fitout.import.spaceLabel")}>
             <ToneSelect
               size="sm"
               value={spaceScope}
@@ -259,8 +256,8 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
           </ToneField>
         )}
 
-        <ToneL2Disclosure label={tf("fitout.import.advancedOptions")} locale={toneLocale}>
-          <ToneField label={tf("fitout.import.pubkeyLabel")}>
+        <ToneL2Disclosure label={t("fitout.import.advancedOptions")} locale={toneLocale}>
+          <ToneField label={t("fitout.import.pubkeyLabel")}>
             <ToneInput
               size="sm"
               value={pubkeyB64}
@@ -268,7 +265,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
                 setPubkeyB64(e.target.value);
                 setPreview(null);
               }}
-              placeholder={tf("fitout.import.pubkeyPlaceholder")}
+              placeholder={t("fitout.import.pubkeyPlaceholder")}
               disabled={previewing || applying}
             />
           </ToneField>
@@ -288,7 +285,7 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {tf("fitout.import.dryRunBtn")}
+              {t("fitout.import.dryRunBtn")}
             </ToneButton>
           </div>
         )}

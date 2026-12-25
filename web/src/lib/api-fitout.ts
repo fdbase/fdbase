@@ -629,6 +629,22 @@ export async function uninstallFitoutBundle(
   };
 }
 
+export function formatFitoutTimestamp(iso: string | null | undefined, isZh: boolean): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(d);
+  } catch {
+    return iso.slice(0, 16).replace("T", " ");
+  }
+}
+
 export const apiFitout = {
   listFitouts,
   getFitoutEffective,

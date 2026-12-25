@@ -57,15 +57,8 @@ function formatCurrencyFromMicros(micros: number, currency: string): string {
   return `${symbol}${amount.toFixed(amount >= 10 ? 2 : 4)}`;
 }
 
-function DailyTrendSvg({
-  series,
-  currency,
-  isZh,
-}: {
-  series: DailyUsagePoint[];
-  currency: string;
-  isZh: boolean;
-}) {
+function DailyTrendSvg({ series, currency }: { series: DailyUsagePoint[]; currency: string }) {
+  const { t } = useI18n();
   if (series.length === 0) return null;
   const maxTokens = Math.max(1, ...series.map((p) => p.total_tokens));
   const width = 640;
@@ -85,7 +78,7 @@ function DailyTrendSvg({
           viewBox={`0 0 ${width} ${height}`}
           className="h-36 w-full min-w-[320px]"
           role="img"
-          aria-label={isZh ? "每日 Token 用量趋势图" : "Daily token usage trend"}
+          aria-label={t("settings.usage.dailyTokenUsageTrend")}
         >
           <line
             x1={padX}
@@ -140,11 +133,11 @@ function DailyTrendSvg({
         <span className="inline-flex items-center gap-3">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[var(--tone-ink-secondary)] opacity-40" />
-            {isZh ? "总 Token" : "Total Tokens"}
+            {t("settings.usage.totalTokens2")}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[var(--tone-success)] opacity-80" />
-            {isZh ? "缓存命中" : "Cached"}
+            {t("settings.usage.cached")}
           </span>
         </span>
       </div>
@@ -153,8 +146,7 @@ function DailyTrendSvg({
 }
 
 export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsageTabProps) {
-  const { locale, toneLocale, t } = useI18n();
-  const isZh = locale === "zh-CN";
+  const { toneLocale, t } = useI18n();
 
   const [days, setDays] = useState<WindowDays>("7");
   const [report, setReport] = useState<UsageSummaryExtended | null>(null);
@@ -175,10 +167,10 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
 
   const windowOptions = useMemo<ReadonlyArray<ToneSegmentedOption<WindowDays>>>(
     () => [
-      { value: "7", label: isZh ? "近 7 天" : "Last 7d" },
-      { value: "30", label: isZh ? "近 30 天" : "Last 30d" },
+      { value: "7", label: t("settings.usage.last7d") },
+      { value: "30", label: t("settings.usage.last30d") },
     ],
-    [isZh],
+    [t],
   );
 
   useEffect(() => {
@@ -213,23 +205,21 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
     <div className="min-w-0 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-          {isZh
-            ? "按组织汇总模型网关请求、Token 消耗、提示词缓存节省与槽位日预算水位"
-            : "Organization gateway requests, token volume, prompt-cache savings, and alias daily budget usage"}
+          {t("settings.usage.organizationGatewayRequestsTokenVolume")}
         </span>
         <ToneSegmentedControl
           size="sm"
           options={windowOptions}
           value={days}
           onChange={setDays}
-          aria-label={isZh ? "统计周期" : "Usage window"}
+          aria-label={t("settings.usage.usageWindow")}
         />
       </div>
 
       {error && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "加载模型用量失败" : "Failed to load usage report"}
+          title={t("settings.usage.failedToLoadUsageReport")}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -238,7 +228,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
               variant="secondary"
               onClick={() => setLocalRefreshTick((n) => n + 1)}
             >
-              {isZh ? "重试" : "Retry"}
+              {t("settings.usage.retry")}
             </ToneButton>
           }
         >
@@ -258,12 +248,8 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       ) : !report || report.total_requests === 0 ? (
         <ToneEmptyState
           illustration="empty"
-          title={isZh ? "暂无模型用量记录" : "No model usage yet"}
-          description={
-            isZh
-              ? "在「模型网关」配置并启用上游模型后，AI 对话、会议转写与自动流程的 Token 消耗及成本将在此实时汇聚。"
-              : "Configure a provider in Model Gateway to see live token volume, cache savings, and cost breakdowns here."
-          }
+          title={t("settings.usage.noModelUsageYet")}
+          description={t("settings.usage.configureAProviderInModel")}
         />
       ) : (
         <>
@@ -275,7 +261,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
           >
             <ToneAnimatedItem staggerIndex={0} className="min-w-0">
               <ToneKpiCard
-                label={isZh ? `估算成本 (${currency})` : `Est. Spend (${currency})`}
+                label={t("settings.usage.estSpend", { currency })}
                 value={formatCurrencyFromCents(report.total_cost_cents, currency)}
                 locale={toneLocale}
                 className="tone-card-interactive h-full"
@@ -286,7 +272,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             </ToneAnimatedItem>
             <ToneAnimatedItem staggerIndex={1} className="min-w-0">
               <ToneKpiCard
-                label={isZh ? "总 Token 消耗" : "Total Tokens"}
+                label={t("settings.usage.totalTokens3")}
                 value={formatCompactTokens(report.total_tokens)}
                 locale={toneLocale}
                 className="tone-card-interactive h-full"
@@ -297,9 +283,9 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             </ToneAnimatedItem>
             <ToneAnimatedItem staggerIndex={2} className="min-w-0">
               <ToneKpiCard
-                label={isZh ? "提示词缓存节省" : "Cache Savings"}
+                label={t("settings.usage.cacheSavings")}
                 value={formatCurrencyFromCents(report.cache_saved_cents, currency)}
-                comparison={isZh ? `命中率 ${cacheHitRate}%` : `${cacheHitRate}% hit`}
+                comparison={t("settings.usage.hit", { cacheHitRate })}
                 locale={toneLocale}
                 className="tone-card-interactive h-full"
                 icon={
@@ -309,7 +295,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             </ToneAnimatedItem>
             <ToneAnimatedItem staggerIndex={3} className="min-w-0">
               <ToneKpiCard
-                label={isZh ? "网关调用次数" : "Gateway Requests"}
+                label={t("settings.usage.gatewayRequests")}
                 value={report.total_requests}
                 locale={toneLocale}
                 className="tone-card-interactive h-full"
@@ -326,18 +312,15 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
 
           {/* Daily Trend */}
           {report.daily_series && report.daily_series.length > 0 && (
-            <ToneSettingsSection title={isZh ? "每日用量趋势" : "Daily Token Trend"} bordered>
-              <DailyTrendSvg series={report.daily_series} currency={currency} isZh={isZh} />
+            <ToneSettingsSection title={t("settings.usage.dailyTokenTrend")} bordered>
+              <DailyTrendSvg series={report.daily_series} currency={currency} />
             </ToneSettingsSection>
           )}
 
           {/* Today's Per-Alias Budget Watermarks */}
           {report.by_alias_today &&
             report.by_alias_today.some((a) => (a.daily_budget_micros ?? 0) > 0) && (
-              <ToneSettingsSection
-                title={isZh ? "路由槽位今日预算水位" : "Alias Daily Budget Watermark"}
-                bordered
-              >
+              <ToneSettingsSection title={t("settings.usage.aliasDailyBudgetWatermark")} bordered>
                 <div className="space-y-3">
                   {report.by_alias_today
                     .filter((a) => (a.daily_budget_micros ?? 0) > 0)
@@ -352,7 +335,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
                           max={budget}
                           tone="usage"
                           size="sm"
-                          label={`${a.alias} (${a.requests} ${isZh ? "次" : "req"})`}
+                          label={`${a.alias} (${a.requests} ${t("settings.usage.req")})`}
                           formatValue={() =>
                             `${formatCurrencyFromMicros(a.cost_micros, cur)} / ${formatCurrencyFromMicros(budget, cur)}`
                           }
@@ -367,27 +350,27 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
           {/* Breakdown Tables */}
           <div className="grid min-w-0 gap-5 lg:grid-cols-2">
             <ToneSettingsSection
-              title={isZh ? "按模型消耗排行" : "Spend by Model"}
+              title={t("settings.usage.spendByModel")}
               bordered
               contentClassName="p-0"
               className="min-w-0"
             >
               {report.by_model.length === 0 ? (
                 <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {isZh ? "暂无按模型统计" : "No model breakdown"}
+                  {t("settings.usage.noModelBreakdown")}
                 </p>
               ) : (
                 <div className="w-full max-w-full overflow-x-auto">
                   <ToneTable bordered={false} density="compact">
                     <ToneTableHeader>
                       <ToneTableRow>
-                        <ToneTableHead>{isZh ? "模型" : "Model"}</ToneTableHead>
+                        <ToneTableHead>{t("settings.usage.model")}</ToneTableHead>
                         <ToneTableHead className="text-right">
-                          {isZh ? "调用" : "Req"}
+                          {t("settings.usage.req2")}
                         </ToneTableHead>
                         <ToneTableHead className="text-right">Tokens</ToneTableHead>
                         <ToneTableHead className="text-right">
-                          {isZh ? "成本" : "Cost"}
+                          {t("settings.usage.cost")}
                         </ToneTableHead>
                       </ToneTableRow>
                     </ToneTableHeader>
@@ -421,27 +404,27 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             </ToneSettingsSection>
 
             <ToneSettingsSection
-              title={isZh ? "按空间消耗排行" : "Spend by Space"}
+              title={t("settings.usage.spendBySpace")}
               bordered
               contentClassName="p-0"
               className="min-w-0"
             >
               {report.by_space.length === 0 ? (
                 <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {isZh ? "暂无按空间统计" : "No space breakdown"}
+                  {t("settings.usage.noSpaceBreakdown")}
                 </p>
               ) : (
                 <div className="w-full max-w-full overflow-x-auto">
                   <ToneTable bordered={false} density="compact">
                     <ToneTableHeader>
                       <ToneTableRow>
-                        <ToneTableHead>{isZh ? "空间" : "Space"}</ToneTableHead>
+                        <ToneTableHead>{t("settings.usage.space")}</ToneTableHead>
                         <ToneTableHead className="text-right">
-                          {isZh ? "调用" : "Req"}
+                          {t("settings.usage.req2")}
                         </ToneTableHead>
                         <ToneTableHead className="text-right">Tokens</ToneTableHead>
                         <ToneTableHead className="text-right">
-                          {isZh ? "成本" : "Cost"}
+                          {t("settings.usage.cost")}
                         </ToneTableHead>
                       </ToneTableRow>
                     </ToneTableHeader>
@@ -456,7 +439,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
                                 </span>
                               )
                             ) : (
-                              <ToneBadge tone="neutral">{isZh ? "组织级" : "Org-wide"}</ToneBadge>
+                              <ToneBadge tone="neutral">{t("settings.usage.orgWide")}</ToneBadge>
                             )}
                           </ToneTableCell>
                           <ToneTableCell className="tone-tabular whitespace-nowrap text-right">

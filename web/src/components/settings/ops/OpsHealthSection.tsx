@@ -41,7 +41,7 @@ export function OpsHealthSection({
   onToggleHealthDiagnostics,
   onCopyDiagnosticsSnapshot,
 }: OpsHealthSectionProps) {
-  const { locale, toneLocale } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const refineryBadge = resolveRefineryBadgeState(refineryStatus, isZh);
 
@@ -50,28 +50,20 @@ export function OpsHealthSection({
       {/* L0 Summary KPIs: calm, human-readable operational posture */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <ToneKpiCard
-          label={isZh ? "核心服务" : "Core Service"}
+          label={t("ops.health.coreService")}
           value={
-            healthOverview?.database.connected
-              ? isZh
-                ? "运行正常"
-                : "Healthy"
-              : isZh
-                ? "连接中断"
-                : "Offline"
+            healthOverview?.database.connected ? t("ops.health.healthy") : t("ops.health.offline")
           }
           comparison={
             healthOverview?.overall_status === "critical" ||
             healthOverview?.overall_status === "degraded"
               ? formatStatusLabel(healthOverview.overall_status, isZh)
-              : isZh
-                ? "数据库在线"
-                : "Database online"
+              : t("ops.health.databaseOnline")
           }
           icon={<Database className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
         />
         <ToneKpiCard
-          label={isZh ? "存储空间" : "Storage"}
+          label={t("ops.health.storage")}
           value={
             healthOverview && healthOverview.storage.total_bytes > 0
               ? `${healthOverview.storage.used_percent.toFixed(1)}%`
@@ -79,7 +71,7 @@ export function OpsHealthSection({
           }
           comparison={
             healthOverview && healthOverview.storage.free_bytes > 0
-              ? `${isZh ? "可用" : "Free"} ${formatBytes(healthOverview.storage.free_bytes)}`
+              ? `${t("ops.health.free")} ${formatBytes(healthOverview.storage.free_bytes)}`
               : undefined
           }
           icon={
@@ -87,16 +79,14 @@ export function OpsHealthSection({
           }
         />
         <ToneKpiCard
-          label={isZh ? "数据备份" : "Backups"}
+          label={t("ops.health.backups")}
           value={
-            backupsCount > 0 ? `${backupsCount} ${isZh ? "份" : ""}`.trim() : isZh ? "暂无" : "None"
+            backupsCount > 0
+              ? t("ops.health.backupsCountValue", { count: backupsCount })
+              : t("ops.health.none")
           }
           comparison={
-            backupsCount > 0
-              ? formatBytes(totalBackupBytes)
-              : isZh
-                ? "建议定期备份"
-                : "Create a backup"
+            backupsCount > 0 ? formatBytes(totalBackupBytes) : t("ops.health.createABackup")
           }
           icon={
             <DatabaseBackup
@@ -107,36 +97,22 @@ export function OpsHealthSection({
           }
         />
         <ToneKpiCard
-          label={isZh ? "后台任务与安全" : "Jobs & Security"}
+          label={t("ops.health.jobsSecurity")}
           value={
             failedJobsCount > 0
-              ? isZh
-                ? `${failedJobsCount} 项异常`
-                : `${failedJobsCount} Failed`
+              ? t("ops.health.failed", { failedJobsCount })
               : healthOverview?.security.master_key_secure
-                ? isZh
-                  ? "一切正常"
-                  : "All Clear"
+                ? t("ops.health.allClear")
                 : healthOverview?.security.master_key_present
-                  ? isZh
-                    ? "权限待收紧"
-                    : "Check Perms"
-                  : isZh
-                    ? "运行正常"
-                    : "Healthy"
+                  ? t("ops.health.checkPerms")
+                  : t("ops.health.healthy")
           }
           comparison={
             failedJobsCount > 0
-              ? isZh
-                ? "前往后台任务处理"
-                : "Review in Jobs tab"
+              ? t("ops.health.reviewInJobsTab")
               : backlogJobsCount > 0
-                ? isZh
-                  ? `${backlogJobsCount} 项排队中`
-                  : `${backlogJobsCount} queued`
-                : isZh
-                  ? "无异常积压"
-                  : "No backlog"
+                ? t("ops.health.queued", { backlogJobsCount })
+                : t("ops.health.noBacklog")
           }
           icon={
             <ShieldCheck className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -146,7 +122,7 @@ export function OpsHealthSection({
 
       {healthOverview && (
         <ToneSettingsSection
-          title={isZh ? "存储空间概览" : "Storage Overview"}
+          title={t("ops.health.storageOverview")}
           status={
             <ToneBadge tone={resolveHealthOverallTone(healthOverview.overall_status)}>
               {formatStatusLabel(healthOverview.overall_status, isZh)}
@@ -161,7 +137,7 @@ export function OpsHealthSection({
                 onClick={onCopyDiagnosticsSnapshot}
               >
                 <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {isZh ? "一键复制诊断快照" : "Copy Diagnostics Snapshot"}
+                {t("ops.health.copyDiagnosticsSnapshot")}
               </ToneButton>
             </div>
           }
@@ -174,7 +150,7 @@ export function OpsHealthSection({
                 max={healthOverview.storage.total_bytes}
                 tone="usage"
                 size="sm"
-                label={isZh ? "数据卷存储占用" : "Data Volume Storage"}
+                label={t("ops.health.dataVolumeStorage")}
                 formatValue={() =>
                   `${formatBytes(healthOverview.storage.used_bytes)} / ${formatBytes(healthOverview.storage.total_bytes)} (${healthOverview.storage.used_percent.toFixed(1)}%)`
                 }
@@ -199,13 +175,9 @@ export function OpsHealthSection({
                 absoluteStrokeWidth
               />
               <span>
-                {isZh
-                  ? refineryEnabled
-                    ? "系统诊断与底层参数（数据库、运行时、安全权限与文档解析引擎）"
-                    : "系统诊断与底层参数（数据库、运行时与安全权限）"
-                  : refineryEnabled
-                    ? "System Diagnostics & Technical Details (Database, Runtime, Security & Refinery)"
-                    : "System Diagnostics & Technical Details (Database, Runtime & Security)"}
+                {refineryEnabled
+                  ? t("ops.health.diagnosticsTriggerWithRefinery")
+                  : t("ops.health.diagnosticsTriggerBasic")}
               </span>
             </span>
           }
@@ -219,29 +191,27 @@ export function OpsHealthSection({
                   items={[
                     {
                       id: "pg-latency",
-                      label: isZh ? "PG17 数据库" : "PostgreSQL 17",
+                      label: t("ops.health.postgresql17"),
                       value: healthOverview.database.connected
                         ? `${healthOverview.database.latency_ms} ms${healthOverview.database.pg_version ? ` (v${healthOverview.database.pg_version.split(" ")[0]})` : ""}`
-                        : isZh
-                          ? "未连接"
-                          : "Offline",
+                        : t("ops.health.offline2"),
                       mono: true,
                     },
                     {
                       id: "go-heap",
-                      label: isZh ? "Go 堆内存 / 协程" : "Go Heap / Goroutines",
+                      label: t("ops.health.goHeapGoroutines"),
                       value: `${healthOverview.runtime.heap_alloc_mb.toFixed(1)} MB (${healthOverview.runtime.goroutines} goroutines)`,
                       mono: true,
                     },
                     {
                       id: "sec-uid",
-                      label: isZh ? "进程权限与密钥模式" : "Process UID & Key Mode",
+                      label: t("ops.health.processUidKeyMode"),
                       value: `UID ${healthOverview.security.process_uid}${healthOverview.security.master_key_mode ? ` (${healthOverview.security.master_key_mode})` : ""}`,
                       mono: true,
                     },
                     {
                       id: "ver",
-                      label: isZh ? "服务版本" : "Version",
+                      label: t("ops.health.version"),
                       value: healthOverview.runtime.version,
                       mono: true,
                     },
@@ -253,14 +223,14 @@ export function OpsHealthSection({
                     },
                     {
                       id: "bk",
-                      label: isZh ? "备份占用" : "Backups Size",
+                      label: t("ops.health.backupsSize"),
                       value: `${formatBytes(healthOverview.storage.backups_bytes)} (${healthOverview.storage.backups_count})`,
                       mono: true,
                     },
                     {
                       id: "ha",
-                      label: isZh ? "集群节点" : "HA Nodes",
-                      value: `${healthOverview.subsystems.ha_nodes_online} ${isZh ? "在线" : "online"}`,
+                      label: t("ops.health.haNodes"),
+                      value: `${healthOverview.subsystems.ha_nodes_online} ${t("ops.health.online")}`,
                     },
                   ]}
                 />
@@ -272,9 +242,9 @@ export function OpsHealthSection({
                     max={healthOverview.database.max_conns}
                     tone="usage"
                     size="sm"
-                    label={isZh ? "PG17 连接池占用" : "PG17 Pool Utilization"}
+                    label={t("ops.health.pg17PoolUtilization")}
                     formatValue={() =>
-                      `${healthOverview.database.acquired_conns} / ${healthOverview.database.max_conns} (${isZh ? "空闲" : "idle"} ${healthOverview.database.idle_conns})`
+                      `${healthOverview.database.acquired_conns} / ${healthOverview.database.max_conns} (${t("ops.health.idle")} ${healthOverview.database.idle_conns})`
                     }
                     locale={toneLocale}
                   />
@@ -287,16 +257,14 @@ export function OpsHealthSection({
               <div className="space-y-3 border-t border-[var(--tone-border-subtle)] pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                    {isZh ? "文档精炼引擎 (Refinery / Kreuzberg)" : "Document Refinery (Kreuzberg)"}
+                    {t("ops.health.documentRefineryKreuzberg")}
                   </span>
                   {refineryBadge && (
                     <ToneBadge tone={refineryBadge.tone}>{refineryBadge.label}</ToneBadge>
                   )}
                 </div>
                 <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]">
-                  {isZh
-                    ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
-                    : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."}
+                  {t("ops.health.usesBuiltInPureGo")}
                 </p>
                 <ToneDescriptions
                   bordered={false}
@@ -304,25 +272,25 @@ export function OpsHealthSection({
                   items={[
                     {
                       id: "refinery-engine",
-                      label: isZh ? "推荐边车引擎" : "Default Sidecar",
+                      label: t("ops.health.defaultSidecar"),
                       value: "kreuzberg (MIT)",
                       mono: true,
                     },
                     {
                       id: "refinery-env",
-                      label: isZh ? "配置环境变量" : "Config Env",
+                      label: t("ops.health.configEnv"),
                       value: "FDBASE_REFINERY_URL",
                       mono: true,
                     },
                     {
                       id: "refinery-indexed",
-                      label: isZh ? "已索引文件" : "Indexed Files",
+                      label: t("ops.health.indexedFiles"),
                       value: String(refineryStatus?.counts.indexed ?? 0),
                       mono: true,
                     },
                     {
                       id: "refinery-pending",
-                      label: isZh ? "排队 / 异常" : "Queued / Failed",
+                      label: t("ops.health.queuedFailed"),
                       value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
                       mono: true,
                     },

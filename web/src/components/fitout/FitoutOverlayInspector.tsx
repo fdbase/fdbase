@@ -20,8 +20,6 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary } from "@/types";
 
-import { type FitoutI18nKey, formatFitoutText } from "./fitout-i18n";
-
 const ORG_SCOPE_VALUE = "__org__";
 
 export interface FitoutOverlayInspectorProps {
@@ -49,9 +47,7 @@ export function FitoutOverlayInspector({
   onOverlayChanged,
   onUninstalled,
 }: FitoutOverlayInspectorProps) {
-  const { locale, toneLocale, t } = useI18n();
-  const tf = (key: FitoutI18nKey, vars?: Record<string, string | number>) =>
-    formatFitoutText(locale, key, vars);
+  const { toneLocale, t } = useI18n();
 
   const [patchText, setPatchText] = useState("{\n  \n}");
   const [patchError, setPatchError] = useState<string | null>(null);
@@ -70,7 +66,7 @@ export function FitoutOverlayInspector({
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const base: ToneSelectOption[] = [
-      { value: ORG_SCOPE_VALUE, label: formatFitoutText(locale, "fitout.import.spaceOrgDefault") },
+      { value: ORG_SCOPE_VALUE, label: t("fitout.import.spaceOrgDefault") },
     ];
     if (spaces && spaces.length > 0) {
       for (const sp of spaces) {
@@ -78,7 +74,7 @@ export function FitoutOverlayInspector({
       }
     }
     return base;
-  }, [locale, spaces]);
+  }, [t, spaces]);
 
   async function handleApplyPatch() {
     setPatchError(null);
@@ -87,11 +83,11 @@ export function FitoutOverlayInspector({
     try {
       parsed = JSON.parse(patchText);
     } catch {
-      setPatchError(tf("fitout.overlay.invalidJson"));
+      setPatchError(t("fitout.overlay.invalidJson"));
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      setPatchError(tf("fitout.overlay.invalidJson"));
+      setPatchError(t("fitout.overlay.invalidJson"));
       return;
     }
 
@@ -102,11 +98,11 @@ export function FitoutOverlayInspector({
         parsed as Record<string, unknown>,
         activeSpaceId,
       );
-      toneToast.success(tf("fitout.overlay.patchSuccess"));
+      toneToast.success(t("fitout.overlay.patchSuccess"));
       onOverlayChanged(res.effective);
     } catch (err) {
       setActionError(
-        formatHumanError(err, t, "settings.saveFailed").message || tf("fitout.overlay.patchFailed"),
+        formatHumanError(err, t, "settings.saveFailed").message || t("fitout.overlay.patchFailed"),
       );
     } finally {
       setSavingPatch(false);
@@ -118,12 +114,12 @@ export function FitoutOverlayInspector({
     setActionError(null);
     try {
       const res = await apiFitout.resetFitoutOverlay(bundle.slug, activeSpaceId);
-      toneToast.success(tf("fitout.overlay.resetSuccess"));
+      toneToast.success(t("fitout.overlay.resetSuccess"));
       setResetConfirmOpen(false);
       onOverlayChanged(res.effective);
     } catch (err) {
       setActionError(
-        formatHumanError(err, t, "settings.saveFailed").message || tf("fitout.overlay.resetFailed"),
+        formatHumanError(err, t, "settings.saveFailed").message || t("fitout.overlay.resetFailed"),
       );
     } finally {
       setResetting(false);
@@ -135,13 +131,13 @@ export function FitoutOverlayInspector({
     setActionError(null);
     try {
       await apiFitout.uninstallFitoutBundle(bundle.slug, purgeOverlays);
-      toneToast.success(tf("fitout.uninstall.success", { slug: bundle.slug }));
+      toneToast.success(t("fitout.uninstall.success", { slug: bundle.slug }));
       setUninstallOpen(false);
       setPurgeOverlays(false);
       onUninstalled();
     } catch (err) {
       setActionError(
-        formatHumanError(err, t, "settings.saveFailed").message || tf("fitout.uninstall.failed"),
+        formatHumanError(err, t, "settings.saveFailed").message || t("fitout.uninstall.failed"),
       );
     } finally {
       setUninstalling(false);
@@ -158,7 +154,7 @@ export function FitoutOverlayInspector({
       {(error || actionError) && (
         <ToneAlert
           tone="destructive"
-          title={tf("fitout.overlay.title")}
+          title={t("fitout.overlay.title")}
           dismissible={Boolean(actionError)}
           onDismiss={() => setActionError(null)}
           locale={toneLocale}
@@ -173,7 +169,7 @@ export function FitoutOverlayInspector({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                {tf("fitout.overlay.title")}
+                {t("fitout.overlay.title")}
               </h4>
               {!loading && effective && (
                 <ToneBadge
@@ -185,13 +181,13 @@ export function FitoutOverlayInspector({
                   }
                 >
                   {overlayActive
-                    ? tf("fitout.card.overlay.active", { count: overriddenKeys.length })
-                    : tf("fitout.card.overlay.clean")}
+                    ? t("fitout.card.overlay.active", { count: overriddenKeys.length })
+                    : t("fitout.card.overlay.clean")}
                 </ToneBadge>
               )}
             </div>
             <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {tf("fitout.overlay.hint")}
+              {t("fitout.overlay.hint")}
             </p>
           </div>
 
@@ -205,7 +201,7 @@ export function FitoutOverlayInspector({
                   onSpaceScopeChange(val);
                 }}
                 options={spaceOptions}
-                aria-label={tf("fitout.overlay.scopeLabel")}
+                aria-label={t("fitout.overlay.scopeLabel")}
               />
             </div>
           )}
@@ -221,7 +217,7 @@ export function FitoutOverlayInspector({
             {/* Overridden Keys List */}
             <div className="space-y-1.5">
               <div className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                {tf("fitout.overlay.overriddenKeys")}
+                {t("fitout.overlay.overriddenKeys")}
               </div>
               {overriddenKeys.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -236,7 +232,7 @@ export function FitoutOverlayInspector({
                 </div>
               ) : (
                 <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                  {tf("fitout.overlay.noOverrides")}
+                  {t("fitout.overlay.noOverrides")}
                 </p>
               )}
             </div>
@@ -245,8 +241,10 @@ export function FitoutOverlayInspector({
             {canManage && (
               <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
                 <ToneField
-                  label={tf("fitout.overlay.patchLabel")}
-                  description={tf("fitout.overlay.patchHint")}
+                  label={t("fitout.overlay.patchLabel")}
+                  description={t("fitout.overlay.patchHint", {
+                    example: '{"theme":{"density":"compact"}}',
+                  })}
                   error={patchError}
                 >
                   <ToneTextarea
@@ -273,7 +271,7 @@ export function FitoutOverlayInspector({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {tf("fitout.overlay.resetBtn")}
+                    {t("fitout.overlay.resetBtn")}
                   </ToneButton>
 
                   <ToneButton
@@ -288,7 +286,7 @@ export function FitoutOverlayInspector({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {tf("fitout.overlay.applyPatch")}
+                    {t("fitout.overlay.applyPatch")}
                   </ToneButton>
                 </div>
               </div>
@@ -296,14 +294,14 @@ export function FitoutOverlayInspector({
 
             {/* L2 Progressive Disclosure: Effective Merged JSON & Layer 2 Defaults */}
             <ToneL2Disclosure
-              label={tf("fitout.overlay.l2Label")}
+              label={t("fitout.overlay.l2Label")}
               copyValue={effectiveJson}
               locale={toneLocale}
             >
               <div className="space-y-3">
                 <div>
                   <div className="mb-1 text-[var(--tone-ink-muted)]">
-                    {tf("fitout.overlay.effectiveJson")}
+                    {t("fitout.overlay.effectiveJson")}
                   </div>
                   <pre className="tone-scrollbar max-h-56 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                     {effectiveJson}
@@ -311,7 +309,7 @@ export function FitoutOverlayInspector({
                 </div>
                 <div>
                   <div className="mb-1 text-[var(--tone-ink-muted)]">
-                    {tf("fitout.overlay.bundleDefaultsJson")}
+                    {t("fitout.overlay.bundleDefaultsJson")}
                   </div>
                   <pre className="tone-scrollbar max-h-48 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                     {bundleDefaultsJson}
@@ -328,10 +326,10 @@ export function FitoutOverlayInspector({
         <ToneCard className="flex flex-wrap items-center justify-between gap-3 border-[var(--tone-danger-border)] p-4">
           <div className="min-w-0 flex-1 space-y-0.5">
             <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-              {tf("fitout.uninstall.sectionTitle")}
+              {t("fitout.uninstall.sectionTitle")}
             </h4>
             <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {tf("fitout.uninstall.desc")}
+              {t("fitout.uninstall.desc")}
             </p>
           </div>
           <ToneButton
@@ -343,7 +341,7 @@ export function FitoutOverlayInspector({
             }}
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {tf("fitout.uninstall.btn")}
+            {t("fitout.uninstall.btn")}
           </ToneButton>
         </ToneCard>
       )}
@@ -355,10 +353,10 @@ export function FitoutOverlayInspector({
           if (!resetting) setResetConfirmOpen(false);
         }}
         onConfirm={() => void handleConfirmReset()}
-        title={tf("fitout.overlay.resetTitle")}
-        message={tf("fitout.overlay.resetMessage", { slug: bundle.slug })}
-        confirmLabel={tf("fitout.overlay.resetConfirm")}
-        cancelLabel={tf("fitout.action.cancel")}
+        title={t("fitout.overlay.resetTitle")}
+        message={t("fitout.overlay.resetMessage", { slug: bundle.slug })}
+        confirmLabel={t("fitout.overlay.resetConfirm")}
+        cancelLabel={t("fitout.action.cancel")}
         destructive
         loading={resetting}
         locale={toneLocale}
@@ -372,8 +370,8 @@ export function FitoutOverlayInspector({
         }}
         role="alertdialog"
         maxWidth="sm"
-        title={tf("fitout.uninstall.title", { name: bundle.display_name || bundle.slug })}
-        description={tf("fitout.uninstall.message", { slug: bundle.slug })}
+        title={t("fitout.uninstall.title", { name: bundle.display_name || bundle.slug })}
+        description={t("fitout.uninstall.message", { slug: bundle.slug })}
         closeDisabled={uninstalling}
         locale={toneLocale}
         footer={
@@ -384,7 +382,7 @@ export function FitoutOverlayInspector({
               disabled={uninstalling}
               onClick={() => setUninstallOpen(false)}
             >
-              {tf("fitout.action.cancel")}
+              {t("fitout.action.cancel")}
             </ToneDialogAction>
             <ToneDialogAction
               variant="destructive"
@@ -392,7 +390,7 @@ export function FitoutOverlayInspector({
               loading={uninstalling}
               onClick={() => void handleConfirmUninstall()}
             >
-              {tf("fitout.uninstall.confirm")}
+              {t("fitout.uninstall.confirm")}
             </ToneDialogAction>
           </>
         }
@@ -401,8 +399,8 @@ export function FitoutOverlayInspector({
           checked={purgeOverlays}
           onCheckedChange={setPurgeOverlays}
           disabled={uninstalling}
-          label={tf("fitout.uninstall.purgeCheckbox")}
-          description={tf("fitout.uninstall.purgeDesc")}
+          label={t("fitout.uninstall.purgeCheckbox")}
+          description={t("fitout.uninstall.purgeDesc")}
           locale={toneLocale}
         />
       </ToneDialog>

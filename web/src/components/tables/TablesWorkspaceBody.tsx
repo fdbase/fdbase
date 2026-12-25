@@ -9,7 +9,7 @@ import { TonePagination } from "@/components/ui/pagination";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { type TableColumnSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri } from "@/lib/navigation";
 import type { NormalizedTableViewConfig } from "@/lib/tables-ux";
@@ -120,7 +120,6 @@ export function TablesWorkspaceBody({
   onFormSubmitted,
 }: TablesWorkspaceBodyProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const openRecordDetail = (rec: TableRecord) => {
     ai.setDetailError(null);
@@ -151,7 +150,7 @@ export function TablesWorkspaceBody({
     });
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(uri).then(() => {
-        toneToast.success(td("vault.ext.copiedUri"));
+        toneToast.success(t("vault.ext.copiedUri"));
       });
     }
   };
@@ -334,12 +333,12 @@ export function TablesWorkspaceBody({
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                   <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                     {viewConfig.anomaly_filter !== "all"
-                      ? td("tables.ext.filteredRange", {
+                      ? t("tables.ext.filteredRange", {
                           visible: displayRecords.length,
                           pageCount: records.length,
                           total: totalRecords,
                         })
-                      : td("tables.ext.pageRange", {
+                      : t("tables.ext.pageRange", {
                           start:
                             totalRecords === 0 ? 0 : Math.min(totalRecords, effectiveOffset + 1),
                           end: Math.min(totalRecords, effectiveOffset + records.length),
@@ -380,7 +379,7 @@ export function TablesWorkspaceBody({
                   });
                   if (!ok) return false;
                   if (nextLaneLabel) {
-                    toneToast.success(td("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
+                    toneToast.success(t("tables.ext.cardMovedToast", { lane: nextLaneLabel }));
                   } else {
                     toneToast.success(t("tables.cellSavedToast"));
                   }
@@ -456,7 +455,7 @@ export function TablesWorkspaceBody({
         onClear={() => setSelectedRowIds(new Set())}
       >
         <span className="tone-tabular pr-1 font-medium text-[var(--tone-ink)]">
-          {td("tables.ext.selectedCount", { count: selectedRowIds.size })}
+          {t("tables.ext.selectedCount", { count: selectedRowIds.size })}
         </span>
         <ToneButton
           variant="secondary"
@@ -464,15 +463,15 @@ export function TablesWorkspaceBody({
           onClick={() => void rc.handleBulkDuplicateSelected()}
         >
           <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {td("tables.ext.bulkDuplicate")}
+          {t("tables.ext.bulkDuplicate")}
         </ToneButton>
         <ToneButton variant="secondary" size="xs" onClick={rc.handleExportSelectedCsv}>
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {td("tables.ext.exportSelectedCsv")}
+          {t("tables.ext.exportSelectedCsv")}
         </ToneButton>
         <ToneButton variant="destructive" size="xs" onClick={() => rc.setBulkDeleteOpen(true)}>
           <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {td("tables.ext.bulkDelete")}
+          {t("tables.ext.bulkDelete")}
         </ToneButton>
       </ToneFloatingBar>
     </div>

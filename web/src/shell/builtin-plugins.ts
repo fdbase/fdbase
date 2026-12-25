@@ -1,12 +1,9 @@
 import {
   BarChart3,
   Blocks,
-  Bot,
-  Briefcase,
-  CalendarDays,
   CheckSquare,
   FolderKanban,
-  Mic,
+  MessageSquare,
   Network,
   Settings,
   Table2,
@@ -16,6 +13,10 @@ import { createElement, lazy } from "react";
 
 import { registerNavigationResolver } from "../lib/navigation.ts";
 import {
+  createWorkspaceShellPlugins,
+  WORKSPACE_SHELL_PLUGIN_IDS,
+} from "./builtin-plugins-workspace.ts";
+import {
   type ShellPluginDefinition,
   type ShellPluginRegistry,
   type ShellSlotEntry,
@@ -24,19 +25,31 @@ import {
 } from "./plugin-registry.ts";
 import { useShellAuth, useShellNavigation, useShellSpace } from "./shell-hooks.ts";
 
-const HubView = lazy(() =>
-  import("../components/HubView.tsx").then((m) => ({ default: m.HubView })),
-);
+export interface SettingsTabSlotPayload {
+  refreshTick: number;
+}
+
+export interface SpaceRightPanelBuiltinPayload {
+  space: {
+    slug: string;
+    model_policy?: string;
+  };
+  onCountChange?: () => void;
+  onOpenConflictFile?: (relPath: string) => void;
+}
+
 const SpacesView = lazy(() =>
   import("../components/SpacesView.tsx").then((m) => ({ default: m.SpacesView })),
+);
+const SpacesCloudTab = lazy(() =>
+  import("../components/spaces/SpacesCloudTab.tsx").then((m) => ({
+    default: m.SpacesCloudTab,
+  })),
 );
 const SpacesConnectorsTab = lazy(() =>
   import("../components/spaces/SpacesConnectorsTab.tsx").then((m) => ({
     default: m.SpacesConnectorsTab,
   })),
-);
-const ProjectsView = lazy(() =>
-  import("../components/ProjectsView.tsx").then((m) => ({ default: m.ProjectsView })),
 );
 const TablesView = lazy(() =>
   import("../components/TablesView.tsx").then((m) => ({ default: m.TablesView })),
@@ -45,12 +58,6 @@ const OntologyStudioView = lazy(() =>
   import("../components/ontology/OntologyStudioView.tsx").then((m) => ({
     default: m.OntologyStudioView,
   })),
-);
-const MeetingsView = lazy(() =>
-  import("../components/MeetingsView.tsx").then((m) => ({ default: m.MeetingsView })),
-);
-const CalendarView = lazy(() =>
-  import("../components/CalendarView.tsx").then((m) => ({ default: m.CalendarView })),
 );
 const ApprovalsView = lazy(() =>
   import("../components/ApprovalsView.tsx").then((m) => ({ default: m.ApprovalsView })),
@@ -67,15 +74,35 @@ const DashboardView = lazy(() =>
 const SettingsView = lazy(() =>
   import("../components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })),
 );
+const SettingsChannelsTab = lazy(() =>
+  import("../components/SettingsChannelsTab.tsx").then((m) => ({
+    default: m.SettingsChannelsTab,
+  })),
+);
 
-export const BUILTIN_SHELL_PLUGIN_IDS = [
-  "builtin:hub",
+/**
+ * Compile-time Vite profile gate (`VITE_FDBASE_PROFILE=base|fde|workspace`).
+ * When set to `"base"` or `"fde"`, Vite replaces `import.meta.env.VITE_FDBASE_PROFILE` at build
+ * time and Rollup dead-code-eliminates `builtin-plugins-workspace.ts` plus every lazy office-suite
+ * view chunk. Defaults to `true` (full workspace suite included) when unset or `"workspace"`.
+ */
+function readCompileTimeProfile(): string | undefined {
+  try {
+    return import.meta.env.VITE_FDBASE_PROFILE;
+  } catch {
+    return undefined;
+  }
+}
+
+const COMPILE_TIME_FDBASE_PROFILE = (readCompileTimeProfile() ?? "").trim().toLowerCase();
+
+export const WORKSPACE_SUITE_COMPILED_IN: boolean =
+  COMPILE_TIME_FDBASE_PROFILE !== "base" && COMPILE_TIME_FDBASE_PROFILE !== "fde";
+
+export const CORE_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
-  "builtin:projects",
   "builtin:tables",
   "builtin:ontology",
-  "builtin:meetings",
-  "builtin:calendar",
   "builtin:approvals",
   "builtin:workflows",
   "builtin:dev_studio",
@@ -83,81 +110,9 @@ export const BUILTIN_SHELL_PLUGIN_IDS = [
   "builtin:settings",
 ] as const;
 
-function renderHubElement(
-  args: Pick<
-    ShellViewRenderContext,
-    | "spaces"
-    | "selectedSpaceSlug"
-    | "sysInfo"
-    | "demoMode"
-    | "onAuthRevoked"
-    | "onNavigateUri"
-    | "routeTargetId"
-    | "setRouteTargetId"
-    | "routeQuery"
-    | "setRouteQuery"
-    | "newChatCounter"
-    | "navigateTo"
-    | "syncHash"
-  >,
-) {
-  return createElement(HubView, {
-    spaces: args.spaces,
-    selectedSpaceSlug: args.selectedSpaceSlug,
-    onSelectSpace: (slug: string) => args.navigateTo("hub", { spaceSlug: slug }),
-    sysInfo: args.sysInfo,
-    demoMode: args.demoMode,
-    onOpenSettings: () => args.navigateTo("settings"),
-    onAuthRevoked: args.onAuthRevoked,
-    onNavigateUri: args.onNavigateUri,
-    initialConversationId: args.routeTargetId,
-    onInitialConversationHandled: () => args.setRouteTargetId(null),
-    initialPrompt: args.routeQuery?.prompt ?? null,
-    initialProjectId: args.routeQuery?.project ?? args.routeQuery?.project_id ?? null,
-    onInitialRouteQueryHandled: () => args.setRouteQuery(null),
-    newChatTrigger: args.newChatCounter,
-    onActiveConversationChange: (convId: string | null) => {
-      args.syncHash(
-        {
-          nav: "hub",
-          spaceSlug: args.selectedSpaceSlug,
-          target: convId ?? undefined,
-        },
-        { replace: true },
-      );
-    },
-  });
-}
-
-function BuiltinHubRouteView() {
-  const { sysInfo, demoMode, onAuthRevoked } = useShellAuth();
-  const { spaces, selectedSpaceSlug } = useShellSpace();
-  const {
-    routeTargetId,
-    setRouteTargetId,
-    routeQuery,
-    setRouteQuery,
-    newChatCounter,
-    navigateTo,
-    syncHash,
-    onNavigateUri,
-  } = useShellNavigation();
-  return renderHubElement({
-    spaces,
-    selectedSpaceSlug,
-    sysInfo,
-    demoMode,
-    onAuthRevoked,
-    onNavigateUri,
-    routeTargetId,
-    setRouteTargetId,
-    routeQuery,
-    setRouteQuery,
-    newChatCounter,
-    navigateTo,
-    syncHash,
-  });
-}
+export const BUILTIN_SHELL_PLUGIN_IDS: ReadonlyArray<string> = WORKSPACE_SUITE_COMPILED_IN
+  ? [...WORKSPACE_SHELL_PLUGIN_IDS, ...CORE_SHELL_PLUGIN_IDS]
+  : [...CORE_SHELL_PLUGIN_IDS];
 
 function renderSpacesElement(
   args: Pick<
@@ -207,56 +162,6 @@ function BuiltinSpacesRouteView() {
     setVaultTargetFile,
     setRouteQuery,
     navigateTo,
-    onNavigateUri,
-  });
-}
-
-function renderProjectsElement(
-  args: Pick<
-    ShellViewRenderContext,
-    | "spaces"
-    | "selectedSpaceSlug"
-    | "routeTargetId"
-    | "setRouteTargetId"
-    | "navigateTo"
-    | "syncHash"
-    | "onNavigateUri"
-  > & { currentUserId: string | undefined },
-) {
-  return createElement(ProjectsView, {
-    spaces: args.spaces,
-    selectedSpaceSlug: args.selectedSpaceSlug,
-    currentUserId: args.currentUserId,
-    onSelectSpace: (slug: string) => args.navigateTo("projects", { spaceSlug: slug }),
-    onNavigateUri: args.onNavigateUri,
-    initialTargetId: args.routeTargetId ?? undefined,
-    onInitialTargetHandled: () => args.setRouteTargetId(null),
-    onSelectedProjectChange: (projectId: string | null) => {
-      args.syncHash(
-        {
-          nav: "projects",
-          spaceSlug: args.selectedSpaceSlug,
-          target: projectId ?? undefined,
-        },
-        { replace: true },
-      );
-    },
-  });
-}
-
-function BuiltinProjectsRouteView() {
-  const { currentUserId } = useShellAuth();
-  const { spaces, selectedSpaceSlug } = useShellSpace();
-  const { routeTargetId, setRouteTargetId, navigateTo, syncHash, onNavigateUri } =
-    useShellNavigation();
-  return renderProjectsElement({
-    spaces,
-    selectedSpaceSlug,
-    currentUserId,
-    routeTargetId,
-    setRouteTargetId,
-    navigateTo,
-    syncHash,
     onNavigateUri,
   });
 }
@@ -328,83 +233,6 @@ function BuiltinOntologyRouteView() {
     spaces,
     selectedSpaceSlug,
     setSelectedSpaceSlug,
-    onNavigateUri,
-  });
-}
-
-function renderMeetingsElement(
-  args: Pick<
-    ShellViewRenderContext,
-    | "spaces"
-    | "selectedSpaceSlug"
-    | "setSelectedSpaceSlug"
-    | "routeTargetId"
-    | "routeQuery"
-    | "onNavigateUri"
-  > & { currentUserId: string | undefined },
-) {
-  return createElement(MeetingsView, {
-    spaces: args.spaces,
-    selectedSpaceSlug: args.selectedSpaceSlug,
-    currentUserId: args.currentUserId,
-    onSelectSpace: args.setSelectedSpaceSlug,
-    onNavigateUri: args.onNavigateUri,
-    initialTargetId: args.routeTargetId ?? args.routeQuery?.id ?? undefined,
-    initialTimestamp: args.routeQuery?.t ?? args.routeQuery?.timestamp,
-  });
-}
-
-function BuiltinMeetingsRouteView() {
-  const { currentUserId } = useShellAuth();
-  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug } = useShellSpace();
-  const { routeTargetId, routeQuery, onNavigateUri } = useShellNavigation();
-  return renderMeetingsElement({
-    spaces,
-    selectedSpaceSlug,
-    currentUserId,
-    setSelectedSpaceSlug,
-    routeTargetId,
-    routeQuery,
-    onNavigateUri,
-  });
-}
-
-function renderCalendarElement(
-  args: Pick<
-    ShellViewRenderContext,
-    | "spaces"
-    | "selectedSpaceSlug"
-    | "setSelectedSpaceSlug"
-    | "routeTargetId"
-    | "setRouteTargetId"
-    | "routeQuery"
-    | "onNavigateUri"
-  > & { currentUserId: string | undefined },
-) {
-  return createElement(CalendarView, {
-    spaces: args.spaces,
-    selectedSpaceSlug: args.selectedSpaceSlug,
-    currentUserId: args.currentUserId,
-    onSelectSpace: args.setSelectedSpaceSlug,
-    onNavigateUri: args.onNavigateUri,
-    initialTargetId: args.routeTargetId ?? args.routeQuery?.id ?? undefined,
-    initialOccurrence: args.routeQuery?.occurrence,
-    onInitialTargetHandled: () => args.setRouteTargetId(null),
-  });
-}
-
-function BuiltinCalendarRouteView() {
-  const { currentUserId } = useShellAuth();
-  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug } = useShellSpace();
-  const { routeTargetId, setRouteTargetId, routeQuery, onNavigateUri } = useShellNavigation();
-  return renderCalendarElement({
-    spaces,
-    selectedSpaceSlug,
-    currentUserId,
-    setSelectedSpaceSlug,
-    routeTargetId,
-    setRouteTargetId,
-    routeQuery,
     onNavigateUri,
   });
 }
@@ -605,62 +433,7 @@ function BuiltinSettingsRouteView() {
   });
 }
 
-/**
- * First-party modules registered through the EXACT same `ShellPluginRegistry` API as third-party plugins.
- * Every view uses `React.lazy(...)` so zero feature modules bloat the main entry chunk, and consumes
- * granular Shell Context slices (`useShellAuth`, `useShellSpace`, `useShellNavigation`) via `component`.
- */
-export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
-  {
-    id: "builtin:hub",
-    setup(ctx) {
-      ctx.registerSlot({
-        id: "nav.hub",
-        slot: "nav.workspace",
-        navKey: "hub",
-        order: 10,
-        labelKey: "nav.hub",
-        title: "Hub",
-        titleZh: "中枢",
-        icon: "bot",
-        iconComponent: Bot,
-        extensionSlug: "ext-conversations",
-        extensionAliases: ["mod-conversations", "conversations", "hub"],
-        renderTier: "builtin",
-      });
-      ctx.registerSlot({
-        id: "route.hub",
-        slot: "view.route",
-        navKey: "hub",
-        order: 10,
-        labelKey: "nav.hub",
-        routeSlugs: ["hub"],
-        hashFormat: "standard",
-        uriKinds: ["conversation"],
-        uriProviders: ["conversations", "chat"],
-        extensionSlug: "ext-conversations",
-        extensionAliases: ["mod-conversations", "conversations", "hub"],
-        fullHeight: true,
-        keepNavOnSpaceSwitch: true,
-        renderTier: "builtin",
-        lazyComponent: HubView,
-        component: BuiltinHubRouteView,
-        renderView: (viewCtx: ShellViewRenderContext) => renderHubElement(viewCtx),
-      });
-      ctx.registerSlot({
-        id: "cmd.hub.new-chat",
-        slot: "command.provider",
-        navKey: "hub",
-        order: 10,
-        labelKey: "nav.hub",
-        title: "New Chat",
-        titleZh: "新建对话",
-        extensionSlug: "ext-conversations",
-        extensionAliases: ["mod-conversations", "conversations", "hub"],
-        renderTier: "builtin",
-      });
-    },
-  },
+const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
   {
     id: "builtin:spaces",
     setup(ctx) {
@@ -710,7 +483,26 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         extensionAliases: ["mod-vfs", "spaces", "vfs"],
         renderTier: "builtin",
       });
-      ctx.registerSlot({
+      ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
+        id: "space.panel.cloud",
+        slot: "space.rightPanel",
+        order: 20,
+        title: "Cloud Drives & Sync Conflicts",
+        titleZh: "外部云盘与同步冲突",
+        icon: "cloud",
+        extensionSlug: "mod-cloud-assets",
+        extensionAliases: ["ext-cloud-assets", "cloud-assets", "cloudassets"],
+        renderTier: "builtin",
+        lazyComponent: SpacesCloudTab,
+        render: (payload) =>
+          createElement(SpacesCloudTab, {
+            spaceSlug: payload.space.slug,
+            isLocalOnlySpace: payload.space.model_policy === "local_only",
+            onCountChange: payload.onCountChange,
+            onOpenConflictFile: payload.onOpenConflictFile ?? (() => {}),
+          }),
+      });
+      ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
         id: "spaces.kb-connectors",
         slot: "space.rightPanel",
         order: 30,
@@ -721,57 +513,11 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         extensionAliases: ["ext-kb-connectors", "kbconnectors"],
         renderTier: "builtin",
         lazyComponent: SpacesConnectorsTab,
-      });
-    },
-  },
-  {
-    id: "builtin:projects",
-    setup(ctx) {
-      ctx.registerSlot({
-        id: "nav.projects",
-        slot: "nav.workspace",
-        navKey: "projects",
-        order: 30,
-        labelKey: "nav.projects",
-        title: "Projects",
-        titleZh: "项目",
-        icon: "briefcase",
-        iconComponent: Briefcase,
-        extensionSlug: "mod-projects",
-        extensionAliases: ["ext-projects", "projects"],
-        renderTier: "builtin",
-      });
-      ctx.registerSlot({
-        id: "route.projects",
-        slot: "view.route",
-        navKey: "projects",
-        order: 30,
-        labelKey: "nav.projects",
-        routeSlugs: ["projects"],
-        hashFormat: "standard",
-        uriKinds: ["project", "issue"],
-        uriProviders: ["projects", "ext:projects"],
-        extensionSlug: "mod-projects",
-        extensionAliases: ["ext-projects", "projects"],
-        showHeaderSpaceContext: true,
-        keepNavOnSpaceSwitch: true,
-        renderTier: "builtin",
-        lazyComponent: ProjectsView,
-        component: BuiltinProjectsRouteView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          renderProjectsElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
-      });
-      ctx.registerSlot({
-        id: "ctx.projects.pack",
-        slot: "hub.contextProvider",
-        navKey: "projects",
-        order: 20,
-        labelKey: "nav.projects",
-        title: "Project Context Pack",
-        titleZh: "项目上下文包",
-        extensionSlug: "mod-projects",
-        extensionAliases: ["ext-projects", "projects"],
-        renderTier: "builtin",
+        render: (payload) =>
+          createElement(SpacesConnectorsTab, {
+            spaceSlug: payload.space.slug,
+            onCountChange: payload.onCountChange,
+          }),
       });
     },
   },
@@ -873,120 +619,6 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         lazyComponent: OntologyStudioView,
         component: BuiltinOntologyRouteView,
         renderView: (viewCtx: ShellViewRenderContext) => renderOntologyElement(viewCtx),
-      });
-    },
-  },
-  {
-    id: "builtin:meetings",
-    setup(ctx) {
-      ctx.registerSlot({
-        id: "nav.meetings",
-        slot: "nav.workspace",
-        navKey: "meetings",
-        order: 50,
-        labelKey: "nav.meetings",
-        title: "Meetings",
-        titleZh: "会议纪要",
-        icon: "mic",
-        iconComponent: Mic,
-        extensionSlug: "mod-meetings",
-        extensionAliases: ["ext-meetings", "meetings"],
-        renderTier: "builtin",
-      });
-      ctx.registerSlot({
-        id: "route.meetings",
-        slot: "view.route",
-        navKey: "meetings",
-        order: 50,
-        labelKey: "nav.meetings",
-        routeSlugs: ["meetings"],
-        hashFormat: "standard",
-        uriKinds: ["meeting"],
-        uriProviders: ["meetings", "ext:meetings"],
-        extensionSlug: "mod-meetings",
-        extensionAliases: ["ext-meetings", "meetings"],
-        showHeaderSpaceContext: true,
-        keepNavOnSpaceSwitch: true,
-        renderTier: "builtin",
-        lazyComponent: MeetingsView,
-        component: BuiltinMeetingsRouteView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          renderMeetingsElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
-      });
-      ctx.registerSlot({
-        id: "ctx.meetings.transcripts",
-        slot: "hub.contextProvider",
-        navKey: "meetings",
-        order: 40,
-        labelKey: "nav.meetings",
-        title: "Meeting Transcripts",
-        titleZh: "会议纪要",
-        extensionSlug: "mod-meetings",
-        extensionAliases: ["ext-meetings", "meetings"],
-        renderTier: "builtin",
-      });
-    },
-  },
-  {
-    id: "builtin:calendar",
-    setup(ctx) {
-      ctx.registerSlot({
-        id: "nav.calendar",
-        slot: "nav.workspace",
-        navKey: "calendar",
-        order: 55,
-        labelKey: "nav.calendar",
-        title: "Calendar",
-        titleZh: "日历",
-        icon: "calendar",
-        iconComponent: CalendarDays,
-        extensionSlug: "mod-calendar",
-        extensionAliases: ["ext-calendar", "calendar"],
-        renderTier: "builtin",
-      });
-      ctx.registerSlot({
-        id: "route.calendar",
-        slot: "view.route",
-        navKey: "calendar",
-        order: 55,
-        labelKey: "nav.calendar",
-        routeSlugs: ["calendar"],
-        hashFormat: "standard",
-        uriKinds: ["calendar", "event"],
-        uriProviders: ["calendar", "ext:calendar"],
-        extensionSlug: "mod-calendar",
-        extensionAliases: ["ext-calendar", "calendar"],
-        showHeaderSpaceContext: true,
-        keepNavOnSpaceSwitch: true,
-        renderTier: "builtin",
-        lazyComponent: CalendarView,
-        component: BuiltinCalendarRouteView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          renderCalendarElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
-      });
-      ctx.registerSlot({
-        id: "cmd.calendar.new-event",
-        slot: "command.provider",
-        navKey: "calendar",
-        order: 20,
-        labelKey: "calendar.newEvent",
-        title: "New Calendar Event",
-        titleZh: "新建日程",
-        extensionSlug: "mod-calendar",
-        extensionAliases: ["ext-calendar", "calendar"],
-        renderTier: "builtin",
-      });
-      ctx.registerSlot({
-        id: "ctx.calendar.events",
-        slot: "hub.contextProvider",
-        navKey: "calendar",
-        order: 50,
-        labelKey: "nav.calendar",
-        title: "Calendar Schedule",
-        titleZh: "日程安排",
-        extensionSlug: "mod-calendar",
-        extensionAliases: ["ext-calendar", "calendar"],
-        renderTier: "builtin",
       });
     },
   },
@@ -1178,9 +810,36 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         component: BuiltinSettingsRouteView,
         renderView: (viewCtx: ShellViewRenderContext) => renderSettingsElement(viewCtx),
       });
+      ctx.registerSlot<SettingsTabSlotPayload>({
+        id: "settings.tab.channels",
+        slot: "settings.tab",
+        order: 35,
+        labelKey: "settings.tab.channels",
+        title: "Channels",
+        titleZh: "消息通道",
+        icon: "message-square",
+        iconComponent: MessageSquare,
+        extensionSlug: "ext-channels",
+        extensionAliases: ["mod-channels", "channels"],
+        renderTier: "builtin",
+        lazyComponent: SettingsChannelsTab,
+        meta: { tabKey: "channels", group: "daily" },
+        render: (payload) =>
+          createElement(SettingsChannelsTab, { refreshTick: payload.refreshTick }),
+      });
     },
   },
 ];
+
+/**
+ * First-party modules registered through the EXACT same `ShellPluginRegistry` API as third-party plugins.
+ * Every view uses `React.lazy(...)` so zero feature modules bloat the main entry chunk, and consumes
+ * granular Shell Context slices (`useShellAuth`, `useShellSpace`, `useShellNavigation`) via `component`.
+ */
+export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> =
+  WORKSPACE_SUITE_COMPILED_IN
+    ? [...createWorkspaceShellPlugins(), ...CORE_SHELL_PLUGINS]
+    : CORE_SHELL_PLUGINS;
 
 /**
  * Registers all first-party shell plugins into `registry` and wires `lib/navigation.ts`

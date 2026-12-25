@@ -2,19 +2,17 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type FileVersionItem, type TrashedFileItem, type useDataT } from "@/lib/api-data";
+import { apiData, type FileVersionItem, type TrashedFileItem } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
-type DataTranslateFn = ReturnType<typeof useDataT>;
 
 export interface UseSpacesVersionsAndTrashOptions {
   spaceSlug: string;
   activeFilePath: string | null;
   hasDirtyTextDraft: boolean;
   tRef: RefObject<TranslateFn>;
-  td: DataTranslateFn;
   onOpenByRelPath: (
     rawRelPath: string,
     opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean },
@@ -28,7 +26,6 @@ export function useSpacesVersionsAndTrash({
   activeFilePath,
   hasDirtyTextDraft,
   tRef,
-  td,
   onOpenByRelPath,
   onRefreshTree,
   onError,
@@ -86,7 +83,7 @@ export function useSpacesVersionsAndTrash({
     setRestoringVersionId(vid);
     try {
       await apiData.restoreFile(spaceSlug, { path: versionsPath, version_id: vid });
-      toneToast.success(td("vault.ext.restoredToast"));
+      toneToast.success(tRef.current("vault.ext.restoredToast"));
       setVersionsPath(null);
       await onOpenByRelPath(versionsPath);
       onRefreshTree();
@@ -119,7 +116,7 @@ export function useSpacesVersionsAndTrash({
     try {
       await apiData.restoreFile(spaceSlug, { file_id: item.id, path: item.rel_path });
       setTrashedFiles((prev) => prev.filter((f) => f.id !== item.id));
-      toneToast.success(td("vault.ext.trashRestoredToast", { path: item.rel_path }));
+      toneToast.success(tRef.current("vault.ext.trashRestoredToast", { path: item.rel_path }));
       onRefreshTree();
       void apiData
         .listTrashedFiles(spaceSlug)

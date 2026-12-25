@@ -1,39 +1,16 @@
-import {
-  ArrowRight,
-  Check,
-  ChevronLeft,
-  Clock,
-  Layers,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  Table2,
-  User,
-  X,
-} from "lucide-react";
+import { ChevronLeft, RefreshCw, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { shellPluginRegistry } from "@/shell/plugin-registry";
 import { ApiError, api, isAbortError } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneAnimatedItem, ToneAnimatedList } from "@/components/ui/animated-list";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
-import { ToneCheckbox } from "@/components/ui/checkbox";
-import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneDialog } from "@/components/ui/dialog";
 import { ToneEmptyState } from "@/components/ui/empty-state";
-import { ToneFloatingBar } from "@/components/ui/floating-bar";
-import { ToneSlideToConfirm } from "@/components/ui/glass";
-import { ToneHoverHighlight, type ToneHoverHighlightItem } from "@/components/ui/hover-highlight";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
-import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
-import { ToneStatefulButton, type ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
+import type { ToneStatefulButtonStatus } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
@@ -41,7 +18,6 @@ import { ApprovalsShieldIllustration } from "@/components/visuals/WorkspaceIllus
 import {
   apiGovOps,
   type ApprovalCountsSummary,
-  type ApprovalRiskTier,
   type EnrichedApprovalItem,
   type StagedBatchInboxItem,
 } from "@/lib/api-gov-ops";
@@ -51,13 +27,27 @@ import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing, isToneEditableTarget } from "@/lib/tone-runtime";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import type { ImpactSummaryResponse, SpaceSummary } from "@/types";
 
 import { ApprovalDetailPane } from "./approvals/ApprovalDetailPane";
 import {
+  ApprovalsDialogsAndBar,
+  type PendingConfirmAction,
+} from "./approvals/ApprovalsDialogsAndBar";
+import {
+  ApprovalsFilterBar,
+  type ApprovalRiskFilter,
+  type ApprovalSortMode,
+  type ApprovalStatusFilter,
+} from "./approvals/ApprovalsFilterBar";
+import {
+  ApprovalsQueueColumn,
+  ApprovalsStagedBatchesStrip,
+} from "./approvals/ApprovalsQueueColumn";
+import {
   extractApprovalDiffEntries,
   formatApprovalKind,
-  formatSLACountdown,
   isBatchSelectable,
   isHighRiskTier,
   resolveApprovalRisk,
@@ -72,29 +62,6 @@ export interface ApprovalsViewProps {
   onNavigateUri?: FdbNavigateHandler;
   initialTargetId?: string;
 }
-
-type StatusFilter = "pending" | "approved" | "rejected" | "expired" | "cancelled" | "all";
-type RiskFilter = "all" | "high_plus" | "medium" | "low";
-type SortMode = "sla_asc" | "risk_desc" | "created_desc";
-
-type PendingConfirmAction =
-  | {
-      kind: "single";
-      item: EnrichedApprovalItem;
-      cardTitle: string;
-      riskLevel: ApprovalRiskTier;
-      decision: "approved" | "rejected";
-    }
-  | {
-      kind: "batch";
-      decision: "approved" | "rejected";
-      ids: string[];
-    }
-  | {
-      kind: "cancel";
-      item: EnrichedApprovalItem;
-      cardTitle: string;
-    };
 
 const EMPTY_COUNTS: ApprovalCountsSummary = {
   pending: 0,
@@ -116,16 +83,16 @@ export function ApprovalsView({
   onNavigateUri,
   initialTargetId,
 }: ApprovalsViewProps) {
-  const { locale, toneLocale, t } = useI18n();
-  const isZh = locale === "zh-CN";
+  const { locale, t } = useI18n();
+  const isZhLocale = locale === "zh-CN";
 
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>(
+  const [statusFilter, setStatusFilter] = useState<ApprovalStatusFilter>(
     initialTargetId ? "all" : "pending",
   );
   const [spaceFilter, setSpaceFilter] = useState<string>("all");
   const [kindFilter, setKindFilter] = useState<string>("all");
-  const [riskFilter, setRiskFilter] = useState<RiskFilter>("all");
-  const [sortMode, setSortMode] = useState<SortMode>("sla_asc");
+  const [riskFilter, setRiskFilter] = useState<ApprovalRiskFilter>("all");
+  const [sortMode, setSortMode] = useState<ApprovalSortMode>("sla_asc");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [limit, setLimit] = useState(50);
@@ -144,7 +111,6 @@ export function ApprovalsView({
 
   const [activeId, setActiveId] = useState<string | null>(initialTargetId ?? null);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
-  // Collab Drawer is hosted globally via ShellResourceDrawerHost
 
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -168,7 +134,6 @@ export function ApprovalsView({
   } | null>(null);
   const [detailDirection, setDetailDirection] = useState<number>(1);
   const prevActiveIndexRef = useRef<number>(0);
-
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
@@ -238,7 +203,6 @@ export function ApprovalsView({
   }, [
     debouncedQuery,
     initialTargetId,
-    isZh,
     kindFilter,
     limit,
     queryKey,
@@ -269,10 +233,10 @@ export function ApprovalsView({
         item.title ||
         (typeof ctx.title === "string" && ctx.title) ||
         (typeof ctx.summary === "string" && ctx.summary) ||
-        formatApprovalKind(item.kind, isZh)
+        formatApprovalKind(item.kind, isZhLocale)
       );
     },
-    [isZh],
+    [isZhLocale],
   );
 
   const handleDecide = useCallback(
@@ -311,13 +275,7 @@ export function ApprovalsView({
           return next;
         });
         toneToast.success(
-          decision === "approved"
-            ? isZh
-              ? "已批准放行"
-              : "Approval granted"
-            : isZh
-              ? "已拒绝拦截"
-              : "Request rejected",
+          decision === "approved" ? t("approvals.toast.approved") : t("approvals.toast.rejected"),
         );
         setMobileShowDetail(false);
         onApprovalsChanged?.();
@@ -325,11 +283,7 @@ export function ApprovalsView({
       } catch (err) {
         setDecisionFeedback({ id: item.id, decision, status: "error" });
         if (err instanceof ApiError && err.status === 409) {
-          toneToast.warning(
-            isZh
-              ? "该审批已被其他人处理，列表已刷新"
-              : "Already decided by someone else; refreshed",
-          );
+          toneToast.warning(t("approvals.toast.conflict"));
           setMobileShowDetail(false);
           triggerReload();
           onApprovalsChanged?.();
@@ -340,7 +294,7 @@ export function ApprovalsView({
         setSubmittingId(null);
       }
     },
-    [batchBusy, isZh, notes, onApprovalsChanged, submittingId, t, triggerReload],
+    [batchBusy, notes, onApprovalsChanged, submittingId, t, triggerReload],
   );
 
   const requestDecide = useCallback(
@@ -379,18 +333,17 @@ export function ApprovalsView({
           setBatchFeedback({ decision, status: "success" });
           setSelectedIds(new Set());
           setBatchNote("");
-          toneToast.success(
-            isZh
-              ? `已批量处理 ${res.succeeded.length} 项审批`
-              : `Processed ${res.succeeded.length} approvals`,
-          );
+          toneToast.success(t("approvals.toast.batchDone", { count: res.succeeded.length }));
         } else {
           setBatchFeedback({ decision, status: "error" });
           setSelectedIds(new Set(res.failed.map((f) => f.id)));
           const firstReason = res.failed[0]?.error;
-          const msg = isZh
-            ? `成功 ${res.succeeded.length} 项，失败 ${res.failed.length} 项${firstReason ? `：${firstReason}` : ""}`
-            : `${res.succeeded.length} succeeded, ${res.failed.length} failed${firstReason ? `: ${firstReason}` : ""}`;
+          const sep = locale === "zh-CN" ? "：" : ": ";
+          const msg = t("approvals.toast.batchPartial", {
+            succeeded: res.succeeded.length,
+            failed: res.failed.length,
+            reason: firstReason ? `${sep}${firstReason}` : "",
+          });
           toneToast.warning(msg);
           setError(msg);
         }
@@ -403,7 +356,7 @@ export function ApprovalsView({
         setBatchBusy(false);
       }
     },
-    [batchBusy, batchNote, isZh, onApprovalsChanged, selectedIds, t],
+    [batchBusy, batchNote, locale, onApprovalsChanged, selectedIds, t],
   );
 
   const handleCancel = useCallback(
@@ -413,7 +366,7 @@ export function ApprovalsView({
       setError(null);
       try {
         await apiOps.cancelApproval(item.id);
-        toneToast.success(isZh ? "审批申请已撤销" : "Approval request cancelled");
+        toneToast.success(t("approvals.toast.cancelled"));
         setMobileShowDetail(false);
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
@@ -423,7 +376,7 @@ export function ApprovalsView({
         setSubmittingId(null);
       }
     },
-    [batchBusy, isZh, onApprovalsChanged, submittingId, t],
+    [batchBusy, onApprovalsChanged, submittingId, t],
   );
 
   const handleConfirmPendingAction = useCallback(async () => {
@@ -484,71 +437,11 @@ export function ApprovalsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeIndex, activeItem, canDecide, confirmAction, items, requestDecide]);
 
-  const statusHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
-    () => [
-      {
-        id: "pending",
-        label: isZh ? "待拍板" : "Pending",
-        badge:
-          counts.pending > 0 ? (
-            <ToneBadge tone="neutral" className="tone-tabular">
-              {counts.pending}
-            </ToneBadge>
-          ) : undefined,
-      },
-      { id: "approved", label: isZh ? "已批准" : "Approved" },
-      { id: "rejected", label: isZh ? "已拒绝" : "Rejected" },
-      { id: "expired", label: isZh ? "已过期" : "Expired" },
-      { id: "cancelled", label: isZh ? "已撤销" : "Cancelled" },
-      { id: "all", label: isZh ? "全部" : "All" },
-    ],
-    [counts.pending, isZh],
-  );
-
-  const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "all", label: isZh ? "全部空间" : "All Spaces" },
-      ...spaces.map((sp) => ({ value: sp.slug, label: sp.name })),
-    ],
-    [isZh, spaces],
-  );
-
-  const kindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "all", label: isZh ? "全部类型" : "All Types" },
-      { value: "tool_l3", label: isZh ? "高权限工具执行" : "L3 Tool Action" },
-      { value: "workflow_gate", label: isZh ? "自动流程审批门" : "Workflow Gate" },
-      { value: "extract_import", label: isZh ? "AI 提取入表" : "Extract & Import" },
-      { value: "dev_work_publish", label: isZh ? "应用发布上线" : "App Publish" },
-      { value: "git_write", label: isZh ? "代码仓写入" : "Git Write" },
-    ],
-    [isZh],
-  );
-
-  const riskOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "all", label: isZh ? "全部风险" : "All Risk" },
-      { value: "high_plus", label: isZh ? "高危 / 极高" : "High / Critical" },
-      { value: "medium", label: isZh ? "中风险" : "Medium" },
-      { value: "low", label: isZh ? "低风险" : "Low" },
-    ],
-    [isZh],
-  );
-
-  const sortOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => [
-      { value: "sla_asc", label: isZh ? "按截止时间优先" : "Soonest SLA" },
-      { value: "risk_desc", label: isZh ? "按风险等级优先" : "Highest Risk" },
-      { value: "created_desc", label: isZh ? "按最新发起" : "Newest First" },
-    ],
-    [isZh],
-  );
-
   const confirmBusy = Boolean(submittingId || batchBusy);
   const slideDiffPreview = useMemo(() => {
     if (confirmAction?.kind !== "single") return [];
-    return extractApprovalDiffEntries(confirmAction.item, isZh).slice(0, 4);
-  }, [confirmAction, isZh]);
+    return extractApprovalDiffEntries(confirmAction.item, isZhLocale).slice(0, 4);
+  }, [confirmAction, isZhLocale]);
 
   const urgentCount = counts.expiring_soon + counts.overdue;
 
@@ -559,15 +452,13 @@ export function ApprovalsView({
         status={
           urgentCount > 0 ? (
             <ToneBadge tone="destructive" className="tone-tabular">
-              {isZh ? `${urgentCount} 项临期` : `${urgentCount} due soon`}
+              {t("approvals.badge.dueSoon", { count: urgentCount })}
             </ToneBadge>
           ) : undefined
         }
         meta={
           impact.approvals_decided > 0
-            ? isZh
-              ? `近 7 天已处理 ${impact.approvals_decided} 项`
-              : `${impact.approvals_decided} decided (7d)`
+            ? t("approvals.meta.decided7d", { count: impact.approvals_decided })
             : undefined
         }
         actions={
@@ -586,12 +477,8 @@ export function ApprovalsView({
                 }}
               >
                 {selectedIds.size === eligibleItems.length
-                  ? isZh
-                    ? "取消全选"
-                    : "Clear"
-                  : isZh
-                    ? `批量勾选 (${eligibleItems.length})`
-                    : `Select Eligible (${eligibleItems.length})`}
+                  ? t("approvals.action.clearSelection")
+                  : t("approvals.action.selectEligible", { count: eligibleItems.length })}
               </ToneButton>
             )}
             <ToneTooltip content={t("common.refresh")}>
@@ -615,144 +502,39 @@ export function ApprovalsView({
         }
       />
 
-      {/* Unified Staged Batches Strip (Links 100x Tables AI Diff Staging into Approvals Inbox) */}
-      {stagedBatches.length > 0 && (
-        <ToneCard
-          variant="subtle"
-          className={toneCn("min-w-0 p-3", mobileShowDetail && activeItem && "hidden lg:block")}
-        >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
-              <Layers
-                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              <span>
-                {isZh
-                  ? `业务表 AI 暂存批次待确认 (${stagedBatches.length})`
-                  : `Pending Table AI Staged Batches (${stagedBatches.length})`}
-              </span>
-            </div>
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-0.5">
-            {stagedBatches.slice(0, 6).map((batch) => (
-              <ToneButton
-                key={batch.id}
-                variant="secondary"
-                size="xs"
-                className="shrink-0 gap-1.5 font-normal"
-                onClick={() => {
-                  if (onNavigateUri) onNavigateUri(batch.uri);
-                  else onGoToTables?.();
-                }}
-              >
-                <Table2
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span className="max-w-[140px] truncate font-medium text-[var(--tone-ink)]">
-                  {batch.table_name}
-                </span>
-                <ToneBadge tone="warning" className="tone-tabular">
-                  {isZh ? `${batch.row_count} 行` : `${batch.row_count} rows`}
-                </ToneBadge>
-                <ArrowRight
-                  className="h-3 w-3 text-[var(--tone-ink-muted)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            ))}
-          </div>
-        </ToneCard>
-      )}
+      <ApprovalsStagedBatchesStrip
+        stagedBatches={stagedBatches}
+        hiddenOnMobile={Boolean(mobileShowDetail && activeItem)}
+        onNavigateUri={onNavigateUri}
+        onGoToTables={onGoToTables}
+      />
 
-      {/* Filter Bar (Horizontally scrollable status strip on mobile + multi-dimensional filters) */}
-      <div
-        className={toneCn(
-          "min-w-0 space-y-2.5",
-          mobileShowDetail && activeItem && "hidden lg:block",
-        )}
-      >
-        <div className="w-full max-w-full overflow-x-auto pb-0.5">
-          <ToneHoverHighlight
-            orientation="horizontal"
-            role="tablist"
-            showActiveIndicator
-            ariaLabel={t("approvals.title")}
-            items={statusHighlightItems}
-            activeId={statusFilter}
-            onSelect={(val) => {
-              setStatusFilter(val as StatusFilter);
-              setLimit(50);
-              setMobileShowDetail(false);
-            }}
-            className="w-max rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-1"
-          />
-        </div>
-
-        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="min-w-0 sm:col-span-2 lg:col-span-2">
-            <ToneInput
-              size="sm"
-              clearable
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              onClear={() => setSearchInput("")}
-              placeholder={
-                isZh
-                  ? "搜索审批标题、原因、发起人或空间…"
-                  : "Search title, reason, requester, or space…"
-              }
-              aria-label={isZh ? "搜索审批" : "Search approvals"}
-              leadingIcon={
-                <Search
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              }
-            />
-          </div>
-          <ToneSelect
-            size="sm"
-            value={spaceFilter}
-            onValueChange={setSpaceFilter}
-            options={spaceOptions}
-            aria-label={isZh ? "按空间筛选" : "Filter by space"}
-          />
-          <ToneSelect
-            size="sm"
-            value={kindFilter}
-            onValueChange={setKindFilter}
-            options={kindOptions}
-            aria-label={isZh ? "按类型筛选" : "Filter by type"}
-          />
-          <div className="grid min-w-0 grid-cols-2 gap-2">
-            <ToneSelect
-              size="sm"
-              value={riskFilter}
-              onValueChange={(v) => setRiskFilter(v as RiskFilter)}
-              options={riskOptions}
-              aria-label={isZh ? "按风险筛选" : "Filter by risk"}
-            />
-            <ToneSelect
-              size="sm"
-              value={sortMode}
-              onValueChange={(v) => setSortMode(v as SortMode)}
-              options={sortOptions}
-              aria-label={isZh ? "排序方式" : "Sort order"}
-            />
-          </div>
-        </div>
-      </div>
+      <ApprovalsFilterBar
+        spaces={spaces}
+        counts={counts}
+        statusFilter={statusFilter}
+        onStatusFilterChange={(val) => {
+          setStatusFilter(val);
+          setLimit(50);
+          setMobileShowDetail(false);
+        }}
+        searchInput={searchInput}
+        onSearchInputChange={setSearchInput}
+        spaceFilter={spaceFilter}
+        onSpaceFilterChange={setSpaceFilter}
+        kindFilter={kindFilter}
+        onKindFilterChange={setKindFilter}
+        riskFilter={riskFilter}
+        onRiskFilterChange={setRiskFilter}
+        sortMode={sortMode}
+        onSortModeChange={setSortMode}
+        hiddenOnMobile={Boolean(mobileShowDetail && activeItem)}
+      />
 
       {error && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "加载审批列表失败" : "Failed to load approvals"}
+          title={t("approvals.loadFailedTitle")}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -765,7 +547,7 @@ export function ApprovalsView({
         </ToneAlert>
       )}
 
-      {/* Main Split Triage Workbench (Desktop) + Responsive Single Column + Sheet (Mobile) */}
+      {/* Main Split Triage Workbench */}
       {loading && items.length === 0 ? (
         <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           <div className="space-y-2.5">
@@ -787,18 +569,10 @@ export function ApprovalsView({
             illustration={<ApprovalsShieldIllustration size="md" animated />}
             title={
               statusFilter === "pending"
-                ? isZh
-                  ? "暂无待你拍板的事项"
-                  : "All caught up — no pending approvals"
-                : isZh
-                  ? "当前筛选条件下没有审批记录"
-                  : "No matching approval requests"
+                ? t("approvals.empty.pendingTitle")
+                : t("approvals.empty.filteredTitle")
             }
-            description={
-              isZh
-                ? "AI 员工触发高权限工具、流程审批门或发布上线时，会自动汇总到这里。"
-                : "High-risk AI tool actions, workflow gates, and publish requests will appear here."
-            }
+            description={t("approvals.empty.desc")}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {(statusFilter !== "pending" ||
@@ -817,7 +591,7 @@ export function ApprovalsView({
                       setSearchInput("");
                     }}
                   >
-                    {isZh ? "重置筛选" : "Reset Filters"}
+                    {t("approvals.empty.resetFilters")}
                   </ToneButton>
                 )}
                 {onGoToTables && (
@@ -836,242 +610,41 @@ export function ApprovalsView({
         </div>
       ) : (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
-          {/* Left Queue Column */}
-          <div
-            className={toneCn(
-              "min-w-0 space-y-2.5",
-              mobileShowDetail && activeItem && "hidden lg:block",
-            )}
-          >
-            <ToneAnimatedList staggerMs={28} maxTotalMs={120} className="space-y-2.5">
-              {items.map((item, idx) => {
-                const title = resolveTitle(item);
-                const risk = resolveApprovalRisk(item);
-                const isHigh = isHighRiskTier(risk);
-                const eligible = isBatchSelectable(item, canDecide);
-                const selected = activeItem?.id === item.id;
-                const sla = formatSLACountdown(item, isZh);
+          <ApprovalsQueueColumn
+            items={items}
+            total={total}
+            activeItemId={activeItem?.id ?? null}
+            canDecide={canDecide}
+            selectedIds={selectedIds}
+            submittingId={submittingId}
+            batchBusy={batchBusy}
+            decisionFeedback={decisionFeedback}
+            hiddenOnMobile={Boolean(mobileShowDetail && activeItem)}
+            cardRefs={cardRefs}
+            resolveTitle={resolveTitle}
+            onSelectItem={(item, idx) => {
+              setDetailDirection(idx >= prevActiveIndexRef.current ? 1 : -1);
+              prevActiveIndexRef.current = idx;
+              setActiveId(item.id);
+              setMobileShowDetail(true);
+            }}
+            onToggleBatchSelect={(id, checked) => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (checked) next.add(id);
+                else next.delete(id);
+                return next;
+              });
+            }}
+            onRequestDecide={requestDecide}
+            onOpenMobileDetail={(id) => {
+              setActiveId(id);
+              setMobileShowDetail(true);
+            }}
+            onLoadMore={() => setLimit((prev) => Math.min(200, prev + 50))}
+          />
 
-                const riskTone =
-                  risk === "high" || risk === "critical"
-                    ? "destructive"
-                    : risk === "medium"
-                      ? "warning"
-                      : "neutral";
-                const riskShort = {
-                  low: isZh ? "低" : "Low",
-                  medium: isZh ? "中" : "Med",
-                  high: isZh ? "高" : "High",
-                  critical: isZh ? "极高" : "Crit",
-                }[risk];
-
-                const approveBtnStatus: ToneStatefulButtonStatus =
-                  decisionFeedback?.id === item.id && decisionFeedback.decision === "approved"
-                    ? decisionFeedback.status
-                    : "idle";
-                const rejectBtnStatus: ToneStatefulButtonStatus =
-                  decisionFeedback?.id === item.id && decisionFeedback.decision === "rejected"
-                    ? decisionFeedback.status
-                    : "idle";
-
-                return (
-                  <ToneAnimatedItem
-                    key={item.id}
-                    staggerIndex={idx}
-                    ref={(el) => {
-                      cardRefs.current[item.id] = el;
-                    }}
-                  >
-                    <ToneCard
-                      interactive
-                      onClick={() => {
-                        setDetailDirection(idx >= prevActiveIndexRef.current ? 1 : -1);
-                        prevActiveIndexRef.current = idx;
-                        setActiveId(item.id);
-                        setMobileShowDetail(true);
-                      }}
-                      className={toneCn(
-                        "tone-card-interactive tone-pressable relative min-w-0 space-y-2 p-3.5",
-                        selected &&
-                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)] before:pointer-events-none before:absolute before:inset-y-2 before:start-0.5 before:w-[2.5px] before:rounded-[var(--tone-radius-pill)] before:bg-[var(--tone-accent)]",
-                        item.status === "pending" &&
-                          isHigh &&
-                          !selected &&
-                          "border-[var(--tone-danger-border)]",
-                      )}
-                    >
-                      <div className="flex min-w-0 items-start gap-2">
-                        {eligible ? (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-0.5 inline-flex shrink-0 items-center"
-                          >
-                            <ToneCheckbox
-                              checked={selectedIds.has(item.id)}
-                              onCheckedChange={(checked) => {
-                                setSelectedIds((prev) => {
-                                  const next = new Set(prev);
-                                  if (checked) next.add(item.id);
-                                  else next.delete(item.id);
-                                  return next;
-                                });
-                              }}
-                              label={title}
-                              className="[&>span:last-child]:sr-only"
-                              locale={toneLocale}
-                            />
-                          </div>
-                        ) : isHigh ? (
-                          <ShieldAlert
-                            aria-hidden="true"
-                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <ShieldCheck
-                            aria-hidden="true"
-                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        )}
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-start justify-between gap-2">
-                            <h3 className="min-w-0 flex-1 line-clamp-2 text-[length:var(--tone-text-sm)] font-semibold break-words text-[var(--tone-ink)]">
-                              {title}
-                            </h3>
-                            <ToneBadge tone={riskTone} className="shrink-0 whitespace-nowrap">
-                              {riskShort}
-                            </ToneBadge>
-                          </div>
-
-                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                            <span className="truncate">{formatApprovalKind(item.kind, isZh)}</span>
-                            {item.requested_by_name && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate">
-                                  <User
-                                    className="h-3 w-3 shrink-0"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  <span className="truncate">{item.requested_by_name}</span>
-                                </span>
-                              </>
-                            )}
-                            {sla && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span
-                                  className={toneCn(
-                                    "tone-tabular inline-flex items-center gap-0.5",
-                                    sla.tone === "destructive"
-                                      ? "font-medium text-[var(--tone-danger-ink)]"
-                                      : sla.tone === "warning"
-                                        ? "font-medium text-[var(--tone-warning-ink)]"
-                                        : "",
-                                  )}
-                                >
-                                  <Clock
-                                    className="h-3 w-3 shrink-0"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {sla.label}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Quick inline action row on mobile (< lg) so 375px/390px users can act or drill into detail cleanly */}
-                      {item.status === "pending" && canDecide && item.can_decide !== false && (
-                        <div
-                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2.5 lg:hidden"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                            <ToneStatefulButton
-                              variant={selected ? "primary" : "secondary"}
-                              size="sm"
-                              className="min-h-[44px] flex-1 sm:flex-initial"
-                              status={approveBtnStatus}
-                              locale={toneLocale}
-                              disabled={submittingId === item.id || batchBusy}
-                              idleIcon={
-                                <Check
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              }
-                              idleLabel={isZh ? "批准" : "Approve"}
-                              loadingLabel={isZh ? "处理中…" : "Approving…"}
-                              successLabel={isZh ? "已批准" : "Approved"}
-                              onClick={() => requestDecide(item, "approved")}
-                            />
-                            <ToneStatefulButton
-                              variant="secondary"
-                              size="sm"
-                              className="min-h-[44px] flex-1 sm:flex-initial"
-                              status={rejectBtnStatus}
-                              locale={toneLocale}
-                              disabled={submittingId === item.id || batchBusy}
-                              idleIcon={
-                                <X
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              }
-                              idleLabel={isZh ? "拒绝" : "Reject"}
-                              loadingLabel={isZh ? "处理中…" : "Rejecting…"}
-                              successLabel={isZh ? "已拒绝" : "Rejected"}
-                              onClick={() => requestDecide(item, "rejected")}
-                            />
-                          </div>
-                          <ToneButton
-                            variant="ghost"
-                            size="sm"
-                            className="min-h-[44px] shrink-0"
-                            onClick={() => {
-                              setActiveId(item.id);
-                              setMobileShowDetail(true);
-                            }}
-                          >
-                            {isZh ? "详情" : "Details"}
-                          </ToneButton>
-                        </div>
-                      )}
-                    </ToneCard>
-                  </ToneAnimatedItem>
-                );
-              })}
-            </ToneAnimatedList>
-
-            {items.length < total && (
-              <div className="flex justify-center pt-1">
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  className="tone-tabular"
-                  onClick={() => setLimit((prev) => Math.min(200, prev + 50))}
-                >
-                  {isZh
-                    ? `加载更多 (${items.length} / ${total})`
-                    : `Load More (${items.length} / ${total})`}
-                </ToneButton>
-              </div>
-            )}
-          </div>
-
-          {/* Right Sticky Detail Workbench (Desktop >= lg) + Full-Width Drill-Down (< lg) */}
+          {/* Right Sticky Detail Workbench */}
           <div
             className={toneCn(
               "min-w-0 lg:sticky lg:top-4 lg:block",
@@ -1093,7 +666,7 @@ export function ApprovalsView({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    <span>{isZh ? "返回待审列表" : "Back to queue"}</span>
+                    <span>{t("approvals.action.backToQueue")}</span>
                   </ToneButton>
                 </div>
                 <ToneTransitionPanel
@@ -1105,7 +678,7 @@ export function ApprovalsView({
                     item={activeItem}
                     spaces={spaces}
                     locale={locale}
-                    isZh={isZh}
+                    isZh={isZhLocale}
                     canDecide={canDecide}
                     noteValue={notes[activeItem.id] ?? ""}
                     onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
@@ -1134,212 +707,21 @@ export function ApprovalsView({
         </div>
       )}
 
-      {/* Responsive Floating Batch Triage Bar */}
-      <ToneFloatingBar
-        open={selectedIds.size > 0}
-        position="fixed"
-        count={selectedIds.size}
-        label={isZh ? "已选" : "selected"}
-        onClear={() => {
-          if (!batchBusy) setSelectedIds(new Set());
-        }}
-        locale={toneLocale}
-        className="max-w-[calc(100vw-1.5rem)] flex-wrap"
-      >
-        <div className="hidden w-48 sm:block">
-          <ToneInput
-            size="sm"
-            value={batchNote}
-            onChange={(e) => setBatchNote(e.target.value)}
-            placeholder={isZh ? "批量审批备注（可选）" : "Batch note (optional)"}
-            aria-label={isZh ? "批量审批备注" : "Batch note"}
-          />
-        </div>
-        <ToneStatefulButton
-          variant="secondary"
-          size="sm"
-          className="min-h-[44px] sm:min-h-0"
-          status={batchFeedback?.decision === "rejected" ? batchFeedback.status : "idle"}
-          locale={toneLocale}
-          disabled={batchBusy}
-          idleIcon={
-            <X
-              aria-hidden="true"
-              className="h-3.5 w-3.5"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
-          }
-          idleLabel={isZh ? "批量拒绝" : "Reject"}
-          loadingLabel={isZh ? "处理中…" : "Rejecting…"}
-          successLabel={isZh ? "已批量拒绝" : "Rejected"}
-          onClick={() =>
-            setConfirmAction({
-              kind: "batch",
-              decision: "rejected",
-              ids: Array.from(selectedIds),
-            })
-          }
-        />
-        <ToneStatefulButton
-          variant="primary"
-          size="sm"
-          className="min-h-[44px] sm:min-h-0"
-          status={batchFeedback?.decision === "approved" ? batchFeedback.status : "idle"}
-          locale={toneLocale}
-          disabled={batchBusy}
-          idleIcon={
-            <Check
-              aria-hidden="true"
-              className="h-3.5 w-3.5"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
-          }
-          idleLabel={isZh ? "批量批准" : "Approve"}
-          loadingLabel={isZh ? "处理中…" : "Approving…"}
-          successLabel={isZh ? "已批量批准" : "Approved"}
-          onClick={() =>
-            setConfirmAction({
-              kind: "batch",
-              decision: "approved",
-              ids: Array.from(selectedIds),
-            })
-          }
-        />
-      </ToneFloatingBar>
-
-      {/* High-Risk Approve Slide-to-Confirm Dialog (with Diff Summary) */}
-      <ToneDialog
-        open={Boolean(confirmAction?.kind === "single" && confirmAction.decision === "approved")}
-        onClose={() => {
-          if (!confirmBusy) setConfirmAction(null);
-        }}
-        closeDisabled={confirmBusy}
-        title={
-          confirmAction?.kind === "single" && confirmAction.riskLevel === "critical"
-            ? isZh
-              ? "极高风险操作 — 滑动确认放行"
-              : "Critical Action — Slide to Approve"
-            : isZh
-              ? "高风险操作 — 滑动确认放行"
-              : "High-Risk Action — Slide to Approve"
+      <ApprovalsDialogsAndBar
+        selectedIds={selectedIds}
+        batchNote={batchNote}
+        onBatchNoteChange={setBatchNote}
+        batchBusy={batchBusy}
+        batchFeedback={batchFeedback}
+        onClearSelection={() => setSelectedIds(new Set())}
+        onTriggerBatchConfirm={(decision) =>
+          setConfirmAction({ kind: "batch", decision, ids: Array.from(selectedIds) })
         }
-        maxWidth="sm"
-        locale={toneLocale}
-        footer={
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
-            disabled={confirmBusy}
-            onClick={() => setConfirmAction(null)}
-          >
-            {t("common.cancel")}
-          </ToneButton>
-        }
-      >
-        <div className="min-w-0 max-w-full space-y-4">
-          {confirmAction?.kind === "single" && (
-            <p className="break-words text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
-              {isZh
-                ? `即将放行高风险审批「${confirmAction.cardTitle}」，请确认变更影响无误。`
-                : `You are about to approve high-risk request "${confirmAction.cardTitle}". Verify the impact before proceeding.`}
-            </p>
-          )}
-          {slideDiffPreview.length > 0 && (
-            <div className="min-w-0 max-w-full divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
-              {slideDiffPreview.map((d) => (
-                <div
-                  key={d.field}
-                  className="flex min-w-0 flex-col gap-0.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-1.5"
-                >
-                  <span className="shrink-0 font-medium text-[var(--tone-ink-secondary)]">
-                    {d.field}
-                  </span>
-                  <span className="min-w-0 break-all font-mono text-[var(--tone-ink)] sm:truncate">
-                    {d.before} → {d.after}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="min-w-0 max-w-full overflow-hidden">
-            <ToneSlideToConfirm
-              size="md"
-              disabled={confirmBusy}
-              locale={toneLocale}
-              label={isZh ? "向右滑动以批准执行" : "Slide right to approve"}
-              className="w-full max-w-full"
-              onConfirm={handleConfirmPendingAction}
-            />
-          </div>
-        </div>
-      </ToneDialog>
-
-      {/* High-Risk Reject / Batch / Cancel Confirm Dialog */}
-      <ToneConfirmDialog
-        open={Boolean(
-          confirmAction &&
-          !(confirmAction.kind === "single" && confirmAction.decision === "approved"),
-        )}
-        onClose={() => {
-          if (!confirmBusy) setConfirmAction(null);
-        }}
-        onConfirm={() => void handleConfirmPendingAction()}
-        loading={confirmBusy}
-        destructive={
-          confirmAction?.kind === "cancel" ||
-          (confirmAction?.kind === "single" && confirmAction.decision === "rejected") ||
-          (confirmAction?.kind === "batch" && confirmAction.decision === "rejected")
-        }
-        title={
-          confirmAction?.kind === "batch"
-            ? confirmAction.decision === "approved"
-              ? isZh
-                ? `确认批量批准 ${confirmAction.ids.length} 项审批？`
-                : `Batch approve ${confirmAction.ids.length} requests?`
-              : isZh
-                ? `确认批量拒绝 ${confirmAction.ids.length} 项审批？`
-                : `Batch reject ${confirmAction.ids.length} requests?`
-            : confirmAction?.kind === "cancel"
-              ? isZh
-                ? "确认撤销审批申请？"
-                : "Cancel approval request?"
-              : isZh
-                ? "确认拒绝该高风险审批？"
-                : "Reject high-risk request?"
-        }
-        message={
-          confirmAction?.kind === "batch"
-            ? isZh
-              ? `将对已选中的 ${confirmAction.ids.length} 项中低风险审批统一执行该决定。`
-              : `This decision will be applied to ${confirmAction.ids.length} selected low/medium-risk approvals.`
-            : confirmAction?.kind === "cancel"
-              ? isZh
-                ? `撤销「${confirmAction.cardTitle}」后，下游流程将不再等待此项审批。`
-                : `Cancelling "${confirmAction.cardTitle}" stops waiting workflows from resuming.`
-              : confirmAction?.kind === "single"
-                ? isZh
-                  ? `拒绝「${confirmAction.cardTitle}」将拦截本次执行并记入安全审计。`
-                  : `Rejecting "${confirmAction.cardTitle}" blocks execution and records an audit entry.`
-                : undefined
-        }
-        confirmLabel={
-          confirmAction?.kind === "cancel"
-            ? isZh
-              ? "确认撤销"
-              : "Cancel Request"
-            : confirmAction?.kind === "batch" && confirmAction.decision === "approved"
-              ? isZh
-                ? "确认批量批准"
-                : "Batch Approve"
-              : isZh
-                ? "确认拒绝"
-                : "Reject"
-        }
-        cancelLabel={t("common.cancel")}
-        locale={toneLocale}
+        confirmAction={confirmAction}
+        confirmBusy={confirmBusy}
+        slideDiffPreview={slideDiffPreview}
+        onCloseConfirm={() => setConfirmAction(null)}
+        onConfirmAction={handleConfirmPendingAction}
       />
     </div>
   );

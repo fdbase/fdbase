@@ -17,16 +17,16 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestFilterRoomTools_AllowlistAndDefaultDenyWorkflowTrigger(t *testing.T) {
@@ -78,7 +78,7 @@ func TestResolveProgressiveSkills_SlashKeywordAndBound(t *testing.T) {
 		t.Fatalf("empty skills: want nil, got %v", got)
 	}
 
-	skills := []devstudio.Skill{
+	skills := []contracts.SkillEntry{
 		{Slug: "empty-content"},
 		{
 			Slug:      "quote-gen",
@@ -251,7 +251,7 @@ func TestRenderContextPackMarkdown_ParityAndEdgeCases(t *testing.T) {
 	if got := RenderContextPackMarkdown(nil); got != "" {
 		t.Fatalf("nil pack: want empty, got %q", got)
 	}
-	if got := RenderContextPackMarkdown(&projects.ContextPack{}); got != "" {
+	if got := RenderContextPackMarkdown(&contracts.ContextPackDocument{}); got != "" {
 		t.Fatalf("empty pack: want empty, got %q", got)
 	}
 
@@ -279,13 +279,13 @@ func TestRenderContextPackMarkdown_ParityAndEdgeCases(t *testing.T) {
 		}
 	}
 
-	pack := &projects.ContextPack{
+	pack := &contracts.ContextPackDocument{
 		L1Invariants: []string{"Invariant 1", "Invariant 2"},
-		Sections: []projects.ContextSection{
+		Sections: []contracts.ContextPackSection{
 			{Key: "empty_sec"},
 			{
 				Key: "fallback_key",
-				Items: []projects.ContextItem{
+				Items: []contracts.ContextEvidenceItem{
 					{
 						Title:     "Item A",
 						Content:   "  Multi\n\tspace   内容  ",
@@ -323,7 +323,7 @@ func TestResolveProgressiveSkills_ManifestFrontmatterAndSlashEdgeCases(t *testin
 	}
 	for i, tc := range cases {
 		wantFM, wantBody := manifest.ParseSkillFrontmatter(tc)
-		gotList := resolveProgressiveSkills([]devstudio.Skill{{
+		gotList := resolveProgressiveSkills([]contracts.SkillEntry{{
 			Slug:      "case-skill",
 			ContentMD: tc,
 		}}, "/case-skill", nil)
@@ -344,7 +344,7 @@ func TestResolveProgressiveSkills_ManifestFrontmatterAndSlashEdgeCases(t *testin
 	}
 
 	// Extra slash-command edge cases: /skill:<slug>, >8 slash tokens, non-word slug fallback, empty body fallback.
-	skills := []devstudio.Skill{
+	skills := []contracts.SkillEntry{
 		{Slug: "s1", ContentMD: "---\nname: S1\n---\nBody 1"},
 		{Slug: "s.dot", ContentMD: "---\nname: SDot\n---"},
 	}
@@ -358,29 +358,24 @@ func TestResolveProgressiveSkills_ManifestFrontmatterAndSlashEdgeCases(t *testin
 func TestDepsNilSafetyPolicyMessagesObserverAndLocalReply(t *testing.T) {
 	// Nil *Deps safety across all helpers.
 	var nilDeps *Deps
-	nilDeps.AttachModules(nil, nil, nil, nil)
-	nilDeps.AttachNativeModules(nil, nil)
 	nilDeps.SetKBEmbedder(nil)
-	if g, c := nilDeps.snapshotNativeModules(); g != nil || c != nil {
-		t.Fatalf("expected nil native modules")
-	}
-	if nilDeps.runtimeToolRegistry() != nil || nilDeps.gatewayClient() != nil || nilDeps.BuildProjectEvidenceFetcher() != nil {
+	if nilDeps.runtimeToolRegistry() != nil || nilDeps.gatewayClient() != nil || nilDeps.BuildContextEvidenceFetcher() != nil {
 		t.Fatalf("expected nil results for nil deps")
 	}
 	if BuildKBEmbedder(nil) == nil || BuildSmartConversationRunner(nil) == nil || BuildUnifiedConversationRunner(nil) == nil || BuildToolRegistry(nil) == nil {
 		t.Fatalf("expected non-nil safe defaults for nil deps")
 	}
-	if BuildAgentRoomsSSEObserver(nil) != nil {
-		t.Fatalf("nil hub must return nil SSE observer")
+	if BuildAgentRoomMessagePublisher(nil) != nil {
+		t.Fatalf("nil hub must return nil SSE publisher")
 	}
 
-	// SSE observer publishes normalized message and skips blank ConversationID.
+	// SSE publisher publishes normalized message and skips blank ConversationID.
 	hub := conversations.NewHub(0)
-	obs := BuildAgentRoomsSSEObserver(hub)
-	obs(context.Background(), agentrooms.RoomMessage{ConversationID: "   "})
+	obs := BuildAgentRoomMessagePublisher(hub)
+	obs(context.Background(), contracts.AgentRoomMessage{ConversationID: "   "})
 	_, ch, unsub := hub.Subscribe("conv-1", 0)
 	defer unsub()
-	obs(context.Background(), agentrooms.RoomMessage{
+	obs(context.Background(), contracts.AgentRoomMessage{
 		ID:             1,
 		ConversationID: "conv-1",
 		ContentMD:      "Hello room",
@@ -396,7 +391,7 @@ func TestDepsNilSafetyPolicyMessagesObserverAndLocalReply(t *testing.T) {
 	}
 
 	// buildAgentPolicyFromRoomProfile parses ToolScope and DefaultPolicy JSON.
-	prof := agentrooms.AgentProfile{
+	prof := contracts.AgentProfileBridgeSnapshot{
 		ID:            "p-1",
 		Slug:          "architect",
 		Name:          "Architect",
@@ -410,24 +405,24 @@ func TestDepsNilSafetyPolicyMessagesObserverAndLocalReply(t *testing.T) {
 	}
 
 	// buildAgentRoomMessages across all StepRoles + >8 history truncation.
-	var hist []agentrooms.RoomMessage
+	var hist []contracts.AgentRoomMessage
 	for i := 0; i < 10; i++ {
 		st := "agent"
 		if i%2 == 0 {
 			st = "user"
 		}
-		hist = append(hist, agentrooms.RoomMessage{SenderType: st, ContentMD: "msg"})
+		hist = append(hist, contracts.AgentRoomMessage{SenderType: st, ContentMD: "msg"})
 	}
-	hist = append(hist, agentrooms.RoomMessage{SenderType: "agent", ContentMD: "   "})
+	hist = append(hist, contracts.AgentRoomMessage{SenderType: "agent", ContentMD: "   "})
 	for _, role := range []string{"moderator_dispatch", "moderator_synthesis", "pro", "con", "judge", "relay", "other"} {
-		msgs := buildAgentRoomMessages(agentrooms.AgentTurnRequest{
+		msgs := buildAgentRoomMessages(contracts.AgentRoomTurnRequest{
 			Agent:        prof,
 			Mode:         "debate",
 			Round:        1,
 			StepRole:     role,
 			Prompt:       "Evaluate architecture",
 			History:      hist,
-			PriorOutputs: []agentrooms.AgentOutput{{AgentName: "Reviewer", AgentSlug: "rev", StepRole: "con", ContentMD: "Check latency"}},
+			PriorOutputs: []contracts.AgentRoomPriorOutput{{AgentName: "Reviewer", AgentSlug: "rev", StepRole: "con", ContentMD: "Check latency"}},
 		})
 		if len(msgs) < 3 {
 			t.Fatalf("role %s: expected system + history + user msgs, got %d", role, len(msgs))
@@ -435,17 +430,17 @@ func TestDepsNilSafetyPolicyMessagesObserverAndLocalReply(t *testing.T) {
 	}
 
 	// buildGroundedLocalRoomReply for synthesis/judge and standard roles.
-	synth := buildGroundedLocalRoomReply(context.Background(), nil, agentrooms.AgentTurnRequest{
+	synth := buildGroundedLocalRoomReply(context.Background(), nil, contracts.AgentRoomTurnRequest{
 		Agent:        prof,
 		StepRole:     "moderator_synthesis",
 		Prompt:       "Topic",
-		PriorOutputs: []agentrooms.AgentOutput{{AgentName: "Pro", StepRole: "pro", ContentMD: "Ship it"}},
+		PriorOutputs: []contracts.AgentRoomPriorOutput{{AgentName: "Pro", StepRole: "pro", ContentMD: "Ship it"}},
 	}, "degraded note")
 	if !strings.Contains(synth.ContentMD, "综合结论") || !strings.Contains(synth.ContentMD, "degraded note") {
 		t.Fatalf("unexpected synthesis reply: %+v", synth)
 	}
-	std := buildGroundedLocalRoomReply(context.Background(), nil, agentrooms.AgentTurnRequest{
-		Agent:    agentrooms.AgentProfile{Name: "Analyst"},
+	std := buildGroundedLocalRoomReply(context.Background(), nil, contracts.AgentRoomTurnRequest{
+		Agent:    contracts.AgentProfileBridgeSnapshot{Name: "Analyst"},
 		StepRole: "pro",
 		Round:    2,
 		Prompt:   "Analyze Q4",
@@ -466,6 +461,34 @@ func TestDepsNilSafetyPolicyMessagesObserverAndLocalReply(t *testing.T) {
 	}
 }
 
+type stubSkillCatalog struct {
+	skills []contracts.SkillEntry
+}
+
+func (s stubSkillCatalog) ListEnabledSkills(_ context.Context, _, _ string, _ int) ([]contracts.SkillEntry, error) {
+	return s.skills, nil
+}
+
+type stubResolver struct {
+	title   string
+	summary string
+}
+
+func (r stubResolver) CanResolve(uri extsdk.ResourceURI) bool {
+	return uri.Provider == "projects" && uri.Kind == "project"
+}
+
+func (r stubResolver) ResolveResource(_ context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+	return &extsdk.ResolvedResource{
+		URI:       uri.Format(),
+		Title:     r.title,
+		Kind:      uri.Kind,
+		Provider:  uri.Provider,
+		SpaceSlug: uri.Space,
+		Summary:   r.summary,
+	}, nil
+}
+
 func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
@@ -475,8 +498,6 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 		kb.Migrate,
 		tables.Migrate,
 		conversations.Migrate,
-		projects.Migrate,
-		devstudio.Migrate,
 	} {
 		if err := mig(ctx, tk.Pool); err != nil {
 			t.Fatalf("migrate: %v", err)
@@ -504,25 +525,28 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 		OrgID: tk.Org.ID, SpaceID: sp.ID, SpaceSlug: sp.Slug, Slug: "crm", Name: "CRM",
 	})
 	convStore := conversations.NewPGStore(tk.Pool)
-	projMod := projects.NewModule(tk.Pool, tk.EventBus)
-	_ = projMod.Init(ctx, map[string]any{"skip_migrate": true})
-	_ = projMod.Start(ctx)
-	t.Cleanup(func() { _ = projMod.Stop(context.Background()) })
 
-	dsSvc, err := devstudio.NewService(devstudio.ServiceConfig{
-		Pool: tk.Pool, DirectPool: tk.Pool, Vault: tk.Vault, EventBus: tk.EventBus, ArtifactsDir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("devstudio.NewService: %v", err)
-	}
-	skillEnabled := true
-	_, _ = dsSvc.InstallSkill(ctx, devstudio.InstallSkillInput{
-		OrgID:     tk.Org.ID,
-		SpaceID:   sp.ID,
-		Slug:      "review-kit",
-		Name:      "Review Kit",
-		ContentMD: "---\nname: Review Kit\ntriggers:\n  - review\n---\nAlways check edge cases.",
-		Enabled:   &skillEnabled,
+	// Dynamically provide ContextPackContributor, SkillCatalogReader, and ResourceResolver on Cordis Container!
+	extruntime.Provide(tk.Container.RootScope(), extruntime.CapContextPackContributor, contracts.ContextPackContributor(contracts.ContextPackContributorFunc(
+		func(_ context.Context, req contracts.ContextPackRequest) (string, error) {
+			if req.ProjectID == "" {
+				return "", nil
+			}
+			return "### Dynamic Project Context\n- project=" + req.ProjectID, nil
+		},
+	)))
+	extruntime.Provide(tk.Container.RootScope(), extruntime.CapSkillCatalogReader, contracts.SkillCatalogReader(stubSkillCatalog{
+		skills: []contracts.SkillEntry{
+			{
+				Slug:      "review-kit",
+				Name:      "Review Kit",
+				ContentMD: "---\nname: Review Kit\ntriggers:\n  - review\n---\nAlways check edge cases.",
+			},
+		},
+	}))
+	tk.Container.RootScope().RegisterResolver([]string{"projects"}, stubResolver{
+		title:   "Apollo Launch",
+		summary: "Q4 release milestone",
 	})
 
 	// Mock OpenAI-compatible gateway server returning 1 tool_call turn then a final answer.
@@ -608,13 +632,21 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 		Container:           tk.Container,
 		EventBus:            tk.EventBus,
 	}
-	deps.AttachModules(projMod.Service(), nil, nil, dsSvc)
 	_ = BuildKBEmbedder(deps)
 
-	// 1. BuildToolRegistry & fdbaseContextProvider.BuildContext.
+	// 1. BuildToolRegistry (including Cordis dynamic resource_resolve) & fdbaseContextProvider.BuildContext.
 	reg := BuildToolRegistry(deps)
 	if len(reg.ListTools(ctx, conversations.RunRequest{OrgID: tk.Org.ID, SpaceID: sp.ID})) == 0 {
 		t.Fatalf("expected core tools registered")
+	}
+	resTool, err := reg.ExecuteTool(ctx, conversations.ToolInvocation{
+		OrgID:     tk.Org.ID,
+		SpaceID:   sp.ID,
+		ToolName:  "resource_resolve",
+		Arguments: json.RawMessage(`{"uri":"fdb://org-all/projects/project/proj-42"}`),
+	})
+	if err != nil || resTool.IsError || !strings.Contains(resTool.Content, "Apollo Launch") {
+		t.Fatalf("expected Cordis dynamic resource_resolve for project URI, got res=%+v err=%v", resTool, err)
 	}
 
 	cp := &fdbaseContextProvider{deps: deps}
@@ -625,6 +657,7 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 			OrgID:       tk.Org.ID,
 			SpaceID:     sp.ID,
 			SpaceSlug:   sp.Slug,
+			ProjectID:   "proj-42",
 			MemoryMD:    "conv memory",
 			SummaryText: "conv summary",
 		},
@@ -634,34 +667,37 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 	if err != nil {
 		t.Fatalf("BuildContext: %v", err)
 	}
-	if !strings.Contains(pCtx.SpaceMemoryMD, "Remember space conventions.") || !strings.Contains(pCtx.WorkspaceSummary, "CRM") || len(pCtx.Skills) != 1 || !pCtx.Skills[0].Activated {
+	if !strings.Contains(pCtx.SpaceMemoryMD, "Remember space conventions.") ||
+		!strings.Contains(pCtx.WorkspaceSummary, "CRM") ||
+		!strings.Contains(pCtx.ProjectContextMD, "project=proj-42") ||
+		len(pCtx.Skills) != 1 || !pCtx.Skills[0].Activated {
 		t.Fatalf("unexpected PromptContext: %+v", pCtx)
 	}
 
-	// 2. BuildAgentRoomsTurnExecutor (Gateway tool-call loop + mention extraction + moderator assignment).
-	exec := BuildAgentRoomsTurnExecutor(deps)
-	turnResp, err := exec.ExecuteTurn(ctx, agentrooms.AgentTurnRequest{
+	// 2. BuildAgentRoomRunnerBridge (Gateway tool-call loop + mention extraction + moderator assignment).
+	bridge := BuildAgentRoomRunnerBridge(deps)
+	turnResp, err := bridge.CompleteWithGateway(ctx, contracts.AgentRoomTurnRequest{
 		OrgID:    tk.Org.ID,
 		SpaceID:  sp.ID,
 		StepRole: "moderator_dispatch",
 		Mode:     "moderated",
 		Round:    1,
 		Prompt:   "Please review the rollout plan",
-		Agent: agentrooms.AgentProfile{
+		Agent: contracts.AgentProfileBridgeSnapshot{
 			ID:         "agent-1",
 			OrgID:      tk.Org.ID,
 			Slug:       "lead",
 			Name:       "Lead",
-			Engine:     agentrooms.EnginePi,
+			Engine:     "pi",
 			ModelAlias: "default",
 			PersonaMD:  "Coordinate reviewers.",
 		},
-	})
+	}, "", "")
 	if err != nil {
-		t.Fatalf("ExecuteTurn gateway: %v", err)
+		t.Fatalf("CompleteWithGateway: %v", err)
 	}
 	if !strings.Contains(turnResp.ContentMD, "Review complete") || len(turnResp.AssignedAgents) != 2 {
-		t.Fatalf("unexpected ExecuteTurn response: %+v", turnResp)
+		t.Fatalf("unexpected CompleteWithGateway response: %+v", turnResp)
 	}
 
 	// 3. BuildUnifiedConversationRunner routes native turns to smart runner and ACP turns to RunnerRegistry.
@@ -674,9 +710,9 @@ func TestAIWiring_ContextProviderUnifiedRunnerAndRoomExecutorPG17(t *testing.T) 
 		t.Fatalf("expected error routing unavailable acp:missing engine through RunnerRegistry")
 	}
 
-	// 4. BuildProjectEvidenceFetcher runs without error.
-	fetcher := deps.BuildProjectEvidenceFetcher()
-	if _, err := fetcher(ctx, &projects.Project{OrgID: tk.Org.ID, SpaceID: sp.ID}, nil, "conventions"); err != nil {
-		t.Fatalf("BuildProjectEvidenceFetcher: %v", err)
+	// 4. BuildContextEvidenceFetcher runs without error.
+	fetcher := deps.BuildContextEvidenceFetcher()
+	if _, err := fetcher(ctx, tk.Org.ID, sp.ID, "conventions"); err != nil {
+		t.Fatalf("BuildContextEvidenceFetcher: %v", err)
 	}
 }

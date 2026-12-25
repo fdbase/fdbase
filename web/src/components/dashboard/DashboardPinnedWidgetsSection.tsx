@@ -13,7 +13,7 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneRollingNumber } from "@/components/ui/rolling-number";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps, type DashboardWidgetItem, useOpsT } from "@/lib/api-ops";
+import { apiOps, type DashboardWidgetItem } from "@/lib/api-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, formatFdbUriLabel, type FdbNavigateHandler } from "@/lib/navigation";
@@ -77,7 +77,6 @@ export function DashboardPinnedWidgetsSection({
   onClosePinDialog,
 }: DashboardPinnedWidgetsSectionProps) {
   const { t } = useI18n();
-  const tOps = useOpsT();
 
   const [pinKind, setPinKind] = useState("quick_link");
   const [pinTitle, setPinTitle] = useState("");
@@ -154,9 +153,9 @@ export function DashboardPinnedWidgetsSection({
     shouldPinSearch && (pinSearchState.query !== trimmedPinSearch || !pinSearchState.settled);
 
   const widgetKindOptions: ReadonlyArray<ToneSelectOption> = [
-    { value: "quick_link", label: tOps("ops.dashboard.widgetKind.quick_link") },
-    { value: "kpi_metric", label: tOps("ops.dashboard.widgetKind.kpi_metric") },
-    { value: "approval_watch", label: tOps("ops.dashboard.widgetKind.approval_watch") },
+    { value: "quick_link", label: t("ops.dashboard.widgetKind.quick_link") },
+    { value: "kpi_metric", label: t("ops.dashboard.widgetKind.kpi_metric") },
+    { value: "approval_watch", label: t("ops.dashboard.widgetKind.approval_watch") },
   ];
 
   const metricOptions: ReadonlyArray<ToneSelectOption> = [
@@ -217,7 +216,7 @@ export function DashboardPinnedWidgetsSection({
           ? isZh
             ? "已更新固定组件"
             : "Widget updated"
-          : tOps("ops.dashboard.widgetPinnedToast"),
+          : t("ops.dashboard.widgetPinnedToast"),
       );
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "dashboard.loadFailed").message);
@@ -260,7 +259,7 @@ export function DashboardPinnedWidgetsSection({
     try {
       await apiOps.deleteDashboardWidget(widget.id);
       setWidgets((prev) => prev.filter((w) => w.id !== widget.id));
-      toneToast.success(tOps("ops.dashboard.widgetRemovedToast"), {
+      toneToast.success(t("ops.dashboard.widgetRemovedToast"), {
         action: {
           label: t("common.undo"),
           onClick: () => {
@@ -275,7 +274,7 @@ export function DashboardPinnedWidgetsSection({
                 setWidgets((prev) =>
                   [...prev, restored].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
                 );
-                toneToast.success(tOps("ops.dashboard.widgetPinnedToast"));
+                toneToast.success(t("ops.dashboard.widgetPinnedToast"));
               })
               .catch(() => {});
           },
@@ -299,7 +298,7 @@ export function DashboardPinnedWidgetsSection({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            <span>{tOps("ops.dashboard.widgetsTitle")}</span>
+            <span>{t("ops.dashboard.widgetsTitle")}</span>
           </div>
           <ToneAnimatedList
             animateOnMount
@@ -345,7 +344,7 @@ export function DashboardPinnedWidgetsSection({
                       ? () => onOpenAuditDrilldown("security")
                       : undefined;
               const linkButtonLabel = isApprovalWatch
-                ? tOps("ops.dashboard.openApprovals")
+                ? t("ops.dashboard.openApprovals")
                 : targetLabel ||
                   (uri.startsWith("fdb://")
                     ? formatFdbUriLabel(uri)
@@ -412,7 +411,7 @@ export function DashboardPinnedWidgetsSection({
                           variant="ghost"
                           size="icon-sm"
                           loading={removingWidgetId === widget.id}
-                          aria-label={`${tOps("ops.dashboard.removeWidget")} ${title}`}
+                          aria-label={`${t("ops.dashboard.removeWidget")} ${title}`}
                           className="h-7 w-7"
                           onClick={() => void handleDeleteWidget(widget)}
                         >
@@ -482,7 +481,7 @@ export function DashboardPinnedWidgetsSection({
             ? isZh
               ? "编辑固定组件"
               : "Edit Pinned Widget"
-            : tOps("ops.dashboard.pinDialogTitle")
+            : t("ops.dashboard.pinDialogTitle")
         }
         maxWidth="sm"
         locale={toneLocale}
@@ -505,13 +504,13 @@ export function DashboardPinnedWidgetsSection({
               disabled={!pinTitle.trim()}
               onClick={() => void handleSavePinWidget()}
             >
-              {editingWidget ? t("common.save") : tOps("ops.dashboard.pinWidget")}
+              {editingWidget ? t("common.save") : t("ops.dashboard.pinWidget")}
             </ToneButton>
           </>
         }
       >
         <div className="space-y-4">
-          <ToneField htmlFor="widget-kind" label={tOps("ops.dashboard.widgetKind")}>
+          <ToneField htmlFor="widget-kind" label={t("ops.dashboard.widgetKind")}>
             <ToneSelect
               id="widget-kind"
               value={pinKind}
@@ -523,7 +522,7 @@ export function DashboardPinnedWidgetsSection({
                 }
               }}
               options={widgetKindOptions}
-              aria-label={tOps("ops.dashboard.widgetKind")}
+              aria-label={t("ops.dashboard.widgetKind")}
             />
           </ToneField>
           {pinKind === "kpi_metric" && (
@@ -544,7 +543,7 @@ export function DashboardPinnedWidgetsSection({
               />
             </ToneField>
           )}
-          <ToneField htmlFor="widget-title" label={tOps("ops.dashboard.widgetTitle")} required>
+          <ToneField htmlFor="widget-title" label={t("ops.dashboard.widgetTitle")} required>
             <ToneInput
               id="widget-title"
               value={pinTitle}
@@ -632,7 +631,7 @@ export function DashboardPinnedWidgetsSection({
           )}
           <ToneField
             htmlFor="widget-note"
-            label={tOps("ops.dashboard.widgetNote")}
+            label={t("ops.dashboard.widgetNote")}
             optionalLabel={t("common.optional")}
           >
             <ToneInput

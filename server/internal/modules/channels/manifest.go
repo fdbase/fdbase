@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -27,6 +28,12 @@ func Manifest() extsdk.Manifest {
 		Storage: &extsdk.StorageSpec{
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
+		},
+		Events: &extsdk.EventHooks{
+			Subscribes: []string{
+				contracts.EventSystemUpdateNotice,
+				contracts.EventApprovalCardRequested,
+			},
 		},
 	}
 }

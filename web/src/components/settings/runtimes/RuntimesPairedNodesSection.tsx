@@ -6,7 +6,6 @@ import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSeparator } from "@/components/ui/separator";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { ComputeNodeItem, LocalModelServer } from "@/types";
 
@@ -23,7 +22,6 @@ export function RuntimesPairedNodesSection({
 }: RuntimesPairedNodesSectionProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <>
@@ -33,7 +31,7 @@ export function RuntimesPairedNodesSection({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-                {tOps("ops.settings.runtimes.pairedNodesTitle")}
+                {t("ops.settings.runtimes.pairedNodesTitle")}
               </span>
               <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                 {pairedNodes.length}
@@ -81,13 +79,13 @@ export function RuntimesPairedNodesSection({
                     <div className="flex shrink-0 items-center justify-end gap-2">
                       <ToneBadge tone={online ? "success" : "neutral"}>
                         {online
-                          ? tOps("ops.settings.runtimes.nodeOnline")
-                          : tOps("ops.settings.runtimes.nodeOffline")}
+                          ? t("ops.settings.runtimes.nodeOnline")
+                          : t("ops.settings.runtimes.nodeOffline")}
                       </ToneBadge>
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={`${tOps("ops.settings.runtimes.revokeNodeBtn")} ${node.name || node.slug}`}
+                        aria-label={`${t("ops.settings.runtimes.revokeNodeBtn")} ${node.name || node.slug}`}
                         className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
                         onClick={() => onRequestRevokeNode(node)}
                       >

@@ -13,7 +13,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type {
   MCPExposure,
@@ -162,7 +161,6 @@ export function SkillsMcpDialogs({
   onConfirmDeleteMcp,
 }: SkillsMcpDialogsProps) {
   const { toneLocale, locale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <>
@@ -174,7 +172,7 @@ export function SkillsMcpDialogs({
         }}
         closeDisabled={savingSkill}
         title={
-          editingSkill ? tOps("ops.devStudio.skills.editTitle") : t("devStudio.skills.dialog.title")
+          editingSkill ? t("ops.devStudio.skills.editTitle") : t("devStudio.skills.dialog.title")
         }
         maxWidth="lg"
         locale={toneLocale}
@@ -193,8 +191,8 @@ export function SkillsMcpDialogs({
                 absoluteStrokeWidth
               />
               {scanningSkill
-                ? tOps("ops.devStudio.skills.scanning")
-                : tOps("ops.devStudio.skills.scanBtn")}
+                ? t("ops.devStudio.skills.scanning")
+                : t("ops.devStudio.skills.scanBtn")}
             </ToneButton>
             <ToneButton
               variant="secondary"
@@ -234,7 +232,7 @@ export function SkillsMcpDialogs({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {tOps("ops.devStudio.skills.templatesLabel")}
+                  {t("ops.devStudio.skills.templatesLabel")}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <input
@@ -256,7 +254,7 @@ export function SkillsMcpDialogs({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {tOps("ops.devStudio.skills.importFileBtn")}
+                    {t("ops.devStudio.skills.importFileBtn")}
                   </ToneButton>
                   <ToneButton
                     variant="ghost"
@@ -319,23 +317,23 @@ export function SkillsMcpDialogs({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <ToneField controlId="skill-scope" label={tOps("ops.devStudio.skills.scopeLabel")}>
+            <ToneField controlId="skill-scope" label={t("ops.devStudio.skills.scopeLabel")}>
               <ToneSelect
                 id="skill-scope"
                 value={skillSpaceId}
                 disabled={Boolean(editingSkill)}
                 onValueChange={onSkillSpaceIdChange}
                 options={skillScopeOptions}
-                aria-label={tOps("ops.devStudio.skills.scopeLabel")}
+                aria-label={t("ops.devStudio.skills.scopeLabel")}
               />
             </ToneField>
-            <ToneField controlId="skill-desc" label={tOps("ops.devStudio.skills.descLabel")}>
+            <ToneField controlId="skill-desc" label={t("ops.devStudio.skills.descLabel")}>
               <ToneInput
                 id="skill-desc"
                 value={skillDescription}
                 onChange={(e) => onSkillDescriptionChange(e.target.value)}
                 onKeyDown={onSkillKeyDown}
-                placeholder={tOps("ops.devStudio.skills.descPlaceholder")}
+                placeholder={t("ops.devStudio.skills.descPlaceholder")}
               />
             </ToneField>
           </div>
@@ -369,7 +367,7 @@ export function SkillsMcpDialogs({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {tOps("ops.devStudio.skills.importFileBtn")}
+                    {t("ops.devStudio.skills.importFileBtn")}
                   </ToneButton>
                 ) : undefined
               }
@@ -405,8 +403,8 @@ export function SkillsMcpDialogs({
               tone={scanResult.safe ? "success" : "destructive"}
               title={
                 scanResult.safe
-                  ? tOps("ops.devStudio.skills.scanPassed")
-                  : tOps("ops.devStudio.skills.scanBlocked", {
+                  ? t("ops.devStudio.skills.scanPassed")
+                  : t("ops.devStudio.skills.scanBlocked", {
                       count: scanResult.findings?.length ?? 0,
                     })
               }
@@ -416,7 +414,7 @@ export function SkillsMcpDialogs({
                 {scanResult.frontmatter &&
                   (scanResult.frontmatter.name || scanResult.frontmatter.version) && (
                     <div className="text-[var(--tone-ink-secondary)]">
-                      {tOps("ops.devStudio.skills.scanPreviewMeta", {
+                      {t("ops.devStudio.skills.scanPreviewMeta", {
                         name: scanResult.frontmatter.name || skillSlug || "—",
                         version: scanResult.frontmatter.version || skillVersion || "1.0.0",
                       })}
@@ -425,7 +423,7 @@ export function SkillsMcpDialogs({
                 {scanResult.frontmatter?.triggers && scanResult.frontmatter.triggers.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="text-[var(--tone-ink-muted)]">
-                      {tOps("ops.devStudio.skills.triggersLabel")}:
+                      {t("ops.devStudio.skills.triggersLabel")}:
                     </span>
                     {scanResult.frontmatter.triggers.map((tr) => (
                       <ToneBadge key={tr} tone="neutral" className="font-mono">
@@ -460,7 +458,7 @@ export function SkillsMcpDialogs({
           if (!savingMcp) onCloseMcpDialog();
         }}
         closeDisabled={savingMcp}
-        title={editingMcp ? tOps("ops.devStudio.mcp.editTitle") : t("devStudio.mcp.dialog.title")}
+        title={editingMcp ? t("ops.devStudio.mcp.editTitle") : t("devStudio.mcp.dialog.title")}
         maxWidth="md"
         locale={toneLocale}
         footer={
@@ -576,10 +574,10 @@ export function SkillsMcpDialogs({
           if (!deletingSkill) onCancelDeleteSkill();
         }}
         onConfirm={onConfirmDeleteSkill}
-        title={tOps("ops.devStudio.skills.deleteTitle")}
+        title={t("ops.devStudio.skills.deleteTitle")}
         message={
           deleteSkillTarget
-            ? tOps("ops.devStudio.skills.deleteConfirm", { slug: deleteSkillTarget.slug })
+            ? t("ops.devStudio.skills.deleteConfirm", { slug: deleteSkillTarget.slug })
             : undefined
         }
         confirmLabel={t("common.delete")}
@@ -595,10 +593,10 @@ export function SkillsMcpDialogs({
           if (!deletingMcp) onCancelDeleteMcp();
         }}
         onConfirm={onConfirmDeleteMcp}
-        title={tOps("ops.devStudio.mcp.deleteTitle")}
+        title={t("ops.devStudio.mcp.deleteTitle")}
         message={
           deleteMcpTarget
-            ? tOps("ops.devStudio.mcp.deleteConfirm", { slug: deleteMcpTarget.slug })
+            ? t("ops.devStudio.mcp.deleteConfirm", { slug: deleteMcpTarget.slug })
             : undefined
         }
         confirmLabel={t("common.delete")}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
@@ -23,13 +24,13 @@ const DefaultConversationPolicyJSON = `{"max_agents_per_turn":4,"max_rounds":3,"
 var (
 	ErrNotFound           = errors.New("conversations: not found")
 	ErrConflict           = errors.New("conversations: conflict")
-	ErrInvalid            = errors.New("conversations: invalid input")
+	ErrInvalid            = contracts.ErrInvalid
 	ErrForbidden          = errors.New("conversations: forbidden")
 	ErrArchived           = errors.New("conversations: conversation is archived")
 	ErrAdmissionDenied    = errors.New("conversations: memory admission denied")
-	ErrRunnerUnavailable  = errors.New("conversations: runner unavailable")
-	ErrLocalOnlyViolation = errors.New("conversations: local_only space policy violation")
-	ErrHITLTimeout        = drivers.ErrHITLTimeout
+	ErrRunnerUnavailable  = contracts.ErrRunnerUnavailable
+	ErrLocalOnlyViolation = contracts.ErrLocalOnlyViolation
+	ErrHITLTimeout        = contracts.ErrHITLTimeout
 	ErrLeaseStale         = errors.New("conversations: run lease epoch is stale")
 )
 
@@ -170,45 +171,11 @@ const (
 	ApprovalModeConfirmAll   = "confirm_all"
 )
 
-// AgentPolicy carries resolved AI Employee (AgentProfile) instructions, skill bindings,
-// tool whitelist/blacklist, MCP server bindings, approval level, and context budget into
-// the microkernel conversation runner without importing internal/modules/*.
-type AgentPolicy struct {
-	ProfileID           string   `json:"profile_id,omitempty"`
-	ProfileSlug         string   `json:"profile_slug,omitempty"`
-	ProfileName         string   `json:"profile_name,omitempty"`
-	PersonaMD           string   `json:"persona_md,omitempty"`
-	SkillSlugs          []string `json:"skill_slugs,omitempty"`
-	AllowedTools        []string `json:"allowed_tools,omitempty"`
-	DeniedTools         []string `json:"denied_tools,omitempty"`
-	MCPServerSlugs      []string `json:"mcp_servers,omitempty"`
-	ApprovalPolicy      string   `json:"approval_mode,omitempty"`
-	MaxToolTurns        int      `json:"max_tool_turns,omitempty"`
-	ContextBudgetTokens int      `json:"context_budget_tokens,omitempty"`
-	AutoCompact         *bool    `json:"auto_compact,omitempty"`
-}
+// AgentPolicy aliases contracts.AgentPolicy.
+type AgentPolicy = contracts.AgentPolicy
 
-// ContextManifest records the concrete runtime assembly for a single AgentRun
-// (which profile, skills, MCP servers, tools, memory, and compaction state were active).
-type ContextManifest struct {
-	AgentProfileID      string   `json:"agent_profile_id,omitempty"`
-	AgentProfileSlug    string   `json:"agent_profile_slug,omitempty"`
-	AgentProfileName    string   `json:"agent_profile_name,omitempty"`
-	Engine              string   `json:"engine,omitempty"`
-	ModelAlias          string   `json:"model_alias,omitempty"`
-	ApprovalMode        string   `json:"approval_mode,omitempty"`
-	SkillsCatalogCount  int      `json:"skills_catalog_count,omitempty"`
-	SkillsActivated     []string `json:"skills_activated,omitempty"`
-	MCPServersUsed      []string `json:"mcp_servers_used,omitempty"`
-	ToolsCount          int      `json:"tools_count,omitempty"`
-	MemoryInjected      bool     `json:"memory_injected,omitempty"`
-	SummaryInjected     bool     `json:"summary_injected,omitempty"`
-	ProjectPackInjected bool     `json:"project_pack_injected,omitempty"`
-	Compacted           bool     `json:"compacted,omitempty"`
-	CompactedMessages   int      `json:"compacted_messages,omitempty"`
-	EstimatedTokens     int      `json:"estimated_tokens,omitempty"`
-	BudgetTokens        int      `json:"budget_tokens,omitempty"`
-}
+// ContextManifest aliases contracts.ContextManifest.
+type ContextManifest = contracts.ContextManifest
 
 // UpdateConversationInput defines mutable fields for PATCH /api/v1/conversations/{id}.
 type UpdateConversationInput struct {
@@ -326,48 +293,8 @@ type CompactConversationResult struct {
 	SummaryText           string `json:"summary_text"`
 }
 
-// Conversation represents a row in the unified `conversations` table.
-type Conversation struct {
-	ID                  string          `json:"id"`
-	OrgID               string          `json:"org_id"`
-	SpaceID             string          `json:"space_id"`
-	SpaceSlug           string          `json:"space_slug,omitempty"`
-	ProjectID           string          `json:"project_id,omitempty"`
-	GroupID             string          `json:"group_id,omitempty"`
-	Origin              string          `json:"origin"`
-	SourceDriver        string          `json:"source_driver"`
-	ChannelID           string          `json:"channel_id,omitempty"`
-	ExternalThreadKey   string          `json:"external_thread_key,omitempty"`
-	ContactKey          string          `json:"contact_key,omitempty"`
-	Slug                string          `json:"slug"`
-	Title               string          `json:"title"`
-	Topic               string          `json:"topic,omitempty"`
-	DescriptionMD       string          `json:"description_md,omitempty"`
-	Icon                string          `json:"icon,omitempty"`
-	Kind                string          `json:"kind"`
-	Mode                string          `json:"mode"`
-	Visibility          string          `json:"visibility"`
-	Status              string          `json:"status"`
-	PostingPolicy       string          `json:"posting_policy"`
-	OwnerID             string          `json:"owner_id,omitempty"`
-	Pinned              bool            `json:"pinned"`
-	Policy              json.RawMessage `json:"policy"`
-	MemoryMD            string          `json:"memory_md"`
-	MemoryVersion       int             `json:"memory_version"`
-	SummaryText         string          `json:"summary_text,omitempty"`
-	PinnedMessageIDs    []int64         `json:"pinned_message_ids"`
-	IngestState         json.RawMessage `json:"ingest_state"`
-	ArchivedAt          *time.Time      `json:"archived_at,omitempty"`
-	LastMessageAt       *time.Time      `json:"last_message_at,omitempty"`
-	LastSeq             int64           `json:"last_seq"`
-	CreatedAt           time.Time       `json:"created_at"`
-	UpdatedAt           time.Time       `json:"updated_at"`
-	UnreadCount         int64           `json:"unread_count"`
-	UnreadMentionsCount int64           `json:"unread_mentions_count"`
-	MyRole              string          `json:"my_role,omitempty"`
-	NotificationLevel   string          `json:"notification_level,omitempty"`
-	MemberCount         int             `json:"member_count"`
-}
+// Conversation aliases contracts.Conversation.
+type Conversation = contracts.Conversation
 
 // Participant represents a row in `conversation_participants`.
 type Participant struct {
@@ -388,74 +315,11 @@ type Participant struct {
 	LeftAt            *time.Time      `json:"left_at,omitempty"`
 }
 
-// Message represents an append-only row in `conversation_messages`.
-type Message struct {
-	ID                   int64           `json:"id"`
-	ConversationID       string          `json:"conversation_id"`
-	Seq                  int64           `json:"seq"`
-	ExternalMessageID    string          `json:"external_message_id,omitempty"`
-	ExternalParentID     string          `json:"external_parent_id,omitempty"`
-	Direction            string          `json:"direction"`
-	SentAt               time.Time       `json:"sent_at"`
-	EditedAt             *time.Time      `json:"edited_at,omitempty"`
-	DeletedAt            *time.Time      `json:"deleted_at,omitempty"`
-	SenderParticipantID  string          `json:"sender_participant_id,omitempty"`
-	SenderType           string          `json:"sender_type"`
-	MessageKind          string          `json:"message_kind"`
-	ContentMD            string          `json:"content_md"`
-	ContentJSON          json.RawMessage `json:"content_json,omitempty"`
-	Mentions             []string        `json:"mentions"`
-	Refs                 json.RawMessage `json:"refs"`
-	Citations            json.RawMessage `json:"citations"`
-	Reactions            json.RawMessage `json:"reactions"`
-	ToolMeta             json.RawMessage `json:"tool_meta"`
-	RunID                string          `json:"run_id,omitempty"`
-	Status               string          `json:"status"`
-	TokenUsage           json.RawMessage `json:"token_usage"`
-	Error                string          `json:"error,omitempty"`
-	Pinned               bool            `json:"pinned"`
-	ParentMessageID      *int64          `json:"parent_message_id,omitempty"`
-	BroadcastToChannel   bool            `json:"broadcast_to_channel,omitempty"`
-	ReplyCount           int             `json:"reply_count,omitempty"`
-	LastReplyAt          *time.Time      `json:"last_reply_at,omitempty"`
-	LastReplySeq         int64           `json:"last_reply_seq,omitempty"`
-	ThreadParticipantIDs []string        `json:"thread_participant_ids,omitempty"`
-	ThreadStatus         string          `json:"thread_status,omitempty"`
-	ThreadTitle          string          `json:"thread_title,omitempty"`
-	ThreadSummary        string          `json:"thread_summary,omitempty"`
-	CreatedAt            time.Time       `json:"created_at"`
-	CompletedAt          *time.Time      `json:"completed_at,omitempty"`
-	RedactedAt           *time.Time      `json:"redacted_at,omitempty"`
-	// Deduplicated is true when AppendMessage matched an existing external_message_id.
-	Deduplicated bool `json:"-"`
-}
+// Message aliases contracts.Message.
+type Message = contracts.Message
 
-// AgentRun represents an execution record in `agent_runs`.
-type AgentRun struct {
-	ID                  string          `json:"id"`
-	OrgID               string          `json:"org_id"`
-	SpaceID             string          `json:"space_id"`
-	ConversationID      string          `json:"conversation_id"`
-	ParticipantID       string          `json:"participant_id,omitempty"`
-	TriggeredByUserID   string          `json:"triggered_by_user_id,omitempty"`
-	OwnerNode           string          `json:"owner_node"`
-	ComputeNodeID       string          `json:"compute_node_id,omitempty"`
-	Engine              string          `json:"engine"`
-	ModelAlias          string          `json:"model_alias"`
-	Mode                string          `json:"mode"`
-	Status              string          `json:"status"`
-	SessionDir          string          `json:"session_dir"`
-	ParentRunID         string          `json:"parent_run_id,omitempty"`
-	ThreadRootMessageID *int64          `json:"thread_root_message_id,omitempty"`
-	ContextManifest     json.RawMessage `json:"context_manifest,omitempty"`
-	ExecutionLocality   string          `json:"execution_locality"`
-	BillingMode         string          `json:"billing_mode"`
-	ExternalSessionID   string          `json:"external_session_id,omitempty"`
-	RunnerMeta          json.RawMessage `json:"runner_meta,omitempty"`
-	StartedAt           time.Time       `json:"started_at"`
-	FinishedAt          *time.Time      `json:"finished_at,omitempty"`
-	Error               string          `json:"error,omitempty"`
-}
+// AgentRun aliases contracts.AgentRun.
+type AgentRun = contracts.AgentRun
 
 // CreateConversationInput defines parameters for creating a unified conversation.
 type CreateConversationInput struct {
@@ -492,24 +356,8 @@ type CreateConversationInput struct {
 	InitialParticipants []UpsertParticipantInput
 }
 
-// ListConversationsFilter filters conversations returned by ListConversations.
-type ListConversationsFilter struct {
-	OrgID             string
-	SpaceID           string
-	SpaceSlug         string
-	AllowedSpaceIDs   []string
-	ProjectID         string
-	GroupID           string
-	Kind              string
-	Origin            string
-	Visibility        string
-	OwnerID           string
-	Status            string
-	ViewerUserID      string
-	EnforcePrivateACL bool
-	Limit             int
-	Offset            int
-}
+// ListConversationsFilter aliases contracts.ListConversationsFilter.
+type ListConversationsFilter = contracts.ListConversationsFilter
 
 // AppendMessageInput defines parameters for appending an immutable conversation message.
 type AppendMessageInput struct {
@@ -596,32 +444,8 @@ type CompleteExternalRunResult struct {
 	Deduplicated bool     `json:"deduplicated"`
 }
 
-// Actor identifies the authenticated caller triggering a conversation action.
-type Actor struct {
-	UserID            string
-	OrgID             string
-	DepartmentID      string
-	DisplayName       string
-	Role              string
-	Locale            string
-	Engine            string
-	ModelAlias        string
-	ComputeNodeID     string
-	ComputeNodeSlug   string
-	ExecutionLocality string
-	BillingMode       string
-	WorkDir           string
-	SpaceModelPolicy  string
-	ExternalMessageID string
-	StreamingMode     string
-	ContextManifest   json.RawMessage
-	ParentRunID       string
-	AgentProfileID    string
-	AgentPolicy       *AgentPolicy
-	Mentions          []string
-	Temperature       *float64
-	ReasoningEffort   string
-}
+// Actor aliases contracts.Actor.
+type Actor = contracts.Actor
 
 // SendUserMessageResult is returned immediately by Service.SendUserMessage after
 // persisting the user message and launching any asynchronous agent run.
@@ -650,27 +474,8 @@ type StreamEvent struct {
 	preencoded []byte `json:"-"`
 }
 
-// RunRequest carries execution context passed from Service to a Runner implementation.
-type RunRequest struct {
-	OrgID            string
-	SpaceID          string
-	SpaceModelPolicy string
-	ComputeNodeSlug  string
-	WorkDir          string
-	Conversation     Conversation
-	Run              AgentRun
-	UserMessage      Message
-	Actor            Actor
-	Locale           string
-	Mode             string
-	ModelAlias       string
-	StreamingMode    string
-	AgentProfileID   string
-	AgentPolicy      *AgentPolicy
-	Temperature      *float64
-	ReasoningEffort  string
-	HITLApproval     HITLApprovalFunc
-}
+// RunRequest aliases contracts.AgentRunRequest.
+type RunRequest = contracts.AgentRunRequest
 
 // RunEventType enumerates incremental events emitted by a Runner.
 type RunEventType = drivers.RunEventType
@@ -690,20 +495,11 @@ type RunEvent = drivers.RunEvent
 // RunResult is the terminal output returned by Runner.Run upon completion.
 type RunResult = drivers.RunResult
 
-// Runner abstracts the underlying agent execution engine (e.g. harness.Manager + RunTokenManager).
-// Implementations MUST honor ctx cancellation promptly so AbortConversation and KillSwitchAll
-// terminate within <= 3 seconds.
-type Runner interface {
-	Run(ctx context.Context, req RunRequest, emit func(RunEvent)) (RunResult, error)
-}
+// Runner aliases contracts.Runner.
+type Runner = contracts.Runner
 
-// RunnerFunc adapts a plain function to the Runner interface.
-type RunnerFunc func(ctx context.Context, req RunRequest, emit func(RunEvent)) (RunResult, error)
-
-// Run invokes f.
-func (f RunnerFunc) Run(ctx context.Context, req RunRequest, emit func(RunEvent)) (RunResult, error) {
-	return f(ctx, req, emit)
-}
+// RunnerFunc aliases contracts.RunnerFunc.
+type RunnerFunc = contracts.RunnerFunc
 
 // Store defines the persistence contract for the unified conversations microkernel domain.
 type Store interface {

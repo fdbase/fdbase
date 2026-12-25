@@ -1,3 +1,4 @@
+import type { TranslationKey } from "../../lib/locales/zh-CN.ts";
 import type { ExtensionCatalogItem } from "../../types/extensions.ts";
 
 export type PluginCenterCategoryFilter =
@@ -44,38 +45,36 @@ export function resolvePluginLogoKey(
   return null;
 }
 
-export function humanizeTier(tier: string, isZh: boolean): string {
+export function humanizeTierKey(tier: string): TranslationKey | null {
   switch (tier) {
     case "in_process":
-      return isZh ? "内核内置模块" : "Core Built-in";
+      return "devStudio.plugins.tier.inProcess";
     case "sidecar":
     case "tier2":
-      return isZh ? "独立进程 Sidecar" : "Sidecar Plugin";
+      return "devStudio.plugins.tier.sidecar";
     case "tier3":
-      return isZh ? "容器扩展" : "Container Plugin";
+      return "devStudio.plugins.tier.container";
     case "declarative":
     case "tier1":
-      return isZh ? "声明式套件" : "Declarative Pack";
+      return "devStudio.plugins.tier.declarative";
     default:
-      return tier;
+      return null;
   }
 }
 
-export function humanizeSlot(slot: string, isZh: boolean): string {
-  const map: Record<string, [string, string]> = {
-    app: ["应用页面", "App Page"],
-    nav: ["导航入口", "Navigation"],
-    channel: ["消息通道", "Channel"],
-    connector: ["知识连接器", "KB Connector"],
-    theme: ["主题外观", "Theme"],
-    template: ["业务模板", "Template"],
-    tool: ["MCP 工具", "MCP Tool"],
-    skill: ["AI 技能", "AI Skill"],
-    workflow: ["自动流程", "Workflow"],
+export function humanizeSlotKey(slot: string): TranslationKey | null {
+  const map: Record<string, TranslationKey> = {
+    app: "devStudio.plugins.slot.app",
+    nav: "devStudio.plugins.slot.nav",
+    channel: "devStudio.plugins.slot.channel",
+    connector: "devStudio.plugins.slot.connector",
+    theme: "devStudio.plugins.slot.theme",
+    template: "devStudio.plugins.slot.template",
+    tool: "devStudio.plugins.slot.tool",
+    skill: "devStudio.plugins.slot.skill",
+    workflow: "devStudio.plugins.slot.workflow",
   };
-  const pair = map[slot];
-  if (pair) return isZh ? pair[0] : pair[1];
-  return slot;
+  return map[slot] ?? null;
 }
 
 export function localizedTitle(item: ExtensionCatalogItem, locale: "zh" | "en"): string {

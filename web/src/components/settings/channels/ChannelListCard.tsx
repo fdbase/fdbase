@@ -12,7 +12,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ChannelsBridgeIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { useOpsT } from "@/lib/api-ops";
 import type { ChannelDiagnosticSnapshot } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { ChannelItem, ChannelTestResult } from "@/types";
@@ -53,7 +52,6 @@ export function ChannelListCard({
 }: ChannelListCardProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <ToneSettingsSection
@@ -119,11 +117,11 @@ export function ChannelListCard({
             const copyTarget = buildChannelCopyTarget(ch.transport, urls);
             const copyLabel =
               copyTarget?.kind === "ws"
-                ? tOps("ops.settings.channels.copyWsUrl")
-                : tOps("ops.settings.channels.copyWebhookUrl");
+                ? t("ops.settings.channels.copyWsUrl")
+                : t("ops.settings.channels.copyWebhookUrl");
             const metaParts = buildChannelMetaParts(ch, {
-              credMasked: (mask) => tOps("ops.settings.channels.credMasked", { mask }),
-              secretMasked: (mask) => tOps("ops.settings.channels.secretMasked", { mask }),
+              credMasked: (mask) => t("ops.settings.channels.credMasked", { mask }),
+              secretMasked: (mask) => t("ops.settings.channels.secretMasked", { mask }),
             });
             return (
               <ToneAnimatedItem
@@ -149,8 +147,8 @@ export function ChannelListCard({
                       {ch.transport === "reverse_ws" && ch.enabled && (
                         <ToneBadge tone={ch.connected ? "success" : "neutral"}>
                           {ch.connected
-                            ? tOps("ops.settings.channels.connectedBadge")
-                            : tOps("ops.settings.channels.waitingBadge")}
+                            ? t("ops.settings.channels.connectedBadge")
+                            : t("ops.settings.channels.waitingBadge")}
                         </ToneBadge>
                       )}
                       {ch.risk_level === "unofficial_bridge" && (
@@ -177,8 +175,8 @@ export function ChannelListCard({
                         absoluteStrokeWidth
                       />
                       {testingId === ch.id
-                        ? tOps("ops.settings.channels.testing")
-                        : tOps("ops.settings.channels.testBtn")}
+                        ? t("ops.settings.channels.testing")
+                        : t("ops.settings.channels.testBtn")}
                     </ToneButton>
                     <ToneSwitch
                       tone="primary"
@@ -186,8 +184,8 @@ export function ChannelListCard({
                       disabled={togglingId === ch.id}
                       aria-label={
                         ch.enabled
-                          ? tOps("ops.settings.ops.disableBtn")
-                          : tOps("ops.settings.ops.enableBtn")
+                          ? t("ops.settings.ops.disableBtn")
+                          : t("ops.settings.ops.enableBtn")
                       }
                       onCheckedChange={() => onToggleChannel(ch)}
                       locale={toneLocale}
@@ -195,7 +193,7 @@ export function ChannelListCard({
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`${tOps("ops.settings.channels.editBtn")} ${ch.name || ch.slug}`}
+                      aria-label={`${t("ops.settings.channels.editBtn")} ${ch.name || ch.slug}`}
                       className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                       onClick={() => onEditChannel(ch)}
                     >
@@ -247,10 +245,10 @@ export function ChannelListCard({
                     <div className="space-y-1.5">
                       <div>
                         {testRes.ok
-                          ? tOps("ops.settings.channels.testOk", {
+                          ? t("ops.settings.channels.testOk", {
                               detail: testRes.detail || testRes.status,
                             })
-                          : tOps("ops.settings.channels.testFail", {
+                          : t("ops.settings.channels.testFail", {
                               detail: testRes.detail || testRes.status,
                             })}
                         {typeof testRes.latency_ms === "number" && (

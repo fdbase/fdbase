@@ -2,7 +2,6 @@ import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog, ToneDialogAction } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { ToneInput } from "@/components/ui/input";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 
 export interface RoutingDialogsProps {
@@ -33,7 +32,6 @@ export function RoutingDialogs({
   onConfirmDeleteAlias,
 }: RoutingDialogsProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <>
@@ -88,7 +86,7 @@ export function RoutingDialogs({
         title={t("fabric.routing.deleteAlias")}
         message={
           pendingDeleteAlias
-            ? tOps("ops.settings.aliases.deleteConfirm", {
+            ? t("ops.settings.aliases.deleteConfirm", {
                 label: slotLabel(pendingDeleteAlias),
                 alias: pendingDeleteAlias,
               })

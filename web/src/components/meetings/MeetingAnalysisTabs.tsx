@@ -35,7 +35,6 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { ToneToggle } from "@/components/ui/toggle";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
@@ -130,7 +129,6 @@ export function MeetingAnalysisTabs({
   toneLocale,
 }: MeetingAnalysisTabsProps) {
   const { t } = useI18n();
-  const td = useDataT();
   const [activeTab, setActiveTab] = useState<MeetingAnalysisTabKey>("summary");
 
   // New action item inline form
@@ -157,25 +155,25 @@ export function MeetingAnalysisTabs({
   const templateOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const presets: ToneSelectOption[] = MEETING_PRESET_TEMPLATES.map((tpl) => ({
       value: `preset:${tpl.key}`,
-      label: td(tpl.labelKey),
+      label: t(tpl.labelKey),
     }));
     const customRules = rules
       .filter((r) => r.kind === "template" && r.enabled !== false)
       .map((r) => ({
         value: `rule:${r.id}`,
         label: r.name,
-        description: td("meetings.ext.customTemplatesGroup"),
+        description: t("meetings.ext.customTemplatesGroup"),
       }));
     return [...presets, ...customRules];
-  }, [rules, td]);
+  }, [rules, t]);
 
   const priorityOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "high", label: td("meetings.ext.actionPriority.high") },
-      { value: "medium", label: td("meetings.ext.actionPriority.medium") },
-      { value: "low", label: td("meetings.ext.actionPriority.low") },
+      { value: "high", label: t("meetings.ext.actionPriority.high") },
+      { value: "medium", label: t("meetings.ext.actionPriority.medium") },
+      { value: "low", label: t("meetings.ext.actionPriority.low") },
     ],
-    [td],
+    [t],
   );
 
   const actionItems = meeting.action_items ?? [];
@@ -199,7 +197,7 @@ export function MeetingAnalysisTabs({
         id: `anchor-${ts}-${idx}`,
         index: idx + 1,
         title: ts,
-        domain: td("meetings.ext.tab.summary"),
+        domain: t("meetings.ext.tab.summary"),
         excerpt: `${meeting.title} · ${ts}`,
       });
     });
@@ -210,13 +208,13 @@ export function MeetingAnalysisTabs({
           id: `chapter-${ch.id}`,
           index: idx + 1,
           title: `${ts} · ${ch.title}`,
-          domain: td("meetings.ext.chaptersTitle"),
+          domain: t("meetings.ext.chaptersTitle"),
           excerpt: ch.summary || ch.title,
         });
       });
     }
     return out;
-  }, [chapters, meeting.title, parsedEnhanced.anchors, td]);
+  }, [chapters, meeting.title, parsedEnhanced.anchors, t]);
 
   function handleSelectAnchorCitation(src: ToneCitationSource) {
     if (src.id.startsWith("chapter-")) {
@@ -235,25 +233,25 @@ export function MeetingAnalysisTabs({
     () => [
       {
         value: "summary",
-        label: td("meetings.ext.tab.summary"),
+        label: t("meetings.ext.tab.summary"),
       },
       {
         value: "actions",
-        label: td("meetings.ext.tab.actions"),
+        label: t("meetings.ext.tab.actions"),
         badge: actionItems.length > 0 ? actionItems.length : undefined,
       },
       {
         value: "keywords",
-        label: td("meetings.ext.tab.keywords"),
+        label: t("meetings.ext.tab.keywords"),
         badge: keywords.length > 0 ? keywords.length : undefined,
       },
       {
         value: "attachments",
-        label: td("meetings.ext.tab.attachments"),
+        label: t("meetings.ext.tab.attachments"),
         badge: attachments.length > 0 ? attachments.length : undefined,
       },
     ],
-    [actionItems.length, attachments.length, keywords.length, td],
+    [actionItems.length, attachments.length, keywords.length, t],
   );
 
   async function handleSubmitNewAction() {
@@ -305,13 +303,13 @@ export function MeetingAnalysisTabs({
   function getAttachmentStatusLabel(status: string): string {
     switch (status) {
       case "ready":
-        return td("meetings.ext.attachmentStatus.ready");
+        return t("meetings.ext.attachmentStatus.ready");
       case "pending":
-        return td("meetings.ext.attachmentStatus.pending");
+        return t("meetings.ext.attachmentStatus.pending");
       case "fallback":
-        return td("meetings.ext.attachmentStatus.fallback");
+        return t("meetings.ext.attachmentStatus.fallback");
       case "failed":
-        return td("meetings.ext.attachmentStatus.failed");
+        return t("meetings.ext.attachmentStatus.failed");
       default:
         return status;
     }
@@ -355,7 +353,7 @@ export function MeetingAnalysisTabs({
       onChange={handleTabChange}
       size="sm"
       locale={toneLocale}
-      ariaLabel={td("meetings.ext.mobileWorkspaceTab.analysis")}
+      ariaLabel={t("meetings.ext.mobileWorkspaceTab.analysis")}
       rootClassName="flex min-h-0 min-w-0 max-w-full flex-1 flex-col gap-0"
       className="w-full max-w-full border-b border-[var(--tone-border)] px-3 py-2 [&_[role=tab]]:px-2.5"
     >
@@ -389,7 +387,7 @@ export function MeetingAnalysisTabs({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {enhancing ? t("meetings.enhancing") : td("meetings.ext.regenerateBtn")}
+                  {enhancing ? t("meetings.enhancing") : t("meetings.ext.regenerateBtn")}
                 </ToneButton>
                 {hasRecipes && (
                   <ToneButton variant="ghost" size="sm" onClick={onOpenRecipe}>
@@ -399,7 +397,7 @@ export function MeetingAnalysisTabs({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("meetings.ext.runRecipe")}
+                    {t("meetings.ext.runRecipe")}
                   </ToneButton>
                 )}
               </div>
@@ -409,7 +407,7 @@ export function MeetingAnalysisTabs({
                   size="sm"
                   checked={includeAttachments}
                   onCheckedChange={onIncludeAttachmentsChange}
-                  label={td("meetings.ext.includeAttachments")}
+                  label={t("meetings.ext.includeAttachments")}
                 />
               )}
             </div>
@@ -424,7 +422,7 @@ export function MeetingAnalysisTabs({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("meetings.ext.chaptersTitle")}
+                  {t("meetings.ext.chaptersTitle")}
                 </h3>
                 {chapters.length > 0 && (
                   <ToneBadge tone="neutral" className="tone-tabular">
@@ -435,7 +433,7 @@ export function MeetingAnalysisTabs({
 
               {chapters.length === 0 ? (
                 <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                  {td("meetings.ext.noChapters")}
+                  {t("meetings.ext.noChapters")}
                 </p>
               ) : (
                 <div className="space-y-1.5 border-l border-[var(--tone-border)] pl-3">
@@ -496,7 +494,7 @@ export function MeetingAnalysisTabs({
 
               {!parsedEnhanced.cleanMd ? (
                 <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                  {td("meetings.ext.aiEnhancedEmptyAligned")}
+                  {t("meetings.ext.aiEnhancedEmptyAligned")}
                 </p>
               ) : (
                 <div className="min-w-0 max-w-full space-y-3 text-[var(--tone-ink-secondary)]">
@@ -594,7 +592,7 @@ export function MeetingAnalysisTabs({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("meetings.ext.addActionBtn")}
+                {t("meetings.ext.addActionBtn")}
               </ToneButton>
             </div>
 
@@ -611,23 +609,23 @@ export function MeetingAnalysisTabs({
                       void handleSubmitNewAction();
                     }
                   }}
-                  placeholder={td("meetings.ext.actionTitlePlaceholder")}
-                  aria-label={td("meetings.ext.actionTitlePlaceholder")}
+                  placeholder={t("meetings.ext.actionTitlePlaceholder")}
+                  aria-label={t("meetings.ext.actionTitlePlaceholder")}
                 />
                 <div className="grid gap-2 sm:grid-cols-3">
                   <ToneInput
                     size="sm"
                     value={newActionOwner}
                     onChange={(e) => setNewActionOwner(e.target.value)}
-                    placeholder={td("meetings.ext.actionOwnerPlaceholder")}
-                    aria-label={td("meetings.ext.actionOwnerPlaceholder")}
+                    placeholder={t("meetings.ext.actionOwnerPlaceholder")}
+                    aria-label={t("meetings.ext.actionOwnerPlaceholder")}
                   />
                   <ToneInput
                     size="sm"
                     value={newActionDue}
                     onChange={(e) => setNewActionDue(e.target.value)}
-                    placeholder={td("meetings.ext.actionDuePlaceholder")}
-                    aria-label={td("meetings.ext.actionDuePlaceholder")}
+                    placeholder={t("meetings.ext.actionDuePlaceholder")}
+                    aria-label={t("meetings.ext.actionDuePlaceholder")}
                   />
                   <ToneSelect
                     size="sm"
@@ -658,7 +656,7 @@ export function MeetingAnalysisTabs({
               <ToneEmptyState
                 compact
                 illustration="empty"
-                title={td("meetings.ext.noActionItems")}
+                title={t("meetings.ext.noActionItems")}
               />
             ) : (
               <ToneAnimatedList className="divide-y divide-[var(--tone-border-subtle)]">
@@ -692,20 +690,20 @@ export function MeetingAnalysisTabs({
                               setEditingActionId(null);
                             }
                           }}
-                          aria-label={td("meetings.ext.actionTitlePlaceholder")}
+                          aria-label={t("meetings.ext.actionTitlePlaceholder")}
                         />
                         <div className="grid gap-2 sm:grid-cols-3">
                           <ToneInput
                             size="sm"
                             value={editOwner}
                             onChange={(e) => setEditOwner(e.target.value)}
-                            placeholder={td("meetings.ext.actionOwnerPlaceholder")}
+                            placeholder={t("meetings.ext.actionOwnerPlaceholder")}
                           />
                           <ToneInput
                             size="sm"
                             value={editDue}
                             onChange={(e) => setEditDue(e.target.value)}
-                            placeholder={td("meetings.ext.actionDuePlaceholder")}
+                            placeholder={t("meetings.ext.actionDuePlaceholder")}
                           />
                           <ToneSelect
                             size="sm"
@@ -769,11 +767,11 @@ export function MeetingAnalysisTabs({
                             )}
                             {item.priority === "high" && (
                               <ToneBadge tone="warning">
-                                {td("meetings.ext.actionPriority.high")}
+                                {t("meetings.ext.actionPriority.high")}
                               </ToneBadge>
                             )}
                             {item.pushed_targets && item.pushed_targets.length > 0 && (
-                              <ToneBadge tone="success">{td("meetings.ext.pushedBadge")}</ToneBadge>
+                              <ToneBadge tone="success">{t("meetings.ext.pushedBadge")}</ToneBadge>
                             )}
                             {tsMs !== null && tsLabel && (
                               <ToneButton
@@ -802,7 +800,7 @@ export function MeetingAnalysisTabs({
                               variant="ghost"
                               size="xs"
                               onClick={() => startEditAction(item)}
-                              aria-label={td("meetings.ext.editAction")}
+                              aria-label={t("meetings.ext.editAction")}
                             >
                               <PenLine
                                 aria-hidden="true"
@@ -822,7 +820,7 @@ export function MeetingAnalysisTabs({
                                 strokeWidth={TONE_ICON_STROKE}
                                 absoluteStrokeWidth
                               />
-                              {td("meetings.ext.pushActionBtn")}
+                              {t("meetings.ext.pushActionBtn")}
                             </ToneButton>
                           </>
                         )}
@@ -832,7 +830,7 @@ export function MeetingAnalysisTabs({
                             size="xs"
                             onClick={() => {
                               const meetingUri = `fdb://${encodeURIComponent(spaceSlug)}/meetings/meeting/${encodeURIComponent(meeting.id)}`;
-                              const prompt = td("meetings.ext.followUpPrompt", {
+                              const prompt = t("meetings.ext.followUpPrompt", {
                                 title: titleText,
                                 meeting: meeting.title,
                                 uri: meetingUri,
@@ -841,7 +839,7 @@ export function MeetingAnalysisTabs({
                                 `fdb://${encodeURIComponent(spaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
                               );
                             }}
-                            aria-label={td("meetings.ext.sendToHub")}
+                            aria-label={t("meetings.ext.sendToHub")}
                           >
                             <MessageSquarePlus
                               aria-hidden="true"
@@ -849,7 +847,7 @@ export function MeetingAnalysisTabs({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {td("meetings.ext.sendToHub")}
+                            {t("meetings.ext.sendToHub")}
                           </ToneButton>
                         )}
                         {item.id && (
@@ -857,7 +855,7 @@ export function MeetingAnalysisTabs({
                             variant="ghost"
                             size="xs"
                             onClick={() => void onDeleteAction(item.id!)}
-                            aria-label={td("meetings.ext.deleteAction")}
+                            aria-label={t("meetings.ext.deleteAction")}
                           >
                             <Trash2
                               aria-hidden="true"
@@ -884,15 +882,15 @@ export function MeetingAnalysisTabs({
           <div className="space-y-3">
             <div className="space-y-1">
               <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                {td("meetings.ext.keywordsTitle")}
+                {t("meetings.ext.keywordsTitle")}
               </h3>
               <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                {td("meetings.ext.keywordsHint")}
+                {t("meetings.ext.keywordsHint")}
               </p>
             </div>
 
             {keywords.length === 0 ? (
-              <ToneEmptyState compact illustration="empty" title={td("meetings.ext.noKeywords")} />
+              <ToneEmptyState compact illustration="empty" title={t("meetings.ext.noKeywords")} />
             ) : (
               <div className="flex flex-wrap gap-2">
                 {keywords.map((kw) => {
@@ -933,13 +931,13 @@ export function MeetingAnalysisTabs({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                {td("meetings.ext.attachmentsTitle")}
+                {t("meetings.ext.attachmentsTitle")}
               </h3>
               <ToneCheckbox
                 size="sm"
                 checked={importSubAsTranscript}
                 onCheckedChange={setImportSubAsTranscript}
-                label={td("meetings.ext.attachmentImportAsTranscript")}
+                label={t("meetings.ext.attachmentImportAsTranscript")}
               />
             </div>
 
@@ -949,7 +947,7 @@ export function MeetingAnalysisTabs({
               accept=".pdf,.docx,.pptx,.md,.txt,.srt,.vtt,.csv"
               disabled={uploadingAttachment}
               locale={toneLocale}
-              hint={td("meetings.ext.attachmentsHint")}
+              hint={t("meetings.ext.attachmentsHint")}
               onFilesSelected={(files) => {
                 const file = files[0];
                 if (!file) return;
@@ -972,7 +970,7 @@ export function MeetingAnalysisTabs({
               <ToneEmptyState
                 compact
                 illustration="inbox"
-                title={td("meetings.ext.noAttachments")}
+                title={t("meetings.ext.noAttachments")}
               />
             ) : (
               <div className="space-y-2">
@@ -998,7 +996,7 @@ export function MeetingAnalysisTabs({
                                   <>
                                     <span aria-hidden="true">·</span>
                                     <span>
-                                      {td("meetings.ext.attachmentPreviewChars", {
+                                      {t("meetings.ext.attachmentPreviewChars", {
                                         count: att.char_count,
                                       })}
                                     </span>
@@ -1069,7 +1067,7 @@ export function MeetingAnalysisTabs({
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("meetings.ext.reanalyzeWithFiles")}
+                    {t("meetings.ext.reanalyzeWithFiles")}
                   </ToneButton>
                 </div>
               </div>

@@ -12,7 +12,6 @@ import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-drop
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import { apiWorkflowsStudio, type SQPKGInspectResult } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -73,7 +72,6 @@ export function SqpkgTab({
   onWorkspaceChanged,
 }: SqpkgTabProps) {
   const { toneLocale, t } = useI18n();
-  const tData = useDataT();
   const [installingKit, setInstallingKit] = useState<string | null>(null);
   const [lastImportFile, setLastImportFile] = useState<File | null>(null);
   const [exportingSqpkg, setExportingSqpkg] = useState(false);
@@ -158,7 +156,7 @@ export function SqpkgTab({
     try {
       await api.installSampleKit(selectedSpaceSlug, pack.kitSlug);
       toneToast.success(
-        tData("ext.center.packInstalledToast", {
+        t("ext.center.packInstalledToast", {
           name: toneLocale === "zh" ? pack.titleZh : pack.titleEn,
           space: selectedSpaceSlug,
         }),
@@ -283,10 +281,10 @@ export function SqpkgTab({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {tData("ext.center.officialPacksTitle")}
+            {t("ext.center.officialPacksTitle")}
           </div>
           <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {tData("ext.center.officialPacksDesc")}
+            {t("ext.center.officialPacksDesc")}
           </p>
         </div>
 
@@ -327,8 +325,8 @@ export function SqpkgTab({
                       onClick={() => void handleInstallStarterPack(pack)}
                     >
                       {isInstalling
-                        ? tData("ext.center.installingPack")
-                        : tData("ext.center.installPackBtn")}
+                        ? t("ext.center.installingPack")
+                        : t("ext.center.installPackBtn")}
                     </ToneButton>
                   </div>
                 </ToneCardContent>

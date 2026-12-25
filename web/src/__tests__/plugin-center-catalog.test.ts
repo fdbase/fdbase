@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   formatArtifactTargets,
-  humanizeSlot,
-  humanizeTier,
+  humanizeSlotKey,
+  humanizeTierKey,
   localizedDesc,
   localizedTitle,
   matchesCatalogSearch,
@@ -15,6 +15,8 @@ import {
   resolveCatalogStatusKind,
   resolvePluginLogoKey,
 } from "../components/dev-studio/plugin-center-utils.ts";
+import { en } from "../lib/locales/en.ts";
+import { zhCN } from "../lib/locales/zh-CN.ts";
 import type { ExtensionCatalogItem } from "../types/extensions.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -326,10 +328,10 @@ describe("PluginCenterTab official registry catalog rendering helpers", () => {
     // Templates & themes format universal artifacts and tier/slot labels cleanly
     const trade = packs.find((p) => p.slug === "ontology-trade-starter")!;
     assert.deepEqual(formatArtifactTargets(trade), ["fdbpkg (universal)"]);
-    assert.equal(humanizeTier("tier1", true), "声明式套件");
-    assert.equal(humanizeTier("tier2", false), "Sidecar Plugin");
-    assert.equal(humanizeSlot("connector", true), "知识连接器");
-    assert.equal(humanizeSlot("theme", false), "Theme");
+    assert.equal(zhCN[humanizeTierKey("tier1")!], "声明式套件");
+    assert.equal(en[humanizeTierKey("tier2")!], "Sidecar Plugin");
+    assert.equal(zhCN[humanizeSlotKey("connector")!], "知识连接器");
+    assert.equal(en[humanizeSlotKey("theme")!], "Theme");
 
     const slate = themes.find((t) => t.slug === "enterprise-slate")!;
     assert.equal(resolveCatalogStatusKind(slate).kind, "theme");

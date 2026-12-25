@@ -7,7 +7,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { TableField, TableSummary } from "@/types";
 import { isRelationField, isSelectField } from "./table-format";
@@ -54,7 +53,6 @@ export function TableFieldTypeConfigSection({
   onToggleFieldIndex,
 }: TableFieldTypeConfigSectionProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const {
     type,
     currency,
@@ -322,7 +320,7 @@ export function TableFieldTypeConfigSection({
               checked={Boolean(editingField.indexed)}
               disabled={submitting}
               onCheckedChange={(v) => void onToggleFieldIndex(editingField.id, v)}
-              label={td("tables.ext.fieldIndexed")}
+              label={t("tables.ext.fieldIndexed")}
             />
           )}
         </div>

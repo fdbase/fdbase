@@ -31,14 +31,13 @@ import {
   FALLBACK_API_TOKEN_SCOPES,
 } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
-import { useI18n } from "@/lib/i18n";
+import { pickLocalized, useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 
 import { CodeSnippetPanel } from "./CodeSnippetPanel";
 
 export function ApiKeysTab() {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
   const [scopes, setScopes] = useState<ApiTokenScopeItem[]>(FALLBACK_API_TOKEN_SCOPES);
@@ -114,7 +113,7 @@ export function ApiKeysTab() {
       setRevealedToken({ name: res.token.name, value: res.plaintext_token });
       setCreateOpen(false);
       setName("");
-      toneToast.success(isZh ? "API Key 已签发，请立即复制保存" : "API Key created. Copy it now.");
+      toneToast.success(t("devStudio.apiKeys.apiKeyCreatedCopyIt"));
       await loadData();
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
@@ -128,9 +127,7 @@ export function ApiKeysTab() {
     try {
       const res = await apiWorkflowsStudio.rotateApiToken(tok.id);
       setRevealedToken({ name: res.token.name, value: res.plaintext_token });
-      toneToast.success(
-        isZh ? "密钥已平滑轮换，旧密钥已失效" : "API Key rotated; old secret revoked",
-      );
+      toneToast.success(t("devStudio.apiKeys.apiKeyRotatedOldSecret"));
       await loadData();
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
@@ -143,7 +140,7 @@ export function ApiKeysTab() {
     if (!revokeTarget) return;
     try {
       await apiWorkflowsStudio.revokeApiToken(revokeTarget.id);
-      toneToast.success(isZh ? "API Key 已吊销" : "API Key revoked");
+      toneToast.success(t("devStudio.apiKeys.apiKeyRevoked"));
       setRevokeTarget(null);
       await loadData();
     } catch (err) {
@@ -158,12 +155,12 @@ export function ApiKeysTab() {
       {loadError && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "加载 API Keys 失败" : "Failed to load API Keys"}
+          title={t("devStudio.apiKeys.failedToLoadApiKeys")}
           dismissible
           onDismiss={() => setLoadError(null)}
           action={
             <ToneButton size="xs" variant="secondary" onClick={loadData}>
-              {isZh ? "重试" : "Retry"}
+              {t("devStudio.apiKeys.retry")}
             </ToneButton>
           }
         >
@@ -173,11 +170,7 @@ export function ApiKeysTab() {
       {revealedToken && (
         <ToneAlert
           tone="warning"
-          title={
-            isZh
-              ? `新签发密钥「${revealedToken.name}」（仅此一次明文展示，关闭后不可找回）`
-              : `New API Key "${revealedToken.name}" (Shown Once Only)`
-          }
+          title={t("devStudio.apiKeys.newApiKeyShownOnce", { name: revealedToken.name })}
         >
           <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
             <code className="max-w-full break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--tone-ink)]">
@@ -185,7 +178,7 @@ export function ApiKeysTab() {
             </code>
             <ToneCopyButton value={revealedToken.value} />
             <ToneButton size="sm" variant="ghost" onClick={() => setRevealedToken(null)}>
-              {isZh ? "我已保存" : "Dismiss"}
+              {t("devStudio.apiKeys.dismiss")}
             </ToneButton>
           </div>
         </ToneAlert>
@@ -199,12 +192,10 @@ export function ApiKeysTab() {
                 className="h-4 w-4 shrink-0 text-[var(--tone-accent)]"
                 strokeWidth={TONE_ICON_STROKE}
               />
-              {isZh ? "API Keys 与个人访问令牌 (PAT)" : "API Keys & Personal Access Tokens"}
+              {t("devStudio.apiKeys.apiKeysPersonalAccessTokens")}
             </ToneCardTitle>
             <p className="mt-0.5 text-sm text-[var(--tone-ink-muted)]">
-              {isZh
-                ? "采用最小权限域（Scopes）与 SHA-256 摘要落盘，可用于 REST API、入站 Webhook 与外部 MCP 客户端鉴权。"
-                : "Least-privilege scoped tokens stored as SHA-256 hashes for REST API, inbound webhooks, and MCP clients."}
+              {t("devStudio.apiKeys.leastPrivilegeScopedTokensStored")}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -214,7 +205,7 @@ export function ApiKeysTab() {
               className="tone-touch-target"
               loading={loading}
               onClick={loadData}
-              aria-label={isZh ? "刷新" : "Refresh"}
+              aria-label={t("devStudio.apiKeys.refresh")}
             >
               <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
             </ToneButton>
@@ -224,7 +215,7 @@ export function ApiKeysTab() {
               onClick={() => setCreateOpen(true)}
             >
               <Plus className="mr-1.5 h-3.5 w-3.5" />
-              {isZh ? "新建 API Key" : "New API Key"}
+              {t("devStudio.apiKeys.newApiKey")}
             </ToneButton>
           </div>
         </ToneCardHeader>
@@ -238,16 +229,12 @@ export function ApiKeysTab() {
           ) : tokens.length === 0 ? (
             <ToneEmptyState
               icon={<ShieldCheck className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} />}
-              title={isZh ? "尚未签发 API Key" : "No API Keys yet"}
-              description={
-                isZh
-                  ? "创建带精细权限域的 PAT 令牌，即可接入脚本、CI/CD 流水线或外部 MCP 客户端。"
-                  : "Mint a scoped PAT token to integrate scripts, automation, or external MCP clients."
-              }
+              title={t("devStudio.apiKeys.noApiKeysYet")}
+              description={t("devStudio.apiKeys.mintAScopedPatToken")}
               action={
                 <ToneButton size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
                   <Plus className="mr-1.5 h-3.5 w-3.5" />
-                  {isZh ? "立即创建" : "Create API Key"}
+                  {t("devStudio.apiKeys.createApiKey")}
                 </ToneButton>
               }
             />
@@ -256,12 +243,12 @@ export function ApiKeysTab() {
               <ToneTable className="min-w-[640px]">
                 <ToneTableHeader>
                   <ToneTableRow>
-                    <ToneTableHead>{isZh ? "名称 / 前缀" : "Name / Prefix"}</ToneTableHead>
-                    <ToneTableHead>{isZh ? "权限域 (Scopes)" : "Scopes"}</ToneTableHead>
-                    <ToneTableHead>{isZh ? "状态 / 过期时间" : "Status / Expiry"}</ToneTableHead>
-                    <ToneTableHead>{isZh ? "最近使用" : "Last Used"}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.apiKeys.namePrefix")}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.apiKeys.scopes")}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.apiKeys.statusExpiry")}</ToneTableHead>
+                    <ToneTableHead>{t("devStudio.apiKeys.lastUsed")}</ToneTableHead>
                     <ToneTableHead className="text-right">
-                      {isZh ? "操作" : "Actions"}
+                      {t("devStudio.apiKeys.actions")}
                     </ToneTableHead>
                   </ToneTableRow>
                 </ToneTableHeader>
@@ -294,18 +281,18 @@ export function ApiKeysTab() {
                         </ToneTableCell>
                         <ToneTableCell className="text-xs tone-tabular">
                           {isRevoked ? (
-                            <ToneBadge tone="destructive">{isZh ? "已吊销" : "Revoked"}</ToneBadge>
+                            <ToneBadge tone="destructive">
+                              {t("devStudio.apiKeys.revoked")}
+                            </ToneBadge>
                           ) : isExpired ? (
-                            <ToneBadge tone="warning">{isZh ? "已过期" : "Expired"}</ToneBadge>
+                            <ToneBadge tone="warning">{t("devStudio.apiKeys.expired")}</ToneBadge>
                           ) : (
                             <div className="space-y-0.5">
-                              <ToneBadge tone="success">{isZh ? "有效" : "Active"}</ToneBadge>
+                              <ToneBadge tone="success">{t("devStudio.apiKeys.active")}</ToneBadge>
                               <div className="text-xs text-[var(--tone-ink-muted)]">
                                 {tok.expires_at
                                   ? new Date(tok.expires_at).toLocaleDateString()
-                                  : isZh
-                                    ? "永不过期"
-                                    : "Never expires"}
+                                  : t("devStudio.apiKeys.neverExpires")}
                               </div>
                             </div>
                           )}
@@ -313,9 +300,7 @@ export function ApiKeysTab() {
                         <ToneTableCell className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                           {tok.last_used_at
                             ? new Date(tok.last_used_at).toLocaleString()
-                            : isZh
-                              ? "尚未使用"
-                              : "Never"}
+                            : t("devStudio.apiKeys.never")}
                         </ToneTableCell>
                         <ToneTableCell className="whitespace-nowrap text-right">
                           {!isRevoked && (
@@ -329,14 +314,14 @@ export function ApiKeysTab() {
                                 <RotateCw
                                   className={`mr-1 h-3 w-3 ${rotatingId === tok.id ? "animate-spin" : ""}`}
                                 />
-                                {isZh ? "轮换" : "Rotate"}
+                                {t("devStudio.apiKeys.rotate")}
                               </ToneButton>
                               <ToneButton
                                 size="icon-sm"
                                 variant="ghost"
                                 className="tone-touch-target"
                                 onClick={() => setRevokeTarget(tok)}
-                                aria-label={isZh ? "吊销" : "Revoke"}
+                                aria-label={t("devStudio.apiKeys.revoke")}
                               >
                                 <Trash2
                                   className="h-3.5 w-3.5 text-[var(--tone-danger)]"
@@ -365,7 +350,7 @@ export function ApiKeysTab() {
             ? `${activeTokens[0].token_prefix}***`
             : "fdb_your_personal_access_token"
         }
-        title={isZh ? "快速接入：API & MCP 多语言代码片段" : "Quickstart: API & MCP Code Snippets"}
+        title={t("devStudio.apiKeys.quickstartApiMcpCodeSnippets")}
       />
 
       {/* Create API Key Dialog */}
@@ -374,16 +359,12 @@ export function ApiKeysTab() {
         onClose={() => setCreateOpen(false)}
         maxWidth="lg"
         locale={toneLocale}
-        title={isZh ? "新建精细权限 API Key" : "Create Scoped API Key"}
-        description={
-          isZh
-            ? "按需勾选最小权限域；签发后的明文密钥仅展示一次。"
-            : "Select only the scopes needed; the plaintext token is displayed only once."
-        }
+        title={t("devStudio.apiKeys.createScopedApiKey")}
+        description={t("devStudio.apiKeys.selectOnlyTheScopesNeeded")}
         footer={
           <>
             <ToneButton variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
-              {isZh ? "取消" : "Cancel"}
+              {t("devStudio.apiKeys.cancel")}
             </ToneButton>
             <ToneButton
               variant="primary"
@@ -391,7 +372,7 @@ export function ApiKeysTab() {
               onClick={handleCreate}
               disabled={creating || !name.trim() || selectedScopes.length === 0}
             >
-              {creating ? (isZh ? "签发中..." : "Creating...") : isZh ? "签发 API Key" : "Mint Key"}
+              {creating ? t("devStudio.apiKeys.creating") : t("devStudio.apiKeys.mintKey")}
             </ToneButton>
           </>
         }
@@ -399,7 +380,7 @@ export function ApiKeysTab() {
         <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "密钥名称" : "Key Name"}</ToneLabel>
+              <ToneLabel>{t("devStudio.apiKeys.keyName")}</ToneLabel>
               <ToneInput
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -410,22 +391,20 @@ export function ApiKeysTab() {
                     void handleCreate();
                   }
                 }}
-                placeholder={
-                  isZh ? "例如：CI 自动同步脚本 / MCP 客户端" : "e.g. CI Pipeline / MCP Client"
-                }
+                placeholder={t("devStudio.apiKeys.eGCiPipelineMcp")}
               />
             </div>
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "有效期" : "Expiration"}</ToneLabel>
+              <ToneLabel>{t("devStudio.apiKeys.expiration")}</ToneLabel>
               <ToneSelect
                 value={expiresDays}
                 onValueChange={setExpiresDays}
                 options={[
-                  { value: "7", label: isZh ? "7 天" : "7 days" },
-                  { value: "30", label: isZh ? "30 天" : "30 days" },
-                  { value: "90", label: isZh ? "90 天（推荐）" : "90 days (Recommended)" },
-                  { value: "365", label: isZh ? "1 年" : "1 year" },
-                  { value: "0", label: isZh ? "永不过期" : "Never expires" },
+                  { value: "7", label: t("devStudio.apiKeys.7Days") },
+                  { value: "30", label: t("devStudio.apiKeys.30Days") },
+                  { value: "90", label: t("devStudio.apiKeys.90DaysRecommended") },
+                  { value: "365", label: t("devStudio.apiKeys.1Year") },
+                  { value: "0", label: t("devStudio.apiKeys.neverExpires") },
                 ]}
               />
             </div>
@@ -433,9 +412,9 @@ export function ApiKeysTab() {
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <ToneLabel>{isZh ? "精细权限域 (Scopes)" : "Permission Scopes"}</ToneLabel>
+              <ToneLabel>{t("devStudio.apiKeys.permissionScopes")}</ToneLabel>
               <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
-                {selectedScopes.length} {isZh ? "项已选" : "selected"}
+                {selectedScopes.length} {t("devStudio.apiKeys.selected")}
               </span>
             </div>
             <div className="max-h-64 space-y-3 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-3">
@@ -470,9 +449,11 @@ export function ApiKeysTab() {
                               )}
                             </div>
                             <p className="mt-0.5 break-words text-sm text-[var(--tone-ink-muted)]">
-                              {isZh
-                                ? sc.description_zh || sc.label_zh || sc.description || ""
-                                : sc.description_en || sc.label_en || sc.description || ""}
+                              {pickLocalized(
+                                toneLocale,
+                                sc.description_zh || sc.label_zh || sc.description || "",
+                                sc.description_en || sc.label_en || sc.description || "",
+                              )}
                             </p>
                           </div>
                         </label>
@@ -489,15 +470,13 @@ export function ApiKeysTab() {
       <ToneConfirmDialog
         open={Boolean(revokeTarget)}
         onClose={() => setRevokeTarget(null)}
-        title={isZh ? "吊销此 API Key？" : "Revoke API Key?"}
+        title={t("devStudio.apiKeys.revokeApiKey")}
         message={
           revokeTarget
-            ? isZh
-              ? `吊销「${revokeTarget.name}」后，使用该令牌的所有 API 与 MCP 客户端调用将立即返回 401。`
-              : `All requests using "${revokeTarget.name}" will immediately fail with 401.`
+            ? t("devStudio.apiKeys.allRequestsUsingWillImmediately", { name: revokeTarget.name })
             : ""
         }
-        confirmLabel={isZh ? "确认吊销" : "Revoke Key"}
+        confirmLabel={t("devStudio.apiKeys.revokeKey")}
         destructive
         locale={toneLocale}
         onConfirm={handleRevoke}

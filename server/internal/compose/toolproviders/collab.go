@@ -8,7 +8,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // CollabProvider exposes native collaboration knowledge tools (`collab_list_comments`,
@@ -38,11 +38,11 @@ func (p *CollabProvider) Handles(toolName string) bool {
 	}
 }
 
-func (p *CollabProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *CollabProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.service() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "collab_list_comments",
 			Description: "列出当前空间中指定 fdb:// 资源或整个空间的协作评论。",
@@ -61,10 +61,10 @@ func (p *CollabProvider) ListTools(_ context.Context, _ conversations.RunRequest
 	}
 }
 
-func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CollabProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	svc := p.service()
 	if svc == nil {
-		return conversations.ToolResult{IsError: true, Content: "collab service unavailable"}, nil
+		return contracts.ToolResult{IsError: true, Content: "collab service unavailable"}, nil
 	}
 	switch inv.ToolName {
 	case "collab_list_comments":
@@ -82,28 +82,28 @@ func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 		}
 		comments, err := svc.ListComments(ctx, inv.SpaceID, strings.TrimSpace(args.TargetURI))
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if len(comments) > limit {
 			comments = comments[len(comments)-limit:]
 		}
 		if len(comments) == 0 {
-			return conversations.ToolResult{Content: "暂无匹配的协作评论。", Data: json.RawMessage(`{"items":[]}`)}, nil
+			return contracts.ToolResult{Content: "暂无匹配的协作评论。", Data: json.RawMessage(`{"items":[]}`)}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(comments))
+		citations := make([]contracts.CitationRef, 0, len(comments))
 		for i, c := range comments {
 			author := c.AuthorName
 			if author == "" {
 				author = "Member"
 			}
 			fmt.Fprintf(&sb, "%d. **%s** (`%s`): %s\n", i+1, author, c.TargetURI, ClipRunes(CollapseWhitespace(c.Body), 200))
-			citations = append(citations, conversations.CitationRef{URI: c.TargetURI, Title: author, Kind: "comment", Snippet: ClipRunes(c.Body, 140)})
+			citations = append(citations, contracts.CitationRef{URI: c.TargetURI, Title: author, Kind: "comment", Snippet: ClipRunes(c.Body, 140)})
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"items": comments}),
+			Data:      contracts.FormatJSON(map[string]any{"items": comments}),
 		}, nil
 
 	case "collab_search_comments":
@@ -114,7 +114,7 @@ func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 		_ = json.Unmarshal(inv.Arguments, &args)
 		q := strings.TrimSpace(args.Query)
 		if q == "" {
-			return conversations.ToolResult{IsError: true, Content: "query is required"}, nil
+			return contracts.ToolResult{IsError: true, Content: "query is required"}, nil
 		}
 		limit := args.Limit
 		if limit <= 0 {
@@ -125,25 +125,25 @@ func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 		}
 		comments, err := svc.SearchComments(ctx, []string{inv.SpaceID}, q, limit)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if len(comments) == 0 {
-			return conversations.ToolResult{Content: fmt.Sprintf("未找到包含「%s」的评论。", q), Data: json.RawMessage(`{"items":[]}`)}, nil
+			return contracts.ToolResult{Content: fmt.Sprintf("未找到包含「%s」的评论。", q), Data: json.RawMessage(`{"items":[]}`)}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(comments))
+		citations := make([]contracts.CitationRef, 0, len(comments))
 		for i, c := range comments {
 			author := c.AuthorName
 			if author == "" {
 				author = "Member"
 			}
 			fmt.Fprintf(&sb, "%d. **%s** (`%s`): %s\n", i+1, author, c.TargetURI, ClipRunes(CollapseWhitespace(c.Body), 200))
-			citations = append(citations, conversations.CitationRef{URI: c.TargetURI, Title: author, Kind: "comment", Snippet: ClipRunes(c.Body, 140)})
+			citations = append(citations, contracts.CitationRef{URI: c.TargetURI, Title: author, Kind: "comment", Snippet: ClipRunes(c.Body, 140)})
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"items": comments}),
+			Data:      contracts.FormatJSON(map[string]any{"items": comments}),
 		}, nil
 
 	case "collab_list_backlinks":
@@ -153,11 +153,11 @@ func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 		_ = json.Unmarshal(inv.Arguments, &args)
 		uri := strings.TrimSpace(args.TargetURI)
 		if uri == "" {
-			return conversations.ToolResult{IsError: true, Content: "target_uri is required"}, nil
+			return contracts.ToolResult{IsError: true, Content: "target_uri is required"}, nil
 		}
 		graph, err := svc.ListBacklinks(ctx, inv.SpaceID, uri)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "资源 `%s` 关联图谱（入链 %d / 出链 %d）:\n", uri, len(graph.Inbound), len(graph.Outbound))
@@ -167,13 +167,13 @@ func (p *CollabProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 		for _, out := range graph.Outbound {
 			fmt.Fprintf(&sb, "- [出链] `%s` (%s)\n", out.ToURI, out.Relation)
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
-			Citations: []conversations.CitationRef{{URI: uri, Title: uri, Kind: "backlinks"}},
-			Data:      conversations.FormatJSON(graph),
+			Citations: []contracts.CitationRef{{URI: uri, Title: uri, Kind: "backlinks"}},
+			Data:      contracts.FormatJSON(graph),
 		}, nil
 
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown collab tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown collab tool %q", inv.ToolName)}, nil
 	}
 }
