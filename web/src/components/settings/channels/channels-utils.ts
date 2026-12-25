@@ -9,15 +9,6 @@ import type {
   ExtensionConfigSchemaProperty,
 } from "../../../types.ts";
 
-export interface BuiltinPreset {
-  slug: string;
-  driver: ChannelDriver;
-  titleKey: TranslationKey;
-  descKey: TranslationKey;
-  badge: string;
-  iconKind: "message" | "mail";
-}
-
 export interface PluginSchemaField {
   key: string;
   label: string;
@@ -37,23 +28,6 @@ export interface OfficialPluginPreset {
   fields: ReadonlyArray<PluginSchemaField>;
 }
 
-export interface ChannelCredentialDraft {
-  driver: ChannelDriver;
-  appId: string;
-  appSecret: string;
-  corpId: string;
-  agentId: string;
-  wecomSecret: string;
-  emailPreset: string;
-  emailUser: string;
-  emailPass: string;
-  imapHost: string;
-  smtpHost: string;
-  oauthClientId: string;
-  oauthClientSecret: string;
-  oauthRefreshToken: string;
-}
-
 export interface ChannelUrlLocation {
   protocol: string;
   host: string;
@@ -66,35 +40,50 @@ export interface CatalogChannelEntry {
   config_schema?: ExtensionConfigSchema;
 }
 
-export const BUILTIN_PRESETS: ReadonlyArray<BuiltinPreset> = [
+// Mirrors external channel-* sidecar plugin manifests (10 official Tier C Sidecars)
+export const OFFICIAL_PLUGIN_PRESETS: ReadonlyArray<OfficialPluginPreset> = [
   {
-    slug: "feishu-main",
-    driver: "feishu_larkws",
+    id: "fdbase.channel-feishu",
+    slug: "channel-feishu",
+    provider: "feishu",
     titleKey: "settings.channels.feishu.name",
     descKey: "settings.channels.feishu.desc",
-    badge: "larkws",
-    iconKind: "message",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "channel-feishu",
+    fields: [
+      { key: "app_id", label: "App ID", placeholder: "cli_...", required: true },
+      { key: "app_secret", label: "App Secret", secret: true, required: true },
+    ],
   },
   {
-    slug: "wecom-main",
-    driver: "wecom_openws",
+    id: "fdbase.channel-wecom",
+    slug: "channel-wecom",
+    provider: "wecom",
     titleKey: "settings.channels.wecom.name",
     descKey: "settings.channels.wecom.desc",
-    badge: "openws",
-    iconKind: "message",
+    cardTierKey: "ops.settings.channels.cardTier.native",
+    badge: "channel-wecom",
+    fields: [
+      { key: "corp_id", label: "Corp ID", placeholder: "ww...", required: true },
+      { key: "agent_id", label: "Agent ID", placeholder: "1000002" },
+      { key: "secret", label: "Secret", secret: true, required: true },
+    ],
   },
   {
-    slug: "corp-email",
-    driver: "email_imap_smtp",
+    id: "fdbase.channel-email",
+    slug: "channel-email",
+    provider: "email",
     titleKey: "settings.channels.email.name",
     descKey: "settings.channels.email.desc",
-    badge: "IMAP·SMTP",
-    iconKind: "mail",
+    cardTierKey: "ops.settings.channels.cardTier.degraded",
+    badge: "channel-email",
+    fields: [
+      { key: "username", label: "Email Username", placeholder: "ops@company.com", required: true },
+      { key: "password", label: "App Password / Token", secret: true, required: true },
+      { key: "imap_host", label: "IMAP Host", placeholder: "imap.gmail.com", required: true },
+      { key: "smtp_host", label: "SMTP Host", placeholder: "smtp.gmail.com", required: true },
+    ],
   },
-];
-
-// Mirrors plugins/channel-*/fdbase-extension.json manifests (7/7 official Tier C Sidecars)
-export const OFFICIAL_PLUGIN_PRESETS: ReadonlyArray<OfficialPluginPreset> = [
   {
     id: "fdbase.channel-dingtalk",
     slug: "channel-dingtalk",
@@ -336,60 +325,17 @@ export function nextAvailableSlug(
   return existingCount === 0 ? base : `${base}-${existingCount + 1}`;
 }
 
-export function resolveEmailPresetHosts(
-  preset: string,
-): { imapHost: string; smtpHost: string } | null {
-  if (preset === "gmail") {
-    return { imapHost: "imap.gmail.com", smtpHost: "smtp.gmail.com" };
-  }
-  if (preset === "microsoft365") {
-    return { imapHost: "outlook.office365.com", smtpHost: "smtp.office365.com" };
-  }
-  return null;
-}
-
 export function resolveChannelKindForCreate(
-  driver: ChannelDriver,
+  _driver: ChannelDriver,
   riskLevel: ChannelRiskLevel,
 ): ChannelKind {
-  if (driver !== "plugin") return "official_builtin";
   return riskLevel === "unofficial_bridge" ? "external_plugin" : "official_plugin";
 }
 
 export function collectChannelCredentials(
-  draft: ChannelCredentialDraft,
   pluginStringValues?: Record<string, string>,
 ): Record<string, string> {
-  const credentials: Record<string, string> = {};
-  if (draft.driver === "feishu_larkws") {
-    if (draft.appId.trim()) credentials.app_id = draft.appId.trim();
-    if (draft.appSecret.trim()) credentials.app_secret = draft.appSecret.trim();
-  } else if (draft.driver === "wecom_openws" || draft.driver === "wecom_app") {
-    if (draft.corpId.trim()) credentials.corp_id = draft.corpId.trim();
-    if (draft.agentId.trim()) credentials.agent_id = draft.agentId.trim();
-    if (draft.wecomSecret.trim()) credentials.secret = draft.wecomSecret.trim();
-  } else if (draft.driver === "email_imap_smtp" || draft.driver === "email_oauth2") {
-    if (draft.emailPreset && draft.emailPreset !== "generic") {
-      credentials.provider_preset = draft.emailPreset;
-    }
-    if (draft.emailUser.trim()) credentials.username = draft.emailUser.trim();
-    if (draft.imapHost.trim()) credentials.imap_host = draft.imapHost.trim();
-    if (draft.smtpHost.trim()) credentials.smtp_host = draft.smtpHost.trim();
-    if (draft.driver === "email_imap_smtp") {
-      if (draft.emailPass.trim()) credentials.password = draft.emailPass.trim();
-    } else {
-      if (draft.oauthClientId.trim()) credentials.oauth_client_id = draft.oauthClientId.trim();
-      if (draft.oauthClientSecret.trim()) {
-        credentials.oauth_client_secret = draft.oauthClientSecret.trim();
-      }
-      if (draft.oauthRefreshToken.trim()) {
-        credentials.oauth_refresh_token = draft.oauthRefreshToken.trim();
-      }
-    }
-  } else if (draft.driver === "plugin" && pluginStringValues) {
-    Object.assign(credentials, pluginStringValues);
-  }
-  return credentials;
+  return pluginStringValues ? { ...pluginStringValues } : {};
 }
 
 export function buildChannelMetaParts(

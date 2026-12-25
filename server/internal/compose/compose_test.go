@@ -19,12 +19,10 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -232,7 +230,7 @@ type mockToolProvider struct {
 }
 
 func (m *mockToolProvider) Name() string { return m.name }
-func (m *mockToolProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
+func (m *mockToolProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	return m.tools
 }
 func (m *mockToolProvider) Handles(toolName string) bool {
@@ -323,7 +321,7 @@ func TestCompositeToolRegistry_FullContract(t *testing.T) {
 	})
 
 	// ListTools merges static provider + runtime non-fdbase_ plugin tool, deduplicating names.
-	defs := reg.ListTools(context.Background(), conversations.RunRequest{})
+	defs := reg.ListTools(context.Background(), contracts.RunRequest{})
 	foundNames := map[string]string{}
 	for _, d := range defs {
 		foundNames[d.Name] = d.Description
@@ -787,23 +785,6 @@ func (e errResolver) ResolveResource(_ context.Context, _ extsdk.Principal, _ ex
 	return nil, e.err
 }
 
-type stubASRClient struct{}
-
-func (stubASRClient) Transcribe(_ context.Context, _ meetings.TranscribeRequest) (*meetings.TranscribeResult, error) {
-	return &meetings.TranscribeResult{
-		Language:    "en",
-		DurationSec: 60,
-		Text:        "Discussed Q4 architecture milestones.",
-		Segments: []meetings.TranscriptSegment{{
-			StartMS:     0,
-			EndMS:       5000,
-			SpeakerID:   "spk_1",
-			SpeakerName: "Alice",
-			Text:        "Discussed Q4 architecture milestones.",
-		}},
-	}, nil
-}
-
 func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 	k := testkernel.NewTestKernel(t)
 	ctx := context.Background()
@@ -814,47 +795,17 @@ func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 	if err := tables.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := meetings.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("meetings.Migrate: %v", err)
-	}
-	if err := conversations.Migrate(ctx, k.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 	if err := collab.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("collab.Migrate: %v", err)
 	}
 
-	meetSvc := meetings.NewService(k.Pool, k.EventBus)
-	meetSvc.SetASRClient(stubASRClient{})
-	convStore := conversations.NewPGStore(k.Pool)
-	convSvc := conversations.NewService(convStore, nil, nil, nil)
 	collabSvc := collab.NewService(k.Pool, k.EventBus)
 
 	sp := k.CreateSpace(t, "dedupe-sp", "Dedupe Space")
-	m1, err := meetSvc.TranscribeAndIngest(ctx, meetings.TranscribeInput{
-		OrgID:       k.Org.ID,
-		SpaceID:     sp.ID,
-		SpaceSlug:   sp.Slug,
-		Title:       "Q4 Architecture Review",
-		Source:      "upload",
-		Filename:    "review.wav",
-		MimeType:    "audio/wav",
-		Audio:       []byte("RIFF0000WAVE"),
-		ConsentMode: meetings.ConsentLocalPrivate,
-		ConsentAck:  true,
-		UserNotesMD: "Discussed Q4 architecture milestones.",
-	})
-	if err != nil {
-		t.Fatalf("TranscribeAndIngest: %v", err)
-	}
-	c1, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID:   k.Org.ID,
-		SpaceID: sp.ID,
-		Title:   "Release Planning Thread",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation: %v", err)
-	}
+	m1ID := uuid.NewString()
+	m1Title := "Q4 Architecture Review"
+	c1ID := uuid.NewString()
+	c1Title := "Release Planning Thread"
 
 	c := extruntime.NewContainer()
 	// Provide a CapSearchProvider and CapResourceResolver via generic Provide() (not SearchRegistry).
@@ -885,26 +836,26 @@ func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 		hits: []extsdk.SearchHit{
 			// Direct meeting hit (will cause duplicate KB meeting chunk for m1 to be skipped)
 			{
-				URI:       "fdb://dedupe-sp/meetings/meeting/" + m1.ID,
-				Title:     m1.Title,
+				URI:       "fdb://dedupe-sp/meetings/meeting/" + m1ID,
+				Title:     m1Title,
 				Kind:      "meeting",
 				Provider:  "meetings",
 				SpaceSlug: sp.Slug,
 				UpdatedAt: time.Now().UTC(),
-				Metadata:  providers.SetHitHints(nil, "meetings", m1.ID, sp.ID, "/meetings/"+m1.ID),
+				Metadata:  providers.SetHitHints(nil, "meetings", m1ID, sp.ID, "/meetings/"+m1ID),
 			},
 			// Direct conversation hit (will cause duplicate KB conv chunk for c1 to be skipped)
 			{
-				URI:       "fdb://dedupe-sp/conversations/conversation/" + c1.ID,
-				Title:     c1.Title,
+				URI:       "fdb://dedupe-sp/conversations/conversation/" + c1ID,
+				Title:     c1Title,
 				Kind:      "conversation",
 				Provider:  "conversations",
 				SpaceSlug: sp.Slug,
-				Metadata:  providers.SetHitHints(nil, "conversations", c1.ID, sp.ID, "/chat/"+c1.ID),
+				Metadata:  providers.SetHitHints(nil, "conversations", c1ID, sp.ID, "/chat/"+c1ID),
 			},
 			// KB chunk duplicating m1 -> must be deduplicated
 			{
-				URI:       "fdb://dedupe-sp/meetings/meeting/" + m1.ID,
+				URI:       "fdb://dedupe-sp/meetings/meeting/" + m1ID,
 				Snippet:   "duplicate meeting chunk",
 				SpaceSlug: sp.Slug,
 				Metadata: map[string]any{
@@ -933,7 +884,7 @@ func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 			},
 			// KB chunk duplicating c1 -> deduplicated
 			{
-				URI:       "fdb://dedupe-sp/conversations/conversation/" + c1.ID + "/msg-1",
+				URI:       "fdb://dedupe-sp/conversations/conversation/" + c1ID + "/msg-1",
 				Snippet:   "dup conv chunk",
 				SpaceSlug: sp.Slug,
 				Metadata: map[string]any{
@@ -970,12 +921,10 @@ func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 	})
 
 	svc := &SearchService{
-		Auth:          k.Auth,
-		Store:         k.Store,
-		Container:     c,
-		Meetings:      meetSvc,
-		Conversations: convSvc,
-		Collab:        collabSvc,
+		Auth:      k.Auth,
+		Store:     k.Store,
+		Container: c,
+		Collab:    collabSvc,
 	}
 
 	ownerCtx := principalCtx(k.Owner, k.Org, "*")
@@ -1019,25 +968,16 @@ func TestSearchService_KBChunkDedupe_CapProviders_And_Helpers(t *testing.T) {
 	}
 
 	// resolveChunkTitleAndRoute fallback branches
-	mCache := map[string]string{}
-	cCache := map[string]string{}
-	t1, r1 := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/meetings/meeting/"+m1.ID, "", "", "", mCache, cCache)
-	if t1 != "Q4 Architecture Review" || r1 != "/meetings/"+m1.ID {
-		t.Fatalf("meeting title lookup failed: %q %q", t1, r1)
+	mCache := map[string]string{m1ID: m1Title}
+	cCache := map[string]string{c1ID: c1Title}
+	t1, r1 := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/meetings/meeting/"+m1ID, "", "", "", mCache, cCache)
+	if t1 != m1Title || r1 != "/meetings/"+m1ID {
+		t.Fatalf("meeting cache lookup failed: %q %q", t1, r1)
 	}
-	// Cached hit
-	t1Cached, _ := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/meetings/meeting/"+m1.ID, "", "", "", mCache, cCache)
-	if t1Cached != "Q4 Architecture Review" {
-		t.Fatalf("meeting cache hit failed: %q", t1Cached)
-	}
-	// Conversation title lookup + cache
-	tc1, rc1 := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/conversations/conversation/"+c1.ID, "", "", "", mCache, cCache)
-	if tc1 != "Release Planning Thread" || rc1 != "/chat/"+c1.ID {
-		t.Fatalf("conv title lookup failed: %q %q", tc1, rc1)
-	}
-	tc1Cached, _ := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/conversations/conversation/"+c1.ID, "", "", "", mCache, cCache)
-	if tc1Cached != "Release Planning Thread" {
-		t.Fatalf("conv cache hit failed: %q", tc1Cached)
+	// Conversation title cache lookup
+	tc1, rc1 := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/conversations/conversation/"+c1ID, "", "", "", mCache, cCache)
+	if tc1 != c1Title || rc1 != "/chat/"+c1ID {
+		t.Fatalf("conv cache lookup failed: %q %q", tc1, rc1)
 	}
 	// Missing meeting fallbacks: metaTitle -> headingPath -> short token
 	if title, _ := svc.resolveChunkTitleAndRoute(ctx, sp.Slug, "fdb://dedupe-sp/meetings/meeting/1234567890", "", "", "Meta Meet", mCache, cCache); title != "Meta Meet" {

@@ -11,14 +11,13 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -219,11 +218,11 @@ func TestUnifiedEventBus_TableWriteTriggersWorkflowAndCordisOnce_PG17(t *testing
 	}
 }
 
-// TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17 proves that soft-deleting a
+// TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndCordis_PG17 proves that soft-deleting a
 // folder subtree via kb.VFSService emits canonical "vfs.file.deleted" across the unified bus,
-// triggering chunk cleanup in ragpgvector, stale-memory marking in projects, and exactly 1
-// Cordis domain event delivery (without any direct kb->rag callback).
-func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T) {
+// triggering chunk cleanup in ragpgvector and exactly 1 Cordis domain event delivery
+// (without any direct kb->rag callback).
+func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndCordis_PG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
@@ -232,9 +231,6 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 	}
 	if err := ragpgvector.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("ragpgvector.Migrate: %v", err)
-	}
-	if err := projects.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("projects.Migrate: %v", err)
 	}
 
 	br, err := tk.Container.Events().BridgeDriverBus(tk.EventBus)
@@ -272,15 +268,6 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 	}
 	t.Cleanup(func() { _ = ragMod.Stop(ctx) })
 
-	projMod := projects.NewModule(tk.Pool, tk.EventBus)
-	if err := projMod.Init(ctx, map[string]any{"skip_migrate": true}); err != nil {
-		t.Fatalf("projMod.Init: %v", err)
-	}
-	if err := projMod.Start(ctx); err != nil {
-		t.Fatalf("projMod.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = projMod.Stop(ctx) })
-
 	var cordisMu sync.Mutex
 	var cordisDel []*extsdk.DomainEvent
 	dispDel, err := tk.Container.RootScope().OnEventE(extsdk.EventVFSFileDeleted, func(_ context.Context, ev *extsdk.DomainEvent) error {
@@ -313,33 +300,6 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 		t.Fatalf("UpsertChunk: %v", err)
 	}
 
-	proj, err := projMod.Service().CreateProject(ctx, projects.CreateProjectInput{
-		OrgID:      tk.Org.ID,
-		SpaceID:    sp.ID,
-		Slug:       "e2e-vfs-proj",
-		Name:       "E2E VFS Project",
-		Visibility: projects.VisibilitySpace,
-		OwnerID:    tk.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
-	prop, err := projMod.Service().ProposeMemory(ctx, projects.ProposeMemoryInput{
-		ProjectID:   proj.ID,
-		Kind:        projects.MemoryKindFact,
-		Title:       "Arch Spec Fact",
-		ContentMD:   "Derived from architecture.md",
-		SourceLinks: []string{fileURI},
-		ProposedBy:  tk.Owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("ProposeMemory: %v", err)
-	}
-	approved, err := projMod.Service().ApproveMemory(ctx, proj.ID, prop.ID, tk.Owner.User.ID)
-	if err != nil {
-		t.Fatalf("ApproveMemory: %v", err)
-	}
-
 	// Soft-delete the parent folder via VFS tree service.
 	if _, err := vfs.SoftDeleteEntry(ctx, sp.Slug, "docs/sub", tk.Owner.User.ID); err != nil {
 		t.Fatalf("SoftDeleteEntry(docs/sub): %v", err)
@@ -351,14 +311,6 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 	}
 	if len(chunks) != 0 {
 		t.Fatalf("expected 0 RAG chunks after folder soft-delete event, got %d", len(chunks))
-	}
-
-	gotMem, err := projMod.Service().GetMemory(ctx, proj.ID, approved.ID)
-	if err != nil {
-		t.Fatalf("GetMemory: %v", err)
-	}
-	if !gotMem.Stale {
-		t.Fatalf("expected project memory to be marked stale after folder soft-delete event")
 	}
 
 	cordisMu.Lock()
@@ -380,17 +332,14 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 }
 
 // TestUnifiedEventBus_AgentRunFinishedWorkflowAndRevokedSingleDelivery_PG17 proves:
-//  1. conversations.Service emits canonical "agent.run.finished" over the unified bus, triggering
-//     a matching workflow rule AND delivering exactly 1 event to Cordis.
+//  1. Core agent.HeadlessRunService emits canonical "agent.run.finished" over the unified bus,
+//     triggering a matching workflow rule AND delivering exactly 1 event to Cordis.
 //  2. PublishCoreUserRevoked over a bridged Container + drivers.EventBus delivers exactly 1 event
 //     to BOTH Cordis subscribers and drivers.EventBus subscribers with zero duplicates or echoes.
 func TestUnifiedEventBus_AgentRunFinishedWorkflowAndRevokedSingleDelivery_PG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 	if err := workflows.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("workflows.Migrate: %v", err)
 	}
@@ -447,37 +396,39 @@ func TestUnifiedEventBus_AgentRunFinishedWorkflowAndRevokedSingleDelivery_PG17(t
 	}
 	defer dispRun()
 
-	convSvc := conversations.NewService(
-		conversations.NewPGStore(tk.Pool),
-		conversations.NewHub(0),
+	agentSvc := agent.NewService(
+		agent.NewPGStore(tk.Pool),
 		platformmem.NewAdmission(platformmem.Config{}),
-		conversations.RunnerFunc(func(_ context.Context, _ conversations.RunRequest, _ func(conversations.RunEvent)) (conversations.RunResult, error) {
-			return conversations.RunResult{
+		agent.RunnerFunc(func(_ context.Context, _ agent.RunRequest, _ func(agent.RunEvent)) (agent.RunResult, error) {
+			return agent.RunResult{
 				ContentMD:   "Nightly audit complete.",
 				SummaryText: "Nightly audit complete.",
 			}, nil
 		}),
-		conversations.WithEventBus(tk.EventBus),
+		agent.WithEventBus(tk.EventBus),
 	)
+	t.Cleanup(func() { _ = agentSvc.Close(context.Background()) })
 
-	conv, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID:   tk.Org.ID,
-		SpaceID: sp.ID,
-		OwnerID: tk.Owner.User.ID,
-		Title:   "Audit Session",
+	res, err := agentSvc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:             tk.Org.ID,
+		SpaceID:           sp.ID,
+		SpaceSlug:         sp.Slug,
+		ConversationTitle: "Audit Session",
+		Prompt:            "Run nightly audit",
+		Engine:            "pi",
+		ModelAlias:        "claude-sonnet-4",
+		Mode:              agent.RunModeExecute,
+		Actor: contracts.Actor{
+			OrgID:       tk.Org.ID,
+			UserID:      tk.Owner.User.ID,
+			DisplayName: tk.Owner.User.DisplayName,
+			Engine:      "pi",
+			ModelAlias:  "claude-sonnet-4",
+		},
+		Wait: true,
 	})
 	if err != nil {
-		t.Fatalf("CreateConversation: %v", err)
-	}
-
-	res, err := convSvc.SendUserMessage(ctx, conversations.Actor{
-		UserID:     tk.Owner.User.ID,
-		OrgID:      tk.Org.ID,
-		Engine:     "pi",
-		ModelAlias: "claude-sonnet-4",
-	}, conv.ID, "Run nightly audit", conversations.RunModeExecute)
-	if err != nil {
-		t.Fatalf("SendUserMessage: %v", err)
+		t.Fatalf("CreateRun: %v", err)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -512,7 +463,7 @@ func TestUnifiedEventBus_AgentRunFinishedWorkflowAndRevokedSingleDelivery_PG17(t
 	if err != nil {
 		t.Fatalf("DecodeEventData[AgentRunFinishedPayload]: %v", err)
 	}
-	if runPayload.RunID != res.Run.ID || runPayload.Status != conversations.RunStatusCompleted {
+	if runPayload.RunID != res.Run.ID || runPayload.Status != agent.RunStatusCompleted {
 		t.Fatalf("unexpected AgentRunFinishedPayload: %+v", runPayload)
 	}
 

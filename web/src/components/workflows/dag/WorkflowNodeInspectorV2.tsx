@@ -15,7 +15,6 @@ import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { pickLocalized, useI18n } from "@/lib/i18n";
 import type {
-  AgentProfile,
   ChannelItem,
   TableSummary,
   WorkflowCredentialSummary,
@@ -45,7 +44,7 @@ export interface WorkflowNodeInspectorV2Props {
   onCredentialsChanged: () => void;
   latestNodeOutput?: unknown;
   eventCatalog: WorkflowEventCatalogItem[];
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
   onWebhookRotated?: (workflowId: string, token: string) => void;

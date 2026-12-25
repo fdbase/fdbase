@@ -81,15 +81,12 @@ export function registerNavigationResolver(
 }
 
 const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
-  hub: "hub",
   spaces: "spaces",
   vault: "spaces",
   tables: "tables",
   ontology: "ontology",
   "data-foundation": "ontology",
-  projects: "projects",
   meetings: "meetings",
-  calendar: "calendar",
   approvals: "approvals",
   workflows: "workflows",
   automations: "workflows",
@@ -390,7 +387,7 @@ export function buildFdbUri({
 }
 
 function resolveDefaultNav(): NavKey {
-  return activeNavigationResolver?.getDefaultNav?.() ?? "hub";
+  return activeNavigationResolver?.getDefaultNav?.() ?? "ontology";
 }
 
 function resolveHashFormat(nav: NavKey): "standard" | "spaces" | "tables" {

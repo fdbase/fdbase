@@ -623,7 +623,6 @@ export const migratedInlineZh = {
   "spaces.acl.admin": "管理",
   "spaces.acl.add": "添加",
   "spaces.acl.currentlyInheritsVisibilityFromParent": "当前沿用上级目录与知识空间的默认可见范围。",
-  "hub.timeline.inspectDiff": "侧栏对比",
   "settings.usage.dailyTokenUsageTrend": "每日 Token 用量趋势图",
   "settings.usage.totalTokens2": "总 Token",
   "settings.usage.cached": "缓存命中",

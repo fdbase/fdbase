@@ -15,12 +15,9 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -124,23 +121,6 @@ func (s *stubTPChunkIndex) EnsureHNSWIndex(context.Context, string, string, int,
 	return nil
 }
 
-type stubTPASR struct{}
-
-func (stubTPASR) Transcribe(_ context.Context, _ meetings.TranscribeRequest) (*meetings.TranscribeResult, error) {
-	return &meetings.TranscribeResult{
-		Language:    "en",
-		DurationSec: 45,
-		Text:        "Launch readiness checklist reviewed.",
-		Segments: []meetings.TranscriptSegment{{
-			StartMS:     1000,
-			EndMS:       4000,
-			SpeakerID:   "s1",
-			SpeakerName: "Alice",
-			Text:        "Launch readiness checklist reviewed.",
-		}},
-	}, nil
-}
-
 func initLocalGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -176,16 +156,13 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 	k := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	// Migrate all Layer 3 modules exercised by toolproviders.
+	// Migrate all retained Layer 3 modules exercised by toolproviders.
 	for _, fn := range []struct {
 		name string
 		run  func(context.Context) error
 	}{
 		{"kb", func(c context.Context) error { return kb.Migrate(c, k.Pool) }},
 		{"tables", func(c context.Context) error { return tables.Migrate(c, k.Pool) }},
-		{"conversations", func(c context.Context) error { return conversations.Migrate(c, k.Pool) }},
-		{"projects", func(c context.Context) error { return projects.Migrate(c, k.Pool) }},
-		{"meetings", func(c context.Context) error { return meetings.Migrate(c, k.Pool) }},
 		{"workflows", func(c context.Context) error { return workflows.Migrate(c, k.Pool) }},
 		{"devstudio", func(c context.Context) error { return devstudio.Migrate(c, k.Pool) }},
 		{"collab", func(c context.Context) error { return collab.Migrate(c, k.Pool) }},
@@ -241,10 +218,6 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	tblStore := tables.NewStore(k.Pool)
-	convStore := conversations.NewPGStore(k.Pool)
-	projSvc := projects.NewService(k.Pool, k.EventBus)
-	meetSvc := meetings.NewService(k.Pool, k.EventBus)
-	meetSvc.SetASRClient(stubTPASR{})
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
 	devSvc, err := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault, ArtifactsDir: k.DataDir})
 	if err != nil {
@@ -271,14 +244,14 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 
 	// --- 1. ApprovalsProvider ---
 	t.Run("ApprovalsProvider", func(t *testing.T) {
-		if r := (&ApprovalsProvider{}).ListTools(ctx, conversations.RunRequest{}); len(r) != 0 {
+		if r := (&ApprovalsProvider{}).ListTools(ctx, contracts.RunRequest{}); len(r) != 0 {
 			t.Fatal("nil ApprovalsProvider should list 0 tools")
 		}
 		if res, _ := (&ApprovalsProvider{}).Execute(ctx, baseInv); !res.IsError {
 			t.Fatal("nil ApprovalsProvider should fail execute")
 		}
 		ap := &ApprovalsProvider{Service: k.Approvals}
-		if ap.Name() != "approvals" || !ap.Handles("approval_request") || ap.Handles("other") || len(ap.ListTools(ctx, conversations.RunRequest{})) != 1 {
+		if ap.Name() != "approvals" || !ap.Handles("approval_request") || ap.Handles("other") || len(ap.ListTools(ctx, contracts.RunRequest{})) != 1 {
 			t.Fatal("ApprovalsProvider metadata mismatch")
 		}
 		if res, _ := ap.Execute(ctx, contracts.ToolInvocation{OrgID: k.Org.ID, SpaceID: sp.ID, Arguments: json.RawMessage(`{}`)}); !res.IsError {
@@ -295,14 +268,14 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 
 	// --- 2. CollabProvider ---
 	t.Run("CollabProvider", func(t *testing.T) {
-		if (&CollabProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
+		if (&CollabProvider{}).ListTools(ctx, contracts.RunRequest{}) != nil {
 			t.Fatal("nil CollabProvider should list nil")
 		}
 		if res, _ := (&CollabProvider{}).Execute(ctx, baseInv); !res.IsError {
 			t.Fatal("nil CollabProvider should fail")
 		}
 		cp := &CollabProvider{GetService: func() *collab.Service { return collabSvc }}
-		if cp.Name() != "collab" || !cp.Handles("collab_list_comments") || !cp.Handles("collab_search_comments") || !cp.Handles("collab_list_backlinks") || cp.Handles("other") || len(cp.ListTools(ctx, conversations.RunRequest{})) != 3 {
+		if cp.Name() != "collab" || !cp.Handles("collab_list_comments") || !cp.Handles("collab_search_comments") || !cp.Handles("collab_list_backlinks") || cp.Handles("other") || len(cp.ListTools(ctx, contracts.RunRequest{})) != 3 {
 			t.Fatal("CollabProvider metadata mismatch")
 		}
 		// Empty list & search
@@ -361,64 +334,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 3. ConversationsProvider ---
-	var conv1ID string
-	t.Run("ConversationsProvider", func(t *testing.T) {
-		if (&ConversationsProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
-			t.Fatal("nil ConversationsProvider should list nil")
-		}
-		if res, _ := (&ConversationsProvider{}).Execute(ctx, baseInv); !res.IsError {
-			t.Fatal("nil ConversationsProvider should fail")
-		}
-		cp := &ConversationsProvider{Store: convStore}
-		if cp.Name() != "conversations" || !cp.Handles("conversations_list") || !cp.Handles("conversations_read_messages") || cp.Handles("x") || len(cp.ListTools(ctx, conversations.RunRequest{})) != 2 {
-			t.Fatal("ConversationsProvider metadata mismatch")
-		}
-		inv := baseInv
-		inv.ToolName = "conversations_list"
-		if res, _ := cp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "未找到") {
-			t.Fatalf("empty conversations_list unexpected: %+v", res)
-		}
-		c1, err := convStore.CreateConversation(ctx, conversations.CreateConversationInput{OrgID: k.Org.ID, SpaceID: sp.ID, Title: "Sprint Planning"})
-		if err != nil {
-			t.Fatalf("CreateConversation: %v", err)
-		}
-		conv1ID = c1.ID
-		_ = convStore.UpdateConversationSummary(ctx, c1.ID, "Discussed Q4 milestones")
-		if _, err := convStore.AppendMessage(ctx, conversations.AppendMessageInput{
-			ConversationID: c1.ID, SenderType: "user", ContentMD: "Hello team!",
-		}); err != nil {
-			t.Fatalf("AppendMessage: %v", err)
-		}
-		cOther, err := convStore.CreateConversation(ctx, conversations.CreateConversationInput{OrgID: k.Org.ID, SpaceID: spOther.ID, Title: "Other Space Chat"})
-		if err != nil {
-			t.Fatalf("CreateConversation other: %v", err)
-		}
-
-		inv.Arguments = json.RawMessage(`{"query":"sprint","limit":99}`)
-		if res, _ := cp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "Sprint Planning") || !strings.Contains(res.Content, "Q4 milestones") {
-			t.Fatalf("conversations_list unexpected: %+v", res)
-		}
-		inv.ToolName = "conversations_read_messages"
-		inv.Arguments = json.RawMessage(`{}`)
-		if res, _ := cp.Execute(ctx, inv); !res.IsError {
-			t.Fatal("missing conversation_id should fail")
-		}
-		inv.Arguments = json.RawMessage(`{"conversation_id":"` + cOther.ID + `"}`)
-		if res, _ := cp.Execute(ctx, inv); !res.IsError || !strings.Contains(res.Content, "does not belong") {
-			t.Fatalf("cross-space read_messages must fail: %+v", res)
-		}
-		inv.Arguments = json.RawMessage(`{"conversation_id":"` + c1.ID + `","limit":99}`)
-		if res, _ := cp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "Hello team!") {
-			t.Fatalf("conversations_read_messages unexpected: %+v", res)
-		}
-		inv.ToolName = "conversations_unknown"
-		if res, _ := cp.Execute(ctx, inv); !res.IsError {
-			t.Fatal("unknown conversations tool should fail")
-		}
-	})
-
-	// --- 4. KBProvider ---
+	// --- 3. KBProvider ---
 	t.Run("KBProvider", func(t *testing.T) {
 		kp := &KBProvider{
 			Search: kbSearch,
@@ -427,7 +343,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 				return raw
 			},
 		}
-		if kp.Name() != "kb" || !kp.Handles("kb_search") || !kp.Handles("space_read_file") || kp.Handles("x") || len(kp.ListTools(ctx, conversations.RunRequest{})) != 2 {
+		if kp.Name() != "kb" || !kp.Handles("kb_search") || !kp.Handles("space_read_file") || kp.Handles("x") || len(kp.ListTools(ctx, contracts.RunRequest{})) != 2 {
 			t.Fatal("KBProvider metadata mismatch")
 		}
 		if res, _ := (&KBProvider{}).Execute(ctx, contracts.ToolInvocation{ToolName: "kb_search"}); !res.IsError {
@@ -488,17 +404,17 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 5. TablesProvider ---
+	// --- 4. TablesProvider ---
 	var tblID, recID string
 	t.Run("TablesProvider", func(t *testing.T) {
-		if (&TablesProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
+		if (&TablesProvider{}).ListTools(ctx, contracts.RunRequest{}) != nil {
 			t.Fatal("nil TablesProvider should list nil")
 		}
 		if res, _ := (&TablesProvider{}).Execute(ctx, baseInv); !res.IsError {
 			t.Fatal("nil TablesProvider should fail")
 		}
 		tp := &TablesProvider{Store: tblStore}
-		if tp.Name() != "tables" || !tp.Handles("table_list") || !tp.Handles("table_query") || !tp.Handles("table_aggregate") || !tp.Handles("table_propose_upsert") || tp.Handles("x") || len(tp.ListTools(ctx, conversations.RunRequest{})) != 4 {
+		if tp.Name() != "tables" || !tp.Handles("table_list") || !tp.Handles("table_query") || !tp.Handles("table_aggregate") || !tp.Handles("table_propose_upsert") || tp.Handles("x") || len(tp.ListTools(ctx, contracts.RunRequest{})) != 4 {
 			t.Fatal("TablesProvider metadata mismatch")
 		}
 		inv := baseInv
@@ -591,139 +507,17 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 6. MeetingsProvider ---
-	var meetingID string
-	t.Run("MeetingsProvider", func(t *testing.T) {
-		if (&MeetingsProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
-			t.Fatal("nil MeetingsProvider should list nil")
-		}
-		if res, _ := (&MeetingsProvider{}).Execute(ctx, baseInv); !res.IsError {
-			t.Fatal("nil MeetingsProvider should fail")
-		}
-		mp := &MeetingsProvider{GetService: func() *meetings.Service { return meetSvc }}
-		if mp.Name() != "meetings" || !mp.Handles("meeting_list") || !mp.Handles("meeting_get") || !mp.Handles("transcript_query") || !mp.Handles("transcript_seek") || mp.Handles("x") || len(mp.ListTools(ctx, conversations.RunRequest{})) != 4 {
-			t.Fatal("MeetingsProvider metadata mismatch")
-		}
-		inv := baseInv
-		inv.ToolName = "meeting_list"
-		if res, _ := mp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "暂无会议") {
-			t.Fatalf("empty meeting_list unexpected: %+v", res)
-		}
-		m, err := meetSvc.TranscribeAndIngest(ctx, meetings.TranscribeInput{
-			OrgID: k.Org.ID, SpaceID: sp.ID, SpaceSlug: sp.Slug, Title: "Launch Review", Source: "upload",
-			Filename: "l.wav", MimeType: "audio/wav", Audio: []byte("RIFF0000WAVE"),
-			ConsentMode: meetings.ConsentLocalPrivate, ConsentAck: true, UserNotesMD: "Ready to launch.",
-		})
-		if err != nil {
-			t.Fatalf("TranscribeAndIngest: %v", err)
-		}
-		meetingID = m.ID
-		mOther, err := meetSvc.TranscribeAndIngest(ctx, meetings.TranscribeInput{
-			OrgID: k.Org.ID, SpaceID: spOther.ID, SpaceSlug: spOther.Slug, Title: "Other Meeting", Source: "upload",
-			Filename: "o.wav", MimeType: "audio/wav", Audio: []byte("RIFF0000WAVE"),
-			ConsentMode: meetings.ConsentLocalPrivate, ConsentAck: true,
-		})
-		if err != nil {
-			t.Fatalf("TranscribeAndIngest other: %v", err)
-		}
-		if res, _ := mp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "Launch Review") {
-			t.Fatalf("meeting_list unexpected: %+v", res)
-		}
-		inv.ToolName = "meeting_get"
-		inv.Arguments = json.RawMessage(`{}`)
-		if res, _ := mp.Execute(ctx, inv); !res.IsError {
-			t.Fatal("missing meeting_id should fail")
-		}
-		inv.Arguments = json.RawMessage(`{"meeting_id":"` + mOther.ID + `"}`)
-		if res, _ := mp.Execute(ctx, inv); !res.IsError || !strings.Contains(res.Content, "does not belong") {
-			t.Fatalf("cross-space meeting_get must fail: %+v", res)
-		}
-		inv.Arguments = json.RawMessage(`{"meeting_id":"` + m.ID + `"}`)
-		if res, _ := mp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "Launch Review") || !strings.Contains(res.Content, "逐字稿节选") {
-			t.Fatalf("meeting_get unexpected: %+v", res)
-		}
-		inv.ToolName = "meeting_unknown"
-		if res, _ := mp.Execute(ctx, inv); !res.IsError {
-			t.Fatal("unknown meeting tool should fail")
-		}
-	})
-
-	// --- 7. ProjectsProvider ---
-	var pubProjID, privProjID, pubMemID, privMemID string
-	t.Run("ProjectsProvider", func(t *testing.T) {
-		if (&ProjectsProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
-			t.Fatal("nil ProjectsProvider should list nil")
-		}
-		if res, _ := (&ProjectsProvider{}).Execute(ctx, baseInv); !res.IsError {
-			t.Fatal("nil ProjectsProvider should fail")
-		}
-		pp := &ProjectsProvider{
-			GetService: func() *projects.Service { return projSvc },
-			RenderPack: func(pk *projects.ContextPack) string { return "PACK:" + pk.Manifest.ProjectID },
-		}
-		if pp.Name() != "projects" || !pp.Handles("project_context_pack") || pp.Handles("x") || len(pp.ListTools(ctx, conversations.RunRequest{})) != 1 {
-			t.Fatal("ProjectsProvider metadata mismatch")
-		}
-		pubProj, err := projSvc.CreateProject(ctx, projects.CreateProjectInput{
-			OrgID: k.Org.ID, SpaceID: sp.ID, Slug: "p-pub", Name: "Public Project", BriefMD: "Public brief", Visibility: projects.VisibilitySpace, OwnerID: k.Owner.User.ID,
-		})
-		if err != nil {
-			t.Fatalf("CreateProject pub: %v", err)
-		}
-		pubProjID = pubProj.ID
-		privProj, err := projSvc.CreateProject(ctx, projects.CreateProjectInput{
-			OrgID: k.Org.ID, SpaceID: sp.ID, Slug: "p-priv", Name: "Private Project", Visibility: projects.VisibilityPrivate, OwnerID: k.Owner.User.ID,
-		})
-		if err != nil {
-			t.Fatalf("CreateProject priv: %v", err)
-		}
-		privProjID = privProj.ID
-		mPub, _ := projSvc.ProposeMemory(ctx, projects.ProposeMemoryInput{ProjectID: pubProj.ID, Kind: projects.MemoryKindDecision, Title: "Pub Mem", ContentMD: "Yes", ProposedBy: k.Owner.User.ID})
-		pubMemID = mPub.ID
-		mPriv, _ := projSvc.ProposeMemory(ctx, projects.ProposeMemoryInput{ProjectID: privProj.ID, Kind: projects.MemoryKindDecision, Title: "Priv Mem", ContentMD: "Secret", ProposedBy: k.Owner.User.ID})
-		privMemID = mPriv.ID
-
-		inv := baseInv
-		inv.ToolName = "project_context_pack"
-		if res, _ := pp.Execute(ctx, inv); !res.IsError {
-			t.Fatal("missing project_id should fail")
-		}
-		// Member denied on private project; empty userID denied on private project
-		memInv := baseInv
-		memInv.ToolName = "project_context_pack"
-		memInv.UserID = member.User.ID
-		memInv.UserRole = auth.RoleMember
-		memInv.Arguments = json.RawMessage(`{"project_id":"` + privProj.ID + `"}`)
-		if res, _ := pp.Execute(ctx, memInv); !res.IsError || !strings.Contains(res.Content, "insufficient permission") {
-			t.Fatalf("private project must deny non-member: %+v", res)
-		}
-		if err := CheckToolProjectReadAccess(ctx, projSvc, contracts.ToolInvocation{SpaceID: sp.ID}, privProj); err == nil {
-			t.Fatal("empty userID must be denied on private project")
-		}
-		if err := CheckToolProjectReadAccess(ctx, projSvc, contracts.ToolInvocation{SpaceID: spOther.ID}, pubProj); err == nil {
-			t.Fatal("cross-space project must be denied")
-		}
-		if err := CheckToolProjectReadAccess(ctx, projSvc, baseInv, nil); err == nil {
-			t.Fatal("nil project must error")
-		}
-		// Owner succeeds using fallback inv.ProjectID
-		inv.ProjectID = pubProj.ID
-		if res, _ := pp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "PACK:"+pubProj.ID) {
-			t.Fatalf("project_context_pack unexpected: %+v", res)
-		}
-	})
-
-	// --- 8. WorkflowsProvider ---
+	// --- 5. WorkflowsProvider ---
 	var wfID string
 	t.Run("WorkflowsProvider", func(t *testing.T) {
-		if (&WorkflowsProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
+		if (&WorkflowsProvider{}).ListTools(ctx, contracts.RunRequest{}) != nil {
 			t.Fatal("nil WorkflowsProvider should list nil")
 		}
 		if res, _ := (&WorkflowsProvider{}).Execute(ctx, baseInv); !res.IsError {
 			t.Fatal("nil WorkflowsProvider should fail")
 		}
 		wp := &WorkflowsProvider{GetService: func() *workflows.Service { return wfSvc }}
-		if wp.Name() != "workflows" || !wp.Handles("workflow_trigger") || wp.Handles("x") || len(wp.ListTools(ctx, conversations.RunRequest{})) != 1 {
+		if wp.Name() != "workflows" || !wp.Handles("workflow_trigger") || wp.Handles("x") || len(wp.ListTools(ctx, contracts.RunRequest{})) != 1 {
 			t.Fatal("WorkflowsProvider metadata mismatch")
 		}
 		wf, err := wfSvc.CreateWorkflow(ctx, workflows.CreateWorkflowInput{
@@ -745,16 +539,16 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 9. GitProvider (real local git init + sync!) ---
+	// --- 6. GitProvider (real local git init + sync!) ---
 	t.Run("GitProvider", func(t *testing.T) {
-		if (&GitProvider{}).ListTools(ctx, conversations.RunRequest{}) != nil {
+		if (&GitProvider{}).ListTools(ctx, contracts.RunRequest{}) != nil {
 			t.Fatal("nil GitProvider should list nil")
 		}
 		if res, _ := (&GitProvider{}).Execute(ctx, baseInv); !res.IsError {
 			t.Fatal("nil GitProvider should fail")
 		}
 		gp := &GitProvider{GetService: func() *gitkb.Service { return gitSvc }}
-		if gp.Name() != "git" || !gp.Handles("git_list_repos") || !gp.Handles("git_tree") || !gp.Handles("git_read_file") || !gp.Handles("git_grep") || !gp.Handles("git_log") || gp.Handles("x") || len(gp.ListTools(ctx, conversations.RunRequest{})) != 5 {
+		if gp.Name() != "git" || !gp.Handles("git_list_repos") || !gp.Handles("git_tree") || !gp.Handles("git_read_file") || !gp.Handles("git_grep") || !gp.Handles("git_log") || gp.Handles("x") || len(gp.ListTools(ctx, contracts.RunRequest{})) != 5 {
 			t.Fatal("GitProvider metadata mismatch")
 		}
 		inv := baseInv
@@ -836,9 +630,9 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 10. ExternalMCPProvider (live httptest mock MCP Streamable HTTP server!) ---
+	// --- 7. ExternalMCPProvider (live httptest mock MCP Streamable HTTP server!) ---
 	t.Run("ExternalMCPProvider", func(t *testing.T) {
-		if (&ExternalMCPProvider{}).ListTools(ctx, conversations.RunRequest{OrgID: k.Org.ID}) != nil {
+		if (&ExternalMCPProvider{}).ListTools(ctx, contracts.RunRequest{OrgID: k.Org.ID}) != nil {
 			t.Fatal("nil ExternalMCPProvider should list nil")
 		}
 		if res, _ := (&ExternalMCPProvider{}).Execute(ctx, baseInv); !res.IsError {
@@ -918,7 +712,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 
 		// ListTools discovers eager tool + emits mcp_discover for deferred server!
-		defs := epLocal.ListTools(ctx, conversations.RunRequest{OrgID: k.Org.ID, SpaceID: sp.ID})
+		defs := epLocal.ListTools(ctx, contracts.RunRequest{OrgID: k.Org.ID, SpaceID: sp.ID})
 		gotNames := map[string]bool{}
 		for _, d := range defs {
 			gotNames[d.Name] = true
@@ -927,9 +721,9 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 			t.Fatalf("expected eager tool + mcp_discover, got %+v", gotNames)
 		}
 		// Explicitly binding lazy-srv in AgentPolicy exposes its tools directly
-		boundDefs := epLocal.ListTools(ctx, conversations.RunRequest{
+		boundDefs := epLocal.ListTools(ctx, contracts.RunRequest{
 			OrgID: k.Org.ID, SpaceID: sp.ID,
-			AgentPolicy: &conversations.AgentPolicy{MCPServerSlugs: []string{"lazy-srv"}},
+			AgentPolicy: &contracts.AgentPolicy{MCPServerSlugs: []string{"lazy-srv"}},
 		})
 		hasLazyPing := false
 		for _, d := range boundDefs {
@@ -968,19 +762,16 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		}
 	})
 
-	// --- 11. ResourceResolveProvider (all 9 domain kinds + ACL + fallback!) ---
+	// --- 8. ResourceResolveProvider (retained core domain kinds + fallback!) ---
 	t.Run("ResourceResolveProvider", func(t *testing.T) {
 		rp := &ResourceResolveProvider{
 			KBVFS:       vfsSvc,
 			Tables:      tblStore,
 			Approvals:   k.Approvals,
-			ConvStore:   convStore,
 			ExtRegistry: k.ExtRegistry,
-			GetProjects: func() *projects.Service { return projSvc },
-			GetMeetings: func() *meetings.Service { return meetSvc },
 			GetWorkflow: func() *workflows.Service { return wfSvc },
 		}
-		if rp.Name() != "resource_resolve" || !rp.Handles("resource_resolve") || rp.Handles("x") || len(rp.ListTools(ctx, conversations.RunRequest{})) != 1 {
+		if rp.Name() != "resource_resolve" || !rp.Handles("resource_resolve") || rp.Handles("x") || len(rp.ListTools(ctx, contracts.RunRequest{})) != 1 {
 			t.Fatal("ResourceResolveProvider metadata mismatch")
 		}
 
@@ -1001,7 +792,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 			t.Fatal("2-segment fdb URI should fail")
 		}
 
-		// File, table (by ID & slug), record, project, memory, meeting, workflow, approval, conversation, 3-segment fallback
+		// File, table (by ID & slug), record, workflow, approval, 3-segment fallback
 		apv, _ := k.Approvals.Create(ctx, approvals.CreateInput{
 			OrgID: k.Org.ID, SpaceID: sp.ID, Kind: "general", ContextSummary: json.RawMessage(`{"title":"Check"}`), Payload: json.RawMessage(`{}`),
 		})
@@ -1013,12 +804,8 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 			{"fdb://tp-space/tables/table/" + tblID, "Orders"},
 			{"fdb://tp-space/tables/table/orders", "Orders"},
 			{"fdb://tp-space/tables/record/orders/" + recID, "APAC"},
-			{"fdb://tp-space/projects/project/" + pubProjID, "Public Project"},
-			{"fdb://tp-space/projects/memory/" + pubMemID, "Pub Mem"},
-			{"fdb://tp-space/meetings/meeting/" + meetingID, "Launch Review"},
 			{"fdb://tp-space/workflows/workflow/" + wfID, "Alert Flow"},
 			{"fdb://tp-space/approvals/approval/" + apv.ID, apv.ID},
-			{"fdb://tp-space/conversations/conversation/" + conv1ID, "Sprint Planning"},
 			{"fdb://tp-space/unknown/fallback-id", "资源 `fdb://tp-space/unknown/fallback-id`"},
 		}
 		for _, tc := range cases {
@@ -1027,16 +814,6 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 				t.Fatalf("resolve(%s) got isErr=%v content=%q want %q", tc.uri, r.IsError, r.Content, tc.wantSub)
 			}
 		}
-
-		// Private project & memory ACL denial for member
-		memInv := baseInv
-		memInv.UserID = member.User.ID
-		memInv.UserRole = auth.RoleMember
-		if r := runResolve(memInv, "fdb://tp-space/projects/project/"+privProjID); !r.IsError {
-			t.Fatalf("expected private project denial, got %+v", r)
-		}
-		if r := runResolve(memInv, "fdb://tp-space/projects/memory/"+privMemID); !r.IsError {
-			t.Fatalf("expected private memory denial, got %+v", r)
-		}
+		_ = member
 	})
 }

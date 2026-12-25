@@ -7,7 +7,12 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
-import { type ScopedFileTicketMode, issueScopedFileTicket } from "@/lib/api-kb";
+import {
+  type CollabTicketRole,
+  type ScopedFileTicketMode,
+  issueCollabTicket,
+  issueScopedFileTicket,
+} from "@/lib/api-kb";
 import { isAbortError, requestJSON } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -159,6 +164,26 @@ export function SpacesPluginPreviewPane({
     [canWrite, pluginId, relPath, spaceSlug],
   );
 
+  const handleRequestCollabTicket = useCallback(
+    async (params: { role?: CollabTicketRole; ttlSeconds?: number }) => {
+      const requestedRole: CollabTicketRole =
+        params.role === "viewer"
+          ? "viewer"
+          : params.role === "editor"
+            ? canWrite
+              ? "editor"
+              : "viewer"
+            : "auto";
+      return issueCollabTicket(spaceSlug, {
+        rel_path: relPath,
+        plugin_id: pluginId,
+        role: requestedRole,
+        ...(typeof params.ttlSeconds === "number" ? { ttl_seconds: params.ttlSeconds } : {}),
+      });
+    },
+    [canWrite, pluginId, relPath, spaceSlug],
+  );
+
   const iframeRpcContext = useMemo(
     () => ({
       locale,
@@ -174,11 +199,13 @@ export function SpacesPluginPreviewPane({
       },
       onNavigateUri,
       onRequestResourceSession: handleRequestResourceSession,
+      onRequestCollabTicket: handleRequestCollabTicket,
     }),
     [
       canWrite,
       fdbUri,
       fileName,
+      handleRequestCollabTicket,
       handleRequestResourceSession,
       locale,
       mimeType,

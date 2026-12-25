@@ -179,6 +179,22 @@ type ApprovalBridge interface {
 	CreateApproval(ctx context.Context, params ApprovalCreateParams) (approvalID string, status string, err error)
 }
 
+// PreApprovalVerifyParams carries parameters to verify an upstream L1 `core/approvals` grant
+// before permitting HITL bypass via ActionExecuteInput.PreApprovedID.
+type PreApprovalVerifyParams struct {
+	ApprovalID string
+	OrgID      string
+	SpaceID    string
+	ActionURI  string
+}
+
+// PreApprovalVerifier is an optional extension on ApprovalBridge that live-verifies
+// an upstream L1 `core/approvals` record (approved status, org/space isolation, non-empty
+// human decider, and action binding) before honoring PreApprovedID.
+type PreApprovalVerifier interface {
+	VerifyPreApproval(ctx context.Context, params PreApprovalVerifyParams) (decidedBy string, err error)
+}
+
 // AuditRecordParams describes an immutable L1 `audit_logs` entry.
 type AuditRecordParams struct {
 	OrgID      string

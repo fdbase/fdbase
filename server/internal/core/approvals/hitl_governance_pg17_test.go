@@ -457,3 +457,127 @@ func TestService_PG_CancelRejectsExpired_And_ExpiryWritesAuditAndEvent(t *testin
 		}
 	}
 }
+
+func TestService_PG_SingleOwnerOPCSelfApprovalSecurityMatrix(t *testing.T) {
+	fx := openIsolatedHITLPG(t)
+	ctx := context.Background()
+	svc := NewService(fx.pool, nil)
+
+	// Helper to create an isolated org with specified mode, active approvers, and a high-risk approval requested by the owner.
+	seedOrg := func(t *testing.T, slug, mode string, addSecondApprover bool) (orgID, ownerID, spaceID, approvalID string) {
+		t.Helper()
+		if err := fx.pool.QueryRow(ctx, `
+			INSERT INTO organizations (slug, name, mode, base_currency, default_locale, default_timezone)
+			VALUES ($1, $2, $3, 'USD', 'en', 'UTC')
+			RETURNING id::text
+		`, slug, "Org "+slug, mode).Scan(&orgID); err != nil {
+			t.Fatalf("seed org %s: %v", slug, err)
+		}
+		if err := fx.pool.QueryRow(ctx, `
+			INSERT INTO users (org_id, username, email, display_name, role, status)
+			VALUES ($1::uuid, $2, $3, 'Solo Owner', 'owner', 'active')
+			RETURNING id::text
+		`, orgID, "owner_"+slug, "owner_"+slug+"@test.local").Scan(&ownerID); err != nil {
+			t.Fatalf("seed owner %s: %v", slug, err)
+		}
+		if addSecondApprover {
+			if _, err := fx.pool.Exec(ctx, `
+				INSERT INTO users (org_id, username, email, display_name, role, status)
+				VALUES ($1::uuid, $2, $3, 'Second Admin', 'admin', 'active')
+			`, orgID, "admin2_"+slug, "admin2_"+slug+"@test.local"); err != nil {
+				t.Fatalf("seed second admin %s: %v", slug, err)
+			}
+		}
+		if err := fx.pool.QueryRow(ctx, `
+			INSERT INTO spaces (org_id, owner_id, kind, slug, name, mount_path)
+			VALUES ($1::uuid, $2::uuid, 'personal', $3, 'Personal Space', $4)
+			RETURNING id::text
+		`, orgID, ownerID, "sp-"+slug, "/tmp/fdbase-hitl/sp-"+slug).Scan(&spaceID); err != nil {
+			t.Fatalf("seed space %s: %v", slug, err)
+		}
+		req, err := svc.Create(ctx, CreateInput{
+			OrgID:          orgID,
+			SpaceID:        spaceID,
+			Kind:           KindGitWrite,
+			ContextSummary: json.RawMessage(`{"title":"High-risk push","risk_level":"high"}`),
+			RequestedBy:    ownerID,
+		})
+		if err != nil {
+			t.Fatalf("create high-risk approval for %s: %v", slug, err)
+		}
+		return orgID, ownerID, spaceID, req.ID
+	}
+
+	// Case 1 & 2: OPC mode with 1 active owner -> rejected without ack, approved with ack + audit_logs flag.
+	opcOrgID, opcOwnerID, _, opcApprovalID := seedOrg(t, "opc-solo", "opc", false)
+	if !svc.CanSingleOwnerSelfApprove(ctx, opcOrgID, opcOwnerID) {
+		t.Fatalf("expected CanSingleOwnerSelfApprove=true for sole OPC owner")
+	}
+
+	// 1a. Without self_confirm_ack -> ErrSelfApprovalConfirmationRequired, row remains pending.
+	if _, err := svc.Decide(ctx, opcApprovalID, opcOwnerID, DecisionApproved, "forgot ack"); !errors.Is(err, ErrSelfApprovalConfirmationRequired) {
+		t.Fatalf("OPC sole owner without ack err = %v, want ErrSelfApprovalConfirmationRequired", err)
+	}
+	stillPending, err := svc.Get(ctx, opcApprovalID)
+	if err != nil || stillPending.Status != StatusPending {
+		t.Fatalf("expected pending after missing self_confirm_ack, got status=%q err=%v", stillPending.Status, err)
+	}
+
+	// 1b. With self_confirm_ack=true -> approved + immutable audit_logs explicitly marks single_owner_self_approved.
+	approved, err := svc.DecideWithOptions(ctx, opcApprovalID, opcOwnerID, DecisionApproved, "verified solo action", DecideOptions{
+		SelfConfirmAck: true,
+	})
+	if err != nil {
+		t.Fatalf("OPC sole owner with self_confirm_ack failed: %v", err)
+	}
+	if approved.Status != StatusApproved || approved.DecidedBy != opcOwnerID {
+		t.Fatalf("unexpected approved record: %+v", approved)
+	}
+	var auditDetailRaw []byte
+	if err := fx.pool.QueryRow(ctx, `
+		SELECT detail
+		FROM audit_logs
+		WHERE org_id = $1::uuid AND action = $2 AND target_id = $3
+		ORDER BY id DESC
+		LIMIT 1
+	`, opcOrgID, EventApprovalDecided, opcApprovalID).Scan(&auditDetailRaw); err != nil {
+		t.Fatalf("query audit_logs for single_owner_self_approved: %v", err)
+	}
+	var auditDetail map[string]any
+	if err := json.Unmarshal(auditDetailRaw, &auditDetail); err != nil {
+		t.Fatalf("unmarshal audit detail: %v", err)
+	}
+	if v, _ := auditDetail["single_owner_self_approved"].(bool); !v {
+		t.Fatalf("SECURITY: audit_logs missing single_owner_self_approved=true, got detail=%s", string(auditDetailRaw))
+	}
+
+	// Case 3: OPC mode with 2 active approvers (owner + admin) -> FORCED ErrSelfApprovalForbidden even with self_confirm_ack=true!
+	opcTwoOrgID, opcTwoOwnerID, _, opcTwoApprovalID := seedOrg(t, "opc-two", "opc", true)
+	if svc.CanSingleOwnerSelfApprove(ctx, opcTwoOrgID, opcTwoOwnerID) {
+		t.Fatalf("SECURITY: expected CanSingleOwnerSelfApprove=false when 2 active approvers exist")
+	}
+	if _, err := svc.DecideWithOptions(ctx, opcTwoApprovalID, opcTwoOwnerID, DecisionApproved, "bypass attempt", DecideOptions{
+		SelfConfirmAck: true,
+	}); !errors.Is(err, ErrSelfApprovalForbidden) {
+		t.Fatalf("SECURITY: OPC org with 2 active approvers err = %v, want ErrSelfApprovalForbidden", err)
+	}
+	gotOpcTwo, _ := svc.Get(ctx, opcTwoApprovalID)
+	if gotOpcTwo.Status != StatusPending {
+		t.Fatalf("SECURITY: OPC 2-approver row must remain pending, got %q", gotOpcTwo.Status)
+	}
+
+	// Case 4: Enterprise mode with ONLY 1 active owner -> FORCED ErrSelfApprovalForbidden even with self_confirm_ack=true!
+	entSoloOrgID, entSoloOwnerID, _, entSoloApprovalID := seedOrg(t, "ent-solo", "enterprise", false)
+	if svc.CanSingleOwnerSelfApprove(ctx, entSoloOrgID, entSoloOwnerID) {
+		t.Fatalf("SECURITY: expected CanSingleOwnerSelfApprove=false in enterprise mode even with 1 owner")
+	}
+	if _, err := svc.DecideWithOptions(ctx, entSoloApprovalID, entSoloOwnerID, DecisionApproved, "enterprise bypass attempt", DecideOptions{
+		SelfConfirmAck: true,
+	}); !errors.Is(err, ErrSelfApprovalForbidden) {
+		t.Fatalf("SECURITY: enterprise org with 1 owner err = %v, want ErrSelfApprovalForbidden", err)
+	}
+	gotEntSolo, _ := svc.Get(ctx, entSoloApprovalID)
+	if gotEntSolo.Status != StatusPending {
+		t.Fatalf("SECURITY: enterprise 1-owner row must remain pending, got %q", gotEntSolo.Status)
+	}
+}

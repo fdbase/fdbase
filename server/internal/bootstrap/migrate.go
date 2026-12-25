@@ -12,20 +12,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/config"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -85,16 +80,11 @@ func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 			{kb.ModuleSlug, kb.Migrate},
 			{tables.ModuleSlug, tables.Migrate},
 			{channels.ModuleSlug, channels.Migrate},
-			{conversations.ModuleSlug, conversations.Migrate},
 			{ragpgvector.ModuleSlug, ragpgvector.Migrate},
-			{agentrooms.ModuleSlug, agentrooms.Migrate},
 			{workflows.ModuleSlug, workflows.Migrate},
-			{projects.ModuleSlug, projects.Migrate},
 			{gitkb.ModuleSlug, gitkb.Migrate},
 			{meetings.ModuleSlug, meetings.Migrate},
-			{calendar.ModuleSlug, calendar.Migrate},
 			{collab.ModuleSlug, collab.Migrate},
-			{cloudassets.ModuleSlug, cloudassets.Migrate},
 			{kbconnectors.ModuleSlug, kbconnectors.Migrate},
 			{connectors.ModuleSlug, connectors.Migrate},
 			{devstudio.ModuleSlug, devstudio.Migrate},

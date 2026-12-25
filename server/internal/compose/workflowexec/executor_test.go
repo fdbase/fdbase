@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -24,6 +21,23 @@ import (
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
+
+type stubConvReadStore struct {
+	convs map[string]contracts.Conversation
+}
+
+func (s *stubConvReadStore) ListConversations(context.Context, contracts.ListConversationsFilter) ([]contracts.Conversation, error) {
+	return nil, nil
+}
+func (s *stubConvReadStore) GetConversation(_ context.Context, id string) (contracts.Conversation, error) {
+	if c, ok := s.convs[id]; ok {
+		return c, nil
+	}
+	return contracts.Conversation{}, agent.ErrNotFound
+}
+func (s *stubConvReadStore) ListMessages(context.Context, string, int64, int) ([]contracts.Message, error) {
+	return nil, nil
+}
 
 func TestValidateWebhookURL_SSRFProtection(t *testing.T) {
 	ctx := context.Background()
@@ -207,16 +221,9 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 	if err := tables.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
-	if err := agentrooms.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("agentrooms.Migrate: %v", err)
-	}
 
 	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
 	kbSearch := kb.NewSearchService(tk.Pool)
-	arSvc := agentrooms.NewService(tk.Pool, agentrooms.WithEventBus(tk.EventBus))
 
 	var runnerDelay atomic.Int64
 	memAdm := platformmem.NewAdmission(platformmem.Config{})
@@ -239,11 +246,21 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		}),
 	)
 
+	profReader := stubProfileReader{
+		prof: &contracts.AgentProfileBridgeSnapshot{
+			ID:         "prof-wf-analyst",
+			Name:       "Workflow Analyst",
+			Engine:     "pi",
+			ModelAlias: "default",
+			PersonaMD:  "Analyze quarterly numbers carefully.",
+		},
+	}
+
 	exec := BuildHardenedExecutor(Deps{
 		Approvals:            tk.Approvals,
 		Tables:               tblStore,
 		Agent:                agentSvc,
-		AgentProfiles:        apibridge.NewAgentProfiles(arSvc),
+		AgentProfiles:        profReader,
 		KBSearch:             kbSearch,
 		EventBus:             tk.EventBus,
 		AllowPrivateWebhooks: true,
@@ -367,19 +384,7 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		t.Fatalf("expected empty prompt error on AgentPrompt")
 	}
 
-	prof, err := arSvc.CreateProfile(ctx, agentrooms.CreateProfileInput{
-		OrgID:      tk.Org.ID,
-		SpaceID:    sp.ID,
-		Slug:       "wf-analyst",
-		Name:       "Workflow Analyst",
-		Kind:       agentrooms.AgentKindInternal,
-		Engine:     agentrooms.EnginePi,
-		ModelAlias: "default",
-		PersonaMD:  "Analyze quarterly numbers carefully.",
-	})
-	if err != nil {
-		t.Fatalf("CreateProfile: %v", err)
-	}
+	prof := profReader.prof
 
 	noWaitCfg, _ := json.Marshal(map[string]any{
 		"agent_profile_id": prof.ID,
@@ -447,15 +452,9 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 	if err := tables.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 
 	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
-	convStore := conversations.NewPGStore(tk.Pool)
-	convHub := conversations.NewHub(0)
 	memAdm := platformmem.NewAdmission(platformmem.Config{})
-	convSvc := conversations.NewService(convStore, convHub, memAdm, nil)
 	agentSvc := agent.NewService(
 		agent.NewPGStore(tk.Pool),
 		memAdm,
@@ -463,13 +462,6 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 			return agent.RunResult{ContentMD: "reply: " + req.UserMessage.ContentMD}, nil
 		}),
 	)
-
-	exec := BuildHardenedExecutor(Deps{
-		Tables:     tblStore,
-		Agent:      agentSvc,
-		ConvReader: convSvc,
-		EventBus:   tk.EventBus,
-	})
 
 	spA := tk.CreateSpace(t, "wf-space-a", "Workflow Space A")
 	spB := tk.CreateSpace(t, "wf-space-b", "Workflow Space B")
@@ -497,6 +489,24 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 	`, otherOrgID, otherOwnerID).Scan(&otherSpaceID); err != nil {
 		t.Fatalf("seed other space: %v", err)
 	}
+
+	convA := contracts.Conversation{ID: "00000000-0000-4000-8000-00000000000a", OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug, Title: "Conv A"}
+	convB := contracts.Conversation{ID: "00000000-0000-4000-8000-00000000000b", OrgID: tk.Org.ID, SpaceID: spB.ID, SpaceSlug: spB.Slug, Title: "Conv B"}
+	convOtherOrg := contracts.Conversation{ID: "00000000-0000-4000-8000-00000000000c", OrgID: otherOrgID, SpaceID: otherSpaceID, SpaceSlug: "wf-other-space", Title: "Conv Other Org"}
+	convStore := &stubConvReadStore{
+		convs: map[string]contracts.Conversation{
+			convA.ID:        convA,
+			convB.ID:        convB,
+			convOtherOrg.ID: convOtherOrg,
+		},
+	}
+
+	exec := BuildHardenedExecutor(Deps{
+		Tables:     tblStore,
+		Agent:      agentSvc,
+		ConvReader: convStore,
+		EventBus:   tk.EventBus,
+	})
 
 	tblA, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
 		OrgID:     tk.Org.ID,
@@ -530,25 +540,6 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateTable OtherOrg: %v", err)
-	}
-
-	convA, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug, Title: "Conv A",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation A: %v", err)
-	}
-	convB, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID: tk.Org.ID, SpaceID: spB.ID, SpaceSlug: spB.Slug, Title: "Conv B",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation B: %v", err)
-	}
-	convOtherOrg, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
-		OrgID: otherOrgID, SpaceID: otherSpaceID, SpaceSlug: "wf-other-space", Title: "Conv Other Org",
-	})
-	if err != nil {
-		t.Fatalf("CreateConversation OtherOrg: %v", err)
 	}
 
 	scSpaceA := workflows.StepContext{

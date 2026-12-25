@@ -1,18 +1,14 @@
 package providers
 
 import (
-	"context"
-
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -29,11 +25,8 @@ type CoreDeps struct {
 	KBCollectionLookup contracts.KBCollectionLookup
 	KBGapLookup        contracts.KBGapLookup
 	ChunkIndex         contracts.ChunkIndexStore
-	Tables        *tables.Store
-	Approvals     *approvals.Service
-	Conversations contracts.ConversationReadStore
-	// Optional hook injected when mod-projects is active.
-	CheckProjectIDAccess func(ctx context.Context, projectID string) error
+	Tables     *tables.Store
+	Approvals  *approvals.Service
 }
 
 // RegisterCoreInScope binds all core microkernel SearchProviders and ResourceResolvers
@@ -48,9 +41,6 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	if d.Tables != nil {
 		s.RegisterSearchProvider(&TablesSearchProvider{Tables: d.Tables}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
 		s.RegisterSearchProvider(&TableRecordsSearchProvider{Tables: d.Tables, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
-	}
-	if d.Conversations != nil {
-		s.RegisterSearchProvider(&ConversationsSearchProvider{Conversations: d.Conversations}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
 	}
 	if d.Approvals != nil {
 		s.RegisterSearchProvider(&ApprovalsSearchProvider{Approvals: d.Approvals}, extruntime.WithSearchKinds("approvals"), extruntime.WithSearchPriority(65))
@@ -71,13 +61,6 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	if d.Tables != nil {
 		s.RegisterResolver([]string{"tables"}, &TablesResolver{Store: d.Store, Auth: d.Auth, Tables: d.Tables})
 	}
-	if d.Conversations != nil {
-		s.RegisterResolver([]string{"conversations", "chat", "conv"}, &ConversationsResolver{
-			Store:              d.Store,
-			Conversations:      d.Conversations,
-			CheckProjectAccess: d.CheckProjectIDAccess,
-		})
-	}
 	if d.Approvals != nil {
 		s.RegisterResolver([]string{"approvals"}, &ApprovalsResolver{Store: d.Store, Approvals: d.Approvals})
 	}
@@ -89,12 +72,10 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 // LegacyDeps bundles all optional fields passed on compose.SearchService in legacy/test wiring.
 type LegacyDeps struct {
 	CoreDeps
-	AgentRooms *agentrooms.Service
-	Projects   *projects.Service
-	Meetings   *meetings.Service
-	Workflows  *workflows.Service
-	DevStudio  *devstudio.Service
-	Collab     *collab.Service
+	Meetings  *meetings.Service
+	Workflows *workflows.Service
+	DevStudio *devstudio.Service
+	Collab    *collab.Service
 }
 
 // RegisterMissingIntoRegistries populates sr/rr with adapters for any non-nil services in d
@@ -110,14 +91,8 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 		if d.Tables != nil && !sr.Has("records") {
 			_, _ = sr.Register("core-tables", &TableRecordsSearchProvider{Tables: d.Tables, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
 		}
-		if d.Projects != nil && !sr.Has("projects") {
-			_, _ = sr.Register("mod-projects", &ProjectsSearchProvider{Auth: d.Auth, Projects: d.Projects}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
-		}
 		if d.Meetings != nil && !sr.Has("meetings") {
 			_, _ = sr.Register("mod-meetings", &MeetingsSearchProvider{Meetings: d.Meetings}, extruntime.WithSearchKinds("meetings"), extruntime.WithSearchPriority(75))
-		}
-		if d.Conversations != nil && !sr.Has("conversations") {
-			_, _ = sr.Register("core-conversations", &ConversationsSearchProvider{Conversations: d.Conversations}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
 		}
 		if d.Approvals != nil && !sr.Has("approvals") {
 			_, _ = sr.Register("core-approvals", &ApprovalsSearchProvider{Approvals: d.Approvals}, extruntime.WithSearchKinds("approvals"), extruntime.WithSearchPriority(65))
@@ -129,13 +104,7 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 			_, _ = sr.Register("mod-dev-studio", &DevStudioSearchProvider{DevStudio: d.DevStudio}, extruntime.WithSearchKinds("apps", "skills", "mcp_servers"), extruntime.WithSearchPriority(55))
 		}
 		if d.Collab != nil && !sr.Has("comments") {
-			var checkURI func(ctx context.Context, rawURI string, write bool) error
-			if d.Projects != nil && d.Auth != nil {
-				checkURI = func(ctx context.Context, rawURI string, write bool) error {
-					return CheckCollabURIProjectAccess(ctx, d.Auth, d.Projects, rawURI, write)
-				}
-			}
-			_, _ = sr.Register("mod-collab", &CollabCommentsSearchProvider{Collab: d.Collab, CheckURIProjectAccess: checkURI}, extruntime.WithSearchKinds("comments"), extruntime.WithSearchPriority(50))
+			_, _ = sr.Register("mod-collab", &CollabCommentsSearchProvider{Collab: d.Collab}, extruntime.WithSearchKinds("comments"), extruntime.WithSearchPriority(50))
 		}
 	}
 
@@ -151,34 +120,11 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 				GapLookup:        d.KBGapLookup,
 			})
 		}
-		if d.AgentRooms != nil && !rr.HasProvider("agentrooms") {
-			_, _ = rr.Register("mod-agent-rooms", []string{"agentrooms", "ext:agentrooms"}, &AgentProfileResolver{
-				Store:      d.Store,
-				Auth:       d.Auth,
-				AgentRooms: d.AgentRooms,
-			})
-		}
 		if d.Tables != nil && !rr.HasProvider("tables") {
 			_, _ = rr.Register("core-tables", []string{"tables"}, &TablesResolver{Store: d.Store, Auth: d.Auth, Tables: d.Tables})
 		}
-		if d.Projects != nil && !rr.HasProvider("projects") {
-			_, _ = rr.Register("mod-projects", []string{"projects", "ext:projects"}, &ProjectsResolver{Store: d.Store, Auth: d.Auth, Projects: d.Projects})
-		}
 		if d.Meetings != nil && !rr.HasProvider("meetings") {
 			_, _ = rr.Register("mod-meetings", []string{"meetings", "ext:meetings"}, &MeetingsResolver{Store: d.Store, Meetings: d.Meetings})
-		}
-		if d.Conversations != nil && !rr.HasProvider("conversations") {
-			var checkProj func(ctx context.Context, projectID string) error
-			if d.Projects != nil {
-				checkProj = func(ctx context.Context, projectID string) error {
-					return CheckProjectIDAccess(ctx, d.Auth, d.Projects, projectID, false)
-				}
-			}
-			_, _ = rr.Register("core-conversations", []string{"conversations", "chat", "conv"}, &ConversationsResolver{
-				Store:              d.Store,
-				Conversations:      d.Conversations,
-				CheckProjectAccess: checkProj,
-			})
 		}
 		if d.Workflows != nil && !rr.HasProvider("workflows") {
 			_, _ = rr.Register("mod-workflows", []string{"workflows", "ext:workflows"}, &WorkflowsResolver{Store: d.Store, Workflows: d.Workflows})

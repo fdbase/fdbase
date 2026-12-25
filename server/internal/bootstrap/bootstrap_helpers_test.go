@@ -18,8 +18,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
@@ -29,6 +27,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
@@ -198,9 +197,6 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 	if err := tables.Migrate(ctx, tk.Pool); err != nil {
 		t.Fatalf("tables.Migrate: %v", err)
 	}
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
-	}
 	if err := platformjobs.EnsureSchema(ctx, tk.Pool); err != nil {
 		t.Fatalf("jobs.EnsureSchema: %v", err)
 	}
@@ -260,7 +256,7 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for unknown short prefix")
 	}
 
-	// 4. ChannelInboundAdapter: writes attachment to VFS + creates conversation & user message.
+	// 4. ChannelInboundAdapter: persists inbound attachments to VFS.
 	vfs, err := kb.NewVFSService(kb.VFSConfig{DataDir: tk.DataDir, Pool: tk.Pool, EventBus: tk.EventBus, BlobStore: tk.BlobStore})
 	if err != nil {
 		t.Fatalf("NewVFSService: %v", err)
@@ -269,14 +265,9 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 	if _, err := kb.EnsureSpaceRoot(tk.DataDir, sp.Slug, sp.Name, ""); err != nil {
 		t.Fatalf("EnsureSpaceRoot: %v", err)
 	}
-	convStore := conversations.NewPGStore(tk.Pool)
-	convHub := conversations.NewHub(0)
 	memAdm := platformmem.NewAdmission(platformmem.Config{})
-	convSvc := conversations.NewService(convStore, convHub, memAdm, conversations.RunnerFunc(func(_ context.Context, _ conversations.RunRequest, _ func(conversations.RunEvent)) (conversations.RunResult, error) {
-		return conversations.RunResult{ContentMD: "ack"}, nil
-	}))
 
-	inbound := &ChannelInboundAdapter{VFS: vfs, Sink: conversations.NewChannelConversationSink(convSvc)}
+	inbound := &ChannelInboundAdapter{VFS: vfs}
 	inRes, err := inbound.RecordInbound(ctx, channels.InboundRecordInput{
 		OrgID:             tk.Org.ID,
 		ChannelSlug:       "slack",
@@ -290,18 +281,8 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 			{FileName: "empty.md"},
 		},
 	})
-	if err != nil || inRes.ConversationID == "" || len(inRes.AttachmentURIs) != 1 || inRes.MessageSeq <= 0 {
+	if err != nil || len(inRes.AttachmentURIs) != 1 {
 		t.Fatalf("RecordInbound failed: res=%+v err=%v", inRes, err)
-	}
-
-	// Nil Convs still persists attachments cleanly.
-	inboundNoConv := &ChannelInboundAdapter{VFS: vfs}
-	inRes2, err := inboundNoConv.RecordInbound(ctx, channels.InboundRecordInput{
-		ChannelSlug: "slack",
-		Attachments: []channels.InboundAttachmentInput{{FileName: "note.txt", MimeType: "text/plain", Content: []byte("hi")}},
-	})
-	if err != nil || len(inRes2.AttachmentURIs) != 1 || inRes2.ConversationID != "" {
-		t.Fatalf("RecordInbound nil Convs: res=%+v err=%v", inRes2, err)
 	}
 
 	// 5. ActivateCoreCapabilities, ActivateRefineryPluginIfEnabled, and BuildControlPlaneRouter.
@@ -324,8 +305,6 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 	t.Cleanup(func() { _ = kbRef.Close() })
 
 	bag := NewServiceBag()
-	SetService(bag, CapConversationsService, convSvc)
-	SetService(bag, CapConversationsHub, convHub)
 	SetService(bag, CapRunnerRegistry, runnerReg)
 	SetService(bag, CapKBVFS, vfs)
 	SetService(bag, CapRefineryService, kbRef)
@@ -362,10 +341,9 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		t.Fatalf("RegisterAndBootBuiltinModules(nil): %v", err)
 	}
 	if err := RegisterAndBootBuiltinModules(ctx, st, map[string]bool{
-		kb.ModuleSlug:            true,
-		tables.ModuleSlug:        true,
-		conversations.ModuleSlug: true,
-		"samples":                true,
+		kb.ModuleSlug:     true,
+		tables.ModuleSlug: true,
+		"samples":         true,
 	}); err != nil {
 		t.Fatalf("RegisterAndBootBuiltinModules(foundational): %v", err)
 	}
@@ -467,16 +445,9 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 
 	kbSearch := kb.NewSearchService(tk.Pool)
 	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
-	convStore := conversations.NewPGStore(tk.Pool)
-	convHub := conversations.NewHub(0)
-	convSvc := conversations.NewService(convStore, convHub, memAdm, conversations.RunnerFunc(func(_ context.Context, _ conversations.RunRequest, _ func(conversations.RunEvent)) (conversations.RunResult, error) {
-		return conversations.RunResult{ContentMD: "ok"}, nil
-	}))
 	aiDeps := &aiwiring.Deps{
 		DataDir:      tk.DataDir,
 		GatewayStore: tk.GatewayStore,
-		ConvStore:    convStore,
-		ConvHub:      convHub,
 		KBVFS:        vfs,
 		KBSearch:     kbSearch,
 		TablesStore:  tblStore,
@@ -489,8 +460,6 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 	toolReg := aiwiring.BuildToolRegistry(aiDeps)
 
 	bag := NewServiceBag()
-	SetService(bag, CapConversationsService, convSvc)
-	SetService(bag, CapConversationsHub, convHub)
 	SetService(bag, CapKBVFS, vfs)
 	SetService(bag, CapRefineryService, kbRef)
 	SetService(bag, CapKBSearch, kbSearch)
@@ -531,11 +500,11 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 		t.Fatalf("RegisterAndBootBuiltinModules(enterprise): %v", err)
 	}
 
-	// Verify all enterprise modules registered route registrars and activated without event-manifest errors.
-	if regs := extruntime.Lookup(tk.Container, CapRouteRegistrar); len(regs) < 10 {
-		t.Fatalf("expected >= 10 enterprise module route registrars, got %d", len(regs))
+	// Verify retained enterprise modules registered route registrars and activated without event-manifest errors.
+	if regs := extruntime.Lookup(tk.Container, CapRouteRegistrar); len(regs) < 9 {
+		t.Fatalf("expected >= 9 retained module route registrars, got %d", len(regs))
 	}
-	for _, slug := range []string{"projects", "workflows", "git-kb", "meetings", "collab", "dev-studio", ragpgvector.ModuleSlug, refinery.ModuleSlug} {
+	for _, slug := range []string{"workflows", "git-kb", "collab", "dev-studio", "ontology", "connectors", "kb-connectors", ragpgvector.ModuleSlug, refinery.ModuleSlug} {
 		if !tk.Container.IsActive(slug) {
 			t.Fatalf("expected enterprise builtin plugin %q to be active in Cordis", slug)
 		}

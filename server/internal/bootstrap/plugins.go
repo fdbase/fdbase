@@ -11,20 +11,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	apiapprovals "github.com/fdbase/fdbase/server/internal/api/approvals"
-	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
-	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/synergy"
-	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -34,18 +30,13 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -57,7 +48,6 @@ import (
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -65,42 +55,33 @@ import (
 // Typed Cordis capability tokens decoupling first-party plugins from centralized bootstrap fields.
 // Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
-	CapRouteRegistrar            = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
-	CapChunkIndex                = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
-	CapCloudFileWriter           = kb.CapCloudFileWriter
-	CapConversationRoomBridge    = conversations.CapConversationRoomBridge
-	CapProjectVFSBridge          = kb.CapProjectVFSBridge
-	CapProjectConversationBridge = conversations.CapProjectConversationBridge
-	CapKBVFS                     = kb.CapVFSService
-	CapKBSearch                  = kb.CapSearchService
-	CapConnectorDocReader        = kb.CapConnectorDocReader
-	CapKBEmbedder                = extruntime.NewToken[*refinery.GatewayEmbedder]("mod.svc.kb_embedder", "v2")
-	CapRefineryService           = refinery.CapRefineryService
-	CapRefineryTrigger           = refinery.CapRefineryTrigger
-	CapQueryEmbedder             = refinery.CapQueryEmbedder
-	CapTablesStore               = extruntime.NewToken[*tables.Store]("mod.svc.tables", "v2")
-	CapConversationsService      = conversations.CapService
-	CapConversationsHub          = conversations.CapHub
-	CapChannelConversationSink   = conversations.CapChannelConversationSink
-	CapRunnerRegistry            = conversations.CapRunnerRegistry
-	CapRuntimeLister             = conversations.CapRuntimeLister
-	CapAgentService              = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
-	CapAgentRunStore             = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
-	CapChannelsService           = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
-	CapDevLogHub                 = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
-	CapAgentRoomsService         = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
-	CapWorkflowsService          = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
-	CapProjectsService           = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
-	CapGitKBService              = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
-	CapMeetingsService           = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
-	CapCalendarService           = extruntime.NewToken[*calendar.Service]("mod.svc.calendar", "v2")
-	CapMeetingsASRClient         = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
-	CapCollabService             = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
-	CapCloudAssetsService        = extruntime.NewToken[*cloudassets.Service]("mod.svc.cloudassets", "v2")
-	CapKBConnectorsService       = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
-	CapWireHub                   = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
-	CapBlobStore                 = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
-	CapDevStudioService          = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
+	CapRouteRegistrar      = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
+	CapChunkIndex          = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapCloudFileWriter     = kb.CapCloudFileWriter
+	CapProjectVFSBridge    = kb.CapProjectVFSBridge
+	CapKBVFS               = kb.CapVFSService
+	CapKBSearch            = kb.CapSearchService
+	CapConnectorDocReader  = kb.CapConnectorDocReader
+	CapKBEmbedder          = extruntime.NewToken[*refinery.GatewayEmbedder]("mod.svc.kb_embedder", "v2")
+	CapRefineryService     = refinery.CapRefineryService
+	CapRefineryTrigger     = refinery.CapRefineryTrigger
+	CapQueryEmbedder       = refinery.CapQueryEmbedder
+	CapTablesStore         = extruntime.NewToken[*tables.Store]("mod.svc.tables", "v2")
+	CapRunnerRegistry      = extruntime.NewToken[*agent.RunnerRegistry]("core.svc.runner_registry", "v2")
+	CapRuntimeLister       = extruntime.NewToken[drivers.RuntimeLister]("core.svc.runtime_lister", "v2")
+	CapAgentService        = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
+	CapAgentRunStore       = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
+	CapChannelsService     = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
+	CapDevLogHub           = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
+	CapWorkflowsService    = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
+	CapGitKBService        = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
+	CapMeetingsService     = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
+	CapMeetingsASRClient   = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
+	CapCollabService       = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
+	CapKBConnectorsService = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
+	CapWireHub             = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
+	CapBlobStore           = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
+	CapDevStudioService    = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
 
 	// Narrow cross-layer adapter tokens provided exclusively by enabled Layer 3 module Scopes
 	// and consumed dynamically by BuildControlPlaneRouter without concrete L3 struct fields.
@@ -323,6 +304,7 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 			}
 		})
 	}
+	activateHeadlessAgentKernel(coreScope, st)
 }
 
 func RegisterDashboardCollectorInScope(
@@ -366,104 +348,6 @@ func RegisterSpaceDeleteHookInScope(s *extruntime.Scope, st storage.Store, name 
 	}
 	unsub := pgStore.RegisterSpaceDeleteHook(name, hook)
 	s.Defer(func(context.Context) error { unsub(); return nil })
-}
-
-type convRunControlAdapter struct{ svc *conversations.Service }
-
-func (a convRunControlAdapter) AbortConversation(ctx context.Context, convID string) error {
-	return a.svc.AbortConversation(ctx, convID)
-}
-func (a convRunControlAdapter) KillSwitchAll(ctx context.Context, orgID string) error {
-	_, err := a.svc.KillSwitchAll(ctx, orgID)
-	return err
-}
-
-func sliceConversations() BuiltinSlice {
-	return BuiltinSlice{
-		Slug: conversations.ModuleSlug, Manifest: conversations.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiconv.Handler{} },
-		BuildPlugin: func(ctx context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
-			var pool *pgxpool.Pool
-			if st.DBMgr != nil {
-				pool = st.DBMgr.Pooled()
-			}
-			convSvc, _ := GetService(st.Services, CapConversationsService)
-			convHub, _ := GetService(st.Services, CapConversationsHub)
-			runnerReg := resolveService(st, CapRunnerRegistry)
-			ownedSvc := false
-			var convStore *conversations.PGStore
-			if convSvc == nil && pool != nil {
-				runtimeDriver, _ := GetService(st.Services, capRuntimeDriver)
-				cBridge, _ := GetService(st.Services, capClusterBridge)
-				computeNodeHub, _ := GetService(st.Services, capComputeNodeHub)
-				runTokens, _ := GetService(st.Services, capRunTokens)
-				nodeID, _ := GetService(st.Services, capNodeID)
-				if runnerReg == nil {
-					InitCoreAgentKernel(st, runtimeDriver, cBridge, runTokens, nodeID)
-					runnerReg = resolveService(st, CapRunnerRegistry)
-				}
-				convStore = conversations.NewPGStore(pool)
-				if convHub == nil {
-					convHub = conversations.NewHub(0)
-				}
-				if st.AIDeps != nil {
-					st.AIDeps.RunnerRegistry, st.AIDeps.ConvStore, st.AIDeps.ConvHub = runnerReg, convStore, convHub
-				}
-				convSvc = conversations.NewService(convStore, convHub, st.MemAdmission, aiwiring.BuildUnifiedConversationRunner(st.AIDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(st.EventBus))
-				ownedSvc = true
-				aiwiring.AttachDesktopMirroredRunBridge(computeNodeHub, agent.NewPGStore(pool), convHub)
-				probe := server.ProbePiRuntime(ctx, st.Cfg.PiBin)
-				slog.Info("conversations module activated", "pi_available", probe.Available, "pi_version", probe.Version)
-			}
-			return conversations.NewPlugin(conversations.PluginConfig{
-				Pool: pool, Service: convSvc, Hub: convHub, RunnerRegistry: runnerReg,
-				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *agent.RunnerRegistry) error {
-					if ownedSvc && svc != nil {
-						s.Defer(func(dCtx context.Context) error { return svc.Close(dCtx) })
-					}
-					if convStore != nil && st.ToolRegistry != nil {
-						st.ToolRegistry.RegisterInScope(s, &toolproviders.ConversationsProvider{Store: convStore, ResolveSpaceSlug: resolveToolSpaceSlug(st)})
-					}
-					if svc != nil {
-						extruntime.Provide(s, CapConversationsRunCtrl, ConversationsRunControl(convRunControlAdapter{svc: svc}))
-						extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Conversations = svc }))
-						RegisterSpaceInUseGuardInScope(s, st.Store, "conversations", svc.HasSpaceConversations)
-						s.RegisterSearchProvider(&providers.ConversationsSearchProvider{Conversations: svc}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
-						s.RegisterResolver([]string{"conversations", "chat", "conv"}, &providers.ConversationsResolver{
-							Store: st.Store, Conversations: svc,
-							CheckProjectAccess: func(cCtx context.Context, projectID string) error {
-								projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-								return providers.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, false)
-							},
-						})
-					}
-					if reg != nil {
-						providers.RegisterMCPRuntimeToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, RunnerRegistry: reg})
-					}
-					if st.GDPRSvc != nil && pool != nil {
-						unsub := st.GDPRSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
-						s.Defer(func(context.Context) error { unsub(); return nil })
-					}
-					convHandler := &apiconv.Handler{
-						Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, Audit: st.AuditSvc,
-						Conversations: svc, Compute: st.ComputeSvc, HA: st.HABus,
-						CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
-							projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-							return httpx.CheckProjectBridgeReadAccess(cCtx, st.AuthSvc, apibridge.NewProjects(projSvc), projectID, spaceID)
-						},
-					}
-					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
-						convHandler.SetAgentRooms(apibridge.NewAgentProfiles(ar))
-						child.Defer(func(context.Context) error { convHandler.SetAgentRooms(nil); return nil })
-						return nil
-					})
-					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(convHandler))
-					s.MountRoute("/api/v1/ext/routes/"+conversations.ModuleSlug, PluginStatusHandler(conversations.ModuleSlug))
-					return nil
-				},
-			})
-		},
-	}
 }
 
 func resolveService[T any](st *BuiltinBootstrapState, tok extruntime.Token[T]) T {
@@ -523,10 +407,18 @@ func OpenAPIRouteRegistrars() []httpx.RouteRegistrar {
 // first-party Layer 3 modules. Every slice loads its authoritative ManifestV2 directly from its own module.
 func DefaultModuleRegistrar() *ModuleRegistrar {
 	return NewModuleRegistrar(
-		sliceKB(), sliceTables(), sliceChannels(), sliceConversations(),
-		sliceSamples(), sliceAgentRooms(), sliceProjects(), sliceDevStudio(),
-		sliceWorkflows(), sliceGitKB(), sliceMeetings(), sliceCalendar(),
-		sliceCollab(), sliceCloudAssets(), sliceKBConnectors(), sliceOntology(), sliceConnectors(),
+		sliceKB(),
+		sliceTables(),
+		sliceChannels(),
+		sliceSamples(),
+		sliceDevStudio(),
+		sliceWorkflows(),
+		sliceGitKB(),
+		sliceMeetings(),
+		sliceCollab(),
+		sliceKBConnectors(),
+		sliceOntology(),
+		sliceConnectors(),
 	)
 }
 

@@ -453,11 +453,11 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	addCleanup(func(context.Context) { _ = computeNodeHub.Close() })
 	addCleanup(warnClose("cordis container shutdown returned error", cordisContainer.Shutdown))
 	addCleanup(func(context.Context) { diagnosticsSvc.Stop(); updateSvc.Stop(); _ = wireHub.Close() })
-	_, convEnabled := extruntime.LookupOne(cordisContainer, CapConversationsService)
+	_, headlessAgentEnabled := extruntime.LookupOne(cordisContainer, CapAgentService)
 	slog.Info("starting fdbased control plane",
 		"version", config.Version, "port", cfg.Port, "data_dir", cfg.DataDir, "storage_backend", store.BackendName(),
 		"auth_enabled", authSvc != nil, "oidc_enabled", oidcSvc != nil, "backups_enabled", backupMgr != nil,
-		"apps_dir", cfg.EffectiveAppsDir(), "gateway_enabled", gwProxy != nil, "conversations_enabled", convEnabled,
+		"apps_dir", cfg.EffectiveAppsDir(), "gateway_enabled", gwProxy != nil, "headless_agent_enabled", headlessAgentEnabled,
 		"dual_dsn_split", dbMgr.IsSplit(), "node_id", cfg.NodeID, "ha_enabled", haBus != nil, "jobs_enabled", jobPool != nil,
 		"external_refinery_enabled", extRefinery != nil, "refinery_engine", cfg.RefineryEngine,
 		"asr_enabled", asrClient != nil, "asr_model", cfg.ASRModel, "cluster_channel", cfg.ClusterChannel,
@@ -477,7 +477,7 @@ func buildDaemonToolRegistry(aiDeps *aiwiring.Deps, enabledModules map[string]bo
 	if reg == nil {
 		return nil
 	}
-	for _, pair := range [][2]string{{kb.ModuleSlug, "kb"}, {tables.ModuleSlug, "tables"}, {contracts.ConversationsModuleSlug, "conversations"}} {
+	for _, pair := range [][2]string{{kb.ModuleSlug, "kb"}, {tables.ModuleSlug, "tables"}} {
 		if !enabledModules[pair[0]] {
 			reg.Unregister(pair[1])
 		}

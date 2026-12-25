@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -86,7 +87,52 @@ func (h *Handler) agentRooms() contracts.AgentProfileLookupBridge {
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
+func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
+	if h.HA != nil {
+		r.Post(ha.InternalRunCancelPath, h.handleInternalClusterRunCancel)
+	}
+}
+
+func (h *Handler) handleInternalClusterRunCancel(w http.ResponseWriter, r *http.Request) {
+	if h.HA == nil || h.Agent == nil {
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "ha cluster cancel unavailable")
+		return
+	}
+	secret := strings.TrimSpace(h.HA.ClusterSecret())
+	if secret == "" {
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "cluster HMAC secret not configured")
+		return
+	}
+	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
+		httpx.WriteJSONStatusError(w, http.StatusUnauthorized, "invalid cluster HMAC signature")
+		return
+	}
+	var req ha.InternalCancelRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid cancel request")
+		return
+	}
+	runID := strings.TrimSpace(req.RunID)
+	convID := strings.TrimSpace(req.ConversationID)
+	if convID == "" && runID == "" {
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid cancel request: conversation_id or run_id required")
+		return
+	}
+	if runID != "" {
+		if _, err := h.Agent.CancelRun(r.Context(), runID, "ha_cancel"); err != nil && !errors.Is(err, runtimeagent.ErrNotFound) {
+			httpx.WriteRawErr(w, err)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"aborted":         true,
+		"conversation_id": convID,
+		"run_id":          runID,
+		"node_id":         h.HA.NodeID(),
+	})
+}
 
 type CreateAgentRunInput struct {
 	Body struct {

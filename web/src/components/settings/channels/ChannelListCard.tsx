@@ -92,8 +92,8 @@ export function ChannelListCard({
             title={t("settings.channels.empty")}
             description={
               isZh
-                ? "支持 3 个内置企业通道（飞书 / 企业微信 / 邮箱）与 7 个官方独立通道插件，点击下方按钮即可快速接入。"
-                : "Supports 3 official built-in channels and 7 standalone channel plugins. Add one from the directory below."
+                ? "所有消息通道均通过独立 channel-* 插件接入（飞书 / 企微 / 邮箱 / 钉钉 / Slack / Discord / Teams / Telegram 等），点击下方按钮即可快速配置。"
+                : "All messaging channels connect via standalone channel-* plugins (Feishu, WeCom, Email, DingTalk, Slack, Discord, Teams, Telegram, etc.)."
             }
             action={
               <ToneButton variant="primary" size="sm" onClick={onOpenCatalog}>

@@ -28,7 +28,6 @@ import {
 import {
   type AppGate,
   type SetupDefaults,
-  buildAgentCompletedSseNotification,
   buildApprovalNativeNotification,
   buildMeetingReadySseNotification,
   canUserReadSystemInfo,
@@ -190,17 +189,13 @@ function AuthenticatedApp() {
 
   const shellCapabilities = useShellCapabilities();
   const shellCapabilitiesRef = useRef(shellCapabilities);
-  useEffect(() => {
-    shellCapabilitiesRef.current = shellCapabilities;
-  }, [shellCapabilities]);
   const selectedSpaceSlugRef = useRef(selectedSpaceSlug);
-  useEffect(() => {
-    selectedSpaceSlugRef.current = selectedSpaceSlug;
-  }, [selectedSpaceSlug]);
   const spacesRef = useRef(spaces);
   useEffect(() => {
+    shellCapabilitiesRef.current = shellCapabilities;
+    selectedSpaceSlugRef.current = selectedSpaceSlug;
     spacesRef.current = spaces;
-  }, [spaces]);
+  }, [selectedSpaceSlug, shellCapabilities, spaces]);
   const bootstrapHydratedRef = useRef(false);
   const manifestFetchedRef = useRef(false);
 
@@ -286,19 +281,13 @@ function AuthenticatedApp() {
   );
 
   const tRef = useRef(t);
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
-
   const hasExplicitLocaleRef = useRef(hasExplicitLocale);
-  useEffect(() => {
-    hasExplicitLocaleRef.current = hasExplicitLocale;
-  }, [hasExplicitLocale]);
-
   const localeRef = useRef(locale);
   useEffect(() => {
+    tRef.current = t;
+    hasExplicitLocaleRef.current = hasExplicitLocale;
     localeRef.current = locale;
-  }, [locale]);
+  }, [hasExplicitLocale, locale, t]);
 
   const prevPendingApprovalsRef = useRef<number | null>(null);
   useEffect(() => {
@@ -316,12 +305,16 @@ function AuthenticatedApp() {
   }, [authDisabled]);
 
   useEffect(() => subscribeAuthRevoked(() => handleAuthRevoked()), [handleAuthRevoked]);
+  useEffect(() => {
+    shellPluginRegistry.setOrgMode(auth?.org.mode ?? "");
+  }, [auth?.org.mode]);
 
   const applyPendingApprovalsCount = useCallback((nextCount: number) => {
     const normalized = normalizePendingApprovalsCount(nextCount);
     const prevCount = prevPendingApprovalsRef.current;
     prevPendingApprovalsRef.current = normalized;
     setPendingApprovalsCount(normalized);
+    shellPluginRegistry.setPendingApprovalsCount(normalized);
 
     const payload = buildApprovalNativeNotification(prevCount, normalized, localeRef.current);
     if (payload) {
@@ -466,11 +459,6 @@ function AuthenticatedApp() {
           );
           return;
         }
-        if (eventType === "agent_run_completed") {
-          void notifyNative(buildAgentCompletedSseNotification(rawData, localeRef.current)).catch(
-            () => {},
-          );
-        }
       },
     });
 
@@ -512,9 +500,18 @@ function AuthenticatedApp() {
     if (count > 0) setDemoMode(false);
   }, []);
 
-  const handleOrgUpdated = useCallback((updatedOrg: AuthOrg) => {
-    setAuth((prev) => (prev ? { ...prev, org: updatedOrg } : prev));
-  }, []);
+  const handleOrgUpdated = useCallback(
+    (updatedOrg: AuthOrg) => {
+      const modeChanged = shellPluginRegistry.getOrgMode() !== updatedOrg.mode;
+      setAuth((prev) => (prev ? { ...prev, org: updatedOrg } : prev));
+      shellPluginRegistry.setOrgMode(updatedOrg.mode);
+      if (modeChanged) {
+        clearEtagCache();
+        void refreshWorkspace();
+      }
+    },
+    [refreshWorkspace],
+  );
 
   const handleUserUpdated = useCallback((updatedUser: AuthUser) => {
     setAuth((prev) => (prev ? { ...prev, user: updatedUser } : prev));

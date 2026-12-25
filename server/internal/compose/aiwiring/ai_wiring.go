@@ -226,10 +226,6 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 		Store:            deps.TablesStore,
 		ResolveSpaceSlug: resolveSpaceSlug,
 	})
-	reg.Register(&toolproviders.ConversationsProvider{
-		Store:            deps.ConvStore,
-		ResolveSpaceSlug: resolveSpaceSlug,
-	})
 	reg.Register(&toolproviders.ApprovalsProvider{
 		Service:          deps.ApprovalsSvc,
 		ResolveSpaceSlug: resolveSpaceSlug,
@@ -239,7 +235,6 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 			KBVFS:       deps.KBVFS,
 			Tables:      deps.TablesStore,
 			Approvals:   deps.ApprovalsSvc,
-			ConvStore:   deps.ConvStore,
 			ExtRegistry: deps.ExtRegistry,
 		},
 		container:          deps.Container,

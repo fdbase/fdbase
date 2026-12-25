@@ -24,7 +24,7 @@ import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
 import type { SpaceFileBadgePayload } from "@/shell/slot-helpers";
-import type { AssetStoreItem, GitRepository } from "@/types";
+import type { GitRepository } from "@/types";
 import { type FlattenedTreeRow, type TreeSortBy, flattenVisibleTree } from "./kb-tree-utils";
 import {
   type DragMode,
@@ -39,7 +39,6 @@ import {
 import { SpacesTreeRow } from "./SpacesTreeRow";
 import {
   SpacesTreeBatchBar,
-  SpacesTreeCloudSection,
   SpacesTreeFooter,
   SpacesTreeGitSection,
   SpacesTreePinnedSection,
@@ -64,11 +63,10 @@ export interface SpacesTreeProps {
   activeFilePath: string | null;
   activeFolderPath?: string | null;
   activeGitKey: string | null;
-  activePanel: "preview" | "git" | "cloud" | "connectors";
+  activePanel: "preview" | "git" | "connectors";
   gitRepos: GitRepository[];
   gitTreeByKey: Record<string, GitTreeEntry[]>;
   loadingGitKeys: ReadonlySet<string>;
-  cloudStores: AssetStoreItem[];
   isInitialLoading: boolean;
   onToggleDir: (relPath: string) => void;
   onExpandDir: (relPath: string) => void;
@@ -84,7 +82,6 @@ export interface SpacesTreeProps {
   onDeleteSingle: (entry: KBTreeEntry) => void;
   onDownloadFile: (entry: KBTreeEntry) => void;
   onCopyUri: (relPath: string) => void;
-  onMountToProject: (entry: KBTreeEntry) => void;
   onCreateInDir: (mode: "file" | "folder", targetDir: string) => void;
   onOpenUploadDialog: (targetDir: string) => void;
   onUploadFilesToDir: (files: FileList | File[], targetDir: string) => void;
@@ -92,10 +89,8 @@ export interface SpacesTreeProps {
   onToggleCompactFolders: () => void;
   onRefresh: () => void;
   onOpenTrash: () => void;
-  onOpenCloudPanel: (storeId?: string) => void;
   onOpenGitPanel: (repoId?: string) => void;
   onOpenConnectorsPanel?: () => void;
-  onExpandCloudSection?: () => void;
   onExpandGitSection?: () => void;
   onToggleGitFolder: (repo: GitRepository, dirPath: string) => void;
   onOpenGitBlob: (repo: GitRepository, filePath: string) => void;
@@ -117,7 +112,6 @@ export function SpacesTree({
   gitRepos,
   gitTreeByKey,
   loadingGitKeys,
-  cloudStores,
   isInitialLoading,
   onToggleDir,
   onExpandDir,
@@ -133,7 +127,6 @@ export function SpacesTree({
   onDeleteSingle,
   onDownloadFile,
   onCopyUri,
-  onMountToProject,
   onCreateInDir,
   onOpenUploadDialog,
   onUploadFilesToDir,
@@ -141,10 +134,8 @@ export function SpacesTree({
   onToggleCompactFolders,
   onRefresh,
   onOpenTrash,
-  onOpenCloudPanel,
   onOpenGitPanel,
   onOpenConnectorsPanel,
-  onExpandCloudSection,
   onExpandGitSection,
   onToggleGitFolder,
   onOpenGitBlob,
@@ -155,12 +146,6 @@ export function SpacesTree({
   const { refineryEnabled, isExtensionEnabled } = useShellCapabilities();
   const fileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
   const gitEnabled = isExtensionEnabled("mod-git-kb", ["ext-git-kb", "ext-git", "git-kb", "gitkb"]);
-  const cloudEnabled = isExtensionEnabled("mod-cloud-assets", [
-    "ext-cloud-assets",
-    "cloud-assets",
-    "cloudassets",
-  ]);
-  const projectsEnabled = isExtensionEnabled("mod-projects", ["ext-projects", "projects"]);
   const connectorsEnabled = isExtensionEnabled("kb-connectors", [
     "ext-kb-connectors",
     "kbconnectors",
@@ -170,7 +155,6 @@ export function SpacesTree({
   const [sectionOpen, setSectionOpen] = useState({
     pinned: true,
     files: true,
-    cloud: activePanel === "cloud",
     git: activePanel === "git",
   });
 
@@ -704,7 +688,6 @@ export function SpacesTree({
                         toneLocale={toneLocale}
                         isZh={isZh}
                         refineryEnabled={refineryEnabled}
-                        projectsEnabled={projectsEnabled}
                         isSelected={isSelected}
                         isFocused={focusedPath === row.relPath}
                         isLoadingThisDir={row.isDir && loadingDirs.has(row.relPath)}
@@ -728,7 +711,6 @@ export function SpacesTree({
                         onDeleteSingle={onDeleteSingle}
                         onDownloadFile={onDownloadFile}
                         onCopyUri={onCopyUri}
-                        onMountToProject={onMountToProject}
                         onCreateInDir={onCreateInDir}
                         onOpenUploadDialog={onOpenUploadDialog}
                         onRowClick={handleRowClick}
@@ -744,23 +726,6 @@ export function SpacesTree({
           </div>
         )}
       </div>
-
-      {cloudEnabled && (
-        <SpacesTreeCloudSection
-          open={sectionOpen.cloud}
-          isZh={isZh}
-          activePanel={activePanel}
-          cloudStores={cloudStores}
-          onToggleOpen={() =>
-            setSectionOpen((s) => {
-              const nextOpen = !s.cloud;
-              if (nextOpen) onExpandCloudSection?.();
-              return { ...s, cloud: nextOpen };
-            })
-          }
-          onOpenCloudPanel={onOpenCloudPanel}
-        />
-      )}
 
       {gitEnabled && (
         <SpacesTreeGitSection

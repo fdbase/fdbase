@@ -30,22 +30,6 @@ import {
   useShellSpace,
 } from "../shell/index.ts";
 import {
-  authorityTone,
-  buildOrderedPackSections,
-  computePackBudgetPercent,
-  getMemberRoleKey,
-  getMemoryKindKey,
-  getMemoryStatusKey,
-  getProjectStatusKey,
-  getRelationKey,
-  getSectionLabelKey,
-  getSourceKindKey,
-  memoryStatusTone,
-  normalizeProjectTargetUri,
-  projectStatusTone,
-  slugifyNameClient,
-} from "../components/projects/project-utils.ts";
-import {
   buildClearRangePlan,
   buildInitialRowPayload,
   buildLiveSourceCells,
@@ -610,7 +594,7 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
     await vite?.close();
   });
 
-  it("verifies all 10 builtin routes expose hook-driven component slots and render through zero-prop <ShellViewHost /> as well as legacy renderView plugins", async () => {
+  it("verifies all 9 Stage 3A builtin routes expose hook-driven component slots and render through zero-prop <ShellViewHost /> as well as legacy renderView plugins", async () => {
     const [{ I18nProvider }, { ShellViewHost }, shellMod] = await Promise.all([
       vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
         I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
@@ -628,9 +612,9 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
 
     try {
       // 1. Every builtin route entry must define a hook-connected `component`
-      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 12);
+      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 9);
       const builtinRoutes = scopedReg.getAllRouteEntries();
-      assert.equal(builtinRoutes.length, 12);
+      assert.equal(builtinRoutes.length, 9);
       for (const route of builtinRoutes) {
         assert.equal(
           typeof route.component,
@@ -704,9 +688,9 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
       const legacyHtml = renderZeroPropHost("legacy_plugin");
       assert.match(legacyHtml, /legacy:sales:rec-7/);
 
-      // 4. Builtin route ("projects" / "tables") renders via zero-prop <ShellViewHost /> inside ShellContextProvider
-      const projectsBuiltinHtml = renderZeroPropHost("projects");
-      assert.ok(projectsBuiltinHtml.length > 0);
+      // 4. Builtin route ("tables") renders via zero-prop <ShellViewHost /> inside ShellContextProvider
+      const tablesBuiltinHtml = renderZeroPropHost("tables");
+      assert.ok(tablesBuiltinHtml.length > 0);
 
       customCtx.dispose();
     } finally {
@@ -716,34 +700,16 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
   });
 });
 
-describe("Issue #8 ProjectsView & TablesView decomposition guardrails and extracted pure helpers", () => {
-  it("enforces <= 600 LOC orchestrator ceilings on ProjectsView.tsx & TablesView.tsx and zero ShellViewRenderContext prop-drilling in ShellWorkspace.tsx", () => {
+describe("Issue #8 TablesView decomposition guardrails and extracted pure helpers", () => {
+  it("enforces <= 600 LOC orchestrator ceilings on TablesView.tsx and zero ShellViewRenderContext prop-drilling in ShellWorkspace.tsx", () => {
     const countLines = (relPath: string) =>
       fs.readFileSync(path.join(WEB_ROOT, relPath), "utf8").split("\n").length;
 
-    const projectsLoc = countLines("src/components/ProjectsView.tsx");
     const tablesLoc = countLines("src/components/TablesView.tsx");
-    assert.ok(
-      projectsLoc <= 600,
-      `Expected ProjectsView.tsx <= 600 LOC (< 800 ceiling), got ${projectsLoc}`,
-    );
     assert.ok(
       tablesLoc <= 600,
       `Expected TablesView.tsx <= 600 LOC (< 800 ceiling), got ${tablesLoc}`,
     );
-
-    const projectSubfiles = fs.readdirSync(path.join(WEB_ROOT, "src/components/projects"), {
-      withFileTypes: true,
-    });
-    assert.ok(projectSubfiles.length >= 12);
-    for (const entry of projectSubfiles) {
-      if (!entry.isFile()) continue;
-      const loc = countLines(path.join("src/components/projects", entry.name));
-      assert.ok(
-        loc <= 500,
-        `Expected src/components/projects/${entry.name} <= 500 LOC, got ${loc}`,
-      );
-    }
 
     const newTableSubfiles = [
       "table-diff-utils.ts",
@@ -773,63 +739,6 @@ describe("Issue #8 ProjectsView & TablesView decomposition guardrails and extrac
     );
     assert.match(appSrc, /<ShellContextProvider[\s\S]*?<ShellWorkspace/);
     assert.match(shellWorkspaceSrc, /<ShellViewHost\s*\/>/);
-  });
-
-  it("verifies extracted ProjectsView pure helpers (slugify, fdb URI normalization, status/role/memory badges, and context pack ordering)", () => {
-    assert.equal(
-      slugifyNameClient("  Q4 Europe / Supply_Chain 2026!  "),
-      "q4-europe-supply-chain-2026",
-    );
-    assert.equal(slugifyNameClient("///___---"), "");
-
-    assert.equal(normalizeProjectTargetUri("   ", "sales"), null);
-    assert.equal(normalizeProjectTargetUri("relative/path.md", "sales"), null);
-    assert.equal(
-      normalizeProjectTargetUri("fdb://sales/file/docs/q4.md", "eng"),
-      "fdb://sales/vfs/file/docs/q4.md",
-    );
-    assert.equal(normalizeProjectTargetUri("fdb://sales/unknown", "sales"), null);
-
-    assert.equal(projectStatusTone("paused"), "warning");
-    assert.equal(projectStatusTone("archived"), "neutral");
-    assert.equal(projectStatusTone("active"), "success");
-    assert.equal(getProjectStatusKey("completed"), "projects.status.archived");
-    assert.equal(getRelationKey("deliverable"), "projects.ext.relation.deliverable");
-    assert.equal(getRelationKey("custom"), "projects.ext.relation.reference");
-    assert.equal(getMemberRoleKey("owner"), "projects.ext.roleOwner");
-    assert.equal(getMemberRoleKey("guest"), null);
-    assert.equal(getSourceKindKey("table"), "projects.ext.sourceKind.table");
-    assert.equal(memoryStatusTone("proposed"), "warning");
-    assert.equal(memoryStatusTone("rejected"), "destructive");
-    assert.equal(authorityTone("human"), "info");
-    assert.equal(authorityTone("agent"), "ai");
-    assert.equal(getMemoryKindKey("open_question"), "projects.memoryKind.open_question");
-    assert.equal(getMemoryStatusKey("superseded"), "projects.memoryStatus.superseded");
-    assert.equal(getSectionLabelKey("decisions"), "projects.pack.section.decisions");
-
-    const ordered = buildOrderedPackSections({
-      manifest: {
-        project_id: "p1",
-        space_slug: "sales",
-        budget_tokens: 2000,
-        used_tokens: 900,
-        generated_at: "2026-01-01T00:00:00Z",
-      },
-      sections: [
-        { name: "decisions", items: [], used_tokens: 400, budget_tokens: 600 },
-        { name: "custom_extra", items: [], used_tokens: 500, budget_tokens: 500 },
-      ],
-    } as never);
-    assert.equal(ordered[0]?.name, "brief");
-    assert.equal(ordered[1]?.name, "decisions");
-    assert.equal(ordered[ordered.length - 1]?.name, "custom_extra");
-    assert.equal(
-      computePackBudgetPercent({
-        manifest: { budget_tokens: 2000, used_tokens: 900 },
-        sections: [],
-      } as never),
-      45,
-    );
   });
 
   it("verifies extracted TablesView pure helpers (sample kit label, initial row payload, paste/clear plans, diff normalization, and live source cells)", () => {

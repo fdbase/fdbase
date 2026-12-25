@@ -8,9 +8,6 @@ import (
 	"strings"
 	"time"
 
-	apiagentrooms "github.com/fdbase/fdbase/server/internal/api/agentrooms"
-	apicalendar "github.com/fdbase/fdbase/server/internal/api/calendar"
-	apicloudassets "github.com/fdbase/fdbase/server/internal/api/cloudassets"
 	apicollab "github.com/fdbase/fdbase/server/internal/api/collab"
 	apidevstudio "github.com/fdbase/fdbase/server/internal/api/devstudio"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
@@ -19,10 +16,8 @@ import (
 	apikbconnectors "github.com/fdbase/fdbase/server/internal/api/kbconnectors"
 	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
-	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
 	apiworkflows "github.com/fdbase/fdbase/server/internal/api/workflows"
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/meetingswire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
@@ -33,80 +28,16 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
+	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
-	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
-
-func sliceAgentRooms() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             agentrooms.ModuleSlug,
-		Manifest:         agentrooms.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiagentrooms.Handler{} },
-		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			var convHubPub contracts.ConversationEventPublisher
-			if hub := resolveService(st, CapConversationsHub); hub != nil {
-				convHubPub = hub
-			}
-			var convReader contracts.ConversationReadStore
-			if cs := resolveService(st, CapConversationsService); cs != nil {
-				convReader = cs
-			}
-			mod := agentrooms.NewModule(
-				st.DBMgr.Pooled(),
-				agentrooms.WithEventBus(st.EventBus),
-				agentrooms.WithTurnExecutor(apibridge.NewAgentRoomTurnExecutor(aiwiring.BuildAgentRoomRunnerBridge(st.AIDeps))),
-				agentrooms.WithMessageObserver(apibridge.NewAgentRoomMessageObserver(aiwiring.BuildAgentRoomMessagePublisher(convHubPub))),
-			)
-			mod.SetMigrationPool(st.DBMgr.Direct())
-			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
-				return err
-			}
-			svc := mod.Service()
-			extruntime.Inject(s, CapConversationRoomBridge, func(child *extruntime.Scope, rb contracts.ConversationRoomBridge) error {
-				svc.SetConversationRoomBridge(rb)
-				child.Defer(func(context.Context) error { svc.SetConversationRoomBridge(nil); return nil })
-				return nil
-			})
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
-				svc.SetChunkIndex(ci)
-				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
-				return nil
-			})
-			extruntime.Provide(s, CapAgentRoomsService, svc)
-			extruntime.Provide(s, extruntime.CapAgentProfileReader, contracts.AgentProfileReader(apibridge.NewAgentProfiles(svc)))
-			s.RegisterResolver([]string{"agentrooms", "ext:agentrooms"}, &providers.AgentProfileResolver{Store: st.Store, Auth: st.AuthSvc, AgentRooms: svc})
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiagentrooms.Handler{
-				Auth:          st.AuthSvc,
-				Store:         st.Store,
-				AgentRooms:    svc,
-				Conversations: apibridge.NewRoomConversations(convReader),
-			}))
-			return nil
-		},
-	}
-}
-
-func bindAgentRoomsBridge(c *extruntime.Container, set func(contracts.AgentProfileLookupBridge)) {
-	if c == nil || set == nil {
-		return
-	}
-	extruntime.Inject(c.RootScope(), CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
-		set(apibridge.NewAgentProfiles(ar))
-		child.Defer(func(context.Context) error { set(nil); return nil })
-		return nil
-	})
-}
 
 func resolveGatewayClient(st *BuiltinBootstrapState) *gateway.Client {
 	if st.AIDeps != nil && st.AIDeps.GatewayClient != nil {
@@ -130,13 +61,9 @@ func sliceWorkflows() BuiltinSlice {
 		Slug: workflows.ModuleSlug, Manifest: workflows.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiworkflows.Handler{} },
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			var wfConvReader contracts.ConversationReadStore
-			if cs := resolveService(st, CapConversationsService); cs != nil {
-				wfConvReader = cs
-			}
 			wfExecutor := workflowexec.BuildHardenedV2Executor(workflowexec.Deps{
 				Approvals: st.ApprovalSvc, Tables: resolveService(st, CapTablesStore),
-				Agent: resolveService(st, CapAgentService), ConvReader: wfConvReader,
+				Agent: resolveService(st, CapAgentService),
 				Container: st.Container, KBSearch: resolveService(st, CapKBSearch), EventBus: st.EventBus,
 				GatewayClient: resolveGatewayClient(st), ToolRegistry: st.ToolRegistry, ExtToolRegistry: resolveExtToolRegistry(st),
 				Auth: st.AuthSvc, Store: st.Store, BlobStore: resolveService(st, CapBlobStore), PublicURL: st.Cfg.PublicURL,
@@ -225,70 +152,6 @@ func sliceWorkflows() BuiltinSlice {
 	}
 }
 
-func sliceProjects() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             projects.ModuleSlug,
-		Manifest:         projects.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiprojects.Handler{} },
-		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			mod := projects.NewModule(st.DBMgr.Pooled(), st.EventBus)
-			mod.SetMigrationPool(st.DBMgr.Direct())
-			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
-				return err
-			}
-			svc := mod.Service()
-			if st.ApprovalSvc != nil {
-				svc.SetApprovalBridge(st.ApprovalSvc)
-				s.Defer(func(context.Context) error { svc.SetApprovalBridge(nil); return nil })
-			}
-			svc.BindScope(s)
-			extruntime.Inject(s, CapProjectVFSBridge, func(child *extruntime.Scope, vb contracts.ProjectVFSBridge) error {
-				svc.SetVFSBridge(vb)
-				child.Defer(func(context.Context) error { svc.SetVFSBridge(nil); return nil })
-				return nil
-			})
-			extruntime.Inject(s, CapProjectConversationBridge, func(child *extruntime.Scope, cb contracts.ProjectConversationBridge) error {
-				svc.SetConversationBridge(cb)
-				child.Defer(func(context.Context) error { svc.SetConversationBridge(nil); return nil })
-				return nil
-			})
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
-				svc.SetChunkIndex(ci)
-				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
-				return nil
-			})
-			extruntime.Provide(s, CapProjectsService, svc)
-			extruntime.Provide(s, extruntime.CapContextPackContributor, apibridge.NewProjectContextPackContributor(svc, aiwiring.RenderContextPackMarkdown))
-			extruntime.Provide(s, extruntime.CapSpaceAccessResolver, contracts.SpaceAccessResolver(contracts.SpaceAccessResolverFunc(func(cCtx context.Context, rawURI string, write bool) error {
-				return providers.CheckCollabURIProjectAccess(cCtx, st.AuthSvc, svc, rawURI, write)
-			})))
-			RegisterSpaceInUseGuardInScope(s, st.Store, "projects", svc.HasSpaceProjects)
-			s.RegisterSearchProvider(&providers.ProjectsSearchProvider{Auth: st.AuthSvc, Projects: svc}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
-			s.RegisterResolver([]string{"projects", "ext:projects"}, &providers.ProjectsResolver{Store: st.Store, Auth: st.AuthSvc, Projects: svc})
-			if st.ToolRegistry != nil {
-				st.ToolRegistry.RegisterInScope(s, &toolproviders.ProjectsProvider{
-					GetService:       func() *projects.Service { return svc },
-					EvidenceFetcher:  apibridge.AdaptProjectEvidenceFetcher(st.AIDeps.BuildContextEvidenceFetcher),
-					RenderPack:       apibridge.AdaptProjectContextPackRenderer(aiwiring.RenderContextPackMarkdown),
-					ResolveSpaceSlug: resolveToolSpaceSlug(st),
-				})
-			}
-			var qEmb contracts.QueryEmbedder
-			if emb := resolveService(st, CapKBEmbedder); emb != nil {
-				qEmb = emb
-			}
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiprojects.Handler{
-				Auth:       st.AuthSvc,
-				Store:      st.Store,
-				Projects:   svc,
-				KBSearch:   apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
-				KBEmbedder: qEmb,
-			}))
-			return nil
-		},
-	}
-}
-
 func sliceGitKB() BuiltinSlice {
 	return BuiltinSlice{
 		Slug:             gitkb.ModuleSlug,
@@ -365,6 +228,8 @@ func sliceMeetings() BuiltinSlice {
 				extruntime.Provide(s, CapMeetingsASRClient, meetings.ASRClient(asrClient))
 				meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
 			}
+			actionBridge := meetingswire.NewActionApprovalBridge(st.ApprovalSvc, nil, st.AuthSvc)
+			meetingOpts = append(meetingOpts, meetings.WithActionApprovalBridge(actionBridge))
 			if st.Container != nil {
 				meetingOpts = append(meetingOpts, meetings.WithResolverRegistry(st.Container.Resolvers()))
 			}
@@ -375,9 +240,10 @@ func sliceMeetings() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.RegisterTranscriptionJobHandler(st.JobPool)
-			extruntime.Inject(s, CapCalendarService, func(child *extruntime.Scope, calSvc *calendar.Service) error {
-				svc.SetCalendarPriorProvider(meetingswire.BuildCalendarPriorProvider(calSvc))
-				child.Defer(func(context.Context) error { svc.SetCalendarPriorProvider(nil); return nil })
+			s.RegisterApprovalHook(svc)
+			extruntime.Inject(s, CapOntologyService, func(child *extruntime.Scope, ontSvc *ontology.Service) error {
+				actionBridge.SetOntology(ontSvc)
+				child.Defer(func(context.Context) error { actionBridge.SetOntology(nil); return nil })
 				return nil
 			})
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
@@ -417,51 +283,7 @@ func sliceMeetings() BuiltinSlice {
 				KBVFS:    apibridge.NewKBVFS(kbVFS),
 				Tables:   apibridge.NewTables(resolveService(st, CapTablesStore)),
 			}
-			extruntime.Inject(s, CapProjectsService, func(child *extruntime.Scope, ps *projects.Service) error {
-				meetingsHandler.SetProjects(apibridge.NewProjects(ps))
-				child.Defer(func(context.Context) error { meetingsHandler.SetProjects(nil); return nil })
-				return nil
-			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(meetingsHandler))
-			return nil
-		},
-	}
-}
-
-func sliceCalendar() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             calendar.ModuleSlug,
-		Manifest:         calendar.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apicalendar.Handler{} },
-		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			mod := calendar.NewModule(st.DBMgr.Pooled(), st.EventBus, calendar.WithVault(st.Vault))
-			mod.SetMigrationPool(st.DBMgr.Direct())
-			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
-				return err
-			}
-			svc := mod.Service()
-			extruntime.Provide(s, CapCalendarService, svc)
-			RegisterSpaceInUseGuardInScope(s, st.Store, "calendar", svc.HasSpaceCalendars)
-			RegisterSpaceDeleteHookInScope(s, st.Store, "calendar", svc.DeleteSpaceCalendars)
-			s.RegisterSearchProvider(&providers.CalendarSearchProvider{Calendar: svc}, extruntime.WithSearchKinds("calendar", "event"), extruntime.WithSearchPriority(72))
-			s.RegisterResolver([]string{"calendar", calendar.SourceProvider}, &providers.CalendarResolver{Store: st.Store, Calendar: svc})
-			if st.ToolRegistry != nil {
-				st.ToolRegistry.RegisterInScope(s, &toolproviders.CalendarProvider{
-					GetService:       func() *calendar.Service { return svc },
-					Approvals:        st.ApprovalSvc,
-					ResolveSpaceSlug: resolveToolSpaceSlug(st),
-				})
-			}
-			s.RegisterScheduler(extruntime.ScheduledJobSpec{
-				Name: "calendar.reminders", Interval: 30 * time.Second, TickTimeout: 20 * time.Second,
-			}, func(tCtx context.Context) {
-				if n, err := svc.ScanUpcomingReminders(tCtx, time.Now().UTC(), 50); err != nil {
-					slog.Warn("calendar reminder sweep failed", "error", err)
-				} else if n > 0 {
-					slog.Info("calendar upcoming reminders dispatched", "count", n)
-				}
-			})
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicalendar.Handler{Auth: st.AuthSvc, Store: st.Store, Calendar: svc}))
 			return nil
 		},
 	}
@@ -526,54 +348,6 @@ func sliceCollab() BuiltinSlice {
 					return ""
 				},
 			}))
-			return nil
-		},
-	}
-}
-
-func sliceCloudAssets() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             cloudassets.ModuleSlug,
-		Manifest:         cloudassets.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apicloudassets.Handler{} },
-		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			mod := cloudassets.NewModule(cloudassets.ServiceConfig{
-				Pool:       st.DBMgr.Pooled(),
-				DirectPool: st.DBMgr.Direct(),
-				Vault:      st.Vault,
-				EventBus:   st.EventBus,
-				OnFileSynced: func(sCtx context.Context, ev cloudassets.FileSyncedEvent) {
-					if st.JobPool == nil || strings.TrimSpace(ev.SpaceSlug) == "" || strings.TrimSpace(ev.RelPath) == "" {
-						return
-					}
-					payload, _ := json.Marshal(map[string]any{
-						"space_slug": ev.SpaceSlug, "space_id": ev.SpaceID,
-						"rel_path": ev.RelPath, "file_id": ev.FileID,
-					})
-					enqCtx, cancelEnq := context.WithTimeout(sCtx, 2*time.Second)
-					defer cancelEnq()
-					_, _ = st.JobPool.Enqueue(enqCtx, platformjobs.JobInput{
-						Queue:     platformjobs.QueueRefinery,
-						Kind:      "kb.refine_file",
-						Payload:   payload,
-						DedupeKey: fmt.Sprintf("cloud_refine:%s:%s:%s", ev.SpaceSlug, ev.RelPath, ev.ExternalRev),
-					})
-				},
-			})
-			mod.SetMigrationPool(st.DBMgr.Direct())
-			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
-				return err
-			}
-			svc := mod.Service()
-			extruntime.Provide(s, CapCloudAssetsService, svc)
-			extruntime.Inject(s, CapCloudFileWriter, func(child *extruntime.Scope, w contracts.CloudFileWriter) error {
-				svc.SetVFSFileWriter(w)
-				child.Defer(func(context.Context) error { svc.SetVFSFileWriter(nil); return nil })
-				return nil
-			})
-			RegisterSpaceInUseGuardInScope(s, st.Store, "cloudassets", svc.HasSpaceAssetStores)
-			extruntime.Provide(s, extruntime.CapCloudAssetFetcher, contracts.CloudAssetFetcher(svc))
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicloudassets.Handler{Auth: st.AuthSvc, Store: st.Store, CloudAssets: svc}))
 			return nil
 		},
 	}

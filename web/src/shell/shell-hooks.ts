@@ -61,6 +61,7 @@ export interface ShellAuthContextValue extends ShellAuthSliceInput {
   readonly currentUserId: string | undefined;
   readonly baseCurrency: string;
   readonly isAdmin: boolean;
+  readonly isPersonalMode: boolean;
   readonly canReadSystemInfo: boolean;
 }
 
@@ -159,6 +160,7 @@ export function ShellContextProvider({
     const user = authMe?.user ?? null;
     const org = authMe?.org ?? null;
     const isAdmin = Boolean(authDisabled || user?.role === "owner" || user?.role === "admin");
+    const isPersonalMode = org?.mode === "opc";
     const canReadSystemInfo = explicitCanReadSysInfo ?? isAdmin;
     return Object.freeze({
       auth: authMe,
@@ -168,6 +170,7 @@ export function ShellContextProvider({
       baseCurrency: org?.base_currency || "USD",
       authDisabled,
       isAdmin,
+      isPersonalMode,
       canReadSystemInfo,
       sysInfo,
       updateStatus,
@@ -354,6 +357,14 @@ export function useShellAuth(): ShellAuthContextValue {
     throw new Error("useShellAuth must be used within a ShellContextProvider");
   }
   return ctx;
+}
+
+/**
+ * Optional variant of `useShellAuth()` that returns `null` when rendered outside
+ * `<ShellContextProvider>` (e.g. isolated leaf component SSR/unit tests).
+ */
+export function useOptionalShellAuth(): ShellAuthContextValue | null {
+  return useContext(ShellAuthContext);
 }
 
 export function useShellSpace(): ShellSpaceContextValue {

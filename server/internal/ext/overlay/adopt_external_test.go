@@ -11,14 +11,211 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
+
+// Canonical legacy built-in module slugs for the 4 Stage 3A excised office modules
+// (mod-meetings remains built-in during Stage 3A for ADR-0011 voice/voiceprint governance).
+const (
+	legacyCalendarModuleSlug      = "mod-calendar"
+	legacyProjectsModuleSlug      = "projects"
+	legacyConversationsModuleSlug = "conversations"
+	legacyAgentRoomsModuleSlug    = "agent-rooms"
+)
+
+func ensureLegacyModuleSchemaMigrationsTable(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.module_schema_migrations (
+			module_slug           TEXT NOT NULL,
+			version               TEXT NOT NULL,
+			applied_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+			risk                  TEXT NOT NULL DEFAULT 'safe',
+			min_server_version    TEXT NOT NULL DEFAULT '',
+			ownership             TEXT NOT NULL DEFAULT 'builtin',
+			external_owner_schema TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (module_slug, version)
+		);
+	`)
+	return err
+}
+
+func seedLegacyCalendarSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := ensureLegacyModuleSchemaMigrationsTable(ctx, pool); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.calendars (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			owner_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			name TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_calendars_org_space ON public.calendars (org_id, space_id);
+		CREATE TABLE IF NOT EXISTS public.calendar_events (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			calendar_id UUID NOT NULL REFERENCES public.calendars(id) ON DELETE CASCADE,
+			title TEXT NOT NULL,
+			dtstart_local TEXT NOT NULL DEFAULT '',
+			dtend_local TEXT NOT NULL DEFAULT '',
+			start_utc TIMESTAMPTZ NOT NULL DEFAULT now(),
+			end_utc TIMESTAMPTZ NOT NULL DEFAULT now(),
+			ical_uid TEXT NOT NULL DEFAULT '',
+			created_by UUID REFERENCES public.users(id) ON DELETE SET NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.event_occurrences (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			calendar_id UUID NOT NULL REFERENCES public.calendars(id) ON DELETE CASCADE,
+			event_id UUID NOT NULL REFERENCES public.calendar_events(id) ON DELETE CASCADE,
+			starts_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.calendar_sync_outbox (
+			id BIGSERIAL PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			calendar_id UUID NOT NULL REFERENCES public.calendars(id) ON DELETE CASCADE,
+			payload TEXT NOT NULL DEFAULT '{}'
+		);
+		CREATE TABLE IF NOT EXISTS public.calendar_reminder_dispatches (
+			id BIGSERIAL PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			event_id UUID NOT NULL REFERENCES public.calendar_events(id) ON DELETE CASCADE,
+			status TEXT NOT NULL DEFAULT 'pending'
+		);
+		INSERT INTO public.module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ('mod-calendar', '0001_mod_calendar.sql', 'safe', '')
+		ON CONFLICT (module_slug, version) DO NOTHING;
+	`)
+	return err
+}
+
+func seedLegacyProjectsSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := ensureLegacyModuleSchemaMigrationsTable(ctx, pool); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.projects (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			slug TEXT NOT NULL,
+			name TEXT NOT NULL,
+			owner_id UUID REFERENCES public.users(id) ON DELETE SET NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.project_members (
+			project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+			user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+			role TEXT NOT NULL DEFAULT 'member',
+			PRIMARY KEY (project_id, user_id)
+		);
+		CREATE TABLE IF NOT EXISTS public.project_links (
+			id UUID PRIMARY KEY,
+			project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+			target_uri TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.project_memory (
+			id UUID PRIMARY KEY,
+			project_id UUID NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+			title TEXT NOT NULL
+		);
+		INSERT INTO public.module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ('projects', '0001_mod_projects.sql', 'safe', '')
+		ON CONFLICT (module_slug, version) DO NOTHING;
+	`)
+	return err
+}
+
+func seedLegacyConversationsSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := ensureLegacyModuleSchemaMigrationsTable(ctx, pool); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.conversation_groups (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			slug TEXT NOT NULL,
+			name TEXT NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.conversations (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			group_id UUID REFERENCES public.conversation_groups(id) ON DELETE SET NULL,
+			slug TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			owner_id UUID REFERENCES public.users(id) ON DELETE SET NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.conversation_participants (
+			id UUID PRIMARY KEY,
+			conversation_id UUID NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+			subject_type TEXT NOT NULL,
+			subject_id UUID NOT NULL,
+			role TEXT NOT NULL DEFAULT 'member'
+		);
+		CREATE TABLE IF NOT EXISTS public.conversation_messages (
+			id BIGSERIAL PRIMARY KEY,
+			conversation_id UUID NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+			seq BIGINT NOT NULL DEFAULT 1,
+			sender_participant_id UUID REFERENCES public.conversation_participants(id) ON DELETE SET NULL,
+			sender_type TEXT NOT NULL DEFAULT 'user',
+			content_md TEXT NOT NULL DEFAULT '',
+			run_id UUID REFERENCES public.agent_runs(id) ON DELETE SET NULL
+		);
+		CREATE TABLE IF NOT EXISTS public.conversation_thread_reads (
+			conversation_id UUID NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+			user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+			last_read_seq BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (conversation_id, user_id)
+		);
+		-- Re-attach pre-Stage-3A incoming FKs from public.agent_runs -> conversations / conversation_participants
+		-- to verify AdoptExternalPluginTables detects and softens incoming FKs cleanly.
+		DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_legacy_agent_runs_conv') THEN
+				ALTER TABLE public.agent_runs
+					ADD CONSTRAINT fk_legacy_agent_runs_conv
+					FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE;
+			END IF;
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_legacy_agent_runs_part') THEN
+				ALTER TABLE public.agent_runs
+					ADD CONSTRAINT fk_legacy_agent_runs_part
+					FOREIGN KEY (participant_id) REFERENCES public.conversation_participants(id) ON DELETE SET NULL;
+			END IF;
+		END $$;
+		INSERT INTO public.module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ('conversations', '0001_mod_conversations.sql', 'safe', '')
+		ON CONFLICT (module_slug, version) DO NOTHING;
+	`)
+	return err
+}
+
+func seedLegacyAgentRoomsSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := ensureLegacyModuleSchemaMigrationsTable(ctx, pool); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.agent_profiles (
+			id UUID PRIMARY KEY,
+			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id UUID REFERENCES public.spaces(id) ON DELETE CASCADE,
+			slug TEXT NOT NULL,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'internal',
+			engine TEXT NOT NULL DEFAULT 'pi',
+			created_by UUID REFERENCES public.users(id) ON DELETE SET NULL
+		);
+		INSERT INTO public.module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ('agent-rooms', '0001_mod_agent_rooms.sql', 'safe', '')
+		ON CONFLICT (module_slug, version) DO NOTHING;
+	`)
+	return err
+}
 
 func TestAdoptExternal_WhitelistAndProtectedCoreGuards(t *testing.T) {
 	plugins := overlay.ListAdoptableExternalPlugins()
@@ -104,10 +301,10 @@ func TestAdoptExternal_ModuleSlugsParityWithBuiltinModules(t *testing.T) {
 	// Guard against drift between externalPluginTableWhitelist and each built-in module's
 	// canonical ModuleSlug constant written to module_schema_migrations.
 	wantByPlugin := map[string][]string{
-		"workspace-calendar": {calendar.ModuleSlug},
+		"workspace-calendar": {legacyCalendarModuleSlug},
 		"workspace-meetings": {meetings.ModuleSlug},
-		"workspace-projects": {projects.ModuleSlug},
-		"workspace-hub-chat": {conversations.ModuleSlug, agentrooms.ModuleSlug},
+		"workspace-projects": {legacyProjectsModuleSlug},
+		"workspace-hub-chat": {legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug},
 	}
 
 	plugins := overlay.ListAdoptableExternalPlugins()
@@ -346,9 +543,9 @@ func TestAdoptExternalPluginTables_PG17_DryRunAdoptRoleIsolationAndRollback(t *t
 	}
 
 	// Assert schema_guard external_owned marker was recorded and allows core startup without built-in calendar!
-	owned, ownerSchema, err := storage.IsModuleExternalOwned(ctx, tk.Pool, calendar.ModuleSlug)
+	owned, ownerSchema, err := storage.IsModuleExternalOwned(ctx, tk.Pool, legacyCalendarModuleSlug)
 	if err != nil || !owned || ownerSchema != "app_workspace_calendar" {
-		t.Fatalf("IsModuleExternalOwned(%s) = (%v, %q, %v)", calendar.ModuleSlug, owned, ownerSchema, err)
+		t.Fatalf("IsModuleExternalOwned(%s) = (%v, %q, %v)", legacyCalendarModuleSlug, owned, ownerSchema, err)
 	}
 	if _, err := storage.CheckSchemaCompatibility(ctx, tk.Pool, "0.6.0", storage.CheckSchemaCompatibilityOptions{
 		KnownCoreMigrations:   storage.EmbeddedCoreMigrations(),
@@ -449,9 +646,9 @@ func TestAdoptExternalPluginTables_PG17_DryRunAdoptRoleIsolationAndRollback(t *t
 	}
 
 	// Assert external_owned marker is cleared after rollback!
-	ownedAfterRB, _, err := storage.IsModuleExternalOwned(ctx, tk.Pool, calendar.ModuleSlug)
+	ownedAfterRB, _, err := storage.IsModuleExternalOwned(ctx, tk.Pool, legacyCalendarModuleSlug)
 	if err != nil || ownedAfterRB {
-		t.Fatalf("expected %s external_owned cleared after rollback, got owned=%v err=%v", calendar.ModuleSlug, ownedAfterRB, err)
+		t.Fatalf("expected %s external_owned cleared after rollback, got owned=%v err=%v", legacyCalendarModuleSlug, ownedAfterRB, err)
 	}
 
 	// Idempotent second Rollback must succeed cleanly.
@@ -473,8 +670,8 @@ func TestAdoptExternal_HubChatPreservesRetainedAgentRunsPG17(t *testing.T) {
 	tk := testkernel.NewTestKernel(t)
 	ctx := context.Background()
 
-	// Create conversations (adopted) AND agent_runs (retained core table with FK to conversations)
-	// plus conversation_messages (adopted with FK to agent_runs).
+	// Create legacy hub-chat tables (adopted) alongside the retained Layer 1/2 core `public.agent_runs`
+	// table (already created by 0013_kernel_agent_runs.sql), with conversation_messages referencing agent_runs.
 	ddl := `
 		CREATE TABLE public.conversations (
 			id UUID PRIMARY KEY,
@@ -544,7 +741,7 @@ func TestAdoptExternal_HubChatPreservesRetainedAgentRunsPG17(t *testing.T) {
 	}
 
 	// Both conversations AND agent-rooms module slugs must be marked external_owned.
-	for _, modSlug := range []string{conversations.ModuleSlug, agentrooms.ModuleSlug} {
+	for _, modSlug := range []string{legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug} {
 		owned, sch, err := storage.IsModuleExternalOwned(ctx, tk.Pool, modSlug)
 		if err != nil || !owned || sch != "app_workspace_hub_chat" {
 			t.Fatalf("expected module %q external_owned in app_workspace_hub_chat, got (%v, %q, %v)", modSlug, owned, sch, err)
@@ -592,11 +789,11 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		slug string
 		fn   func(context.Context, *pgxpool.Pool) error
 	}{
-		{calendar.ModuleSlug, calendar.Migrate},
+		{legacyCalendarModuleSlug, seedLegacyCalendarSchema},
 		{meetings.ModuleSlug, meetings.Migrate},
-		{projects.ModuleSlug, projects.Migrate},
-		{conversations.ModuleSlug, conversations.Migrate},
-		{agentrooms.ModuleSlug, agentrooms.Migrate},
+		{legacyProjectsModuleSlug, seedLegacyProjectsSchema},
+		{legacyConversationsModuleSlug, seedLegacyConversationsSchema},
+		{legacyAgentRoomsModuleSlug, seedLegacyAgentRoomsSchema},
 	} {
 		if err := m.fn(ctx, tk.Pool); err != nil {
 			t.Fatalf("builtin %s.Migrate: %v", m.slug, err)
@@ -765,11 +962,11 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		modSlug string
 		schema  string
 	}{
-		{calendar.ModuleSlug, "app_workspace_calendar"},
+		{legacyCalendarModuleSlug, "app_workspace_calendar"},
 		{meetings.ModuleSlug, "app_workspace_meetings"},
-		{projects.ModuleSlug, "app_workspace_projects"},
-		{conversations.ModuleSlug, "app_workspace_hub_chat"},
-		{agentrooms.ModuleSlug, "app_workspace_hub_chat"},
+		{legacyProjectsModuleSlug, "app_workspace_projects"},
+		{legacyConversationsModuleSlug, "app_workspace_hub_chat"},
+		{legacyAgentRoomsModuleSlug, "app_workspace_hub_chat"},
 	} {
 		owned, sch, err := storage.IsModuleExternalOwned(ctx, tk.Pool, tc.modSlug)
 		if err != nil || !owned || sch != tc.schema {
@@ -893,19 +1090,8 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 	}); err != nil {
 		t.Fatalf("CheckSchemaCompatibility after full adoption failed: %v", err)
 	}
-	for _, m := range []struct {
-		slug string
-		fn   func(context.Context, *pgxpool.Pool) error
-	}{
-		{calendar.ModuleSlug, calendar.Migrate},
-		{meetings.ModuleSlug, meetings.Migrate},
-		{projects.ModuleSlug, projects.Migrate},
-		{conversations.ModuleSlug, conversations.Migrate},
-		{agentrooms.ModuleSlug, agentrooms.Migrate},
-	} {
-		if err := m.fn(ctx, tk.Pool); err != nil {
-			t.Fatalf("restart builtin %s.Migrate with external_owned failed: %v", m.slug, err)
-		}
+	if err := meetings.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("restart builtin %s.Migrate with external_owned failed: %v", meetings.ModuleSlug, err)
 	}
 	for _, spec := range overlay.ListAdoptableExternalPlugins() {
 		for _, tbl := range spec.Tables {
@@ -933,7 +1119,7 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 
 	// Verify all 18 tables returned to `public`, external_owned cleared on all 5 real slugs,
 	// AND legacy built-in INSERT omitting `space_slug` works transparently (DEFAULT '') and re-adopt backfills it!
-	for _, modSlug := range []string{calendar.ModuleSlug, meetings.ModuleSlug, projects.ModuleSlug, conversations.ModuleSlug, agentrooms.ModuleSlug} {
+	for _, modSlug := range []string{legacyCalendarModuleSlug, meetings.ModuleSlug, legacyProjectsModuleSlug, legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug} {
 		owned, _, err := storage.IsModuleExternalOwned(ctx, tk.Pool, modSlug)
 		if err != nil || owned {
 			t.Fatalf("expected module %q external_owned cleared after rollback, got owned=%v err=%v", modSlug, owned, err)
@@ -965,11 +1151,11 @@ func TestAdoptExternal_PG17_HealAlreadyInTargetTables(t *testing.T) {
 	// Simulate a database previously adopted by an older buggy version:
 	// - tables are already in app_workspace_hub_chat, WITHOUT space_slug column
 	// - public.agent_runs STILL holds an incoming FK pointing to app_workspace_hub_chat.conversations
-	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("conversations.Migrate: %v", err)
+	if err := seedLegacyConversationsSchema(ctx, tk.Pool); err != nil {
+		t.Fatalf("seedLegacyConversationsSchema: %v", err)
 	}
-	if err := agentrooms.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("agentrooms.Migrate: %v", err)
+	if err := seedLegacyAgentRoomsSchema(ctx, tk.Pool); err != nil {
+		t.Fatalf("seedLegacyAgentRoomsSchema: %v", err)
 	}
 	var spaceID, spaceSlug string
 	if err := tk.Pool.QueryRow(ctx, `SELECT id::text, slug FROM public.spaces LIMIT 1`).Scan(&spaceID, &spaceSlug); err != nil {

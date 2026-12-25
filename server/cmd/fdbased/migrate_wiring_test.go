@@ -15,25 +15,20 @@ import (
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 )
 
-func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T) {
+func TestKnownBuiltinModuleMigrations_AllRetainedModulesRegistered(t *testing.T) {
 	mods := bootstrap.KnownBuiltinModuleMigrations()
 	expected := []string{
 		"kb",
 		"tables",
 		"channels",
-		"conversations",
 		"rag-pgvector",
-		"agent-rooms",
-		"cloud-assets",
 		"collab",
 		"connectors",
 		"dev-studio",
 		"git-kb",
 		"kb-connectors",
 		"meetings",
-		"mod-calendar",
 		"ontology",
-		"projects",
 		"workflows",
 	}
 	if len(mods) != len(expected) {
@@ -46,6 +41,11 @@ func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T)
 		}
 		if len(files) == 0 {
 			t.Fatalf("expected embedded migrations for module %q, got none", slug)
+		}
+	}
+	for _, excised := range []string{"agent-rooms", "cloud-assets", "conversations", "mod-calendar", "projects"} {
+		if _, ok := mods[excised]; ok {
+			t.Fatalf("Stage 3A excised module %q must not be registered in knownBuiltinModuleMigrations", excised)
 		}
 	}
 }

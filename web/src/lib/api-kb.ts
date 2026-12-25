@@ -174,6 +174,27 @@ export interface ScopedFileTicketResponse {
   preview_upload_url: string;
 }
 
+export type CollabTicketRole = "auto" | "editor" | "viewer";
+
+export interface CollabTicketRequest {
+  rel_path: string;
+  plugin_id: string;
+  role?: CollabTicketRole;
+  ttl_seconds?: number;
+}
+
+export interface CollabTicketResponse {
+  ticket: string;
+  room_id: string;
+  role: "editor" | "viewer" | string;
+  expires_at: string;
+  channel_url: string;
+  space_slug: string;
+  rel_path: string;
+  plugin_id: string;
+  max_frame_bytes: number;
+}
+
 function normalizeTreeEntry(raw: Partial<KBTreeEntry>): KBTreeEntry {
   const isDir = raw.is_dir ?? raw.kind === "folder";
   const relPath = (raw.rel_path ?? "").replace(/^\/+/, "");
@@ -418,6 +439,26 @@ export const apiKb = {
       opts,
     );
   },
+
+  issueCollabTicket(
+    spaceSlug: string,
+    body: CollabTicketRequest,
+    opts?: ApiRequestOptions,
+  ): Promise<CollabTicketResponse> {
+    return requestJSON<CollabTicketResponse>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/collab-ticket`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          rel_path: body.rel_path,
+          plugin_id: body.plugin_id,
+          ...(body.role ? { role: body.role } : {}),
+          ...(typeof body.ttl_seconds === "number" ? { ttl_seconds: body.ttl_seconds } : {}),
+        }),
+      },
+      opts,
+    );
+  },
 };
 
 export function issueScopedFileTicket(
@@ -426,4 +467,12 @@ export function issueScopedFileTicket(
   opts?: ApiRequestOptions,
 ): Promise<ScopedFileTicketResponse> {
   return apiKb.issueScopedFileTicket(spaceSlug, body, opts);
+}
+
+export function issueCollabTicket(
+  spaceSlug: string,
+  body: CollabTicketRequest,
+  opts?: ApiRequestOptions,
+): Promise<CollabTicketResponse> {
+  return apiKb.issueCollabTicket(spaceSlug, body, opts);
 }

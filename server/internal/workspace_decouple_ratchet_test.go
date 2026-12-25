@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 // checkWorkspaceDecoupleImportViolation enforces ADR-0006 P2/P4 compile-time decoupling invariants:
@@ -240,5 +242,187 @@ func TestWorkspaceDecoupleRatchet(t *testing.T) {
 		if reason := checkWorkspaceDecoupleImportViolation(tc.srcPkg, tc.relFile, tc.imp); reason != "" {
 			t.Errorf("%s: expected allowed import, got violation: %s", tc.name, reason)
 		}
+	}
+}
+
+// TestStage3PhysicalExcisionRatchet permanently locks ADR-0006 Option B Stage 3A (DECISIONS #27, #29 & #33):
+//  1. The 5 excised office/cloud-drive packages (agentrooms, calendar, cloudassets, conversations,
+//     projects) and their deleted compose/api wiring MUST NOT exist anywhere under server/
+//     (mod-meetings is intentionally retained in Stage 3A for ADR-0011 voice/voiceprint governance
+//     until Stage 3B migration).
+//  2. The 3 excised builtin channel transport drivers (drivers_builtin.go, transport_feishu.go,
+//     transport_wecom.go, transport_email_xoauth2.go) MUST NOT exist under internal/modules/channels/.
+//  3. Zero Go files (production or test) under server/ may import any of the 5 excised modules/apis.
+//  4. Zero SQL migration files anywhere under server/ may contain DROP TABLE (production tables are
+//     handed over to workspace-suite zero-downtime via `fdbase migrate-adopt-external`).
+//  5. Required retained capabilities remain intact: `agent_runs` core kernel migration + runtime/agent,
+//     mod-meetings (ADR-0011), kbconnectors, channels pure protocol gateway, adopt_external, L2 /apps
+//     proxy, and default `fde` profile (with enterprise/workspace backward compatibility).
+func TestStage3PhysicalExcisionRatchet(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	excisedModules := []string{
+		"agentrooms",
+		"calendar",
+		"cloudassets",
+		"conversations",
+		"projects",
+	}
+
+	// 1. Excised module/api directories and deleted compose files must be physically absent.
+	forbiddenPaths := []string{
+		"internal/compose/aiwiring/rooms_runner.go",
+		"internal/compose/providers/agentrooms.go",
+		"internal/compose/providers/calendar.go",
+		"internal/compose/providers/conversations.go",
+		"internal/compose/providers/projects.go",
+		"internal/compose/toolproviders/calendar.go",
+		"internal/compose/toolproviders/conversations.go",
+		"internal/compose/toolproviders/projects.go",
+		// 2. Excised builtin channel transport drivers (pure protocol gateway retained).
+		"internal/modules/channels/drivers_builtin.go",
+		"internal/modules/channels/transport_feishu.go",
+		"internal/modules/channels/transport_wecom.go",
+		"internal/modules/channels/transport_email_xoauth2.go",
+	}
+	for _, mod := range excisedModules {
+		forbiddenPaths = append(forbiddenPaths,
+			filepath.ToSlash(filepath.Join("internal/modules", mod)),
+			filepath.ToSlash(filepath.Join("internal/api", mod)),
+		)
+	}
+	for _, rel := range forbiddenPaths {
+		if _, statErr := os.Stat(filepath.Join(serverRoot, filepath.FromSlash(rel))); !os.IsNotExist(statErr) {
+			t.Errorf("Stage 3 excision ratchet violation: forbidden path %q exists (err=%v)", rel, statErr)
+		}
+	}
+
+	// 3. Zero Go files under server/ may import any of the 5 excised internal/modules/* or internal/api/* packages.
+	fset := token.NewFileSet()
+	var importViolations []string
+	err = filepath.WalkDir(serverRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor" || name == "bin" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		relFile, err := filepath.Rel(serverRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(relFile)
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			impPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return err
+			}
+			if !strings.HasPrefix(impPath, modulePrefix) {
+				continue
+			}
+			relImp := strings.TrimPrefix(impPath, modulePrefix)
+			for _, mod := range excisedModules {
+				for _, prefix := range []string{"internal/modules/" + mod, "internal/api/" + mod} {
+					if relImp == prefix || strings.HasPrefix(relImp, prefix+"/") {
+						importViolations = append(importViolations, relSlash+" imports excised package "+impPath)
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk server root: %v", err)
+	}
+	if len(importViolations) > 0 {
+		t.Errorf("Stage 3 excised-package import violations (%d):\n  - %s", len(importViolations), strings.Join(importViolations, "\n  - "))
+	}
+
+	// 4. Zero DROP TABLE statements across all core and module SQL migrations.
+	reDropTable := regexp.MustCompile(`(?i)\bDROP\s+TABLE\b`)
+	var dropViolations []string
+	var migCount int
+	for _, root := range []string{
+		filepath.Join(serverRoot, "internal", "storage", "migrations"),
+		filepath.Join(serverRoot, "internal", "modules"),
+	} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".sql") {
+				return nil
+			}
+			relFile, err := filepath.Rel(serverRoot, path)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(relFile)
+			if !strings.Contains(relSlash, "/migrations/") {
+				return nil
+			}
+			migCount++
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			stripped := stripSQLCommentsAndStrings(string(raw))
+			if reDropTable.MatchString(stripped) {
+				dropViolations = append(dropViolations, relSlash)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk migrations %s: %v", root, err)
+		}
+	}
+	if migCount == 0 {
+		t.Fatalf("expected SQL migration files under server/, found 0")
+	}
+	if len(dropViolations) > 0 {
+		t.Errorf("Stage 3 redline violation: forbidden DROP TABLE found in migration(s): %v", dropViolations)
+	}
+
+	// 5. Required retained capabilities and default FDBASE_PROFILE=fde remain intact.
+	requiredRetainedPaths := []string{
+		"internal/storage/migrations/0013_agent_runs_core.sql",
+		"internal/runtime/agent/service.go",
+		"internal/runtime/agent/store.go",
+		"internal/api/agent/routes.go",
+		"internal/modules/meetings",
+		"internal/modules/meetings/migrations/0004_voice_plugins_and_voiceprints.sql",
+		"internal/modules/kbconnectors",
+		"internal/modules/channels",
+		"internal/storage/migrate_cli.go",
+		"internal/storage/schema_guard.go",
+		"internal/ext/wire/http_assets.go",
+	}
+	for _, rel := range requiredRetainedPaths {
+		if _, statErr := os.Stat(filepath.Join(serverRoot, filepath.FromSlash(rel))); statErr != nil {
+			t.Errorf("Stage 3 retained capability missing: %q (%v)", rel, statErr)
+		}
+	}
+	if got := config.NormalizeProfile(""); got != config.ProfileFDE {
+		t.Errorf("default profile = %q, want %q", got, config.ProfileFDE)
+	}
+	if got := config.NormalizeProfile("enterprise"); got != config.ProfileEnterprise {
+		t.Errorf("legacy enterprise profile compatibility broken: got %q", got)
+	}
+	if got := config.NormalizeProfile("workspace"); got != config.ProfileWorkspace {
+		t.Errorf("legacy workspace profile compatibility broken: got %q", got)
 	}
 }

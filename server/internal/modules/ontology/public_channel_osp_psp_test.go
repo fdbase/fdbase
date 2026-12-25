@@ -11,9 +11,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -257,7 +256,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
 		CallerIdentity: contracts.CallerIdentity{
@@ -290,7 +289,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
 		ToolName:               "ontology_query_ops_sec_initiative",
@@ -305,7 +304,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
 		ToolName:               "ontology_query_ops_sec_initiative",
@@ -320,7 +319,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
 		ToolName:               "action_ops_sec_rename_initiative",
@@ -336,7 +335,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		ToolName:               "ontology_query_ops_sec_initiative",
 		Arguments:              json.RawMessage(`{}`),
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilitySpace,
+		ConversationVisibility: "space",
 		Principal: extsdk.Principal{
 			UserID: tk.Owner.User.ID,
 			OrgID:  tk.Org.ID,
@@ -366,7 +365,7 @@ func TestOntologyMCP_PublicChannelDowngrade_EndToEnd(t *testing.T) {
 		OrgID:                  tk.Org.ID,
 		SpaceID:                spPublic.ID,
 		SpaceSlug:              spPublic.Slug,
-		ConversationVisibility: conversations.VisibilityPrivate,
+		ConversationVisibility: "private",
 		UserID:                 tk.Owner.User.ID,
 		UserRole:               auth.RoleOwner,
 		CallerIdentity: contracts.CallerIdentity{

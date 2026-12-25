@@ -99,6 +99,16 @@ func WithJobPool(jp *platformjobs.WorkerPool) ServiceOption {
 	return func(s *Service) { s.jobPool = jp }
 }
 
+// WithPIIRedactor attaches the thin L2 PII redactor contract (Gateway PII Guard).
+func WithPIIRedactor(r contracts.PIIRedactor) ServiceOption {
+	return func(s *Service) { s.piiRedactor = r }
+}
+
+// WithActionApprovalBridge attaches the thin L2 bridge to L1 core/approvals & L3 ontology actions.
+func WithActionApprovalBridge(b contracts.MeetingActionApprovalBridge) ServiceOption {
+	return func(s *Service) { s.actionApprovalBridge = b }
+}
+
 const (
 	defaultPurgeRawBatchLimit = 100
 	maxPurgeRawBatchLimit     = 500
@@ -120,9 +130,11 @@ type Service struct {
 	vfsPathResolver contracts.VFSFilePathResolver
 	vfsReader       contracts.VFSFileReader
 	ticketIssuer    contracts.ScopedFileTicketIssuer
-	calendarPrior   contracts.CalendarMeetingPriorProvider
-	auditRecorder   contracts.AuditRecorder
-	jobPool         *platformjobs.WorkerPool
+	calendarPrior        contracts.CalendarMeetingPriorProvider
+	auditRecorder        contracts.AuditRecorder
+	piiRedactor          contracts.PIIRedactor
+	actionApprovalBridge contracts.MeetingActionApprovalBridge
+	jobPool              *platformjobs.WorkerPool
 	chunkIndex      contracts.ChunkIndexStore
 	chunkIndexSet   bool
 	resolvers       *extruntime.ResolverRegistry
@@ -287,6 +299,26 @@ func (s *Service) SetJobPool(jp *platformjobs.WorkerPool) {
 	s.mu.Unlock()
 }
 
+// SetPIIRedactor attaches or detaches the thin L2 PII redactor contract.
+func (s *Service) SetPIIRedactor(r contracts.PIIRedactor) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.piiRedactor = r
+	s.mu.Unlock()
+}
+
+// SetActionApprovalBridge attaches or detaches the thin L2 bridge to L1 core/approvals & ontology actions.
+func (s *Service) SetActionApprovalBridge(b contracts.MeetingActionApprovalBridge) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.actionApprovalBridge = b
+	s.mu.Unlock()
+}
+
 func (s *Service) resolveVFSReader() contracts.VFSFileReader {
 	if s == nil {
 		return nil
@@ -325,6 +357,26 @@ func (s *Service) resolveASRPlugin() ASRPluginClient {
 	p := s.asrPlugin
 	s.mu.RUnlock()
 	return p
+}
+
+func (s *Service) resolvePIIRedactor() contracts.PIIRedactor {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	r := s.piiRedactor
+	s.mu.RUnlock()
+	return r
+}
+
+func (s *Service) resolveActionApprovalBridge() contracts.MeetingActionApprovalBridge {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	b := s.actionApprovalBridge
+	s.mu.RUnlock()
+	return b
 }
 
 func (s *Service) recordAudit(ctx context.Context, in contracts.AuditRecordInput) {

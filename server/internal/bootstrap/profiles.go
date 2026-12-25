@@ -8,20 +8,15 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/config"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/calendar"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -32,23 +27,18 @@ import (
 // KnownBuiltinModuleMigrations returns the embedded SQL migration inventories for all built-in L3 modules.
 func KnownBuiltinModuleMigrations() map[string][]string {
 	return map[string][]string{
-		kb.ModuleSlug:            kb.EmbeddedMigrations(),
-		tables.ModuleSlug:        tables.EmbeddedMigrations(),
-		channels.ModuleSlug:      channels.EmbeddedMigrations(),
-		conversations.ModuleSlug: conversations.EmbeddedMigrations(),
-		ragpgvector.ModuleSlug:   ragpgvector.EmbeddedMigrations(),
-		agentrooms.ModuleSlug:    agentrooms.EmbeddedMigrations(),
-		cloudassets.ModuleSlug:   cloudassets.EmbeddedMigrations(),
-		kbconnectors.ModuleSlug:  kbconnectors.EmbeddedMigrations(),
-		collab.ModuleSlug:        collab.EmbeddedMigrations(),
-		connectors.ModuleSlug:    connectors.EmbeddedMigrations(),
-		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
-		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
-		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
-		calendar.ModuleSlug:      calendar.EmbeddedMigrations(),
-		ontology.ModuleSlug:      ontology.EmbeddedMigrations(),
-		projects.ModuleSlug:      projects.EmbeddedMigrations(),
-		workflows.ModuleSlug:     workflows.EmbeddedMigrations(),
+		kb.ModuleSlug:           kb.EmbeddedMigrations(),
+		tables.ModuleSlug:       tables.EmbeddedMigrations(),
+		channels.ModuleSlug:     channels.EmbeddedMigrations(),
+		ragpgvector.ModuleSlug:  ragpgvector.EmbeddedMigrations(),
+		kbconnectors.ModuleSlug: kbconnectors.EmbeddedMigrations(),
+		collab.ModuleSlug:       collab.EmbeddedMigrations(),
+		connectors.ModuleSlug:   connectors.EmbeddedMigrations(),
+		devstudio.ModuleSlug:    devstudio.EmbeddedMigrations(),
+		gitkb.ModuleSlug:        gitkb.EmbeddedMigrations(),
+		meetings.ModuleSlug:     meetings.EmbeddedMigrations(),
+		ontology.ModuleSlug:     ontology.EmbeddedMigrations(),
+		workflows.ModuleSlug:    workflows.EmbeddedMigrations(),
 	}
 }
 
@@ -91,23 +81,18 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		disabledSet[s] = true
 	}
 	aliases := map[string][]string{
-		kb.ModuleSlug:            {"ext-vfs", "ext-kb", kb.ModuleSlug},
-		tables.ModuleSlug:        {"ext-tables", tables.ModuleSlug},
-		conversations.ModuleSlug: {"ext-conversations", conversations.ModuleSlug},
-		channels.ModuleSlug:      {"ext-channels", channels.ModuleSlug},
-		"samples":                {"ext-samples", "samples"},
-		agentrooms.ModuleSlug:    {"ext-agentrooms", agentrooms.ModuleSlug},
-		workflows.ModuleSlug:     {"ext-workflows", workflows.ModuleSlug},
-		projects.ModuleSlug:      {"ext-projects", projects.ModuleSlug},
-		gitkb.ModuleSlug:         {"ext-git", gitkb.ModuleSlug},
-		meetings.ModuleSlug:      {"ext-meetings", meetings.ModuleSlug},
-		calendar.ModuleSlug:      {"ext-calendar", "mod-calendar", "calendar", calendar.ModuleSlug},
-		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
-		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
-		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
-		connectors.ModuleSlug:    {"ext-connectors", "mod-connectors", connectors.ModuleSlug},
-		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
-		ontology.ModuleSlug:      {"ext-ontology", "mod-ontology", ontology.ModuleSlug},
+		kb.ModuleSlug:           {"ext-vfs", "ext-kb", kb.ModuleSlug},
+		tables.ModuleSlug:       {"ext-tables", tables.ModuleSlug},
+		channels.ModuleSlug:     {"ext-channels", channels.ModuleSlug},
+		"samples":               {"ext-samples", "samples"},
+		workflows.ModuleSlug:    {"ext-workflows", workflows.ModuleSlug},
+		gitkb.ModuleSlug:        {"ext-git", gitkb.ModuleSlug},
+		meetings.ModuleSlug:     {"ext-meetings", meetings.ModuleSlug},
+		collab.ModuleSlug:       {"ext-collab", collab.ModuleSlug},
+		kbconnectors.ModuleSlug: {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
+		connectors.ModuleSlug:   {"ext-connectors", "mod-connectors", connectors.ModuleSlug},
+		devstudio.ModuleSlug:    {"ext-devstudio", devstudio.ModuleSlug},
+		ontology.ModuleSlug:     {"ext-ontology", "mod-ontology", ontology.ModuleSlug},
 	}
 	out := make(map[string]bool, len(aliases))
 	for modSlug, keys := range aliases {

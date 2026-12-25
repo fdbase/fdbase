@@ -2,54 +2,15 @@ package channels
 
 import (
 	"context"
-	"sync"
 	"testing"
 
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-type stubTargetedBuiltinDriver struct {
-	mu          sync.Mutex
-	sentThread  string
-	sentCard    *extsdk.AbstractCardIR
-	returnedID  string
-	returnedErr error
-}
-
-func (d *stubTargetedBuiltinDriver) DriverName() string { return "feishu_larkws" }
-func (d *stubTargetedBuiltinDriver) Capability() bridge.CardCapability {
-	return bridge.CardCapability{
-		Tier:             bridge.TierNativeCard,
-		Dialect:          bridge.DialectFeishu,
-		MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
-	}
-}
-func (d *stubTargetedBuiltinDriver) Start(context.Context, func(context.Context, DriverEvent)) error {
-	return nil
-}
-func (d *stubTargetedBuiltinDriver) Stop(context.Context) error { return nil }
-func (d *stubTargetedBuiltinDriver) SendCard(_ context.Context, threadKey string, card *extsdk.AbstractCardIR) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.sentThread = threadKey
-	d.sentCard = card
-	if d.returnedErr != nil {
-		return "", d.returnedErr
-	}
-	return d.returnedID, nil
-}
-func (d *stubTargetedBuiltinDriver) UpdateCard(context.Context, string, string, *extsdk.AbstractCardIR) error {
-	return nil
-}
-func (d *stubTargetedBuiltinDriver) Health() DriverHealth {
-	return DriverHealth{Driver: "feishu_larkws", State: "running", IsLeader: true}
-}
-
-func TestSendCardToChannel_BuiltinAndUnknown(t *testing.T) {
+func TestSendCardToChannel_ReverseWSAndUnknown(t *testing.T) {
 	svc := NewService(ServiceConfig{})
-	drv := &stubTargetedBuiltinDriver{returnedID: "om_msg_123"}
-	svc.RegisterBuiltin("feishu-ops", drv, "oc_default_group")
+	t.Cleanup(func() { _ = svc.Hub().Close() })
+	plug := startMockReverseWSPlugin(t, svc, "feishu-ops", "oc_default_group", nil, "")
 
 	card := &extsdk.AbstractCardIR{
 		CardID:       "card-daily-1",
@@ -63,11 +24,12 @@ func TestSendCardToChannel_BuiltinAndUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendCardToChannel returned unexpected error: %v", err)
 	}
-	if !res.OK || res.Transport != TransportBuiltin || res.ExternalMsgID != "om_msg_123" {
+	if !res.OK || res.Transport != TransportReverseWS || res.ExternalMsgID == "" {
 		t.Fatalf("unexpected BroadcastResult: %+v", res)
 	}
-	if drv.sentThread != "oc_custom_chat" || drv.sentCard == nil || drv.sentCard.Title != "Daily AI Inspection" {
-		t.Fatalf("driver did not receive expected thread/card: thread=%q card=%+v", drv.sentThread, drv.sentCard)
+	sent := plug.snapshot()
+	if len(sent) != 1 || sent[0].Target != "oc_custom_chat" || sent[0].Card == nil || sent[0].Card.Title != "Daily AI Inspection" {
+		t.Fatalf("plugin did not receive expected thread/card: %+v", sent)
 	}
 
 	// Empty thread_key falls back to registered defaultTarget.
@@ -75,8 +37,9 @@ func TestSendCardToChannel_BuiltinAndUnknown(t *testing.T) {
 	if err != nil || !res2.OK {
 		t.Fatalf("expected fallback defaultTarget send to succeed, got res=%+v err=%v", res2, err)
 	}
-	if drv.sentThread != "oc_default_group" {
-		t.Fatalf("expected default thread oc_default_group, got %q", drv.sentThread)
+	sent2 := plug.snapshot()
+	if len(sent2) != 2 || sent2[1].Target != "oc_default_group" {
+		t.Fatalf("expected default thread oc_default_group, got %+v", sent2)
 	}
 
 	// Missing channel slug returns validation error.

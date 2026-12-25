@@ -271,10 +271,11 @@ type OntologyLink struct {
 
 // ActionExecuteInput configures a Kinetic ActionType invocation or dry-run preview.
 type ActionExecuteInput struct {
-	Namespace  string         `json:"namespace"`
-	ActionType string         `json:"action_type"`
-	Parameters map[string]any `json:"parameters,omitempty"`
-	DryRun     bool           `json:"dry_run,omitempty"`
+	Namespace     string         `json:"namespace"`
+	ActionType    string         `json:"action_type"`
+	Parameters    map[string]any `json:"parameters,omitempty"`
+	DryRun        bool           `json:"dry_run,omitempty"`
+	PreApprovedID string         `json:"-"` // Trusted in-process L1 core/approvals ID already approved (never accepted over JSON).
 }
 
 // ValidationFailure describes one failed business precondition invariant.

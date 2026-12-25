@@ -26,26 +26,22 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/brand"
-	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	"github.com/fdbase/fdbase/server/internal/modules/cloudassets"
+	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/refinery"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -607,22 +603,19 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	convStore := conversations.NewPGStore(pool)
-	convHub := conversations.NewHub(0)
 	memAdm := platformmem.NewAdmission(platformmem.Config{HostMemoryMB: 4096})
-	mockRunner := conversations.RunnerFunc(func(_ context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
+	mockRunner := agent.RunnerFunc(func(_ context.Context, req agent.RunRequest, emit func(agent.RunEvent)) (agent.RunResult, error) {
 		reply := "echo:" + req.UserMessage.ContentMD
-		emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: reply})
-		return conversations.RunResult{ContentMD: reply}, nil
+		emit(agent.RunEvent{Type: agent.RunEventTextDelta, Delta: reply})
+		return agent.RunResult{ContentMD: reply}, nil
 	})
-	convSvc := conversations.NewService(convStore, convHub, memAdm, mockRunner)
-	defer func() { _ = convSvc.Close(context.Background()) }()
+	agentSvc := agent.NewService(agent.NewPGStore(pool), memAdm, mockRunner)
+	defer func() { _ = agentSvc.Close(context.Background()) }()
 
 	_, _ = bus.Subscribe(auth.EventTypeAuthRevoked, func(_ context.Context, ev drivers.Event) {
 		var p auth.AuthRevokedPayload
 		if json.Unmarshal(ev.Data, &p) == nil && p.UserID != "" {
 			runTokens.RevokeUser(p.UserID)
-			convSvc.BroadcastAuthRevoked(p.UserID)
 		}
 	})
 
@@ -633,14 +626,14 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 			PublicURL:   "http://example.com",
 			DatabaseURL: testDSN,
 		},
-		Store:         storage.NewPostgresStore(pool),
-		DBPool:        pool,
-		Auth:          authSvc,
-		Brand:         brandMgr,
-		Gateway:       gwStore,
-		RunTokens:     runTokens,
-		GatewayProxy:  gwProxy,
-		Conversations: convSvc,
+		Store:        storage.NewPostgresStore(pool),
+		DBPool:       pool,
+		Auth:         authSvc,
+		Brand:        brandMgr,
+		Gateway:      gwStore,
+		RunTokens:    runTokens,
+		GatewayProxy: gwProxy,
+		Agent:        agentSvc,
 	})
 
 	// 1. Setup status is initially uninitialized
@@ -779,49 +772,21 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 		t.Fatalf("expected 403 for local_only RunToken, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 6. Unified conversations: create -> send message -> list messages
-	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/conversations", strings.NewReader(`{"space_slug":"org-all","title":"M2 E2E Chat"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://example.com")
-	req.AddCookie(ownerCookie)
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 create conversation, got %d: %s", rec.Code, rec.Body.String())
+	// 6. Core Headless Agent Kernel executes prompt and persists agent_runs row in PG17.
+	var orgID, spaceID string
+	if err := pool.QueryRow(ctx, `SELECT org_id::text, id::text FROM spaces WHERE slug = 'org-all' LIMIT 1`).Scan(&orgID, &spaceID); err != nil {
+		t.Fatalf("lookup org-all space: %v", err)
 	}
-	var conv conversations.Conversation
-	_ = json.Unmarshal(rec.Body.Bytes(), &conv)
-
-	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/conversations/"+conv.ID+"/messages", strings.NewReader(`{"content":"Hello FDBase"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "http://example.com")
-	req.AddCookie(ownerCookie)
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 send conversation message, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Wait briefly for async mock runner to persist agent reply
-	deadline := time.Now().Add(3 * time.Second)
-	var msgList struct {
-		Items []conversations.Message `json:"items"`
-	}
-	for time.Now().Before(deadline) {
-		req = httptest.NewRequest(http.MethodGet, "http://example.com/api/v1/conversations/"+conv.ID+"/messages", nil)
-		req.AddCookie(ownerCookie)
-		rec = httptest.NewRecorder()
-		r.ServeHTTP(rec, req)
-		if rec.Code == http.StatusOK {
-			_ = json.Unmarshal(rec.Body.Bytes(), &msgList)
-			if len(msgList.Items) >= 2 {
-				break
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if len(msgList.Items) < 2 {
-		t.Fatalf("expected user + assistant messages persisted, got %d", len(msgList.Items))
+	hRes, err := agentSvc.CreateRun(ctx, agent.StartRunInput{
+		OrgID:             orgID,
+		SpaceID:           spaceID,
+		SpaceSlug:         "org-all",
+		ConversationTitle: "M2 E2E Headless",
+		Prompt:            "Hello FDBase",
+		Wait:              true,
+	})
+	if err != nil || hRes.Run.Status != agent.RunStatusCompleted || hRes.Output != "echo:Hello FDBase" {
+		t.Fatalf("expected headless kernel echo reply, got res=%+v err=%v", hRes, err)
 	}
 
 	// 7. Create member user -> login -> disable user -> old cookie immediately returns 401!
@@ -1383,8 +1348,6 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 
 	authSvc := auth.NewService(pool, bus)
 	approvalSvc := approvals.NewService(pool, bus)
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memAdm, nil)
-	t.Cleanup(func() { _ = convSvc.Close(context.Background()) })
 
 	wfExec := workflows.ActionExecutorFuncs{
 		CreateApprovalFunc: func(aCtx context.Context, sc workflows.StepContext, req workflows.ApprovalCreateRequest) (string, json.RawMessage, error) {
@@ -1458,7 +1421,6 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 		DBPool:        pool,
 		Auth:          authSvc,
 		Brand:         brand.NewManager(dir),
-		Conversations: convSvc,
 		Approvals:     approvalSvc,
 		Workflows:     wfMod.Service(),
 		Channels:      chSvc,
@@ -1779,10 +1741,8 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	t.Cleanup(func() { _ = kbRefinery.Close() })
 
 	kbSearch := kb.NewSearchService(pool)
-	convSvc := conversations.NewService(conversations.NewPGStore(pool), conversations.NewHub(0), memAdm, nil)
-	t.Cleanup(func() { _ = convSvc.Close(context.Background()) })
 
-	// Register ALL 5 official optional modules into ext/registry.Registry
+	// Register retained official optional modules (workflows, git-kb) into ext/registry.Registry
 	reg := registry.New()
 
 	wfMod := workflows.NewModule(pool, nil, bus)
@@ -1796,30 +1756,6 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 		t.Fatalf("wfMod.Start: %v", err)
 	}
 	t.Cleanup(func() { _ = wfMod.Stop(context.Background()) })
-
-	projMod := projects.NewModule(pool, bus)
-	if err := projMod.Init(ctx, nil); err != nil {
-		t.Fatalf("projMod.Init: %v", err)
-	}
-	if err := reg.Register(projMod); err != nil {
-		t.Fatalf("reg.Register(projects): %v", err)
-	}
-	if err := projMod.Start(ctx); err != nil {
-		t.Fatalf("projMod.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = projMod.Stop(context.Background()) })
-
-	roomsMod := agentrooms.NewModule(pool, agentrooms.WithEventBus(bus))
-	if err := roomsMod.Init(ctx, nil); err != nil {
-		t.Fatalf("roomsMod.Init: %v", err)
-	}
-	if err := reg.Register(roomsMod); err != nil {
-		t.Fatalf("reg.Register(agent-rooms): %v", err)
-	}
-	if err := roomsMod.Start(ctx); err != nil {
-		t.Fatalf("roomsMod.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = roomsMod.Stop(context.Background()) })
 
 	gitMod, err := gitkb.NewModule(gitkb.ServiceConfig{
 		Pool:              pool,
@@ -1842,38 +1778,22 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = gitMod.Stop(context.Background()) })
 
-	meetMod := meetings.NewModule(pool, bus)
-	if err := meetMod.Init(ctx, nil); err != nil {
-		t.Fatalf("meetMod.Init: %v", err)
-	}
-	if err := reg.Register(meetMod); err != nil {
-		t.Fatalf("reg.Register(meetings): %v", err)
-	}
-	if err := meetMod.Start(ctx); err != nil {
-		t.Fatalf("meetMod.Start: %v", err)
-	}
-	t.Cleanup(func() { _ = meetMod.Stop(context.Background()) })
-
-	if got := len(reg.List()); got != 5 {
-		t.Fatalf("expected 5 registered official modules, got %d", got)
+	if got := len(reg.List()); got != 2 {
+		t.Fatalf("expected 2 registered official modules, got %d", got)
 	}
 
 	pgStore := storage.NewPostgresStore(pool)
 	r, _ := server.NewTestRouter(server.TestDeps{
-		Config:        config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
-		Store:         pgStore,
-		DBPool:        pool,
-		Auth:          authSvc,
-		Brand:         brand.NewManager(dir),
-		Conversations: convSvc,
-		KBVFS:         kbVFS,
-		KBRefinery:    kbRefinery,
-		KBSearch:      kbSearch,
-		Workflows:     wfMod.Service(),
-		Projects:      projMod.Service(),
-		AgentRooms:    roomsMod.Service(),
-		GitKB:         gitMod.Service(),
-		Meetings:      meetMod.Service(),
+		Config:     config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
+		Store:      pgStore,
+		DBPool:     pool,
+		Auth:       authSvc,
+		Brand:      brand.NewManager(dir),
+		KBVFS:      kbVFS,
+		KBRefinery: kbRefinery,
+		KBSearch:   kbSearch,
+		Workflows:  wfMod.Service(),
+		GitKB:      gitMod.Service(),
 		SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
 			_, err := pool.Exec(pCtx, `UPDATE spaces SET model_policy = $2 WHERE id = $1::uuid`, spaceID, policy)
 			return err
@@ -1922,8 +1842,7 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	}
 
 	// =========================================================================
-	// 1. mod-projects: VFS file -> project -> fdb:// link -> propose -> approve
-	//    -> 7-section Context Pack -> file update auto-marks memory stale=true
+	// 1. VFS file write + KB search
 	// =========================================================================
 	rec = doJSON(http.MethodPut, "/api/v1/spaces/org-all/file", `{"path":"pricing-policy.md","content":"# Export Policy\nMinimum export margin is 22 percent for EMEA distributors."}`)
 	if rec.Code != http.StatusOK {
@@ -1942,175 +1861,9 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	if len(fileSearchResp.Items) == 0 || !strings.HasPrefix(fileSearchResp.Items[0].SourceURI, "fdb://org-all/vfs/file/") {
 		t.Fatalf("expected fdb://org-all/vfs/file/... hit, got: %s", rec.Body.String())
 	}
-	fileURI := fileSearchResp.Items[0].SourceURI
-
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/projects", `{"slug":"emea-q3","name":"EMEA Q3 Expansion","brief_md":"Launch bilingual quotes in EMEA.","visibility":"space"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create project failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var projResp struct {
-		ID            string `json:"id"`
-		MemoryVersion int    `json:"memory_version"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &projResp)
-
-	rec = doJSON(http.MethodPost, "/api/v1/projects/"+projResp.ID+"/links", fmt.Sprintf(`{"target_uri":%q,"relation":"source","pinned":true}`, fileURI))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("add project link failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	origMemContent := "All EMEA distributor quotes require minimum 22% gross margin."
-	rec = doJSON(http.MethodPost, "/api/v1/projects/"+projResp.ID+"/memories", fmt.Sprintf(`{
-		"kind":"constraint",
-		"title":"EMEA Margin Floor",
-		"content_md":%q,
-		"authority":"human",
-		"source_links":[%q]
-	}`, origMemContent, fileURI))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("propose memory failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var memResp struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Stale  bool   `json:"stale"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &memResp)
-	if memResp.Status != projects.MemoryStatusProposed {
-		t.Fatalf("expected proposed status before approval, got %q", memResp.Status)
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/projects/"+projResp.ID+"/memories/"+memResp.ID+"/approve", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("approve memory failed: %d %s", rec.Code, rec.Body.String())
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &memResp)
-	if memResp.Status != projects.MemoryStatusActive {
-		t.Fatalf("expected active status after approval, got %q", memResp.Status)
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/projects/"+projResp.ID+"/context/pack", `{"query":"EMEA margin","budget_tokens":8000}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("context pack failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var packResp struct {
-		Manifest struct {
-			MemoryVersion int    `json:"memory_version"`
-			PackHash      string `json:"pack_hash"`
-			BudgetTokens  int    `json:"budget_tokens"`
-			UsedTokens    int    `json:"used_tokens"`
-		} `json:"manifest"`
-		Sections []struct {
-			Key  string `json:"key"`
-			Name string `json:"name"`
-		} `json:"sections"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &packResp)
-	if len(packResp.Sections) != 7 || packResp.Manifest.PackHash == "" || packResp.Manifest.MemoryVersion < 1 || packResp.Manifest.UsedTokens > 8000 {
-		t.Fatalf("unexpected context pack response: %s", rec.Body.String())
-	}
-
-	// Update underlying VFS file -> vfs.file.upserted MUST mark referencing memory stale=true without rewriting content!
-	rec = doJSON(http.MethodPut, "/api/v1/spaces/org-all/file", `{"path":"pricing-policy.md","content":"# Export Policy v2\nMinimum export margin raised to 25 percent."}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update VFS file failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodGet, "/api/v1/projects/"+projResp.ID+"/memories", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("list project memories failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var memList struct {
-		Items []struct {
-			ID        string `json:"id"`
-			ContentMD string `json:"content_md"`
-			Stale     bool   `json:"stale"`
-		} `json:"items"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &memList)
-	if len(memList.Items) != 1 || !memList.Items[0].Stale || memList.Items[0].ContentMD != origMemContent {
-		t.Fatalf("expected memory stale=true with untouched content_md, got: %s", rec.Body.String())
-	}
 
 	// =========================================================================
-	// 2. mod-agent-rooms: local_only blocks external_acp, parallel_synthesis
-	//    multi-AI room turn, and idempotent WhatsApp chat history import
-	// =========================================================================
-	rec = doJSON(http.MethodPost, "/api/v1/spaces", `{"slug":"secret-vault","name":"Secret Vault","model_policy":"local_only"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create local_only space failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var localSpace struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &localSpace)
-
-	rec = doJSON(http.MethodPost, "/api/v1/agent-profiles", fmt.Sprintf(`{"space_id":%q,"slug":"ext-codex","name":"External Codex","kind":"external_acp"}`, localSpace.ID))
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 blocking external_acp in local_only space, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/agent-profiles", `{"slug":"analyst-a","name":"Analyst A","kind":"internal","persona_md":"Analyze financial risks."}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create internal profile 1 failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodPost, "/api/v1/agent-profiles", `{"slug":"reviewer-b","name":"Reviewer B","kind":"internal","persona_md":"Verify compliance."}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create internal profile 2 failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/conversations", `{"space_slug":"org-all","title":"M5 Strategy Room","kind":"group","mode":"parallel_synthesis"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create group conversation failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var convResp struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &convResp)
-
-	rec = doJSON(http.MethodPost, "/api/v1/conversations/"+convResp.ID+"/room-turn", `{"content":"Assess Q3 EMEA launch risks","mode":"parallel_synthesis","mentions":[]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("room-turn failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var turnResp struct {
-		Replies []json.RawMessage `json:"replies"`
-		Summary string            `json:"summary"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &turnResp)
-	if len(turnResp.Replies) < 2 || turnResp.Summary == "" {
-		t.Fatalf("expected >=2 replies and synthesis summary, got: %s", rec.Body.String())
-	}
-
-	waPayload := `{"format":"whatsapp_txt","title":"Client Acme WhatsApp","external_thread_key":"wa-acme-001","raw_text":"12/01/2026, 09:15 - Alice: Please confirm FOB Shenzhen delivery window.\n12/01/2026, 09:18 - Bob: Confirmed 14 business days from deposit."}`
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/conversations/import", waPayload)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("first WhatsApp import failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var imp1 struct {
-		ConversationID string `json:"conversation_id"`
-		ImportedCount  int    `json:"imported_count"`
-		SkippedCount   int    `json:"skipped_count"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &imp1)
-	if imp1.ConversationID == "" || imp1.ImportedCount != 2 || imp1.SkippedCount != 0 {
-		t.Fatalf("unexpected first import result: %s", rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/conversations/import", waPayload)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("second idempotent WhatsApp import failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var imp2 struct {
-		ConversationID string `json:"conversation_id"`
-		ImportedCount  int    `json:"imported_count"`
-		SkippedCount   int    `json:"skipped_count"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &imp2)
-	if imp2.ConversationID != imp1.ConversationID || imp2.ImportedCount != 0 || imp2.SkippedCount != 2 {
-		t.Fatalf("expected idempotent 0 imported / 2 skipped on same conv, got: %s", rec.Body.String())
-	}
-
-	// =========================================================================
-	// 3. mod-git-kb: SSRF hard block on 169.254.169.254 + local temp git repo
+	// 2. mod-git-kb: SSRF hard block on 169.254.169.254 + local temp git repo
 	//    bare mirror sync (.env skipped) + cross-source /kb/search code hit
 	// =========================================================================
 	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/git/repositories", `{"name":"metadata-ssrf","provider":"generic","remote_url":"http://169.254.169.254/repo.git"}`)
@@ -2155,58 +1908,6 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/kb/search", `{"query":"CalculateExportTariff","top_k":5}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"source_provider":"ext:git-kb"`) || !strings.Contains(rec.Body.String(), `"source_kind":"code"`) {
 		t.Fatalf("expected cross-source KB hit from ext:git-kb, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// =========================================================================
-	// 4. mod-meetings: SRT ingest with consent_ack & burn_24h -> notes ->
-	//    Granola enhance preserving user_notes_md -> cross-source /kb/search hit
-	// =========================================================================
-	srtRaw := "1\n00:00:01,000 --> 00:00:06,000\nAlice: Let us finalize the SolarInverterX900 warranty terms.\n\n2\n00:00:07,000 --> 00:00:12,000\nBob: Action item: send revised PDF to Munich client by Friday.\n"
-	meetReqBody, _ := json.Marshal(map[string]any{
-		"title":            "Q3 Warranty Alignment",
-		"source":           "upload",
-		"format":           "srt",
-		"transcript_raw":   srtRaw,
-		"user_notes_md":    "- Keep 5-year warranty baseline",
-		"consent_ack":      true,
-		"retention_policy": "burn_24h",
-	})
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/meetings", string(meetReqBody))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create meeting failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var meetResp struct {
-		ID              string     `json:"id"`
-		RetentionPolicy string     `json:"retention_policy"`
-		ConsentAckAt    *time.Time `json:"consent_ack_at"`
-		PurgeRawAt      *time.Time `json:"purge_raw_at"`
-		UserNotesMD     string     `json:"user_notes_md"`
-		EnhancedMD      string     `json:"enhanced_md"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &meetResp)
-	if meetResp.ID == "" || meetResp.ConsentAckAt == nil || meetResp.PurgeRawAt == nil {
-		t.Fatalf("expected consent_ack_at and purge_raw_at populated, got: %s", rec.Body.String())
-	}
-
-	updatedBlackInk := "- Keep 5-year warranty baseline\n- Confirm Munich warehouse SLA"
-	notesBody, _ := json.Marshal(map[string]string{"user_notes_md": updatedBlackInk})
-	rec = doJSON(http.MethodPatch, "/api/v1/meetings/"+meetResp.ID+"/notes", string(notesBody))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update meeting notes failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/meetings/"+meetResp.ID+"/enhance", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("enhance meeting failed: %d %s", rec.Code, rec.Body.String())
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &meetResp)
-	if meetResp.UserNotesMD != updatedBlackInk || strings.TrimSpace(meetResp.EnhancedMD) == "" {
-		t.Fatalf("expected enhanced_md non-empty and user_notes_md preserved verbatim, got: %s", rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/kb/search", `{"query":"SolarInverterX900","top_k":5}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"source_provider":"ext:meetings"`) || !strings.Contains(rec.Body.String(), `"source_kind":"meeting"`) {
-		t.Fatalf("expected cross-source KB hit from ext:meetings, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -2279,19 +1980,15 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 	authSvc := auth.NewService(pool, bus)
 	tablesStore := tables.NewStore(pool, tables.WithEventBus(bus))
 
-	// Register ALL 8 official optional modules via ext/registry.Registry
+	// Register retained official optional modules via ext/registry.Registry
 	reg := registry.New()
 
 	wfMod := workflows.NewModule(pool, nil, bus)
-	projMod := projects.NewModule(pool, bus)
-	roomsMod := agentrooms.NewModule(pool, agentrooms.WithEventBus(bus))
 	gitMod, err := gitkb.NewModule(gitkb.ServiceConfig{Pool: pool, Vault: vault, DataDir: dir, EventBus: bus})
 	if err != nil {
 		t.Fatal(err)
 	}
-	meetMod := meetings.NewModule(pool, bus)
 	collabMod := collab.NewModule(pool, bus)
-	cloudMod := cloudassets.NewModule(cloudassets.ServiceConfig{Pool: pool, Vault: vault, EventBus: bus})
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{Pool: pool, DirectPool: pool, Vault: vault, EventBus: bus})
 	if err != nil {
 		t.Fatal(err)
@@ -2307,12 +2004,8 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		regFn func() error
 	}{
 		{"workflows", wfMod, func() error { return reg.Register(wfMod) }},
-		{"projects", projMod, func() error { return reg.Register(projMod) }},
-		{"agent-rooms", roomsMod, func() error { return reg.Register(roomsMod) }},
 		{"git-kb", gitMod, func() error { return reg.Register(gitMod) }},
-		{"meetings", meetMod, func() error { return reg.Register(meetMod) }},
 		{"collab", collabMod, func() error { return reg.Register(collabMod) }},
-		{"cloud-assets", cloudMod, func() error { return reg.Register(cloudMod) }},
 		{"dev-studio", devMod, func() error { return reg.Register(devMod) }},
 	}
 	for _, m := range allMods {
@@ -2329,13 +2022,13 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		t.Cleanup(func() { _ = stopFn(context.Background()) })
 	}
 
-	// Verify all 13 module migrations (5 extracted foundation + 8 vertical bricks) recorded in module_schema_migrations
+	// Verify all 8 module migrations (4 retained foundation + 4 retained vertical bricks) recorded in module_schema_migrations
 	var modMigCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(DISTINCT module_slug) FROM module_schema_migrations`).Scan(&modMigCount); err != nil {
 		t.Fatalf("count module_schema_migrations: %v", err)
 	}
-	if modMigCount != 13 {
-		t.Fatalf("expected 13 distinct module slugs in module_schema_migrations, got %d", modMigCount)
+	if modMigCount != 8 {
+		t.Fatalf("expected 8 distinct module slugs in module_schema_migrations, got %d", modMigCount)
 	}
 
 	pgStore := storage.NewPostgresStore(pool)
@@ -2348,12 +2041,8 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		Tables:      tablesStore,
 		ExtRegistry: reg,
 		Workflows:   wfMod.Service(),
-		Projects:    projMod.Service(),
-		AgentRooms:  roomsMod.Service(),
 		GitKB:       gitMod.Service(),
-		Meetings:    meetMod.Service(),
 		Collab:      collabMod.Service(),
-		CloudAssets: cloudMod.Service(),
 		DevStudio:   devMod.Service(),
 		SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
 			_, err := pool.Exec(pCtx, `UPDATE spaces SET model_policy = $2 WHERE id = $1::uuid`, spaceID, policy)
@@ -2399,7 +2088,7 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		return hrec
 	}
 
-	// 1. GET /api/v1/extensions -> 8 registered extensions with valid manifests & healthy status
+	// 1. GET /api/v1/extensions -> 4 registered extensions with valid manifests & healthy status
 	rec = doJSON(http.MethodGet, "/api/v1/extensions", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/extensions failed: %d %s", rec.Code, rec.Body.String())
@@ -2408,8 +2097,8 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		Items []registry.EntrySnapshot `json:"items"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &extResp)
-	if len(extResp.Items) != 8 {
-		t.Fatalf("expected 8 extensions from /api/v1/extensions, got %d", len(extResp.Items))
+	if len(extResp.Items) != 4 {
+		t.Fatalf("expected 4 extensions from /api/v1/extensions, got %d", len(extResp.Items))
 	}
 
 	// 2. mod-collab: bidirectional backlinks + @comment + resolve
@@ -2434,46 +2123,7 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		t.Fatalf("resolve comment failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 3. mod-cloud-assets: local_only forbids gdrive (403); s3 delta sync conflict generates conflict copy
-	rec = doJSON(http.MethodPost, "/api/v1/spaces", `{"slug":"local-vault","name":"Local Vault","model_policy":"local_only"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create local_only space failed: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/local-vault/asset-stores", `{"name":"Blocked GDrive","provider":"gdrive","role":"primary","root_ref":"drive://root"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 forbidding gdrive in local_only space, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(http.MethodPost, "/api/v1/spaces/org-all/asset-stores", `{"name":"Team S3 Mirror","provider":"s3","role":"primary","root_ref":"s3://fdbase-bucket/org-all"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("bind s3 store failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var storeResp struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &storeResp)
-
-	rec = doJSON(http.MethodPost, "/api/v1/asset-stores/"+storeResp.ID+"/sync", `{"remote_items":[{"external_id":"ext-f1","external_rev":"rev-1","rel_path":"contracts/deal.md","mime_type":"text/markdown","size_bytes":120,"sha256":"aaa111"}]}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("initial delta sync failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var syncedFileID string
-	if err := pool.QueryRow(ctx, `SELECT id::text FROM space_files WHERE external_id = 'ext-f1'`).Scan(&syncedFileID); err != nil {
-		t.Fatalf("lookup synced space_file: %v", err)
-	}
-	if err := cloudMod.Service().MarkLocalModified(ctx, syncedFileID, "local-sha-999", 145); err != nil {
-		t.Fatalf("MarkLocalModified: %v", err)
-	}
-	rec = doJSON(http.MethodPost, "/api/v1/asset-stores/"+storeResp.ID+"/sync", `{"remote_items":[{"external_id":"ext-f1","external_rev":"rev-2","rel_path":"contracts/deal.md","mime_type":"text/markdown","size_bytes":160,"sha256":"bbb222"}]}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"conflicts_created":1`) {
-		t.Fatalf("expected conflict copy created on concurrent edit, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = doJSON(http.MethodGet, "/api/v1/spaces/org-all/asset-conflicts", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `(conflict `) {
-		t.Fatalf("expected conflict copy in Conflict Center, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// 4. mod-dev-studio: app publish v1.0.0 -> v1.1.0 -> 1s rollback to v1.0.0
+	// 3. mod-dev-studio: app publish v1.0.0 -> v1.1.0 -> 1s rollback to v1.0.0
 	rec = doJSON(http.MethodPost, "/api/v1/apps", `{"slug":"quote-portal","name":"Quote Portal","kind":"view_app"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create app failed: %d %s", rec.Code, rec.Body.String())

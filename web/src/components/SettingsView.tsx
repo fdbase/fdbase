@@ -40,6 +40,7 @@ import {
   useShellCapabilities,
   useVisibleShellSlots,
 } from "@/shell/plugin-registry";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -292,10 +293,12 @@ export function SettingsView({
   const [healthOverview, setHealthOverview] = useState<OpsHealthOverview | null>(null);
 
   const savedOrgCurrency = auth?.org.base_currency || "USD";
+  const shellAuth = useOptionalShellAuth();
   const canEditOrgPrefs =
     authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin";
-  const isOpcMode = Boolean(auth && auth.org.mode === "opc");
+  const isOpcMode = shellAuth ? shellAuth.isPersonalMode : Boolean(auth && auth.org.mode === "opc");
   const showTeamTab = canEditOrgPrefs && !isOpcMode;
+  const showAuditTab = canEditOrgPrefs && !isOpcMode;
 
   const rawActiveTab: SettingsTab =
     tabOverride && tabOverride.forKey === initialKey
@@ -314,7 +317,7 @@ export function SettingsView({
     ) {
       return "account";
     }
-    if (rawActiveTab === "team" && isOpcMode) {
+    if ((rawActiveTab === "team" || rawActiveTab === "audit") && isOpcMode) {
       return "workspace";
     }
     if (rawActiveTab === "channels" && !channelsEnabled) {
@@ -456,23 +459,23 @@ export function SettingsView({
       { id: "aliases", label: t("settings.tab.routing"), icon: <GitBranch {...iconProps} /> },
       { id: "engines", label: t("settings.tab.engines"), icon: <Server {...iconProps} /> },
     ];
+    if (showAuditTab) {
+      advancedItems.push({
+        id: "audit",
+        label: isZh ? "审计日志" : "Audit Logs",
+        icon: <FileSearch {...iconProps} />,
+      });
+    }
     if (canEditOrgPrefs) {
-      advancedItems.push(
-        {
-          id: "audit",
-          label: isZh ? "审计日志" : "Audit Logs",
-          icon: <FileSearch {...iconProps} />,
-        },
-        {
-          id: "ops",
-          label: t("settings.tab.ops"),
-          icon: <Activity {...iconProps} />,
-          badge:
-            healthOverview && healthOverview.subsystems.jobs_discarded > 0
-              ? healthOverview.subsystems.jobs_discarded
-              : undefined,
-        },
-      );
+      advancedItems.push({
+        id: "ops",
+        label: t("settings.tab.ops"),
+        icon: <Activity {...iconProps} />,
+        badge:
+          healthOverview && healthOverview.subsystems.jobs_discarded > 0
+            ? healthOverview.subsystems.jobs_discarded
+            : undefined,
+      });
     }
 
     const groups: ToneSidebarNavGroup[] = [
@@ -503,6 +506,7 @@ export function SettingsView({
     healthOverview,
     isZh,
     providers.length,
+    showAuditTab,
     showTeamTab,
     t,
     updateStatus,
@@ -845,7 +849,7 @@ export function SettingsView({
               </Suspense>
             )}
 
-            {activeTab === "audit" && canEditOrgPrefs && (
+            {activeTab === "audit" && showAuditTab && (
               <Suspense fallback={<PanelFallback />}>
                 <LazySettingsAuditTab refreshTick={auditRefreshTick} />
               </Suspense>

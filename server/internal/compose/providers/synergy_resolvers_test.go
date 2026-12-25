@@ -10,7 +10,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -93,64 +92,11 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 		t.Fatalf("WriteFile(spaceB): %v", err)
 	}
 
-	// Boot mod-agent-rooms and create space-A, space-B, and org-wide profiles.
-	arMod := agentrooms.NewModule(k.Pool)
-	if err := arMod.Init(ctx, nil); err != nil {
-		t.Fatalf("agentrooms.Init: %v", err)
-	}
-	arSvc := arMod.Service()
-
-	agentA, err := arSvc.CreateProfile(ctx, agentrooms.CreateProfileInput{
-		OrgID:     k.Org.ID,
-		SpaceID:   spaceA.ID,
-		Slug:      "quote-specialist",
-		Name:      "报价专员",
-		Kind:      agentrooms.AgentKindInternal,
-		Engine:    agentrooms.EnginePi,
-		PersonaMD: "Specialist for export quote compliance and margin review.",
-		CreatedBy: owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProfile(agentA): %v", err)
-	}
-	agentB, err := arSvc.CreateProfile(ctx, agentrooms.CreateProfileInput{
-		OrgID:     k.Org.ID,
-		SpaceID:   spaceB.ID,
-		Slug:      "secret-auditor",
-		Name:      "机密审计员",
-		Kind:      agentrooms.AgentKindInternal,
-		Engine:    agentrooms.EnginePi,
-		PersonaMD: "Space B confidential agent.",
-		CreatedBy: owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProfile(agentB): %v", err)
-	}
-	agentOrg, err := arSvc.CreateProfile(ctx, agentrooms.CreateProfileInput{
-		OrgID:     k.Org.ID,
-		Slug:      "org-helper",
-		Name:      "通用助手",
-		Kind:      agentrooms.AgentKindInternal,
-		Engine:    agentrooms.EnginePi,
-		PersonaMD: "Organization-wide helper.",
-		CreatedBy: owner.User.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateProfile(agentOrg): %v", err)
-	}
-
 	// Mount resolvers into a Cordis Container with dynamic SPI injection for PathACL / Collection / Gap.
 	c := extruntime.NewContainer()
 	kbScope := c.RootScope().ForkPlugin("plugin:kb", kb.ModuleSlug, extsdk.ScopeLevelHost, nil)
 	kbScope.RegisterResolver([]string{"vfs", "kb"}, &VFSFileResolver{Store: k.Store, VFS: vfs})
 	RegisterKBDocResolverInScope(kbScope, k.Store, k.Auth, vfs)
-
-	arScope := c.RootScope().ForkPlugin("plugin:agentrooms", agentrooms.ModuleSlug, extsdk.ScopeLevelHost, nil)
-	arScope.RegisterResolver([]string{"agentrooms", "ext:agentrooms"}, &AgentProfileResolver{
-		Store:      k.Store,
-		Auth:       k.Auth,
-		AgentRooms: arSvc,
-	})
 
 	aclStub := &stubKBPathACL{
 		denyFileIDs: map[string]map[string]bool{
@@ -285,22 +231,7 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 		}
 	})
 
-	// 3. Positive: agentrooms/agent/<slug> (space-scoped and org-wide).
-	t.Run("agentrooms_positive", func(t *testing.T) {
-		uAgent, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/agentrooms/agent/" + agentA.Slug)
-		res, err := rr.Resolve(memberACtx, memberPrincipal, uAgent)
-		if err != nil || res == nil || res.Kind != "agent" || res.Metadata["profile_id"] != agentA.ID {
-			t.Fatalf("Resolve(agentA) = (%+v, %v)", res, err)
-		}
-
-		uOrgAgent, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/agentrooms/agent/" + agentOrg.Slug)
-		resOrg, err := rr.Resolve(memberACtx, memberPrincipal, uOrgAgent)
-		if err != nil || resOrg == nil || resOrg.Metadata["org_wide"] != true {
-			t.Fatalf("Resolve(org-helper) = (%+v, %v)", resOrg, err)
-		}
-	})
-
-	// 4. Negative: Space ACL ∩ PathACL isolation (restricted doc/collection/gap -> 403 for unauthorized member, OK for owner).
+	// 3. Negative: Space ACL ∩ PathACL isolation (restricted doc/collection/gap -> 403 for unauthorized member, OK for owner).
 	t.Run("space_acl_and_path_acl_isolation", func(t *testing.T) {
 		uRestricted, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/kb/doc/" + restrictedA.ID)
 		if res, err := rr.Resolve(memberACtx, memberPrincipal, uRestricted); !errors.Is(err, contracts.ErrSynergyForbidden) || res != nil {
@@ -320,18 +251,14 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 			t.Fatalf("restricted gap must deny unauthorized member: res=%+v err=%v", res, err)
 		}
 
-		// Outsider with NO Space A access MUST get auth.ErrForbidden on kb/doc, kb/collection, kb/gap, and agentrooms/agent.
+		// Outsider with NO Space A access MUST get auth.ErrForbidden on kb/doc, kb/collection, kb/gap.
 		uDocA, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/kb/doc/" + fileA.ID)
 		if res, err := rr.Resolve(outsiderCtx, outsiderPrincipal, uDocA); !errors.Is(err, auth.ErrForbidden) || res != nil {
 			t.Fatalf("outsider must get auth.ErrForbidden on spaceA kb/doc: res=%+v err=%v", res, err)
 		}
-		uAgentA, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/agentrooms/agent/" + agentA.Slug)
-		if res, err := rr.Resolve(outsiderCtx, outsiderPrincipal, uAgentA); !errors.Is(err, auth.ErrForbidden) || res != nil {
-			t.Fatalf("outsider must get auth.ErrForbidden on spaceA agent: res=%+v err=%v", res, err)
-		}
 	})
 
-	// 5. Negative: Cross-space IDOR rejection (Space B resources addressed under Space A URI, or mismatched ResolveScope).
+	// 4. Negative: Cross-space IDOR rejection (Space B resources addressed under Space A URI, or mismatched ResolveScope).
 	t.Run("cross_space_idor_rejected", func(t *testing.T) {
 		uCrossDoc, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/kb/doc/" + fileB.ID)
 		if res, err := rr.Resolve(memberACtx, memberPrincipal, uCrossDoc); !errors.Is(err, extruntime.ErrResolverNotFound) || res != nil {
@@ -348,11 +275,6 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 			t.Fatalf("cross-space kb/gap IDOR must not resolve: res=%+v err=%v", res, err)
 		}
 
-		uCrossAgent, _ := extsdk.ParseURI("fdb://" + spaceA.Slug + "/agentrooms/agent/" + agentB.Slug)
-		if res, err := rr.Resolve(memberACtx, memberPrincipal, uCrossAgent); !errors.Is(err, extruntime.ErrResolverNotFound) || res != nil {
-			t.Fatalf("cross-space agent IDOR must not resolve: res=%+v err=%v", res, err)
-		}
-
 		// Forged ResolveScope pointing to spaceA while URI asks for spaceB -> memberA must be denied with auth.ErrForbidden!
 		forgedCtx := WithResolveScope(memberACtx, &ResolveScope{Space: spaceA, OrgID: k.Org.ID})
 		uSpaceBDoc, _ := extsdk.ParseURI("fdb://" + spaceB.Slug + "/kb/doc/" + fileB.ID)
@@ -361,10 +283,9 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 		}
 	})
 
-	// 6. Negative: Path traversal & malformed anchor rejected even if caller bypasses ParseURI.
+	// 5. Negative: Path traversal & malformed anchor rejected even if caller bypasses ParseURI.
 	t.Run("path_traversal_and_bad_anchor_rejected", func(t *testing.T) {
 		kbRes := &KBDocResolver{Store: k.Store, Auth: k.Auth, VFS: vfs}
-		arRes := &AgentProfileResolver{Store: k.Store, Auth: k.Auth, AgentRooms: arSvc}
 
 		traversalURIs := []extsdk.ResourceURI{
 			{Space: spaceA.Slug, Provider: "kb", Kind: "doc", ResourceID: "../secret/plan.md"},
@@ -382,17 +303,6 @@ func TestKBDocAndAgentProfileResolvers_PG17(t *testing.T) {
 		badAnchorURI := extsdk.ResourceURI{Space: spaceA.Slug, Provider: "kb", Kind: "doc", ResourceID: fileA.ID, Anchor: "v0"}
 		if res, err := kbRes.ResolveResource(ownerCtx, ownerPrincipal, badAnchorURI); !errors.Is(err, storage.ErrInvalid) || res != nil {
 			t.Errorf("expected ErrInvalid for bad anchor #v0, got res=%+v err=%v", res, err)
-		}
-
-		badAgentURIs := []extsdk.ResourceURI{
-			{Space: spaceA.Slug, Provider: "agentrooms", Kind: "agent", ResourceID: "../admin"},
-			{Space: spaceA.Slug, Provider: "agentrooms", Kind: "agent", ResourceID: "a/b"},
-		}
-		for _, u := range badAgentURIs {
-			res, err := arRes.ResolveResource(ownerCtx, ownerPrincipal, u)
-			if !errors.Is(err, storage.ErrInvalid) || res != nil {
-				t.Errorf("expected ErrInvalid for bad agent URI %+v, got res=%+v err=%v", u, res, err)
-			}
 		}
 
 		// Also double-check ParseURI itself rejects traversal.

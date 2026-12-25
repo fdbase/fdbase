@@ -5,25 +5,17 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { useI18n } from "@/lib/i18n";
 
-import {
-  BUILTIN_PRESETS,
-  type BuiltinPreset,
-  OFFICIAL_PLUGIN_PRESETS,
-  type OfficialPluginPreset,
-  resolveChannelLogoKey,
-} from "./channels-utils";
+import { OFFICIAL_PLUGIN_PRESETS, type OfficialPluginPreset } from "./channels-utils";
 
 export interface ChannelCatalogDialogProps {
   open: boolean;
   onClose: () => void;
-  onSelectBuiltin: (preset: BuiltinPreset) => void;
   onSelectOfficialPlugin: (preset: OfficialPluginPreset) => void;
 }
 
 export function ChannelCatalogDialog({
   open,
   onClose,
-  onSelectBuiltin,
   onSelectOfficialPlugin,
 }: ChannelCatalogDialogProps) {
   const { locale, toneLocale, t } = useI18n();
@@ -33,7 +25,7 @@ export function ChannelCatalogDialog({
     <ToneDialog
       open={open}
       onClose={onClose}
-      title={isZh ? "选择消息通道模板" : "Channel Integration Directory"}
+      title={isZh ? "选择消息通道插件模板" : "Channel Plugin Directory"}
       maxWidth="lg"
       locale={toneLocale}
       footer={
@@ -42,40 +34,7 @@ export function ChannelCatalogDialog({
         </ToneButton>
       }
     >
-      <div className="tone-scrollbar max-h-[68vh] space-y-5 overflow-y-auto pr-1">
-        <div className="space-y-2">
-          <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
-            {t("settings.channels.builtinTitle")}
-          </div>
-          <ToneListGroup>
-            {BUILTIN_PRESETS.map((preset) => (
-              <ToneListCell
-                key={preset.slug}
-                wrap
-                onClick={() => {
-                  onClose();
-                  onSelectBuiltin(preset);
-                }}
-                leadingIcon={
-                  <ChannelLogo
-                    channel={resolveChannelLogoKey(preset)}
-                    name={t(preset.titleKey)}
-                    size={20}
-                    variant="duotone"
-                  />
-                }
-                title={t(preset.titleKey)}
-                description={t(preset.descKey)}
-                value={
-                  <span className="font-mono text-[length:var(--tone-text-xs)]">
-                    {preset.badge}
-                  </span>
-                }
-              />
-            ))}
-          </ToneListGroup>
-        </div>
-
+      <div className="tone-scrollbar max-h-[68vh] space-y-4 overflow-y-auto pr-1">
         <div className="space-y-2">
           <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
             {t("ops.settings.channels.officialPluginsTitle")}

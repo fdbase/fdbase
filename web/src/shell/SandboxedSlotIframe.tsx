@@ -130,9 +130,10 @@ export function SandboxedSlotIframe({
     () => ({
       ...rpcContext,
       boundPluginSlug: derivedBoundSlug,
+      currentOrigin: rpcContext?.currentOrigin ?? effectiveCurrentOrigin,
       getThemeState: rpcContext?.getThemeState ?? readHostThemeState,
     }),
-    [derivedBoundSlug, rpcContext],
+    [derivedBoundSlug, effectiveCurrentOrigin, rpcContext],
   );
 
   const rpcContextRef = useRef<IframeRpcContextSnapshot>(enrichedRpcContext);

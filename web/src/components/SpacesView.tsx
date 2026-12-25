@@ -75,18 +75,10 @@ export function SpacesView({
     "git-kb",
     "gitkb",
   ]);
-  const cloudEnabled = shellCaps.isExtensionEnabled("mod-cloud-assets", [
-    "ext-cloud-assets",
-    "cloud-assets",
-    "cloudassets",
-  ]);
   const connectorsEnabled = shellCaps.isExtensionEnabled("kb-connectors", [
     "ext-kb-connectors",
+    "mod-kb-connectors",
     "kbconnectors",
-  ]);
-  const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
-    "ext-projects",
-    "projects",
   ]);
 
   const normalizedInitialPanel = normalizeInitialPanel(initialTab);
@@ -137,7 +129,6 @@ export function SpacesView({
     rightPanel,
     normalizedInitialPanel,
     gitEnabled,
-    cloudEnabled,
     tRef,
     onError: setError,
   });
@@ -210,7 +201,6 @@ export function SpacesView({
   const crud = useSpacesCrudDialogs({
     spaceSlug: space.slug,
     activeFilePath,
-    projectsEnabled,
     refineryEnabled,
     t,
     tRef,
@@ -253,7 +243,6 @@ export function SpacesView({
 
   const effectiveRightPanel = resolveEffectiveRightPanel(rightPanel, {
     gitEnabled,
-    cloudEnabled,
     connectorsEnabled,
   });
   const mobileDetailTitle = resolveMobileDetailTitle({
@@ -281,7 +270,6 @@ export function SpacesView({
       gitRepos={treeState.gitRepos}
       gitTreeByKey={treeState.gitTreeByKey}
       loadingGitKeys={treeState.loadingGitKeys}
-      cloudStores={treeState.cloudStores}
       isInitialLoading={treeState.isInitialLoading}
       onToggleDir={treeState.handleToggleDir}
       onExpandDir={treeState.handleExpandDir}
@@ -304,7 +292,6 @@ export function SpacesView({
       onDeleteSingle={(entry) => crud.setPendingDelete(entry)}
       onDownloadFile={crud.handleDownloadFile}
       onCopyUri={crud.handleCopyFileUri}
-      onMountToProject={crud.openMountToProjectDialog}
       onCreateInDir={(mode, targetDir) => crud.openCreateDialog(mode, targetDir)}
       onOpenUploadDialog={(targetDir) => {
         uploadState.setUploadTargetDir(targetDir);
@@ -317,11 +304,6 @@ export function SpacesView({
       onToggleCompactFolders={() => treeState.setCompactFolders((prev) => !prev)}
       onRefresh={treeState.refreshTree}
       onOpenTrash={() => void drawersState.openTrashDrawer()}
-      onOpenCloudPanel={() => {
-        treeState.setCloudSourcesRequested(true);
-        setRightPanel("cloud");
-        setMobilePane("detail");
-      }}
       onOpenGitPanel={() => {
         treeState.setGitSourcesRequested(true);
         setRightPanel("git");
@@ -331,7 +313,6 @@ export function SpacesView({
         setRightPanel("connectors");
         setMobilePane("detail");
       }}
-      onExpandCloudSection={() => treeState.setCloudSourcesRequested(true)}
       onExpandGitSection={() => treeState.setGitSourcesRequested(true)}
       onToggleGitFolder={(repo, dirPath) => void treeState.handleToggleGitFolder(repo, dirPath)}
       onOpenGitBlob={previewState.handleOpenGitBlob}
@@ -583,22 +564,6 @@ export function SpacesView({
         onCancelUpload={uploadState.cancelUpload}
         onClearWashablePath={uploadState.clearWashablePath}
         onWashUploadedFile={livingP1.setWashTargetPath}
-        mountFileTarget={crud.mountFileTarget}
-        spaceProjects={crud.spaceProjects}
-        loadingSpaceProjects={crud.loadingSpaceProjects}
-        mountProjectId={crud.mountProjectId}
-        mountRelation={crud.mountRelation}
-        mountPinned={crud.mountPinned}
-        mountNote={crud.mountNote}
-        mountingToProject={crud.mountingToProject}
-        mountError={crud.mountError}
-        onCloseMountDialog={() => crud.setMountFileTarget(null)}
-        onDismissMountError={() => crud.setMountError(null)}
-        onChangeMountProjectId={crud.setMountProjectId}
-        onChangeMountRelation={crud.setMountRelation}
-        onChangeMountNote={crud.setMountNote}
-        onChangeMountPinned={crud.setMountPinned}
-        onSubmitMountToProject={() => void crud.handleMountFileToProject()}
         moveSourcePaths={crud.moveSourcePaths}
         moveTargetInput={crud.moveTargetInput}
         moving={crud.moving}

@@ -27,7 +27,6 @@ func TestAIWiringFileLOCBudget(t *testing.T) {
 
 	requiredFiles := map[string]bool{
 		"ai_wiring.go":     false,
-		"rooms_runner.go":  false,
 		"context_pack.go":  false,
 		"skills_loader.go": false,
 		"hitl_waiter.go":   false,
@@ -37,6 +36,9 @@ func TestAIWiringFileLOCBudget(t *testing.T) {
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
+		}
+		if e.Name() == "rooms_runner.go" {
+			t.Fatalf("Stage 3 excision ratchet: rooms_runner.go must not be re-introduced into server/internal/compose/aiwiring")
 		}
 		raw, err := os.ReadFile(e.Name())
 		if err != nil {

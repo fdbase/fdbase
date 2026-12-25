@@ -592,7 +592,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       assert.equal(resetSnap.manifestLoaded, false);
       assert.equal(resetSnap.profile, "");
       assert.equal(resetSnap.capabilities.native_tools, true);
-      assert.equal(resetSnap.defaultNav, "hub");
+      assert.equal(resetSnap.defaultNav, "ontology");
 
       // Explicit capability false blocks slot even without manifest
       registry.applyCapabilities({ refinery: false });
@@ -634,7 +634,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       assert.equal(registry.getSlots("space.fileBadge").length, 0);
 
       // Route/URI helpers & drawer no-op close
-      assert.equal(registry.getAllRouteEntries().length, 12);
+      assert.equal(registry.getAllRouteEntries().length, 9);
       assert.equal(registry.resolveNavFromSlug(""), null);
       assert.equal(registry.resolveNavFromSlug("dev_studio"), "dev_studio");
       assert.equal(registry.resolveNavFromSlug("nonexistent"), null);
@@ -691,7 +691,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
     ensureBuiltinShellPlugins(registry);
     // Idempotent second call must not duplicate slots
     ensureBuiltinShellPlugins(registry);
-    assert.equal(registry.getAllRouteEntries().length, 12);
+    assert.equal(registry.getAllRouteEntries().length, 9);
 
     const { ctx, calls } = makeMockViewContext();
     const routes = registry.getAllRouteEntries();
@@ -702,16 +702,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       assert.ok(el, `${route.id} renderView should return ReactElement`);
       const props = el.props;
 
-      if (route.navKey === "hub") {
-        (props.onSelectSpace as (s: string) => void)("eng");
-        (props.onOpenSettings as () => void)();
-        (props.onInitialConversationHandled as () => void)();
-        (props.onInitialRouteQueryHandled as () => void)();
-        (props.onActiveConversationChange as (id: string | null) => void)("conv-99");
-        (props.onActiveConversationChange as (id: string | null) => void)(null);
-        assert.equal(props.initialPrompt, "Summarize");
-        assert.equal(props.initialProjectId, "prj-7");
-      } else if (route.navKey === "spaces") {
+      if (route.navKey === "spaces") {
         (props.onInitialFileHandled as () => void)();
         (props.onInitialTabHandled as () => void)();
         (props.onStartAgentInSpace as (s: string) => void)("eng");
@@ -719,11 +710,6 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
         // Missing currentSpace returns null
         const nullEl = route.renderView!({ ...ctx, currentSpace: undefined });
         assert.equal(nullEl, null);
-      } else if (route.navKey === "projects") {
-        (props.onSelectSpace as (s: string) => void)("eng");
-        (props.onInitialTargetHandled as () => void)();
-        (props.onSelectedProjectChange as (id: string | null) => void)("prj-1");
-        (props.onSelectedProjectChange as (id: string | null) => void)(null);
       } else if (route.navKey === "tables") {
         (props.onOpenSourceFile as (s: string, p: string) => void)("sales", "data/q4.csv");
         assert.equal(props.initialTargetId, "target-1");
@@ -746,10 +732,9 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       }
     }
 
-    assert.ok(calls.some((c) => c.fn === "navigateTo" && c.args[0] === "settings"));
+    assert.ok(calls.some((c) => c.fn === "navigateTo" && c.args[0] === "spaces"));
     assert.ok(calls.some((c) => c.fn === "navigateTo" && c.args[0] === "tables"));
     assert.ok(calls.some((c) => c.fn === "navigateTo" && c.args[0] === "approvals"));
-    assert.ok(calls.some((c) => c.fn === "syncHash"));
     assert.ok(calls.some((c) => c.fn === "setVaultTargetFile" && c.args[0] === null));
 
     // Badge count resolvers

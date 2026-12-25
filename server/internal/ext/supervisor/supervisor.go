@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -18,27 +19,32 @@ import (
 )
 
 type persistedInstallMeta struct {
-	Slug              string    `json:"slug"`
-	Version           string    `json:"version"`
-	PlatformOS        string    `json:"platform_os"`
-	PlatformArch      string    `json:"platform_arch"`
-	EntrypointRel     string    `json:"entrypoint_rel"`
-	Args              []string  `json:"args,omitempty"`
-	PackageSHA256     string    `json:"package_sha256"`
-	SignatureVerified bool      `json:"signature_verified"`
-	SignatureKeyID    string    `json:"signature_key_id,omitempty"`
-	PGIsolation       string    `json:"pg_isolation,omitempty"`
-	SchemaName        string    `json:"schema_name,omitempty"`
-	InstalledAt       time.Time `json:"installed_at"`
+	Slug              string            `json:"slug"`
+	Version           string            `json:"version"`
+	PlatformOS        string            `json:"platform_os"`
+	PlatformArch      string            `json:"platform_arch"`
+	EntrypointRel     string            `json:"entrypoint_rel"`
+	Args              []string          `json:"args,omitempty"`
+	PackageSHA256     string            `json:"package_sha256"`
+	FileChecksums     map[string]string `json:"file_checksums,omitempty"`
+	SignatureVerified bool              `json:"signature_verified"`
+	SignatureKeyID    string            `json:"signature_key_id,omitempty"`
+	PGIsolation       string            `json:"pg_isolation,omitempty"`
+	SchemaName        string            `json:"schema_name,omitempty"`
+	DesiredState      string            `json:"desired_state,omitempty"`
+	ExtraEnv          map[string]string `json:"extra_env,omitempty"`
+	InstalledAt       time.Time         `json:"installed_at"`
 }
 
 type managedPlugin struct {
 	pkg          *VerifiedPackage
 	extraEnv     map[string]string
+	pluginDir    string
 	runtimeDir   string
 	dataDir      string
 	tmpDir       string
 	schemaTarget string
+	desiredState string
 	status       ManagedPluginStatus
 
 	// Strictly memory-only credentials; NEVER logged, NEVER serialized to disk.
@@ -143,22 +149,23 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 		return nil, err
 	}
 
-	// If an older version of this slug is currently running, stop it cleanly first.
+	// If an older version of this slug is currently running, stop it cleanly first without
+	// prematurely stamping desired_state=stopped before replacement metadata is written.
 	if _, exists := s.Get(pkg.Slug); exists {
-		if _, stopErr := s.Stop(ctx, pkg.Slug); stopErr != nil && !errors.Is(stopErr, ErrPluginNotFound) {
+		if _, stopErr := s.stopInternal(ctx, pkg.Slug, false); stopErr != nil && !errors.Is(stopErr, ErrPluginNotFound) {
 			return nil, fmt.Errorf("supervisor: stop previous %q before upgrade: %w", pkg.Slug, stopErr)
 		}
 	}
 
-	// Prepare isolated per-plugin runtime/data/tmp directories (zero world permissions).
+	// Prepare isolated per-plugin runtime/data/tmp directories (zero world permissions,
+	// group-writable 0770 for AgentGID so UID 10002 plugin processes can write runtime data/tmp
+	// while current/ stays 0750 read-only to UID 10002).
 	pluginBaseDir := filepath.Join(s.cfg.PluginsDir, pkg.Slug)
 	runtimeDir := filepath.Join(pluginBaseDir, "runtime")
 	dataDir := filepath.Join(runtimeDir, "data")
 	tmpDir := filepath.Join(runtimeDir, "tmp")
-	for _, dir := range []string{runtimeDir, dataDir, tmpDir} {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return nil, fmt.Errorf("supervisor: create plugin runtime dir: %w", err)
-		}
+	if err := ensurePluginDirPermissions(pluginBaseDir, pkg.InstallDir, runtimeDir, dataDir, tmpDir, s.cfg.AgentGID); err != nil {
+		return nil, err
 	}
 
 	schemaTarget, usesAppSchema, err := ResolveAppSchemaTarget(pkg.Manifest)
@@ -193,22 +200,20 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 		status.SchemaRole = "role_" + schemaTarget
 	}
 
+	mp := &managedPlugin{
+		pkg:          pkg,
+		extraEnv:     extraCopy,
+		pluginDir:    pluginBaseDir,
+		runtimeDir:   runtimeDir,
+		dataDir:      dataDir,
+		tmpDir:       tmpDir,
+		schemaTarget: schemaTarget,
+		desiredState: StateInstalled,
+		status:       status,
+	}
+
 	// Persist secret-free installation metadata to disk (NEVER writes tokens or DSNs).
-	metaBytes, _ := json.MarshalIndent(persistedInstallMeta{
-		Slug:              pkg.Slug,
-		Version:           pkg.Version,
-		PlatformOS:        pkg.PlatformOS,
-		PlatformArch:      pkg.PlatformArch,
-		EntrypointRel:     pkg.EntrypointRel,
-		Args:              pkg.Args,
-		PackageSHA256:     pkg.SHA256,
-		SignatureVerified: pkg.SignatureVerified,
-		SignatureKeyID:    pkg.SignatureKeyID,
-		PGIsolation:       pgIso,
-		SchemaName:        schemaTarget,
-		InstalledAt:       now,
-	}, "", "  ")
-	_ = os.WriteFile(filepath.Join(pluginBaseDir, "installed.json"), append(metaBytes, '\n'), 0o640)
+	_ = writeInstallMetaAtomic(pluginBaseDir, buildPersistedInstallMeta(mp))
 
 	s.mu.Lock()
 	if s.closed {
@@ -224,15 +229,7 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 			}
 		}
 	}
-	s.plugins[pkg.Slug] = &managedPlugin{
-		pkg:          pkg,
-		extraEnv:     extraCopy,
-		runtimeDir:   runtimeDir,
-		dataDir:      dataDir,
-		tmpDir:       tmpDir,
-		schemaTarget: schemaTarget,
-		status:       status,
-	}
+	s.plugins[pkg.Slug] = mp
 	s.mu.Unlock()
 
 	if opts.AutoStart {
@@ -250,6 +247,10 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 //  4. Spawns the plugin process with UID 10002 / NO_NEW_PRIVS / Setpgid / clean allowlisted env.
 //  5. Starts the health-check watchdog and exponential-backoff crash restarter.
 func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*ManagedPluginStatus, error) {
+	return s.startInternal(ctx, slug, false)
+}
+
+func (s *PluginProcessSupervisor) startInternal(ctx context.Context, slug string, headlessSystem bool) (*ManagedPluginStatus, error) {
 	if !s.LocalExecEnabled() {
 		return nil, ErrLocalExecDisabled
 	}
@@ -349,10 +350,29 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 
 	// Step 1: Auto-issue single-plugin bound Wire Token (`ext:manage:<slug>`).
 	if s.cfg.TokenIssuer != nil {
-		tok, err := s.cfg.TokenIssuer.IssuePluginToken(startCtx, slug)
+		var (
+			tok IssuedToken
+			err error
+		)
+		if headlessSystem {
+			if sysIssuer, ok := s.cfg.TokenIssuer.(SystemWireTokenIssuer); ok {
+				tok, err = sysIssuer.IssueSystemPluginToken(startCtx, slug)
+			} else {
+				tok, err = s.cfg.TokenIssuer.IssuePluginToken(startCtx, slug)
+			}
+		} else {
+			tok, err = s.cfg.TokenIssuer.IssuePluginToken(startCtx, slug)
+		}
 		if err != nil {
 			rollback(err)
 			return nil, fmt.Errorf("supervisor: issue wire token for %q: %w", slug, err)
+		}
+		expectedScope := "ext:manage:" + slug
+		if strings.TrimSpace(tok.Scope) != expectedScope {
+			issuedTok = tok
+			scopeErr := fmt.Errorf("%w: issued wire token scope %q does not match required %q", ErrTokenIssuerUnavailable, tok.Scope, expectedScope)
+			rollback(scopeErr)
+			return nil, scopeErr
 		}
 		issuedTok = tok
 	}
@@ -408,7 +428,7 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 		EnvSlice:              envSlice,
 		AgentUID:              s.cfg.AgentUID,
 		AgentGID:              s.cfg.AgentGID,
-		AgentSupervisorSocket: s.cfg.AgentSupervisorSocket,
+		AgentSupervisorSocket: s.cfg.effectiveSupervisorSocket(),
 		RequireDualUID:        s.cfg.RequireDualUID,
 		EnforceNoNewPrivs:     s.cfg.EnforceNoNewPrivs != nil && *s.cfg.EnforceNoNewPrivs,
 	}
@@ -454,12 +474,19 @@ func (s *PluginProcessSupervisor) Start(ctx context.Context, slug string) (*Mana
 	mp.status.Healthy = true
 	mp.status.WireTokenID = issuedTok.ID
 	mp.status.WireTokenScope = issuedTok.Scope
+	mp.desiredState = StateRunning
 	if schemaCred != nil {
 		mp.status.SchemaName = schemaCred.SchemaName
 		mp.status.SchemaRole = schemaCred.RoleName
 	}
+	pluginDir := mp.pluginDir
+	persisted := buildPersistedInstallMeta(mp)
 	snap := mp.status
 	s.mu.Unlock()
+
+	if pluginDir != "" {
+		_ = writeInstallMetaAtomic(pluginDir, persisted)
+	}
 
 	go s.superviseLoop(runCtx, mp, spec, proc, loopDone)
 	return &snap, nil
@@ -645,6 +672,10 @@ func (s *PluginProcessSupervisor) scrubForPlugin(mp *managedPlugin, msg string) 
 //  4. If `app_schema` isolation is enabled, invokes `RevokeAppSchemaLogin` (`NOLOGIN`, zero DROP TABLE).
 //  5. Zeros all in-memory secrets.
 func (s *PluginProcessSupervisor) Stop(ctx context.Context, slug string) (*ManagedPluginStatus, error) {
+	return s.stopInternal(ctx, slug, true)
+}
+
+func (s *PluginProcessSupervisor) stopInternal(ctx context.Context, slug string, persistDesiredStopped bool) (*ManagedPluginStatus, error) {
 	slug = strings.TrimSpace(slug)
 
 	s.mu.Lock()
@@ -720,11 +751,24 @@ func (s *PluginProcessSupervisor) Stop(ctx context.Context, slug string) (*Manag
 	mp.status.WireTokenID = ""
 	mp.status.State = StateStopped
 	mp.status.StoppedAt = &now
+	var (
+		pluginDir string
+		persisted persistedInstallMeta
+	)
+	if persistDesiredStopped {
+		mp.desiredState = StateStopped
+		pluginDir = mp.pluginDir
+		persisted = buildPersistedInstallMeta(mp)
+	}
 	if len(cleanupErrs) > 0 {
 		mp.status.LastError = ScrubSecrets(errors.Join(cleanupErrs...).Error(), s.cfg.HostDatabaseURL, s.cfg.HostMasterKey)
 	}
 	snap := mp.status
 	s.mu.Unlock()
+
+	if persistDesiredStopped && pluginDir != "" {
+		_ = writeInstallMetaAtomic(pluginDir, persisted)
+	}
 
 	if len(cleanupErrs) > 0 {
 		return &snap, errors.Join(cleanupErrs...)
@@ -784,7 +828,7 @@ func (s *PluginProcessSupervisor) RotateWireToken(ctx context.Context, slug stri
 	s.mu.Unlock()
 
 	if wasRunning {
-		if _, err := s.Stop(ctx, slug); err != nil {
+		if _, err := s.stopInternal(ctx, slug, false); err != nil {
 			return nil, err
 		}
 	}
@@ -908,9 +952,434 @@ func (s *PluginProcessSupervisor) Close(ctx context.Context) error {
 
 	var errs []error
 	for _, slug := range slugs {
-		if _, err := s.Stop(ctx, slug); err != nil && !errors.Is(err, ErrPluginNotFound) {
+		// Preserve persisted desired_state="running" across graceful control-plane shutdowns so
+		// RestoreFromDisk automatically restarts previously running plugins after restart.
+		if _, err := s.stopInternal(ctx, slug, false); err != nil && !errors.Is(err, ErrPluginNotFound) {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// RestoreFromDisk scans persisted installed.json descriptors under PluginsDir after a
+// control-plane restart, re-verifies each plugin's staged files inside os.OpenRoot, restores
+// its in-memory registry state, and idempotently restarts plugins whose desired_state is
+// "running" (re-provisioning app_<slug> PG LOGIN and issuing headless `ext:manage:<slug>` tokens).
+// Individual plugin corruption or startup failures are isolated, logged with structured warnings,
+// and collected into the returned error without aborting recovery of healthy plugins.
+func (s *PluginProcessSupervisor) RestoreFromDisk(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !s.LocalExecEnabled() || strings.TrimSpace(s.cfg.PluginsDir) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("supervisor: supervisor is closed")
+	}
+	s.mu.Unlock()
+
+	entries, err := os.ReadDir(s.cfg.PluginsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("supervisor: read plugins dir %q: %w", s.cfg.PluginsDir, err)
+	}
+
+	slugs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			slog.Warn("ext/supervisor: skipping symlinked plugin directory during restore", "entry", name)
+			continue
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		slugs = append(slugs, name)
+	}
+	sort.Strings(slugs)
+
+	targetOS := strings.ToLower(strings.TrimSpace(s.cfg.TargetGOOS))
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	targetArch := strings.ToLower(strings.TrimSpace(s.cfg.TargetGOARCH))
+	if targetArch == "" {
+		targetArch = runtime.GOARCH
+	}
+
+	var (
+		errs             []error
+		socketReadyWaitd bool
+	)
+	for _, dirSlug := range slugs {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if err := s.restoreSinglePlugin(ctx, dirSlug, targetOS, targetArch, &socketReadyWaitd); err != nil {
+			slog.Warn("ext/supervisor: failed to restore Tier 2 plugin from disk", "slug", dirSlug, "error", err)
+			errs = append(errs, fmt.Errorf("restore plugin %q: %w", dirSlug, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *PluginProcessSupervisor) restoreSinglePlugin(
+	ctx context.Context,
+	dirSlug string,
+	targetOS string,
+	targetArch string,
+	socketReadyWaited *bool,
+) error {
+	slug, err := validatePluginTokenSlug(dirSlug)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("supervisor: supervisor is closed")
+	}
+	existing, alreadyLoaded := s.plugins[slug]
+	if alreadyLoaded && (existing.starting || existing.runCancel != nil) {
+		s.mu.Unlock()
+		return nil // Idempotent: already running or starting.
+	}
+	s.mu.Unlock()
+
+	pluginBaseDir := filepath.Join(s.cfg.PluginsDir, slug)
+	meta, err := readInstallMetaConfined(pluginBaseDir)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(meta.Slug) != slug {
+		return fmt.Errorf("%w: installed.json slug %q does not match directory %q", ErrInvalidPackage, meta.Slug, slug)
+	}
+	if s.cfg.RequireSignature && !meta.SignatureVerified {
+		return fmt.Errorf("%w: persisted plugin %q is unsigned while signatures are required", ErrSignatureRequired, slug)
+	}
+	if strings.ToLower(strings.TrimSpace(meta.PlatformOS)) != targetOS || strings.ToLower(strings.TrimSpace(meta.PlatformArch)) != targetArch {
+		return fmt.Errorf("%w: persisted platform %s/%s does not match host %s/%s", ErrArchMismatch, meta.PlatformOS, meta.PlatformArch, targetOS, targetArch)
+	}
+
+	currentDir := filepath.Join(pluginBaseDir, "current")
+	manifest, manifestRaw, entryAbs, err := verifyStagedDirIntegrity(
+		currentDir,
+		slug,
+		meta.Version,
+		meta.EntrypointRel,
+		meta.FileChecksums,
+		meta.PlatformOS,
+		meta.PlatformArch,
+		targetOS,
+		targetArch,
+	)
+	if err != nil {
+		return err
+	}
+
+	schemaTarget, usesAppSchema, err := ResolveAppSchemaTarget(manifest)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(meta.SchemaName) != "" && strings.TrimSpace(meta.SchemaName) != schemaTarget {
+		return fmt.Errorf("%w: persisted schema %q does not match manifest schema %q", ErrInvalidManifest, meta.SchemaName, schemaTarget)
+	}
+
+	runtimeDir := filepath.Join(pluginBaseDir, "runtime")
+	dataDir := filepath.Join(runtimeDir, "data")
+	tmpDir := filepath.Join(runtimeDir, "tmp")
+	if err := ensurePluginDirPermissions(pluginBaseDir, currentDir, runtimeDir, dataDir, tmpDir, s.cfg.AgentGID); err != nil {
+		return err
+	}
+
+	pgIso := ""
+	if manifest.Storage != nil {
+		pgIso = string(manifest.Storage.PGIsolation)
+	}
+	desired := normalizeDesiredState(meta.DesiredState)
+	initialState := StateInstalled
+	if desired == StateStopped {
+		initialState = StateStopped
+	}
+	installedAt := meta.InstalledAt
+	if installedAt.IsZero() {
+		installedAt = time.Now().UTC()
+	}
+
+	pkg := &VerifiedPackage{
+		Slug:              slug,
+		Version:           manifest.Version,
+		Manifest:          manifest,
+		ManifestRaw:       manifestRaw,
+		PlatformOS:        targetOS,
+		PlatformArch:      targetArch,
+		EntrypointRel:     meta.EntrypointRel,
+		Args:              append([]string(nil), meta.Args...),
+		SHA256:            meta.PackageSHA256,
+		SignatureVerified: meta.SignatureVerified,
+		SignatureKeyID:    meta.SignatureKeyID,
+		InstallDir:        currentDir,
+		EntrypointAbs:     entryAbs,
+		FileChecksums:     cloneStringMap(meta.FileChecksums),
+	}
+	status := ManagedPluginStatus{
+		Slug:              slug,
+		Version:           manifest.Version,
+		State:             initialState,
+		PlatformOS:        targetOS,
+		PlatformArch:      targetArch,
+		PackageSHA256:     meta.PackageSHA256,
+		SignatureVerified: meta.SignatureVerified,
+		SignatureKeyID:    meta.SignatureKeyID,
+		PGIsolation:       pgIso,
+		SchemaName:        schemaTarget,
+		InstalledAt:       installedAt,
+	}
+	if usesAppSchema {
+		status.SchemaRole = "role_" + schemaTarget
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("supervisor: supervisor is closed")
+	}
+	if cur, exists := s.plugins[slug]; exists {
+		if cur.starting || cur.runCancel != nil {
+			s.mu.Unlock()
+			return nil
+		}
+	} else {
+		if schemaTarget != "" {
+			for otherSlug, other := range s.plugins {
+				if otherSlug != slug && other.schemaTarget == schemaTarget {
+					s.mu.Unlock()
+					return fmt.Errorf("%w: app_schema %q is already owned by installed plugin %q", ErrInvalidManifest, schemaTarget, otherSlug)
+				}
+			}
+		}
+		s.plugins[slug] = &managedPlugin{
+			pkg:          pkg,
+			extraEnv:     sanitizePersistedExtraEnv(meta.ExtraEnv),
+			pluginDir:    pluginBaseDir,
+			runtimeDir:   runtimeDir,
+			dataDir:      dataDir,
+			tmpDir:       tmpDir,
+			schemaTarget: schemaTarget,
+			desiredState: desired,
+			status:       status,
+		}
+	}
+	s.mu.Unlock()
+
+	if desired != StateRunning {
+		return nil
+	}
+
+	if sock := s.cfg.effectiveSupervisorSocket(); sock != "" && !*socketReadyWaited {
+		*socketReadyWaited = true
+		waitForSupervisorSocket(ctx, sock, 15*time.Second)
+	}
+
+	if _, err := s.startInternal(ctx, slug, true); err != nil {
+		if errors.Is(err, ErrPluginAlreadyRunning) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func waitForSupervisorSocket(ctx context.Context, sockPath string, timeout time.Duration) {
+	if _, err := os.Stat(sockPath); err == nil {
+		return
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+			if _, err := os.Stat(sockPath); err == nil {
+				return
+			}
+		}
+	}
+}
+
+func normalizeDesiredState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StateRunning:
+		return StateRunning
+	case StateStopped:
+		return StateStopped
+	default:
+		return StateInstalled
+	}
+}
+
+func buildPersistedInstallMeta(mp *managedPlugin) persistedInstallMeta {
+	if mp == nil || mp.pkg == nil {
+		return persistedInstallMeta{}
+	}
+	return persistedInstallMeta{
+		Slug:              mp.pkg.Slug,
+		Version:           mp.pkg.Version,
+		PlatformOS:        mp.pkg.PlatformOS,
+		PlatformArch:      mp.pkg.PlatformArch,
+		EntrypointRel:     mp.pkg.EntrypointRel,
+		Args:              append([]string(nil), mp.pkg.Args...),
+		PackageSHA256:     mp.pkg.SHA256,
+		FileChecksums:     cloneStringMap(mp.pkg.FileChecksums),
+		SignatureVerified: mp.pkg.SignatureVerified,
+		SignatureKeyID:    mp.pkg.SignatureKeyID,
+		PGIsolation:       mp.status.PGIsolation,
+		SchemaName:        mp.schemaTarget,
+		DesiredState:      normalizeDesiredState(mp.desiredState),
+		ExtraEnv:          sanitizePersistedExtraEnv(mp.extraEnv),
+		InstalledAt:       mp.status.InstalledAt,
+	}
+}
+
+func sanitizePersistedExtraEnv(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for rawKey, val := range in {
+		key := strings.TrimSpace(rawKey)
+		if key == "" || IsForbiddenPluginEnvKey(key) {
+			continue
+		}
+		switch strings.ToUpper(key) {
+		case PluginWireTokenEnvKey,
+			PluginDatabaseURLEnvKey,
+			PluginSlugEnvKey,
+			PluginWireURLEnvKey,
+			PluginWireEndpointEnvKey,
+			PluginWireTransportEnvKey,
+			PluginWireSocketEnvKey:
+			continue
+		}
+		out[key] = val
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func writeInstallMetaAtomic(pluginBaseDir string, meta persistedInstallMeta) error {
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmpPath := filepath.Join(pluginBaseDir, ".installed.json.tmp")
+	finalPath := filepath.Join(pluginBaseDir, "installed.json")
+	if err := os.WriteFile(tmpPath, raw, 0o640); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func readInstallMetaConfined(pluginBaseDir string) (persistedInstallMeta, error) {
+	root, err := os.OpenRoot(pluginBaseDir)
+	if err != nil {
+		return persistedInstallMeta{}, fmt.Errorf("%w: open plugin dir: %v", ErrInvalidPackage, err)
+	}
+	defer root.Close()
+
+	lfi, err := root.Lstat("installed.json")
+	if err != nil {
+		return persistedInstallMeta{}, fmt.Errorf("%w: stat installed.json: %v", ErrInvalidPackage, err)
+	}
+	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+		return persistedInstallMeta{}, fmt.Errorf("%w: installed.json must be a regular file", ErrUnsafePath)
+	}
+	f, err := root.Open("installed.json")
+	if err != nil {
+		return persistedInstallMeta{}, fmt.Errorf("%w: open installed.json: %v", ErrInvalidPackage, err)
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return persistedInstallMeta{}, fmt.Errorf("%w: read installed.json: %v", ErrInvalidPackage, err)
+	}
+	var meta persistedInstallMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return persistedInstallMeta{}, fmt.Errorf("%w: parse installed.json: %v", ErrInvalidPackage, err)
+	}
+	return meta, nil
+}
+
+func ensurePluginDirPermissions(pluginBaseDir, currentDir, runtimeDir, dataDir, tmpDir string, agentGID int) error {
+	// Ensure pluginBaseDir & staged currentDir are readable/executable by AgentGID (0750),
+	// never writable by UID 10002 so plugins cannot tamper with their own verified binaries.
+	if pluginBaseDir != "" {
+		if err := os.MkdirAll(pluginBaseDir, 0o750); err != nil {
+			return fmt.Errorf("supervisor: create plugin base dir: %w", err)
+		}
+		_ = os.Chmod(pluginBaseDir, 0o750)
+		if agentGID > 0 {
+			_ = os.Chown(pluginBaseDir, -1, agentGID)
+		}
+	}
+	if currentDir != "" && agentGID > 0 {
+		_ = filepath.WalkDir(currentDir, func(p string, d os.DirEntry, wErr error) error {
+			if wErr != nil || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			_ = os.Chown(p, -1, agentGID)
+			return nil
+		})
+	}
+	// Runtime working dirs (runtime, data, tmp) are 0770 owned by fdbased:fdbase-agent so
+	// unprivileged UID 10002 plugin processes can write scoped runtime data & temp files.
+	for _, dir := range []string{runtimeDir, dataDir, tmpDir} {
+		if err := os.MkdirAll(dir, 0o770); err != nil {
+			return fmt.Errorf("supervisor: create plugin runtime dir: %w", err)
+		}
+		if err := os.Chmod(dir, 0o770); err != nil && !os.IsPermission(err) {
+			return fmt.Errorf("supervisor: chmod plugin runtime dir: %w", err)
+		}
+		if agentGID > 0 {
+			_ = os.Chown(dir, -1, agentGID)
+		}
+	}
+	return nil
 }

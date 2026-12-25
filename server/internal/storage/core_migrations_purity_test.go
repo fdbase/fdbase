@@ -17,7 +17,7 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (10)
+	// meetings (11 — retained in Stage 3A for ADR-0011 voice/voiceprint governance, Step 2 capture sessions & Step 3 action proposals)
 	"meetings",
 	"meeting_rules",
 	"meeting_attachments",
@@ -28,12 +28,7 @@ var forbiddenCoreL3Tables = []string{
 	"asr_evolution_candidates",
 	"capture_sessions",
 	"audio_segments",
-	// calendar (5)
-	"calendars",
-	"calendar_events",
-	"event_occurrences",
-	"calendar_sync_outbox",
-	"calendar_reminder_dispatches",
+	"meeting_action_proposals",
 	// workflows (8)
 	"workflows",
 	"workflow_runs",
@@ -43,14 +38,6 @@ var forbiddenCoreL3Tables = []string{
 	"workflow_run_waits",
 	"workflow_credentials",
 	"workflow_plugin_kv",
-	// projects (4)
-	"projects",
-	"project_members",
-	"project_links",
-	"project_memory",
-	// cloudassets (2)
-	"asset_stores",
-	"asset_store_sync_runs",
 	// kbconnectors (3)
 	"kb_connector_bindings",
 	"kb_connector_documents",
@@ -65,8 +52,6 @@ var forbiddenCoreL3Tables = []string{
 	"mcp_servers",
 	"dev_works",
 	"external_db_connectors",
-	// agentrooms (1)
-	"agent_profiles",
 	// kb (13)
 	"space_folders",
 	"space_files",
@@ -83,12 +68,6 @@ var forbiddenCoreL3Tables = []string{
 	"kb_proposal_evidences",
 	// channels (1)
 	"im_channels",
-	// conversations (5 — agent_runs belongs to core Agent Execution Kernel internal/runtime/agent)
-	"conversations",
-	"conversation_participants",
-	"conversation_messages",
-	"conversation_groups",
-	"conversation_thread_reads",
 	// tables (12)
 	"tables",
 	"table_fields",
@@ -119,17 +98,33 @@ var forbiddenCoreL3Tables = []string{
 	"connector_sync_conflicts",
 }
 
+// excisedStage3AOfficeTables are the 17 tables belonging to the 5 physically excised Stage 3A
+// office/cloud-drive modules (calendar, projects, cloudassets, agentrooms, conversations excluding
+// core-retained agent_runs). Core migrations MUST NEVER create, alter, or DROP TABLE them.
+var excisedStage3AOfficeTables = []string{
+	"calendars", "calendar_events", "event_occurrences", "calendar_sync_outbox", "calendar_reminder_dispatches",
+	"projects", "project_members", "project_links", "project_memory",
+	"asset_stores", "asset_store_sync_runs",
+	"agent_profiles",
+	"conversations", "conversation_participants", "conversation_messages", "conversation_groups", "conversation_thread_reads",
+}
+
 var (
-	reCoreDDLTable = regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+[^\s(]+)?\s+ON)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
-	reCoreFKRef    = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
-	reCoreVector   = regexp.MustCompile(`(?i)(?:\bCREATE\s+EXTENSION\b[^;]*\bvector\b|\bpg_available_extensions\b[^;]*'vector')`)
+	reCoreDDLTable  = regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+[^\s(]+)?\s+ON)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
+	reCoreFKRef     = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
+	reCoreVector    = regexp.MustCompile(`(?i)(?:\bCREATE\s+EXTENSION\b[^;]*\bvector\b|\bpg_available_extensions\b[^;]*'vector')`)
+	reCoreDropTable = regexp.MustCompile(`(?i)\bDROP\s+TABLE\b`)
 )
 
 // TestCoreMigrationsZeroL3Tables statically verifies that Layer 1 core migrations create
-// ZERO Layer 3 business tables, ZERO pgvector extensions, and ZERO L1->L3 physical FKs.
+// ZERO Layer 3 business tables, ZERO excised Stage 3A office tables, ZERO DROP TABLE statements,
+// ZERO pgvector extensions, and ZERO L1->L3 physical FKs.
 func TestCoreMigrationsZeroL3Tables(t *testing.T) {
-	forbiddenSet := make(map[string]bool, len(forbiddenCoreL3Tables))
+	forbiddenSet := make(map[string]bool, len(forbiddenCoreL3Tables)+len(excisedStage3AOfficeTables))
 	for _, tbl := range forbiddenCoreL3Tables {
+		forbiddenSet[tbl] = true
+	}
+	for _, tbl := range excisedStage3AOfficeTables {
 		forbiddenSet[tbl] = true
 	}
 
@@ -144,6 +139,10 @@ func TestCoreMigrationsZeroL3Tables(t *testing.T) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		stripped := stripSQLCommentsAndLiterals(string(raw))
+
+		if reCoreDropTable.MatchString(stripped) {
+			t.Errorf("core migration %s must NEVER execute DROP TABLE (zero-downtime external adoption redline)", name)
+		}
 
 		if reCoreVector.MatchString(string(raw)) {
 			t.Errorf("core migration %s must not reference/create optional pgvector extension", name)

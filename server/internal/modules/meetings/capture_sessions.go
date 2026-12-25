@@ -187,6 +187,7 @@ type CaptureSession struct {
 	PrimarySessionID string         `json:"primary_session_id,omitempty"`
 	IsPrimary        bool           `json:"is_primary"`
 	QualityScore     float64        `json:"quality_score"`
+	CoverageGaps     []CoverageGap  `json:"coverage_gaps,omitempty"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
@@ -237,6 +238,7 @@ type CreateCaptureSessionInput struct {
 	StartedAt     *time.Time
 	QualityScore  *float64
 	Title         string
+	CoverageGaps  []CoverageGap
 	Metadata      map[string]any
 }
 
@@ -275,6 +277,7 @@ type FinalizeCaptureSessionInput struct {
 	ConsentAck       *bool
 	RetentionPolicy  string
 	AutoTranscribe   *bool
+	CoverageGaps     []CoverageGap
 	Metadata         map[string]any
 }
 
@@ -291,23 +294,27 @@ const captureSessionSelectCols = `
 	cs.user_id::text, cs.device_id, cs.source_type, cs.channel_layout,
 	cs.started_at, cs.ended_at, cs.status,
 	cs.meeting_id::text, cs.dedup_group_id::text, cs.primary_session_id::text,
-	cs.quality_score, COALESCE(cs.metadata_json, '{}'::jsonb),
+	cs.quality_score, COALESCE(cs.coverage_gaps, '[]'::jsonb), COALESCE(cs.metadata_json, '{}'::jsonb),
 	cs.created_at, cs.updated_at
 `
 
 func scanCaptureSessionRow(row rowScanner) (CaptureSession, error) {
 	var cs CaptureSession
 	var userPtr, meetingPtr, groupPtr, primaryPtr *string
-	var metaRaw []byte
+	var gapsRaw, metaRaw []byte
 	if err := row.Scan(
 		&cs.ID, &cs.OrgID, &cs.SpaceID, &cs.SpaceSlug,
 		&userPtr, &cs.DeviceID, &cs.SourceType, &cs.ChannelLayout,
 		&cs.StartedAt, &cs.EndedAt, &cs.Status,
 		&meetingPtr, &groupPtr, &primaryPtr,
-		&cs.QualityScore, &metaRaw,
+		&cs.QualityScore, &gapsRaw, &metaRaw,
 		&cs.CreatedAt, &cs.UpdatedAt,
 	); err != nil {
 		return CaptureSession{}, err
+	}
+	if len(gapsRaw) > 0 {
+		_ = json.Unmarshal(gapsRaw, &cs.CoverageGaps)
+		cs.CoverageGaps = normalizeCoverageGaps(cs.CoverageGaps)
 	}
 	if userPtr != nil {
 		cs.UserID = *userPtr
@@ -436,24 +443,28 @@ func (s *Service) CreateCaptureSession(ctx context.Context, in CreateCaptureSess
 	if err != nil {
 		return nil, fmt.Errorf("meetings: marshal capture session metadata: %w", err)
 	}
+	gapsBytes, err := json.Marshal(normalizeCoverageGaps(in.CoverageGaps))
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal capture session coverage_gaps: %w", err)
+	}
 
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO capture_sessions (
 			org_id, space_id, user_id, device_id, source_type, channel_layout,
-			started_at, status, quality_score, metadata_json, created_at, updated_at
+			started_at, status, quality_score, coverage_gaps, metadata_json, created_at, updated_at
 		)
 		VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
-			$7, 'recording', $8, $9::jsonb, $10, $10
+			$7, 'recording', $8, $12::jsonb, $9::jsonb, $10, $10
 		)
 		RETURNING
 			id::text, org_id::text, space_id::text, $11::text,
 			user_id::text, device_id, source_type, channel_layout,
 			started_at, ended_at, status,
 			meeting_id::text, dedup_group_id::text, primary_session_id::text,
-			quality_score, COALESCE(metadata_json, '{}'::jsonb),
+			quality_score, COALESCE(coverage_gaps, '[]'::jsonb), COALESCE(metadata_json, '{}'::jsonb),
 			created_at, updated_at
-	`, dbOrgID, spaceID, userArg, deviceID, sourceType, channelLayout, startedAt, qualityScore, string(metaBytes), now, dbSpaceSlug)
+	`, dbOrgID, spaceID, userArg, deviceID, sourceType, channelLayout, startedAt, qualityScore, string(metaBytes), now, dbSpaceSlug, string(gapsBytes))
 
 	cs, err := scanCaptureSessionRow(row)
 	if err != nil {
@@ -827,6 +838,14 @@ func (s *Service) FinalizeCaptureSession(ctx context.Context, in FinalizeCapture
 		meta["total_duration_ms"] = in.TotalDurationMS
 	}
 	sess.Metadata = meta
+	if len(in.CoverageGaps) > 0 {
+		mergedGaps := append(append([]CoverageGap(nil), sess.CoverageGaps...), in.CoverageGaps...)
+		sess.CoverageGaps = normalizeCoverageGaps(mergedGaps)
+	}
+	gapsBytes, err := json.Marshal(normalizeCoverageGaps(sess.CoverageGaps))
+	if err != nil {
+		return nil, fmt.Errorf("meetings: marshal finalize coverage_gaps: %w", err)
+	}
 
 	sessFP := extractSessionFingerprint(sess.Metadata, segs)
 
@@ -1008,10 +1027,11 @@ func (s *Service) FinalizeCaptureSession(ctx context.Context, in FinalizeCapture
 				    dedup_group_id = $4::uuid,
 				    primary_session_id = $1::uuid,
 				    quality_score = $5,
+				    coverage_gaps = $8::jsonb,
 				    metadata_json = $6::jsonb,
 				    updated_at = $7
 				WHERE id = $1::uuid
-			`, sess.ID, endedAt, nullableUUIDArg(sess.MeetingID), matchedGroupID, sess.QualityScore, string(metaBytes), now); err != nil {
+			`, sess.ID, endedAt, nullableUUIDArg(sess.MeetingID), matchedGroupID, sess.QualityScore, string(metaBytes), now, string(gapsBytes)); err != nil {
 				return nil, fmt.Errorf("meetings: promote capture session to primary: %w", err)
 			}
 
@@ -1064,10 +1084,11 @@ func (s *Service) FinalizeCaptureSession(ctx context.Context, in FinalizeCapture
 				    dedup_group_id = $4::uuid,
 				    primary_session_id = $5::uuid,
 				    quality_score = $6,
+				    coverage_gaps = $9::jsonb,
 				    metadata_json = $7::jsonb,
 				    updated_at = $8
 				WHERE id = $1::uuid
-			`, sess.ID, endedAt, nullableUUIDArg(sess.MeetingID), matchedGroupID, matchedPrimary.ID, sess.QualityScore, string(metaBytes), now); err != nil {
+			`, sess.ID, endedAt, nullableUUIDArg(sess.MeetingID), matchedGroupID, matchedPrimary.ID, sess.QualityScore, string(metaBytes), now, string(gapsBytes)); err != nil {
 				return nil, fmt.Errorf("meetings: mark capture session merged: %w", err)
 			}
 			shouldTranscribe = false
@@ -1100,10 +1121,11 @@ func (s *Service) FinalizeCaptureSession(ctx context.Context, in FinalizeCapture
 			    dedup_group_id = $4::uuid,
 			    primary_session_id = $1::uuid,
 			    quality_score = $5,
+			    coverage_gaps = $8::jsonb,
 			    metadata_json = $6::jsonb,
 			    updated_at = $7
 			WHERE id = $1::uuid
-		`, sess.ID, endedAt, meetingID, newGroupID, sess.QualityScore, string(metaBytes), now); err != nil {
+		`, sess.ID, endedAt, meetingID, newGroupID, sess.QualityScore, string(metaBytes), now, string(gapsBytes)); err != nil {
 			return nil, fmt.Errorf("meetings: finalize primary capture session: %w", err)
 		}
 

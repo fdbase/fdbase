@@ -4,7 +4,7 @@
 #   docker compose -f deploy/compose/docker-compose.prod.yml --env-file .env.prod --profile standalone up -d
 #
 # Optional profiles (composable; use --profile ha INSTEAD of --profile standalone):
-#   --profile standalone     Single-node fdbase + fdbase-agent-supervisor
+#   --profile standalone     Single-node fdbase + fdbase-agent-supervisor + fdbase-plugin-supervisor
 #   --profile channels       Official 7-channel IM sidecar plugin (github.com/fdbase/plugins)
 #   --profile refinery       Stateless Kreuzberg (MIT) document refinery sidecar
 #   --profile office-preview Stateless Gotenberg 9 (MIT) LibreOffice preview sidecar
@@ -183,6 +183,7 @@ services:
       <<: *fdbase-env
       FDBASE_NODE_ID: ${FDBASE_NODE_ID:-fdbase-standalone}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
     volumes:
       - fdbase_data:/data
     ports:
@@ -234,6 +235,55 @@ services:
         max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  fdbase-plugin-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    profiles: ["standalone"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
+    # Dedicated UID 10002 supervisor for Tier 2 .fdbpkg code plugins:
+    # - Joins `fdbase-internal` (internal: true) so scoped `role_app_<slug>` credentials can
+    #   connect to PG17 and plugins reach fdbase:8080 (ext/wire v2 WS & netsec outbound policy).
+    # - Never receives /data/.master.key (0600 UID 10001), host DATABASE_URL, or LLM secrets.
+    # - Keeps `fdbase-agent-supervisor` strictly isolated on `fdbase-agent` (internal: true, zero DB).
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/plugin-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
+    volumes:
+      - fdbase_data:/data
+    networks:
+      - fdbase-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/plugin-supervisor.sock"]
       interval: 15s
       timeout: 5s
       retries: 5
