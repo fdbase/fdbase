@@ -35,7 +35,11 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldShowL0UpdateDot } from "@/lib/system-update";
-import { useShellCapabilities } from "@/shell/plugin-registry";
+import {
+  type ShellSlotEntry,
+  useShellCapabilities,
+  useVisibleShellSlots,
+} from "@/shell/plugin-registry";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -63,9 +67,6 @@ const LazySettingsIntelligenceRouting = lazy(() =>
 );
 const LazySettingsUsageTab = lazy(() =>
   import("./settings/SettingsUsageTab").then((mod) => ({ default: mod.SettingsUsageTab })),
-);
-const LazySettingsChannelsTab = lazy(() =>
-  import("./SettingsChannelsTab").then((mod) => ({ default: mod.SettingsChannelsTab })),
 );
 const LazySettingsTeamTab = lazy(() =>
   import("./settings/SettingsTeamTab").then((mod) => ({ default: mod.SettingsTeamTab })),
@@ -198,6 +199,28 @@ function buildSettingsErrorState(
   };
 }
 
+interface SettingsTabSlotPayload {
+  refreshTick: number;
+}
+
+function renderSettingsTabSlot(
+  slot: ShellSlotEntry<SettingsTabSlotPayload>,
+  payload: SettingsTabSlotPayload,
+) {
+  if (typeof slot.render === "function") {
+    return slot.render(payload);
+  }
+  if (slot.lazyComponent) {
+    const LazyTabComponent = slot.lazyComponent;
+    return <LazyTabComponent refreshTick={payload.refreshTick} />;
+  }
+  if (slot.component) {
+    const TabComponent = slot.component;
+    return <TabComponent />;
+  }
+  return null;
+}
+
 function PanelFallback() {
   return (
     <ToneCard className="space-y-4 p-5">
@@ -225,10 +248,18 @@ export function SettingsView({
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const shellCapabilities = useShellCapabilities();
-  const channelsEnabled = shellCapabilities.isExtensionEnabled("ext-channels", [
-    "mod-channels",
-    "channels",
-  ]);
+  const registeredSettingsTabs = useVisibleShellSlots<SettingsTabSlotPayload>("settings.tab");
+  const channelsTabSlot = useMemo(
+    () =>
+      registeredSettingsTabs.find(
+        (slot) => slot.id === "settings.tab.channels" || slot.meta?.tabKey === "channels",
+      ),
+    [registeredSettingsTabs],
+  );
+  const channelsEnabled = Boolean(
+    channelsTabSlot &&
+    shellCapabilities.isExtensionEnabled("ext-channels", ["mod-channels", "channels"]),
+  );
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -797,9 +828,9 @@ export function SettingsView({
               </Suspense>
             )}
 
-            {activeTab === "channels" && channelsEnabled && (
+            {activeTab === "channels" && channelsEnabled && channelsTabSlot && (
               <Suspense fallback={<PanelFallback />}>
-                <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
+                {renderSettingsTabSlot(channelsTabSlot, { refreshTick: channelsRefreshTick })}
               </Suspense>
             )}
 

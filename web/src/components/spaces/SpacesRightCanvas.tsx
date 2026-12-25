@@ -24,14 +24,8 @@ import type { SaveConflictState } from "./useSpacesFilePreview";
 const SpacesGitTab = lazy(() =>
   import("./SpacesGitTab").then((m) => ({ default: m.SpacesGitTab })),
 );
-const SpacesCloudTab = lazy(() =>
-  import("./SpacesCloudTab").then((m) => ({ default: m.SpacesCloudTab })),
-);
 const LazyL1ToneBlockView = lazy(() =>
   import("@/shell/L1ToneBlockView").then((m) => ({ default: m.L1ToneBlockView })),
-);
-const SpacesConnectorsTab = lazy(() =>
-  import("./SpacesConnectorsTab").then((m) => ({ default: m.SpacesConnectorsTab })),
 );
 const DocAclDialog = lazy(() =>
   import("./DocAclDialog").then((m) => ({ default: m.DocAclDialog })),
@@ -42,6 +36,8 @@ export interface SpaceRightPanelPayload {
   preview: ActiveFilePreview | null;
   isZh: boolean;
   onNavigateUri?: FdbNavigateHandler;
+  onCountChange?: () => void;
+  onOpenConflictFile?: (relPath: string) => void;
 }
 
 export interface SpacesRightCanvasProps {
@@ -86,6 +82,17 @@ function SpaceRightPanelSlotBody({
   const title = resolveLocalizedSlotTitle(slot, payload.isZh);
   if (typeof slot.render === "function") {
     return <>{slot.render(payload)}</>;
+  }
+  if (slot.lazyComponent) {
+    const LazySlotComponent = slot.lazyComponent;
+    return (
+      <LazySlotComponent
+        spaceSlug={payload.space.slug}
+        isLocalOnlySpace={payload.space.model_policy === "local_only"}
+        onCountChange={payload.onCountChange}
+        onOpenConflictFile={payload.onOpenConflictFile}
+      />
+    );
   }
   if (slot.component) {
     const SlotComponent = slot.component;
@@ -189,6 +196,14 @@ export function SpacesRightCanvas({
   onNavigateUri,
 }: SpacesRightCanvasProps) {
   const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
+  const cloudPanelSlot = useMemo(
+    () => registeredRightPanels.find((slot) => slot.id === "space.panel.cloud"),
+    [registeredRightPanels],
+  );
+  const connectorsPanelSlot = useMemo(
+    () => registeredRightPanels.find((slot) => slot.id === "spaces.kb-connectors"),
+    [registeredRightPanels],
+  );
   const pluginPanels = useMemo(
     () =>
       registeredRightPanels.filter(
@@ -269,15 +284,22 @@ export function SpacesRightCanvas({
               </div>
             }
           >
-            <SpacesCloudTab
-              spaceSlug={space.slug}
-              isLocalOnlySpace={space.model_policy === "local_only"}
-              onCountChange={onSourcesCountChange}
-              onOpenConflictFile={(relPath) => {
-                onSetRightPanel("preview");
-                void onOpenByRelPath(relPath);
-              }}
-            />
+            {cloudPanelSlot ? (
+              <SpaceRightPanelSlotBody
+                slot={cloudPanelSlot}
+                payload={{
+                  space,
+                  preview,
+                  isZh,
+                  onNavigateUri,
+                  onCountChange: onSourcesCountChange,
+                  onOpenConflictFile: (relPath) => {
+                    onSetRightPanel("preview");
+                    void onOpenByRelPath(relPath);
+                  },
+                }}
+              />
+            ) : null}
           </Suspense>
         </div>
       ) : effectiveRightPanel === "connectors" ? (
@@ -302,7 +324,18 @@ export function SpacesRightCanvas({
               </div>
             }
           >
-            <SpacesConnectorsTab spaceSlug={space.slug} onCountChange={onSourcesCountChange} />
+            {connectorsPanelSlot ? (
+              <SpaceRightPanelSlotBody
+                slot={connectorsPanelSlot}
+                payload={{
+                  space,
+                  preview,
+                  isZh,
+                  onNavigateUri,
+                  onCountChange: onSourcesCountChange,
+                }}
+              />
+            ) : null}
           </Suspense>
         </div>
       ) : (
