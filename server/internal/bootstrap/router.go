@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"crypto/ed25519"
 	"log/slog"
 	"net/http"
 	"os"
@@ -36,6 +35,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/supervisor"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -396,26 +396,23 @@ func buildExtensionsHandler(
 		WithMaterializer(fitoutwire.NewMaterializer(fitoutwire.Deps{
 			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Ontology: ontSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
 		}))
-	var trustedKeys []ed25519.PublicKey
-	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
-		if raw = strings.TrimSpace(raw); raw == "" {
-			continue
-		}
-		if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
-			trustedKeys = append(trustedKeys, pub)
-		} else {
-			slog.Warn("ignoring invalid FDBASE_FITOUT_TRUSTED_PUBKEYS entry", "err", err)
-		}
-	}
+	trustedKeys := supervisor.ParseTrustedPublicKeysCSV(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS"))
 	deployMode := strings.TrimSpace(rt.Cfg.DeployMode)
 	if deployMode == "" {
 		deployMode = config.DetectDeployMode()
 	}
 	allowUnsigned := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")), "true") || strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")) == "1"
+	pluginSup := supervisor.NewFromHost(supervisor.HostOptions{
+		Cfg: rt.Cfg, Auth: rt.AuthSvc, WireHub: rt.WireHub, OverlayStore: ovStore, DirectPool: fitoutPool,
+		TrustedPublicKeys: trustedKeys, AllowUnsigned: allowUnsigned,
+	})
+	if rt.CordisContainer != nil {
+		rt.CordisContainer.RootScope().Defer(pluginSup.Close)
+	}
 	return &apiext.Handler{
 		Auth: rt.AuthSvc, Audit: coreops.NewAuditService(rt.Pool), ExtRegistry: rt.ExtRegistry,
 		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,
-		FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
+		PluginSupervisor: pluginSup, FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
 		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 	}

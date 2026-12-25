@@ -19,6 +19,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/supervisor"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -185,6 +186,7 @@ type Handler struct {
 	WireHub                 *extwire.Hub
 	OverlayStore            *overlay.Store
 	FitoutLifecycle         *fitout.LifecycleStore
+	PluginSupervisor        *supervisor.PluginProcessSupervisor
 	FitoutTrustedPublicKeys []ed25519.PublicKey
 	DeployMode              string
 	AllowUnsignedFitout     bool
@@ -200,10 +202,11 @@ type Handler struct {
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
+func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	r.Get("/api/v1/extensions/ui-manifest", h.handleUIManifest)
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
+	h.registerSupervisorRawRoutes(r, mountStreaming)
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -212,6 +215,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerFederatedOpenAPIRoutes(api)
 	h.registerFitoutOverlayRoutes(api)
 	h.registerFitoutLifecycleRoutes(api)
+	h.registerSupervisorHumaRoutes(api)
 	h.registerRawOpenAPIOperations(api)
 }
 
@@ -352,6 +356,7 @@ func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
 			"403": {Description: "Token lacks ext:manage scope or slug binding"},
 		},
 	})
+	h.registerSupervisorRawOpenAPI(api)
 }
 
 type ListExtensionsOutput struct {

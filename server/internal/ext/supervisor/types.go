@@ -1,0 +1,280 @@
+package supervisor
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
+)
+
+const (
+	// MaxPackageBytes caps compressed Tier 2 .fdbpkg uploads at 50 MiB.
+	MaxPackageBytes int64 = 50 << 20
+	// MaxDecompressedBytes caps total decompressed archive bytes against gzip/tar bombs.
+	MaxDecompressedBytes int64 = 128 << 20
+	// MaxSingleFileBytes caps any single regular file inside a Tier 2 .fdbpkg archive.
+	MaxSingleFileBytes int64 = 64 << 20
+	// MaxArchiveFiles caps the number of payload files in a Tier 2 .fdbpkg archive.
+	MaxArchiveFiles = 512
+
+	// ManifestFileName is the canonical extension manifest path at the archive root.
+	ManifestFileName = "fdbase-extension.json"
+	// PackageMetaFileName is the optional Tier 2 package descriptor at the archive root.
+	PackageMetaFileName = "package.json"
+
+	// DefaultGracefulStopTimeout is the SIGTERM grace period before escalating to SIGKILL.
+	DefaultGracefulStopTimeout = 5 * time.Second
+	// DefaultHealthStartupGrace gives a newly started plugin time to connect before watchdog checks fail.
+	DefaultHealthStartupGrace = 10 * time.Second
+	// DefaultHealthCheckInterval is the watchdog health probe cadence.
+	DefaultHealthCheckInterval = 15 * time.Second
+	// DefaultHealthCheckTimeout caps each individual wire health probe.
+	DefaultHealthCheckTimeout = 3 * time.Second
+	// DefaultHealthFailThreshold is the consecutive unhealthy probes before forcing a restart.
+	DefaultHealthFailThreshold = 3
+	// DefaultRestartInitialBackoff is the starting delay for exponential crash restart backoff.
+	DefaultRestartInitialBackoff = 1 * time.Second
+	// DefaultRestartMaxBackoff caps exponential crash restart backoff.
+	DefaultRestartMaxBackoff = 60 * time.Second
+	// DefaultStableUptimeReset resets exponential backoff after running stably for this duration.
+	DefaultStableUptimeReset = 30 * time.Second
+
+	// Scoped in-memory environment variables injected into managed Tier 2 plugin subprocesses.
+	PluginSlugEnvKey        = "FDBASE_PLUGIN_SLUG"
+	PluginDataDirEnvKey     = "FDBASE_PLUGIN_DATA_DIR"
+	PluginWireTokenEnvKey   = "FDBASE_PLUGIN_TOKEN"
+	PluginWireURLEnvKey     = "FDBASE_WIRE_URL"
+	PluginWireSocketEnvKey  = "FDBASE_WIRE_SOCKET"
+	PluginDatabaseURLEnvKey = "FDBASE_PLUGIN_DATABASE_URL"
+)
+
+// Plugin lifecycle states reported by ManagedPluginStatus.
+const (
+	StateInstalled  = "installed"
+	StateStarting   = "starting"
+	StateRunning    = "running"
+	StateUnhealthy  = "unhealthy"
+	StateRestarting = "restarting"
+	StateStopping   = "stopping"
+	StateStopped    = "stopped"
+	StateFailed     = "failed"
+)
+
+// Sentinel errors returned by PluginProcessSupervisor and .fdbpkg verification.
+var (
+	ErrLocalExecDisabled          = errors.New("supervisor: local binary plugin execution is disabled (pure-container mode; set FDBASE_PLUGIN_LOCAL_EXEC_ENABLED=true or deploy as Tier 3 container)")
+	ErrPackageTooLarge            = errors.New("supervisor: .fdbpkg archive exceeds size or entry limit")
+	ErrInvalidPackage             = errors.New("supervisor: invalid .fdbpkg plugin package")
+	ErrUnsafePath                 = errors.New("supervisor: unsafe path or link entry inside .fdbpkg")
+	ErrMultiArchFatPackage        = errors.New("supervisor: multi-architecture fat packages are forbidden; upload a single-arch .fdbpkg matching host GOOS/GOARCH")
+	ErrArchMismatch               = errors.New("supervisor: package target platform does not match host GOOS/GOARCH")
+	ErrSignatureRequired          = errors.New("supervisor: signed .fdbpkg archive is required")
+	ErrInvalidSignature           = errors.New("supervisor: invalid ed25519 package signature")
+	ErrUntrustedKey               = errors.New("supervisor: package signing key is not in trusted key set")
+	ErrChecksumMismatch           = errors.New("supervisor: package file checksum verification failed")
+	ErrInvalidManifest            = errors.New("supervisor: invalid code plugin manifest")
+	ErrPluginNotFound             = errors.New("supervisor: managed plugin not found")
+	ErrPluginAlreadyRunning       = errors.New("supervisor: managed plugin is already running")
+	ErrDualUIDViolation           = errors.New("supervisor: dual-UID isolation policy violated")
+	ErrSchemaProvisionUnavailable = errors.New("supervisor: app_schema isolation requested but schema isolator is unavailable")
+	ErrTokenIssuerUnavailable     = errors.New("supervisor: wire token issuer is unavailable")
+)
+
+// IssuedToken represents a single-plugin bound wire API token (`ext:manage:<slug>`).
+// RawToken is strictly memory-only and must never be logged or written to disk.
+type IssuedToken struct {
+	ID       string
+	RawToken string
+	Scope    string
+	IssuedAt time.Time
+}
+
+// WireTokenIssuer issues and revokes single-plugin bound `ext:manage:<slug>` Wire API tokens.
+type WireTokenIssuer interface {
+	IssuePluginToken(ctx context.Context, slug string) (IssuedToken, error)
+	RevokePluginToken(ctx context.Context, tokenID string) error
+}
+
+// SchemaIsolator provisions and revokes kernel-enforced `app_<slug>` PostgreSQL schema credentials.
+type SchemaIsolator interface {
+	ProvisionAppSchemaCredentials(ctx context.Context, schemaTarget string) (*overlay.AppSchemaCredentials, error)
+	RevokeAppSchemaLogin(ctx context.Context, schemaTarget string) error
+}
+
+// WirePeerController checks plugin health and disconnects wire peers to trigger Cordis LIFO disposal.
+type WirePeerController interface {
+	CheckHealth(ctx context.Context, slug string) extsdk.HealthStatus
+	DisconnectPeer(slug string)
+}
+
+// Config configures a PluginProcessSupervisor instance.
+// Zero value is fail-closed (LocalExecEnabled=false).
+type Config struct {
+	// PluginsDir is the persistent directory storing extracted Tier 2 plugin binaries (<DataDir>/runtime/plugins).
+	PluginsDir string
+	// LocalExecEnabled toggles local Tier 2 binary execution (FDBASE_PLUGIN_LOCAL_EXEC_ENABLED).
+	// When false (pure-container mode), install/start of local binaries is strictly rejected.
+	LocalExecEnabled bool
+	// AgentUID / AgentGID are the target unprivileged credentials (default 10002:10002).
+	AgentUID int
+	AgentGID int
+	// AgentSupervisorSocket optionally delegates process execution to the UID 10002 supervisor UDS.
+	AgentSupervisorSocket string
+	// RequireDualUID enforces strict non-root Dual-UID separation (fail-closed if UID switch is impossible).
+	RequireDualUID bool
+	// EnforceNoNewPrivs applies PR_SET_NO_NEW_PRIVS on Linux child processes (default true).
+	EnforceNoNewPrivs *bool
+	// WireURL is the control plane ext/wire v2 endpoint URL injected as FDBASE_WIRE_URL.
+	WireURL string
+	// WireSocketPath is an optional local ext/wire v2 UDS path injected as FDBASE_WIRE_SOCKET.
+	WireSocketPath string
+	// HostDatabaseURL is used ONLY for leak-detection assertions so the host DSN can never enter child env.
+	HostDatabaseURL string
+	// HostMasterKey is used ONLY for leak-detection assertions so the host master key can never enter child env.
+	HostMasterKey string
+	// TrustedPublicKeys is the default Ed25519 trust root for .fdbpkg verification.
+	TrustedPublicKeys []ed25519.PublicKey
+	// RequireSignature enforces Ed25519 signatures on all installed .fdbpkg archives.
+	RequireSignature bool
+	// TargetGOOS / TargetGOARCH override runtime.GOOS/GOARCH (primarily for deterministic tests).
+	TargetGOOS   string
+	TargetGOARCH string
+
+	// Lifecycle dependencies.
+	TokenIssuer    WireTokenIssuer
+	SchemaIsolator SchemaIsolator
+	WirePeers      WirePeerController
+
+	// Watchdog & restart backoff tuning.
+	GracefulStopTimeout   time.Duration
+	HealthStartupGrace    time.Duration
+	HealthCheckInterval   time.Duration
+	HealthCheckTimeout    time.Duration
+	HealthFailThreshold   int
+	RestartInitialBackoff time.Duration
+	RestartMaxBackoff     time.Duration
+	StableUptimeReset     time.Duration
+	// MaxRestartAttempts caps consecutive restarts (0 = unlimited with exponential backoff).
+	MaxRestartAttempts int
+}
+
+// InstallOptions controls a single .fdbpkg streaming install call.
+type InstallOptions struct {
+	TrustedPublicKeys []ed25519.PublicKey
+	RequireSignature  bool
+	AutoStart         bool
+	ExtraEnv          map[string]string
+}
+
+// PackageMetadata represents optional package.json metadata at the root of a Tier 2 .fdbpkg archive.
+type PackageMetadata struct {
+	OS         string   `json:"os,omitempty"`
+	GOOS       string   `json:"goos,omitempty"`
+	Arch       string   `json:"arch,omitempty"`
+	GOARCH     string   `json:"goarch,omitempty"`
+	Entrypoint string   `json:"entrypoint,omitempty"`
+	Args       []string `json:"args,omitempty"`
+}
+
+// ResolvedOS returns the normalized lowercase target OS declared in package.json.
+func (m PackageMetadata) ResolvedOS() string {
+	if v := strings.ToLower(strings.TrimSpace(m.OS)); v != "" {
+		return v
+	}
+	return strings.ToLower(strings.TrimSpace(m.GOOS))
+}
+
+// ResolvedArch returns the normalized lowercase target CPU architecture declared in package.json.
+func (m PackageMetadata) ResolvedArch() string {
+	if v := strings.ToLower(strings.TrimSpace(m.Arch)); v != "" {
+		return v
+	}
+	return strings.ToLower(strings.TrimSpace(m.GOARCH))
+}
+
+// VerifiedPackage captures the validated metadata and staged location of a verified Tier 2 .fdbpkg.
+type VerifiedPackage struct {
+	Slug              string             `json:"slug"`
+	Version           string             `json:"version"`
+	Manifest          *extsdk.ManifestV2 `json:"manifest"`
+	ManifestRaw       []byte             `json:"-"`
+	PlatformOS        string             `json:"platform_os"`
+	PlatformArch      string             `json:"platform_arch"`
+	EntrypointRel     string             `json:"entrypoint_rel"`
+	Args              []string           `json:"args,omitempty"`
+	SHA256            string             `json:"sha256"`
+	FileCount         int                `json:"file_count"`
+	TotalBytes        int64              `json:"total_bytes"`
+	SignatureVerified bool               `json:"signature_verified"`
+	SignatureKeyID    string             `json:"signature_key_id,omitempty"`
+	InstallDir        string             `json:"install_dir,omitempty"`
+	EntrypointAbs     string             `json:"entrypoint_abs,omitempty"`
+}
+
+// ManagedPluginStatus is the secret-free operational view of a supervised Tier 2 plugin.
+// Raw Wire tokens and scoped PostgreSQL DSNs are NEVER stored or serialized here.
+type ManagedPluginStatus struct {
+	Slug              string     `json:"slug"`
+	Version           string     `json:"version"`
+	State             string     `json:"state"`
+	PID               int        `json:"pid,omitempty"`
+	RestartCount      int        `json:"restart_count"`
+	LastError         string     `json:"last_error,omitempty"`
+	PlatformOS        string     `json:"platform_os"`
+	PlatformArch      string     `json:"platform_arch"`
+	PackageSHA256     string     `json:"package_sha256"`
+	SignatureVerified bool       `json:"signature_verified"`
+	SignatureKeyID    string     `json:"signature_key_id,omitempty"`
+	PGIsolation       string     `json:"pg_isolation,omitempty"`
+	SchemaName        string     `json:"schema_name,omitempty"`
+	SchemaRole        string     `json:"schema_role,omitempty"`
+	WireTokenID       string     `json:"wire_token_id,omitempty"`
+	WireTokenScope    string     `json:"wire_token_scope,omitempty"`
+	InstalledAt       time.Time  `json:"installed_at"`
+	StartedAt         *time.Time `json:"started_at,omitempty"`
+	StoppedAt         *time.Time `json:"stopped_at,omitempty"`
+	LastHealthAt      *time.Time `json:"last_health_at,omitempty"`
+	Healthy           bool       `json:"healthy"`
+}
+
+// ResolveAppSchemaTarget determines whether manifest requests `app_schema` PostgreSQL isolation
+// and returns the validated canonical `app_<slug>` schema name.
+func ResolveAppSchemaTarget(manifest *extsdk.ManifestV2) (string, bool, error) {
+	if manifest == nil || manifest.Storage == nil {
+		return "", false, nil
+	}
+	if manifest.Storage.PGIsolation != extsdk.IsolationAppSchema {
+		return "", false, nil
+	}
+	if raw := strings.TrimSpace(manifest.Storage.SchemaName); raw != "" {
+		if err := overlay.ValidateAppSchemaName(raw); err != nil {
+			return "", true, fmt.Errorf("%w: invalid storage.schemaName %q: %v", ErrInvalidManifest, raw, err)
+		}
+		return raw, true, nil
+	}
+	derived, err := overlay.AppSchemaNameForSlug(manifest.Slug)
+	if err != nil {
+		return "", true, fmt.Errorf("%w: derive app_schema for slug %q: %v", ErrInvalidManifest, manifest.Slug, err)
+	}
+	return derived, true, nil
+}
+
+func defaultAgentUID(uid int) int {
+	if uid > 0 {
+		return uid
+	}
+	return config.DefaultAgentUID
+}
+
+func defaultAgentGID(gid int) int {
+	if gid > 0 {
+		return gid
+	}
+	return config.DefaultAgentGID
+}

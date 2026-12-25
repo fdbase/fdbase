@@ -370,3 +370,12 @@ func (s *Store) ProvisionSchemaCredentials(ctx context.Context, baseDatabaseURL,
 	}
 	return ProvisionAppSchemaCredentials(ctx, s.pool, baseDatabaseURL, slug)
 }
+
+// RevokeSchemaLogin revokes PostgreSQL LOGIN privileges (NOLOGIN + CONNECTION LIMIT 0) for
+// role_app_<slug> while preserving all app_<slug> schema data (never executes DROP TABLE/SCHEMA).
+func (s *Store) RevokeSchemaLogin(ctx context.Context, slug string) error {
+	if s == nil || s.pool == nil {
+		return fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
+	}
+	return RevokeAppSchemaLogin(ctx, s.pool, slug)
+}
