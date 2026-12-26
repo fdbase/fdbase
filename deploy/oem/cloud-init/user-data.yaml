@@ -209,6 +209,48 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  # Hardened UID 10002 Tier 2 .fdbpkg plugin process supervisor unit (matches deploy/systemd/fdbase-plugin-supervisor.service)
+  - path: /etc/systemd/system/fdbase-plugin-supervisor.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=FDBase Tier 2 Plugin Process Supervisor (OEM Appliance)
+      After=network-online.target fdbase-first-boot.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=fdbase-agent
+      Group=fdbase-agent
+      WorkingDirectory=/var/lib/fdbase/runtime/plugins
+      RuntimeDirectory=fdbase-plugin
+      RuntimeDirectoryMode=0770
+      RuntimeDirectoryPreserve=yes
+      Environment=FDBASE_DATA_DIR=/var/lib/fdbase
+      Environment=FDBASE_AGENT_UID=10002
+      Environment=FDBASE_AGENT_GID=10002
+      ExecStart=/usr/local/bin/fdbased --agent-supervisor --supervisor-socket /run/fdbase-plugin/supervisor.sock
+      Restart=on-failure
+      RestartSec=3s
+      TimeoutStartSec=30s
+      TimeoutStopSec=30s
+      KillMode=mixed
+      LimitNOFILE=65536
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/fdbase/runtime/plugins /var/lib/fdbase/runtime/supervisor /run/fdbase-plugin
+      ProtectHome=true
+      PrivateTmp=true
+      NoNewPrivileges=true
+      ProtectKernelTunables=true
+      ProtectKernelModules=true
+      ProtectControlGroups=true
+      RestrictSUIDSGID=true
+      LockPersonality=true
+
+      [Install]
+      WantedBy=multi-user.target
+
   # Hardened native fdbased systemd unit (matches deploy/systemd/fdbased.service)
   - path: /etc/systemd/system/fdbased.service
     owner: root:root
@@ -216,8 +258,8 @@ write_files:
     content: |
       [Unit]
       Description=FDBase Control Plane Daemon (OEM Appliance)
-      After=network-online.target postgresql.service fdbase-first-boot.service fdbase-agent-supervisor.service
-      Wants=network-online.target fdbase-agent-supervisor.service
+      After=network-online.target postgresql.service fdbase-first-boot.service fdbase-agent-supervisor.service fdbase-plugin-supervisor.service
+      Wants=network-online.target fdbase-agent-supervisor.service fdbase-plugin-supervisor.service
 
       [Service]
       Type=simple
@@ -226,6 +268,8 @@ write_files:
       SupplementaryGroups=fdbase-agent
       WorkingDirectory=/var/lib/fdbase
       Environment=FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
+      Environment=FDBASE_PLUGIN_SUPERVISOR_SOCKET=/run/fdbase-plugin/supervisor.sock
+      Environment=FDBASE_SEED_PLUGINS_DIR=/opt/fdbase/seed-plugins
       EnvironmentFile=-/etc/fdbase/fdbase.env
       ExecStart=/usr/local/bin/fdbased
       Restart=on-failure
@@ -238,6 +282,7 @@ write_files:
       ProtectSystem=strict
       ReadWritePaths=/var/lib/fdbase
       ReadWritePaths=-/run/fdbase-agent
+      ReadWritePaths=-/run/fdbase-plugin
       ReadWritePaths=-/run/fdbase-updater
       ProtectHome=true
       PrivateTmp=true
@@ -317,13 +362,16 @@ runcmd:
   - apt-get update
   - DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-17 postgresql-17-pgvector
 
-  # 2. Initialize local fdbase database & vector extension (unique random password per box)
+  # 2. Initialize local fdbase database & vector extension (unique random password + CREATEROLE for isolated app_<slug> roles)
   - |
     set -eu
     PG_PASS="$(openssl rand -hex 20)"
-    su - postgres -c "psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='fdbase'\" | grep -q 1 || psql -c \"CREATE USER fdbase WITH PASSWORD '${PG_PASS}';\""
+    BOOT_SEC="$(openssl rand -hex 32)"
+    su - postgres -c "psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='fdbase'\" | grep -q 1 || psql -c \"CREATE USER fdbase WITH CREATEROLE PASSWORD '${PG_PASS}';\""
+    su - postgres -c "psql -c \"ALTER ROLE fdbase WITH CREATEROLE;\""
     su - postgres -c "psql -tc \"SELECT 1 FROM pg_database WHERE datname='fdbase'\" | grep -q 1 || psql -c \"CREATE DATABASE fdbase OWNER fdbase;\""
     su - postgres -c "psql -d fdbase -c \"CREATE EXTENSION IF NOT EXISTS vector;\""
+    install -d -m 0755 -o root -g root /opt/fdbase /opt/fdbase/seed-plugins
     install -d -m 0750 -o root -g fdbased /etc/fdbase
     if [ ! -f /etc/fdbase/fdbase.env ]; then
       cat > /etc/fdbase/fdbase.env <<ENVEOF
@@ -347,7 +395,10 @@ runcmd:
     FDBASE_AGENT_UID=10002
     FDBASE_AGENT_GID=10002
     FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
+    FDBASE_PLUGIN_SUPERVISOR_SOCKET=/run/fdbase-plugin/supervisor.sock
     FDBASE_REQUIRE_DUAL_UID=true
+    FDBASE_SEED_PLUGINS_DIR=/opt/fdbase/seed-plugins
+    FDBASE_SIDECAR_BOOTSTRAP_SECRET=${BOOT_SEC}
     # Optional Dify plugin runtime sidecar (ext-dify, UID 10002)
     # FDBASE_DIFY_RUNTIME_IMAGE=ghcr.io/fdbase/ext-dify-runtime:latest
     # FDBASE_WIRE_TRANSPORT=reverse_ws
@@ -385,12 +436,13 @@ runcmd:
       chmod 0600 /etc/fdbase/fdbase.env
     fi
 
-  # 3. Enable mDNS, Docker, first-boot initializer, agent supervisor, and fdbased
+  # 3. Enable mDNS, Docker, first-boot initializer, dual supervisors, updater socket, and fdbased
   - systemctl daemon-reload
   - systemctl enable --now avahi-daemon docker postgresql
-  - systemctl enable fdbase-first-boot.service fdbase-agent-supervisor.service fdbased.service fdbase-updater.socket
+  - systemctl enable fdbase-first-boot.service fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service fdbase-updater.socket
   - systemctl start fdbase-first-boot.service
   - systemctl start fdbase-agent-supervisor.service
+  - systemctl start fdbase-plugin-supervisor.service
   - systemctl start fdbase-updater.socket
   - systemctl start fdbased.service
 

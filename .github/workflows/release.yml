@@ -483,37 +483,49 @@ jobs:
 
           for ARCH in amd64 arm64; do
             STAGE_DIR="$(mktemp -d)"
+            mkdir -p "${STAGE_DIR}/bin" "${STAGE_DIR}/web" "${STAGE_DIR}/systemd" "${STAGE_DIR}/seed-plugins"
             echo "==> Building linux/${ARCH} bundle (v${VERSION}, commit=${COMMIT})..."
             (
               cd server
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbased" ./cmd/fdbased
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase" ./cmd/fdbase
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-conformance" ./cmd/fdbase-conformance
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/bin/fdbased" ./cmd/fdbased
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/bin/fdbase" ./cmd/fdbase
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/bin/fdbase-conformance" ./cmd/fdbase-conformance
               if [[ -d cmd/fdbase-updater ]]; then
-                CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-updater" ./cmd/fdbase-updater
+                CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/bin/fdbase-updater" ./cmd/fdbase-updater
               fi
             )
             chmod 0755 \
-              "${STAGE_DIR}/fdbased" \
-              "${STAGE_DIR}/fdbase" \
-              "${STAGE_DIR}/fdbase-conformance"
-            if [[ -f "${STAGE_DIR}/fdbase-updater" ]]; then
-              chmod 0755 "${STAGE_DIR}/fdbase-updater"
+              "${STAGE_DIR}/bin/fdbased" \
+              "${STAGE_DIR}/bin/fdbase" \
+              "${STAGE_DIR}/bin/fdbase-conformance"
+            if [[ -f "${STAGE_DIR}/bin/fdbase-updater" ]]; then
+              chmod 0755 "${STAGE_DIR}/bin/fdbase-updater"
             fi
 
-            mkdir -p "${STAGE_DIR}/web" "${STAGE_DIR}/systemd"
             cp -a web/dist "${STAGE_DIR}/web/dist"
             install -m 0755 deploy/systemd/install.sh "${STAGE_DIR}/install.sh"
-            for unit_file in fdbased.service fdbase-agent-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
+            if [[ -f deploy/workspace-suite.lock.json ]]; then
+              install -m 0644 deploy/workspace-suite.lock.json "${STAGE_DIR}/workspace-suite.lock.json"
+              install -m 0644 deploy/workspace-suite.lock.json "${STAGE_DIR}/seed-plugins/workspace-suite.lock.json"
+            fi
+            for unit_file in \
+              fdbased.service \
+              fdbase-agent-supervisor.service \
+              fdbase-plugin-supervisor.service \
+              fdbase-dify-runtime.service \
+              fdbase-js-connectors.service \
+              fdbase-updater.service \
+              fdbase-updater.socket \
+              pigsty-pg17.env.example; do
               if [[ -f "deploy/systemd/${unit_file}" ]]; then
                 install -m 0644 "deploy/systemd/${unit_file}" "${STAGE_DIR}/systemd/${unit_file}"
               fi
             done
             printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
 
-            TAR_ITEMS=(fdbased fdbase fdbase-conformance install.sh systemd web/dist VERSION)
-            if [[ -f "${STAGE_DIR}/fdbase-updater" ]]; then
-              TAR_ITEMS+=(fdbase-updater)
+            TAR_ITEMS=(bin install.sh systemd web/dist seed-plugins VERSION)
+            if [[ -f "${STAGE_DIR}/workspace-suite.lock.json" ]]; then
+              TAR_ITEMS+=(workspace-suite.lock.json)
             fi
 
             TARBALL="fdbase_${VERSION}_linux_${ARCH}.tar.gz"

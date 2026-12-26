@@ -1,3 +1,8 @@
+{{- $isMultiReplica := include "fdbase.isMultiReplica" . -}}
+{{- $masterKeySecret := include "fdbase.masterKeySecretName" . -}}
+{{- if and $isMultiReplica (empty .Values.masterKey.existingSecret) (or .Values.masterKey.gitopsMode .Values.masterKey.requireExistingSecret (not .Values.persistence.enabled)) -}}
+{{- fail "masterKey.existingSecret MUST be set in HA / multi-replica mode when persistence.enabled=false, masterKey.gitopsMode=true, or masterKey.requireExistingSecret=true (prevents per-Pod .master.key encryption split-brain)." -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,8 +14,8 @@ spec:
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   strategy:
-    type: {{ if .Values.ha.enabled }}RollingUpdate{{ else }}Recreate{{ end }}
-    {{- if .Values.ha.enabled }}
+    type: {{ if $isMultiReplica }}RollingUpdate{{ else }}Recreate{{ end }}
+    {{- if $isMultiReplica }}
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
@@ -168,6 +173,34 @@ spec:
             - name: agent-supervisor-run
               mountPath: /run/fdbase-agent
             {{- end }}
+        {{- if and .Values.agentSupervisor.enabled .Values.agentSupervisor.enforceUidNetfilter }}
+        - name: enforce-agent-uid-netfilter
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              AGENT_UID={{ .Values.config.agentUid | default 10002 | quote }}
+              if command -v iptables >/dev/null 2>&1; then
+                iptables -I OUTPUT 1 -m owner --uid-owner "$AGENT_UID" -d 169.254.169.254/32 -j REJECT
+                iptables -I OUTPUT 1 -m owner --uid-owner "$AGENT_UID" -p tcp -m multiport --dports 5432,6432,9000,9001 -j REJECT
+              fi
+              if command -v ip6tables >/dev/null 2>&1; then
+                ip6tables -I OUTPUT 1 -m owner --uid-owner "$AGENT_UID" -d fd00:ec2::254/128 -j REJECT || true
+                ip6tables -I OUTPUT 1 -m owner --uid-owner "$AGENT_UID" -p tcp -m multiport --dports 5432,6432,9000,9001 -j REJECT || true
+              fi
+        {{- end }}
       containers:
         - name: fdbase
           securityContext:
@@ -196,7 +229,7 @@ spec:
                   fieldPath: status.podIP
             - name: FDBASE_NODE_ID
               value: "$(POD_NAME)"
-            {{- if .Values.ha.enabled }}
+            {{- if $isMultiReplica }}
             - name: FDBASE_NODE_PEER_URL
               value: "http://$(POD_IP):{{ .Values.config.port }}"
             {{- end }}
@@ -222,19 +255,28 @@ spec:
               value: {{ .Values.database.directUrl | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.masterKey.existingSecret }}
+            {{- if $masterKeySecret }}
             - name: FDBASE_MASTER_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.masterKey.existingSecret | quote }}
-                  key: {{ .Values.masterKey.key | quote }}
-                  optional: true
+                  name: {{ $masterKeySecret | quote }}
+                  key: {{ .Values.masterKey.key | default "FDBASE_MASTER_KEY" | quote }}
+                  optional: {{ if .Values.masterKey.existingSecret }}true{{ else }}false{{ end }}
+            {{- if .Values.masterKey.existingSecret }}
             - name: FDBASE_MASTER_KEY_PREV
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.masterKey.existingSecret | quote }}
                   key: {{ .Values.masterKey.prevKey | quote }}
                   optional: true
+            {{- end }}
+            {{- end }}
+            {{- if and .Values.workspaceSuite (or .Values.workspaceSuite.enabled .Values.workspaceSuite.existingSecret) }}
+            - name: FDBASE_SIDECAR_BOOTSTRAP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fdbase.workspaceSuiteSecretName" . | quote }}
+                  key: {{ .Values.workspaceSuite.bootstrapSecretKey | default "FDBASE_SIDECAR_BOOTSTRAP_SECRET" | quote }}
             {{- end }}
             {{- if .Values.refinery.existingSecret }}
             - name: FDBASE_REFINERY_API_KEY
@@ -269,7 +311,7 @@ spec:
                   key: {{ .Values.storage.rustfs.secretKeyKey | default "RUSTFS_SECRET_KEY" | quote }}
             {{- end }}
             {{- end }}
-            {{- if and .Values.ha.enabled .Values.ha.existingSecret }}
+            {{- if and (or $isMultiReplica .Values.ha.enabled) .Values.ha.existingSecret }}
             - name: FDBASE_CLUSTER_SECRET
               valueFrom:
                 secretKeyRef:
@@ -345,10 +387,30 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
+            # Strict Dual-UID volume scoping: mount ONLY agent-accessible subdirectories (never root /data
+            # containing .master.key, backups, blobs, cache/updates, or trusted-esm).
             - name: data
-              mountPath: {{ .Values.config.dataDir }}
+              mountPath: {{ printf "%s/spaces" .Values.config.dataDir | quote }}
+              subPath: spaces
+            - name: data
+              mountPath: {{ printf "%s/sessions" .Values.config.dataDir | quote }}
+              subPath: sessions
+            - name: data
+              mountPath: {{ printf "%s/runtime/sessions" .Values.config.dataDir | quote }}
+              subPath: runtime/sessions
+            - name: data
+              mountPath: {{ printf "%s/runtime/tokens" .Values.config.dataDir | quote }}
+              subPath: runtime/tokens
+            - name: data
+              mountPath: {{ printf "%s/shared-cache" .Values.config.dataDir | quote }}
+              subPath: shared-cache
+            - name: data
+              mountPath: {{ printf "%s/skills" .Values.config.dataDir | quote }}
+              subPath: skills
             - name: agent-supervisor-run
               mountPath: /run/fdbase-agent
+            - name: agent-supervisor-tmp
+              mountPath: /tmp
         {{- end }}
         {{- if and .Values.extDify .Values.extDify.enabled }}
         - name: fdbase-dify-runtime
@@ -437,6 +499,9 @@ spec:
         {{- if .Values.agentSupervisor.enabled }}
         - name: agent-supervisor-run
           emptyDir: {}
+        - name: agent-supervisor-tmp
+          emptyDir:
+            sizeLimit: 256Mi
         {{- end }}
         {{- if and .Values.extDify .Values.extDify.enabled }}
         - name: dify-runtime-tmp

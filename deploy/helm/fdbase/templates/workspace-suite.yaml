@@ -1,0 +1,217 @@
+{{- if and .Values.workspaceSuite .Values.workspaceSuite.enabled -}}
+{{- $fullname := include "fdbase.fullname" . -}}
+{{- $baseName := include "fdbase.name" . -}}
+{{- $suite := .Values.workspaceSuite -}}
+{{- $bootSecretName := include "fdbase.workspaceSuiteSecretName" . -}}
+{{- $bootSecretKey := $suite.bootstrapSecretKey | default "FDBASE_SIDECAR_BOOTSTRAP_SECRET" -}}
+{{- $gatewayUrl := $suite.gatewayUrl | default (printf "http://%s:%v" $fullname (.Values.service.port | default 80)) -}}
+{{- $wireEndpoint := $suite.wireEndpoint | default (printf "ws://%s:%v/api/v1/ext/wire/ws" $fullname (.Values.service.port | default 80)) -}}
+{{- if not $suite.existingSecret -}}
+{{- if $suite.gitopsMode -}}
+{{- fail "workspaceSuite.existingSecret MUST be set when workspaceSuite.enabled=true and workspaceSuite.gitopsMode=true (ArgoCD/Flux cannot use Helm lookup for FDBASE_SIDECAR_BOOTSTRAP_SECRET)." -}}
+{{- end -}}
+{{- $existingObj := (lookup "v1" "Secret" .Release.Namespace $bootSecretName) | default dict -}}
+{{- $existingData := (get $existingObj "data") | default dict -}}
+{{- $bootVal := $suite.bootstrapSecret -}}
+{{- if and (not $bootVal) (hasKey $existingData $bootSecretKey) -}}
+{{- $bootVal = index $existingData $bootSecretKey | b64dec -}}
+{{- end -}}
+{{- if not $bootVal -}}
+{{- $bootVal = lower (printf "%s%s" (randAlphaNum 32 | sha256sum | trunc 32) (randAlphaNum 32 | sha256sum | trunc 32)) -}}
+{{- end -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $bootSecretName }}
+  labels:
+    helm.sh/chart: {{ include "fdbase.chart" . }}
+    app.kubernetes.io/name: {{ printf "%s-workspace-suite" $baseName | trunc 63 | trimSuffix "-" | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: workspace-sidecar
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+  annotations:
+    "helm.sh/resource-policy": keep
+type: Opaque
+stringData:
+  {{ $bootSecretKey }}: {{ $bootVal | quote }}
+---
+{{- end }}
+{{- $apps := list
+  (dict "key" "calendar" "cfg" $suite.apps.calendar)
+  (dict "key" "meetings" "cfg" $suite.apps.meetings)
+  (dict "key" "projects" "cfg" $suite.apps.projects)
+  (dict "key" "hubChat" "cfg" $suite.apps.hubChat)
+-}}
+{{- range $idx, $entry := $apps }}
+{{- $app := $entry.cfg }}
+{{- if $app.enabled }}
+{{- $slug := $app.slug }}
+{{- $svcName := printf "%s-%s" $fullname $slug | trunc 63 | trimSuffix "-" }}
+{{- $appLabelName := printf "%s-%s" $baseName $slug | trunc 63 | trimSuffix "-" }}
+{{- $healthPort := int ($app.healthPort | default 18101) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svcName }}
+  labels:
+    helm.sh/chart: {{ include "fdbase.chart" $ }}
+    app.kubernetes.io/name: {{ $appLabelName | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/version: {{ ($app.tag | default ($suite.version | default "0.9.0")) | quote }}
+    app.kubernetes.io/component: workspace-sidecar
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    fdbase.com/plugin-slug: {{ $slug | quote }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: health
+      port: {{ $healthPort }}
+      targetPort: health
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: {{ $appLabelName | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/component: workspace-sidecar
+    fdbase.com/plugin-slug: {{ $slug | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svcName }}
+  labels:
+    helm.sh/chart: {{ include "fdbase.chart" $ }}
+    app.kubernetes.io/name: {{ $appLabelName | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/version: {{ ($app.tag | default ($suite.version | default "0.9.0")) | quote }}
+    app.kubernetes.io/component: workspace-sidecar
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    fdbase.com/plugin-slug: {{ $slug | quote }}
+spec:
+  replicas: {{ $app.replicas | default ($suite.replicas | default 1) }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $appLabelName | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+      app.kubernetes.io/component: workspace-sidecar
+      fdbase.com/plugin-slug: {{ $slug | quote }}
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: {{ include "fdbase.chart" $ }}
+        app.kubernetes.io/name: {{ $appLabelName | quote }}
+        app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+        app.kubernetes.io/version: {{ ($app.tag | default ($suite.version | default "0.9.0")) | quote }}
+        app.kubernetes.io/component: workspace-sidecar
+        app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+        fdbase.com/plugin-slug: {{ $slug | quote }}
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: {{ $slug }}
+          securityContext:
+            {{- toYaml $suite.securityContext | nindent 12 }}
+          image: "{{ $suite.imageRegistry | default "ghcr.io/fdbase" }}/{{ $app.repository | default $slug }}:{{ $app.tag | default ($suite.version | default "0.9.0") }}"
+          imagePullPolicy: {{ $suite.imagePullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: health
+              containerPort: {{ $healthPort }}
+              protocol: TCP
+          env:
+            - name: FDBASE_PLUGIN_SLUG
+              value: {{ $slug | quote }}
+            - name: FDBASE_GATEWAY_URL
+              value: {{ $gatewayUrl | quote }}
+            - name: FDBASE_WIRE_TRANSPORT
+              value: {{ $suite.wireTransport | default "reverse_ws" | quote }}
+            - name: FDBASE_WIRE_ENDPOINT
+              value: {{ $wireEndpoint | quote }}
+            - name: FDBASE_SIDECAR_BOOTSTRAP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $bootSecretName | quote }}
+                  key: {{ $bootSecretKey | quote }}
+            - name: FDBASE_PLUGIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $bootSecretName | quote }}
+                  key: {{ $app.pluginTokenKey | quote }}
+                  optional: true
+            - name: FDBASE_APP_SCHEMA_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $bootSecretName | quote }}
+                  key: {{ $app.appSchemaDsnKey | quote }}
+                  optional: true
+            - name: FDBASE_PLUGIN_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $bootSecretName | quote }}
+                  key: {{ $app.appSchemaDsnKey | quote }}
+                  optional: true
+            {{- if eq $slug "workspace-meetings" }}
+            - name: MEETINGS_VFS_BASE_URL
+              value: {{ $gatewayUrl | quote }}
+            {{- end }}
+            {{- if eq $slug "workspace-hub-chat" }}
+            - name: FDBASE_HOST_API_URL
+              value: {{ $gatewayUrl | quote }}
+            {{- end }}
+            - name: WORKSPACE_HEALTH_ADDR
+              value: {{ printf ":%d" $healthPort | quote }}
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/fdbase-plugin
+                - -healthcheck-url
+                - {{ printf "http://127.0.0.1:%d/healthz" $healthPort | quote }}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/fdbase-plugin
+                - -healthcheck-url
+                - {{ printf "http://127.0.0.1:%d/healthz" $healthPort | quote }}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml ($app.resources | default $suite.resources) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- end }}
+{{- end }}
+{{- end }}

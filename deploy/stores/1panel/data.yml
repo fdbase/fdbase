@@ -122,3 +122,11 @@ additionalProperties:
       labelZh: 存储后端（s3 使用 RustFS/S3，或 local 轻量化单机盘）
       required: false
       type: text
+    - default: ""
+      edit: true
+      envKey: FDBASE_SIDECAR_BOOTSTRAP_SECRET
+      labelEn: Workspace Sidecar Bootstrap Secret (optional, for --profile workspace)
+      labelZh: 办公四件套边车零手工拨备密钥（可选，启用 workspace 边车时自动拨备最小权限 Role/Token）
+      random: true
+      required: false
+      type: password

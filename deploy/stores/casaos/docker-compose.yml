@@ -26,6 +26,7 @@ services:
       retries: 10
     networks:
       - fdbase-internal
+      - fdbase-sandbox-net
     x-casaos:
       envs:
         - container: POSTGRES_USER
@@ -124,11 +125,14 @@ services:
       FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
       FDBASE_AGENT_UID: "10002"
       FDBASE_AGENT_GID: "10002"
-      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
-      FDBASE_WIRE_SOCKET_PATH: /data/runtime/supervisor/wire.sock
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /run/fdbase-agent/agent-supervisor.sock
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /run/fdbase-plugin/plugin-supervisor.sock
+      FDBASE_WIRE_SOCKET_PATH: /run/fdbase-plugin/wire.sock
       FDBASE_NETSEC_PROXY_ADDR: ${FDBASE_NETSEC_PROXY_ADDR:-0.0.0.0:8081}
       FDBASE_NETSEC_PROXY_URL: ${FDBASE_NETSEC_PROXY_URL:-http://fdbase:8081}
       FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_SEED_PLUGINS_DIR: ${FDBASE_SEED_PLUGINS_DIR:-/opt/fdbase/seed-plugins}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
       FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
@@ -148,6 +152,9 @@ services:
       - type: bind
         source: /DATA/AppData/fdbase/data
         target: /data
+      - fdbase_plugins_runtime:/data/runtime/plugins
+      - fdbase_agent_sock:/run/fdbase-agent
+      - fdbase_plugin_sock:/run/fdbase-plugin
     ports:
       - target: 8080
         published: "${FDBASE_PORT:-8080}"
@@ -223,26 +230,210 @@ services:
       - /usr/local/bin/fdbased
       - --agent-supervisor
       - --supervisor-socket
-      - /data/runtime/supervisor/agent-supervisor.sock
+      - /run/fdbase-agent/agent-supervisor.sock
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
       FDBASE_GATEWAY_URL: http://fdbase:8080
       FDBASE_AGENT_UID: "10002"
       FDBASE_AGENT_GID: "10002"
-      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /run/fdbase-agent/agent-supervisor.sock
     volumes:
       - type: bind
         source: /DATA/AppData/fdbase/data
         target: /data
+      - fdbase_agent_sock:/run/fdbase-agent
     networks:
       - fdbase-agent
     healthcheck:
-      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      test: ["CMD-SHELL", "test -S /run/fdbase-agent/agent-supervisor.sock"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  fdbase-plugin-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 1024
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    init: true
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /run/fdbase-plugin/plugin-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_AGENT_UID: "10002"
+      FDBASE_AGENT_GID: "10002"
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /run/fdbase-plugin/plugin-supervisor.sock
+    volumes:
+      - fdbase_plugins_runtime:/data/runtime/plugins
+      - fdbase_plugin_sock:/run/fdbase-plugin
+    networks:
+      - fdbase-sandbox-net
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/fdbase-plugin/plugin-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Optional Profile: --profile workspace (Official 4-sidecar Workspace Suite, deploy/workspace-suite.lock.json)
+  workspace-calendar:
+    image: ${WORKSPACE_CALENDAR_IMAGE:-ghcr.io/fdbase/workspace-calendar:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-calendar
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_CALENDAR_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_CALENDAR_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_CALENDAR_APP_SCHEMA_DSN:-}
+      WORKSPACE_HEALTH_ADDR: ":18101"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18101/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-meetings:
+    image: ${WORKSPACE_MEETINGS_IMAGE:-ghcr.io/fdbase/workspace-meetings:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-meetings
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_MEETINGS_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_MEETINGS_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_MEETINGS_APP_SCHEMA_DSN:-}
+      MEETINGS_VFS_BASE_URL: ${MEETINGS_VFS_BASE_URL:-http://fdbase:8080}
+      MEETINGS_TICKET_SECRET: ${MEETINGS_TICKET_SECRET:-}
+      WORKSPACE_HEALTH_ADDR: ":18102"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18102/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-projects:
+    image: ${WORKSPACE_PROJECTS_IMAGE:-ghcr.io/fdbase/workspace-projects:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-projects
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_PROJECTS_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_PROJECTS_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_PROJECTS_APP_SCHEMA_DSN:-}
+      WORKSPACE_HEALTH_ADDR: ":18103"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18103/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-hub-chat:
+    image: ${WORKSPACE_HUB_CHAT_IMAGE:-ghcr.io/fdbase/workspace-hub-chat:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-hub-chat
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_HUB_CHAT_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN:-}
+      FDBASE_HOST_API_URL: ${FDBASE_HOST_API_URL:-http://fdbase:8080}
+      WORKSPACE_HEALTH_ADDR: ":18104"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18104/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
 
   # Optional Profile: --profile ext-dify (UID 10002 Dify .difypkg plugin runtime sidecar)
   fdbase-dify-runtime:
@@ -319,6 +510,11 @@ networks:
   fdbase-sandbox-net:
     driver: bridge
     internal: true
+
+volumes:
+  fdbase_plugins_runtime:
+  fdbase_agent_sock:
+  fdbase_plugin_sock:
 
 x-casaos:
   architectures:

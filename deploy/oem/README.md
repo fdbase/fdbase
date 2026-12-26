@@ -8,8 +8,8 @@ This directory contains the turnkey **OEM Appliance Delivery Kit** (Delivery Mod
 
 ## Contents
 
-- `cloud-init/user-data.yaml` — Standard `#cloud-config` provisioning profile that installs native PostgreSQL 17 + `pgvector`, optional Docker Engine, Avahi mDNS (`_fdbase._tcp`), Dual-UID users (`fdbased:10001`, `fdbase-agent:10002`), OEM appliance descriptor (`/etc/fdbase/appliance.json`), white-label template (`/etc/fdbase/oem-brand.json`), `fdbase-first-boot.service`, hardened `fdbased.service`, and socket-activated `fdbase-updater.socket`.
-- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Initializes `/var/lib/fdbase` via `fdbased --init-dirs` (with `cache/updates` locked to `0750 fdbased:fdbased`), generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json` and `/etc/fdbase/appliance.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
+- `cloud-init/user-data.yaml` — Standard `#cloud-config` provisioning profile that installs native PostgreSQL 17 + `pgvector` (granting `CREATEROLE` to `fdbase` for isolated `role_app_<slug>` provisioning), optional Docker Engine, Avahi mDNS (`_fdbase._tcp`), Dual-UID users (`fdbased:10001`, `fdbase-agent:10002`), OEM appliance descriptor (`/etc/fdbase/appliance.json`), white-label template (`/etc/fdbase/oem-brand.json`), `/opt/fdbase/seed-plugins`, `fdbase-first-boot.service`, `fdbase-agent-supervisor.service`, `fdbase-plugin-supervisor.service`, hardened `fdbased.service`, and socket-activated `fdbase-updater.socket`.
+- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Verifies `/opt/fdbase/current` A/B atomic release symlinks & runtime dependencies, initializes `/var/lib/fdbase` via `fdbased --init-dirs` (with `cache/updates` locked to `0750 fdbased:fdbased` and `runtime/plugins` set to `0750 fdbased:fdbase-agent`), generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json` and `/etc/fdbase/appliance.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
 
 ## Security Hygiene for Factory Golden Images
 
@@ -32,25 +32,32 @@ mkdir -p dist
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbased ./cmd/fdbased)
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase ./cmd/fdbase)
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase-conformance ./cmd/fdbase-conformance)
+(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase-updater ./cmd/fdbase-updater)
 ```
 
-2. Download a clean Debian 12 or Ubuntu 24.04 LTS cloud image and inject FDBase artifacts:
+2. Download a clean Debian 12 or Ubuntu 24.04 LTS cloud image and inject FDBase artifacts into the immutable `/opt/fdbase/releases/${VERSION}` A/B layout (plus optional `/opt/fdbase/seed-plugins/workspace-*.fdbpkg` seed bundles):
 
 ```bash
 wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img -O fdbase-oem-amd64.img
 
 virt-customize -a fdbase-oem-amd64.img \
-  --copy-in dist/fdbased:/usr/local/bin/ \
-  --copy-in dist/fdbase:/usr/local/bin/ \
-  --copy-in dist/fdbase-conformance:/usr/local/bin/ \
-  --copy-in web/dist:/usr/share/fdbase/web \
+  --run-command "mkdir -p /opt/fdbase/releases/${VERSION}/bin /opt/fdbase/releases/${VERSION}/web /opt/fdbase/seed-plugins /usr/share/fdbase" \
+  --copy-in dist/fdbased:/opt/fdbase/releases/${VERSION}/bin/ \
+  --copy-in dist/fdbase:/opt/fdbase/releases/${VERSION}/bin/ \
+  --copy-in dist/fdbase-conformance:/opt/fdbase/releases/${VERSION}/bin/ \
+  --copy-in dist/fdbase-updater:/opt/fdbase/releases/${VERSION}/bin/ \
+  --copy-in deploy/workspace-suite.lock.json:/opt/fdbase/seed-plugins/ \
+  --copy-in web/dist:/opt/fdbase/releases/${VERSION}/web/ \
   --copy-in deploy/oem/first-boot.sh:/usr/local/sbin/ \
-  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-conformance /usr/local/sbin/fdbase-first-boot.sh' \
+  --run-command "ln -sfn /opt/fdbase/releases/${VERSION} /opt/fdbase/current && for b in fdbased fdbase fdbase-conformance fdbase-updater; do chmod 0755 /opt/fdbase/releases/${VERSION}/bin/\$b && ln -sfn /opt/fdbase/current/bin/\$b /usr/local/bin/\$b; done && ln -sfn /opt/fdbase/current/web/dist /usr/share/fdbase/web" \
+  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/sbin/fdbase-first-boot.sh' \
   --mkdir /var/lib/cloud/seed/nocloud \
   --copy-in deploy/oem/cloud-init/user-data.yaml:/var/lib/cloud/seed/nocloud/ \
   --run-command 'mv /var/lib/cloud/seed/nocloud/user-data.yaml /var/lib/cloud/seed/nocloud/user-data && printf "instance-id: fdbase-oem-01\nlocal-hostname: fdbase-appliance\n" > /var/lib/cloud/seed/nocloud/meta-data' \
   --run-command 'rm -f /var/lib/fdbase/.master.key /var/lib/fdbase/.first-boot-done'
 ```
+
+> **Managed Cloud RDS Note (No `CREATEROLE`)**: When pointing an OEM appliance or native systemd node at an external managed PostgreSQL 17 service (AWS RDS / Aurora, Cloud SQL, Aliyun RDS) where the `fdbase` role cannot hold `CREATEROLE`, pre-provision isolated `role_app_<slug>` roles and `app_<slug>` schemas once via `./deploy/scripts/generate-rds-app-roles.sh --env-out /etc/fdbase/workspace-rds.env > bootstrap-rds.sql`.
 
 3. Flash `fdbase-oem-amd64.img` to NVMe/eMMC (`dd` / BalenaEtcher / PXE). On first power-on, `cloud-init` provisions PG17 + `pgvector` and `fdbase-first-boot.service` displays the LAN QR code and `/setup` onboarding URL.
 

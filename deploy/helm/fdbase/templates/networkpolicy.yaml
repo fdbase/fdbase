@@ -9,19 +9,55 @@ spec:
   podSelector:
     matchLabels:
       {{- include "fdbase.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - rustfs
+          - workspace-sidecar
   policyTypes:
     - Egress
   egress:
-    # Allow cluster DNS resolution (UDP/TCP 53)
+    # 1. Allow cluster DNS resolution (UDP/TCP 53)
     - ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
           port: 53
-    # Allow in-cluster pod-to-pod traffic (RustFS, in-cluster PG17/CNPG, HA peers, Refinery)
+    # 2. Allow in-cluster HA peer-to-peer control-plane traffic (SSE owner_node & WireClusterBridge)
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fdbase.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.config.port | default 8080 }}
+        - protocol: TCP
+          port: {{ .Values.service.port | default 80 }}
+    {{- if and (eq (.Values.storage.backend | default "local") "s3") .Values.storage.rustfs.enabled }}
+    # 3. Allow control-plane Pod egress to bundled RustFS S3 port ONLY
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fdbase.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: rustfs
+      ports:
+        - protocol: TCP
+          port: {{ .Values.storage.rustfs.port | default 9000 }}
+    {{- end }}
+    # 4. Allow scoped in-cluster database & stateless refinery ports (blocks arbitrary lateral Pod scanning)
     - to:
         - namespaceSelector: {}
-    # Allow external IPv4 traffic (external PG17, S3/R2/OSS, LLM APIs HTTPS) EXCEPT cloud IMDS
+      ports:
+        {{- range (.Values.networkPolicy.databasePorts | default (list 5432 6432)) }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+        {{- range (.Values.networkPolicy.refineryPorts | default (list 8000 5001)) }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    # 5. Allow external IPv4 traffic (external PG17, S3/R2/OSS, LLM APIs HTTPS) EXCEPT cloud IMDS
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -32,7 +68,7 @@ spec:
               - {{ . }}
               {{- end }}
               {{- end }}
-    # Allow external IPv6 traffic EXCEPT cloud IPv6 IMDS
+    # 6. Allow external IPv6 traffic EXCEPT cloud IPv6 IMDS
     - to:
         - ipBlock:
             cidr: ::/0
@@ -46,4 +82,115 @@ spec:
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- if and (eq (.Values.storage.backend | default "local") "s3") .Values.storage.rustfs.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fdbase.fullname" . }}-rustfs
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fdbase.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: rustfs
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Restrict RustFS :9000 exclusively to FDBase control-plane Pods (blocks workspace sidecars & tenant Pods)
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fdbase.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: NotIn
+                values:
+                  - rustfs
+                  - workspace-sidecar
+      ports:
+        - protocol: TCP
+          port: {{ .Values.storage.rustfs.port | default 9000 }}
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}
+{{- if and .Values.workspaceSuite .Values.workspaceSuite.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fdbase.fullname" . }}-workspace-suite
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workspace-sidecar
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: workspace-sidecar
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "fdbase.selectorLabels" . | nindent 14 }}
+  egress:
+    # Allow DNS
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow ext/wire v2 WebSocket & netsec-proxy connections to FDBase control plane ONLY (zero RustFS :9000)
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fdbase.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: NotIn
+                values:
+                  - rustfs
+                  - workspace-sidecar
+      ports:
+        - protocol: TCP
+          port: {{ .Values.config.port | default 8080 }}
+        - protocol: TCP
+          port: {{ .Values.service.port | default 80 }}
+    # Allow scoped PostgreSQL 17 connections (role_app_workspace_<slug>), blocking IMDS & RustFS :9000
+    - to:
+        - namespaceSelector: {}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              {{- range .Values.networkPolicy.blockedEgressCidrs }}
+              {{- if and (not (contains ":" .)) (ne . "169.254.169.254/32") }}
+              - {{ . }}
+              {{- end }}
+              {{- end }}
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fd00:ec2::254/128
+              {{- range .Values.networkPolicy.blockedEgressCidrs }}
+              {{- if and (contains ":" .) (ne . "fd00:ec2::254/128") }}
+              - {{ . }}
+              {{- end }}
+              {{- end }}
+      ports:
+        {{- range (.Values.networkPolicy.databasePorts | default (list 5432 6432)) }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+{{- end }}
 {{- end }}

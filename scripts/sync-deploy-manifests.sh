@@ -81,6 +81,36 @@ VERSION_RULES = [
         ".env.prod.example FDBASE_VERSION",
     ),
     (
+        "deploy/compose/docker-compose.personal.yml",
+        r"(ghcr\.io/fdbase/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
+        rf"\g<1>{version}\g<2>",
+        "personal compose default FDBASE_VERSION",
+    ),
+    (
+        "server/cmd/fdbase/local.go",
+        r"(ghcr\.io/fdbase/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
+        rf"\g<1>{version}\g<2>",
+        "embedded personalComposeYAML in server/cmd/fdbase/local.go",
+    ),
+    (
+        "server/cmd/fdbase/local.go",
+        r'(func normalizeLocalVersion\(raw string\) string \{[\s\S]*?if v == "" \{\s*return ")[^"]+(")',
+        rf"\g<1>{version}\g<2>",
+        "server/cmd/fdbase/local.go normalizeLocalVersion fallback",
+    ),
+    (
+        "deploy/compose/upgrade-docker.sh",
+        r'(?m)^(DEFAULT_VERSION=")[^"]+(")$',
+        rf"\g<1>{version}\g<2>",
+        "compose upgrade-docker.sh DEFAULT_VERSION",
+    ),
+    (
+        "deploy/oem/first-boot.sh",
+        r'(\[\[ -n "\$detected_ver" \]\] \|\| detected_ver=")[^"]+(")',
+        rf"\g<1>{version}\g<2>",
+        "OEM first-boot.sh fallback release version",
+    ),
+    (
         "deploy/stores/1panel/docker-compose.yml",
         r"(ghcr\.io/fdbase/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
         rf"\g<1>{version}\g<2>",
@@ -200,6 +230,9 @@ forbidden_patterns = [
     (r"\bFDBOX_[A-Z0-9_]+\b", "legacy FDBOX_* env prefix"),
     (r"\bSTELLQORE_[A-Z0-9_]+\b", "legacy STELLQORE_* env prefix"),
     (r"(?m)^(?:\s*(?:-\s+name:\s*)?DATABASE_URL(?:\s*[:=]|\s*$))", "redundant DATABASE_URL alias (use FDBASE_DATABASE_URL)"),
+    (r"\bghcr\.io/fdbase/channel-plugin\b", "retired 7-in-1 channel-plugin image (DECISIONS #24)"),
+    (r"\bFDBASE_CHANNEL_PLUGIN_IMAGE\b", "retired 7-in-1 FDBASE_CHANNEL_PLUGIN_IMAGE env var (DECISIONS #24)"),
+    (r"--plugin-supervisor\b", "non-existent --plugin-supervisor flag (use --agent-supervisor --supervisor-socket)"),
 ]
 
 for f in scan_files:
@@ -246,10 +279,11 @@ for dirpath, dirnames, filenames in os.walk(root):
                 "move *.priv.pem / .release-keys outside the repository immediately"
             )
 
-# 3. Compose / 1Panel / CasaOS shared security & configuration invariants
+# 3. Compose / Personal / 1Panel / CasaOS shared security & configuration invariants
 compose_targets = [
     "docker-compose.yml",
     "deploy/compose/docker-compose.prod.yml",
+    "deploy/compose/docker-compose.personal.yml",
     "deploy/stores/1panel/docker-compose.yml",
     "deploy/stores/casaos/docker-compose.yml",
 ]
@@ -260,6 +294,9 @@ required_compose_tokens = [
     "FDBASE_AGENT_UID",
     "FDBASE_AGENT_GID",
     "FDBASE_AGENT_SUPERVISOR_SOCKET",
+    "FDBASE_PLUGIN_SUPERVISOR_SOCKET",
+    "FDBASE_SIDECAR_BOOTSTRAP_SECRET",
+    "FDBASE_SEED_PLUGINS_DIR",
     "FDBASE_REQUIRE_DUAL_UID",
     "FDBASE_PROFILE",
     "FDBASE_PATCH_FILE",
@@ -328,7 +365,8 @@ for rel in compose_targets:
             nets = svc_cfg.get("networks") or []
             if isinstance(nets, dict):
                 nets = list(nets.keys())
-            if svc_name == "fdbase-plugin-supervisor":
+            vols = [str(v) if not isinstance(v, dict) else f"{v.get('source')}:{v.get('target')}" for v in (svc_cfg.get("volumes") or [])]
+            if svc_name.endswith("plugin-supervisor"):
                 # Tier 2 .fdbpkg plugin supervisor joins ONLY fdbase-sandbox-net (internal: true) so
                 # outbound internet egress is forced through the real HTTP CONNECT netsec proxy on fdbase:8081.
                 if nets != ["fdbase-sandbox-net"]:
@@ -338,6 +376,10 @@ for rel in compose_targets:
                 net_def = top_nets.get("fdbase-sandbox-net") if isinstance(top_nets, dict) else None
                 if not isinstance(net_def, dict) or net_def.get("internal") is not True:
                     errors.append(f"{rel}: fdbase-sandbox-net network must set internal: true")
+                if not any(":/run/fdbase-plugin" in v for v in vols):
+                    errors.append(f"{rel}: {svc_name} must mount dedicated isolated UDS volume at /run/fdbase-plugin")
+                if any(v.endswith(":/data") or ":/run/fdbase-agent" in v for v in vols):
+                    errors.append(f"{rel}: {svc_name} must NOT mount root /data or /run/fdbase-agent (UDS isolation)")
             else:
                 if not nets:
                     errors.append(f"{rel}: {svc_name} must join an isolated fdbase-agent network")
@@ -351,6 +393,16 @@ for rel in compose_targets:
                         errors.append(
                             f"{rel}: isolated agent network {n!r} must set internal: true"
                         )
+                if not any(":/run/fdbase-agent" in v for v in vols):
+                    errors.append(f"{rel}: {svc_name} must mount dedicated isolated UDS volume at /run/fdbase-agent")
+                if any(":/run/fdbase-plugin" in v for v in vols):
+                    errors.append(f"{rel}: {svc_name} must NOT mount /run/fdbase-plugin (UDS isolation)")
+        if not any(k.endswith("plugin-supervisor") for k in services):
+            errors.append(f"{rel}: missing active *-plugin-supervisor service")
+        if rel == "deploy/compose/docker-compose.prod.yml":
+            for ha_plug in ("fdbase-a-plugin-supervisor", "fdbase-b-plugin-supervisor"):
+                if ha_plug not in services:
+                    errors.append(f"{rel}: missing HA Tier-2 plugin supervisor service {ha_plug!r}")
     else:
         for tok in ("read_only: true", "pids_limit:", "fdbase-agent"):
             if tok not in txt:
@@ -417,7 +469,18 @@ if not release_yml.is_file():
 else:
     rtxt = release_yml.read_text(encoding="utf-8")
     itxt = (root / "deploy/systemd/install.sh").read_text(encoding="utf-8")
-    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-conformance", "web/dist", "install.sh"):
+    for tok in (
+        "fdbase_${VERSION}_linux_${ARCH}.tar.gz",
+        "SHA256SUMS",
+        "fdbase-conformance",
+        "web/dist",
+        "install.sh",
+        "${STAGE_DIR}/bin/fdbased",
+        "fdbase-plugin-supervisor.service",
+        "fdbase-dify-runtime.service",
+        "fdbase-js-connectors.service",
+        "workspace-suite.lock.json",
+    ):
         if tok not in rtxt:
             errors.append(f".github/workflows/release.yml missing release artifact contract token: {tok!r}")
     if "fdbase_${VERSION}_linux_${ARCH}.tar.gz" not in itxt:
@@ -506,6 +569,68 @@ if "FDBASE_AGENT_SUPERVISOR_SOCKET" not in helm_cm:
 helm_deploy = (root / "deploy/helm/fdbase/templates/deployment.yaml").read_text(encoding="utf-8")
 if "agent-supervisor" not in helm_deploy:
     errors.append("deploy/helm/fdbase/templates/deployment.yaml missing required token: 'agent-supervisor'")
+for tok in ("FDBASE_NODE_PEER_URL", "subPath: spaces", "fdbase.isMultiReplica"):
+    if tok not in helm_deploy:
+        errors.append(f"deploy/helm/fdbase/templates/deployment.yaml missing HA/isolation token: {tok!r}")
+if "name: workspace-" in helm_deploy:
+    errors.append("deploy/helm/fdbase/templates/deployment.yaml must NOT co-locate workspace-* sidecars inside main fdbase Pod")
+
+# 10b. Post-restore / post-migrate --reconcile-app-schemas, OEM CREATEROLE & RDS role generator checks
+for rel in (
+    "deploy/compose/upgrade-docker.sh",
+    "deploy/systemd/install.sh",
+    "deploy/helm/fdbase/templates/pre-upgrade-job.yaml",
+):
+    if "--reconcile-app-schemas" not in (root / rel).read_text(encoding="utf-8"):
+        errors.append(f"{rel} must invoke `fdbased --reconcile-app-schemas` on upgrade/restore")
+
+oem_cloud_init = (root / "deploy/oem/cloud-init/user-data.yaml").read_text(encoding="utf-8")
+for tok in ("CREATEROLE", "fdbase-plugin-supervisor.service", "FDBASE_PLUGIN_SUPERVISOR_SOCKET", "FDBASE_SEED_PLUGINS_DIR"):
+    if tok not in oem_cloud_init:
+        errors.append(f"deploy/oem/cloud-init/user-data.yaml missing required OEM parity token: {tok!r}")
+
+oem_first_boot = (root / "deploy/oem/first-boot.sh").read_text(encoding="utf-8")
+for tok in ("runtime/plugins", "/current", "fdbase-updater"):
+    if tok not in oem_first_boot:
+        errors.append(f"deploy/oem/first-boot.sh missing required OEM token: {tok!r}")
+
+if not (root / "deploy/scripts/generate-rds-app-roles.sh").is_file():
+    errors.append("Missing deploy/scripts/generate-rds-app-roles.sh for managed RDS without CREATEROLE")
+
+# 10c. workspace-suite.lock.json SSOT across all 4 modes & app stores
+import json as _json
+ws_lock_path = root / "deploy/workspace-suite.lock.json"
+if not ws_lock_path.is_file():
+    errors.append("Missing deploy/workspace-suite.lock.json")
+else:
+    ws_lock = _json.loads(ws_lock_path.read_text(encoding="utf-8"))
+    ws_ver = str(ws_lock.get("version") or "").strip()
+    ws_plugins = ws_lock.get("plugins") or []
+    if len(ws_plugins) != 4:
+        errors.append(f"deploy/workspace-suite.lock.json must lock all 4 workspace plugins (found {len(ws_plugins)})")
+    for target_rel in (
+        "docker-compose.yml",
+        "deploy/compose/docker-compose.prod.yml",
+        "deploy/compose/docker-compose.personal.yml",
+        "deploy/compose/docker-compose.workspace.yml",
+        "deploy/stores/1panel/docker-compose.yml",
+        "deploy/stores/casaos/docker-compose.yml",
+    ):
+        t_txt = (root / target_rel).read_text(encoding="utf-8")
+        for item in ws_plugins:
+            expected_img = f"ghcr.io/fdbase/{item['slug']}:{ws_ver}"
+            if expected_img not in t_txt:
+                errors.append(f"{target_rel} drifted from deploy/workspace-suite.lock.json (missing {expected_img})")
+    if f'version: "{ws_ver}"' not in helm_values:
+        errors.append(f"deploy/helm/fdbase/values.yaml workspaceSuite.version drifted from {ws_ver!r}")
+    helm_ws_tpl = root / "deploy/helm/fdbase/templates/workspace-suite.yaml"
+    if not helm_ws_tpl.is_file():
+        errors.append("Missing deploy/helm/fdbase/templates/workspace-suite.yaml")
+    else:
+        hwtxt = helm_ws_tpl.read_text(encoding="utf-8")
+        for tok in ("kind: Deployment", "FDBASE_SIDECAR_BOOTSTRAP_SECRET", "automountServiceAccountToken: false", "runAsUser: 10002"):
+            if tok not in hwtxt:
+                errors.append(f"deploy/helm/fdbase/templates/workspace-suite.yaml missing token {tok!r}")
 
 # 11. Workspace Suite 4-sidecar production compose symmetry & security invariants
 ws_compose = root / "deploy/compose/docker-compose.workspace.yml"
@@ -601,6 +726,72 @@ else:
         )
         if ok_cfg.returncode != 0:
             errors.append(f"deploy/compose/docker-compose.workspace.yml failed `docker compose config -q`: {ok_cfg.stderr.strip()}")
+        # Verify personal compose & prod --profile workspace config -q
+        personal_compose = root / "deploy/compose/docker-compose.personal.yml"
+        p_fail = _subprocess.run(
+            ["docker", "compose", "-f", str(personal_compose), "config", "-q"],
+            env={k: v for k, v in os.environ.items() if k != "POSTGRES_PASSWORD"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if p_fail.returncode == 0:
+            errors.append("deploy/compose/docker-compose.personal.yml must fail-closed when POSTGRES_PASSWORD is unset")
+        p_env = dict(clean_env)
+        p_env["POSTGRES_PASSWORD"] = "ci-personal-pw"
+        for extra_args in ([], ["--profile", "workspace"]):
+            p_ok = _subprocess.run(
+                ["docker", "compose", "-f", str(personal_compose), *extra_args, "config", "-q"],
+                env=p_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if p_ok.returncode != 0:
+                errors.append(f"deploy/compose/docker-compose.personal.yml {' '.join(extra_args)} failed `docker compose config -q`: {p_ok.stderr.strip()}")
+        prod_ws_env = dict(clean_env)
+        prod_ws_env.update({
+            "POSTGRES_PASSWORD": "ci-validate-placeholder",
+            "RUSTFS_SECRET_KEY": "ci-validate-placeholder",
+            "FDBASE_CLUSTER_SECRET": "ci-validate-placeholder",
+        })
+        for prof in (["--profile", "standalone", "--profile", "workspace"], ["--profile", "ha", "--profile", "workspace"]):
+            pw_ok = _subprocess.run(
+                ["docker", "compose", "-f", str(root / "deploy/compose/docker-compose.prod.yml"), *prof, "config", "-q"],
+                env=prod_ws_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if pw_ok.returncode != 0:
+                errors.append(f"deploy/compose/docker-compose.prod.yml {' '.join(prof)} failed `docker compose config -q`: {pw_ok.stderr.strip()}")
+    if _shutil.which("helm"):
+        chart_dir = str(root / "deploy/helm/fdbase")
+        for bad_flags, desc in (
+            (["--set", "ha.enabled=true", "--set", "storage.backend=local"], "HA + storage.backend=local + ReadWriteOnce PVC"),
+            (["--set", "replicaCount=2", "--set", "persistence.enabled=false"], "multi-replica + persistence.enabled=false + empty masterKey.existingSecret"),
+            (["--set", "autoscaling.enabled=true", "--set", "masterKey.gitopsMode=true"], "autoscaling + masterKey.gitopsMode=true + empty masterKey.existingSecret"),
+        ):
+            bad_helm = _subprocess.run(
+                ["helm", "template", "fdbase-neg", chart_dir, *bad_flags],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if bad_helm.returncode == 0:
+                errors.append(f"Helm chart MUST fail-closed on unsafe HA configuration ({desc})")
+        ws_helm = _subprocess.run(
+            ["helm", "template", "fdbase-ws", chart_dir, "--set", "workspaceSuite.enabled=true"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ws_helm.returncode != 0:
+            errors.append(f"Helm chart workspaceSuite.enabled=true failed render: {ws_helm.stderr.strip()}")
+        else:
+            for slug in ("workspace-calendar", "workspace-meetings", "workspace-projects", "workspace-hub-chat"):
+                if f"name: fdbase-ws-{slug}" not in ws_helm.stdout:
+                    errors.append(f"Helm workspaceSuite.enabled=true did not render standalone Deployment/Service for {slug}")
 
 if errors:
     print(f"DEPLOY MANIFEST VERIFICATION FAILED ({len(errors)} issue(s)):", file=sys.stderr)
