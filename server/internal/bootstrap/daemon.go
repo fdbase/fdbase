@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -229,10 +231,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		slog.Warn("failed to attach run token revocation persistence pool", "error", err)
 	}
 	startedAt, authEvents := time.Now().UTC(), auth.NewEventHub()
-	var blockedGatewayPorts []int
-	if listenPort := netsec.ParseListenPort(cfg.Port); listenPort > 0 {
-		blockedGatewayPorts = []int{listenPort}
-	}
+	blockedGatewayPorts := buildBlockedGatewayPorts(cfg)
 	gateway.SetCatalogRefreshURL(cfg.CatalogRefreshURL)
 	nodeID := resolveDaemonNodeID(cfg.NodeID)
 	computeSvc := compute.NewService(compute.Config{Pool: dbMgr.Pooled(), EventBus: eventBus})
@@ -250,6 +249,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("initialize gateway store: %w", err)
 	}
 	gwStore.SetNetworkPolicy(gateway.NetworkPolicyConfig{AllowPrivateLAN: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts})
+	gwStore.EnableUsageFlusher(gateway.UsageFlusherConfig{})
 	gwProxy, err := gateway.NewProxyHandler(runTokens, gwStore,
 		gateway.WithAllowPrivateLAN(cfg.GatewayAllowPrivateLAN), gateway.WithBlockedPorts(blockedGatewayPorts...), gateway.WithLocalLLMNodeProxy(clusterBridge))
 	if err != nil {
@@ -271,6 +271,8 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Pool: dbMgr.Pooled(), Admission: memAdmission, DataDir: cfg.DataDir, Version: config.Version, StartedAt: startedAt,
 	})
 	auditSvc, approvalSvc := coreops.NewAuditService(dbMgr.Pooled()), approvals.NewService(dbMgr.Pooled(), eventBus)
+	approvalSvc.SetBusinessRoleResolver(authSvc.ResolveUsersByBusinessRoles)
+	stopAuditMerkle := auditSvc.StartMerkleEpochLoop(bgCtx, coreops.DefaultAuditMerkleEpochInterval)
 	jobQueues := map[string]platformjobs.QueueConfig{platformjobs.QueueHITLResume: {MaxWorkers: 4}}
 	if refineryActive {
 		jobQueues[platformjobs.QueueRefinery], jobQueues["refinery_fast"], jobQueues["refinery_heavy"] = platformjobs.QueueConfig{MaxWorkers: 1}, platformjobs.QueueConfig{MaxWorkers: 2}, platformjobs.QueueConfig{MaxWorkers: 1}
@@ -415,7 +417,8 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 			clusterSecret = fmt.Sprintf("%x", derived)
 		}
 	}
-	haPeers := platformha.NewPeerRegistry(nodeID, cfg.NodePeerURL, platformha.ParsePeers(cfg.ClusterPeers))
+	peerURL := platformha.ResolveAdvertisePeerURL(cfg.NodePeerURL, cfg.Port)
+	haPeers := platformha.NewPeerRegistry(nodeID, peerURL, platformha.ParsePeers(cfg.ClusterPeers))
 	haPeers.SetSelfMeta(config.Version, cfg.DeployMode)
 	haBus, err = platformha.NewControlBus(platformha.BusConfig{DirectPool: dbMgr.Direct(), NodeID: nodeID, Channel: cfg.ClusterChannel, Peers: haPeers, ClusterSecret: clusterSecret})
 	if err != nil {
@@ -425,13 +428,41 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("start HA control bus: %w", err)
 	}
 	runTokens.SetControlBus(haBus)
+	authSvc.SetControlBus(haBus)
+	gwStore.SetControlBus(haBus)
+	peerDiscoveryLoop, peerDiscErr := platformha.StartPeerDiscovery(bgCtx, platformha.PeerDiscoveryConfig{
+		Pool:       dbMgr.Pooled(),
+		Bus:        haBus,
+		Peers:      haPeers,
+		NodeID:     nodeID,
+		PeerURL:    peerURL,
+		Version:    config.Version,
+		DeployMode: cfg.DeployMode,
+	})
+	if peerDiscErr != nil {
+		slog.Warn("failed to start HA peer discovery loop", "error", peerDiscErr)
+	}
 	var unsubTablesHA func()
 	if tablesStore != nil {
 		unsubTablesHA = tablesStore.AttachHABroadcaster(haBus)
 	}
 	subscribeApprovalCardRequests(eventBus, cordisContainer, approvalSvc, cfg.PublicURL)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
-	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts})
+	backupDataDir := cfg.DataDir
+	if bDir := strings.TrimSpace(cfg.BackupsDir); bDir != "" && filepath.Base(filepath.Clean(bDir)) == "backups" {
+		backupDataDir = filepath.Dir(filepath.Clean(bDir))
+	}
+	outboundPauseChecker := func(checkCtx context.Context) (bool, string) {
+		paused, st := coreops.IsOutboundPausedOnRestore(checkCtx, dbMgr.Pooled(), backupDataDir)
+		if !paused {
+			return false, ""
+		}
+		if reason := strings.TrimSpace(st.Reason); reason != "" {
+			return true, reason
+		}
+		return true, "pause_outbound_on_restore"
+	}
+	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts, OutboundPauseChecker: outboundPauseChecker})
 	if _, whErr := webhookSvc.SubscribeSystemUpdateEvents(eventBus); whErr != nil {
 		slog.Warn("failed to subscribe outbound webhooks to system update events", "error", whErr)
 	}
@@ -441,7 +472,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Container: cordisContainer, AuthSvc: authSvc, GWStore: gwStore, ComputeSvc: computeSvc, ApprovalSvc: approvalSvc,
 		DualLedgerSvc: dualLedgerSvc, GDPRSvc: gdprSvc, SupportBundleSvc: supportBundleSvc, AuditSvc: auditSvc,
 		HABus: haBus, JobPool: jobPool, MemAdmission: memAdmission, AIDeps: aiDeps, ToolRegistry: toolReg,
-		Services: bag, RAGEnabled: ragEnabled, RefineryActive: refineryActive,
+		Services: bag, OutboundPauseChecker: outboundPauseChecker, RAGEnabled: ragEnabled, RefineryActive: refineryActive,
 	}
 	if err := ActivateRAGPluginIfEnabled(ctx, bs); err != nil {
 		return nil, fmt.Errorf("activate optional rag-pgvector plugin: %w", err)
@@ -473,11 +504,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if err := jobPool.Start(bgCtx); err != nil {
 		return nil, fmt.Errorf("start pg17 jobs worker pool: %w", err)
 	}
-	backupDataDir := cfg.DataDir
-	if bDir := strings.TrimSpace(cfg.BackupsDir); bDir != "" && filepath.Base(filepath.Clean(bDir)) == "backups" {
-		backupDataDir = filepath.Dir(filepath.Clean(bDir))
-	}
-	backupMgr, err := coreops.NewBackupManager(coreops.BackupConfig{DataDir: backupDataDir, Pool: dbMgr.Pooled(), DirectDSN: cfg.EffectiveDirectDatabaseURL(), ExternalDBBackup: cfg.ExternalDBBackup})
+	backupMgr, err := coreops.NewBackupManager(coreops.BackupConfig{
+		DataDir: backupDataDir, Pool: dbMgr.Pooled(), DirectDSN: cfg.EffectiveDirectDatabaseURL(),
+		ExternalDBBackup: cfg.ExternalDBBackup, VaultKeyID: vault.PrimaryKeyID(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize pg17 backup manager: %w", err)
 	}
@@ -507,7 +537,13 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		SupportBundle: supportBundleSvc, GDPRSvc: gdprSvc, BackupMgr: backupMgr, UpdateSvc: updateSvc, Diagnostics: diagnosticsSvc, HABus: haBus,
 		JobPool: jobPool, EventBus: eventBus,
 		SetSpacePolicy: func(pCtx context.Context, spaceID, policy string) error {
-			return storage.SetSpaceModelPolicyPG(pCtx, dbMgr.Pooled(), spaceID, policy)
+			if strings.TrimSpace(policy) != "" {
+				if err := storage.SetSpaceModelPolicyPG(pCtx, dbMgr.Pooled(), spaceID, policy); err != nil {
+					return err
+				}
+			}
+			gwStore.InvalidateSpacePolicyCache("", spaceID)
+			return nil
 		},
 	})
 	// Register shutdown sequence in reverse order (LIFO inside Daemon.Close).
@@ -518,9 +554,14 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 			}
 		}
 	}
+	addCleanup(func(context.Context) { stopAuditMerkle() })
+	addCleanup(warnClose("gateway usage flusher close returned error", gwStore.CloseUsageFlusher))
 	addCleanup(func(context.Context) { gwProxy.Wait() })
 	addCleanup(warnClose("auth service graceful close returned error", authSvc.Close))
 	addCleanup(warnClose("jobs worker pool graceful stop returned error", jobPool.Stop))
+	if peerDiscoveryLoop != nil {
+		addCleanup(func(sCtx context.Context) { _ = peerDiscoveryLoop.Close(sCtx) })
+	}
 	addCleanup(func(context.Context) { _ = haBus.Close() })
 	if unsubTablesHA != nil {
 		addCleanup(func(context.Context) { unsubTablesHA() })
@@ -568,6 +609,43 @@ func resolveDaemonNodeID(cfgNodeID string) string {
 		return strings.TrimSpace(h)
 	}
 	return "fdbase-node-local"
+}
+
+// buildBlockedGatewayPorts returns the union of local/infrastructure ports blocked from
+// SSRF/Gateway/Webhook dialing (control-plane HTTP, PostgreSQL 5432, PgBouncer 6432,
+// RustFS/S3 9000/9001, Gotenberg 3000, metrics/exporters, and configured HA peer / DSN ports).
+func buildBlockedGatewayPorts(cfg config.Config) []int {
+	seen := make(map[int]struct{}, 16)
+	out := make([]int, 0, 16)
+	addPort := func(p int) {
+		if p > 0 && p <= 65535 {
+			if _, dup := seen[p]; !dup {
+				seen[p] = struct{}{}
+				out = append(out, p)
+			}
+		}
+	}
+	addURLPort := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		if u, err := url.Parse(s); err == nil && u.Port() != "" {
+			if p, pErr := strconv.Atoi(u.Port()); pErr == nil {
+				addPort(p)
+			}
+		}
+	}
+	addPort(netsec.ParseListenPort(cfg.Port))
+	for _, infraPort := range []int{5432, 6432, 9000, 9001, 3000, 9090, 9100, 9187} {
+		addPort(infraPort)
+	}
+	addURLPort(cfg.DatabaseURL)
+	addURLPort(cfg.DatabaseDirectURL)
+	addURLPort(cfg.S3Endpoint)
+	addURLPort(cfg.RefineryURL)
+	addURLPort(cfg.NodePeerURL)
+	return out
 }
 
 func buildComputeNodeHub(computeSvc *compute.Service, effectiveNodeID string) *bridge.ComputeNodeWSHub {

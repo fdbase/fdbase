@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -144,7 +145,7 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 		if strings.Contains(v, ".master.key") {
 			return nil, nil, fmt.Errorf("%w: env %q references .master.key", ErrForbiddenEnvLeak, k)
 		}
-		if hostMasterKey != "" && strings.Contains(v, hostMasterKey) {
+		if platformcrypto.ContainsMasterKeyMaterial(v, hostMasterKey) {
 			return nil, nil, fmt.Errorf("%w: env %q leaks host master key", ErrForbiddenEnvLeak, k)
 		}
 		if hostDSN != "" && strings.Contains(v, hostDSN) {

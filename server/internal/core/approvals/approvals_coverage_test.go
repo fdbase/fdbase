@@ -70,14 +70,14 @@ func TestTypesRiskCardAndHelpersUnit(t *testing.T) {
 		t.Fatalf("ClassifyRiskWith(hook) = %q, want high", gotHook)
 	}
 
-	// Kind defaults including custom namespaced kind.
+	// Kind defaults including custom namespaced kind (KindToolL3 and unknown kinds fail closed to RiskHigh).
 	kindDefaults := map[string]string{
 		KindGitWrite:       RiskHigh,
 		KindDevWorkPublish: RiskHigh,
-		KindToolL3:         RiskMedium,
+		KindToolL3:         RiskHigh,
 		KindWorkflowGate:   RiskMedium,
 		KindExtractImport:  RiskLow,
-		"ext.crm.export":   RiskMedium,
+		"ext.crm.export":   RiskHigh,
 	}
 	for kind, want := range kindDefaults {
 		if got := ClassifyRisk(ApprovalRequest{Kind: kind}); got != want {
@@ -457,8 +457,8 @@ func TestServicePG17_LifecycleTimelineFiltersAndImpact(t *testing.T) {
 		Limit:           500,
 		Offset:          -5,
 	})
-	if err != nil || riskTotal != 1 || len(riskItems) != 1 || riskItems[0].ID != reqHigh.ID {
-		t.Fatalf("ListWithMeta(risk_desc + high_plus) = len=%d total=%d err=%v", len(riskItems), riskTotal, err)
+	if err != nil || riskTotal != 2 || len(riskItems) != 2 || riskItems[0].ID != reqHigh.ID || riskItems[1].ID != reqLazyExpired.ID {
+		t.Fatalf("ListWithMeta(risk_desc + high_plus) = len=%d total=%d items=%+v err=%v", len(riskItems), riskTotal, riskItems, err)
 	}
 
 	// Offset beyond items in memory post-process path returns empty non-nil slice.

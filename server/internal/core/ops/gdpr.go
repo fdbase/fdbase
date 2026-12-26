@@ -457,7 +457,7 @@ func (s *GDPRService) ExportSubject(ctx context.Context, orgID, userID string) (
 			var detail map[string]any
 			if json.Unmarshal(detailRaw, &detail) == nil {
 				delete(detail, "password_hash")
-				item.Detail = detail
+				item.Detail = SanitizeAuditMap(detail)
 			}
 		}
 		export.AuditLogs = append(export.AuditLogs, item)

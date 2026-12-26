@@ -1641,6 +1641,48 @@
         ],
         "type": "object"
       },
+      "AppSchemaReconcileReport": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reconciled_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reconciled_schemas": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reconciled_schemas",
+          "reconciled_roles",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "ApplyPresetInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2267,6 +2309,101 @@
         ],
         "type": "object"
       },
+      "AuditChainShardStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_shard": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "last_chain_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_entry_hash": {
+            "type": "string"
+          },
+          "v1_entries": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "v2_entries": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chain_shard",
+          "last_chain_seq",
+          "last_entry_hash"
+        ],
+        "type": "object"
+      },
+      "AuditChainVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "active_shards": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "broken_chain_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "broken_chain_shard": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "broken_entry_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "broken_reason": {
+            "type": "string"
+          },
+          "checked_entries": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_chain_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_entry_hash": {
+            "type": "string"
+          },
+          "legacy_unchained": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "merkle_root": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "shards": {
+            "items": {
+              "$ref": "#/components/schemas/AuditChainShardStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "org_id",
+          "valid",
+          "checked_entries",
+          "legacy_unchained",
+          "last_chain_seq"
+        ],
+        "type": "object"
+      },
       "AuditEventRecord": {
         "additionalProperties": false,
         "properties": {
@@ -2444,6 +2581,42 @@
           "actor_type",
           "actor_id",
           "action"
+        ],
+        "type": "object"
+      },
+      "AuditMerkleEpochVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "broken_epoch_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "broken_reason": {
+            "type": "string"
+          },
+          "checked_epochs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_epoch_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_merkle_root": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "org_id",
+          "valid",
+          "checked_epochs",
+          "last_epoch_seq"
         ],
         "type": "object"
       },
@@ -2644,6 +2817,93 @@
         ],
         "type": "object"
       },
+      "BackupDrillResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BackupDrillResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_schema_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cas_manifest_blobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "datadir_files": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dump_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "dump_present": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "master_key_kid": {
+            "type": "string"
+          },
+          "master_key_verified": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "public_tables": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sha256_verified": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "ok",
+          "mode",
+          "sha256_verified",
+          "master_key_verified",
+          "dump_present",
+          "dump_bytes",
+          "public_tables",
+          "app_schema_tables",
+          "datadir_files",
+          "cas_manifest_blobs",
+          "warnings",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "BackupDryRunView": {
         "additionalProperties": false,
         "properties": {
@@ -2817,6 +3077,9 @@
           "label": {
             "type": "string"
           },
+          "master_key_kid": {
+            "type": "string"
+          },
           "mode": {
             "type": "string"
           },
@@ -2851,6 +3114,59 @@
         ],
         "type": "object"
       },
+      "BackupRestoreResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/BackupRestoreResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "app_schemas_reconciled": {
+            "type": "boolean"
+          },
+          "database_restored": {
+            "type": "boolean"
+          },
+          "datadir_files_restored": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "master_key_kid": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "outbound_paused": {
+            "type": "boolean"
+          },
+          "reconcile_report": {
+            "$ref": "#/components/schemas/AppSchemaReconcileReport"
+          },
+          "restored_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "database_restored",
+          "datadir_files_restored",
+          "outbound_paused",
+          "app_schemas_reconciled",
+          "restored_at"
+        ],
+        "type": "object"
+      },
       "BackupVerifyResult": {
         "additionalProperties": false,
         "properties": {
@@ -2872,6 +3188,12 @@
           },
           "id": {
             "type": "string"
+          },
+          "master_key_kid": {
+            "type": "string"
+          },
+          "master_key_match": {
+            "type": "boolean"
           },
           "sha256_match": {
             "type": "boolean"
@@ -6276,9 +6598,6 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
-          },
-          "external_db_backup": {
-            "type": "boolean"
           },
           "keep_last_n": {
             "format": "int64",
@@ -12081,6 +12400,71 @@
         ],
         "type": "object"
       },
+      "FitoutBusinessRole": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FitoutBusinessRole.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "abac_defaults": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "default_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "pack_slug": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "slug",
+          "name",
+          "description",
+          "default_scopes",
+          "abac_defaults",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "FitoutRoleSpec": {
         "additionalProperties": false,
         "properties": {
@@ -15822,6 +16206,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/BuiltinModuleState"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListBusinessRolesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListBusinessRolesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FitoutBusinessRole"
             },
             "type": [
               "array",
@@ -24228,6 +24639,30 @@
         ],
         "type": "object"
       },
+      "RestoreBackupBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RestoreBackupBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "pause_outbound_on_restore": {
+            "type": "boolean"
+          },
+          "reconcile_app_schemas": {
+            "type": "boolean"
+          },
+          "restore_datadir_state": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "RestoreBuiltinSnapshotInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -24347,6 +24782,41 @@
           "unchanged",
           "skipped_unknown",
           "ui_manifest_version"
+        ],
+        "type": "object"
+      },
+      "RestoreOutboundFenceState": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RestoreOutboundFenceState.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "backup_id": {
+            "type": "string"
+          },
+          "outbound_paused": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "outbound_paused",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -30774,6 +31244,31 @@
         ],
         "type": "object"
       },
+      "UpdateUserABACBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateUserABACBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "abac_attrs": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "business_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "UpdateUserRoleBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -31188,6 +31683,50 @@
           "target_path",
           "mode",
           "entries"
+        ],
+        "type": "object"
+      },
+      "UpsertBusinessRoleBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertBusinessRoleBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "abac_defaults": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "default_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pack_slug": {
+            "type": "string"
+          },
+          "slug": {
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
         ],
         "type": "object"
       },
@@ -31736,9 +32275,22 @@
             "readOnly": true,
             "type": "string"
           },
+          "abac_attrs": {
+            "additionalProperties": {},
+            "type": "object"
+          },
           "auth_version": {
             "format": "int64",
             "type": "integer"
+          },
+          "business_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "created_at": {
             "format": "date-time",
@@ -31808,6 +32360,50 @@
           "preferences",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "UserABACOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UserABACOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "abac_attrs": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "business_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "org_id",
+          "role",
+          "abac_attrs",
+          "business_roles"
         ],
         "type": "object"
       },
@@ -32002,6 +32598,35 @@
         "required": [
           "expr",
           "message"
+        ],
+        "type": "object"
+      },
+      "VerifyAuditChainOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/VerifyAuditChainOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "chain": {
+            "$ref": "#/components/schemas/AuditChainVerification"
+          },
+          "merkle_epochs": {
+            "$ref": "#/components/schemas/AuditMerkleEpochVerification"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chain",
+          "merkle_epochs",
+          "valid"
         ],
         "type": "object"
       },
@@ -33529,7 +34154,7 @@
   "info": {
     "description": "The Open-Source AI Box for FDB, FDO \u0026 FDE.",
     "title": "FDBase Control Plane API",
-    "version": "0.3.0"
+    "version": "0.10.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -34718,6 +35343,117 @@
           }
         },
         "summary": "Atomically rotate a personal API token, revoking the previous credential and issuing a new fdb_ token (cookie-only)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/business-roles": {
+      "get": {
+        "operationId": "list-business-roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListBusinessRolesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List declarative Fit-Out business roles registered in the current organization",
+        "tags": [
+          "Auth"
+        ]
+      },
+      "put": {
+        "operationId": "upsert-business-role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertBusinessRoleBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FitoutBusinessRole"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create or update a declarative Fit-Out business role for OSP and HITL approverRoles (owner/admin/fde)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/business-roles/{slug}": {
+      "delete": {
+        "operationId": "delete-business-role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a declarative Fit-Out business role and unbind it from organization users (owner/admin cookie-only)",
         "tags": [
           "Auth"
         ]
@@ -43703,6 +44439,37 @@
         ]
       }
     },
+    "/api/v1/ops/audit-logs/verify": {
+      "get": {
+        "operationId": "verify-ops-audit-logs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyAuditChainOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Verify all 16 deterministic audit hash-chain shards and persisted cross-shard Merkle epochs for the current organization (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/backups": {
       "get": {
         "operationId": "list-ops-backups",
@@ -43814,6 +44581,47 @@
         ]
       }
     },
+    "/api/v1/ops/backups/{id}/drill": {
+      "post": {
+        "operationId": "drill-ops-backup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDrillResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run a non-destructive end-to-end disaster-recovery verification drill over a backup archive (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/backups/{id}/dry-run-restore": {
       "post": {
         "operationId": "dry-run-restore-ops-backup",
@@ -43850,6 +44658,56 @@
           }
         },
         "summary": "Run a non-destructive PG17 restore preflight check for a backup archive (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/backups/{id}/restore": {
+      "post": {
+        "operationId": "restore-ops-backup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBackupBodyInputBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRestoreResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Verify SHA-256 and master_key_kid, replay full-schema pg_dump backup, and optionally engage outbound safety fence \u0026 app_% schema reconciliation (owner/admin only)",
         "tags": [
           "Ops"
         ]
@@ -44346,6 +45204,68 @@
           }
         },
         "summary": "Adopt or roll back allowlisted legacy public tables into isolated app_\u003cslug\u003e PG17 schema via zero-copy SET SCHEMA (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/restore-fence": {
+      "get": {
+        "operationId": "get-ops-restore-fence",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreOutboundFenceState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect the current post-restore outbound safety fence status (owner/admin only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
+    "/api/v1/ops/restore-fence/resume": {
+      "post": {
+        "operationId": "resume-ops-restore-fence",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreOutboundFenceState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Clear the persistent post-restore outbound safety fence and resume external deliveries (owner/admin only)",
         "tags": [
           "Ops"
         ]
@@ -52667,6 +53587,145 @@
           }
         },
         "summary": "Create a new organization user",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/users/{id}/abac": {
+      "get": {
+        "operationId": "get-user-abac",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserABACOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Inspect controlled ABAC attributes and Fit-Out business roles for an organization user (owner/admin only)",
+        "tags": [
+          "Users"
+        ]
+      },
+      "patch": {
+        "operationId": "update-user-abac",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserABACBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserABACOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update controlled ABAC attributes and Fit-Out business role bindings for an organization user (owner/admin cookie-only)",
+        "tags": [
+          "Users"
+        ]
+      },
+      "put": {
+        "operationId": "put-user-abac",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserABACBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserABACOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update controlled ABAC attributes and Fit-Out business role bindings for an organization user via PUT (owner/admin cookie-only)",
         "tags": [
           "Users"
         ]

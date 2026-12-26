@@ -1,6 +1,6 @@
 {
   "schema_version": "fdbase.contract-schema/v1",
-  "core_version": "0.3.0",
+  "core_version": "0.10.0",
   "host_sdk_version": "1.1.0",
   "table_field_types": {
     "canonical": [

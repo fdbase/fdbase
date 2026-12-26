@@ -229,6 +229,7 @@ func TestConnectorsAPI_OmittedSpaceFilter_ACLSafeAcrossAccessibleSpaces(t *testi
 	memberA := tk.CreateUser(t, "conn-member-a", "conn-a@example.com", "StrongPass!123", "member")
 	memberB := tk.CreateUser(t, "conn-member-b", "conn-b@example.com", "StrongPass!123", "member")
 	memberEmpty := tk.CreateUser(t, "conn-member-empty", "conn-empty@example.com", "StrongPass!123", "member")
+	coAdmin := tk.CreateUser(t, "conn-coadmin", "conn-coadmin@example.com", "StrongPass!123", "admin")
 	tk.GrantSpaceAccess(t, spA.Slug, memberA.User.ID, "write")
 	tk.GrantSpaceAccess(t, spB.Slug, memberB.User.ID, "write")
 
@@ -262,7 +263,11 @@ func TestConnectorsAPI_OmittedSpaceFilter_ACLSafeAcrossAccessibleSpaces(t *testi
 		if err != nil {
 			t.Fatalf("create approval for %s: %v", slug, err)
 		}
-		if _, err := tk.Approvals.Decide(ctx, app.ID, tk.Owner.User.ID, approvals.DecisionApproved, "ok"); err != nil {
+		approverID := tk.Owner.User.ID
+		if actor.User.ID == tk.Owner.User.ID {
+			approverID = coAdmin.User.ID
+		}
+		if _, err := tk.Approvals.Decide(ctx, app.ID, approverID, approvals.DecisionApproved, "ok"); err != nil {
 			t.Fatalf("approve %s: %v", slug, err)
 		}
 		wbResp, wbBody := tk.AuthRequest(t, actor, http.MethodPost, "/api/v1/connectors/writebacks", map[string]any{

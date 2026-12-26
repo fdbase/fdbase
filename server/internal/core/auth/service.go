@@ -8,15 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
@@ -36,11 +34,11 @@ const (
 
 	userSelectCols = `id::text, org_id::text, department_id::text, username, COALESCE(email, ''), display_name,
 		role, locale, timezone, status, auth_version, must_change_password, (password_hash IS NOT NULL AND password_hash <> ''),
-		preferences, monthly_budget_cents, created_at, updated_at`
+		preferences, COALESCE(abac_attrs, '{}'::jsonb), monthly_budget_cents, created_at, updated_at`
 
 	userSelectColsAliased = `u.id::text, u.org_id::text, u.department_id::text, u.username, COALESCE(u.email, ''), u.display_name,
 		u.role, u.locale, u.timezone, u.status, u.auth_version, u.must_change_password, (u.password_hash IS NOT NULL AND u.password_hash <> ''),
-		u.preferences, u.monthly_budget_cents, u.created_at, u.updated_at`
+		u.preferences, COALESCE(u.abac_attrs, '{}'::jsonb), u.monthly_budget_cents, u.created_at, u.updated_at`
 )
 
 var (
@@ -138,6 +136,9 @@ type Service struct {
 	cache                 *authCache
 	activity              *activityBatcher
 	busSubs               []drivers.Subscription
+	haMu                  sync.RWMutex
+	haBus                 AuthInvalidationBus
+	haUnsub               func()
 	now                   func() time.Time
 }
 
@@ -235,6 +236,7 @@ func (s *Service) Close(ctx context.Context) error {
 		}
 	}
 	s.busSubs = nil
+	s.SetControlBus(nil)
 	if s.activity != nil {
 		return s.activity.Close(ctx)
 	}
@@ -599,6 +601,7 @@ func (s *Service) UpdateOrganization(ctx context.Context, in UpdateOrganizationI
 		_ = localizeDefaultSpaces(ctx, s.pool, org.ID, org.Mode, org.DefaultLocale, s.now())
 	}
 	s.InvalidateAllCaches()
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{Kind: "all", OrgID: org.ID})
 	return org, nil
 }
 
@@ -629,6 +632,7 @@ func (s *Service) LoginWithUserAgent(ctx context.Context, username, password, ip
 	var (
 		user         User
 		org          Organization
+		rawABAC      []byte
 		passwordHash *string
 	)
 	err := s.pool.QueryRow(ctx, `
@@ -644,11 +648,14 @@ func (s *Service) LoginWithUserAgent(ctx context.Context, username, password, ip
 	`, uname).Scan(
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
-		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
+		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt, &passwordHash,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
 	)
+	if err == nil {
+		applyUserABACBytes(&user, rawABAC)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			_, _ = s.verifyPassword(ctx, password, dummyArgon2PHC)
@@ -736,15 +743,21 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 		return nil
 	}
 	tokenHash := sha256Bytes(rawToken)
-	if _, err := s.pool.Exec(ctx, `
+	var sessionID string
+	_ = s.pool.QueryRow(ctx, `
 		UPDATE auth_sessions
 		SET revoked_at = $2
 		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, tokenHash, s.now()); err != nil {
-		return fmt.Errorf("auth: revoke session: %w", err)
-	}
+		RETURNING id::text
+	`, tokenHash, s.now()).Scan(&sessionID)
 	if key, ok := toTokenHashKey(tokenHash); ok && s.cache != nil {
 		s.cache.InvalidateSessionHash(key)
+	}
+	if sessionID != "" {
+		s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+			Kind:      "session",
+			SessionID: sessionID,
+		})
 	}
 	return nil
 }
@@ -781,6 +794,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		lastSeenAt     time.Time
 		user           User
 		org            Organization
+		rawABAC        []byte
 		deptName       string
 		externalDeptID string
 	)
@@ -801,7 +815,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		&sessionID, &expiresAt, &revokedAt, &lastSeenAt,
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
-		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
+		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
@@ -813,6 +827,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 		}
 		return Principal{}, fmt.Errorf("auth: authenticate session: %w", err)
 	}
+	applyUserABACBytes(&user, rawABAC)
 
 	if revokedAt != nil || !expiresAt.After(now) {
 		return Principal{}, ErrUnauthorized
@@ -843,8 +858,13 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (Pri
 }
 
 // CreateAPIToken issues a new fdb_-prefixed API token whose SHA-256 hash is stored in api_tokens.
+// Empty scopes are rejected (Fail-Closed) and every scope is checked against user.Role's allowlist.
 func (s *Service) CreateAPIToken(ctx context.Context, user User, name string, scopes []string, expiresAt *time.Time) (CreatedAPIToken, error) {
-	return s.createOpaqueAPIToken(ctx, user, name, APITokenPrefix, scopes, expiresAt)
+	validatedScopes, err := ValidateAPITokenScopes(user.Role, scopes)
+	if err != nil {
+		return CreatedAPIToken{}, err
+	}
+	return s.createOpaqueAPIToken(ctx, user, name, APITokenPrefix, validatedScopes, expiresAt)
 }
 
 // CreateDesktopToken issues a scoped fdb_dt_-prefixed Desktop Bearer Token backed by api_tokens.
@@ -859,11 +879,15 @@ func (s *Service) CreateDesktopToken(ctx context.Context, user User, deviceName 
 	if len(scopes) == 0 {
 		scopes = DefaultDesktopTokenScopes()
 	}
+	validatedScopes, err := ValidateAPITokenScopes(user.Role, scopes)
+	if err != nil {
+		return CreatedAPIToken{}, err
+	}
 	if expiresAt == nil {
 		exp := s.now().Add(DefaultDesktopTokenTTL)
 		expiresAt = &exp
 	}
-	return s.createOpaqueAPIToken(ctx, user, name, DesktopTokenPrefix, scopes, expiresAt)
+	return s.createOpaqueAPIToken(ctx, user, name, DesktopTokenPrefix, validatedScopes, expiresAt)
 }
 
 func (s *Service) createOpaqueAPIToken(ctx context.Context, user User, name, tokenPrefix string, scopes []string, expiresAt *time.Time) (CreatedAPIToken, error) {
@@ -945,6 +969,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		revokedAt      *time.Time
 		user           User
 		org            Organization
+		rawABAC        []byte
 		deptName       string
 		externalDeptID string
 	)
@@ -965,7 +990,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		&tokenID, &tokenPrefix, &scopes, &lastUsedAt, &expiresAt, &revokedAt,
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
-		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
+		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
@@ -977,6 +1002,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 		}
 		return Principal{}, fmt.Errorf("auth: authenticate api token: %w", err)
 	}
+	applyUserABACBytes(&user, rawABAC)
 
 	if revokedAt != nil || (expiresAt != nil && !expiresAt.After(now)) {
 		return Principal{}, ErrUnauthorized
@@ -1013,22 +1039,68 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (Pr
 }
 
 // buildPrincipalAttrs constructs the immutable ABAC attribute envelope consumed by
-// downstream Ontology Security Policies (OSP) and Property Security Policies (PSP).
-// Custom attributes stored under users.preferences.attrs are merged first, and
-// authoritative kernel identity attributes (org/user/role/department) always overwrite
-// them so user preferences can never spoof kernel-verified claims.
+// downstream Ontology Security Policies (OSP), Property Security Policies (PSP), and HITL approvals.
+// Precedence (lowest -> highest):
+//  1. User-editable users.preferences.attrs (with security/identity/role/department keys stripped)
+//  2. Admin-controlled users.abac_attrs (with Fit-Out business roles & department/dept compatibility)
+//  3. Authoritative kernel identity claims (org_id, user_id, role, department table)
 func buildPrincipalAttrs(user User, org Organization, deptName, externalDeptID string) map[string]any {
-	attrs := make(map[string]any, 8)
+	attrs := make(map[string]any, 10)
 	if trimmedPrefs := strings.TrimSpace(user.Preferences); trimmedPrefs != "" {
 		var prefs map[string]any
 		if err := json.Unmarshal([]byte(trimmedPrefs), &prefs); err == nil {
 			if custom, ok := prefs["attrs"].(map[string]any); ok && len(custom) > 0 {
 				for k, v := range cloneAttrMap(custom, 0) {
+					lk := strings.ToLower(strings.TrimSpace(k))
+					if _, reserved := reservedIdentityABACKeys[lk]; reserved {
+						continue
+					}
+					if lk == "roles" || lk == "department" || lk == "dept" {
+						continue
+					}
 					attrs[k] = v
 				}
 			}
 		}
 	}
+
+	var abacDept string
+	if len(user.ABACAttrs) > 0 {
+		for k, v := range cloneAttrMap(user.ABACAttrs, 0) {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if _, reserved := reservedIdentityABACKeys[lk]; reserved {
+				continue
+			}
+			attrs[k] = v
+		}
+		abacDept = firstNonEmptyAttrString(user.ABACAttrs, "department", "dept")
+	}
+
+	// Build canonical roles array combining L1 role and bound Fit-Out business roles.
+	roleSet := make(map[string]struct{}, 1+len(user.BusinessRoles))
+	rolesList := make([]string, 0, 1+len(user.BusinessRoles))
+	if r := strings.ToLower(strings.TrimSpace(user.Role)); r != "" {
+		roleSet[r] = struct{}{}
+		rolesList = append(rolesList, r)
+	}
+	for _, br := range user.BusinessRoles {
+		if norm := strings.ToLower(strings.TrimSpace(br)); norm != "" {
+			if _, dup := roleSet[norm]; !dup {
+				roleSet[norm] = struct{}{}
+				rolesList = append(rolesList, norm)
+			}
+		}
+	}
+	for _, br := range extractStringSliceAttr(user.ABACAttrs["roles"]) {
+		if _, dup := roleSet[br]; !dup {
+			roleSet[br] = struct{}{}
+			rolesList = append(rolesList, br)
+		}
+	}
+	if len(rolesList) > 0 {
+		attrs["roles"] = rolesList
+	}
+
 	if id := strings.TrimSpace(org.ID); id != "" {
 		attrs["org_id"] = id
 	}
@@ -1056,9 +1128,15 @@ func buildPrincipalAttrs(user User, org Organization, deptName, externalDeptID s
 	}
 	if dn := strings.TrimSpace(deptName); dn != "" {
 		attrs["department"] = dn
+		attrs["dept"] = dn
 		attrs["department_name"] = dn
+	} else if abacDept != "" {
+		attrs["department"] = abacDept
+		attrs["dept"] = abacDept
+		delete(attrs, "department_name")
 	} else {
 		delete(attrs, "department")
+		delete(attrs, "dept")
 		delete(attrs, "department_name")
 	}
 	if extDept := strings.TrimSpace(externalDeptID); extDept != "" {
@@ -1138,6 +1216,12 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor User, tokenID string
 	if s.cache != nil {
 		s.cache.InvalidateAPITokenID(tokenID)
 	}
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:    "token",
+		OrgID:   orgID,
+		UserID:  ownerID,
+		TokenID: tokenID,
+	})
 	return nil
 }
 
@@ -1242,6 +1326,12 @@ func (s *Service) RotateAPIToken(ctx context.Context, actor User, tokenID string
 	if s.cache != nil {
 		s.cache.InvalidateAPITokenID(tokenID)
 	}
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:    "token",
+		OrgID:   orgID,
+		UserID:  ownerID,
+		TokenID: tokenID,
+	})
 
 	return CreatedAPIToken{
 		Token:    tok,
@@ -1375,65 +1465,4 @@ func localizeDefaultSpaces(ctx context.Context, pool *pgxpool.Pool, orgID, mode,
 		  AND name IN ('个人空间', 'Personal Space')
 	`, orgID, personalSpaceName, now)
 	return nil
-}
-
-func nullableEmail(raw string) *string {
-	e := strings.ToLower(strings.TrimSpace(raw))
-	if e == "" {
-		return nil
-	}
-	return &e
-}
-
-func normalizeEmail(raw, username string) string {
-	e := strings.ToLower(strings.TrimSpace(raw))
-	if e == "" {
-		return username + "@fdbase.local"
-	}
-	return e
-}
-
-func parseNullableIP(raw string) *string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return nil
-	}
-	// Strip optional host:port form from RemoteAddr.
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
-	}
-	// Strip IPv6 zone identifier if present.
-	if idx := strings.IndexByte(s, '%'); idx >= 0 {
-		s = s[:idx]
-	}
-	addr, err := netip.ParseAddr(s)
-	if err != nil {
-		return nil
-	}
-	canonical := addr.String()
-	return &canonical
-}
-
-func scanUser(row pgx.Row, u *User) error {
-	return row.Scan(
-		&u.ID, &u.OrgID, &u.DepartmentID, &u.Username, &u.Email, &u.DisplayName,
-		&u.Role, &u.Locale, &u.Timezone, &u.Status, &u.AuthVersion,
-		&u.MustChangePassword, &u.HasPassword, &u.Preferences,
-		&u.MonthlyBudgetCents, &u.CreatedAt, &u.UpdatedAt,
-	)
-}
-
-func mapPGError(op string, err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23505":
-			return fmt.Errorf("%w: %s (%s)", ErrConflict, op, pgErr.ConstraintName)
-		case "23503":
-			return fmt.Errorf("%w: %s (%s)", ErrNotFound, op, pgErr.ConstraintName)
-		case "22P02", "23514":
-			return fmt.Errorf("%w: %s (%s)", ErrInvalidInput, op, pgErr.Message)
-		}
-	}
-	return fmt.Errorf("auth: %s: %w", op, err)
 }

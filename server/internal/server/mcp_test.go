@@ -174,7 +174,7 @@ func TestMCP_SensitiveStripAndPendingApproval_PG17(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
-	patRes, err := authSvc.CreateAPIToken(ctx, member, "external-mcp-cli", []string{}, nil)
+	patRes, err := authSvc.CreateAPIToken(ctx, member, "external-mcp-cli", []string{"mcp"}, nil)
 	if err != nil {
 		t.Fatalf("create member PAT: %v", err)
 	}

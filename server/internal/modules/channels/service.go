@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -39,7 +41,11 @@ const (
 var (
 	ErrUnknownActionToken = errors.New("channels: unrecognized card callback_token")
 	ErrDeciderUnavailable = errors.New("channels: approval decider is not configured")
+	ErrOutboundPaused     = errors.New("channels: outbound paused by restore fence")
 )
+
+// OutboundPauseChecker reports whether outbound channel sends are paused by a restore safety fence.
+type OutboundPauseChecker func(ctx context.Context) (paused bool, reason string)
 
 // InboundAttachmentInput carries decoded attachment bytes/URL to persist into a Space VFS.
 type InboundAttachmentInput struct {
@@ -180,9 +186,10 @@ type ServiceConfig struct {
 	MaxCardDeliveries int
 	SeenNoticeTTL     time.Duration
 	MaxSeenNotices    int
-	CardDeliveryStore CardDeliveryStore
-	HABus             ControlBus
-	OutboundNetPolicy *netsec.Policy
+	CardDeliveryStore    CardDeliveryStore
+	HABus                ControlBus
+	OutboundNetPolicy    *netsec.Policy
+	OutboundPauseChecker OutboundPauseChecker
 }
 
 type cardDeliveryEntry struct {
@@ -219,14 +226,15 @@ type Service struct {
 	outboundPolicy    netsec.Policy
 	nowFn             func() time.Time
 
-	mu                sync.RWMutex
-	defaultThreads    map[string]string
-	seenDeliveries    map[string]time.Time
-	cardDeliveries    map[string]cardDeliveryEntry
-	seenNotices       map[string]time.Time
-	cardDeliveryStore CardDeliveryStore
-	haBus             ControlBus
-	haUnsub           func()
+	mu                   sync.RWMutex
+	defaultThreads       map[string]string
+	seenDeliveries       map[string]time.Time
+	cardDeliveries       map[string]cardDeliveryEntry
+	seenNotices          map[string]time.Time
+	cardDeliveryStore    CardDeliveryStore
+	haBus                ControlBus
+	haUnsub              func()
+	outboundPauseChecker OutboundPauseChecker
 }
 
 // NewService constructs a unified channel Service and automatically binds itself as the frame handler
@@ -290,10 +298,11 @@ func NewService(cfg ServiceConfig) *Service {
 		outboundPolicy:    outboundPolicy,
 		nowFn:             func() time.Time { return time.Now().UTC() },
 		defaultThreads:    make(map[string]string),
-		seenDeliveries:    make(map[string]time.Time),
-		cardDeliveries:    make(map[string]cardDeliveryEntry),
-		seenNotices:       make(map[string]time.Time),
-		cardDeliveryStore: cfg.CardDeliveryStore,
+		seenDeliveries:       make(map[string]time.Time),
+		cardDeliveries:       make(map[string]cardDeliveryEntry),
+		seenNotices:          make(map[string]time.Time),
+		cardDeliveryStore:    cfg.CardDeliveryStore,
+		outboundPauseChecker: cfg.OutboundPauseChecker,
 	}
 
 	s.hub.SetInboundHandler(s.handleReverseWSInbound)
@@ -301,6 +310,37 @@ func NewService(cfg ServiceConfig) *Service {
 		s.AttachHABus(cfg.HABus)
 	}
 	return s
+}
+
+// SetOutboundPauseChecker installs (or clears when nil) a post-restore outbound safety fence checker.
+func (s *Service) SetOutboundPauseChecker(fn OutboundPauseChecker) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.outboundPauseChecker = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) checkOutboundPaused(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	fn := s.outboundPauseChecker
+	s.mu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	if paused, reason := fn(ctx); paused {
+		reason = strings.TrimSpace(reason)
+		slog.Warn("outbound channel message blocked by restore fence", "reason", reason)
+		if reason != "" {
+			return fmt.Errorf("%w: %s", ErrOutboundPaused, reason)
+		}
+		return ErrOutboundPaused
+	}
+	return nil
 }
 
 func (s *Service) now() time.Time {

@@ -1240,7 +1240,30 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 		t.Fatalf("undo unlocked batch failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 7. L3 Approval returns 202 Accepted -> first decide 200 -> second decide 409 Conflict -> Impact summary
+	// 7. L3 Approval returns 202 Accepted -> independent co-admin first decide 200 -> second decide 409 Conflict -> Impact summary
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/users", strings.NewReader(`{"username":"coadmin","display_name":"Co Admin","role":"admin","password":"CoAdminPassword123!"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://example.com")
+	req.AddCookie(ownerCookie)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create coadmin failed: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/auth/login", strings.NewReader(`{"username":"coadmin","password":"CoAdminPassword123!"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	var coAdminCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			coAdminCookie = c
+		}
+	}
+	if coAdminCookie == nil {
+		t.Fatal("missing coadmin cookie")
+	}
+
 	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/approvals", strings.NewReader(`{"space_slug":"org-all","kind":"tool_l3","action":"send_pi","summary":"Send low-margin PI to ACME"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://example.com")
@@ -1258,7 +1281,7 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/approvals/"+apvResp.ApprovalID+"/decide", strings.NewReader(`{"decision":"approved","note":"Approved for strategic account"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://example.com")
-	req.AddCookie(ownerCookie)
+	req.AddCookie(coAdminCookie)
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1268,7 +1291,7 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/approvals/"+apvResp.ApprovalID+"/decide", strings.NewReader(`{"decision":"rejected","note":"Too late"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://example.com")
-	req.AddCookie(ownerCookie)
+	req.AddCookie(coAdminCookie)
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/config"
@@ -20,7 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
-	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -542,53 +542,8 @@ func recordAsyncAudit(eCtx context.Context, approvalSvc *approvals.Service, entr
 }
 
 // ChannelApprovalAdapter bridges Channel Plugin Protocol v1.0 card_action & plaintext
-// approval commands to microkernel approvals.Service.Decide.
-type ChannelApprovalAdapter struct {
-	Approvals *approvals.Service
-	PublicURL string
-}
-
-func (a *ChannelApprovalAdapter) DecideByShortID(ctx context.Context, shortID, actor, decision, note string) (channels.ApprovalDecisionResult, error) {
-	if a.Approvals == nil {
-		return channels.ApprovalDecisionResult{}, channels.ErrDeciderUnavailable
-	}
-	targetID := strings.TrimSpace(shortID)
-	if _, err := a.Approvals.Get(ctx, targetID); err != nil {
-		cleanPrefix := strings.ToLower(strings.ReplaceAll(targetID, "-", ""))
-		pending, listErr := a.Approvals.List(ctx, approvals.ListFilter{
-			Status: approvals.StatusPending,
-			Limit:  200,
-		})
-		if listErr != nil {
-			return channels.ApprovalDecisionResult{}, listErr
-		}
-		matched := ""
-		for _, item := range pending {
-			compact := strings.ToLower(strings.ReplaceAll(item.ID, "-", ""))
-			if compact == cleanPrefix || strings.HasPrefix(compact, cleanPrefix) {
-				matched = item.ID
-				break
-			}
-		}
-		if matched == "" {
-			return channels.ApprovalDecisionResult{}, approvals.ErrNotFound
-		}
-		targetID = matched
-	}
-
-	updated, err := a.Approvals.Decide(ctx, targetID, actor, decision, note)
-	if err != nil {
-		return channels.ApprovalDecisionResult{}, err
-	}
-	card, _ := a.Approvals.BuildAbstractCard(updated, a.PublicURL)
-	return channels.ApprovalDecisionResult{
-		ApprovalID:   updated.ID,
-		Status:       updated.Status,
-		DecidedBy:    updated.DecidedBy,
-		DecisionNote: updated.DecisionNote,
-		UpdatedCard:  card,
-	}, nil
-}
+// approval commands to microkernel approvals.Service.Decide (implemented in internal/compose).
+type ChannelApprovalAdapter = compose.ChannelApprovalAdapter
 
 // activateHeadlessAgentKernel binds Layer 1/2 Agent Execution Kernel tokens and
 // MCP runtime tools (`fdbase_list_runtimes`) onto the Cordis core scope when

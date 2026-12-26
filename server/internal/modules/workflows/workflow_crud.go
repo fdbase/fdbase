@@ -760,6 +760,9 @@ func (s *Service) ClaimDueSchedules(ctx context.Context, now time.Time, limit in
 // ProcessDueSchedules claims due schedules and triggers each workflow run with a deterministic
 // schedule dedupe key. Returns the count of triggered runs and the first non-fatal trigger error if any.
 func (s *Service) ProcessDueSchedules(ctx context.Context, now time.Time, limit int) (int, error) {
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return 0, pauseErr
+	}
 	claims, err := s.ClaimDueSchedules(ctx, now, limit)
 	if err != nil {
 		return 0, err

@@ -48,11 +48,14 @@ ADDITIONAL CONDITIONS (ENGLISH)
    commercial sale or distribution.
 
 4. Ecosystem SDK & External Extension Exemption
+   The standalone SDKs and in-tree reference extension examples
+   (`server/pkg/extsdk`, `sdk/ts`, `sdk/python`, `plugins/ext-reference`,
+   `plugins/ext-fitout-acme`, and `plugins/packs/fitout-starter-acme`) are
+   licensed under pure Apache License 2.0 without Conditions 1 through 3.
    Independent external plugins, connectors, industry templates, and standalone
-   headless frontends that strictly integrate through the standalone
-   Apache-2.0-licensed SDKs (`server/pkg/extsdk`, `sdk/ts`, `sdk/python`), the
-   OpenAPI 3.1 contract, or the `.fdbpkg` extension specification are NOT
-   restricted by Conditions 1 through 3 of this License and may be licensed
+   headless frontends that strictly integrate through those Apache-2.0-licensed
+   SDKs, the OpenAPI 3.1 contract, or the `.fdbpkg` extension specification are
+   NOT restricted by Conditions 1 through 3 of this License and may be licensed
    freely (open-source or proprietary commercial) by their respective authors.
 
 5. Contributor Terms
@@ -117,10 +120,12 @@ enterprise support), see COMMERCIAL_LICENSE.md or contact: business@fdbase.com
    对外进行商业销售或分发。
 
 4. 生态 SDK 与外部扩展豁免
-   仅通过独立采用纯 Apache License 2.0 协议发布的官方 SDK（`server/pkg/extsdk`、
-   `sdk/ts`、`sdk/python`）、OpenAPI 3.1 接口契约或 `.fdbpkg` 扩展规范开发的独立
-   外部插件、数据源连接器、行业模板与无头独立前端，不受上述第 1 至第 3 条附加商业
-   条款传染或限制，其作者可自由选择开源或闭源商业分发。
+   官方独立 SDK 与仓库内参考扩展样板（`server/pkg/extsdk`、`sdk/ts`、`sdk/python`、
+   `plugins/ext-reference`、`plugins/ext-fitout-acme` 与
+   `plugins/packs/fitout-starter-acme`）均按纯 Apache License 2.0 协议授权，不受第 1 至
+   第 3 条附加商业条款限制。仅通过上述纯 Apache License 2.0 官方 SDK、OpenAPI 3.1 接口
+   契约或 `.fdbpkg` 扩展规范开发的独立外部插件、数据源连接器、行业模板与无头独立前端，
+   亦不受上述第 1 至第 3 条附加商业条款传染或限制，其作者可自由选择开源或闭源商业分发。
 
 5. 贡献者条款
    向本仓库提交任何代码、文档或资产贡献（Contribution），即视为您同意许可方保留在

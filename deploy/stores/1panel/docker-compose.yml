@@ -47,7 +47,7 @@ services:
       - fdbase-internal
 
   fdbase:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -130,7 +130,7 @@ services:
       createdBy: "Apps"
 
   fdbase-agent-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -172,7 +172,7 @@ services:
       createdBy: "Apps"
 
   fdbase-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:

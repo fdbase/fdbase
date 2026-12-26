@@ -19,6 +19,7 @@ func clearConfigEnv(t *testing.T) {
 		"FDBASE_MASTER_KEY",
 		"FDBASE_MASTER_KEY_PREV",
 		"FDBASE_HOST_MEMORY_LIMIT_MB",
+		"FDBASE_CONTROL_PLANE_UID",
 		"FDBASE_AGENT_UID", "FDBASE_AGENT_GID",
 		"FDBASE_GATEWAY_ALLOW_PRIVATE_LAN",
 		"FDBASE_ACP_ALLOWED_BINS",
@@ -58,6 +59,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.HostMemoryLimitMB != 0 {
 		t.Fatalf("expected default HostMemoryLimitMB 0, got %d", cfg.HostMemoryLimitMB)
+	}
+	if cfg.ControlPlaneUID != DefaultControlPlaneUID {
+		t.Fatalf("expected default ControlPlaneUID %d, got %d", DefaultControlPlaneUID, cfg.ControlPlaneUID)
 	}
 	if cfg.AgentUID != DefaultAgentUID || cfg.AgentGID != DefaultAgentGID {
 		t.Fatalf("expected default AgentUID/GID %d/%d, got %d/%d", DefaultAgentUID, DefaultAgentGID, cfg.AgentUID, cfg.AgentGID)
@@ -149,6 +153,9 @@ func TestLoadInvalidIntsFallbackToDefault(t *testing.T) {
 	cfg := Load()
 	if cfg.HostMemoryLimitMB != 0 {
 		t.Fatalf("expected invalid memory limit fallback 0, got %d", cfg.HostMemoryLimitMB)
+	}
+	if cfg.ControlPlaneUID != DefaultControlPlaneUID {
+		t.Fatalf("expected default ControlPlaneUID %d, got %d", DefaultControlPlaneUID, cfg.ControlPlaneUID)
 	}
 	if cfg.AgentUID != DefaultAgentUID || cfg.AgentGID != DefaultAgentGID {
 		t.Fatalf("expected invalid UID/GID fallback %d/%d, got %d/%d", DefaultAgentUID, DefaultAgentGID, cfg.AgentUID, cfg.AgentGID)
@@ -243,7 +250,6 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 		"spaces",
 		"sessions",
 		"runtime/sessions",
-		"runtime/supervisor",
 	}
 	for _, sub := range agentShared0770 {
 		info, err := os.Stat(filepath.Join(root, sub))
@@ -265,8 +271,15 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 	if !foundSupervisorDir {
 		t.Fatalf("expected runtime/supervisor in StandardDataDirs")
 	}
-	if got := StandardDataDirMode("runtime/supervisor"); got != 0o770 {
-		t.Fatalf("StandardDataDirMode(runtime/supervisor) = %04o, want 0770", got)
+	if got := StandardDataDirMode("runtime/supervisor"); got != (os.ModeSticky | 0o750) {
+		t.Fatalf("StandardDataDirMode(runtime/supervisor) = %v, want sticky 01750", got)
+	}
+	supInfo, err := os.Stat(filepath.Join(root, "runtime/supervisor"))
+	if err != nil {
+		t.Fatalf("stat runtime/supervisor: %v", err)
+	}
+	if supInfo.Mode().Perm() != 0o750 || supInfo.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("runtime/supervisor mode = %v (perm=%04o), want sticky 01750", supInfo.Mode(), supInfo.Mode().Perm())
 	}
 }
 
@@ -535,14 +548,17 @@ func TestPluginSupervisorSocketPrecedenceAndFallback(t *testing.T) {
 	if got := cfgFallback.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/agent-supervisor.sock" {
 		t.Fatalf("EffectivePluginSupervisorSocket fallback = %q, want agent socket", got)
 	}
+	if _, err := cfgFallback.ResolvePluginSupervisorSocket(true); err == nil {
+		t.Fatalf("expected ResolvePluginSupervisorSocket(hasAppSchema=true) to reject silent fallback to DB-isolated agent-supervisor")
+	}
 
 	t.Setenv("FDBASE_PLUGIN_SUPERVISOR_SOCKET", "/data/runtime/supervisor/plugin-supervisor.sock")
 	cfgDedicated := Load()
 	if cfgDedicated.PluginSupervisorSocket != "/data/runtime/supervisor/plugin-supervisor.sock" {
 		t.Fatalf("PluginSupervisorSocket = %q, want dedicated plugin socket", cfgDedicated.PluginSupervisorSocket)
 	}
-	if got := cfgDedicated.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/plugin-supervisor.sock" {
-		t.Fatalf("EffectivePluginSupervisorSocket dedicated = %q, want dedicated plugin socket", got)
+	if got, err := cfgDedicated.ResolvePluginSupervisorSocket(true); err != nil || got != "/data/runtime/supervisor/plugin-supervisor.sock" {
+		t.Fatalf("ResolvePluginSupervisorSocket(hasAppSchema=true) dedicated = %q err=%v, want dedicated plugin socket", got, err)
 	}
 }
 

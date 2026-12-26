@@ -31,15 +31,19 @@ func (s *Service) ListUsers(ctx context.Context, orgID string) ([]User, error) {
 
 	users := make([]User, 0)
 	for rows.Next() {
-		var u User
+		var (
+			u       User
+			rawABAC []byte
+		)
 		if err := rows.Scan(
 			&u.ID, &u.OrgID, &u.DepartmentID, &u.Username, &u.Email, &u.DisplayName,
 			&u.Role, &u.Locale, &u.Timezone, &u.Status, &u.AuthVersion,
-			&u.MustChangePassword, &u.HasPassword, &u.Preferences,
+			&u.MustChangePassword, &u.HasPassword, &u.Preferences, &rawABAC,
 			&u.MonthlyBudgetCents, &u.CreatedAt, &u.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("auth: scan user: %w", err)
 		}
+		applyUserABACBytes(&u, rawABAC)
 		users = append(users, u)
 	}
 	return users, rows.Err()
@@ -243,6 +247,11 @@ func (s *Service) UpdateUserRole(ctx context.Context, actor User, targetUserID, 
 		return User{}, fmt.Errorf("auth: commit update role tx: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  targetOrgID,
+		UserID: targetUserID,
+	})
 	if s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
 			UserID:      targetUserID,
@@ -340,6 +349,11 @@ func (s *Service) DisableUser(ctx context.Context, actor User, targetUserID stri
 		return fmt.Errorf("auth: commit disable user tx: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  targetOrgID,
+		UserID: targetUserID,
+	})
 
 	if s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -576,6 +590,11 @@ func (s *Service) UpsertSpaceGrant(ctx context.Context, actor User, in UpsertSpa
 		return SpaceGrant{}, mapPGError("upsert space grant", err)
 	}
 	s.InvalidateSpace(in.SpaceID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:    "space",
+		OrgID:   actor.OrgID,
+		SpaceID: in.SpaceID,
+	})
 	if s.bus != nil {
 		payload, _ := json.Marshal(SpaceGrantsChangedPayload{
 			SpaceID:     in.SpaceID,
@@ -658,6 +677,11 @@ func (s *Service) DeleteSpaceGrant(ctx context.Context, actor User, spaceID, sub
 		return ErrNotFound
 	}
 	s.InvalidateSpace(spaceID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:    "space",
+		OrgID:   actor.OrgID,
+		SpaceID: spaceID,
+	})
 	if s.bus != nil {
 		payload, _ := json.Marshal(SpaceGrantsChangedPayload{
 			SpaceID:     spaceID,

@@ -338,7 +338,8 @@ func TestTestKernel_L3Readiness_BlobStore_JobBackend_ApprovalHooks_Remount_AndSe
 		if err != nil {
 			t.Fatalf("CreateApproval: %v", err)
 		}
-		if _, err := k.Approvals.Decide(ctx, dec.ApprovalID, k.Owner.User.ID, "approved", "ship it"); err != nil {
+		coAdmin := k.CreateUser(t, "l3-coadmin", "l3-coadmin@example.com", "StrongPass!123", "admin")
+		if _, err := k.Approvals.Decide(ctx, dec.ApprovalID, coAdmin.User.ID, "approved", "ship it"); err != nil {
 			t.Fatalf("Approvals.Decide: %v", err)
 		}
 		// ApprovalHooks bridge must deliver OnApprovalDecided to the mounted plugin!

@@ -15,136 +15,71 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CheckBudgetLimit enforces persisted space/user monthly_budget_cents (in exact integer micro-units:
-// cost_micros >= budget_cents * 10000) and alias daily_budget_micros via O(1) PK lookups against
-// llm_budget_rollups batched in a single PG round-trip.
-// Always scopes queries by org_id and fails closed on any database error or missing target entity.
-// Returns *GatewayError with ErrCodeQuotaExceeded (HTTP 402) when a configured budget ceiling is reached.
+// CheckBudgetLimit enforces persisted space/user monthly_budget_cents (cost_micros >= budget_cents * 10000)
+// and alias daily_budget_micros via O(1) PK lookups against llm_budget_rollups batched in one PG round-trip.
 func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, model string, dailyBudgetMicros int64) error {
-	orgID = strings.TrimSpace(orgID)
+	orgID, spID, uID, trimmedModel := strings.TrimSpace(orgID), strings.TrimSpace(spaceID), strings.TrimSpace(userID), strings.TrimSpace(model)
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
-
-	spID := strings.TrimSpace(spaceID)
 	if spID != "" {
 		if _, err := uuid.Parse(spID); err != nil {
 			return fmt.Errorf("%w: invalid space_id", ErrInvalid)
 		}
 	}
-	uID := strings.TrimSpace(userID)
 	if uID != "" {
 		if _, err := uuid.Parse(uID); err != nil {
 			return fmt.Errorf("%w: invalid user_id", ErrInvalid)
 		}
 	}
-	trimmedModel := strings.TrimSpace(model)
 	checkAlias := dailyBudgetMicros > 0 && trimmedModel != ""
-
 	if spID == "" && uID == "" && !checkAlias {
 		return nil
 	}
-
 	nowUTC := time.Now().UTC()
-	monthKey := nowUTC.Format("2006-01")
-	dayKey := nowUTC.Format("2006-01-02")
-
+	monthKey, dayKey := nowUTC.Format("2006-01"), nowUTC.Format("2006-01-02")
 	batch := &pgx.Batch{}
 	if spID != "" {
-		batch.Queue(`
-			SELECT s.monthly_budget_cents,
-			       COALESCE(r.cost_micros, 0)::bigint
-			FROM spaces s
-			LEFT JOIN llm_budget_rollups r
-			  ON r.org_id = s.org_id
-			 AND r.scope_type = 'space_month'
-			 AND r.scope_key = s.id::text
-			 AND r.period_key = $3
-			WHERE s.id = $1 AND s.org_id = $2
-		`, spID, orgID, monthKey)
+		batch.Queue(`SELECT s.monthly_budget_cents, COALESCE(r.cost_micros, 0)::bigint FROM spaces s LEFT JOIN llm_budget_rollups r ON r.org_id = s.org_id AND r.scope_type = 'space_month' AND r.scope_key = s.id::text AND r.period_key = $3 WHERE s.id = $1 AND s.org_id = $2`, spID, orgID, monthKey)
 	}
 	if uID != "" {
-		batch.Queue(`
-			SELECT u.monthly_budget_cents,
-			       COALESCE(r.cost_micros, 0)::bigint
-			FROM users u
-			LEFT JOIN llm_budget_rollups r
-			  ON r.org_id = u.org_id
-			 AND r.scope_type = 'user_month'
-			 AND r.scope_key = u.id::text
-			 AND r.period_key = $3
-			WHERE u.id = $1 AND u.org_id = $2
-		`, uID, orgID, monthKey)
+		batch.Queue(`SELECT u.monthly_budget_cents, COALESCE(r.cost_micros, 0)::bigint FROM users u LEFT JOIN llm_budget_rollups r ON r.org_id = u.org_id AND r.scope_type = 'user_month' AND r.scope_key = u.id::text AND r.period_key = $3 WHERE u.id = $1 AND u.org_id = $2`, uID, orgID, monthKey)
 	}
 	if checkAlias {
-		batch.Queue(`
-			SELECT COALESCE(cost_micros, 0)::bigint
-			FROM llm_budget_rollups
-			WHERE org_id = $1
-			  AND scope_type = 'alias_day'
-			  AND scope_key = $2
-			  AND period_key = $3
-		`, orgID, trimmedModel, dayKey)
+		batch.Queue(`SELECT COALESCE(cost_micros, 0)::bigint FROM llm_budget_rollups WHERE org_id = $1 AND scope_type = 'alias_day' AND scope_key = $2 AND period_key = $3`, orgID, trimmedModel, dayKey)
 	}
-
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
 
-	// 1. Space monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
+	scanMonthly := func(scope, msg string) error {
+		var budgetCents *int64
+		var spentMicros int64
+		if err := br.QueryRow().Scan(&budgetCents, &spentMicros); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s not found in organization", ErrNotFound, scope)
+			}
+			return fmt.Errorf("gateway: query %s monthly budget: %w", scope, err)
+		}
+		if budgetCents != nil && *budgetCents > 0 {
+			if budgetMicros := *budgetCents * 10_000; spentMicros >= budgetMicros {
+				return NewGatewayError(ErrCodeQuotaExceeded, msg).WithParams(map[string]any{
+					"scope": scope, "spent_micros": spentMicros, "budget_micros": budgetMicros,
+					"spent_cents": spentMicros / 10_000, "budget_cents": *budgetCents,
+				})
+			}
+		}
+		return nil
+	}
 	if spID != "" {
-		var (
-			budgetCents *int64
-			spentMicros int64
-		)
-		if err := br.QueryRow().Scan(&budgetCents, &spentMicros); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("%w: space not found in organization", ErrNotFound)
-			}
-			return fmt.Errorf("gateway: query space monthly budget: %w", err)
-		}
-		if budgetCents != nil && *budgetCents > 0 {
-			budgetMicros := *budgetCents * 10_000
-			if spentMicros >= budgetMicros {
-				return NewGatewayError(ErrCodeQuotaExceeded, "space monthly LLM budget exceeded").
-					WithParams(map[string]any{
-						"scope":         "space",
-						"spent_micros":  spentMicros,
-						"budget_micros": budgetMicros,
-						"spent_cents":   spentMicros / 10_000,
-						"budget_cents":  *budgetCents,
-					})
-			}
+		if err := scanMonthly("space", "space monthly LLM budget exceeded"); err != nil {
+			return err
 		}
 	}
-
-	// 2. User monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
 	if uID != "" {
-		var (
-			budgetCents *int64
-			spentMicros int64
-		)
-		if err := br.QueryRow().Scan(&budgetCents, &spentMicros); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("%w: user not found in organization", ErrNotFound)
-			}
-			return fmt.Errorf("gateway: query user monthly budget: %w", err)
-		}
-		if budgetCents != nil && *budgetCents > 0 {
-			budgetMicros := *budgetCents * 10_000
-			if spentMicros >= budgetMicros {
-				return NewGatewayError(ErrCodeQuotaExceeded, "user monthly LLM budget exceeded").
-					WithParams(map[string]any{
-						"scope":         "user",
-						"spent_micros":  spentMicros,
-						"budget_micros": budgetMicros,
-						"spent_cents":   spentMicros / 10_000,
-						"budget_cents":  *budgetCents,
-					})
-			}
+		if err := scanMonthly("user", "user monthly LLM budget exceeded"); err != nil {
+			return err
 		}
 	}
-
-	// 3. Alias daily budget (in integer micro-units)
 	if checkAlias {
 		var spentMicros int64
 		if err := br.QueryRow().Scan(&spentMicros); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -445,49 +380,28 @@ func (s *Store) UsageSummary(ctx context.Context, orgID string, days int) (Usage
 
 	// Totals
 	if err := s.pool.QueryRow(ctx, baseCTE+`
-		SELECT
-			COUNT(*)::bigint,
-			COALESCE(SUM(prompt_tokens), 0)::bigint,
-			COALESCE(SUM(completion_tokens), 0)::bigint,
-			COALESCE(SUM(cached_tokens), 0)::bigint,
-			COALESCE(SUM(reasoning_tokens), 0)::bigint,
-			COALESCE(SUM(prompt_tokens + completion_tokens), 0)::bigint,
-			COALESCE(SUM(cost_micros), 0)::bigint,
-			COALESCE(SUM(estimated_cost_cents), 0)::bigint,
-			COALESCE(SUM(cache_saved_cents), 0)::bigint
+		SELECT COUNT(*)::bigint, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint,
+		       COALESCE(SUM(cached_tokens), 0)::bigint, COALESCE(SUM(reasoning_tokens), 0)::bigint,
+		       COALESCE(SUM(prompt_tokens + completion_tokens), 0)::bigint, COALESCE(SUM(cost_micros), 0)::bigint,
+		       COALESCE(SUM(estimated_cost_cents), 0)::bigint, COALESCE(SUM(cache_saved_cents), 0)::bigint
 		FROM scoped
 	`, orgID, days).Scan(
-		&report.TotalRequests,
-		&report.TotalPromptTokens,
-		&report.TotalCompletionTokens,
-		&report.TotalCachedTokens,
-		&report.TotalReasoningTokens,
-		&report.TotalTokens,
-		&report.TotalCostMicros,
-		&report.TotalCostCents,
-		&report.CacheSavedCents,
+		&report.TotalRequests, &report.TotalPromptTokens, &report.TotalCompletionTokens,
+		&report.TotalCachedTokens, &report.TotalReasoningTokens, &report.TotalTokens,
+		&report.TotalCostMicros, &report.TotalCostCents, &report.CacheSavedCents,
 	); err != nil {
 		return UsageSummaryReport{}, fmt.Errorf("gateway: usage summary totals: %w", err)
 	}
 
 	// By space
 	spaceRows, err := s.pool.Query(ctx, baseCTE+`
-		SELECT
-			COALESCE(space_id::text, '') AS space_id,
-			COUNT(*)::bigint,
-			COALESCE(SUM(prompt_tokens), 0)::bigint,
-			COALESCE(SUM(completion_tokens), 0)::bigint,
-			COALESCE(SUM(cached_tokens), 0)::bigint,
-			COALESCE(SUM(reasoning_tokens), 0)::bigint,
-			COALESCE(SUM(cache_write_5m_tokens), 0)::bigint,
-			COALESCE(SUM(cache_write_1h_tokens), 0)::bigint,
-			COALESCE(SUM(prompt_tokens + completion_tokens), 0)::bigint,
-			COALESCE(SUM(cost_micros), 0)::bigint,
-			COALESCE(SUM(estimated_cost_cents), 0)::bigint,
-			COALESCE(SUM(cache_saved_cents), 0)::bigint
-		FROM scoped
-		GROUP BY COALESCE(space_id::text, '')
-		ORDER BY SUM(estimated_cost_cents) DESC, space_id ASC
+		SELECT COALESCE(space_id::text, '') AS space_id, COUNT(*)::bigint,
+		       COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint,
+		       COALESCE(SUM(cached_tokens), 0)::bigint, COALESCE(SUM(reasoning_tokens), 0)::bigint,
+		       COALESCE(SUM(cache_write_5m_tokens), 0)::bigint, COALESCE(SUM(cache_write_1h_tokens), 0)::bigint,
+		       COALESCE(SUM(prompt_tokens + completion_tokens), 0)::bigint, COALESCE(SUM(cost_micros), 0)::bigint,
+		       COALESCE(SUM(estimated_cost_cents), 0)::bigint, COALESCE(SUM(cache_saved_cents), 0)::bigint
+		FROM scoped GROUP BY COALESCE(space_id::text, '') ORDER BY SUM(estimated_cost_cents) DESC, space_id ASC
 	`, orgID, days)
 	if err != nil {
 		return UsageSummaryReport{}, fmt.Errorf("gateway: usage summary by space: %w", err)

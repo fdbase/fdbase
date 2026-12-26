@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,12 @@ const (
 	defaultMaxWaveConcurrency = 8
 	maxAllowedWaveConcurrency = 32
 )
+
+// ErrOutboundPaused is returned when outbound workflow actions or scheduled triggers are fenced after restore.
+var ErrOutboundPaused = errors.New("workflows: outbound paused by restore fence")
+
+// OutboundPauseChecker reports whether outbound workflow side-effects are paused by a restore safety fence.
+type OutboundPauseChecker func(ctx context.Context) (paused bool, reason string)
 
 // StepContext provides read-only execution metadata for an ActionExecutor step invocation.
 type StepContext struct {
@@ -151,9 +159,41 @@ type Service struct {
 	maxWaveConcurrency atomic.Int32
 	getWorkflowHook    func(ctx context.Context, id string) (Workflow, error)
 
-	chunkMu       sync.RWMutex
-	chunkIndex    contracts.ChunkIndexStore
-	chunkIndexSet bool
+	chunkMu              sync.RWMutex
+	chunkIndex           contracts.ChunkIndexStore
+	chunkIndexSet        bool
+	outboundPauseChecker OutboundPauseChecker
+}
+
+// SetOutboundPauseChecker installs (or clears when nil) a post-restore outbound safety fence checker.
+func (s *Service) SetOutboundPauseChecker(fn OutboundPauseChecker) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.outboundPauseChecker = fn
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) checkOutboundPaused(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	fn := s.outboundPauseChecker
+	s.chunkMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	if paused, reason := fn(ctx); paused {
+		reason = strings.TrimSpace(reason)
+		slog.Warn("workflow outbound action blocked by restore fence", "reason", reason)
+		if reason != "" {
+			return fmt.Errorf("%w: %s", ErrOutboundPaused, reason)
+		}
+		return ErrOutboundPaused
+	}
+	return nil
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for kb_search steps.
@@ -286,6 +326,9 @@ func (s *Service) Digest() *DigestBuffer {
 func (s *Service) FlushDigests(ctx context.Context, onlyExpired bool) ([]DigestCard, error) {
 	if s == nil || s.digest == nil {
 		return []DigestCard{}, nil
+	}
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return nil, pauseErr
 	}
 	var cards []DigestCard
 	if onlyExpired {

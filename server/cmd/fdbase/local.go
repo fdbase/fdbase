@@ -100,7 +100,7 @@ services:
         max-file: "3"
 
   fdbase:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -179,7 +179,7 @@ services:
         max-file: "3"
 
   fdbase-agent-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -232,7 +232,7 @@ services:
   # ` + "`" + `/run/fdbase-plugin` + "`" + ` and ` + "`" + `/data/runtime/plugins` + "`" + ` volumes (zero UDS overlap).
   # ----------------------------------------------------------------------------
   fdbase-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -551,7 +551,7 @@ func normalizeLocalVersion(raw string) string {
 		v = v[:idx]
 	}
 	if v == "" {
-		return "0.3.0"
+		return "0.10.0"
 	}
 	return v
 }

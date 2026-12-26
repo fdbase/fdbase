@@ -4,80 +4,47 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
 	defaultUsageFlushInterval = 100 * time.Millisecond
+	maxGroupCommitCoalesce    = 2 * time.Millisecond
 	defaultUsageFlushBatch    = 64
 	defaultUsageQueueCap      = 2048
 	usageFlushWriteTimeout    = 5 * time.Second
 
-	upsertBudgetRollupsSQL = `
-		INSERT INTO llm_budget_rollups (
-			org_id, scope_type, scope_key, period_key,
-			request_count, prompt_tokens, completion_tokens, cached_tokens,
-			cost_micros, cost_cents, updated_at
-		)
-		SELECT
-			$1::uuid, t.scope_type, t.scope_key, t.period_key,
-			1, $5, $6, $7, $8, $9, now()
-		FROM UNNEST($2::text[], $3::text[], $4::text[]) AS t(scope_type, scope_key, period_key)
-		ORDER BY t.scope_type, t.scope_key, t.period_key
-		ON CONFLICT (org_id, scope_type, scope_key, period_key) DO UPDATE SET
-			request_count     = llm_budget_rollups.request_count + EXCLUDED.request_count,
-			prompt_tokens     = llm_budget_rollups.prompt_tokens + EXCLUDED.prompt_tokens,
-			completion_tokens = llm_budget_rollups.completion_tokens + EXCLUDED.completion_tokens,
-			cached_tokens     = llm_budget_rollups.cached_tokens + EXCLUDED.cached_tokens,
-			cost_micros       = llm_budget_rollups.cost_micros + EXCLUDED.cost_micros,
-			cost_cents        = llm_budget_rollups.cost_cents + EXCLUDED.cost_cents,
-			updated_at        = now()
-	`
-
 	insertUsageLogsBatchSQL = `
 		INSERT INTO llm_usage_logs (
-			created_at, org_id, user_id, space_id, conversation_id, run_id,
-			provider_id, model, source,
-			prompt_tokens, completion_tokens, cached_tokens,
-			reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents,
-			is_estimated, latency_ms
+			created_at, org_id, user_id, space_id, conversation_id, run_id, provider_id, model, source,
+			prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents, is_estimated, latency_ms
 		)
 		SELECT
 			t.created_at, t.org_id, NULLIF(t.user_id, '')::uuid, NULLIF(t.space_id, '')::uuid,
-			NULLIF(t.conversation_id, '')::uuid, NULLIF(t.run_id, '')::uuid,
-			NULLIF(t.provider_id, '')::uuid, t.model, t.source,
-			t.prompt_tokens, t.completion_tokens, t.cached_tokens,
-			t.reasoning_tokens, t.cache_write_5m_tokens, t.cache_write_1h_tokens,
-			t.original_currency, t.fx_rate_snapshot, t.cost_micros, t.estimated_cost_cents,
-			t.is_estimated, t.latency_ms
+			NULLIF(t.conversation_id, '')::uuid, NULLIF(t.run_id, '')::uuid, NULLIF(t.provider_id, '')::uuid, t.model, t.source,
+			t.prompt_tokens, t.completion_tokens, t.cached_tokens, t.reasoning_tokens, t.cache_write_5m_tokens, t.cache_write_1h_tokens,
+			t.original_currency, t.fx_rate_snapshot, t.cost_micros, t.estimated_cost_cents, t.is_estimated, t.latency_ms
 		FROM UNNEST(
-			$1::timestamptz[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[],
-			$7::text[], $8::text[], $9::text[],
-			$10::int[], $11::int[], $12::int[],
-			$13::bigint[], $14::bigint[], $15::bigint[],
-			$16::text[], $17::numeric[], $18::bigint[], $19::bigint[],
-			$20::boolean[], $21::int[]
+			$1::timestamptz[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+			$10::int[], $11::int[], $12::int[], $13::bigint[], $14::bigint[], $15::bigint[],
+			$16::text[], $17::numeric[], $18::bigint[], $19::bigint[], $20::boolean[], $21::int[]
 		) AS t(
-			created_at, org_id, user_id, space_id, conversation_id, run_id,
-			provider_id, model, source,
-			prompt_tokens, completion_tokens, cached_tokens,
-			reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents,
-			is_estimated, latency_ms
-		)
-	`
+			created_at, org_id, user_id, space_id, conversation_id, run_id, provider_id, model, source,
+			prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents, is_estimated, latency_ms
+		)`
 )
 
-// UsageFlusherConfig configures the batched async llm_usage_logs detail flusher.
-// Budget rollups (llm_budget_rollups) are ALWAYS updated synchronously regardless of flusher mode.
+// UsageFlusherConfig configures the atomic group-commit flusher for llm_budget_rollups + llm_usage_logs.
 type UsageFlusherConfig struct {
 	FlushInterval time.Duration
 	MaxBatchSize  int
@@ -86,56 +53,28 @@ type UsageFlusherConfig struct {
 }
 
 type preparedUsageRow struct {
-	createdAt          time.Time
-	orgID              string
-	userID             string
-	spaceID            string
-	conversationID     string
-	runID              string
-	providerID         string
-	model              string
-	source             string
-	promptTokens       int
-	completionTokens   int
-	cachedTokens       int
-	reasoningTokens    int64
-	cacheWrite5mTokens int64
-	cacheWrite1hTokens int64
-	origCurrency       string
-	fxRate             float64
-	costMicros         int64
-	costCents          int64
-	isEstimated        bool
-	latencyMS          int
+	createdAt, orgID, userID, spaceID, conversationID, runID, providerID, model, source, origCurrency string
+	ts                                                                                                time.Time
+	promptTokens, completionTokens, cachedTokens, latencyMS                                           int
+	reasoningTokens, cacheWrite5mTokens, cacheWrite1hTokens, costMicros, preReservedMicros, costCents int64
+	fxRate                                                                                            float64
+	isEstimated                                                                                       bool
 }
 
 func (r preparedUsageRow) rollupArgs() (scopeTypes, scopeKeys, periodKeys []string) {
-	ts := r.createdAt.UTC()
-	monthKey := ts.Format("2006-01")
-	dayKey := ts.Format("2006-01-02")
-
-	scopeTypes = make([]string, 0, 4)
-	scopeKeys = make([]string, 0, 4)
-	periodKeys = make([]string, 0, 4)
-
-	scopeTypes = append(scopeTypes, "org_total")
-	scopeKeys = append(scopeKeys, r.orgID)
-	periodKeys = append(periodKeys, "all")
-
+	ts := r.ts.UTC()
+	monthKey, dayKey := ts.Format("2006-01"), ts.Format("2006-01-02")
+	scopeTypes = []string{"org_total"}
+	scopeKeys = []string{r.orgID}
+	periodKeys = []string{"all"}
 	if r.spaceID != "" {
-		scopeTypes = append(scopeTypes, "space_month")
-		scopeKeys = append(scopeKeys, r.spaceID)
-		periodKeys = append(periodKeys, monthKey)
+		scopeTypes, scopeKeys, periodKeys = append(scopeTypes, "space_month"), append(scopeKeys, r.spaceID), append(periodKeys, monthKey)
 	}
 	if r.userID != "" {
-		scopeTypes = append(scopeTypes, "user_month")
-		scopeKeys = append(scopeKeys, r.userID)
-		periodKeys = append(periodKeys, monthKey)
+		scopeTypes, scopeKeys, periodKeys = append(scopeTypes, "user_month"), append(scopeKeys, r.userID), append(periodKeys, monthKey)
 	}
 	if r.model != "" {
-		scopeTypes = append(scopeTypes, "alias_day")
-		scopeKeys = append(scopeKeys, r.model)
-		periodKeys = append(periodKeys, dayKey)
+		scopeTypes, scopeKeys, periodKeys = append(scopeTypes, "alias_day"), append(scopeKeys, r.model), append(periodKeys, dayKey)
 	}
 	return scopeTypes, scopeKeys, periodKeys
 }
@@ -156,243 +95,206 @@ func (s *Store) prepareUsageRow(ctx context.Context, rec UsageRecord) (preparedU
 	if _, err := uuid.Parse(orgID); err != nil {
 		return preparedUsageRow{}, fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
-
 	origCurrency := normalizeLedgerCurrency(rec.OriginalCurrency)
 	baseCurrency := strings.ToUpper(strings.TrimSpace(rec.BaseCurrency))
 	if baseCurrency == "" {
 		baseCurrency = s.orgBaseCurrency(ctx, orgID)
 	}
-
 	fxRate := rec.FXRate
 	if fxRate <= 0 {
 		fxRate = DefaultFXRate(origCurrency, baseCurrency)
 	}
-
 	source := strings.TrimSpace(rec.Source)
 	if source == "" {
 		source = "gateway"
 	}
-
-	promptTokens := max(0, rec.PromptTokens)
-	completionTokens := max(0, rec.CompletionTokens)
-	cachedTokens := max(0, rec.CachedTokens)
-	reasoningTokens := max(0, rec.ReasoningTokens)
-	cacheWrite5mTokens := max(0, rec.CacheWrite5mTokens)
-	cacheWrite1hTokens := max(0, rec.CacheWrite1hTokens)
-
+	promptTokens, completionTokens, cachedTokens := max(0, rec.PromptTokens), max(0, rec.CompletionTokens), max(0, rec.CachedTokens)
+	reasoningTokens, cacheWrite5mTokens, cacheWrite1hTokens := max(0, rec.ReasoningTokens), max(0, rec.CacheWrite5mTokens), max(0, rec.CacheWrite1hTokens)
 	isAnthropicFormula := strings.EqualFold(strings.TrimSpace(rec.Protocol), ProtocolAnthropic) ||
 		rec.PromptExcludesCache || cacheWrite5mTokens > 0 || cacheWrite1hTokens > 0
 	if !isAnthropicFormula && cachedTokens > promptTokens && promptTokens > 0 {
 		cachedTokens = promptTokens
 	}
-
 	costMicros, costCents := CalculateCostMicros(rec, fxRate)
-
 	createdAt := rec.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	} else {
 		createdAt = createdAt.UTC()
 	}
-
 	return preparedUsageRow{
-		createdAt:          createdAt,
-		orgID:              orgID,
-		userID:             validUUIDOrEmpty(rec.UserID),
-		spaceID:            validUUIDOrEmpty(rec.SpaceID),
-		conversationID:     validUUIDOrEmpty(rec.ConversationID),
-		runID:              validUUIDOrEmpty(rec.RunID),
-		providerID:         validUUIDOrEmpty(rec.ProviderID),
-		model:              rec.Model,
-		source:             source,
-		promptTokens:       promptTokens,
-		completionTokens:   completionTokens,
-		cachedTokens:       cachedTokens,
-		reasoningTokens:    int64(reasoningTokens),
-		cacheWrite5mTokens: int64(cacheWrite5mTokens),
-		cacheWrite1hTokens: int64(cacheWrite1hTokens),
-		origCurrency:       origCurrency,
-		fxRate:             fxRate,
-		costMicros:         costMicros,
-		costCents:          costCents,
-		isEstimated:        rec.IsEstimated,
-		latencyMS:          max(0, rec.LatencyMS),
+		ts: createdAt, orgID: orgID, userID: validUUIDOrEmpty(rec.UserID), spaceID: validUUIDOrEmpty(rec.SpaceID),
+		conversationID: validUUIDOrEmpty(rec.ConversationID), runID: validUUIDOrEmpty(rec.RunID),
+		providerID: validUUIDOrEmpty(rec.ProviderID), model: rec.Model, source: source, origCurrency: origCurrency,
+		promptTokens: promptTokens, completionTokens: completionTokens, cachedTokens: cachedTokens,
+		reasoningTokens: int64(reasoningTokens), cacheWrite5mTokens: int64(cacheWrite5mTokens), cacheWrite1hTokens: int64(cacheWrite1hTokens),
+		fxRate: fxRate, costMicros: costMicros, preReservedMicros: max(int64(0), rec.PreReservedMicros), costCents: costCents,
+		isEstimated: rec.IsEstimated, latencyMS: max(0, rec.LatencyMS),
 	}, nil
 }
 
-func upsertBudgetRollupsSync(ctx context.Context, pool *pgxpool.Pool, row preparedUsageRow) error {
-	scopeTypes, scopeKeys, periodKeys := row.rollupArgs()
-	_, err := pool.Exec(ctx, upsertBudgetRollupsSQL,
-		row.orgID, scopeTypes, scopeKeys, periodKeys,
-		int64(row.promptTokens), int64(row.completionTokens), int64(row.cachedTokens),
-		row.costMicros, row.costCents,
-	)
+type batchExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+type rollupAggKey struct{ orgID, scopeType, scopeKey, periodKey string }
+type rollupAggDelta struct{ reqCount, promptTokens, completionTokens, cachedTokens, costMicrosDelta, costCents int64 }
+
+func upsertBudgetRollupsBatchExec(ctx context.Context, ex batchExecer, rows []preparedUsageRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	agg := make(map[rollupAggKey]rollupAggDelta, len(rows)*4)
+	for _, r := range rows {
+		stList, skList, pkList := r.rollupArgs()
+		deltaMicros := r.costMicros - r.preReservedMicros
+		for i := range stList {
+			k := rollupAggKey{r.orgID, stList[i], skList[i], pkList[i]}
+			cur := agg[k]
+			cur.reqCount++
+			cur.promptTokens += int64(r.promptTokens)
+			cur.completionTokens += int64(r.completionTokens)
+			cur.cachedTokens += int64(r.cachedTokens)
+			cur.costMicrosDelta += deltaMicros
+			cur.costCents += r.costCents
+			agg[k] = cur
+		}
+	}
+	keys := make([]rollupAggKey, 0, len(agg))
+	for k := range agg {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].orgID != keys[j].orgID {
+			return keys[i].orgID < keys[j].orgID
+		}
+		if keys[i].scopeType != keys[j].scopeType {
+			return keys[i].scopeType < keys[j].scopeType
+		}
+		if keys[i].scopeKey != keys[j].scopeKey {
+			return keys[i].scopeKey < keys[j].scopeKey
+		}
+		return keys[i].periodKey < keys[j].periodKey
+	})
+	n := len(keys)
+	orgIDs, scopeTypes, scopeKeys, periodKeys := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	reqCounts, prompts, completions, cached, microDeltas, cents := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)
+	for i, k := range keys {
+		d := agg[k]
+		orgIDs[i], scopeTypes[i], scopeKeys[i], periodKeys[i] = k.orgID, k.scopeType, k.scopeKey, k.periodKey
+		reqCounts[i], prompts[i], completions[i], cached[i], microDeltas[i], cents[i] = d.reqCount, d.promptTokens, d.completionTokens, d.cachedTokens, d.costMicrosDelta, d.costCents
+	}
+	_, err := ex.Exec(ctx, `
+		WITH incoming AS (
+			SELECT t.org_id, t.scope_type, t.scope_key, t.period_key,
+			       t.req_count, t.prompt_tokens, t.completion_tokens, t.cached_tokens, t.cost_micros_delta, t.cost_cents
+			FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[])
+			  AS t(org_id, scope_type, scope_key, period_key, req_count, prompt_tokens, completion_tokens, cached_tokens, cost_micros_delta, cost_cents)
+		),
+		updated AS (
+			UPDATE llm_budget_rollups AS r
+			SET request_count = r.request_count + inc.req_count, prompt_tokens = r.prompt_tokens + inc.prompt_tokens,
+			    completion_tokens = r.completion_tokens + inc.completion_tokens, cached_tokens = r.cached_tokens + inc.cached_tokens,
+			    cost_micros = GREATEST(0, r.cost_micros + inc.cost_micros_delta), cost_cents = r.cost_cents + inc.cost_cents, updated_at = now()
+			FROM incoming inc
+			WHERE r.org_id = inc.org_id AND r.scope_type = inc.scope_type AND r.scope_key = inc.scope_key AND r.period_key = inc.period_key
+			RETURNING r.org_id, r.scope_type, r.scope_key, r.period_key
+		)
+		INSERT INTO llm_budget_rollups (
+			org_id, scope_type, scope_key, period_key, request_count, prompt_tokens, completion_tokens, cached_tokens, cost_micros, cost_cents, updated_at
+		)
+		SELECT inc.org_id, inc.scope_type, inc.scope_key, inc.period_key,
+		       inc.req_count, inc.prompt_tokens, inc.completion_tokens, inc.cached_tokens, GREATEST(0, inc.cost_micros_delta), inc.cost_cents, now()
+		FROM incoming inc
+		LEFT JOIN updated u ON u.org_id = inc.org_id AND u.scope_type = inc.scope_type AND u.scope_key = inc.scope_key AND u.period_key = inc.period_key
+		WHERE u.org_id IS NULL
+		ORDER BY inc.org_id, inc.scope_type, inc.scope_key, inc.period_key
+		ON CONFLICT (org_id, scope_type, scope_key, period_key) DO UPDATE SET
+			request_count = llm_budget_rollups.request_count + EXCLUDED.request_count, prompt_tokens = llm_budget_rollups.prompt_tokens + EXCLUDED.prompt_tokens,
+			completion_tokens = llm_budget_rollups.completion_tokens + EXCLUDED.completion_tokens, cached_tokens = llm_budget_rollups.cached_tokens + EXCLUDED.cached_tokens,
+			cost_micros = GREATEST(0, llm_budget_rollups.cost_micros + EXCLUDED.cost_micros), cost_cents = llm_budget_rollups.cost_cents + EXCLUDED.cost_cents, updated_at = now()
+	`, orgIDs, scopeTypes, scopeKeys, periodKeys, reqCounts, prompts, completions, cached, microDeltas, cents)
 	if err != nil {
 		return fmt.Errorf("gateway: upsert llm_budget_rollups: %w", err)
 	}
 	return nil
 }
 
-func insertUsageLogsBatch(ctx context.Context, pool *pgxpool.Pool, rows []preparedUsageRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	if len(rows) == 1 {
-		r := rows[0]
-		_, err := pool.Exec(ctx, `
-			INSERT INTO llm_usage_logs (
-				created_at, org_id, user_id, space_id, conversation_id, run_id,
-				provider_id, model, source,
-				prompt_tokens, completion_tokens, cached_tokens,
-				reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-				original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents,
-				is_estimated, latency_ms
-			) VALUES (
-				$1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid, NULLIF($6, '')::uuid,
-				NULLIF($7, '')::uuid, $8, $9,
-				$10, $11, $12,
-				$13, $14, $15,
-				$16, $17, $18, $19,
-				$20, $21
-			)
-		`,
-			r.createdAt, r.orgID, r.userID, r.spaceID, r.conversationID, r.runID,
-			r.providerID, r.model, r.source,
-			r.promptTokens, r.completionTokens, r.cachedTokens,
-			r.reasoningTokens, r.cacheWrite5mTokens, r.cacheWrite1hTokens,
-			r.origCurrency, r.fxRate, r.costMicros, r.costCents,
-			r.isEstimated, r.latencyMS,
-		)
-		if err != nil {
-			return fmt.Errorf("gateway: record llm usage: %w", err)
-		}
-		return nil
-	}
-
+func insertUsageLogsBatchExec(ctx context.Context, ex batchExecer, rows []preparedUsageRow) error {
 	n := len(rows)
-	createdAts := make([]time.Time, n)
-	orgIDs := make([]string, n)
-	userIDs := make([]string, n)
-	spaceIDs := make([]string, n)
-	convIDs := make([]string, n)
-	runIDs := make([]string, n)
-	provIDs := make([]string, n)
-	models := make([]string, n)
-	sources := make([]string, n)
-	prompts := make([]int32, n)
-	completions := make([]int32, n)
-	cached := make([]int32, n)
-	reasonings := make([]int64, n)
-	w5ms := make([]int64, n)
-	w1hs := make([]int64, n)
-	currencies := make([]string, n)
-	fxRates := make([]float64, n)
-	micros := make([]int64, n)
-	cents := make([]int64, n)
-	estimated := make([]bool, n)
-	latencies := make([]int32, n)
-
-	for i, r := range rows {
-		createdAts[i] = r.createdAt
-		orgIDs[i] = r.orgID
-		userIDs[i] = r.userID
-		spaceIDs[i] = r.spaceID
-		convIDs[i] = r.conversationID
-		runIDs[i] = r.runID
-		provIDs[i] = r.providerID
-		models[i] = r.model
-		sources[i] = r.source
-		prompts[i] = int32(r.promptTokens)
-		completions[i] = int32(r.completionTokens)
-		cached[i] = int32(r.cachedTokens)
-		reasonings[i] = r.reasoningTokens
-		w5ms[i] = r.cacheWrite5mTokens
-		w1hs[i] = r.cacheWrite1hTokens
-		currencies[i] = r.origCurrency
-		fxRates[i] = r.fxRate
-		micros[i] = r.costMicros
-		cents[i] = r.costCents
-		estimated[i] = r.isEstimated
-		latencies[i] = int32(r.latencyMS)
+	if n == 0 {
+		return nil
 	}
-
-	_, err := pool.Exec(ctx, insertUsageLogsBatchSQL,
-		createdAts, orgIDs, userIDs, spaceIDs, convIDs, runIDs,
-		provIDs, models, sources,
-		prompts, completions, cached,
-		reasonings, w5ms, w1hs,
-		currencies, fxRates, micros, cents,
-		estimated, latencies,
-	)
-	if err != nil {
+	createdAts := make([]time.Time, n)
+	orgIDs, userIDs, spaceIDs, convIDs, runIDs, provIDs, models, sources, currencies := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	prompts, completions, cached, latencies := make([]int32, n), make([]int32, n), make([]int32, n), make([]int32, n)
+	reasonings, w5ms, w1hs, micros, cents := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)
+	fxRates := make([]float64, n)
+	estimated := make([]bool, n)
+	for i, r := range rows {
+		createdAts[i], orgIDs[i], userIDs[i], spaceIDs[i] = r.ts, r.orgID, r.userID, r.spaceID
+		convIDs[i], runIDs[i], provIDs[i], models[i], sources[i] = r.conversationID, r.runID, r.providerID, r.model, r.source
+		prompts[i], completions[i], cached[i], latencies[i] = int32(r.promptTokens), int32(r.completionTokens), int32(r.cachedTokens), int32(r.latencyMS)
+		reasonings[i], w5ms[i], w1hs[i], micros[i], cents[i] = r.reasoningTokens, r.cacheWrite5mTokens, r.cacheWrite1hTokens, r.costMicros, r.costCents
+		currencies[i], fxRates[i], estimated[i] = r.origCurrency, r.fxRate, r.isEstimated
+	}
+	if _, err := ex.Exec(ctx, insertUsageLogsBatchSQL,
+		createdAts, orgIDs, userIDs, spaceIDs, convIDs, runIDs, provIDs, models, sources,
+		prompts, completions, cached, reasonings, w5ms, w1hs, currencies, fxRates, micros, cents, estimated, latencies,
+	); err != nil {
 		return fmt.Errorf("gateway: batch insert llm_usage_logs (%d rows): %w", n, err)
 	}
 	return nil
 }
 
-func recordUsageSyncBatch(ctx context.Context, pool *pgxpool.Pool, row preparedUsageRow) error {
-	scopeTypes, scopeKeys, periodKeys := row.rollupArgs()
-	batch := &pgx.Batch{}
-	batch.Queue(upsertBudgetRollupsSQL,
-		row.orgID, scopeTypes, scopeKeys, periodKeys,
-		int64(row.promptTokens), int64(row.completionTokens), int64(row.cachedTokens),
-		row.costMicros, row.costCents,
-	)
-	batch.Queue(`
-		INSERT INTO llm_usage_logs (
-			created_at, org_id, user_id, space_id, conversation_id, run_id,
-			provider_id, model, source,
-			prompt_tokens, completion_tokens, cached_tokens,
-			reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents,
-			is_estimated, latency_ms
-		) VALUES (
-			$1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid, NULLIF($6, '')::uuid,
-			NULLIF($7, '')::uuid, $8, $9,
-			$10, $11, $12,
-			$13, $14, $15,
-			$16, $17, $18, $19,
-			$20, $21
-		)
-	`,
-		row.createdAt, row.orgID, row.userID, row.spaceID, row.conversationID, row.runID,
-		row.providerID, row.model, row.source,
-		row.promptTokens, row.completionTokens, row.cachedTokens,
-		row.reasoningTokens, row.cacheWrite5mTokens, row.cacheWrite1hTokens,
-		row.origCurrency, row.fxRate, row.costMicros, row.costCents,
-		row.isEstimated, row.latencyMS,
-	)
-
-	br := pool.SendBatch(ctx, batch)
-	defer br.Close()
-
-	if _, err := br.Exec(); err != nil {
-		return fmt.Errorf("gateway: upsert llm_budget_rollups: %w", err)
+// recordUsageBatchAtomicTx persists BOTH llm_budget_rollups and llm_usage_logs inside a single PG transaction.
+func recordUsageBatchAtomicTx(ctx context.Context, pool *pgxpool.Pool, rows []preparedUsageRow) error {
+	if len(rows) == 0 {
+		return nil
 	}
-	if _, err := br.Exec(); err != nil {
-		return fmt.Errorf("gateway: record llm usage: %w", err)
+	if pool == nil {
+		return fmt.Errorf("gateway: database pool unavailable")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("gateway: begin usage batch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := upsertBudgetRollupsBatchExec(ctx, tx, rows); err != nil {
+		return err
+	}
+	if err := insertUsageLogsBatchExec(ctx, tx, rows); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("gateway: commit usage batch tx: %w", err)
 	}
 	return nil
 }
 
-type usageFlushBarrier struct {
+func recordUsageSyncBatch(ctx context.Context, pool *pgxpool.Pool, row preparedUsageRow) error {
+	return recordUsageBatchAtomicTx(ctx, pool, []preparedUsageRow{row})
+}
+
+type usageFlushWorkItem struct {
+	row  preparedUsageRow
 	done chan error
 }
 
+type usageFlushBarrier struct{ done chan error }
+
 type usageLogFlusher struct {
-	pool          *pgxpool.Pool
-	interval      time.Duration
-	maxBatch      int
-	logger        *slog.Logger
-	queue         chan preparedUsageRow
-	flushCh       chan usageFlushBarrier
-	stopCh        chan struct{}
-	closed        atomic.Bool
-	fallbackCount atomic.Int64
-	flushedBatches atomic.Int64
-	flushedRows   atomic.Int64
-	mu            sync.RWMutex
-	wg            sync.WaitGroup
+	pool                                         *pgxpool.Pool
+	interval, coalesceWindow                     time.Duration
+	maxBatch                                     int
+	logger                                       *slog.Logger
+	queue                                        chan usageFlushWorkItem
+	flushCh                                      chan usageFlushBarrier
+	stopCh                                       chan struct{}
+	closed                                       atomic.Bool
+	fallbackCount, flushedBatches, flushedRows   atomic.Int64
+	mu                                           sync.RWMutex
+	wg                                           sync.WaitGroup
 }
 
 func newUsageLogFlusher(pool *pgxpool.Pool, cfg UsageFlusherConfig) *usageLogFlusher {
@@ -400,6 +302,7 @@ func newUsageLogFlusher(pool *pgxpool.Pool, cfg UsageFlusherConfig) *usageLogFlu
 	if interval <= 0 {
 		interval = defaultUsageFlushInterval
 	}
+	coalesce := min(interval, maxGroupCommitCoalesce)
 	maxBatch := cfg.MaxBatchSize
 	if maxBatch <= 0 {
 		maxBatch = defaultUsageFlushBatch
@@ -413,34 +316,41 @@ func newUsageLogFlusher(pool *pgxpool.Pool, cfg UsageFlusherConfig) *usageLogFlu
 		logger = slog.Default()
 	}
 	f := &usageLogFlusher{
-		pool:     pool,
-		interval: interval,
-		maxBatch: maxBatch,
-		logger:   logger,
-		queue:    make(chan preparedUsageRow, qCap),
-		flushCh:  make(chan usageFlushBarrier, 16),
-		stopCh:   make(chan struct{}),
+		pool: pool, interval: interval, coalesceWindow: coalesce, maxBatch: maxBatch, logger: logger,
+		queue: make(chan usageFlushWorkItem, qCap), flushCh: make(chan usageFlushBarrier, 16), stopCh: make(chan struct{}),
 	}
 	f.wg.Add(1)
 	go f.run()
 	return f
 }
 
-func (f *usageLogFlusher) enqueue(row preparedUsageRow) bool {
+func (f *usageLogFlusher) submit(row preparedUsageRow) (<-chan error, bool) {
 	if f == nil || f.closed.Load() {
-		return false
+		return nil, false
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	if f.closed.Load() {
-		return false
+		return nil, false
 	}
+	done := make(chan error, 1)
 	select {
-	case f.queue <- row:
-		return true
+	case f.queue <- usageFlushWorkItem{row: row, done: done}:
+		return done, true
 	default:
 		f.fallbackCount.Add(1)
-		return false
+		return nil, false
+	}
+}
+
+func (f *usageLogFlusher) waitStopped(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { f.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -448,27 +358,14 @@ func (f *usageLogFlusher) flush(ctx context.Context) error {
 	if f == nil {
 		return nil
 	}
-	waitStopped := func() error {
-		done := make(chan struct{})
-		go func() {
-			f.wg.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	if f.closed.Load() {
-		return waitStopped()
+		return f.waitStopped(ctx)
 	}
 	barrier := usageFlushBarrier{done: make(chan error, 1)}
 	select {
 	case f.flushCh <- barrier:
 	case <-f.stopCh:
-		return waitStopped()
+		return f.waitStopped(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -476,7 +373,7 @@ func (f *usageLogFlusher) flush(ctx context.Context) error {
 	case err := <-barrier.done:
 		return err
 	case <-f.stopCh:
-		return waitStopped()
+		return f.waitStopped(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -493,49 +390,71 @@ func (f *usageLogFlusher) close(ctx context.Context) error {
 	}
 	close(f.stopCh)
 	f.mu.Unlock()
-
-	done := make(chan struct{})
-	go func() {
-		f.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return f.waitStopped(ctx)
 }
 
 func (f *usageLogFlusher) run() {
 	defer f.wg.Done()
-	ticker := time.NewTicker(f.interval)
-	defer ticker.Stop()
+	var coalesceTimer *time.Timer
+	var coalesceC <-chan time.Time
+	stopTimer := func() {
+		if coalesceTimer != nil {
+			if !coalesceTimer.Stop() {
+				select {
+				case <-coalesceTimer.C:
+				default:
+				}
+			}
+			coalesceC = nil
+		}
+	}
+	armTimer := func() {
+		if coalesceC != nil {
+			return
+		}
+		if coalesceTimer == nil {
+			coalesceTimer = time.NewTimer(f.coalesceWindow)
+		} else {
+			coalesceTimer.Reset(f.coalesceWindow)
+		}
+		coalesceC = coalesceTimer.C
+	}
+	defer stopTimer()
 
-	buf := make([]preparedUsageRow, 0, f.maxBatch)
+	buf := make([]usageFlushWorkItem, 0, f.maxBatch)
+	rowsScratch := make([]preparedUsageRow, 0, f.maxBatch)
 	flushBuf := func() error {
+		stopTimer()
 		if len(buf) == 0 {
 			return nil
 		}
+		rowsScratch = rowsScratch[:0]
+		for _, it := range buf {
+			rowsScratch = append(rowsScratch, it.row)
+		}
 		writeCtx, cancel := context.WithTimeout(context.Background(), usageFlushWriteTimeout)
-		err := insertUsageLogsBatch(writeCtx, f.pool, buf)
+		err := recordUsageBatchAtomicTx(writeCtx, f.pool, rowsScratch)
 		cancel()
 		if err != nil {
-			f.logger.Error("gateway usage flusher batch insert failed", "rows", len(buf), "error", err)
+			f.logger.Error("gateway usage group-commit tx failed", "rows", len(buf), "error", err)
 		} else {
 			f.flushedBatches.Add(1)
 			f.flushedRows.Add(int64(len(buf)))
 		}
+		for _, it := range buf {
+			if it.done != nil {
+				it.done <- err
+			}
+		}
 		buf = buf[:0]
 		return err
 	}
-
 	drainQueue := func() error {
 		var lastErr error
 		for {
 			select {
-			case row := <-f.queue:
-				buf = append(buf, row)
+			case item := <-f.queue:
+				buf = append(buf, item)
 				if len(buf) >= f.maxBatch {
 					if err := flushBuf(); err != nil {
 						lastErr = err
@@ -549,15 +468,26 @@ func (f *usageLogFlusher) run() {
 			}
 		}
 	}
-
 	for {
 		select {
-		case row := <-f.queue:
-			buf = append(buf, row)
+		case item := <-f.queue:
+			buf = append(buf, item)
+			for len(buf) < f.maxBatch {
+				select {
+				case next := <-f.queue:
+					buf = append(buf, next)
+				default:
+					goto ready
+				}
+			}
+		ready:
 			if len(buf) >= f.maxBatch {
 				_ = flushBuf()
+			} else {
+				armTimer()
 			}
-		case <-ticker.C:
+		case <-coalesceC:
+			coalesceC = nil
 			_ = flushBuf()
 		case barrier := <-f.flushCh:
 			barrier.done <- drainQueue()
@@ -568,8 +498,7 @@ func (f *usageLogFlusher) run() {
 	}
 }
 
-// EnableUsageFlusher starts the bounded 100ms UNNEST detail flusher for RecordUsageAsync.
-// Safe to call once on daemon startup; calling repeatedly replaces any prior flusher cleanly.
+// EnableUsageFlusher starts the bounded atomic group-commit flusher for RecordUsageAsync.
 func (s *Store) EnableUsageFlusher(cfg UsageFlusherConfig) {
 	if s == nil || s.pool == nil {
 		return
@@ -585,7 +514,7 @@ func (s *Store) EnableUsageFlusher(cfg UsageFlusherConfig) {
 	}
 }
 
-// FlushUsage waits for any queued llm_usage_logs detail rows to be flushed to PG17.
+// FlushUsage waits for any queued usage group-commit items to be flushed to PG17.
 func (s *Store) FlushUsage(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -599,7 +528,7 @@ func (s *Store) FlushUsage(ctx context.Context) error {
 	return fl.flush(ctx)
 }
 
-// CloseUsageFlusher gracefully drains all queued detail rows to PG17 and stops the flusher.
+// CloseUsageFlusher gracefully drains all queued usage items to PG17 and stops the flusher.
 func (s *Store) CloseUsageFlusher(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -614,9 +543,8 @@ func (s *Store) CloseUsageFlusher(ctx context.Context) error {
 	return fl.close(ctx)
 }
 
-// RecordUsageAsync updates llm_budget_rollups synchronously (~0.2ms PK upsert, preserving
-// strict multi-replica fail-closed budget enforcement) and enqueues the llm_usage_logs detail
-// row to the batched UNNEST flusher, falling back synchronously if the flusher is inactive or full.
+// RecordUsageAsync commits BOTH llm_budget_rollups and llm_usage_logs atomically inside a
+// single group-commit PostgreSQL transaction, falling back synchronously under backpressure.
 func (s *Store) RecordUsageAsync(ctx context.Context, rec UsageRecord) error {
 	row, err := s.prepareUsageRow(ctx, rec)
 	if err != nil {
@@ -626,15 +554,15 @@ func (s *Store) RecordUsageAsync(ctx context.Context, rec UsageRecord) error {
 	fl := s.flusher
 	s.policyMu.RUnlock()
 	if fl == nil {
-		return recordUsageSyncBatch(ctx, s.pool, row)
+		return recordUsageBatchAtomicTx(ctx, s.pool, []preparedUsageRow{row})
 	}
-	// Always commit budget rollup synchronously before queuing detail row.
-	if err := upsertBudgetRollupsSync(ctx, s.pool, row); err != nil {
-		return err
+	if doneCh, ok := fl.submit(row); ok {
+		select {
+		case commitErr := <-doneCh:
+			return commitErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	if fl.enqueue(row) {
-		return nil
-	}
-	// Backpressure / closed fallback: persist detail row synchronously so no row is ever lost.
-	return insertUsageLogsBatch(ctx, s.pool, []preparedUsageRow{row})
+	return recordUsageBatchAtomicTx(ctx, s.pool, []preparedUsageRow{row})
 }

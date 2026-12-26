@@ -14,6 +14,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/bootstrap"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -44,6 +46,8 @@ func runAdminCLI(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return runAdminSchemaStatus(ctx, stdout, stderr)
 	case "preflight":
 		return runAdminPreflight(ctx, stdout, stderr)
+	case "reconcile-app-schemas":
+		return runAdminReconcileAppSchemasWithConfig(ctx, config.Load(), stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown admin subcommand: %s\n", args[0])
 		printAdminUsage(stderr)
@@ -60,6 +64,7 @@ Usage:
   fdbased admin auth enable-password-login
   fdbased admin schema-status
   fdbased admin preflight
+  fdbased admin reconcile-app-schemas
 
 Notes:
   - Connects directly to FDBASE_DATABASE_DIRECT_URL (or FDBASE_DATABASE_URL).
@@ -180,6 +185,7 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 		ForceChange:   !*noForceChange,
 		Unlock:        *unlock,
 		GeneratedPass: generated,
+		ClusterSecret: resolveAdminClusterSecret(cfg),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -192,6 +198,7 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 		"username":             res.Username,
 		"must_change_password": res.MustChangePassword,
 		"revoked_sessions":     res.RevokedSessions,
+		"revoked_tokens":       res.RevokedTokens,
 		"notified_channel":     res.Channel,
 	}
 	if generated {
@@ -225,7 +232,7 @@ func runAdminSessionRevokeAll(ctx context.Context, args []string, stdout, stderr
 	}
 	defer pool.Close()
 
-	revoked, notified, ch, err := auth.AdminRevokeAllSessionsPG(ctx, pool, cfg.ClusterChannel, targetUsername, *all)
+	revoked, notified, ch, err := auth.AdminRevokeAllSessionsPG(ctx, pool, cfg.ClusterChannel, targetUsername, *all, resolveAdminClusterSecret(cfg))
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -255,5 +262,44 @@ func runAdminEnablePasswordLogin(ctx context.Context, stdout, stderr io.Writer) 
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, `{"ok":true,"password_login_enabled":true}`)
+	return 0
+}
+
+func resolveAdminClusterSecret(cfg config.Config) string {
+	if s := strings.TrimSpace(cfg.ClusterSecret); s != "" {
+		return s
+	}
+	v, err := platformcrypto.NewVault(platformcrypto.VaultConfig{
+		MasterKey:     cfg.MasterKey,
+		MasterKeyPrev: cfg.MasterKeyPrev,
+		DataDir:       cfg.DataDir,
+	})
+	if err != nil {
+		return ""
+	}
+	derived, err := v.DeriveKey("fdbase-cluster-ha-hmac", 32)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", derived)
+}
+
+func runAdminReconcileAppSchemasWithConfig(ctx context.Context, cfg config.Config, stdout, stderr io.Writer) int {
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), true)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	rep, err := coreops.ReconcileAppSchemasPG(opCtx, pool)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: reconcile-app-schemas: %v\n", err)
+		return 1
+	}
+	b, _ := json.MarshalIndent(rep, "", "  ")
+	_, _ = fmt.Fprintln(stdout, string(b))
 	return 0
 }
