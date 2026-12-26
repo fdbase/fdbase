@@ -501,12 +501,14 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 			if topK > 20 {
 				topK = 20
 			}
+			principals := resolveWorkflowKBSearchPrincipals(kCtx, sc)
 			hits, err := deps.KBSearch.Search(kCtx, kb.SearchInput{
-				AllowedSpaceIDs: []string{sc.SpaceID},
-				Query:           query,
-				TopK:            topK,
-				SourceProviders: cfg.SourceProviders,
-				SourceKinds:     cfg.SourceKinds,
+				AllowedSpaceIDs:   []string{sc.SpaceID},
+				AllowedPrincipals: principals,
+				Query:             query,
+				TopK:              topK,
+				SourceProviders:   cfg.SourceProviders,
+				SourceKinds:       cfg.SourceKinds,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("workflows kb_search: %w", err)
@@ -517,11 +519,13 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 			for _, h := range hits {
 				formattedHits = append(formattedHits, map[string]any{
 					"id":              h.ChunkID,
+					"space_id":        h.SpaceID,
 					"source_provider": h.SourceProvider,
 					"source_kind":     h.SourceKind,
 					"source_uri":      h.SourceURI,
 					"heading_path":    h.HeadingPath,
 					"snippet":         h.Snippet,
+					"anchor_meta":     h.AnchorMeta,
 					"score":           h.Score,
 				})
 				summaryLines = append(summaryLines, fmt.Sprintf("[%s] %s", h.SourceURI, h.Snippet))
@@ -764,4 +768,27 @@ func newHardenedWebhookClient(allowPrivate bool) *http.Client {
 			return err
 		},
 	}
+}
+
+// resolveWorkflowKBSearchPrincipals computes a non-nil principal slice for workflow kb_search steps.
+// Returning a non-nil slice guarantees kb.SearchService.Search always activates principal-based ACL
+// filtering (and fails closed when empty), preventing nil-slice ACL bypasses.
+func resolveWorkflowKBSearchPrincipals(ctx context.Context, sc workflows.StepContext) []string {
+	if caller, ok := kb.CallerFromContext(ctx); ok {
+		if sc.OrgID != "" && caller.OrgID != "" && !strings.EqualFold(caller.OrgID, strings.TrimSpace(sc.OrgID)) {
+			return []string{}
+		}
+		if caller.UserID != "" {
+			principals := kb.BuildCallerPrincipals(sc.SpaceID, caller.UserID, caller.DepartmentID)
+			if principals == nil {
+				return []string{}
+			}
+			return principals
+		}
+	}
+	principals := kb.BuildPublicChannelPrincipals(sc.SpaceID)
+	if principals == nil {
+		return []string{}
+	}
+	return principals
 }

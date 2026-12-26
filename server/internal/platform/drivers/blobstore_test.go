@@ -352,3 +352,109 @@ func TestS3BlobStore_AutoBucket_Multipart_Range_AndPresign(t *testing.T) {
 		t.Fatalf("unexpected presigned PUT URL: %q err=%v", putURL, err)
 	}
 }
+
+func TestS3BlobStore_ListBlobs_PaginatedPrefixStripAndDelete(t *testing.T) {
+	ctx := context.Background()
+	const (
+		bucket      = "fdbase-list-test"
+		storePrefix = "env-prod/"
+	)
+	k1 := CASBlobKey("org-1", strings.Repeat("a", 64))
+	k2 := CASBlobKey("org-1", strings.Repeat("b", 64))
+	mod1 := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	mod2 := time.Date(2026, 12, 25, 9, 30, 0, 0, time.UTC)
+
+	var (
+		listCalls   int
+		deletedPath string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			listCalls++
+			if gotPrefix := r.URL.Query().Get("prefix"); gotPrefix != storePrefix+"blobs/" {
+				t.Errorf("unexpected S3 prefix: got %q, want %q", gotPrefix, storePrefix+"blobs/")
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			if r.URL.Query().Get("continuation-token") == "" {
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>%s</Name>
+  <Prefix>%sblobs/</Prefix>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok-2</NextContinuationToken>
+  <Contents>
+    <Key>%sblobs/</Key>
+    <LastModified>%s</LastModified>
+    <ETag>"dir-marker"</ETag>
+    <Size>0</Size>
+  </Contents>
+  <Contents>
+    <Key>%s%s</Key>
+    <LastModified>%s</LastModified>
+    <ETag>"etag-1"</ETag>
+    <Size>128</Size>
+  </Contents>
+</ListBucketResult>`, bucket, storePrefix, storePrefix, mod1.Format(time.RFC3339), storePrefix, k1, mod1.Format(time.RFC3339))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>%s</Name>
+  <Prefix>%sblobs/</Prefix>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>%s%s</Key>
+    <LastModified>%s</LastModified>
+    <ETag>"etag-2"</ETag>
+    <Size>256</Size>
+  </Contents>
+</ListBucketResult>`, bucket, storePrefix, storePrefix, k2, mod2.Format(time.RFC3339))
+			return
+		}
+		if r.Method == http.MethodDelete {
+			deletedPath = strings.TrimPrefix(r.URL.Path, "/"+bucket+"/")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	store, err := NewS3BlobStore(S3BlobStoreConfig{
+		Endpoint:        srv.URL,
+		Bucket:          bucket,
+		Prefix:          "env-prod",
+		AccessKeyID:     "ak",
+		SecretAccessKey: "sk",
+		UsePathStyle:    true,
+		AllowLoopback:   true,
+		HTTPClient:      srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewS3BlobStore: %v", err)
+	}
+
+	items, err := store.ListBlobs(ctx, "blobs/")
+	if err != nil {
+		t.Fatalf("ListBlobs: %v", err)
+	}
+	if listCalls != 2 {
+		t.Fatalf("expected 2 paginated ListObjectsV2 calls, got %d", listCalls)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 non-directory items, got %+v", items)
+	}
+	if items[0].Key != k1 || items[0].SizeBytes != 128 || items[0].ETag != "etag-1" || !items[0].ModTime.Equal(mod1) {
+		t.Fatalf("unexpected item[0]: %+v", items[0])
+	}
+	if items[1].Key != k2 || items[1].SizeBytes != 256 || items[1].ETag != "etag-2" || !items[1].ModTime.Equal(mod2) {
+		t.Fatalf("unexpected item[1]: %+v", items[1])
+	}
+
+	if err := store.Delete(ctx, items[0].Key); err != nil {
+		t.Fatalf("Delete listed key: %v", err)
+	}
+	if deletedPath != storePrefix+k1 {
+		t.Fatalf("unexpected deleted S3 key: got %q, want %q", deletedPath, storePrefix+k1)
+	}
+}

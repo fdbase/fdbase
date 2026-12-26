@@ -85,6 +85,7 @@ var pre010TableLockBaseline = map[string]bool{
 	"storage/migrations/0013_agent_runs_core.sql":                                 true,
 	"storage/migrations/0014_instance_plugin_states.sql":                          true,
 	"storage/migrations/0015_l1_sharded_audit_and_budget_rollups.sql":             true,
+	"storage/migrations/0018_fitout_day2_ledger.sql":                              true,
 }
 
 // LintMigrationSQL validates a PostgreSQL migration SQL file against FDBase's

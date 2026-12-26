@@ -1244,6 +1244,71 @@ func (s *S3BlobStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// ListBlobs enumerates all objects under prefix via paginated S3 ListObjectsV2,
+// stripping any configured store prefix so returned BlobInfo.Key values are clean
+// store-relative keys suitable for Stat/Get/Delete and orphan Mark-and-Sweep GC.
+func (s *S3BlobStore) ListBlobs(ctx context.Context, prefix string) ([]BlobInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil || s.client == nil {
+		return nil, ErrStorageClosed
+	}
+	cleanPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
+	fullPrefix := s.prefix + cleanPrefix
+
+	items := make([]BlobInfo, 0)
+	var token *string
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		input := &s3.ListObjectsV2Input{
+			Bucket:            aws.String(s.bucket),
+			ContinuationToken: token,
+		}
+		if fullPrefix != "" {
+			input.Prefix = aws.String(fullPrefix)
+		}
+		out, err := s.client.ListObjectsV2(ctx, input)
+		if err != nil {
+			return nil, fmt.Errorf("blobstore: s3 list %q: %w", fullPrefix, err)
+		}
+		for _, obj := range out.Contents {
+			rawKey := aws.ToString(obj.Key)
+			if s.prefix != "" {
+				if !strings.HasPrefix(rawKey, s.prefix) {
+					continue
+				}
+				rawKey = strings.TrimPrefix(rawKey, s.prefix)
+			}
+			relKey := strings.TrimPrefix(rawKey, "/")
+			if relKey == "" || strings.HasSuffix(relKey, "/") {
+				continue
+			}
+			var mod time.Time
+			if obj.LastModified != nil {
+				mod = obj.LastModified.UTC()
+			}
+			items = append(items, BlobInfo{
+				Key:       relKey,
+				SizeBytes: aws.ToInt64(obj.Size),
+				ETag:      trimBlobETag(aws.ToString(obj.ETag)),
+				ModTime:   mod,
+			})
+		}
+		if !aws.ToBool(out.IsTruncated) {
+			break
+		}
+		next := strings.TrimSpace(aws.ToString(out.NextContinuationToken))
+		if next == "" {
+			break
+		}
+		token = aws.String(next)
+	}
+	return items, nil
+}
+
 func (s *S3BlobStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err

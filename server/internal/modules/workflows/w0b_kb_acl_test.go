@@ -2,9 +2,12 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
@@ -166,5 +169,162 @@ func TestFilterWorkflowKBSearchHits_VFSRequiresACLFilterAndExternalFailClosed(t 
 	})
 	if _, err := svcErrFilter.filterWorkflowKBSearchHits(ctx, spaceID, spacePrincipal, hits, 10); err == nil {
 		t.Fatalf("expected ACL filter error to propagate fail-closed")
+	}
+}
+
+func TestExecuteKBSearchStep_ExecutorPath_FailClosedACL(t *testing.T) {
+	ctx := context.Background()
+	const (
+		orgID          = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+		otherOrgID     = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+		spaceID        = "11111111-1111-1111-1111-111111111111"
+		spacePrincipal = "space:" + spaceID
+	)
+
+	rawExecutorHits := []map[string]any{
+		{
+			"id":              "vfs-public",
+			"space_id":        spaceID,
+			"source_provider": "vfs",
+			"source_kind":     "file",
+			"source_uri":      "fdb://sp/kb/doc/pub",
+			"snippet":         "public handbook",
+			"anchor_meta":     map[string]any{"rel_path": "public/readme.md"},
+			"score":           0.95,
+		},
+		{
+			"id":              "vfs-restricted",
+			"space_id":        spaceID,
+			"source_provider": "vfs",
+			"source_kind":     "file",
+			"source_uri":      "fdb://sp/kb/doc/secret",
+			"snippet":         "confidential salaries",
+			"anchor_meta":     map[string]any{"rel_path": "hr/salaries.md"},
+			"score":           0.94,
+		},
+		{
+			"id":              "ext-missing-acl",
+			"space_id":        spaceID,
+			"source_provider": "feishu",
+			"source_kind":     "doc",
+			"source_uri":      "fdb://sp/feishu/doc/no-acl",
+			"snippet":         "feishu doc without allowed_principals",
+			"anchor_meta":     map[string]any{"title": "no-acl"},
+			"score":           0.93,
+		},
+		{
+			"id":              "ext-empty-acl",
+			"space_id":        spaceID,
+			"source_provider": "notion",
+			"source_kind":     "doc",
+			"source_uri":      "fdb://sp/notion/doc/empty-acl",
+			"snippet":         "notion doc with empty allowed_principals",
+			"anchor_meta":     map[string]any{"allowed_principals": []any{}},
+			"score":           0.92,
+		},
+		{
+			"id":              "ext-allowed",
+			"space_id":        spaceID,
+			"source_provider": "notion",
+			"source_kind":     "doc",
+			"source_uri":      "fdb://sp/notion/doc/ok",
+			"snippet":         "notion doc explicitly allowed for space",
+			"anchor_meta":     map[string]any{"allowed_principals": []any{spacePrincipal}},
+			"score":           0.91,
+		},
+	}
+
+	exec := ActionExecutorFuncs{
+		KBSearchFunc: func(_ context.Context, _ StepContext, _ json.RawMessage) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{
+				"query":   "handbook",
+				"count":   len(rawExecutorHits),
+				"hits":    rawExecutorHits,
+				"summary": "unfiltered summary",
+				"mode":    "kernel",
+			})
+		},
+	}
+
+	sc := StepContext{OrgID: orgID, SpaceID: spaceID}
+	stepCfg := json.RawMessage(`{"query":"handbook","top_k":10}`)
+
+	decodeHitIDs := func(t *testing.T, raw json.RawMessage) ([]string, string) {
+		t.Helper()
+		var out struct {
+			Count   int    `json:"count"`
+			Summary string `json:"summary"`
+			Hits    []struct {
+				ID string `json:"id"`
+			} `json:"hits"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("unmarshal executeKBSearchStep output: %v", err)
+		}
+		if out.Count != len(out.Hits) {
+			t.Fatalf("count mismatch: count=%d len(hits)=%d", out.Count, len(out.Hits))
+		}
+		ids := make([]string, 0, len(out.Hits))
+		for _, h := range out.Hits {
+			ids = append(ids, h.ID)
+		}
+		return ids, out.Summary
+	}
+
+	// 1. Without SetKBHitACLFilter: KBSearchExecutor path MUST NOT short-circuit; VFS hits and
+	// external hits with missing/empty allowed_principals are all dropped fail-closed.
+	svcNoFilter := NewService(nil, exec, nil)
+	rawNoFilter, err := svcNoFilter.executeKBSearchStep(ctx, sc, stepCfg)
+	if err != nil {
+		t.Fatalf("executeKBSearchStep without filter: %v", err)
+	}
+	idsNoFilter, summaryNoFilter := decodeHitIDs(t, rawNoFilter)
+	if len(idsNoFilter) != 1 || idsNoFilter[0] != "ext-allowed" {
+		t.Fatalf("expected only [ext-allowed] without ACL filter, got %v", idsNoFilter)
+	}
+	if strings.Contains(summaryNoFilter, "confidential salaries") {
+		t.Fatalf("restricted content leaked into summary: %q", summaryNoFilter)
+	}
+
+	// 2. With SetKBHitACLFilter: restricted VFS doc and external docs with missing/empty
+	// allowed_principals are dropped; authorized VFS + authorized external pass cleanly.
+	svcWithFilter := NewService(nil, exec, nil)
+	svcWithFilter.SetKBHitACLFilter(func(_ context.Context, gotSpace string, principals []string, in []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error) {
+		if gotSpace != spaceID || len(principals) == 0 || principals[0] != spacePrincipal {
+			t.Fatalf("unexpected filter args: space=%q principals=%v", gotSpace, principals)
+		}
+		out := make([]contracts.ChunkSearchHit, 0, len(in))
+		for _, h := range in {
+			if h.ID == "vfs-restricted" {
+				continue
+			}
+			out = append(out, h)
+		}
+		return out, nil
+	})
+	rawWithFilter, err := svcWithFilter.executeKBSearchStep(ctx, sc, stepCfg)
+	if err != nil {
+		t.Fatalf("executeKBSearchStep with filter: %v", err)
+	}
+	idsWithFilter, summaryWithFilter := decodeHitIDs(t, rawWithFilter)
+	if len(idsWithFilter) != 2 || idsWithFilter[0] != "vfs-public" || idsWithFilter[1] != "ext-allowed" {
+		t.Fatalf("expected [vfs-public, ext-allowed], got %v", idsWithFilter)
+	}
+	if strings.Contains(summaryWithFilter, "confidential salaries") || strings.Contains(summaryWithFilter, "feishu doc") {
+		t.Fatalf("blocked hit leaked into summary: %q", summaryWithFilter)
+	}
+
+	// 3. Cross-org caller in context fails closed with 0 hits.
+	crossOrgCtx := coreauth.WithPrincipal(ctx, coreauth.Principal{
+		Org:  coreauth.Organization{ID: otherOrgID},
+		User: coreauth.User{ID: "user-cross"},
+	})
+	rawCrossOrg, err := svcWithFilter.executeKBSearchStep(crossOrgCtx, sc, stepCfg)
+	if err != nil {
+		t.Fatalf("executeKBSearchStep cross-org: %v", err)
+	}
+	idsCrossOrg, _ := decodeHitIDs(t, rawCrossOrg)
+	if len(idsCrossOrg) != 0 {
+		t.Fatalf("expected 0 hits for cross-org caller, got %v", idsCrossOrg)
 	}
 }

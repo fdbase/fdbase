@@ -30,6 +30,8 @@ type BlobObjectLister interface {
 	ListBlobs(ctx context.Context, prefix string) ([]drivers.BlobInfo, error)
 }
 
+var _ BlobObjectLister = (*drivers.S3BlobStore)(nil)
+
 // ExternalBlobRefChecker allows sibling modules (e.g. mod-kb-connectors) to report active
 // blob_key references in their own isolated tables without cross-module SQL penetration.
 type ExternalBlobRefChecker func(ctx context.Context, keys []string) (map[string]struct{}, error)
@@ -93,19 +95,24 @@ func (s *VFSService) SweepOrphanBlobs(ctx context.Context, gracePeriod time.Dura
 	if err != nil {
 		return BlobGCReport{}, fmt.Errorf("kb: list blobs for GC: %w", err)
 	}
-	return s.sweepBlobCandidates(ctx, candidates, gracePeriod)
+	return s.sweepBlobCandidates(ctx, candidates, gracePeriod, s.blobStore.Delete)
 }
 
 // SweepOrphanLocalCASBlobs walks an os.Root-backed LocalCASBlobStore directory (`blobRootDir/blobs/...`)
-// and performs the same fail-closed 24h-grace PostgreSQL Mark-and-Sweep orphan GC via s.blobStore.Delete.
+// and performs the same fail-closed 24h-grace PostgreSQL Mark-and-Sweep orphan GC.
+// Works both when s.blobStore is a LocalCASBlobStore AND in default local mode where s.blobStore == nil
+// (opening an os.Root-confined LocalCASBlobStore over blobRootDir on demand for safe deletion).
 func (s *VFSService) SweepOrphanLocalCASBlobs(ctx context.Context, blobRootDir string, gracePeriod time.Duration) (BlobGCReport, error) {
-	if s == nil || s.blobStore == nil {
+	if s == nil {
 		return BlobGCReport{}, nil
 	}
 	if s.pool == nil {
 		return BlobGCReport{}, fmt.Errorf("kb: database pool is required for fail-closed orphan blob GC")
 	}
 	rootDir := strings.TrimSpace(blobRootDir)
+	if rootDir == "" && strings.TrimSpace(s.dataDir) != "" {
+		rootDir = filepath.Join(strings.TrimSpace(s.dataDir), "blobs")
+	}
 	if rootDir == "" {
 		return BlobGCReport{}, nil
 	}
@@ -156,16 +163,37 @@ func (s *VFSService) SweepOrphanLocalCASBlobs(ctx context.Context, blobRootDir s
 	if walkErr != nil {
 		return BlobGCReport{}, fmt.Errorf("kb: walk local CAS blobs: %w", walkErr)
 	}
-	return s.sweepBlobCandidates(ctx, candidates, gracePeriod)
+	if len(candidates) == 0 {
+		return BlobGCReport{}, nil
+	}
+
+	var deleteFn func(context.Context, string) error
+	if s.blobStore != nil {
+		deleteFn = s.blobStore.Delete
+	} else {
+		localStore, err := drivers.NewLocalCASBlobStore(rootDir)
+		if err != nil {
+			return BlobGCReport{}, fmt.Errorf("kb: open local CAS blob store for GC: %w", err)
+		}
+		defer localStore.Close()
+		deleteFn = localStore.Delete
+	}
+	return s.sweepBlobCandidates(ctx, candidates, gracePeriod, deleteFn)
 }
 
-func (s *VFSService) sweepBlobCandidates(ctx context.Context, candidates []drivers.BlobInfo, gracePeriod time.Duration) (BlobGCReport, error) {
+func (s *VFSService) sweepBlobCandidates(ctx context.Context, candidates []drivers.BlobInfo, gracePeriod time.Duration, deleteFn func(context.Context, string) error) (BlobGCReport, error) {
 	var report BlobGCReport
 	if len(candidates) == 0 {
 		return report, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return report, err
+	}
+	if deleteFn == nil {
+		if s.blobStore == nil {
+			return report, fmt.Errorf("kb: blob deleter is required for orphan blob GC")
+		}
+		deleteFn = s.blobStore.Delete
 	}
 	if gracePeriod <= 0 {
 		gracePeriod = DefaultBlobOrphanGracePeriod
@@ -238,7 +266,7 @@ func (s *VFSService) sweepBlobCandidates(ctx context.Context, candidates []drive
 				report.RetainedReferenced++
 				continue
 			}
-			if delErr := s.blobStore.Delete(ctx, obj.Key); delErr != nil {
+			if delErr := deleteFn(ctx, obj.Key); delErr != nil {
 				return report, fmt.Errorf("kb: delete orphan blob %s: %w", obj.Key, delErr)
 			}
 			if s.assetCache != nil {
