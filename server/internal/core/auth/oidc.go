@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -107,8 +106,9 @@ type OIDCStartResult struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 }
 
-// OIDCStartOptions configures optional Desktop PKCE / loopback parameters for StartLoginWithOptions.
+// OIDCStartOptions configures optional Desktop PKCE / loopback and tenant scoping parameters for StartLoginWithOptions.
 type OIDCStartOptions struct {
+	OrgID         string // Optional organization UUID to scope provider lookup in multi-org deployments
 	Client        string // "" (web) | "desktop"
 	CodeChallenge string // Desktop PKCE S256 challenge
 	LoopbackPort  int    // Optional 127.0.0.1 loopback callback port (1024..65535)
@@ -202,6 +202,7 @@ type oidcProviderRow struct {
 }
 
 type oidcAuthState struct {
+	OrgID                string    `json:"org_id,omitempty"`
 	Slug                 string    `json:"slug"`
 	Nonce                string    `json:"nonce"`
 	CodeVerifier         string    `json:"code_verifier"`
@@ -508,7 +509,7 @@ func (s *OIDCService) ListProviders(ctx context.Context, orgID string, onlyEnabl
 
 // GetProvider fetches a sanitized OIDCProvider by slug.
 func (s *OIDCService) GetProvider(ctx context.Context, slug string) (OIDCProvider, error) {
-	row, err := s.loadProviderRow(ctx, slug)
+	row, err := s.loadProviderRow(ctx, "", slug)
 	if err != nil {
 		return OIDCProvider{}, err
 	}
@@ -683,7 +684,7 @@ func (s *OIDCService) StartLogin(ctx context.Context, slug, redirectURI string) 
 
 // StartLoginWithOptions initiates an OIDC login flow with optional Desktop PKCE / loopback binding.
 func (s *OIDCService) StartLoginWithOptions(ctx context.Context, slug, redirectURI string, opts OIDCStartOptions) (OIDCStartResult, error) {
-	row, err := s.loadProviderRow(ctx, slug)
+	row, err := s.loadProviderRow(ctx, opts.OrgID, slug)
 	if err != nil {
 		return OIDCStartResult{}, err
 	}
@@ -734,6 +735,7 @@ func (s *OIDCService) StartLoginWithOptions(ctx context.Context, slug, redirectU
 	expiresAt := now.Add(s.stateTTL)
 
 	saved := oidcAuthState{
+		OrgID:                row.OrgID,
 		Slug:                 row.Slug,
 		Nonce:                nonce,
 		CodeVerifier:         verifier,
@@ -804,7 +806,7 @@ func (s *OIDCService) HandleCallbackWithMeta(ctx context.Context, slug, code, st
 		return OIDCCallbackResult{}, fmt.Errorf("%w: authorization code is required", ErrInvalidInput)
 	}
 
-	row, err := s.loadProviderRow(ctx, normSlug)
+	row, err := s.loadProviderRow(ctx, savedState.OrgID, normSlug)
 	if err != nil {
 		return OIDCCallbackResult{}, err
 	}
@@ -1456,6 +1458,7 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 	var (
 		user        User
 		org         Organization
+		rawABAC     []byte
 		provisioned bool
 	)
 	err = tx.QueryRow(ctx, `
@@ -1473,11 +1476,14 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 	`, provider.Slug, claims.Subject).Scan(
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
-		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
+		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
 	)
+	if err == nil {
+		applyUserABACBytes(&user, rawABAC)
+	}
 
 	switch {
 	case err == nil:
@@ -1604,24 +1610,56 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 	}, provisioned, nil
 }
 
-func (s *OIDCService) loadProviderRow(ctx context.Context, slug string) (oidcProviderRow, error) {
+func (s *OIDCService) loadProviderRow(ctx context.Context, orgID, slug string) (oidcProviderRow, error) {
 	normSlug, err := normalizeOIDCSlug(slug)
 	if err != nil {
 		return oidcProviderRow{}, err
 	}
+	scopedOrgID := strings.TrimSpace(orgID)
+	if scopedOrgID != "" {
+		if _, err := uuid.Parse(scopedOrgID); err != nil {
+			return oidcProviderRow{}, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
+		}
+		var row oidcProviderRow
+		err = scanOIDCProviderRow(s.pool.QueryRow(ctx, `
+			SELECT id::text, org_id::text, slug, display_name, issuer_url, client_id,
+			       client_secret_enc, scopes, auto_provision, default_role, enabled, created_at, updated_at
+			FROM oidc_providers
+			WHERE org_id = $1::uuid AND slug = $2
+			LIMIT 1
+		`, scopedOrgID, normSlug), &row)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return oidcProviderRow{}, ErrNotFound
+			}
+			return oidcProviderRow{}, fmt.Errorf("auth/oidc: get provider: %w", err)
+		}
+		return row, nil
+	}
+
+	// Unauthenticated login entry without explicit org_id: prefer the primary/default organization
+	// deterministically and refuse ambiguous duplicate slugs across distinct active organizations.
+	defaultOrgID := LookupDefaultOrgIDPG(ctx, s.pool)
 	var row oidcProviderRow
 	err = scanOIDCProviderRow(s.pool.QueryRow(ctx, `
 		SELECT id::text, org_id::text, slug, display_name, issuer_url, client_id,
 		       client_secret_enc, scopes, auto_provision, default_role, enabled, created_at, updated_at
 		FROM oidc_providers
 		WHERE slug = $1
+		ORDER BY (CASE WHEN $2 <> '' AND org_id::text = $2 THEN 0 ELSE 1 END) ASC, created_at ASC
 		LIMIT 1
-	`, normSlug), &row)
+	`, normSlug, defaultOrgID), &row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return oidcProviderRow{}, ErrNotFound
 		}
 		return oidcProviderRow{}, fmt.Errorf("auth/oidc: get provider: %w", err)
+	}
+	if defaultOrgID != "" && row.OrgID != defaultOrgID {
+		var matchCount int
+		if cErr := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM oidc_providers WHERE slug = $1`, normSlug).Scan(&matchCount); cErr == nil && matchCount > 1 {
+			return oidcProviderRow{}, fmt.Errorf("%w: ambiguous oidc provider slug %q requires explicit org_id", ErrForbidden, normSlug)
+		}
 	}
 	return row, nil
 }
@@ -1692,101 +1730,4 @@ func deriveOIDCUsernameBase(claims oidcIDTokenClaims) string {
 	}
 	sum := sha256.Sum256([]byte(claims.Issuer + ":" + claims.Subject))
 	return fmt.Sprintf("sso_%x", sum[:6])
-}
-
-func sanitizeUsernameCandidate(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
-			b.WriteRune(r)
-		} else if r == ' ' {
-			b.WriteRune('_')
-		}
-	}
-	out := strings.TrimLeft(b.String(), "._-")
-	if len(out) > 24 {
-		out = out[:24]
-	}
-	if len(out) < 2 {
-		return ""
-	}
-	return out
-}
-
-func normalizeOIDCSlug(raw string) (string, error) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if !oidcSlugRe.MatchString(s) {
-		return "", fmt.Errorf("%w: oidc slug must match ^[a-z0-9][a-z0-9_-]{0,62}$", ErrInvalidInput)
-	}
-	return s, nil
-}
-
-func (s *OIDCService) validateOutboundURL(raw, field string) error {
-	if s == nil || s.netsecPolicy == nil {
-		return nil
-	}
-	if _, err := s.netsecPolicy.ValidateURL(strings.TrimSpace(raw)); err != nil {
-		return fmt.Errorf("auth/oidc: %s rejected: %w", field, err)
-	}
-	return nil
-}
-
-func normalizeOIDCURL(raw, field string) (string, error) {
-	s := strings.TrimSpace(raw)
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", fmt.Errorf("%w: %s must be a valid http or https URL", ErrInvalidInput, field)
-	}
-	if u.User != nil {
-		return "", fmt.Errorf("%w: %s must not contain userinfo", ErrInvalidInput, field)
-	}
-	if u.Fragment != "" || strings.Contains(s, "#") {
-		return "", fmt.Errorf("%w: %s must not contain fragment", ErrInvalidInput, field)
-	}
-	return strings.TrimRight(u.String(), "/"), nil
-}
-
-func normalizeOIDCScopes(in []string) []string {
-	if len(in) == 0 {
-		return []string{"openid", "profile", "email"}
-	}
-	seen := make(map[string]struct{}, len(in)+1)
-	out := make([]string, 0, len(in)+1)
-	for _, raw := range in {
-		for _, tok := range strings.Fields(raw) {
-			if tok == "" {
-				continue
-			}
-			if _, ok := seen[tok]; !ok {
-				seen[tok] = struct{}{}
-				out = append(out, tok)
-			}
-		}
-	}
-	if _, hasOpenID := seen["openid"]; !hasOpenID {
-		out = append([]string{"openid"}, out...)
-	}
-	return out
-}
-
-func pkceChallengeS256(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-func randomURLToken(numBytes int) (string, error) {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
-
-func randomHexSuffix(numBytes int) (string, error) {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x", buf), nil
 }

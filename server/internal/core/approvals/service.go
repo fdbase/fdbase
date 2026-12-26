@@ -37,6 +37,7 @@ type Service struct {
 	riskClassifiersMu sync.RWMutex
 	nextClassifierID  uint64
 	riskClassifiers   []riskClassifierEntry
+	roleResolver      BusinessRoleResolver
 }
 
 type riskClassifierEntry struct {
@@ -409,6 +410,10 @@ func (s *Service) DecideWithOptions(ctx context.Context, id, actor, decision, no
 			return s.classifyDecisionMiss(ctx, tx, id, now)
 		}
 		return ApprovalRequest{}, fmt.Errorf("approvals: atomic decide update: %w", err)
+	}
+
+	if err := s.verifyApproverRolesTx(ctx, tx, req, decidedByUUID); err != nil {
+		return ApprovalRequest{}, err
 	}
 
 	singleOwnerSelfApproved, err := s.evaluateSelfApprovalPolicy(ctx, tx, req, actor, decision, opts)

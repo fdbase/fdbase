@@ -87,7 +87,7 @@ services:
             zh_cn: RustFS 对象存储持久化目录
 
   fdbase:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -211,7 +211,7 @@ services:
             zh_cn: FDBase 空间文件、主密钥（0600）、品牌主题配置、会话与备份目录
 
   fdbase-agent-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -253,7 +253,7 @@ services:
       start_period: 10s
 
   fdbase-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:

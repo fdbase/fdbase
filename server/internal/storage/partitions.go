@@ -62,6 +62,11 @@ func EnsureMonthlyPartitions(ctx context.Context, pool *pgxpool.Pool, now time.T
 		)); err != nil {
 			return fmt.Errorf("ensure default partition for %s: %w", parent, err)
 		}
+		if parent == "audit_logs" {
+			if err := ensureAuditPartitionNoTruncateTrigger(ctx, tx, parent+"_default"); err != nil {
+				return err
+			}
+		}
 
 		for offset := 0; offset <= MonthlyPartitionLookaheadMonths; offset++ {
 			start := baseMonth.AddDate(0, offset, 0)
@@ -79,11 +84,55 @@ func EnsureMonthlyPartitions(ctx context.Context, pool *pgxpool.Pool, now time.T
 			if _, err := tx.Exec(ctx, ddl); err != nil {
 				return fmt.Errorf("ensure partition %s: %w", partName, err)
 			}
+			if parent == "audit_logs" {
+				if err := ensureAuditPartitionNoTruncateTrigger(ctx, tx, partName); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit partition ensure tx: %w", err)
+	}
+	return nil
+}
+
+// ensureAuditPartitionNoTruncateTrigger idempotently attaches BEFORE TRUNCATE immutability
+// protection to newly created audit_logs partitions (PostgreSQL does not propagate statement-level
+// BEFORE TRUNCATE triggers from partitioned parent tables to dynamically created child partitions).
+func ensureAuditPartitionNoTruncateTrigger(ctx context.Context, tx pgx.Tx, partName string) error {
+	var fnExists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'fdbase_audit_logs_immutable')`).Scan(&fnExists); err != nil {
+		return fmt.Errorf("check audit immutability trigger function for %s: %w", partName, err)
+	}
+	if !fnExists {
+		return nil
+	}
+	var trigExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_trigger t
+			JOIN pg_class c ON c.oid = t.tgrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()
+			  AND c.relname = $1
+			  AND t.tgname = 'trg_audit_logs_no_truncate'
+		)
+	`, partName).Scan(&trigExists); err != nil {
+		return fmt.Errorf("check trg_audit_logs_no_truncate on %s: %w", partName, err)
+	}
+	if trigExists {
+		return nil
+	}
+	partIdent := pgx.Identifier{partName}.Sanitize()
+	ddl := fmt.Sprintf(
+		`CREATE TRIGGER trg_audit_logs_no_truncate BEFORE TRUNCATE ON %s FOR EACH STATEMENT EXECUTE FUNCTION fdbase_audit_logs_immutable()`,
+		partIdent,
+	)
+	if _, err := tx.Exec(ctx, ddl); err != nil {
+		return fmt.Errorf("attach trg_audit_logs_no_truncate to %s: %w", partName, err)
 	}
 	return nil
 }

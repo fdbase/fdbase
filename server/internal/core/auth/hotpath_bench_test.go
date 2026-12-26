@@ -115,8 +115,8 @@ func TestHotPathOptimizations_AuthParity(t *testing.T) {
 	reqBadXFF := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqBadXFF.RemoteAddr = "10.0.0.1:443"
 	reqBadXFF.Header.Add("X-Forwarded-For", "not-an-ip, 10.0.0.2")
-	if got := TrustedClientIP(reqBadXFF, []string{"10.0.0.0/8"}); got != "not-an-ip" {
-		t.Fatalf("non-ip XFF = %q, want not-an-ip", got)
+	if got := TrustedClientIP(reqBadXFF, []string{"10.0.0.0/8"}); got != "10.0.0.2" {
+		t.Fatalf("non-ip XFF = %q, want 10.0.0.2 (non-IP tokens must be skipped)", got)
 	}
 
 	// 4. checkBearerTokenScope lowercase method & :read suffix.

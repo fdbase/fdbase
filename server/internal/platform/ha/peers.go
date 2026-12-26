@@ -2,19 +2,26 @@ package ha
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -53,10 +60,11 @@ type PeerInfo struct {
 // PeerRegistry tracks this node's identity and reachable internal peer URLs for cross-node
 // SSE reverse proxying and internal cluster signaling.
 type PeerRegistry struct {
-	mu      sync.RWMutex
-	selfID  string
-	selfURL string
-	peers   map[string]PeerInfo
+	mu          sync.RWMutex
+	selfID      string
+	selfURL     string
+	peers       map[string]PeerInfo
+	staticPeers map[string]bool
 }
 
 // NewPeerRegistry creates a PeerRegistry seeded with self and optional static peers.
@@ -69,9 +77,10 @@ func NewPeerRegistry(selfID, selfURL string, staticPeers map[string]string) *Pee
 	now := time.Now().UTC()
 
 	r := &PeerRegistry{
-		selfID:  selfID,
-		selfURL: selfURL,
-		peers:   make(map[string]PeerInfo),
+		selfID:      selfID,
+		selfURL:     selfURL,
+		peers:       make(map[string]PeerInfo),
+		staticPeers: make(map[string]bool),
 	}
 	r.peers[selfID] = PeerInfo{
 		NodeID:   selfID,
@@ -95,6 +104,7 @@ func NewPeerRegistry(selfID, selfURL string, staticPeers map[string]string) *Pee
 			}
 			continue
 		}
+		r.staticPeers[id] = true
 		r.peers[id] = PeerInfo{
 			NodeID:   id,
 			PeerURL:  normURL,
@@ -598,4 +608,289 @@ func normalizePeerURL(raw string) string {
 		return ""
 	}
 	return strings.TrimRight(u.String(), "/")
+}
+
+const (
+	// DefaultPeerHeartbeatInterval is the periodic cluster_nodes heartbeat cadence.
+	DefaultPeerHeartbeatInterval = 10 * time.Second
+	// DefaultPeerLeaseTTL is the staleness window after which unrefreshed dynamic peers are evicted.
+	DefaultPeerLeaseTTL = 35 * time.Second
+)
+
+// ResolveAdvertisePeerURL returns explicitPeerURL when valid, or auto-detects an internal
+// http://<pod-or-lan-ip>:<port> URL so multi-replica Kubernetes / Docker deployments can
+// route peer traffic without static FDBASE_CLUSTER_PEERS configuration.
+func ResolveAdvertisePeerURL(explicitPeerURL, listenPort string) string {
+	if norm := normalizePeerURL(explicitPeerURL); norm != "" {
+		return norm
+	}
+	port := strings.TrimPrefix(strings.TrimSpace(listenPort), ":")
+	if port == "" {
+		port = "8080"
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return ""
+	}
+	for _, envKey := range []string{"POD_IP", "FDBASE_POD_IP", "HOST_IP"} {
+		if ipStr := strings.TrimSpace(os.Getenv(envKey)); ipStr != "" {
+			if ip := net.ParseIP(ipStr); ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() {
+				return "http://" + net.JoinHostPort(ip.String(), port)
+			}
+		}
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	var fallbackV6 string
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || !ipNet.IP.IsGlobalUnicast() {
+			continue
+		}
+		if v4 := ipNet.IP.To4(); v4 != nil {
+			return "http://" + net.JoinHostPort(v4.String(), port)
+		}
+		if fallbackV6 == "" {
+			fallbackV6 = "http://" + net.JoinHostPort(ipNet.IP.String(), port)
+		}
+	}
+	return fallbackV6
+}
+
+// IsStaticPeer reports whether nodeID was explicitly seeded via static configuration.
+func (r *PeerRegistry) IsStaticPeer(nodeID string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.staticPeers[strings.TrimSpace(nodeID)]
+}
+
+type peerHeartbeatSignalData struct {
+	PeerURL    string `json:"peer_url"`
+	Version    string `json:"version,omitempty"`
+	DeployMode string `json:"deploy_mode,omitempty"`
+}
+
+// PeerDiscoveryConfig configures PG-backed dynamic cluster_nodes peer registration and eviction.
+type PeerDiscoveryConfig struct {
+	Pool       *pgxpool.Pool
+	Bus        *ControlBus
+	Peers      *PeerRegistry
+	NodeID     string
+	PeerURL    string
+	Version    string
+	DeployMode string
+	Interval   time.Duration
+	TTL        time.Duration
+	Logger     *slog.Logger
+}
+
+// PeerDiscoveryLoop maintains this node's heartbeat in cluster_nodes, synchronizes live peers
+// into PeerRegistry, and evicts expired dynamic peers after TTL.
+type PeerDiscoveryLoop struct {
+	cfg       PeerDiscoveryConfig
+	startedAt time.Time
+	unsubs    []func()
+	stopOnce  sync.Once
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// StartPeerDiscovery registers the local node in cluster_nodes, subscribes to fast ControlBus
+// peer join/leave notifications, and runs periodic heartbeat + TTL eviction in the background.
+func StartPeerDiscovery(ctx context.Context, cfg PeerDiscoveryConfig) (*PeerDiscoveryLoop, error) {
+	if cfg.Pool == nil {
+		return nil, ErrNilPool
+	}
+	cfg.NodeID = strings.TrimSpace(cfg.NodeID)
+	if cfg.NodeID == "" && cfg.Peers != nil {
+		cfg.NodeID = cfg.Peers.SelfID()
+	}
+	if cfg.NodeID == "" {
+		cfg.NodeID = "fdbase-node-local"
+	}
+	if cfg.Peers == nil {
+		if cfg.Bus != nil && cfg.Bus.Peers() != nil {
+			cfg.Peers = cfg.Bus.Peers()
+		} else {
+			cfg.Peers = NewPeerRegistry(cfg.NodeID, cfg.PeerURL, nil)
+		}
+	}
+	cfg.PeerURL = normalizePeerURL(cfg.PeerURL)
+	if cfg.PeerURL != "" {
+		cfg.Peers.UpsertPeerMeta(cfg.NodeID, cfg.PeerURL, cfg.Version, cfg.DeployMode)
+	} else {
+		cfg.Peers.SetSelfMeta(cfg.Version, cfg.DeployMode)
+	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = DefaultPeerHeartbeatInterval
+	}
+	if cfg.TTL <= 0 {
+		cfg.TTL = DefaultPeerLeaseTTL
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+
+	loopCtx, cancel := context.WithCancel(ctx)
+	d := &PeerDiscoveryLoop{
+		cfg:       cfg,
+		startedAt: time.Now().UTC(),
+		cancel:    cancel,
+	}
+
+	if cfg.Bus != nil {
+		d.unsubs = append(d.unsubs,
+			cfg.Bus.Subscribe(EventPeerHeartbeat, func(_ context.Context, sig ControlSignal) {
+				if sig.Origin == "" || sig.Origin == cfg.NodeID {
+					return
+				}
+				var p peerHeartbeatSignalData
+				if len(sig.Data) > 0 {
+					_ = json.Unmarshal(sig.Data, &p)
+				}
+				cfg.Peers.UpsertPeerMeta(sig.Origin, p.PeerURL, p.Version, p.DeployMode)
+			}),
+			cfg.Bus.Subscribe(EventPeerOffline, func(_ context.Context, sig ControlSignal) {
+				if sig.Origin == "" || sig.Origin == cfg.NodeID || cfg.Peers.IsStaticPeer(sig.Origin) {
+					return
+				}
+				cfg.Peers.RemovePeer(sig.Origin)
+			}),
+		)
+	}
+
+	// Perform initial synchronous heartbeat + peer table sync so peer resolution is ready immediately.
+	if err := d.SyncOnce(loopCtx, true); err != nil {
+		cfg.Logger.Warn("initial HA cluster_nodes sync failed; continuing in background", "node_id", cfg.NodeID, "error", err)
+	}
+
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		ticker := time.NewTicker(cfg.Interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				if err := d.SyncOnce(loopCtx, false); err != nil && loopCtx.Err() == nil {
+					cfg.Logger.Warn("periodic HA cluster_nodes heartbeat failed", "node_id", cfg.NodeID, "error", err)
+				}
+			}
+		}
+	}()
+	return d, nil
+}
+
+// SyncOnce writes this node's heartbeat, sweeps expired cluster_nodes rows, and reconciles PeerRegistry.
+func (d *PeerDiscoveryLoop) SyncOnce(ctx context.Context, announce bool) error {
+	if d == nil || d.cfg.Pool == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	cutoff := now.Add(-d.cfg.TTL)
+
+	if _, err := d.cfg.Pool.Exec(ctx, `
+		INSERT INTO cluster_nodes (node_id, peer_url, version, deploy_mode, started_at, last_heartbeat_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (node_id) DO UPDATE
+		SET peer_url          = EXCLUDED.peer_url,
+		    version           = EXCLUDED.version,
+		    deploy_mode       = EXCLUDED.deploy_mode,
+		    last_heartbeat_at = EXCLUDED.last_heartbeat_at
+	`, d.cfg.NodeID, d.cfg.PeerURL, strings.TrimSpace(d.cfg.Version), strings.TrimSpace(d.cfg.DeployMode), d.startedAt, now); err != nil {
+		return err
+	}
+
+	_, _ = d.cfg.Pool.Exec(ctx, `
+		DELETE FROM cluster_nodes
+		WHERE last_heartbeat_at < $1 AND node_id <> $2
+	`, cutoff, d.cfg.NodeID)
+
+	rows, err := d.cfg.Pool.Query(ctx, `
+		SELECT node_id, peer_url, version, deploy_mode
+		FROM cluster_nodes
+		WHERE last_heartbeat_at >= $1
+	`, cutoff)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool)
+	for rows.Next() {
+		var id, pURL, ver, mode string
+		if sErr := rows.Scan(&id, &pURL, &ver, &mode); sErr != nil {
+			rows.Close()
+			return sErr
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		active[id] = true
+		d.cfg.Peers.UpsertPeerMeta(id, pURL, ver, mode)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, snap := range d.cfg.Peers.Snapshot() {
+		if snap.Self || d.cfg.Peers.IsStaticPeer(snap.NodeID) {
+			continue
+		}
+		if !active[snap.NodeID] {
+			d.cfg.Peers.RemovePeer(snap.NodeID)
+		}
+	}
+
+	if announce && d.cfg.Bus != nil {
+		data, _ := json.Marshal(peerHeartbeatSignalData{
+			PeerURL:    d.cfg.PeerURL,
+			Version:    strings.TrimSpace(d.cfg.Version),
+			DeployMode: strings.TrimSpace(d.cfg.DeployMode),
+		})
+		_ = d.cfg.Bus.Publish(ctx, ControlSignal{
+			Type:   EventPeerHeartbeat,
+			Origin: d.cfg.NodeID,
+			Data:   data,
+		})
+	}
+	return nil
+}
+
+// Close unsubscribes ControlBus listeners, stops the background loop, removes this node's
+// cluster_nodes row, and broadcasts EventPeerOffline best-effort.
+func (d *PeerDiscoveryLoop) Close(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	d.stopOnce.Do(func() {
+		for _, unsub := range d.unsubs {
+			unsub()
+		}
+		if d.cancel != nil {
+			d.cancel()
+		}
+		d.wg.Wait()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if d.cfg.Pool != nil {
+			_, _ = d.cfg.Pool.Exec(cCtx, `DELETE FROM cluster_nodes WHERE node_id = $1`, d.cfg.NodeID)
+		}
+		if d.cfg.Bus != nil {
+			_ = d.cfg.Bus.Publish(cCtx, ControlSignal{
+				Type:   EventPeerOffline,
+				Origin: d.cfg.NodeID,
+			})
+		}
+	})
+	return nil
 }

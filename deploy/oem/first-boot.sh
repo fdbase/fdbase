@@ -234,7 +234,7 @@ ensure_ab_release_layout_and_runtime_deps() {
   if [[ ! -L "${RELEASE_ROOT}/current" && -x "$FDBASED_BIN" ]]; then
     local detected_ver
     detected_ver="$("$FDBASED_BIN" --version 2>/dev/null | awk '{print $2}' | sed 's/^v//' || true)"
-    [[ -n "$detected_ver" ]] || detected_ver="0.3.0"
+    [[ -n "$detected_ver" ]] || detected_ver="0.10.0"
     local slot_dir="${RELEASE_ROOT}/releases/${detected_ver}"
     mkdir -p "${slot_dir}/bin" "${slot_dir}/web/dist"
     for b in fdbased fdbase fdbase-conformance fdbase-updater; do

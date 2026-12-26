@@ -23,6 +23,7 @@ type AdminCLIResetPasswordParams struct {
 	ForceChange   bool
 	Unlock        bool
 	GeneratedPass bool
+	ClusterSecret string
 }
 
 // AdminCLIResetPasswordResult summarizes the outcome of AdminResetPasswordPG.
@@ -32,11 +33,12 @@ type AdminCLIResetPasswordResult struct {
 	Username           string
 	MustChangePassword bool
 	RevokedSessions    int64
+	RevokedTokens      int64
 	Channel            string
 }
 
 // AdminResetPasswordPG resets a user's password directly in PostgreSQL, revokes all active
-// sessions and personal compute nodes, bumps auth_version, and broadcasts an HA auth_revoked signal.
+// sessions, API tokens, and personal compute nodes, bumps auth_version, and broadcasts an HA auth_revoked signal.
 func AdminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel string, in AdminCLIResetPasswordParams) (AdminCLIResetPasswordResult, error) {
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -103,6 +105,15 @@ func AdminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel strin
 		return AdminCLIResetPasswordResult{}, fmt.Errorf("revoke sessions: %w", err)
 	}
 
+	tokTag, err := tx.Exec(opCtx, `
+		UPDATE api_tokens
+		SET revoked_at = $2
+		WHERE user_id = $1 AND revoked_at IS NULL
+	`, userID, now)
+	if err != nil {
+		return AdminCLIResetPasswordResult{}, fmt.Errorf("revoke api tokens: %w", err)
+	}
+
 	// Best-effort wipe of personal compute_nodes tokens via platform/compute owner package.
 	_ = compute.RevokeNodesByOwnerTx(opCtx, tx, userID, now)
 
@@ -114,7 +125,7 @@ func AdminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel strin
 	if ch == "" {
 		ch = platformha.DefaultChannel
 	}
-	_ = NotifyAuthRevokedPG(opCtx, pool, ch, orgID, userID, "password_reset_cli")
+	_ = NotifyAuthRevokedSignedPG(opCtx, pool, ch, orgID, userID, "password_reset_cli", in.ClusterSecret)
 
 	return AdminCLIResetPasswordResult{
 		UserID:             userID,
@@ -122,13 +133,14 @@ func AdminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel strin
 		Username:           username,
 		MustChangePassword: in.ForceChange,
 		RevokedSessions:    sessTag.RowsAffected(),
+		RevokedTokens:      tokTag.RowsAffected(),
 		Channel:            ch,
 	}, nil
 }
 
-// AdminRevokeAllSessionsPG revokes active sessions for a single user or all users, bumps
+// AdminRevokeAllSessionsPG revokes active sessions and API tokens for a single user or all users, bumps
 // auth_version, and broadcasts HA auth_revoked control signals via pg_notify.
-func AdminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, username string, all bool) (int64, int, string, error) {
+func AdminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, username string, all bool, clusterSecret ...string) (int64, int, string, error) {
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -176,6 +188,9 @@ func AdminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, 
 			return 0, 0, "", fmt.Errorf("revoke all sessions: %w", err)
 		}
 		totalRevoked = tag.RowsAffected()
+		if _, err := tx.Exec(opCtx, `UPDATE api_tokens SET revoked_at = $1 WHERE revoked_at IS NULL`, now); err != nil {
+			return 0, 0, "", fmt.Errorf("revoke all api tokens: %w", err)
+		}
 		if _, err := tx.Exec(opCtx, `UPDATE users SET auth_version = auth_version + 1, updated_at = $1`, now); err != nil {
 			return 0, 0, "", fmt.Errorf("bump auth_version: %w", err)
 		}
@@ -186,6 +201,9 @@ func AdminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, 
 			return 0, 0, "", fmt.Errorf("revoke user sessions: %w", err)
 		}
 		totalRevoked = tag.RowsAffected()
+		if _, err := tx.Exec(opCtx, `UPDATE api_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, u.id, now); err != nil {
+			return 0, 0, "", fmt.Errorf("revoke user api tokens: %w", err)
+		}
 		if _, err := tx.Exec(opCtx, `UPDATE users SET auth_version = auth_version + 1, updated_at = $2 WHERE id = $1`, u.id, now); err != nil {
 			return 0, 0, "", fmt.Errorf("bump auth_version: %w", err)
 		}
@@ -199,8 +217,12 @@ func AdminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, 
 	if ch == "" {
 		ch = platformha.DefaultChannel
 	}
+	secret := ""
+	if len(clusterSecret) > 0 {
+		secret = strings.TrimSpace(clusterSecret[0])
+	}
 	for _, u := range targets {
-		_ = NotifyAuthRevokedPG(opCtx, pool, ch, u.orgID, u.id, "admin_session_revoke")
+		_ = NotifyAuthRevokedSignedPG(opCtx, pool, ch, u.orgID, u.id, "admin_session_revoke", secret)
 	}
 	return totalRevoked, len(targets), ch, nil
 }
@@ -217,15 +239,20 @@ func AdminEnablePasswordLoginPG(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-// NotifyAuthRevokedPG sends a signed HA control signal over PG LISTEN/NOTIFY.
+// NotifyAuthRevokedPG sends an HA control signal over PG LISTEN/NOTIFY.
 func NotifyAuthRevokedPG(ctx context.Context, pool *pgxpool.Pool, channel, orgID, userID, reason string) error {
-	raw, err := platformha.ValidateAndEncode(platformha.ControlSignal{
+	return NotifyAuthRevokedSignedPG(ctx, pool, channel, orgID, userID, reason, "")
+}
+
+// NotifyAuthRevokedSignedPG sends an HMAC-signed HA control signal over PG LISTEN/NOTIFY when clusterSecret is provided.
+func NotifyAuthRevokedSignedPG(ctx context.Context, pool *pgxpool.Pool, channel, orgID, userID, reason, clusterSecret string) error {
+	raw, err := platformha.ValidateAndEncodeSigned(platformha.ControlSignal{
 		Type:   platformha.EventAuthRevoked,
 		Origin: "fdbased-admin-cli",
 		OrgID:  orgID,
 		UserID: userID,
 		Reason: reason,
-	})
+	}, strings.TrimSpace(clusterSecret))
 	if err != nil {
 		return err
 	}

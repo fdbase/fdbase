@@ -237,6 +237,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		auditAction := "space.updated"
 		if in.Body.ModelPolicy != nil && strings.TrimSpace(*in.Body.ModelPolicy) != "" {
 			auditAction = "space.model_policy_updated"
+			if h.SetSpaceModelPolicy != nil {
+				_ = h.SetSpaceModelPolicy(ctx, detail.ID, detail.ModelPolicy)
+			}
 		}
 		h.Audit.Record(ctx, coreops.AuditWriteInput{
 			OrgID:      httpx.CurrentOrgID(ctx),
@@ -303,6 +306,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		if h.Auth != nil {
 			h.Auth.InvalidateSpace(sp.ID)
+		}
+		if h.SetSpaceModelPolicy != nil {
+			_ = h.SetSpaceModelPolicy(ctx, sp.ID, "")
 		}
 		h.Audit.Record(ctx, coreops.AuditWriteInput{
 			OrgID:      orgID,

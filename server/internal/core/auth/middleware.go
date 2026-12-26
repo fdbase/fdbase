@@ -358,15 +358,19 @@ func checkBearerTokenScope(p Principal, r *http.Request) bool {
 		return isDesktop && p.HasScope("desktop")
 	}
 
-	// Legacy unscoped PATs retain general API access
-	// (still blocked from /web-ticket above and all RequireSessionCookie guards).
+	// Fail closed when a Bearer API token carries zero scopes.
 	if len(p.Scopes) == 0 {
-		return true
+		return false
 	}
 
-	// Single pass over p.Scopes to avoid repeated linear scans.
-	var hasRead, hasWrite, hasCLI, hasMCP, hasDesktop, hasSuffixRead bool
-	for _, s := range p.Scopes {
+	isWrite := IsStateChangingMethod(method)
+	reqDomains, isExtRoute, isCASRoute, reqExtSlug := classifyBearerRequestTarget(path)
+
+	var hasRead, hasWrite, hasCLI, hasMCP, hasDesktop, hasSystemGW bool
+	var domainAllowed, extAllowed, casAllowed bool
+
+	for _, rawScope := range p.Scopes {
+		s := strings.TrimSpace(rawScope)
 		switch s {
 		case "*":
 			return true
@@ -380,9 +384,40 @@ func checkBearerTokenScope(p Principal, r *http.Request) bool {
 			hasMCP = true
 		case "desktop":
 			hasDesktop = true
+		case "system:gateway":
+			hasSystemGW = true
+		case "ext:manage":
+			if isExtRoute {
+				extAllowed = true
+			}
+		case "blob:cas_read":
+			if isCASRoute && !isWrite {
+				casAllowed = true
+			}
+		case "blob:cas_write":
+			if isCASRoute && (method == http.MethodPut || method == http.MethodPost || !isWrite) {
+				casAllowed = true
+			}
+		case "blob:cas_gc":
+			if isCASRoute {
+				casAllowed = true
+			}
 		default:
-			if strings.HasSuffix(strings.TrimSpace(s), ":read") {
-				hasSuffixRead = true
+			if strings.HasPrefix(s, "ext:manage:") {
+				boundSlug := strings.TrimPrefix(s, "ext:manage:")
+				if boundSlug != "" && isExtRoute && (reqExtSlug == boundSlug || path == "/api/v1/ext/wire/ws") {
+					extAllowed = true
+				}
+				continue
+			}
+			domain, action, ok := strings.Cut(s, ":")
+			if !ok {
+				continue
+			}
+			if action == "write" && containsDomain(reqDomains, domain) {
+				domainAllowed = true
+			} else if action == "read" && !isWrite && containsDomain(reqDomains, domain) {
+				domainAllowed = true
 			}
 		}
 	}
@@ -393,14 +428,136 @@ func checkBearerTokenScope(p Principal, r *http.Request) bool {
 	if path == "/api/v1/mcp" || strings.HasPrefix(path, "/api/v1/mcp/") {
 		return hasMCP || hasCLI || desktopOK
 	}
-
-	// Safe read-only methods (GET, HEAD, OPTIONS).
-	if !IsStateChangingMethod(method) {
-		return hasRead || hasWrite || hasCLI || desktopOK || hasSuffixRead
+	if isCASRoute && casAllowed {
+		return true
+	}
+	if isExtRoute && extAllowed {
+		return true
+	}
+	if hasSystemGW && containsDomain(reqDomains, "gateway") {
+		return true
 	}
 
-	// State-changing methods (POST, PUT, PATCH, DELETE) require write, cli, or scoped desktop token.
-	return hasWrite || hasCLI || desktopOK
+	// Safe read-only methods (GET, HEAD, OPTIONS).
+	if !isWrite {
+		return hasRead || hasWrite || hasCLI || desktopOK || domainAllowed
+	}
+
+	// State-changing methods (POST, PUT, PATCH, DELETE) require write, cli, desktop, or matching <domain>:write.
+	return hasWrite || hasCLI || desktopOK || domainAllowed
+}
+
+func containsDomain(domains []string, target string) bool {
+	for _, d := range domains {
+		if d == target {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyBearerRequestTarget(path string) (domains []string, isExtRoute bool, isCASRoute bool, extSlug string) {
+	if !strings.HasPrefix(path, "/api/v1/") {
+		return nil, false, false, ""
+	}
+	rest := strings.Trim(strings.TrimPrefix(path, "/api/v1/"), "/")
+	if rest == "" {
+		return nil, false, false, ""
+	}
+	seg1, tail1, _ := strings.Cut(rest, "/")
+
+	switch seg1 {
+	case "ext":
+		seg2, tail2, _ := strings.Cut(tail1, "/")
+		switch seg2 {
+		case "cas":
+			return []string{"ext"}, false, true, ""
+		case "routes":
+			slug, _, _ := strings.Cut(tail2, "/")
+			return []string{"ext"}, true, false, slug
+		case "wire":
+			return []string{"ext"}, true, false, ""
+		default:
+			return []string{"ext"}, true, false, seg2
+		}
+	case "extensions":
+		seg2, _, _ := strings.Cut(tail1, "/")
+		switch seg2 {
+		case "", "catalog", "fitout", "install", "packages":
+			return []string{"ext"}, true, false, ""
+		default:
+			return []string{"ext"}, true, false, seg2
+		}
+	case "spaces":
+		if tail1 == "" {
+			return []string{"spaces"}, false, false, ""
+		}
+		_, tail2, hasSub := strings.Cut(tail1, "/")
+		if !hasSub || tail2 == "" {
+			return []string{"spaces"}, false, false, ""
+		}
+		subSeg, _, _ := strings.Cut(tail2, "/")
+		switch subSeg {
+		case "grants":
+			return []string{"spaces"}, false, false, ""
+		case "files", "vfs", "uploads":
+			return []string{"files", "vfs", "kb"}, false, false, ""
+		case "kb", "docs", "search", "portal":
+			return []string{"kb"}, false, false, ""
+		case "git":
+			return []string{"gitkb", "kb"}, false, false, ""
+		case "tables", "views":
+			return []string{"tables"}, false, false, ""
+		case "ontology", "objects", "links", "actions":
+			return []string{"ontology"}, false, false, ""
+		case "workflows":
+			return []string{"workflows"}, false, false, ""
+		case "approvals":
+			return []string{"approvals"}, false, false, ""
+		case "conversations", "messages", "runs", "agent":
+			return []string{"agent"}, false, false, ""
+		case "collab":
+			return []string{"collab"}, false, false, ""
+		case "devstudio":
+			return []string{"devstudio"}, false, false, ""
+		default:
+			return []string{"spaces"}, false, false, ""
+		}
+	case "kb", "search":
+		return []string{"kb"}, false, false, ""
+	case "files", "vfs", "uploads":
+		return []string{"files", "vfs", "kb"}, false, false, ""
+	case "git":
+		return []string{"gitkb", "kb"}, false, false, ""
+	case "tables":
+		return []string{"tables"}, false, false, ""
+	case "ontology":
+		return []string{"ontology"}, false, false, ""
+	case "workflows":
+		return []string{"workflows"}, false, false, ""
+	case "approvals":
+		return []string{"approvals"}, false, false, ""
+	case "gateway":
+		return []string{"gateway"}, false, false, ""
+	case "channels":
+		return []string{"channels"}, false, false, ""
+	case "connectors":
+		return []string{"connectors"}, false, false, ""
+	case "conversations", "agent", "skills":
+		return []string{"agent"}, false, false, ""
+	case "collab":
+		return []string{"collab"}, false, false, ""
+	case "devstudio":
+		return []string{"devstudio"}, false, false, ""
+	case "ops", "dashboard", "gdpr", "system":
+		return []string{"ops"}, false, false, ""
+	case "users":
+		return []string{"users"}, false, false, ""
+	case "compute", "nodes":
+		return []string{"compute"}, false, false, ""
+	default:
+		return []string{seg1}, false, false, ""
+	}
 }
 
 func authenticateRequest(svc *Service, r *http.Request, pub parsedPublicOrigin, proxies *trustedProxyMatcher) (Principal, int, string, string) {

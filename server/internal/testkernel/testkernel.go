@@ -867,15 +867,14 @@ var allowedLayer1CoreTables = map[string]bool{
 	"audit_log_chain_heads":    true,
 	"compute_nodes":            true,
 	"fdbase_jobs":              true,
-	"webhook_endpoints":        true,
-	"webhook_deliveries":       true,
-	"fitout_bundles":            true,
-	"fitout_tenant_overlays":    true,
-	"fitout_releases":           true,
-	"fitout_asset_ledger":       true,
-	"agent_runs":                true, // Layer 1/2 core agent execution ledger (0013_agent_runs_core.sql, DECISIONS #29)
+	"webhook_endpoints":         true, "webhook_deliveries":       true,
+	"fitout_bundles":            true, "fitout_tenant_overlays":   true,
+	"fitout_releases":           true, "fitout_asset_ledger":      true,
+	"agent_runs":                true,
 	"instance_plugin_states":    true, "instance_runtime_settings": true,
 	"audit_merkle_epochs":       true, "llm_budget_rollups":        true,
+	"cluster_nodes":             true, "fitout_business_roles":     true,
+	"user_business_roles":       true, "system_restore_fence":      true,
 }
 
 func isAllowedLayer1Table(name string) bool {

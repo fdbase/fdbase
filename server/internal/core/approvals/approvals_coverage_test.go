@@ -70,14 +70,14 @@ func TestTypesRiskCardAndHelpersUnit(t *testing.T) {
 		t.Fatalf("ClassifyRiskWith(hook) = %q, want high", gotHook)
 	}
 
-	// Kind defaults including custom namespaced kind.
+	// Kind defaults including custom namespaced kind (KindToolL3 and unknown kinds fail closed to RiskHigh).
 	kindDefaults := map[string]string{
 		KindGitWrite:       RiskHigh,
 		KindDevWorkPublish: RiskHigh,
-		KindToolL3:         RiskMedium,
+		KindToolL3:         RiskHigh,
 		KindWorkflowGate:   RiskMedium,
 		KindExtractImport:  RiskLow,
-		"ext.crm.export":   RiskMedium,
+		"ext.crm.export":   RiskHigh,
 	}
 	for kind, want := range kindDefaults {
 		if got := ClassifyRisk(ApprovalRequest{Kind: kind}); got != want {

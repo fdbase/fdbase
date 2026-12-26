@@ -110,14 +110,15 @@ func ClassifyRiskWith(req ApprovalRequest, classifiers ...RiskClassifier) string
 		return ctxRisk
 	}
 	switch req.Kind {
-	case KindGitWrite, KindDevWorkPublish:
+	case KindGitWrite, KindDevWorkPublish, KindToolL3:
 		return RiskHigh
-	case KindToolL3, KindWorkflowGate:
+	case KindWorkflowGate:
 		return RiskMedium
 	case KindExtractImport:
 		return RiskLow
 	default:
-		return RiskMedium
+		// Fail closed on unknown external / plugin approval kinds lacking explicit risk classification.
+		return RiskHigh
 	}
 }
 
@@ -153,6 +154,9 @@ type BatchDecideResult struct {
 // High-risk and critical approvals are ALWAYS rejected from batch execution
 // (in.AllowHighRisk is ignored) and require individual human review.
 func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDecideResult, error) {
+	if s == nil {
+		return BatchDecideResult{}, fmt.Errorf("%w: approvals service is nil", ErrInvalidInput)
+	}
 	decision := strings.ToLower(strings.TrimSpace(in.Decision))
 	switch decision {
 	case "approve":

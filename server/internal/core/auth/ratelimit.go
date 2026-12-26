@@ -522,11 +522,8 @@ func TrustedClientIP(r *http.Request, trustedProxies []string) string {
 					hdr = ""
 				}
 				candHost, candAddr, candValid := parseRateLimitAddr(part)
-				if candHost == "" {
+				if candHost == "" || !candValid {
 					continue
-				}
-				if !candValid {
-					return candHost
 				}
 				hasLastValid = true
 				lastValidIP = candAddr

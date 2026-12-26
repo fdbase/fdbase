@@ -25,7 +25,7 @@
 name: fdbase-prod
 
 x-fdbase-common: &fdbase-common
-  image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+  image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
@@ -204,7 +204,7 @@ services:
       - fdbase-sandbox-net
 
   fdbase-agent-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["standalone"]
     user: "10002:10002"
     restart: unless-stopped
@@ -252,7 +252,7 @@ services:
       start_period: 10s
 
   fdbase-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["standalone"]
     user: "10002:10002"
     restart: unless-stopped
@@ -735,7 +735,7 @@ services:
       - fdbase-sandbox-net
 
   fdbase-a-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["ha"]
     user: "10002:10002"
     restart: unless-stopped
@@ -781,7 +781,7 @@ services:
       start_period: 10s
 
   fdbase-a-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["ha"]
     user: "10002:10002"
     restart: unless-stopped
@@ -853,7 +853,7 @@ services:
       - fdbase-sandbox-net
 
   fdbase-b-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["ha"]
     user: "10002:10002"
     restart: unless-stopped
@@ -899,7 +899,7 @@ services:
       start_period: 10s
 
   fdbase-b-plugin-supervisor:
-    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.10.0}}
     profiles: ["ha"]
     user: "10002:10002"
     restart: unless-stopped
