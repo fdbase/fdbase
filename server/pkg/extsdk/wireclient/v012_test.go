@@ -322,7 +322,9 @@ func TestCASClient_HeadPutGetDeleteAndOriginPin(t *testing.T) {
 	defer evil.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		gotToken = r.Header.Get(HeaderPluginToken)
+		mu.Unlock()
 		if strings.HasSuffix(r.URL.Path, strings.Repeat("f", 64)) {
 			http.Redirect(w, r, evil.URL+"/steal", http.StatusFound)
 			return
@@ -380,8 +382,11 @@ func TestCASClient_HeadPutGetDeleteAndOriginPin(t *testing.T) {
 	if err != nil || n != 5 {
 		t.Fatalf("CAS Put failed: n=%d err=%v", n, err)
 	}
-	if gotToken != "tok-secret" {
-		t.Fatalf("expected plugin token header, got %q", gotToken)
+	mu.Lock()
+	tokSeen := gotToken
+	mu.Unlock()
+	if tokSeen != "tok-secret" {
+		t.Fatalf("expected plugin token header, got %q", tokSeen)
 	}
 	// Mismatched hash must fail before completing.
 	if _, err := cas.Put(context.Background(), "org1", strings.Repeat("0", 64), "text/plain", bytes.NewReader(payload)); err == nil {

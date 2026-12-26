@@ -248,16 +248,52 @@ func SafeDialContext(opts DialOptions) func(ctx context.Context, network, addr s
 }
 
 // NewHardenedTransport returns an *http.Transport wired with CONNECT-proxy-aware SafeDialContext.
+// Before delegating any request to a configured proxy, the wrapped Proxy function enforces
+// ValidateEgressHost (blocking SSRF/IMDS/localhost and unlisted AllowDomains) and blocks
+// direct requests aimed at the proxy's own host:port unless AllowPrivate is true.
 func NewHardenedTransport(opts DialOptions) *http.Transport {
-	var proxyFn func(*http.Request) (*url.URL, error)
+	var baseProxyFn func(*http.Request) (*url.URL, error)
 	if opts.ProxyURL != nil {
 		u := *opts.ProxyURL
-		proxyFn = http.ProxyURL(&u)
+		baseProxyFn = http.ProxyURL(&u)
 	} else if !opts.DisableEnvProxy {
-		proxyFn = http.ProxyFromEnvironment
+		baseProxyFn = http.ProxyFromEnvironment
 	}
+	proxyAddrs := collectConfiguredProxyAddrs(opts)
+
+	var guardedProxyFn func(*http.Request) (*url.URL, error)
+	if baseProxyFn != nil {
+		guardedProxyFn = func(req *http.Request) (*url.URL, error) {
+			if req == nil || req.URL == nil {
+				return nil, fmt.Errorf("%w: nil request URL", ErrSSRFBlocked)
+			}
+			scheme := strings.ToLower(strings.TrimSpace(req.URL.Scheme))
+			if scheme != "http" && scheme != "https" {
+				return nil, fmt.Errorf("%w: unsupported scheme %q", ErrSSRFBlocked, req.URL.Scheme)
+			}
+			targetHost := normalizeHost(req.URL.Hostname())
+			targetPort := req.URL.Port()
+			if targetPort == "" {
+				if scheme == "https" {
+					targetPort = "443"
+				} else {
+					targetPort = "80"
+				}
+			}
+			if !opts.AllowPrivate {
+				if _, hitsProxy := proxyAddrs[net.JoinHostPort(targetHost, targetPort)]; hitsProxy {
+					return nil, fmt.Errorf("%w: direct request targeting configured proxy %s:%s is forbidden", ErrSSRFBlocked, targetHost, targetPort)
+				}
+			}
+			if err := ValidateEgressHost(targetHost, opts.AllowDomains, opts.AllowPrivate); err != nil {
+				return nil, err
+			}
+			return baseProxyFn(req)
+		}
+	}
+
 	return &http.Transport{
-		Proxy:                 proxyFn,
+		Proxy:                 guardedProxyFn,
 		DialContext:           SafeDialContext(opts),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,

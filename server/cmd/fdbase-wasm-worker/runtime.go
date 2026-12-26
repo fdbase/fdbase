@@ -252,9 +252,12 @@ func (h *WasmPluginHost) hostNetsecHTTPRequest(ctx context.Context, m api.Module
 	if err != nil {
 		return writeGuestResp(mem, respPtr, respCap, netsecHTTPResponse{Error: err.Error()}, -2)
 	}
-	// Pre-validate scheme and egressDomains + SSRF policy before dialing!
+	// Pre-validate scheme, mandatory non-empty egressDomains (fail-closed!), and SSRF policy before dialing!
 	if httpReq.URL.Scheme != "http" && httpReq.URL.Scheme != "https" {
 		return writeGuestResp(mem, respPtr, respCap, netsecHTTPResponse{Error: "only http/https permitted"}, -3)
+	}
+	if len(h.egressDomains) == 0 {
+		return writeGuestResp(mem, respPtr, respCap, netsecHTTPResponse{Error: "egressDomains is empty: outbound network disabled (fail-closed)"}, -3)
 	}
 	if err := netsec.ValidateEgressHost(httpReq.URL.Hostname(), h.egressDomains, h.allowPrivate); err != nil {
 		return writeGuestResp(mem, respPtr, respCap, netsecHTTPResponse{Error: err.Error()}, -3)

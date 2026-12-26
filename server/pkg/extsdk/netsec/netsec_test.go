@@ -113,6 +113,80 @@ func TestSafeDialContext_ProxyExemptAndDNSRebindingBlocked(t *testing.T) {
 	}
 }
 
+func TestHardenedHTTPClient_ProxyEnforcesEgressAndBlocksSSRFWithoutDeadlock(t *testing.T) {
+	var proxyHits []string
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits = append(proxyHits, r.Host)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "proxied-ok")
+	}))
+	defer proxySrv.Close()
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewHardenedHTTPClient(DialOptions{
+		ProxyURL:        proxyURL,
+		DisableEnvProxy: true,
+		AllowDomains:    []string{"api.notion.com"},
+	}, 5*time.Second)
+
+	// 1. Allowlisted public domain tunnels through the loopback proxy cleanly (zero deadlock!).
+	resp, err := client.Get("http://api.notion.com/v1/pages")
+	if err != nil {
+		t.Fatalf("expected allowlisted domain through proxy to succeed, got %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "proxied-ok" || len(proxyHits) != 1 {
+		t.Fatalf("unexpected proxied response: body=%q hits=%v", body, proxyHits)
+	}
+
+	// 2. Disallowed domain MUST be blocked BEFORE reaching the proxy!
+	if _, err := client.Get("http://evil.example.com/exfil"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("expected ErrEgressDenied for unlisted domain with proxy, got %v", err)
+	}
+
+	// 3. IMDS & localhost MUST be blocked BEFORE reaching the proxy!
+	if _, err := client.Get("http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for IMDS with proxy, got %v", err)
+	}
+	if _, err := client.Get("http://localhost:8080/internal"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for localhost with proxy, got %v", err)
+	}
+
+	// 4. Direct request targeting the proxy's own host:port MUST be blocked!
+	if _, err := client.Get(proxySrv.URL + "/proxy-self"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked when targeting proxy's own host:port, got %v", err)
+	}
+
+	if len(proxyHits) != 1 {
+		t.Fatalf("blocked requests must never hit the proxy, got hits=%v", proxyHits)
+	}
+
+	// 5. Same enforcement when configured via ambient HTTP_PROXY env var!
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+	envClient := NewHardenedHTTPClient(DialOptions{
+		AllowDomains: []string{"api.notion.com"},
+	}, 5*time.Second)
+	if resp2, err := envClient.Get("http://api.notion.com/env-ok"); err != nil {
+		t.Fatalf("expected HTTP_PROXY allowlisted domain to succeed, got %v", err)
+	} else {
+		resp2.Body.Close()
+	}
+	if _, err := envClient.Get("http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected HTTP_PROXY IMDS target to be blocked, got %v", err)
+	}
+	if _, err := envClient.Get("http://evil.example.com/nope"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("expected HTTP_PROXY unlisted domain to be blocked, got %v", err)
+	}
+	if len(proxyHits) != 2 {
+		t.Fatalf("expected exactly 2 allowlisted proxy hits total, got %v", proxyHits)
+	}
+}
+
 func TestVFSStreamClient_OriginPinnedAndNoCrossOriginRedirect(t *testing.T) {
 	var evilHit bool
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

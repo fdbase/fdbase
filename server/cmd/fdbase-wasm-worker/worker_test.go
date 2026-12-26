@@ -201,6 +201,73 @@ func buildWasmNetsecCaller(reqJSON string) []byte {
 	return mod.Bytes()
 }
 
+func encodeSLEB(v int32) []byte {
+	var out []byte
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if (v == 0 && b&0x40 == 0) || (v == -1 && b&0x40 != 0) {
+			out = append(out, b)
+			break
+		}
+		out = append(out, b|0x80)
+	}
+	return out
+}
+
+// buildWasmExpectReturnCode constructs a WASI module that calls fdbase_netsec.http_request
+// and traps with `unreachable` if the returned i32 does NOT equal wantCode.
+func buildWasmExpectReturnCode(reqJSON string, wantCode int32) []byte {
+	var mod bytes.Buffer
+	mod.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
+	mod.Write(wasmSection(1, []byte{
+		0x02,
+		0x60, 0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+		0x60, 0x00, 0x00,
+	}))
+	var imp bytes.Buffer
+	imp.WriteByte(0x01)
+	imp.Write(wasmString("fdbase_netsec"))
+	imp.Write(wasmString("http_request"))
+	imp.Write([]byte{0x00, 0x00})
+	mod.Write(wasmSection(2, imp.Bytes()))
+	mod.Write(wasmSection(3, []byte{0x01, 0x01}))
+	mod.Write(wasmSection(5, []byte{0x01, 0x00, 0x01}))
+	var exp bytes.Buffer
+	exp.WriteByte(0x02)
+	exp.Write(wasmString("memory"))
+	exp.Write([]byte{0x02, 0x00})
+	exp.Write(wasmString("_start"))
+	exp.Write([]byte{0x00, 0x01})
+	mod.Write(wasmSection(7, exp.Bytes()))
+
+	var fn bytes.Buffer
+	fn.WriteByte(0x00) // 0 locals
+	fn.WriteByte(0x41)
+	fn.Write(encodeULEB(0))
+	fn.WriteByte(0x41)
+	fn.Write(encodeULEB(uint32(len(reqJSON))))
+	fn.WriteByte(0x41)
+	fn.Write(encodeULEB(1024))
+	fn.WriteByte(0x41)
+	fn.Write(encodeULEB(2048))
+	fn.Write([]byte{0x10, 0x00}) // call http_request
+	fn.WriteByte(0x41)
+	fn.Write(encodeSLEB(wantCode)) // i32.const wantCode
+	fn.WriteByte(0x47)             // i32.ne
+	fn.Write([]byte{0x04, 0x40, 0x00, 0x0b}) // if unreachable end
+	fn.WriteByte(0x0b)                       // end func
+	codeSec := append([]byte{0x01}, append(encodeULEB(uint32(fn.Len())), fn.Bytes()...)...)
+	mod.Write(wasmSection(10, codeSec))
+
+	var data bytes.Buffer
+	data.Write([]byte{0x01, 0x00, 0x41, 0x00, 0x0b})
+	data.Write(encodeULEB(uint32(len(reqJSON))))
+	data.WriteString(reqJSON)
+	mod.Write(wasmSection(11, data.Bytes()))
+	return mod.Bytes()
+}
+
 func TestWasmWorker_CPUTimeoutAndMemoryCap(t *testing.T) {
 	ctx := context.Background()
 	cacheDir := filepath.Join(t.TempDir(), "aot-cache")
@@ -260,13 +327,46 @@ func TestWasmWorker_NetsecHTTPImportAndWireDispatch(t *testing.T) {
 		t.Fatal("expected Wasm SSRF call to 169.254.169.254 to be blocked")
 	}
 
+	// 1b. Empty EgressDomains MUST fail CLOSED with exact code -3 even for public internet URLs!
+	emptyEgressReq := `{"method":"GET","url":"https://api.github.com/zen"}`
+	emptyEgressHost, err := NewWasmPluginHost(ctx, WasmHostConfig{
+		Slug:          "empty-egress-test",
+		WasmBytes:     buildWasmNetsecCaller(emptyEgressReq),
+		EgressDomains: nil,
+		AllowPrivate:  false,
+		CallTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWasmPluginHost(empty-egress): %v", err)
+	}
+	defer emptyEgressHost.Close(ctx)
+	if _, err := emptyEgressHost.Invoke(ctx, nil); err == nil {
+		t.Fatal("expected Wasm call with empty EgressDomains to fail closed against public internet")
+	}
+	// Verify exact -3 return code from host-injected fdbase_netsec.http_request when EgressDomains is empty.
+	probeHost, err := NewWasmPluginHost(ctx, WasmHostConfig{
+		Slug:          "empty-egress-probe",
+		WasmBytes:     buildWasmExpectReturnCode(emptyEgressReq, -3),
+		EgressDomains: nil,
+		AllowPrivate:  false,
+		CallTimeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWasmPluginHost(probe): %v", err)
+	}
+	defer probeHost.Close(ctx)
+	if _, err := probeHost.Invoke(ctx, nil); err != nil {
+		t.Fatalf("expected exact -3 return code for empty EgressDomains, got error: %v", err)
+	}
+
 	// 2. Allowed target succeeds and wires cleanly through wireclient.Client Dispatch!
 	allowedReq, _ := json.Marshal(netsecHTTPRequest{Method: http.MethodGet, URL: srv.URL + "/ok"})
 	okHost, err := NewWasmPluginHost(ctx, WasmHostConfig{
-		Slug:         "http-ok",
-		WasmBytes:    buildWasmNetsecCaller(string(allowedReq)),
-		AllowPrivate: true, // local httptest loopback only
-		CallTimeout:  2 * time.Second,
+		Slug:          "http-ok",
+		WasmBytes:     buildWasmNetsecCaller(string(allowedReq)),
+		EgressDomains: []string{"127.0.0.1"},
+		AllowPrivate:  true, // local httptest loopback only
+		CallTimeout:   2 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewWasmPluginHost(ok): %v", err)
