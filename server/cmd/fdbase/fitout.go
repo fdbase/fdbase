@@ -1204,7 +1204,12 @@ func doFitoutMultipartOrJSONImport(
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
-	if strings.TrimSpace(tok) != "" {
+	if sessionCookie := strings.TrimSpace(env.getenv("FDBASE_SESSION_COOKIE")); sessionCookie != "" {
+		req.AddCookie(&http.Cookie{Name: "fdbase_session", Value: sessionCookie})
+		if parsedURL, parseErr := url.Parse(uploadURL); parseErr == nil && parsedURL.Scheme != "" && parsedURL.Host != "" {
+			req.Header.Set("Origin", parsedURL.Scheme+"://"+parsedURL.Host)
+		}
+	} else if strings.TrimSpace(tok) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
 	}
 
