@@ -561,8 +561,11 @@ export const apiGovOps = {
     );
   },
 
-  redeemPairCode(code: string, deviceName?: string): Promise<{ ok?: boolean }> {
-    return requestJSON<{ ok?: boolean }>("/api/v1/auth/pair-codes/redeem", {
+  redeemPairCode(
+    code: string,
+    deviceName?: string,
+  ): Promise<{ ok?: boolean; desktop_token?: string }> {
+    return requestJSON<{ ok?: boolean; desktop_token?: string }>("/api/v1/auth/pair-codes/redeem", {
       method: "POST",
       body: JSON.stringify({
         code: code.trim(),

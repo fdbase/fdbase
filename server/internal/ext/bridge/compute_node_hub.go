@@ -26,15 +26,14 @@ const (
 	MethodRunEvent                 = "run.event"
 	MethodRunCancel                = "run.cancel"
 	MethodRunPermissionRequest     = "run.permission_request"
-	MethodLocalLLMProxy            = "local_llm.proxy"
 
-	DefaultComputeNodeStaleTimeout            = 15 * time.Second
-	DefaultComputeNodePingInterval            = 5 * time.Second
-	DefaultComputeNodeWriteTimeout            = 5 * time.Second
-	DefaultComputeNodeMaxRunContentBytes      = 4 << 20 // 4 MiB max accumulated run content
-	DefaultComputeNodeMaxConcurrentPerms      = 16      // max concurrent permission_request handlers per conn
-	defaultComputeNodeReadLimit               = 4 << 20 // 4 MiB max WS frame
-	defaultComputeNodeQueueSize               = 128
+	DefaultComputeNodeStaleTimeout       = 15 * time.Second
+	DefaultComputeNodePingInterval       = 5 * time.Second
+	DefaultComputeNodeWriteTimeout       = 5 * time.Second
+	DefaultComputeNodeMaxRunContentBytes = 4 << 20 // 4 MiB max accumulated run content
+	DefaultComputeNodeMaxConcurrentPerms = 16      // max concurrent permission_request handlers per conn
+	defaultComputeNodeReadLimit          = 4 << 20 // 4 MiB max WS frame
+	defaultComputeNodeQueueSize          = 128
 
 	// Terminal WebSocket close codes signaling Desktop/Node to stop reconnecting and wipe credentials.
 	StatusCodeAuthRevoked    websocket.StatusCode = 4401
@@ -87,21 +86,6 @@ type NodeCapabilitiesPayload struct {
 	InstalledAgents   []drivers.RemoteInstalledAgent `json:"installed_agents,omitempty"`
 	LocalModels       []drivers.RemoteLocalModel     `json:"local_models,omitempty"`
 	AllowedRootsCount int                                  `json:"allowed_roots_count,omitempty"`
-}
-
-type LocalLLMProxyRequest struct {
-	RequestID string `json:"request_id,omitempty"`
-	Engine    string `json:"engine"`
-	Method    string `json:"method"`
-	Path      string `json:"path"`
-	Body      any    `json:"body,omitempty"`
-	TimeoutMs int64  `json:"timeout_ms,omitempty"`
-}
-
-type LocalLLMProxyResponse struct {
-	Status      int             `json:"status"`
-	ContentType string          `json:"content_type"`
-	Body        json.RawMessage `json:"body"`
 }
 
 type ComputeNodeHubOption func(*ComputeNodeWSHub)
@@ -1450,25 +1434,6 @@ func (h *ComputeNodeWSHub) CancelRun(ctx context.Context, nodeSlug, runID, reaso
 	}
 	_, err = nc.callRPC(ctx, MethodRunCancel, params)
 	return err
-}
-
-func (h *ComputeNodeWSHub) ProxyLocalLLM(ctx context.Context, nodeSlug string, req LocalLLMProxyRequest) (LocalLLMProxyResponse, error) {
-	nc, err := h.getLiveConn(nodeSlug)
-	if err != nil {
-		return LocalLLMProxyResponse{}, err
-	}
-	if strings.TrimSpace(req.RequestID) == "" {
-		req.RequestID = uuid.NewString()
-	}
-	raw, err := nc.callRPC(ctx, MethodLocalLLMProxy, req)
-	if err != nil {
-		return LocalLLMProxyResponse{}, err
-	}
-	var resp LocalLLMProxyResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return LocalLLMProxyResponse{}, fmt.Errorf("bridge: decode local_llm.proxy response: %w", err)
-	}
-	return resp, nil
 }
 
 func (h *ComputeNodeWSHub) IsNodeOnline(slug string) bool {

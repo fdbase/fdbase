@@ -112,6 +112,10 @@ export const en: TranslationDict = {
   "vault.saveFailed": "Failed to save file",
   "vault.noFileSelected": "No file selected",
   "vault.editorAria": "File content editor",
+  "vault.nativeOpenTooLarge":
+    "This file exceeds the 100 MiB desktop cache limit. Please download it directly.",
+  "vault.nativeOpenFailed": "Could not open file in local app. Try downloading it directly.",
+  "vault.nativeOpenFailedDetail": "Could not open file in local app: {{detail}}",
   "vault.loadDirFailed": "Failed to load directory",
   "vault.readFileFailed": "Unable to read this file",
   "vault.folderName": "Folder Name",
@@ -1851,6 +1855,7 @@ export const en: TranslationDict = {
   "desktop.preferencesSummary": "{{tools}} local capabilities · {{folders}} authorized folders",
   "login.oidcPending": "Complete sign-in in your browser...",
   "login.oidcManualToggle": "Callback blocked? Paste one-time code",
+  "login.oidcCancel": "Cancel sign-in",
   "login.oidcManualPlaceholder": "Paste 60s one-time code",
   "login.oidcManualSubmit": "Complete sign-in",
   "login.oidcFailed": "Sign-in did not complete. Please try again.",

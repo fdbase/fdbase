@@ -1,3 +1,15 @@
+import {
+  type DesktopAudioBridgeLike,
+  type DesktopAudioChannelRegistry,
+  IFRAME_RPC_DESKTOP_AUDIO_EVENT,
+  createDesktopAudioChannelRegistry,
+  handleDesktopAudioRpcMethod,
+  isDesktopAudioBridgeAllowed,
+  isDesktopAudioRpcMethod,
+} from "./iframe-desktop-audio-rpc.ts";
+
+export { type DesktopAudioBridgeLike, IFRAME_RPC_DESKTOP_AUDIO_EVENT, isDesktopAudioBridgeAllowed };
+
 export const IFRAME_SANDBOX_ATTR = "allow-scripts allow-forms";
 export const IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR =
   "allow-scripts allow-same-origin allow-forms allow-downloads allow-modals";
@@ -780,6 +792,10 @@ export interface IframeRpcContextSnapshot {
   readonly onRequestCollabTicket?: (
     params: IframeRpcCollabTicketRequest,
   ) => Promise<unknown> | unknown;
+  /** Opt-in host capability enabling scoped `desktop_audio_*` RPC strictly for allowlisted meetings plugins. */
+  readonly allowDesktopAudioBridge?: boolean;
+  /** Optional injectable Desktop audio bridge for deterministic unit tests. */
+  readonly desktopAudioBridge?: DesktopAudioBridgeLike | null;
 }
 
 export interface IframeRpcHostOptions extends IframeRpcContextSnapshot {
@@ -1268,6 +1284,7 @@ function handleIframeRpcPayload(
     readonly signal?: AbortSignal;
     readonly collab?: CollabChannelRegistry;
     readonly streams?: ApiStreamRegistry;
+    readonly desktopAudio?: DesktopAudioChannelRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -2517,6 +2534,13 @@ function handleIframeRpcPayload(
     return RPC_ACCEPTED;
   }
 
+  if (isDesktopAudioRpcMethod(msg.method)) {
+    return handleDesktopAudioRpcMethod(msg.method, msg.params, opts, reply, {
+      allowApiProxy: Boolean(channelControls?.allowApiProxy),
+      desktopAudio: channelControls?.desktopAudio,
+    });
+  }
+
   reply(false, undefined, "UNSUPPORTED_METHOD");
   return rpcReject("unsupported_method");
 }
@@ -2534,6 +2558,7 @@ export function dispatchIframeRpcPortMessage(
     readonly signal?: AbortSignal;
     readonly collab?: CollabChannelRegistry;
     readonly streams?: ApiStreamRegistry;
+    readonly desktopAudio?: DesktopAudioChannelRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!port) {
@@ -2551,6 +2576,7 @@ export function dispatchIframeRpcPortMessage(
       signal: channelControls?.signal,
       collab: channelControls?.collab,
       streams: channelControls?.streams,
+      desktopAudio: channelControls?.desktopAudio,
     },
   );
 }
@@ -2569,12 +2595,17 @@ export function createIframeRpcChannelHost(
   let activeAbort: AbortController | null = null;
   let activeCollab: CollabChannelRegistry | null = null;
   let activeStreams: ApiStreamRegistry | null = null;
+  let activeDesktopAudio: DesktopAudioChannelRegistry | null = null;
 
   const dispose = () => {
     state = "closed";
     if (activeStreams) {
       activeStreams.abortAll();
       activeStreams = null;
+    }
+    if (activeDesktopAudio) {
+      activeDesktopAudio.dispose();
+      activeDesktopAudio = null;
     }
     if (activeCollab) {
       activeCollab.closeAll();
@@ -2632,10 +2663,16 @@ export function createIframeRpcChannelHost(
         () => activePort,
         () => state === "bound" && activePort === port1,
       );
+      const desktopAudio = createDesktopAudioChannelRegistry(
+        IFRAME_RPC_CHANNEL,
+        () => activePort,
+        () => state === "bound" && activePort === port1,
+      );
       activePort = port1;
       activeAbort = controller;
       activeCollab = collab;
       activeStreams = streams;
+      activeDesktopAudio = desktopAudio;
       state = "bound";
       port1.onmessage = (event) => {
         if (state !== "bound" || activePort !== port1) return;
@@ -2644,6 +2681,7 @@ export function createIframeRpcChannelHost(
           signal: controller?.signal,
           collab,
           streams,
+          desktopAudio,
         });
         opts.onDispatchResult?.(result);
       };

@@ -286,11 +286,23 @@ export function SpacesFilePreview({
     setNativeOpening(true);
     try {
       const absoluteUrl = new URL(downloadUrl, window.location.origin).toString();
-      await desktopBridge.cacheAndOpenFile({
+      const res = await desktopBridge.cacheAndOpenFile({
         url: absoluteUrl,
         filename: fileName,
         sha256: fileSha256,
       });
+      if (res && res.ok === false) {
+        const detail = (res.error || res.rawDetail || "").trim();
+        const isTooLarge =
+          res.errorCode === "FILE_TOO_LARGE" || /100\s*m(?:i)?b|too\s+large|exceeds/i.test(detail);
+        if (isTooLarge) {
+          toneToast.error(t("vault.nativeOpenTooLarge"));
+        } else if (detail) {
+          toneToast.error(t("vault.nativeOpenFailedDetail", { detail }));
+        } else {
+          toneToast.error(t("vault.nativeOpenFailed"));
+        }
+      }
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "humanError.unknown").message);
     } finally {

@@ -22,6 +22,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { canBindDesktopVfsTokenForView } from "@/shell/app-shell-utils";
 import type { AuthMeResponse, OIDCProviderItem } from "@/types";
 
 import { LoginBrandPanel } from "./BrandVisuals";
@@ -45,13 +46,15 @@ export function LoginView({
   const isZh = locale === "zh-CN";
   const inDesktop = isFDBaseDesktop();
   const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(undefined);
+  const [desktopHostname, setDesktopHostname] = useState<string | undefined>(undefined);
   const [desktopTopChrome, setDesktopTopChrome] = useState<{
     hasTopChrome?: boolean;
+    showTopChrome?: boolean;
     isFullScreen?: boolean;
   }>({});
   const macDesktop = needsMacTrafficLightInset(
     desktopPlatform,
-    desktopTopChrome.hasTopChrome,
+    desktopTopChrome.hasTopChrome ?? desktopTopChrome.showTopChrome,
     desktopTopChrome.isFullScreen,
   );
 
@@ -82,6 +85,7 @@ export function LoginView({
   const composingRef = useRef(false);
   const imeGuardAtRef = useRef(0);
   const completingOidcRef = useRef(false);
+  const oidcAttemptRef = useRef(0);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -93,6 +97,7 @@ export function LoginView({
         .then((info) => {
           if (!active || !info) return;
           if (info.platform) setDesktopPlatform(info.platform);
+          if (info.hostname) setDesktopHostname(info.hostname);
           if (typeof info.hasTopChrome === "boolean" || typeof info.isFullScreen === "boolean") {
             setDesktopTopChrome({
               hasTopChrome: info.hasTopChrome,
@@ -105,7 +110,7 @@ export function LoginView({
     const unsubChrome =
       typeof bridge.onTopChromeChange === "function"
         ? bridge.onTopChromeChange((state) => {
-            if (active) setDesktopTopChrome(state);
+            if (active && state) setDesktopTopChrome(state);
           })
         : undefined;
     return () => {
@@ -151,27 +156,70 @@ export function LoginView({
     }
   }
 
+  async function bindDesktopVfsTokenBestEffort(token?: string) {
+    const trimmed = token?.trim();
+    const bridge = getDesktopBridge();
+    if (!trimmed || !bridge || typeof bridge.bindServerVfsToken !== "function") return;
+    try {
+      const windowOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      const serverMeta =
+        typeof bridge.getServerMeta === "function"
+          ? await bridge.getServerMeta().catch(() => null)
+          : null;
+      const activeServer =
+        !serverMeta?.serverOrigin && typeof bridge.getActiveServer === "function"
+          ? await bridge.getActiveServer().catch(() => null)
+          : null;
+      if (!canBindDesktopVfsTokenForView({ windowOrigin, serverMeta, activeServer })) {
+        return;
+      }
+      await bridge.bindServerVfsToken(trimmed);
+    } catch {
+      // Non-fatal: fallback auto-bind also runs post-login in useShellKeyboardAndDesktop.
+    }
+  }
+
+  function handleCancelDesktopOidc() {
+    oidcAttemptRef.current += 1;
+    setOidcLoadingSlug(null);
+    setShowManualOidc(false);
+    setManualOidcCode("");
+    setError(null);
+    const bridge = getDesktopBridge();
+    if (bridge && typeof bridge.cancelOIDCLogin === "function") {
+      void Promise.resolve(bridge.cancelOIDCLogin()).catch(() => {});
+    }
+  }
+
   async function handleDesktopOidcLogin(providerSlug: string) {
     const bridge = getDesktopBridge();
     if (!bridge || typeof bridge.startOIDCLogin !== "function") {
       window.location.assign(api.getOIDCLoginUrl(providerSlug));
       return;
     }
+    const attemptId = oidcAttemptRef.current + 1;
+    oidcAttemptRef.current = attemptId;
     setOidcLoadingSlug(providerSlug);
     setError(null);
     try {
       const res = await bridge.startOIDCLogin(providerSlug);
+      if (attemptId !== oidcAttemptRef.current) return;
       if (res?.ok) {
         await completeAuthReload();
+      } else if (res?.errorCode === "OIDC_CANCELLED" || res?.error === "OIDC_CANCELLED") {
+        // User cancelled loopback sign-in; keep UI clean without an error alert.
       } else {
         setShowManualOidc(true);
         setError(t("login.oidcFailed"));
       }
     } catch (err) {
+      if (attemptId !== oidcAttemptRef.current) return;
       setShowManualOidc(true);
       setError(formatHumanError(err, t, "login.oidcFailed").message);
     } finally {
-      setOidcLoadingSlug(null);
+      if (attemptId === oidcAttemptRef.current) {
+        setOidcLoadingSlug(null);
+      }
     }
   }
 
@@ -217,7 +265,13 @@ export function LoginView({
     setPairStatus("loading");
     setError(null);
     try {
-      await apiGovOps.redeemPairCode(code, inDesktop ? "FDBase Desktop" : "Web Browser");
+      const redeemRes = await apiGovOps.redeemPairCode(
+        code,
+        desktopHostname || (inDesktop ? "FDBase Desktop" : "Web Browser"),
+      );
+      if (inDesktop && redeemRes?.desktop_token) {
+        await bindDesktopVfsTokenBestEffort(redeemRes.desktop_token);
+      }
       setPairStatus("success");
       await completeAuthReload();
     } catch (err) {
@@ -248,7 +302,19 @@ export function LoginView({
     setPasswordStatus("loading");
     setError(null);
     try {
-      const auth = await api.login({ username: trimmedUser, password });
+      const auth = await api.login({
+        username: trimmedUser,
+        password,
+        ...(inDesktop
+          ? {
+              issue_desktop_token: true,
+              device_name: desktopHostname || "FDBase Desktop",
+            }
+          : {}),
+      });
+      if (inDesktop && auth.desktop_token) {
+        await bindDesktopVfsTokenBestEffort(auth.desktop_token);
+      }
       setPasswordStatus("success");
       toneToast.success(
         t("login.welcomeToast", { name: auth.user.display_name || auth.user.username }),
@@ -644,15 +710,24 @@ export function LoginView({
 
                     {inDesktop && oidcLoadingSlug && (
                       <ToneCallout tone="info" title={null} locale={toneLocale}>
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span>{t("login.oidcPending")}</span>
-                          <ToneButton
-                            variant="link"
-                            size="xs"
-                            onClick={() => setShowManualOidc(true)}
-                          >
-                            {t("login.oidcManualToggle")}
-                          </ToneButton>
+                          <div className="flex items-center gap-2">
+                            <ToneButton
+                              variant="link"
+                              size="xs"
+                              onClick={() => setShowManualOidc(true)}
+                            >
+                              {t("login.oidcManualToggle")}
+                            </ToneButton>
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => handleCancelDesktopOidc()}
+                            >
+                              {t("login.oidcCancel")}
+                            </ToneButton>
+                          </div>
                         </div>
                       </ToneCallout>
                     )}

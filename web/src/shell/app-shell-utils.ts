@@ -343,6 +343,74 @@ export function buildDesktopAutoEnrollRequest(
   };
 }
 
+export function isDesktopOriginAligned(
+  windowOrigin: string | null | undefined,
+  serverOriginOrUrl: string | null | undefined,
+): boolean {
+  const winTrimmed = windowOrigin?.trim();
+  const srvTrimmed = serverOriginOrUrl?.trim();
+  if (!winTrimmed || winTrimmed === "null" || !srvTrimmed || srvTrimmed === "null") {
+    return false;
+  }
+  try {
+    const winUrl = new URL(winTrimmed);
+    const srvUrl = new URL(srvTrimmed);
+    if (
+      (winUrl.protocol !== "http:" && winUrl.protocol !== "https:") ||
+      (srvUrl.protocol !== "http:" && srvUrl.protocol !== "https:")
+    ) {
+      return false;
+    }
+    return winUrl.origin === srvUrl.origin;
+  } catch {
+    return false;
+  }
+}
+
+export function canBindDesktopVfsTokenForView(params: {
+  windowOrigin?: string | null;
+  serverMeta?: { serverId?: string | null; serverOrigin?: string | null } | null;
+  activeServer?: { id?: string | null; url?: string | null; hasToken?: boolean } | null;
+  requireUnboundActiveServer?: boolean;
+}): boolean {
+  const winOrigin = params.windowOrigin?.trim();
+  if (!winOrigin || winOrigin === "null") return false;
+  try {
+    const parsed = new URL(winOrigin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  } catch {
+    return false;
+  }
+
+  if (params.serverMeta?.serverOrigin) {
+    if (!isDesktopOriginAligned(winOrigin, params.serverMeta.serverOrigin)) {
+      return false;
+    }
+  }
+
+  if (params.requireUnboundActiveServer) {
+    if (!params.activeServer || params.activeServer.hasToken !== false) {
+      return false;
+    }
+    if (!isDesktopOriginAligned(winOrigin, params.activeServer.url)) {
+      return false;
+    }
+    if (
+      params.serverMeta?.serverId &&
+      params.activeServer.id &&
+      params.serverMeta.serverId !== params.activeServer.id
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (!params.serverMeta?.serverOrigin && params.activeServer?.url) {
+    return isDesktopOriginAligned(winOrigin, params.activeServer.url);
+  }
+  return true;
+}
+
 export function computePostSnoozeUpdateStatus(
   prev: SystemUpdateStatus | null,
   nowMs = Date.now(),

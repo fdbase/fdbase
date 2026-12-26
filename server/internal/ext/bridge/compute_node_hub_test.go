@@ -250,6 +250,18 @@ func TestComputeNodeWSHub_DispatchStreamPermissionAndLocalLLMProxy(t *testing.T)
 					},
 				})
 				_ = conn.Write(context.Background(), websocket.MessageText, resp)
+
+			case MethodLocalASRTranscribe:
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      f.ID,
+					"result": map[string]any{
+						"status":       200,
+						"content_type": "application/json",
+						"body":         map[string]any{"ok": true, "text": "hello world"},
+					},
+				})
+				_ = conn.Write(context.Background(), websocket.MessageText, resp)
 			}
 		}
 	}()
@@ -299,6 +311,36 @@ func TestComputeNodeWSHub_DispatchStreamPermissionAndLocalLLMProxy(t *testing.T)
 	}
 	if proxyResp.Status != 200 || !strings.Contains(string(proxyResp.Body), "llama3.3:70b") {
 		t.Fatalf("unexpected ProxyLocalLLM response: %+v", proxyResp)
+	}
+
+	// Verify local_asr.transcribe PIPL guardrail rejects cross-meeting voiceprint extraction.
+	if _, err := hub.TranscribeLocalASR(context.Background(), "gpu-box", LocalASRTranscribeRequest{
+		Action:         "extract_voiceprint",
+		AudioTicketURL: "https://fdbase.example.com/api/v1/ext/vfs-stream/tkt-1",
+	}); !errors.Is(err, ErrLocalASRVoiceprintForbidden) {
+		t.Fatalf("expected ErrLocalASRVoiceprintForbidden for extract_voiceprint, got %v", err)
+	}
+	enableVP := true
+	if _, err := hub.TranscribeLocalASR(context.Background(), "gpu-box", LocalASRTranscribeRequest{
+		Action:                       "transcribe",
+		AudioTicketURL:               "https://fdbase.example.com/api/v1/ext/vfs-stream/tkt-1",
+		EnableCrossMeetingVoiceprint: &enableVP,
+	}); !errors.Is(err, ErrLocalASRVoiceprintForbidden) {
+		t.Fatalf("expected ErrLocalASRVoiceprintForbidden for enable_cross_meeting_voiceprint=true, got %v", err)
+	}
+
+	// Verify local_asr.transcribe round-trip succeeds for scoped ticket transcription.
+	asrResp, err := hub.TranscribeLocalASR(context.Background(), "gpu-box", LocalASRTranscribeRequest{
+		Action:         "transcribe",
+		AudioTicketURL: "https://fdbase.example.com/api/v1/ext/vfs-stream/tkt-1",
+		ChannelLayout:  "dual_track_lr",
+		Language:       "en",
+	})
+	if err != nil {
+		t.Fatalf("TranscribeLocalASR failed: %v", err)
+	}
+	if asrResp.Status != 200 || !strings.Contains(string(asrResp.Body), "hello world") {
+		t.Fatalf("unexpected TranscribeLocalASR response: %+v", asrResp)
 	}
 }
 
