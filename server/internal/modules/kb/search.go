@@ -216,13 +216,15 @@ func (s *SearchService) hasSpaceFileFTSTable(ctx context.Context) bool {
 	return false
 }
 
-func anchorMetaAllowsPrincipalSet(anchor map[string]any, principalSet map[string]struct{}) bool {
+func anchorMetaAllowsPrincipalSet(sourceProvider string, anchor map[string]any, principalSet map[string]struct{}) bool {
+	prov := strings.ToLower(strings.TrimSpace(sourceProvider))
+	isVFS := prov == "" || prov == SourceProviderVFS || prov == "kb"
 	if anchor == nil {
-		return true
+		return isVFS
 	}
 	raw, exists := anchor["allowed_principals"]
 	if !exists || raw == nil {
-		return true
+		return isVFS
 	}
 	switch vals := raw.(type) {
 	case []string:
@@ -278,7 +280,7 @@ func (s *SearchService) filterChunkHitsByPrincipals(
 	if s == nil || s.pool == nil || !s.hasSpaceFileFTSTable(ctx) {
 		filtered := make([]contracts.ChunkSearchHit, 0, len(rawHits))
 		for _, h := range rawHits {
-			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+			if anchorMetaAllowsPrincipalSet(h.SourceProvider, h.AnchorMeta, principalSet) {
 				filtered = append(filtered, h)
 			}
 		}
@@ -343,7 +345,7 @@ func (s *SearchService) filterChunkHitsByPrincipals(
 	if !hasVFS {
 		filtered := make([]contracts.ChunkSearchHit, 0, len(rawHits))
 		for _, h := range rawHits {
-			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+			if anchorMetaAllowsPrincipalSet(h.SourceProvider, h.AnchorMeta, principalSet) {
 				filtered = append(filtered, h)
 			}
 		}
@@ -409,7 +411,7 @@ func (s *SearchService) filterChunkHitsByPrincipals(
 	for i, h := range rawHits {
 		hk := keys[i]
 		if !hk.isVFS {
-			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+			if anchorMetaAllowsPrincipalSet(h.SourceProvider, h.AnchorMeta, principalSet) {
 				filtered = append(filtered, h)
 			}
 			continue

@@ -326,6 +326,9 @@ func TestPG17Isolated_WebhookRotateVerifyReplayAndDryRunRetry(t *testing.T) {
 			}}, nil
 		},
 	})
+	svc.SetKBHitACLFilter(func(_ context.Context, _ string, _ []string, hits []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error) {
+		return hits, nil
+	})
 	dryRun, err := svc.DryRunWorkflow(ctx, wf.ID, DryRunInput{
 		TriggerEvent: json.RawMessage(`{"id":"dry-1"}`),
 		Steps: []WorkflowStep{

@@ -81,7 +81,7 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 
 	hits := make([]extsdk.SearchHit, 0, len(rawHits))
 	for _, h := range rawHits {
-		if !composeAnchorAllowsPrincipals(h.AnchorMeta, callerPrincipals) {
+		if !composeAnchorAllowsPrincipals(h.SourceProvider, h.AnchorMeta, callerPrincipals) {
 			continue
 		}
 		sp := sc.SpaceByID[h.SpaceID]
@@ -350,7 +350,7 @@ func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, pri
 
 	caller := resolveComposeKBCaller(ctx, r.VFS, principal, sp.OrgID)
 	callerPrincipals := buildComposeKBCallerPrincipals([]string{sp.ID}, sp.OrgID, caller)
-	if !composeAnchorAllowsPrincipals(rec.AnchorMeta, callerPrincipals) {
+	if !composeAnchorAllowsPrincipals(uri.Provider, rec.AnchorMeta, callerPrincipals) {
 		return nil, contracts.ErrSynergyForbidden
 	}
 
@@ -467,13 +467,15 @@ func buildComposeKBCallerPrincipals(spaceIDs []string, orgID string, caller kb.C
 	return out
 }
 
-func composeAnchorAllowsPrincipals(anchor map[string]any, callerPrincipals []string) bool {
+func composeAnchorAllowsPrincipals(sourceProvider string, anchor map[string]any, callerPrincipals []string) bool {
+	prov := strings.ToLower(strings.TrimSpace(sourceProvider))
+	isVFS := prov == "" || prov == kb.SourceProviderVFS || prov == "kb"
 	if anchor == nil {
-		return true
+		return isVFS
 	}
 	raw, exists := anchor["allowed_principals"]
 	if !exists || raw == nil {
-		return true
+		return isVFS
 	}
 	set := make(map[string]struct{}, len(callerPrincipals))
 	for _, p := range callerPrincipals {

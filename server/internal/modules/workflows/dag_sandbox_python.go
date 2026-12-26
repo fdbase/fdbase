@@ -104,7 +104,7 @@ def _run():
         "os.fork", "os.forkpty", "os.spawn", "os.kill", "os.killpg",
         "os.chmod", "os.chown", "os.link", "os.symlink", "os.truncate",
         "subprocess.Popen", "ctypes.dlopen", "ctypes.dlsym",
-        "sys.addaudithook", "pty.spawn", " mmap.__new__",
+        "sys.addaudithook", "pty.spawn", "mmap.__new__",
     }
 
     def _audit_hook(event, args):

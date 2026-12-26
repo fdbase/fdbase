@@ -38148,6 +38148,9 @@
           },
           "403": {
             "description": "Cross-tenant, cross-plugin, or missing CAS GC scope"
+          },
+          "409": {
+            "description": "Object is still referenced by active records and cannot be deleted"
           }
         },
         "summary": "Delete a content-addressed object strictly within the calling plugin's isolated CAS namespace (L2-CAS-01)",

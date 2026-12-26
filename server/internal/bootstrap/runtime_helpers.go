@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/config"
@@ -632,3 +633,32 @@ func activateHeadlessAgentKernel(coreScope *extruntime.Scope, st *BuiltinBootstr
 		}
 	}
 }
+
+func buildCASReferenceChecker(rt ControlPlaneRuntime) apiext.CASReferenceChecker {
+	return func(ctx context.Context, orgID, pluginSlug, blobKey, sha256Hex string) (bool, error) {
+		blobKey = strings.TrimSpace(blobKey)
+		if blobKey == "" || rt.CordisContainer == nil {
+			return false, nil
+		}
+		if vfsSvc, ok := extruntime.LookupOne(rt.CordisContainer, CapKBVFS); ok && vfsSvc != nil {
+			referenced, err := vfsSvc.HasReferencedBlobKey(ctx, blobKey)
+			if err != nil {
+				return false, err
+			}
+			if referenced {
+				return true, nil
+			}
+		}
+		if kbConnSvc, ok := extruntime.LookupOne(rt.CordisContainer, CapKBConnectorsService); ok && kbConnSvc != nil {
+			refs, err := kbConnSvc.FilterReferencedBlobKeys(ctx, []string{blobKey})
+			if err != nil {
+				return false, err
+			}
+			if _, exists := refs[blobKey]; exists {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+}
+

@@ -743,7 +743,8 @@ func (s *Service) filterWorkflowKBSearchHits(
 	if len(rawHits) == 0 {
 		return rawHits, nil
 	}
-	if aclFilter := s.resolveKBHitACLFilter(); aclFilter != nil {
+	aclFilter := s.resolveKBHitACLFilter()
+	if aclFilter != nil {
 		var err error
 		rawHits, err = aclFilter(ctx, spaceID, []string{spacePrincipal}, rawHits)
 		if err != nil {
@@ -752,7 +753,15 @@ func (s *Service) filterWorkflowKBSearchHits(
 	}
 	out := make([]contracts.ChunkSearchHit, 0, min(len(rawHits), topK))
 	for _, h := range rawHits {
-		if !workflowChunkAllowsPrincipal(h.AnchorMeta, spacePrincipal) {
+		prov := strings.ToLower(strings.TrimSpace(h.SourceProvider))
+		isVFS := prov == "" || prov == "vfs" || prov == "kb"
+		if isVFS {
+			// Fail-closed: VFS chunks MUST be verified against PathACL via SetKBHitACLFilter.
+			if aclFilter == nil {
+				continue
+			}
+		}
+		if !workflowChunkAllowsPrincipal(h.SourceProvider, h.AnchorMeta, spacePrincipal) {
 			continue
 		}
 		out = append(out, h)
@@ -763,13 +772,16 @@ func (s *Service) filterWorkflowKBSearchHits(
 	return out, nil
 }
 
-func workflowChunkAllowsPrincipal(anchor map[string]any, spacePrincipal string) bool {
+func workflowChunkAllowsPrincipal(sourceProvider string, anchor map[string]any, spacePrincipal string) bool {
+	prov := strings.ToLower(strings.TrimSpace(sourceProvider))
+	isVFS := prov == "" || prov == "vfs" || prov == "kb"
 	if anchor == nil {
-		return true
+		// Fail-closed for non-VFS external connector chunks; VFS chunks are verified by PathACL filter.
+		return isVFS
 	}
 	raw, exists := anchor["allowed_principals"]
 	if !exists || raw == nil {
-		return true
+		return isVFS
 	}
 	switch vals := raw.(type) {
 	case []string:
