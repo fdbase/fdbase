@@ -7,18 +7,107 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // ErrIncompatibleBundle is returned when a Fit-Out bundle fails core version or
 // required capability compatibility pre-checks.
 var ErrIncompatibleBundle = errors.New("fitout: bundle incompatible with host")
 
+// Canonical asset_kind values recorded in fitout_asset_ledger.
+const (
+	AssetKindSpace       = "space"
+	AssetKindSpaceGrant  = "space_grant"
+	AssetKindTable       = "table"
+	AssetKindView        = "view"
+	AssetKindWorkflow    = "workflow"
+	AssetKindSkill       = "skill"
+	AssetKindToneBlock   = "tone_block"
+	AssetKindKBDocument  = "kb_document"
+	AssetKindVFSTemplate = "vfs_template"
+	AssetKindDemoSeed    = "demo_seed"
+	AssetKindRole        = "role"
+	AssetKindOntology    = "ontology"
+)
+
+// Drift resolution outcomes reported during Day-2 plan & upgrade transitions.
+const (
+	DriftResolutionPreserved   = "preserved"
+	DriftResolutionOverwritten = "overwritten"
+)
+
+// AssetLedgerEntry represents one tracked materialized resource row in fitout_asset_ledger.
+type AssetLedgerEntry struct {
+	OrgID              string         `json:"org_id"`
+	FitoutSlug         string         `json:"fitout_slug"`
+	AssetKind          string         `json:"asset_kind"`
+	AssetSlug          string         `json:"asset_slug"`
+	SpaceID            string         `json:"space_id,omitempty"`
+	SpaceSlug          string         `json:"space_slug,omitempty"`
+	ResourceID         string         `json:"resource_id,omitempty"`
+	BaseHash           string         `json:"base_hash"`
+	LastAppliedVersion string         `json:"last_applied_version"`
+	Metadata           map[string]any `json:"metadata,omitempty"`
+	PreservedDrift     bool           `json:"-"`
+	UpdatedAt          time.Time      `json:"updated_at,omitempty"`
+}
+
+// LedgerKey builds the canonical map lookup key "<asset_kind>:<asset_slug>".
+func (e AssetLedgerEntry) LedgerKey() string {
+	return LedgerKey(e.AssetKind, e.AssetSlug)
+}
+
+// LedgerKey builds the canonical map lookup key "<asset_kind>:<asset_slug>".
+func LedgerKey(kind, slug string) string {
+	return strings.TrimSpace(kind) + ":" + strings.TrimSpace(slug)
+}
+
+// AssetDriftItem describes an in-place Layer 5 customer customization detected when
+// comparing live workspace asset state against fitout_asset_ledger.base_hash.
+type AssetDriftItem struct {
+	AssetKind   string `json:"asset_kind"`
+	AssetSlug   string `json:"asset_slug"`
+	SpaceSlug   string `json:"space_slug,omitempty"`
+	ResourceID  string `json:"resource_id,omitempty"`
+	BaseHash    string `json:"base_hash"`
+	CurrentHash string `json:"current_hash"`
+	Resolution  string `json:"resolution"` // preserved | overwritten
+	Detail      string `json:"detail,omitempty"`
+}
+
+// SecretReadinessStatus reports whether a declared required_secrets entry is configured.
+type SecretReadinessStatus struct {
+	Key        string `json:"key"`
+	Scope      string `json:"scope,omitempty"`
+	Required   bool   `json:"required"`
+	Configured bool   `json:"configured"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// SpaceGrantSpec describes a declarative space permission grant inside assets/spaces/*.json.
+type SpaceGrantSpec struct {
+	SubjectType string `json:"subject_type,omitempty"` // org | department | user | role
+	SubjectID   string `json:"subject_id,omitempty"`
+	Department  string `json:"department,omitempty"`
+	Role        string `json:"role,omitempty"`
+	Permission  string `json:"permission"` // read | write | admin
+}
+
+// SpaceGrantApplier applies declarative space grants to Layer 1 shared space_grants.
+type SpaceGrantApplier interface {
+	ApplySpaceGrant(ctx context.Context, orgID, spaceID string, grant SpaceGrantSpec) (applied bool, grantID string, err error)
+	RemoveSpaceGrantByID(ctx context.Context, grantID string) error
+}
+
 // MaterializedResourceSummary records idempotent materialization outcomes for one asset category.
 type MaterializedResourceSummary struct {
-	Created int      `json:"created"`
-	Updated int      `json:"updated"`
-	Reused  int      `json:"reused"`
-	IDs     []string `json:"ids"`
+	Created   int      `json:"created"`
+	Updated   int      `json:"updated"`
+	Reused    int      `json:"reused"`
+	Preserved int      `json:"preserved,omitempty"`
+	IDs       []string `json:"ids"`
 }
 
 func (s *MaterializedResourceSummary) normalize() {
@@ -27,15 +116,22 @@ func (s *MaterializedResourceSummary) normalize() {
 	}
 }
 
-// MaterializeReport summarizes all real Layer 1/3 resources created, updated, or reused
-// during a declarative Fit-Out installation or upgrade.
+// MaterializeReport summarizes all real Layer 1/3 resources created, updated, reused, or preserved
+// during a declarative Fit-Out installation, upgrade, or rollback.
 type MaterializeReport struct {
-	Spaces                   MaterializedResourceSummary     `json:"spaces"`
-	Tables                   MaterializedResourceSummary     `json:"tables"`
-	Workflows                MaterializedResourceSummary     `json:"workflows"`
-	Skills                   MaterializedResourceSummary     `json:"skills"`
-	ToneBlocks               MaterializedResourceSummary     `json:"tone_blocks"`
-	PendingEcosystemPackages []EcosystemPackageRequirement   `json:"pending_ecosystem_packages,omitempty"`
+	Spaces                   MaterializedResourceSummary   `json:"spaces"`
+	Tables                   MaterializedResourceSummary   `json:"tables"`
+	Workflows                MaterializedResourceSummary   `json:"workflows"`
+	Skills                   MaterializedResourceSummary   `json:"skills"`
+	ToneBlocks               MaterializedResourceSummary   `json:"tone_blocks"`
+	KBDocuments              MaterializedResourceSummary   `json:"kb_documents"`
+	VFSTemplates             MaterializedResourceSummary   `json:"vfs_templates"`
+	DemoSeeds                MaterializedResourceSummary   `json:"demo_seeds"`
+	Roles                    MaterializedResourceSummary   `json:"roles"`
+	AssetDrifts              []AssetDriftItem              `json:"asset_drifts,omitempty"`
+	SecretReadiness          []SecretReadinessStatus       `json:"secret_readiness,omitempty"`
+	SecretsReady             bool                          `json:"secrets_ready"`
+	PendingEcosystemPackages []EcosystemPackageRequirement `json:"pending_ecosystem_packages,omitempty"`
 }
 
 // Normalize ensures all nested ID slices are non-nil for deterministic JSON serialization.
@@ -48,6 +144,17 @@ func (r *MaterializeReport) Normalize() *MaterializeReport {
 	r.Workflows.normalize()
 	r.Skills.normalize()
 	r.ToneBlocks.normalize()
+	r.KBDocuments.normalize()
+	r.VFSTemplates.normalize()
+	r.DemoSeeds.normalize()
+	r.Roles.normalize()
+	r.SecretsReady = true
+	for _, sr := range r.SecretReadiness {
+		if sr.Required && !sr.Configured {
+			r.SecretsReady = false
+			break
+		}
+	}
 	return r
 }
 
@@ -56,7 +163,8 @@ func (r *MaterializeReport) TotalCreated() int {
 	if r == nil {
 		return 0
 	}
-	return r.Spaces.Created + r.Tables.Created + r.Workflows.Created + r.Skills.Created + r.ToneBlocks.Created
+	return r.Spaces.Created + r.Tables.Created + r.Workflows.Created + r.Skills.Created +
+		r.ToneBlocks.Created + r.KBDocuments.Created + r.VFSTemplates.Created + r.DemoSeeds.Created + r.Roles.Created
 }
 
 // TotalUpdated returns the total number of updated resources across all asset kinds.
@@ -64,7 +172,8 @@ func (r *MaterializeReport) TotalUpdated() int {
 	if r == nil {
 		return 0
 	}
-	return r.Spaces.Updated + r.Tables.Updated + r.Workflows.Updated + r.Skills.Updated + r.ToneBlocks.Updated
+	return r.Spaces.Updated + r.Tables.Updated + r.Workflows.Updated + r.Skills.Updated +
+		r.ToneBlocks.Updated + r.KBDocuments.Updated + r.VFSTemplates.Updated + r.DemoSeeds.Updated + r.Roles.Updated
 }
 
 // TotalReused returns the total number of unchanged reused resources across all asset kinds.
@@ -72,7 +181,8 @@ func (r *MaterializeReport) TotalReused() int {
 	if r == nil {
 		return 0
 	}
-	return r.Spaces.Reused + r.Tables.Reused + r.Workflows.Reused + r.Skills.Reused + r.ToneBlocks.Reused
+	return r.Spaces.Reused + r.Tables.Reused + r.Workflows.Reused + r.Skills.Reused +
+		r.ToneBlocks.Reused + r.KBDocuments.Reused + r.VFSTemplates.Reused + r.DemoSeeds.Reused + r.Roles.Reused
 }
 
 // ToMap converts MaterializeReport into a canonical JSON map suitable for JSONB persistence.
@@ -110,24 +220,63 @@ func materializeReportFromAny(v any) *MaterializeReport {
 // MaterializeRequest carries all verified context and archive payload files needed to
 // materialize a declarative Fit-Out bundle into live Layer 1/3 host resources.
 type MaterializeRequest struct {
-	OrgID   string
-	SpaceID string
-	Slug    string
-	Version string
-	Actor   string
-	Spec    Spec
-	Files   map[string][]byte
+	OrgID               string
+	SpaceID             string
+	Slug                string
+	Version             string
+	Actor               string
+	Spec                Spec
+	Files               map[string][]byte
+	TenantOverlay       map[string]any
+	PriorLedger         map[string]AssetLedgerEntry
+	ForceOverwriteDrift bool
+	IsRollback          bool
+	SpaceGrants         SpaceGrantApplier
+}
+
+// DriftCheckRequest carries parameters for side-effect-free Day-2 drift & secret readiness inspection.
+type DriftCheckRequest struct {
+	OrgID               string
+	SpaceID             string
+	Slug                string
+	Spec                Spec
+	Files               map[string][]byte
+	PriorLedger         map[string]AssetLedgerEntry
+	ForceOverwriteDrift bool
+}
+
+// StagedMaterialization captures a two-phase materialization outcome:
+//   - RollbackDB executes a LIFO compensating journal reverting every DB resource created or mutated
+//     during MaterializeStaged if any subsequent step or DB transaction commit fails.
+//   - CommitUI atomically swaps in-memory Cordis Tone IR UI slots and ExtRegistry registrations ONLY
+//     after the PostgreSQL lifecycle transaction has committed.
+type StagedMaterialization struct {
+	Report        *MaterializeReport
+	LedgerEntries []AssetLedgerEntry
+	CommitUI      func(ctx context.Context) error
+	RollbackDB    func(ctx context.Context) error
 }
 
 // AssetMaterializer is the domain-agnostic Layer 2 hook implemented by Layer 3 composition
 // wiring (internal/compose/fitoutwire) to materialize declarative Fit-Out assets into live
-// spaces, multi-dimensional tables, workflows, skills, and Tone IR views.
+// spaces, multi-dimensional tables, workflows, skills, KB documents, VFS templates, and Tone IR views.
 type AssetMaterializer interface {
 	Materialize(ctx context.Context, req MaterializeRequest) (*MaterializeReport, error)
 }
 
+// TransactionalAssetMaterializer extends AssetMaterializer with two-phase LIFO rollback journaling,
+// Day-2 L5 customization drift detection, live Ontology L5 overlay projection, and clean asset deactivation.
+type TransactionalAssetMaterializer interface {
+	AssetMaterializer
+	MaterializeStaged(ctx context.Context, req MaterializeRequest) (*StagedMaterialization, error)
+	InspectDrift(ctx context.Context, req DriftCheckRequest) ([]AssetDriftItem, []SecretReadinessStatus, error)
+	GetDeployedBaseOntology(ctx context.Context, orgID, spaceID, slug, hintNamespace string) (*extsdk.OntologySchema, error)
+	ApplyEffectiveOntology(ctx context.Context, orgID, spaceID, slug, actor string, schema *extsdk.OntologySchema) error
+	DeactivateBundleAssets(ctx context.Context, orgID, slug string, entries []AssetLedgerEntry) error
+}
+
 // FitoutUICleaner is an optional hook that a materializer may implement to unregister
-// live Tone IR UI slots when a Fit-Out bundle is uninstalled.
+// live Tone IR UI slots and ExtRegistry entries when a Fit-Out bundle is uninstalled.
 type FitoutUICleaner interface {
 	UnregisterFitoutUI(ctx context.Context, slug string)
 }
@@ -241,9 +390,6 @@ func parseSemVerCompat(raw string) (parsedSemVer, error) {
 	return parsedSemVer{major: maj, minor: min, patch: pat, pre: pre}, nil
 }
 
-// normalizeDevPre aligns with internal/storage/schema_guard.go: local "-dev" builds
-// (e.g. "0.3.0-dev") satisfy the same base release ("0.3.0") while staying strictly older
-// than any higher patch/minor/major version (e.g. "0.3.1", "0.4.0", "0.6.0").
 func normalizeDevPre(pre string) string {
 	p := strings.ToLower(strings.TrimSpace(pre))
 	if p == "dev" || strings.HasPrefix(p, "dev.") || strings.HasPrefix(p, "dev-") {
@@ -299,7 +445,6 @@ func CheckCoreVersionConstraint(hostVersion, constraint string) error {
 		return fmt.Errorf("host core version %q is not valid semver: %v", hostVersion, err)
 	}
 
-	// Split comma- and whitespace-separated range comparators (e.g. ">=0.3.0, <2.0.0" or ">=0.3.0 <1.0.0").
 	norm := strings.ReplaceAll(c, ",", " ")
 	tokens := strings.Fields(norm)
 	if len(tokens) == 0 {

@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +24,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 )
 
-const maxFitoutArchiveUploadBytes int64 = 11 << 20 // 11 MiB raw archive -> ~14.7 MiB base64 JSON body (safely within 16 MiB server cap)
+const maxFitoutArchiveUploadBytes int64 = 50 << 20 // 50 MiB raw archive streamed via multipart/form-data /api/v1/extensions/fitouts/upload
 
 func cmdFitout(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	if len(args) == 0 {
@@ -80,9 +81,9 @@ Offline Authoring & Packaging Commands:
 Online Control-Plane Lifecycle Commands:
   list [--json|--table]
       List installed Fit-Out bundles (GET /api/v1/extensions/fitouts)
-  plan <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--space <id>] [--json]
+  plan <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--force-overwrite-drift] [--space <id>] [--json]
       Dry-run transition diff against installed defaults & Layer 5 Tenant Overlay
-  install <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--provision-schema] [--space <id>] [--dry-run] [--json]
+  install <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--provision-schema] [--force-overwrite-drift] [--space <id>] [--dry-run] [--json]
       Import and atomically install or upgrade a .fdbpkg bundle
   releases <slug> [--json|--table]
       List immutable PG17 release history for a Fit-Out bundle
@@ -856,6 +857,7 @@ func cmdFitoutPlan(ctx context.Context, env cliEnv, opts cliOptions, args []stri
 	cf := bindCommonFlags(fs, true)
 	pubKeyArg := fs.String("pubkey", "", "Optional Ed25519 public key file path or raw base64 string")
 	requireSig := fs.Bool("require-signature", false, "Require valid Ed25519 signature on server import")
+	forceOverwrite := fs.Bool("force-overwrite-drift", false, "Report L5 customized asset drifts as overwritten instead of preserved")
 	spaceID := fs.String("space", "", "Optional space ID for tenant overlay conflict analysis")
 
 	pos, err := parseInterspersedFlags(fs, args)
@@ -870,17 +872,11 @@ func cmdFitoutPlan(ctx context.Context, env cliEnv, opts cliOptions, args []stri
 		return ExitBadArgs
 	}
 	if len(pos) < 1 {
-		writeErrJSON(env.stderr, "usage: fdbase fitout plan <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--space <id>] [--json]")
+		writeErrJSON(env.stderr, "usage: fdbase fitout plan <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--force-overwrite-drift] [--space <id>] [--json]")
 		return ExitBadArgs
 	}
 
-	reqBody, err := buildFitoutImportPayload(pos[0], *pubKeyArg, *requireSig, true, false, *spaceID)
-	if err != nil {
-		writeErrJSON(env.stderr, err.Error())
-		return ExitBadArgs
-	}
-	u := opts.gatewayURL + "/api/v1/extensions/fitouts/import"
-	return doGatewayFormatted(ctx, env, opts, "table", http.MethodPost, u, reqBody, renderFitoutImportTable)
+	return doFitoutMultipartOrJSONImport(ctx, env, opts, pos[0], *pubKeyArg, *requireSig, true, false, *forceOverwrite, *spaceID)
 }
 
 func cmdFitoutInstall(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
@@ -890,6 +886,7 @@ func cmdFitoutInstall(ctx context.Context, env cliEnv, opts cliOptions, args []s
 	pubKeyArg := fs.String("pubkey", "", "Optional Ed25519 public key file path or raw base64 string")
 	requireSig := fs.Bool("require-signature", false, "Require valid Ed25519 signature on server import")
 	provisionSchema := fs.Bool("provision-schema", false, "Provision isolated app_<slug> PG schema and role")
+	forceOverwrite := fs.Bool("force-overwrite-drift", false, "Overwrite L5 customized drifted assets instead of preserving them")
 	spaceID := fs.String("space", "", "Optional space ID for tenant overlay conflict analysis")
 	dryRun := fs.Bool("dry-run", false, "Compute transition plan without mutating database state")
 
@@ -905,17 +902,11 @@ func cmdFitoutInstall(ctx context.Context, env cliEnv, opts cliOptions, args []s
 		return ExitBadArgs
 	}
 	if len(pos) < 1 {
-		writeErrJSON(env.stderr, "usage: fdbase fitout install <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--provision-schema] [--space <id>] [--dry-run] [--json]")
+		writeErrJSON(env.stderr, "usage: fdbase fitout install <file.fdbpkg> [--pubkey <path-or-b64>] [--require-signature] [--provision-schema] [--force-overwrite-drift] [--space <id>] [--dry-run] [--json]")
 		return ExitBadArgs
 	}
 
-	reqBody, err := buildFitoutImportPayload(pos[0], *pubKeyArg, *requireSig, *dryRun, *provisionSchema, *spaceID)
-	if err != nil {
-		writeErrJSON(env.stderr, err.Error())
-		return ExitBadArgs
-	}
-	u := opts.gatewayURL + "/api/v1/extensions/fitouts/import"
-	return doGatewayFormatted(ctx, env, opts, "table", http.MethodPost, u, reqBody, renderFitoutImportTable)
+	return doFitoutMultipartOrJSONImport(ctx, env, opts, pos[0], *pubKeyArg, *requireSig, *dryRun, *provisionSchema, *forceOverwrite, *spaceID)
 }
 
 func cmdFitoutReleases(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
@@ -1075,7 +1066,7 @@ func loadPublicKeyInput(raw string) (ed25519.PublicKey, string, error) {
 	return pub, base64.StdEncoding.EncodeToString(pub), nil
 }
 
-func buildFitoutImportPayload(archivePath, pubKeyArg string, requireSig, dryRun, provisionSchema bool, spaceID string) ([]byte, error) {
+func buildFitoutImportPayload(archivePath, pubKeyArg string, requireSig, dryRun, provisionSchema, forceOverwrite bool, spaceID string) ([]byte, error) {
 	p := strings.TrimSpace(archivePath)
 	linfo, err := os.Lstat(p)
 	if err != nil {
@@ -1111,10 +1102,141 @@ func buildFitoutImportPayload(archivePath, pubKeyArg string, requireSig, dryRun,
 	if provisionSchema {
 		payload["provision_schema"] = true
 	}
+	if forceOverwrite {
+		payload["force_overwrite_drift"] = true
+	}
 	if sid := strings.TrimSpace(spaceID); sid != "" {
 		payload["space_id"] = sid
 	}
 	return json.Marshal(payload)
+}
+
+func doFitoutMultipartOrJSONImport(
+	ctx context.Context,
+	env cliEnv,
+	opts cliOptions,
+	archivePath, pubKeyArg string,
+	requireSig, dryRun, provisionSchema, forceOverwrite bool,
+	spaceID string,
+) int {
+	p := strings.TrimSpace(archivePath)
+	linfo, err := os.Lstat(p)
+	if err != nil {
+		writeErrJSON(env.stderr, fmt.Sprintf("open archive %q: %v", p, err))
+		return ExitBadArgs
+	}
+	if !linfo.Mode().IsRegular() {
+		writeErrJSON(env.stderr, fmt.Sprintf("archive %q is not a regular file", p))
+		return ExitBadArgs
+	}
+	if linfo.Size() == 0 {
+		writeErrJSON(env.stderr, fmt.Sprintf("archive %q is empty", p))
+		return ExitBadArgs
+	}
+	if linfo.Size() > maxFitoutArchiveUploadBytes {
+		writeErrJSON(env.stderr, fmt.Sprintf("archive %q (%d bytes) exceeds 50 MiB limit", p, linfo.Size()))
+		return ExitBadArgs
+	}
+
+	var pubKeyB64 string
+	if pk := strings.TrimSpace(pubKeyArg); pk != "" {
+		_, b64, pkErr := loadPublicKeyInput(pk)
+		if pkErr != nil {
+			writeErrJSON(env.stderr, fmt.Sprintf("invalid --pubkey: %v", pkErr))
+			return ExitBadArgs
+		}
+		pubKeyB64 = b64
+	}
+
+	tok, _, err := resolveTokenForOrigin(opts.token, opts.gatewayURL, env.getenv)
+	if err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitForbidden
+	}
+
+	f, err := os.Open(p)
+	if err != nil {
+		writeErrJSON(env.stderr, fmt.Sprintf("open archive %q: %v", p, err))
+		return ExitBadArgs
+	}
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	contentType := mw.FormDataContentType()
+	go func() {
+		defer f.Close()
+		fw, cErr := mw.CreateFormFile("archive", filepath.Base(p))
+		if cErr != nil {
+			_ = pw.CloseWithError(cErr)
+			return
+		}
+		if _, wErr := io.Copy(fw, io.LimitReader(f, maxFitoutArchiveUploadBytes+1)); wErr != nil {
+			_ = pw.CloseWithError(wErr)
+			return
+		}
+		if pubKeyB64 != "" {
+			_ = mw.WriteField("pubkey_b64", pubKeyB64)
+		}
+		if requireSig {
+			_ = mw.WriteField("require_signature", "true")
+		}
+		if dryRun {
+			_ = mw.WriteField("dry_run", "true")
+		}
+		if provisionSchema {
+			_ = mw.WriteField("provision_schema", "true")
+		}
+		if forceOverwrite {
+			_ = mw.WriteField("force_overwrite_drift", "true")
+		}
+		if sid := strings.TrimSpace(spaceID); sid != "" {
+			_ = mw.WriteField("space_id", sid)
+		}
+		_ = pw.CloseWithError(mw.Close())
+	}()
+
+	uploadURL := opts.gatewayURL + "/api/v1/extensions/fitouts/upload"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
+	if err != nil {
+		_ = pr.Close()
+		writeErrJSON(env.stderr, err.Error())
+		return ExitServerError
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	if sessionCookie := strings.TrimSpace(env.getenv("FDBASE_SESSION_COOKIE")); sessionCookie != "" {
+		req.AddCookie(&http.Cookie{Name: "fdbase_session", Value: sessionCookie})
+		if parsedURL, parseErr := url.Parse(uploadURL); parseErr == nil && parsedURL.Scheme != "" && parsedURL.Host != "" {
+			req.Header.Set("Origin", parsedURL.Scheme+"://"+parsedURL.Host)
+		}
+	} else if strings.TrimSpace(tok) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
+	}
+
+	client := effectiveTransferClient(env, opts.timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitServerError
+	}
+	body, readErr := readBoundedBody(resp.Body, 0)
+	_ = resp.Body.Close()
+	if readErr != nil {
+		writeErrJSON(env.stderr, readErr.Error())
+		return ExitServerError
+	}
+
+	// Backward compatibility with older hosts that only expose Base64 JSON /fitouts/import.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		reqBody, bErr := buildFitoutImportPayload(p, pubKeyArg, requireSig, dryRun, provisionSchema, forceOverwrite, spaceID)
+		if bErr != nil {
+			writeErrJSON(env.stderr, bErr.Error())
+			return ExitBadArgs
+		}
+		return doGatewayFormatted(ctx, env, opts, "table", http.MethodPost, opts.gatewayURL+"/api/v1/extensions/fitouts/import", reqBody, renderFitoutImportTable)
+	}
+
+	return emitHTTPResult(env, opts, "table", resp.StatusCode, body, renderFitoutImportTable)
 }
 
 func renderFitoutListTable(body []byte) ([]byte, bool) {
@@ -1185,6 +1307,33 @@ func writePlanDiffSection(buf *bytes.Buffer, p fitout.TransitionPlan) {
 		{"conflicting_with_overlay", strconv.Itoa(len(p.ConflictingTenantOverrides)), joinKeysOrDash(p.ConflictingTenantOverrides)},
 	}
 	buf.Write(renderTable([]string{"CATEGORY", "COUNT", "KEYS"}, rows))
+	if len(p.AssetDrifts) > 0 {
+		buf.WriteString("\n")
+		dRows := make([][]string, 0, len(p.AssetDrifts))
+		for _, d := range p.AssetDrifts {
+			dRows = append(dRows, []string{
+				dashOr(d.AssetKind),
+				dashOr(d.AssetSlug),
+				dashOr(d.SpaceSlug),
+				dashOr(d.Resolution),
+				shortCell(d.Detail, 48),
+			})
+		}
+		buf.Write(renderTable([]string{"DRIFT_KIND", "ASSET", "SPACE", "RESOLUTION", "DETAIL"}, dRows))
+	}
+	if len(p.SecretReadiness) > 0 {
+		buf.WriteString("\n")
+		sRows := make([][]string, 0, len(p.SecretReadiness))
+		for _, s := range p.SecretReadiness {
+			sRows = append(sRows, []string{
+				dashOr(s.Key),
+				dashOr(s.Scope),
+				strconv.FormatBool(s.Required),
+				strconv.FormatBool(s.Configured),
+			})
+		}
+		buf.Write(renderTable([]string{"SECRET_KEY", "SCOPE", "REQUIRED", "CONFIGURED"}, sRows))
+	}
 }
 
 func joinKeysOrDash(keys []string) string {

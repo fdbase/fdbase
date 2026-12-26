@@ -2100,6 +2100,43 @@
         ],
         "type": "object"
       },
+      "AssetDriftItem": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_kind": {
+            "type": "string"
+          },
+          "asset_slug": {
+            "type": "string"
+          },
+          "base_hash": {
+            "type": "string"
+          },
+          "current_hash": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_kind",
+          "asset_slug",
+          "base_hash",
+          "current_hash",
+          "resolution"
+        ],
+        "type": "object"
+      },
       "Assets": {
         "additionalProperties": false,
         "properties": {
@@ -2139,8 +2176,26 @@
       "AssetsSummary": {
         "additionalProperties": false,
         "properties": {
+          "demo_seeds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "has_brand": {
             "type": "boolean"
+          },
+          "kb_documents": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "skills": {
             "items": {
@@ -2181,6 +2236,15 @@
           "total_assets": {
             "format": "int64",
             "type": "integer"
+          },
+          "vfs_templates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "workflows": {
             "items": {
@@ -8823,6 +8887,24 @@
         ],
         "type": "object"
       },
+      "DemoSeedAsset": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
       "DeprecateDocResult": {
         "additionalProperties": false,
         "properties": {
@@ -11857,6 +11939,24 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "demo_seeds": {
+            "items": {
+              "$ref": "#/components/schemas/DemoSeedAsset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kb_documents": {
+            "items": {
+              "$ref": "#/components/schemas/KBDocumentAsset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "skills": {
             "items": {
               "type": "string"
@@ -11887,6 +11987,15 @@
           "tone_blocks": {
             "items": {
               "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "vfs_templates": {
+            "items": {
+              "$ref": "#/components/schemas/VFSTemplateAsset"
             },
             "type": [
               "array",
@@ -11954,6 +12063,40 @@
           "bundle_config",
           "installed_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "FitoutRoleSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "abac_defaults": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "base_role": {
+            "type": "string"
+          },
+          "description": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "name": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
         ],
         "type": "object"
       },
@@ -14206,6 +14349,10 @@
             "description": "When true, return TransitionPlan without mutating database state",
             "type": "boolean"
           },
+          "force_overwrite_drift": {
+            "description": "When true, overwrite customer L5 drifted assets instead of preserving them",
+            "type": "boolean"
+          },
           "provision_schema": {
             "description": "When true, provision isolated app_\u003cslug\u003e PG schema and role",
             "type": "boolean"
@@ -14819,6 +14966,30 @@
           "run_at",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "KBDocumentAsset": {
+        "additionalProperties": false,
+        "properties": {
+          "mime_type": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "target_path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
         ],
         "type": "object"
       },
@@ -17980,6 +18151,21 @@
       "MaterializeReport": {
         "additionalProperties": false,
         "properties": {
+          "asset_drifts": {
+            "items": {
+              "$ref": "#/components/schemas/AssetDriftItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "demo_seeds": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "kb_documents": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
           "pending_ecosystem_packages": {
             "items": {
               "$ref": "#/components/schemas/EcosystemPackageRequirement"
@@ -17988,6 +18174,21 @@
               "array",
               "null"
             ]
+          },
+          "roles": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "secret_readiness": {
+            "items": {
+              "$ref": "#/components/schemas/SecretReadinessStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "secrets_ready": {
+            "type": "boolean"
           },
           "skills": {
             "$ref": "#/components/schemas/MaterializedResourceSummary"
@@ -18001,6 +18202,9 @@
           "tone_blocks": {
             "$ref": "#/components/schemas/MaterializedResourceSummary"
           },
+          "vfs_templates": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
           "workflows": {
             "$ref": "#/components/schemas/MaterializedResourceSummary"
           }
@@ -18010,7 +18214,12 @@
           "tables",
           "workflows",
           "skills",
-          "tone_blocks"
+          "tone_blocks",
+          "kb_documents",
+          "vfs_templates",
+          "demo_seeds",
+          "roles",
+          "secrets_ready"
         ],
         "type": "object"
       },
@@ -18029,6 +18238,10 @@
               "array",
               "null"
             ]
+          },
+          "preserved": {
+            "format": "int64",
+            "type": "integer"
           },
           "reused": {
             "format": "int64",
@@ -20541,6 +20754,10 @@
             "description": "Incoming Layer 2 Fit-Out defaults map",
             "type": "object"
           },
+          "force_overwrite_drift": {
+            "description": "Report drift items as overwritten instead of preserved",
+            "type": "boolean"
+          },
           "required_capabilities": {
             "description": "Optional required host capabilities/extensions",
             "items": {
@@ -20554,6 +20771,16 @@
           "requires_core_version": {
             "description": "Optional SemVer constraint on host core version",
             "type": "string"
+          },
+          "requires_plugins": {
+            "description": "Optional required external plugin slugs",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "version": {
             "description": "Target bundle version (e.g. v1.1)",
@@ -23395,6 +23622,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "blob_key": {
+            "type": "string"
+          },
           "bundle_sha256": {
             "type": "string"
           },
@@ -23418,6 +23648,9 @@
           },
           "materialized": {
             "$ref": "#/components/schemas/MaterializeReport"
+          },
+          "org_id": {
+            "type": "string"
           },
           "revision": {
             "format": "int64",
@@ -23758,6 +23991,27 @@
           "ref",
           "path",
           "entries"
+        ],
+        "type": "object"
+      },
+      "RequiredSecretSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "$ref": "#/components/schemas/LocalizedText"
+          },
+          "key": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
         ],
         "type": "object"
       },
@@ -24335,6 +24589,9 @@
           },
           "bundle": {
             "$ref": "#/components/schemas/FitoutBundle"
+          },
+          "materialized": {
+            "$ref": "#/components/schemas/MaterializeReport"
           },
           "plan": {
             "$ref": "#/components/schemas/TransitionPlan"
@@ -25461,6 +25718,32 @@
         "required": [
           "items",
           "total"
+        ],
+        "type": "object"
+      },
+      "SecretReadinessStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "required",
+          "configured"
         ],
         "type": "object"
       },
@@ -26893,12 +27176,30 @@
               "null"
             ]
           },
+          "required_secrets": {
+            "items": {
+              "$ref": "#/components/schemas/RequiredSecretSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "requires_core_version": {
             "type": "string"
           },
           "requires_plugins": {
             "items": {
               "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/FitoutRoleSpec"
             },
             "type": [
               "array",
@@ -29020,6 +29321,15 @@
               "null"
             ]
           },
+          "asset_drifts": {
+            "items": {
+              "$ref": "#/components/schemas/AssetDriftItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "assets_summary": {
             "$ref": "#/components/schemas/AssetsSummary"
           },
@@ -29050,6 +29360,15 @@
           "removed_keys": {
             "items": {
               "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "secret_readiness": {
+            "items": {
+              "$ref": "#/components/schemas/SecretReadinessStatus"
             },
             "type": [
               "array",
@@ -29654,6 +29973,10 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "assets_deactivated": {
+            "format": "int64",
+            "type": "integer"
           },
           "overlays_purged": {
             "format": "int64",
@@ -31494,6 +31817,30 @@
           "indexed",
           "partial",
           "failed"
+        ],
+        "type": "object"
+      },
+      "VFSTemplateAsset": {
+        "additionalProperties": false,
+        "properties": {
+          "mime_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "target_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
         ],
         "type": "object"
       },
@@ -38530,7 +38877,106 @@
             "description": "Error"
           }
         },
-        "summary": "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive",
+        "summary": "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive (Base64 JSON)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts/upload": {
+      "post": {
+        "operationId": "upload-fitout-archive-multipart",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "encoding": {
+                "archive": {
+                  "contentType": "application/octet-stream"
+                },
+                "dry_run": {
+                  "contentType": "text/plain"
+                },
+                "force_overwrite_drift": {
+                  "contentType": "text/plain"
+                },
+                "provision_schema": {
+                  "contentType": "text/plain"
+                },
+                "pubkey_b64": {
+                  "contentType": "text/plain"
+                },
+                "require_signature": {
+                  "contentType": "text/plain"
+                },
+                "space_id": {
+                  "contentType": "text/plain"
+                }
+              },
+              "schema": {
+                "properties": {
+                  "archive": {
+                    "contentEncoding": "binary",
+                    "contentMediaType": "application/octet-stream",
+                    "description": "Signed .fdbpkg archive file (up to 50 MiB)",
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "dry_run": {
+                    "description": "When true, return TransitionPlan without mutating database state",
+                    "type": "boolean"
+                  },
+                  "force_overwrite_drift": {
+                    "description": "When true, overwrite customer L5 drifted assets instead of preserving them",
+                    "type": "boolean"
+                  },
+                  "provision_schema": {
+                    "description": "When true, provision isolated app_\u003cslug\u003e PG schema and role",
+                    "type": "boolean"
+                  },
+                  "pubkey_b64": {
+                    "description": "Optional base64-encoded Ed25519 public key for signature verification",
+                    "type": "string"
+                  },
+                  "require_signature": {
+                    "description": "When true, reject unsigned or untrusted archives",
+                    "type": "boolean"
+                  },
+                  "space_id": {
+                    "description": "Optional space ID for tenant overlay conflict analysis",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "archive"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportFitoutArchiveOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stream, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive via multipart/form-data (up to 50 MiB)",
         "tags": [
           "Extensions"
         ]

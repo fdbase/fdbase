@@ -24,12 +24,12 @@ import (
 const (
 	// ArchiveExtension is the canonical file extension for FDBase Fit-Out archives.
 	ArchiveExtension = ".fdbpkg"
-	// DefaultMaxFiles caps the total number of regular files extracted from a .fdbpkg archive.
-	DefaultMaxFiles = 512
-	// DefaultMaxFileBytes caps any single extracted file at 8 MiB.
-	DefaultMaxFileBytes int64 = 8 * 1024 * 1024
-	// DefaultMaxTotalBytes caps total decompressed archive bytes at 32 MiB against gzip bombs.
-	DefaultMaxTotalBytes int64 = 32 * 1024 * 1024
+	// DefaultMaxFiles caps the total number of regular files extracted from a .fdbpkg archive (aligned with FITOUT_STANDARD & conformance).
+	DefaultMaxFiles = 2048
+	// DefaultMaxFileBytes caps any single extracted file at 32 MiB.
+	DefaultMaxFileBytes int64 = 32 * 1024 * 1024
+	// DefaultMaxTotalBytes caps total decompressed archive bytes at 128 MiB against gzip bombs.
+	DefaultMaxTotalBytes int64 = 128 * 1024 * 1024
 )
 
 var skippedPackEntries = map[string]bool{
@@ -198,6 +198,48 @@ func PackDir(srcDir string, out io.Writer, opts PackOptions) (*PackResult, error
 		return nil, err
 	}
 
+	return packDeterministicEntries(entries, out, opts)
+}
+
+// PackFiles packs an in-memory map of relative POSIX paths to byte slices into a deterministic
+// .fdbpkg (tar.gz) stream written to out. Checksums and optional Ed25519 signatures are computed
+// identically to PackDir.
+func PackFiles(files map[string][]byte, out io.Writer, opts PackOptions) (*PackResult, error) {
+	if out == nil {
+		return nil, fmt.Errorf("%w: out writer is required", ErrInvalidInput)
+	}
+	entries := make([]packEntry, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for rel, raw := range files {
+		trimmed := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(rel, "\\", "/")), "./")
+		if trimmed == "" || trimmed == "." || trimmed == ChecksumsFileName || trimmed == SignatureFileName {
+			continue
+		}
+		base := path.Base(trimmed)
+		if skippedPackEntries[base] {
+			continue
+		}
+		normPath, err := ValidateArchivePath(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		if seen[normPath] {
+			return nil, fmt.Errorf("%w: duplicate file path %q", ErrInvalidInput, normPath)
+		}
+		seen[normPath] = true
+		cp := append([]byte(nil), raw...)
+		sum := sha256.Sum256(cp)
+		entries = append(entries, packEntry{
+			relPath: normPath,
+			mode:    0o644,
+			data:    cp,
+			sha256:  hex.EncodeToString(sum[:]),
+		})
+	}
+	return packDeterministicEntries(entries, out, opts)
+}
+
+func packDeterministicEntries(entries []packEntry, out io.Writer, opts PackOptions) (*PackResult, error) {
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].relPath < entries[j].relPath
 	})

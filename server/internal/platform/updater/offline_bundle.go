@@ -98,7 +98,12 @@ func openTarStream(r io.Reader) (*tar.Reader, func(), error) {
 		cleanup = func() { _ = gzReader.Close() }
 		tarStream = gzReader
 	} else if len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
-		return nil, func() {}, fmt.Errorf("%w: zstd stream requires pre-decompression or tar.gz .fdbpkg in pure-stdlib mode", ErrBundleInvalidFormat)
+		zstReader, zstErr := NewZstdReader(br)
+		if zstErr != nil {
+			return nil, func() {}, zstErr
+		}
+		cleanup = func() { _ = zstReader.Close() }
+		tarStream = zstReader
 	}
 	return tar.NewReader(tarStream), cleanup, nil
 }

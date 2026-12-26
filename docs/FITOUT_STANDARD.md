@@ -70,8 +70,8 @@ Layer 4 精装包与 Layer 5 客户软装之间的配置合并由底板 `interna
 
 | 分发档位 | 适用载体 | 归档命名与形态 | 宿主机落地方式 |
 | :--- | :--- | :--- | :--- |
-| **1 档：纯声明式蓝图 / 模板 / 主题** | 业务模板（多维表 `fld_*` + Workflow + `SKILL.md` + Tone IR）、配置 Overlay、主题 JSON | 单一跨平台轻包：`<slug>-<ver>.fdbpkg`（`≤ 16 MiB`） | 零进程；导入时幂等物化资产至目标 Space，后续由用户自由编辑，L5 软装永不被覆盖。 |
-| **2 档：轻量自包含代码插件（Tier C）** | Go / Rust 静态编译的单一轻量二进制（如 IM 通道、轻连接器，通常 `≤ 50 MiB`） | **按 OS/Arch 分包**：`<slug>-<ver>-<os>-<arch>.fdbpkg`（单包仅含当前目标架构 1 份 `sidecar/bin/<name>`，**严禁多架构胖包**） | **零 Docker 一键安装**：强制信任公钥 Ed25519 验签 → 流式 `multipart/form-data` 上传 → 降权 UID `10002` 托管拉起并自动注入 Wire Token；停用即杀进程并 LIFO 回收。 |
+| **1 档：纯声明式蓝图 / 模板 / 主题** | 业务模板（多空间拓扑 + 多维表 `fld_*` + Workflow + `SKILL.md` + KB 手册 + VFS 套打模板 + 受控 `demo_seeds` + Tone IR）、配置 Overlay、主题 JSON | 单一跨平台轻包：`<slug>-<ver>.fdbpkg`（上传上限 `≤ 50 MiB`，包内解压累计 `≤ 128 MiB`） | 零进程；经流式 `multipart/form-data`（`/api/v1/extensions/fitouts/upload`）导入，两阶段原子物化至目标多空间，Day-2 经 `fitout_asset_ledger` 自动保护 L5 二开漂移。 |
+| **2 档：轻量自包含代码插件（Tier C）** | Go / Rust 静态编译的单一轻量二进制（如 IM 通道、轻连接器，通常 `≤ 50 MiB`） | **按 OS/Arch 分包**：`<slug>-<ver>-<os>-<arch>.fdbpkg`（单包仅含当前目标架构 1 份 `sidecar/bin/<name>`，**严禁多架构胖包**） | **零 Docker 一键安装**：`fdbase ext install <slug>` 或控制面一键触发信任公钥 Ed25519 验签 → 降权 UID `10002` 托管拉起并自动注入 Wire Token；停用即杀进程并 LIFO 回收。 |
 | **3 档：重型运行时 / 强隔离代码插件（Tier D）** | ONLYOFFICE、Docling/PyTorch、浏览器/多语言大生态或不可信第三方插件 | 轻 `.fdbpkg` 控制面清单（含固定 `@sha256` OCI 镜像指针，不塞大二进制）＋ **OCI 容器镜像** | 经 Docker / K8s 容器强隔离运行并走 `ext/wire` v2 接入；气隙环境由 CLI 打包 `.fdbpkg` + `docker save` 离线合集交付。 |
 
 ### 2.1 确定性归档目录布局
@@ -109,57 +109,79 @@ Layer 4 精装包与 Layer 5 客户软装之间的配置合并由底板 `interna
 - 如需持久化私有业务表，必须声明 `storage.pgIsolation = "app_schema"` 且 `storage.schemaName = "app_<snake_slug>"`；运行时由底板自动分配受限角色 `role_app_<snake_slug>` 并锁定 `search_path = app_<snake_slug>`，对核心 `public.users`、`public.audit_logs`、Vault 表零访问权限；
 - 任何需要外部 API 密钥或 Webhook 密钥的配置项，必须在 `configSchema` 中标记 `"format": "password"`, `"writeOnly": true`, `"x-secret": true`，由 L1 Vault 统一信封加密代托管。
 
-#### 2. `fitout.json`（L4 声明式精装总清单）
-定义精装包所编排的 L3 积木依赖、兼容性窗口、资产清单、默认 Overlay 入口与升级策略：
+#### 2. `fitout.json`（L4 声明式精装总清单 · 与 `internal/ext/fitout/spec.go` 权威对齐）
+定义精装包所编排的底座版本与能力/插件依赖、业务角色与凭据就绪探针、多空间资产路由清单、Enterprise Ontology 入口与 `app_<slug>` 数据隔离策略：
 
 ```json
 {
-  "schemaVersion": "fdbase.fitout/v1",
-  "id": "acme.fitout-starter",
+  "schema_version": "fdbase.fitout/v1",
   "slug": "acme-fitout",
   "version": "1.1.0",
-  "displayName": {
+  "name": {
     "en": "Acme Operations Fit-Out",
     "zh-CN": "Acme 运营精装套件"
   },
-  "compatibility": {
-    "minFdbasedVersion": "0.6.0",
-    "maxFdbasedVersion": "<1.0.0",
-    "requiredBricks": ["ext-vfs", "ext-tables", "ext-conversations", "ext-workflows"],
-    "optionalBricks": ["ext-refinery", "ext-rag-pgvector"]
+  "description": {
+    "en": "Turnkey declarative Fit-Out bundle for Acme operations.",
+    "zh-CN": "Acme 运营声明式精装套件。"
   },
-  "overlay": {
-    "current": "overlay-v1.1.json",
-    "previous": ["overlay-v1.0.json"]
-  },
+  "requires_core_version": ">=0.6.0 <1.0.0",
+  "required_capabilities": ["ext-vfs", "ext-tables", "ext-conversations", "ext-workflows"],
+  "requires_plugins": ["workspace-suite"],
+  "storage_isolation": "app_schema",
+  "schema_name": "app_acme_fitout",
+  "defaults_file": "overlay-v1.1.json",
+  "ontology": "ontology.yaml",
+  "evals": ["evals/*.yaml"],
+  "roles": [
+    {
+      "slug": "operations_director",
+      "base_role": "admin",
+      "name": { "en": "Operations Director", "zh-CN": "运营总监" },
+      "permissions": ["space:write", "table:write", "approval:decide"]
+    }
+  ],
+  "required_secrets": [
+    { "key": "ERP_WEBHOOK_SECRET", "scope": "vault" }
+  ],
   "assets": {
+    "spaces": ["assets/spaces/sales.json", "assets/spaces/compliance.json"],
     "tables": ["assets/tables/orders.json"],
     "workflows": ["assets/workflows/discount-approval.json"],
-    "prompts": ["assets/prompts/ops-assistant.md"]
-  },
-  "isolation": {
-    "pgSchema": "app_acme_fitout",
-    "egressDomains": []
-  },
-  "sidecar": null
+    "skills": ["SKILL.md"],
+    "tone_blocks": ["tone-blocks.json"],
+    "kb_documents": [
+      { "path": "assets/kb/compliance-sop.md", "space_slug": "compliance", "target_path": "kb/compliance-sop.md" }
+    ],
+    "vfs_templates": [
+      { "path": "assets/templates/order-contract.docx", "space_slug": "sales", "target_path": "templates/order-contract.docx" }
+    ],
+    "demo_seeds": [
+      { "path": "assets/seeds/starter-orders.json", "space_slug": "sales", "table_slug": "orders" }
+    ]
+  }
 }
 ```
+
+- **多空间资产路由与默认授权（Multi-Space Routing & Grants）**：
+  - `assets/spaces/*.json` 支持通过 `grants` 声明空间级默认授权（`subject_type: "org" | "department" | "role" | "user"`, `permission: "read" | "write" | "admin"`），物化时幂等写入 `space_grants`；
+  - `assets/tables/*.json`、`assets/workflows/*.json`、`kb_documents`、`vfs_templates` 与 `demo_seeds` 均原生支持 `space_slug` 精确路由至对应业务空间（不再挤入单一 `org-all` 空间），`assets.brand.kb_handbooks` 亦自动桥接物化至 Living KB；
+  - `demo_seeds` 通过受控审批执行上下文（`WithApprovedExecution`）带 `fitout-seed:<slug>@<ver>` 审计溯源标记幂等灌装，**无需在模板表上扒除 `approval_lock_fields` 审批锁**。
 
 #### 3. `checksums.json` 与 `signature.ed25519`
 - `checksums.json` 为按路径字典序排序的规范化 UTF-8 JSON，记录包内**除 `checksums.json` 与 `signature.ed25519` 外**每一个普通文件的 `sha256`（64 位小写十六进制）与 `size`（字节数）：
   ```json
   {
-    "schemaVersion": "fdbase.checksums/v1",
-    "algorithm": "sha256",
-    "files": [
-      { "path": "SKILL.md", "sha256": "<64-hex>", "size": 1420 },
-      { "path": "fdbase-extension.json", "sha256": "<64-hex>", "size": 1284 },
-      { "path": "fitout.json", "sha256": "<64-hex>", "size": 768 },
-      { "path": "overlay-v1.0.json", "sha256": "<64-hex>", "size": 512 }
-    ]
+    "version": "fdbase.fitout.checksums/v1",
+    "files": {
+      "SKILL.md": { "sha256": "<64-hex>", "size": 1420 },
+      "fdbase-extension.json": { "sha256": "<64-hex>", "size": 1284 },
+      "fitout.json": { "sha256": "<64-hex>", "size": 768 },
+      "overlay-v1.0.json": { "sha256": "<64-hex>", "size": 512 }
+    }
   }
   ```
-- `signature.ed25519` 存放对 `checksums.json` **精确原始字节**生成的 Ed25519 签名元数据（JSON 格式，含 `keyId`、`algorithm: "ed25519"`、`signature` Base64 字符串与 `signedAt` RFC 3339 时间戳），复用与 [UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md) 一致的离线零信任验签体系。
+- `signature.ed25519` 存放对 `checksums.json` **精确原始字节**生成的 Ed25519 签名元数据（JSON 格式：`version: "fdbase.fitout.signature/v1"`、`algorithm: "ed25519"`、`key_id`、`public_key`、`signature`、`checksums_sha256` 与 `signed_at` RFC 3339 时间戳），复用与 [UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md) 一致的离线零信任验签体系。
 - **严禁在任何归档中夹带未列入 `checksums.json` 的“幽灵文件”**：验签器在校验签名通过后，必须逐项比对归档实际文件集合与 `checksums.json` 键集合，多一个或少一个文件均立即硬拒绝。
 
 ### 2.3 归档安全硬契约（Archive Security Contract）
@@ -169,10 +191,10 @@ Layer 4 精装包与 Layer 5 客户软装之间的配置合并由底板 `interna
 1. **禁止路径穿越（No Path Traversal）**：所有归档条目路径经 `path.Clean` 规范化后，严禁包含 `..` 路径段或以 `../` 开头；且必须通过 Go `os.Root` 沙箱目录边界打开写入。
 2. **禁止绝对路径（No Absolute Paths）**：严禁任何以 `/`、Windows 盘符（如 `C:\`）或反斜杠 `\` 开头的条目路径。
 3. **禁止链接与特殊设备节点（Regular Files & Directories Only）**：仅允许 `tar.TypeReg`（普通文件）与 `tar.TypeDir`（普通目录）；严禁符号链接（`TypeSymlink`）、硬链接（`TypeLink`）、字符/块设备节点（`TypeChar`/`TypeBlock`）与命名管道（`TypeFifo`），且拒绝重复条目路径覆盖（Shadowing Attack）。
-4. **防压缩炸弹有界上限（Zip-Bomb Defense）**：
-   - 单包最大条目数上限：**`<= 2,000` 个条目**；
-   - 单文件最大解压字节上限：声明式资产 **`<= 10 MiB`**，可选 Tier C `sidecar/bin/*` 二进制 **`<= 100 MiB`**；
-   - 整包累计解压字节硬上限：纯声明式包 **`<= 50 MiB`**，含 Tier C Sidecar 包 **`<= 256 MiB`**（使用 `io.LimitReader` 流式硬截断，严禁先全量 `io.ReadAll` 再判大小）。
+4. **防压缩炸弹有界上限（Zip-Bomb Defense · 与 `internal/ext/fitout/archive.go` 权威对齐）**：
+   - 单包最大文件条目数上限：**`<= 2,048` 个文件**（`MaxArchiveFiles = 2048`）；
+   - 单文件最大解压字节上限：**`<= 32 MiB`**（`MaxSingleFileBytes = 32 MiB`）；
+   - 整包累计解压字节硬上限：**`<= 128 MiB`**（`MaxTotalArchiveBytes = 128 MiB`，使用 `io.LimitReader` 流式硬截断，严禁先全量 `io.ReadAll` 再判大小）；控制面流式 `multipart/form-data` 上传（`POST /api/v1/extensions/fitouts/upload`）原始 `.fdbpkg` 体积上限 **`<= 50 MiB`**。
 5. **零明文密钥与零本机路径泄漏（Zero Plaintext Secrets）**：`fdbase-conformance fitout` 与 `pack` 阶段强制扫描所有文本文件，禁止出现私钥块、云厂商 AK/SK、API Token、数据库连接串或开发者本机绝对路径（如 `~/...` 外的宿主路径）。
 6. **最小权限文件位（Mode Sanitization）**：解包忽略 `setuid`/`setgid`/`sticky` 位；普通声明式文件强制 `0644`（目录 `0755`），仅 `sidecar/bin/*` 允许 `0755`。
 7. **验签先于执行（Verify-Before-Parse/Mount）**：在未完成 `signature.ed25519` 公钥验签与全部文件 SHA-256 逐一核对前，严禁将归档内的 `tone-blocks.json`、`SKILL.md`、`overlay-*.json` 或 `sidecar` 挂载至任何运行时注册表。
@@ -258,19 +280,19 @@ Layer 4 将精装包的生命周期严格划分为**「构建与验房侧（Auth
      2. 导入声明式启动资产（Spaces / Tables `fld_*` / Views / Workflows / Prompts）；
      3. 写入 `fitout_releases`（`revision = 1`, `status = ACTIVE`），挂载中层 `bundle_config`、Tone IR UI 槽位、SKILL 与可选 Tier C Sidecar（经 Cordis `Scope` 托管）；
      4. 写入 L1 不可篡改 `audit_logs`。任一步骤失败自动触发 Cordis LIFO 回滚至零残留状态。
-4. **`upgrade`（平滑升级，如 `v1.0 → v1.1`）**
-   - 必须先验签目标版本 `.fdbpkg` 并生成 `plan` Diff；
-   - 写入新修订记录（`revision = N + 1`, `status = ACTIVE`），将旧修订置为 `SUPERSEDED`（保留其完整快照与 Blob 引用供随时回滚）；
-   - 仅切换中层 `bundle_config` 与增量声明式资产，**顶层 L5 `TenantOverlay` 100% 原样保留**；
-   - 若包含可选 Tier C Sidecar，按 Cordis LIFO 优雅切换新旧连接，确保运行中请求不中断、旧注册不残留。
-5. **`rollback`（一键原子回滚）**
-   - 运维人员可一键指定回滚至 `fitout_releases` 中任意历史修订（默认 `revision = N - 1`）；
-   - 控制面立即恢复目标修订的 `bundle_config` 快照、UI 槽位与 Sidecar 指向，写入新的一条正向审计修订记录（`rolled_back_from = N`, `target_revision = N - 1`）；
+4. **`upgrade`（平滑升级与 Day-2 L5 二开漂移三方保护，如 `v1.0 → v1.1`）**
+   - 必须先验签目标版本 `.fdbpkg` 并生成 `plan` Diff（同步输出 `ontology_diff`、`asset_drifts` 与 `secret_readiness`）；
+   - **两阶段原子提交与逆向补偿（Two-Phase Atomic Materialization）**：先获取 `slug` 级 `pg_advisory_xact_lock`，物化过程维护严格 LIFO 逆向补偿日志（中途任一步骤失败 100% 撤销新建表/列/工作流/文档），仅在 PG 事务 `Commit` 成功后才原子切换内存 Cordis Tone IR `uiSlots` 与 `ExtRegistry`；
+   - **Day-2 `fitout_asset_ledger` 三方漂移保护**：控制面维护 `(org_id, fitout_slug, asset_kind, asset_slug) -> base_hash` 资产基线台账。升级时若检测到客户已在生产现场二开修改过某条 Workflow（含手动停用定时任务 `Enabled=false`）、`SKILL.md`、多维表名称/审批锁/字段配置、视图筛选或 Living KB 手册（`current_hash != base_hash`），默认按 `preserve` 策略**原样保护客户现场修改**（同时仍以非破坏增量方式补齐新版本新增列与新资产），仅当管理员显式传入 `force_overwrite_drift=true`（CLI `--force-overwrite-drift`）时才执行强制覆写；
+   - 切换中层 `bundle_config` 与 Ontology 基线后，自动重算并应用顶层 L5 `TenantOverlay`（含 `ApplyTenantOntologyOverlay` HITL 阈值与自定义属性叠合）。
+5. **`rollback`（基于 L2 `BlobStore` 历史归档的一键真回滚）**
+   - 每次安装/升级均将已验签 `.fdbpkg` 按内容寻址存入 L2 `BlobStore` 并在 `fitout_releases.blob_key` 留档；运维人员可一键指定回滚至任意历史修订（默认上一不同版本修订）；
+   - 控制面从 `BlobStore` 重新加载目标历史版本 `.fdbpkg`，完整恢复目标版本的 `bundle_config`、Workflows、`SKILL.md`、Living KB 基线文档、内存 Tone IR `uiSlots` 与 Ontology（自动软停用高版本新增且目标版本不存在的定时/事件 Workflows 与 Skills），写入正向审计修订记录（`action = "rollback"`）；
    - **双不变量铁律**：回滚过程**100% 保留 L5 客户软装层**，且**绝对不执行 `DROP TABLE` 或破坏性删列**，客户在升级期间产生的业务数据 100% 完整保留。
-6. **`uninstall`（安全卸载）**
-   - 经 Cordis `Scope` 按 LIFO 逆序彻底卸载所有路由、工具、UI 槽位、事件订阅与 Sidecar 进程连接，并将发布状态置为 `UNINSTALLED`；
-   - **默认保护客户数据主权**：`uninstall` **绝不自动 `DROP SCHEMA app_<slug>` 或删除已创建的业务表数据**；
-   - 客户 L5 `TenantOverlay` 默认保留以便后续重装恢复，仅在管理员显式指定 `--purge-overlay` 并通过确认后才清理。
+6. **`uninstall`（多租户隔离安全卸载）**
+   - `fitout_releases`、`fitout_bundles` 与 `fitout_asset_ledger` 均按 `org_id` 隔离；某租户执行 `uninstall` 时，按该租户资产台账自动软停用关联定时/Webhook Workflows 与 Skills，绝不误伤同库其他活跃租户的精装包、定时任务或 L5 `TenantOverlay`；
+   - 仅当没有任何租户仍激活该 `slug` 时，才清理共享 `fitout_bundles` 元数据、吊销 `role_app_<slug>` 登录权限并按 Cordis LIFO 卸载内存 UI 槽位与 `ExtRegistry`；
+   - **默认保护客户数据主权**：`uninstall` **绝不自动 `DROP SCHEMA app_<slug>` 或删除已创建的业务表数据**；客户 L5 `TenantOverlay` 默认保留，仅在显式指定 `--purge-overlays` 时清理当前租户覆盖层。
 
 ---
 

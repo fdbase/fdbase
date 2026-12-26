@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -361,5 +363,175 @@ func TestDaemon_UnixSocketStatusAndIdleAutoExit(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("expected fdbase-updater to auto-exit after idle timeout")
+	}
+}
+
+func TestReleaseLayoutNormalization_BinAndRootAndTarZst(t *testing.T) {
+	// 1. Production tarball placing binaries under bin/ -> both <dest>/bin/<name> and <dest>/<name> exist (0755).
+	var rawTar bytes.Buffer
+	tw := tar.NewWriter(&rawTar)
+	for _, entry := range []struct {
+		name string
+		data string
+	}{
+		{"bin/fdbased", "#!/bin/sh\necho migrate-ok\n"},
+		{"bin/fdbase", "#!/bin/sh\necho cli-ok\n"},
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o755, Size: int64(len(entry.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(entry.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	archivePath := filepath.Join(t.TempDir(), "release.tar.gz")
+	if zstdBin, err := exec.LookPath("zstd"); err == nil {
+		archivePath = filepath.Join(t.TempDir(), "release.tar.zst")
+		cmd := exec.Command(zstdBin, "-3", "--check", "-c")
+		cmd.Stdin = bytes.NewReader(rawTar.Bytes())
+		zstBytes, cErr := cmd.Output()
+		if cErr != nil {
+			t.Fatalf("zstd compress: %v", cErr)
+		}
+		if err := os.WriteFile(archivePath, zstBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		var gzBuf bytes.Buffer
+		gz := gzip.NewWriter(&gzBuf)
+		_, _ = gz.Write(rawTar.Bytes())
+		_ = gz.Close()
+		if err := os.WriteFile(archivePath, gzBuf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	destBinLayout := filepath.Join(t.TempDir(), "releases", "0.9.0")
+	if err := extractReleaseTarGz(archivePath, destBinLayout); err != nil {
+		t.Fatalf("extractReleaseTarGz (bin/ layout): %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(destBinLayout, "bin", "fdbased"),
+		filepath.Join(destBinLayout, "fdbased"),
+		filepath.Join(destBinLayout, "bin", "fdbase"),
+		filepath.Join(destBinLayout, "fdbase"),
+	} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("expected normalized binary at %s: %v", p, err)
+		}
+		if st.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("expected executable permissions on %s, got %v", p, st.Mode().Perm())
+		}
+	}
+	migBin, err := resolveReleaseMigrateBinary(destBinLayout)
+	if err != nil || migBin != filepath.Join(destBinLayout, "bin", "fdbased") {
+		t.Fatalf("expected resolveReleaseMigrateBinary -> <dir>/bin/fdbased, got %q err=%v", migBin, err)
+	}
+
+	// 2. Root-layout tarball placing fdbased at root -> <dest>/bin/fdbased is also populated for systemd ExecStart!
+	var rootTarGz bytes.Buffer
+	gz := gzip.NewWriter(&rootTarGz)
+	tw2 := tar.NewWriter(gz)
+	script := []byte("#!/bin/sh\necho root-ok\n")
+	if err := tw2.WriteHeader(&tar.Header{Name: "fdbased", Mode: 0o755, Size: int64(len(script))}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw2.Write(script)
+	_ = tw2.Close()
+	_ = gz.Close()
+	rootArchive := filepath.Join(t.TempDir(), "root-layout.tar.gz")
+	if err := os.WriteFile(rootArchive, rootTarGz.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	destRootLayout := filepath.Join(t.TempDir(), "releases", "0.9.1")
+	if err := extractReleaseTarGz(rootArchive, destRootLayout); err != nil {
+		t.Fatalf("extractReleaseTarGz (root layout): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(destRootLayout, "bin", "fdbased")); err != nil {
+		t.Fatalf("expected systemd ExecStart binary <dest>/bin/fdbased normalized from root layout: %v", err)
+	}
+}
+
+func TestEngine_CompanionSupervisorServicesRestartOnUpgradeAndRollback(t *testing.T) {
+	now := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
+	optDir := filepath.Join(t.TempDir(), "opt-fdbase")
+	dataDir := filepath.Join(t.TempDir(), "var-lib-fdbase")
+	bundlePath, roots := buildSignedReleaseBundle(t, dataDir, "0.5.0", now)
+	oldSlot := filepath.Join(optDir, "releases", "0.3.0")
+	if err := os.MkdirAll(oldSlot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicSetSymlink(filepath.Join(optDir, "current"), oldSlot); err != nil {
+		t.Fatal(err)
+	}
+
+	var curReadyVer atomic.Value
+	curReadyVer.Store("0.5.0")
+	var bootCounter atomic.Int32
+	readyzSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ver := curReadyVer.Load().(string)
+		bid := "boot-" + ver + "-" + string(rune('0'+bootCounter.Load()))
+		w.Header().Set("X-FDBase-Boot-Id", bid)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ready","version":"` + ver + `","boot_id":"` + bid + `"}`))
+	}))
+	defer readyzSrv.Close()
+
+	var mu sync.Mutex
+	var restartedUnits []string
+	eng := NewEngine(EngineConfig{
+		OptDir:            optDir,
+		DataDir:           dataDir,
+		ReadyzURL:         readyzSrv.URL,
+		ServiceName:       "fdbased.service",
+		CompanionServices: []string{"fdbase-agent-supervisor.service", "fdbase-plugin-supervisor.service"},
+		HealthTimeout:     5 * time.Second,
+		PollInterval:      40 * time.Millisecond,
+		RootKeys:          roots,
+		Now:               func() time.Time { return now },
+		BackupFn:          func(context.Context, string) error { return nil },
+		MigrateFn:         func(context.Context, string) error { return nil },
+		RestartFn: func(_ context.Context, unit string) error {
+			mu.Lock()
+			restartedUnits = append(restartedUnits, unit)
+			mu.Unlock()
+			if unit == "fdbased.service" {
+				bootCounter.Add(1)
+			}
+			return nil
+		},
+	})
+
+	// 1. Upgrade restarts fdbased + both companion supervisors.
+	reqBody, _ := json.Marshal(upgradeRequest{TargetVersion: "0.5.0", BundlePath: bundlePath})
+	rec := httptest.NewRecorder()
+	eng.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/upgrade", bytes.NewReader(reqBody)))
+	eng.Wait()
+
+	mu.Lock()
+	gotUpgradeRestarts := strings.Join(restartedUnits, ",")
+	restartedUnits = nil
+	mu.Unlock()
+	wantOrder := "fdbased.service,fdbase-agent-supervisor.service,fdbase-plugin-supervisor.service"
+	if gotUpgradeRestarts != wantOrder {
+		t.Fatalf("expected upgrade restarts %q, got %q", wantOrder, gotUpgradeRestarts)
+	}
+
+	// 2. Manual /v1/rollback ALSO restarts fdbased + both companion supervisors onto restored 0.3.0 slot.
+	curReadyVer.Store("0.3.0")
+	recRB := httptest.NewRecorder()
+	eng.Handler().ServeHTTP(recRB, httptest.NewRequest(http.MethodPost, "/v1/rollback", bytes.NewReader([]byte(`{"reason":"test"}`))))
+	eng.Wait()
+
+	mu.Lock()
+	gotRollbackRestarts := strings.Join(restartedUnits, ",")
+	mu.Unlock()
+	if gotRollbackRestarts != wantOrder {
+		t.Fatalf("expected rollback restarts %q, got %q", wantOrder, gotRollbackRestarts)
 	}
 }

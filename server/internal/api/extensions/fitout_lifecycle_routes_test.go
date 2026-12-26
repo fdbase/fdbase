@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -448,5 +450,121 @@ func TestRotateFitoutSchemaCredentialsHTTPAPI(t *testing.T) {
 	}
 	if second.ScopedDatabaseURL == first.ScopedDatabaseURL {
 		t.Fatalf("expected second rotation to issue a new password")
+	}
+}
+
+func TestFitoutLifecycleHTTPAPI_StreamingMultipartUploadAndBlobStoreRollback(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	tk.ExtHandler.BlobDataDir = filepath.Join(t.TempDir(), "fitout-cas")
+
+	kp, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	tk.ExtHandler.FitoutTrustedPublicKeys = []ed25519.PublicKey{kp.PublicKey}
+
+	const slug = "multipart-day2-fitout"
+	packRaw := func(ver, prompt string) []byte {
+		b64 := packSignedArchiveB64(t, kp, fitout.Spec{
+			SchemaVersion: fitout.SpecSchemaVersion,
+			Slug:          slug,
+			Version:       ver,
+			Name:          fitout.LocalizedText{EN: "Multipart Fit-Out " + ver},
+			Defaults:      map[string]any{"prompt": prompt},
+		})
+		raw, decErr := base64.StdEncoding.DecodeString(b64)
+		if decErr != nil {
+			t.Fatalf("decode b64: %v", decErr)
+		}
+		return raw
+	}
+
+	sendMultipart := func(user testkernel.TestActor, archive []byte, fields map[string]string) (*http.Response, []byte) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, cErr := mw.CreateFormFile("archive", slug+".fdbpkg")
+		if cErr != nil {
+			t.Fatalf("CreateFormFile: %v", cErr)
+		}
+		if _, wErr := fw.Write(archive); wErr != nil {
+			t.Fatalf("write archive part: %v", wErr)
+		}
+		for k, v := range fields {
+			if fErr := mw.WriteField(k, v); fErr != nil {
+				t.Fatalf("WriteField %s: %v", k, fErr)
+			}
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("close multipart: %v", err)
+		}
+
+		req, err := http.NewRequest(http.MethodPost, tk.Server.URL+"/api/v1/extensions/fitouts/upload", &body)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Origin", tk.Server.URL)
+		if user.Cookie != nil {
+			req.AddCookie(user.Cookie)
+		}
+		resp, err := tk.Server.Client().Do(req)
+		if err != nil {
+			t.Fatalf("Do multipart upload: %v", err)
+		}
+		defer resp.Body.Close()
+		respBytes, _ := io.ReadAll(resp.Body)
+		return resp, respBytes
+	}
+
+	v1Raw := packRaw("1.0.0", "Prompt v1")
+	v11Raw := packRaw("1.1.0", "Prompt v1.1")
+
+	// 1. Non-admin member rejected (403) on multipart upload.
+	member := tk.CreateUser(t, "mp_member", "mpmember@testkernel.local", "MemberPass!2026", "member")
+	resp, _ := sendMultipart(member, v1Raw, map[string]string{"require_signature": "true"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member multipart upload expected 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Dry-run multipart upload succeeds with zero DB mutation.
+	resp, raw := sendMultipart(tk.Owner, v1Raw, map[string]string{
+		"require_signature": "true",
+		"dry_run":           "true",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dry-run multipart upload expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 3. Real install v1.0.0 via streaming multipart upload -> persists BlobKey in fitout_releases!
+	resp, raw = sendMultipart(tk.Owner, v1Raw, map[string]string{
+		"require_signature": "true",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install v1.0.0 multipart upload expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var instOut struct {
+		SignatureVerified bool            `json:"signature_verified"`
+		Release           *fitout.Release `json:"release"`
+	}
+	if err := json.Unmarshal(raw, &instOut); err != nil {
+		t.Fatalf("decode install output: %v", err)
+	}
+	if !instOut.SignatureVerified || instOut.Release == nil || instOut.Release.BlobKey == "" {
+		t.Fatalf("expected verified install with non-empty BlobKey, got %+v", instOut)
+	}
+
+	// 4. Upgrade v1.1.0 with force_overwrite_drift=true via streaming multipart upload, then 1-click rollback!
+	resp, raw = sendMultipart(tk.Owner, v11Raw, map[string]string{
+		"require_signature":     "true",
+		"force_overwrite_drift": "true",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upgrade v1.1.0 multipart upload expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/rollback", map[string]any{
+		"target_revision": 1,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rollback after multipart upload expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 }

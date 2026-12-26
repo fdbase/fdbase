@@ -34,6 +34,10 @@ Usage:
 Subcommands:
   list [--json|--table]
       List registered extensions and health from FDBase gateway
+  install <slug> [--no-auto-start] [--json|--table]
+      Install a plugin from the configured extension registry
+  uninstall <slug> [--json|--table]
+      Uninstall a plugin from the FDBase gateway
   init <slug> [--dir <path>] [--kind connector|channel|app|wasm] [--display-name <name>] [--json]
       Scaffold a Gold-ready FDBase v2 extension directory
   dev <dir> [--listen 127.0.0.1:8787] [--socket <uds>] [--role member] [--cmd <bin>] [--watch] [--json]
@@ -63,6 +67,10 @@ func dispatchExtSubcommand(ctx context.Context, env cliEnv, opts cliOptions, arg
 		return ExitOK
 	case "list":
 		return cmdExtList(ctx, env, opts, args[1:])
+	case "install":
+		return cmdExtInstall(ctx, env, opts, args[1:])
+	case "uninstall":
+		return cmdExtUninstall(ctx, env, opts, args[1:])
 	case "init":
 		return cmdExtInit(env, opts, args[1:])
 	case "dev":

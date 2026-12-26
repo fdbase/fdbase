@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -13,6 +14,124 @@ import (
 
 func cmdExt(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	return dispatchExtSubcommand(ctx, env, opts, args)
+}
+
+func cmdExtInstall(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
+	fs := flag.NewFlagSet("ext install", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+	cf := bindCommonFlags(fs, true)
+	noAutoStart := fs.Bool("no-auto-start", false, "Verify and stage code plugin without starting its process immediately")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitBadArgs
+	}
+	if opts, err = cf.apply(opts, env.getenv); err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitBadArgs
+	}
+	if len(pos) < 1 || strings.TrimSpace(pos[0]) == "" {
+		writeErrJSON(env.stderr, "usage: fdbase ext install <slug> [--no-auto-start] [--json|--table]")
+		return ExitBadArgs
+	}
+	slug := strings.TrimSpace(pos[0])
+	autoStart := !*noAutoStart
+	reqBody, err := json.Marshal(map[string]any{
+		"slug":       slug,
+		"auto_start": autoStart,
+	})
+	if err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitServerError
+	}
+	return doGatewayFormatted(ctx, env, opts, "table", http.MethodPost, opts.gatewayURL+"/api/v1/extensions/registry/install", reqBody, renderExtInstallTable)
+}
+
+func cmdExtUninstall(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
+	fs := flag.NewFlagSet("ext uninstall", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+	cf := bindCommonFlags(fs, true)
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitBadArgs
+	}
+	if opts, err = cf.apply(opts, env.getenv); err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitBadArgs
+	}
+	if len(pos) < 1 || strings.TrimSpace(pos[0]) == "" {
+		writeErrJSON(env.stderr, "usage: fdbase ext uninstall <slug> [--json|--table]")
+		return ExitBadArgs
+	}
+	slug := strings.TrimSpace(pos[0])
+	reqBody, err := json.Marshal(map[string]any{
+		"slug": slug,
+	})
+	if err != nil {
+		writeErrJSON(env.stderr, err.Error())
+		return ExitServerError
+	}
+	return doGatewayFormatted(ctx, env, opts, "table", http.MethodPost, opts.gatewayURL+"/api/v1/extensions/registry/uninstall", reqBody, renderExtUninstallTable)
+}
+
+func renderExtInstallTable(body []byte) ([]byte, bool) {
+	var resp struct {
+		Slug         string   `json:"slug"`
+		InstallOrder []string `json:"install_order"`
+		Steps        []struct {
+			Slug              string `json:"slug"`
+			Species           string `json:"species"`
+			Tier              string `json:"tier"`
+			Version           string `json:"version"`
+			Action            string `json:"action"`
+			SignatureVerified bool   `json:"signature_verified"`
+			Running           bool   `json:"running"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil || resp.Slug == "" {
+		return nil, false
+	}
+	rows := make([][]string, 0, len(resp.Steps))
+	for _, st := range resp.Steps {
+		rows = append(rows, []string{
+			dashOr(st.Slug),
+			dashOr(st.Version),
+			dashOr(st.Species),
+			dashOr(st.Tier),
+			dashOr(st.Action),
+			strconv.FormatBool(st.SignatureVerified),
+			strconv.FormatBool(st.Running),
+		})
+	}
+	return renderTable([]string{"SLUG", "VERSION", "SPECIES", "TIER", "ACTION", "VERIFIED", "RUNNING"}, rows), true
+}
+
+func renderExtUninstallTable(body []byte) ([]byte, bool) {
+	var resp struct {
+		Slug            string `json:"slug"`
+		Uninstalled     bool   `json:"uninstalled"`
+		Kind            string `json:"kind"`
+		SchemaPreserved bool   `json:"schema_preserved"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil || resp.Slug == "" {
+		return nil, false
+	}
+	return renderTable(
+		[]string{"SLUG", "UNINSTALLED", "KIND", "SCHEMA_PRESERVED"},
+		[][]string{{
+			dashOr(resp.Slug),
+			strconv.FormatBool(resp.Uninstalled),
+			dashOr(resp.Kind),
+			strconv.FormatBool(resp.SchemaPreserved),
+		}},
+	), true
 }
 
 func renderExtensionsTable(body []byte) ([]byte, bool) {

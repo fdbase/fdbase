@@ -16,6 +16,7 @@ import (
 type workflowAssetJSON struct {
 	ID                    string                         `json:"id"`
 	Slug                  string                         `json:"slug"`
+	SpaceSlug             string                         `json:"space_slug,omitempty"`
 	Name                  string                         `json:"name"`
 	Description           string                         `json:"description"`
 	RunAsServicePrincipal *bool                          `json:"run_as_service_principal,omitempty"`
@@ -44,12 +45,53 @@ type workflowNodeAsset struct {
 	Config        json.RawMessage `json:"config"`
 }
 
-func (m *Materializer) materializeWorkflows(
+type spaceWorkflowCache struct {
+	byKey  map[string]workflows.Workflow
+	byName map[string]workflows.Workflow
+}
+
+func (m *Materializer) loadSpaceWorkflowCache(
+	ctx context.Context,
+	orgID string,
+	sp storage.Space,
+	caches map[string]*spaceWorkflowCache,
+) (*spaceWorkflowCache, error) {
+	cacheKey := sp.ID + ":" + sp.Slug
+	if c, ok := caches[cacheKey]; ok {
+		return c, nil
+	}
+	existingList, err := m.deps.Workflows.ListWorkflows(ctx, workflows.ListWorkflowsFilter{
+		OrgID:     orgID,
+		SpaceID:   sp.ID,
+		SpaceSlug: sp.Slug,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list existing workflows in space %q: %w", firstNonEmpty(sp.Slug, sp.ID), err)
+	}
+	c := &spaceWorkflowCache{
+		byKey:  make(map[string]workflows.Workflow, len(existingList)),
+		byName: make(map[string]workflows.Workflow, len(existingList)),
+	}
+	for _, wf := range existingList {
+		c.byName[strings.ToLower(strings.TrimSpace(wf.Name))] = wf
+		if k := extractFitoutWorkflowKey(wf.TriggerConfig); k != "" {
+			c.byKey[k] = wf
+		}
+	}
+	caches[cacheKey] = c
+	return c, nil
+}
+
+func (m *Materializer) materializeWorkflowsStaged(
 	ctx context.Context,
 	req fitout.MaterializeRequest,
-	targetSpace storage.Space,
+	defaultSpace storage.Space,
+	spaceMap map[string]storage.Space,
 	files map[string][]byte,
 	summary *fitout.MaterializedResourceSummary,
+	drifts *[]fitout.AssetDriftItem,
+	ledger *[]fitout.AssetLedgerEntry,
+	journal *rollbackJournal,
 ) error {
 	if len(req.Spec.Assets.Workflows) == 0 {
 		return nil
@@ -57,28 +99,10 @@ func (m *Materializer) materializeWorkflows(
 	if m.deps.Workflows == nil {
 		return errors.New("workflows module is not active; cannot materialize declared assets.workflows")
 	}
-	if strings.TrimSpace(targetSpace.ID) == "" && strings.TrimSpace(targetSpace.Slug) == "" {
-		return errors.New("no target space available to materialize workflows")
-	}
 
-	existingList, err := m.deps.Workflows.ListWorkflows(ctx, workflows.ListWorkflowsFilter{
-		OrgID:     req.OrgID,
-		SpaceID:   targetSpace.ID,
-		SpaceSlug: targetSpace.Slug,
-	})
-	if err != nil {
-		return fmt.Errorf("list existing workflows: %w", err)
-	}
-	existingByKey := make(map[string]workflows.Workflow, len(existingList))
-	existingByName := make(map[string]workflows.Workflow, len(existingList))
-	for _, wf := range existingList {
-		existingByName[strings.ToLower(strings.TrimSpace(wf.Name))] = wf
-		if k := extractFitoutWorkflowKey(wf.TriggerConfig); k != "" {
-			existingByKey[k] = wf
-		}
-	}
-
+	caches := make(map[string]*spaceWorkflowCache)
 	seen := make(map[string]bool, len(req.Spec.Assets.Workflows))
+
 	for _, rawRef := range req.Spec.Assets.Workflows {
 		refPath := cleanAssetRef(rawRef)
 		if refPath == "" || seen[refPath] {
@@ -93,6 +117,19 @@ func (m *Materializer) materializeWorkflows(
 		var doc workflowAssetJSON
 		if err := json.Unmarshal(rawBytes, &doc); err != nil {
 			return fmt.Errorf("parse workflow asset %q: %w", refPath, err)
+		}
+
+		targetSpace, err := m.resolveAssetSpace(ctx, req.OrgID, doc.SpaceSlug, spaceMap, defaultSpace)
+		if err != nil {
+			return fmt.Errorf("workflow asset %q: %w", refPath, err)
+		}
+		if strings.TrimSpace(targetSpace.ID) == "" && strings.TrimSpace(targetSpace.Slug) == "" {
+			return errors.New("no target space available to materialize workflows")
+		}
+
+		cache, err := m.loadSpaceWorkflowCache(ctx, req.OrgID, targetSpace, caches)
+		if err != nil {
+			return err
 		}
 
 		wfKeyStem := firstNonEmpty(doc.Slug, doc.ID, stemOf(refPath))
@@ -149,9 +186,9 @@ func (m *Materializer) materializeWorkflows(
 		}
 		pubAsTool := doc.PublishedAsTool != nil && *doc.PublishedAsTool
 
-		existing, found := existingByKey[wfMarker]
+		existing, found := cache.byKey[wfMarker]
 		if !found {
-			existing, found = existingByName[strings.ToLower(wfName)]
+			existing, found = cache.byName[strings.ToLower(wfName)]
 		}
 
 		if !found {
@@ -175,14 +212,76 @@ func (m *Materializer) materializeWorkflows(
 			if cErr != nil {
 				return fmt.Errorf("create workflow %q (%s): %w", wfName, refPath, cErr)
 			}
+			wfID := created.ID
+			journal.push(func(rCtx context.Context) error {
+				return m.deps.Workflows.DeleteWorkflow(rCtx, wfID)
+			})
+			*ledger = append(*ledger, fitout.AssetLedgerEntry{
+				OrgID:              req.OrgID,
+				FitoutSlug:         req.Slug,
+				AssetKind:          fitout.AssetKindWorkflow,
+				AssetSlug:          wfMarker,
+				SpaceID:            targetSpace.ID,
+				SpaceSlug:          targetSpace.Slug,
+				ResourceID:         created.ID,
+				BaseHash:           hashWorkflowLive(created),
+				LastAppliedVersion: req.Version,
+			})
 			summary.Created++
 			summary.IDs = append(summary.IDs, created.ID)
-			existingByKey[wfMarker] = created
-			existingByName[strings.ToLower(created.Name)] = created
+			cache.byKey[wfMarker] = created
+			cache.byName[strings.ToLower(created.Name)] = created
 			continue
 		}
 
+		// Day-2 L5 drift protection: detect customer modifications (steps, triggers, approval roles, or enabled/disabled toggle).
+		priorWF, hadPrior := lookupPriorLedger(req.PriorLedger, fitout.AssetKindWorkflow, wfMarker, "")
+		curWFHash := hashWorkflowLive(existing)
+		wfDrifted := hadPrior && priorWF.BaseHash != "" && curWFHash != priorWF.BaseHash
+		if wfDrifted && !req.ForceOverwriteDrift {
+			*drifts = append(*drifts, fitout.AssetDriftItem{
+				AssetKind:   fitout.AssetKindWorkflow,
+				AssetSlug:   wfMarker,
+				SpaceSlug:   targetSpace.Slug,
+				ResourceID:  existing.ID,
+				BaseHash:    priorWF.BaseHash,
+				CurrentHash: curWFHash,
+				Resolution:  fitout.DriftResolutionPreserved,
+				Detail:      "workflow definition or enabled state customized in L5; preserved",
+			})
+			*ledger = append(*ledger, fitout.AssetLedgerEntry{
+				OrgID:              req.OrgID,
+				FitoutSlug:         req.Slug,
+				AssetKind:          fitout.AssetKindWorkflow,
+				AssetSlug:          wfMarker,
+				SpaceID:            targetSpace.ID,
+				SpaceSlug:          targetSpace.Slug,
+				ResourceID:         existing.ID,
+				BaseHash:           curWFHash,
+				LastAppliedVersion: req.Version,
+				PreservedDrift:     true,
+			})
+			summary.Preserved++
+			summary.Reused++
+			summary.IDs = append(summary.IDs, existing.ID)
+			continue
+		}
+		if wfDrifted && req.ForceOverwriteDrift {
+			*drifts = append(*drifts, fitout.AssetDriftItem{
+				AssetKind:   fitout.AssetKindWorkflow,
+				AssetSlug:   wfMarker,
+				SpaceSlug:   targetSpace.Slug,
+				ResourceID:  existing.ID,
+				BaseHash:    priorWF.BaseHash,
+				CurrentHash: curWFHash,
+				Resolution:  fitout.DriftResolutionOverwritten,
+				Detail:      "workflow customization overwritten due to force_overwrite_drift=true",
+			})
+		}
+
+		finalWF := existing
 		if workflowChanged(existing, wfName, wfDesc, trigType, trigCfgRaw, steps, schemaVersion, graphPtr, pubAsTool, doc.ToolSchema, enabled) {
+			prevWF := existing
 			n, d, tt, sv := wfName, wfDesc, trigType, schemaVersion
 			st := steps
 			en := enabled
@@ -203,14 +302,52 @@ func (m *Materializer) materializeWorkflows(
 			if uErr != nil {
 				return fmt.Errorf("update workflow %q (%s): %w", wfName, refPath, uErr)
 			}
+			journal.push(func(rCtx context.Context) error {
+				pn, pd, ptt := prevWF.Name, prevWF.Description, prevWF.TriggerType
+				psv := prevWF.SchemaVersion
+				if psv <= 0 {
+					psv = 1
+				}
+				pst := prevWF.Steps
+				pen := prevWF.Enabled
+				ppub := prevWF.PublishedAsTool
+				prsp := prevWF.RunAsServicePrincipal
+				_, rErr := m.deps.Workflows.UpdateWorkflow(rCtx, prevWF.ID, workflows.UpdateWorkflowInput{
+					Name:                  &pn,
+					Description:           &pd,
+					RunAsServicePrincipal: &prsp,
+					TriggerType:           &ptt,
+					TriggerConfig:         prevWF.TriggerConfig,
+					Steps:                 &pst,
+					SchemaVersion:         &psv,
+					Graph:                 prevWF.Graph,
+					PublishedAsTool:       &ppub,
+					ToolSchema:            prevWF.ToolSchema,
+					Enabled:               &pen,
+				})
+				return rErr
+			})
+			finalWF = updated
 			summary.Updated++
 			summary.IDs = append(summary.IDs, updated.ID)
-			existingByKey[wfMarker] = updated
-			existingByName[strings.ToLower(updated.Name)] = updated
+			cache.byKey[wfMarker] = updated
+			cache.byName[strings.ToLower(updated.Name)] = updated
 		} else {
 			summary.Reused++
 			summary.IDs = append(summary.IDs, existing.ID)
 		}
+
+		*ledger = append(*ledger, fitout.AssetLedgerEntry{
+			OrgID:              req.OrgID,
+			FitoutSlug:         req.Slug,
+			AssetKind:          fitout.AssetKindWorkflow,
+			AssetSlug:          wfMarker,
+			SpaceID:            targetSpace.ID,
+			SpaceSlug:          targetSpace.Slug,
+			ResourceID:         finalWF.ID,
+			BaseHash:           hashWorkflowLive(finalWF),
+			LastAppliedVersion: req.Version,
+		})
 	}
 	return nil
 }
@@ -367,7 +504,6 @@ func (m *Materializer) resolvePendingEcosystemPackages(
 			continue
 		}
 		lowPkg := strings.ToLower(pkg)
-		// License compliance hard-guard: never accept official SUL-licensed n8n packages (with or without @version).
 		if isDisallowedSULPackage(lowPkg) {
 			return nil, fmt.Errorf("fitoutwire: disallowed SUL-licensed n8n package %q in required_ecosystem_packages", pkg)
 		}
