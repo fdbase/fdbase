@@ -300,9 +300,7 @@ function renderSingleContribution(
       }) as ReactNode;
     }
     if (viewContrib.renderMode === "trusted_esm") {
-      const esmResult = shellPluginRegistry
-        .getTrustedEsmLoadResults()
-        .get(viewContrib.pluginId);
+      const esmResult = shellPluginRegistry.getTrustedEsmLoadResults().get(viewContrib.pluginId);
       if (esmResult?.status === "loaded") {
         return (
           <TrustedEsmMountBoundary

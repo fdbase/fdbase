@@ -180,13 +180,14 @@ async function hostApiRequest<T = unknown>(
   init?: RequestInit,
 ): Promise<T> {
   const target = resolveScopedHostApiPath(pluginSlug, rawPath);
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Accept")) {
+    headers.set("Accept", "application/json");
+  }
   const res = await fetch(target, {
     credentials: "same-origin",
     ...init,
-    headers: {
-      Accept: "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
   if (!res.ok) {
     throw new Error(`HostSDKFacade.api request failed (${res.status}) for ${target}`);
@@ -224,7 +225,7 @@ function emitHostEvent(topic: string, detail?: unknown): void {
   if (!key) return;
   const bucket = hostEventListeners.get(key);
   if (!bucket || bucket.size === 0) return;
-  for (const listener of [...bucket]) {
+  for (const listener of Array.from(bucket)) {
     try {
       listener(detail);
     } catch {

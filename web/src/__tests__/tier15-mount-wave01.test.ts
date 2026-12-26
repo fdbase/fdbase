@@ -52,10 +52,7 @@ describe("Wave 1 Tier 1.5 HostSDKFacade (api/events/approvals)", () => {
 
   it("blocks unsafe paths and invalid plugin slugs in HostSDKFacade.api.request", async () => {
     const facade = getHostSDKFacade();
-    await assert.rejects(
-      () => facade.api.get("../evil", "/rows"),
-      /Invalid plugin slug/,
-    );
+    await assert.rejects(() => facade.api.get("../evil", "/rows"), /Invalid plugin slug/);
     await assert.rejects(
       () => facade.api.get("plugin-tables-pro", "https://evil.example/leak"),
       /Unsafe relative path/,

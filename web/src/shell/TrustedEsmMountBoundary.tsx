@@ -10,14 +10,8 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  getHostSDKFacade,
-  type HostSDKFacade,
-} from "@/shell/plugin-host-facade";
-import type {
-  TrustedEsmLoadResult,
-  TrustedEsmPluginModule,
-} from "@/shell/trusted-esm-loader";
+import { getHostSDKFacade, type HostSDKFacade } from "@/shell/plugin-host-facade";
+import type { TrustedEsmLoadResult, TrustedEsmPluginModule } from "@/shell/trusted-esm-loader";
 
 export interface TrustedEsmMountProps {
   readonly pluginId: string;
@@ -100,10 +94,7 @@ function TrustedEsmImperativeHost({
         }
       } else if (activateFn) {
         const result = (
-          activateFn as (
-            host: HostSDKFacade,
-            props?: TrustedEsmMountProps,
-          ) => unknown
+          activateFn as (host: HostSDKFacade, props?: TrustedEsmMountProps) => unknown
         )(hostFacade, mountProps);
         if (!disposed) {
           if (isValidElement(result)) {
