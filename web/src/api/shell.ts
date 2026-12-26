@@ -88,6 +88,7 @@ export interface UIManifestTrustedEsmDescriptor {
   host_sdk_range?: string;
   mobile_fallback?: string;
   official_signed?: boolean;
+  enterprise_signed?: boolean;
   render_mode?: string;
   fallback_view_id?: string;
 }
@@ -256,4 +257,61 @@ export const shellApi = {
       body: JSON.stringify(input),
     });
   },
+
+  async listAgentRuns(
+    params?: { space_slug?: string; limit?: number },
+    options?: ApiRequestOptions,
+  ): Promise<HeadlessAgentRunItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.space_slug?.trim()) qs.set("space_slug", params.space_slug.trim());
+    if (typeof params?.limit === "number" && params.limit > 0) {
+      qs.set("limit", String(Math.trunc(params.limit)));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const data = await requestOptionalJSON<
+      | { items?: HeadlessAgentRunItem[] | null; runs?: HeadlessAgentRunItem[] | null }
+      | HeadlessAgentRunItem[]
+    >(`/api/v1/agent/runs${suffix}`, { ...options, etag: false });
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.items)) return data.items;
+    if (Array.isArray(data.runs)) return data.runs;
+    return [];
+  },
+
+  async createAgentRun(
+    input: { space_slug?: string; prompt: string; wait?: boolean },
+    options?: ApiRequestOptions,
+  ): Promise<HeadlessAgentRunItem> {
+    const res = await requestJSON<{ run?: HeadlessAgentRunItem } | HeadlessAgentRunItem>(
+      "/api/v1/agent/runs",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...signalInit(options),
+      },
+    );
+    if (res && typeof res === "object" && "run" in res && res.run) {
+      return res.run;
+    }
+    return res as HeadlessAgentRunItem;
+  },
+
+  cancelAgentRun(runId: string, options?: ApiRequestOptions): Promise<void> {
+    return requestJSON<void>(`/api/v1/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+      ...signalInit(options),
+    });
+  },
 };
+
+export interface HeadlessAgentRunItem {
+  id: string;
+  space_slug?: string;
+  prompt?: string;
+  summary?: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}

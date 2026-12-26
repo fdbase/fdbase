@@ -411,7 +411,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		WireHub:         wireHub,
 		OverlayStore:    overlayStore,
 		FitoutLifecycle: fitoutLifecycle,
-		DatabaseURL:     dbDSN,
+		TrustedESMDir:   appCfg.EffectiveTrustedESMDir(), DatabaseURL: dbDSN,
 		Profile:         config.ProfileMinimal,
 		HasPGVector:     false,
 		RefineryEnabled: false,

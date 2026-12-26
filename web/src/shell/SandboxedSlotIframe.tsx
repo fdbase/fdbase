@@ -172,6 +172,19 @@ export function SandboxedSlotIframe({
     host.pushRouteState(routeStateSnapshot);
   }, [activeHostsRef, routeStateSig, routeStateSnapshot]);
 
+  const effectiveLocale = (enrichedRpcContext.locale ?? "en").trim() || "en";
+  const lastPushedLocaleRef = useRef<string>(effectiveLocale);
+
+  // Push live locale_state_changed updates over the bound MessagePort whenever the host UI language changes.
+  useEffect(() => {
+    if (effectiveLocale === lastPushedLocaleRef.current) return;
+    lastPushedLocaleRef.current = effectiveLocale;
+    const el = iframeRef.current;
+    const host = el ? activeHostsRef.current.get(el) : undefined;
+    if (!host || host.getState() !== "bound") return;
+    host.pushLocaleState(effectiveLocale);
+  }, [activeHostsRef, effectiveLocale]);
+
   // Push live theme_state_changed updates over the bound MessagePort whenever the host toggles
   // light/dark mode or reloads Tone/brand CSS variables on documentElement.
   useEffect(() => {

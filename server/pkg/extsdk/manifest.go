@@ -69,10 +69,12 @@ const (
 
 // RuntimeSpec describes how the extension runs and communicates with the microkernel.
 type RuntimeSpec struct {
-	Tier        RuntimeTier   `json:"tier" yaml:"tier"`
-	Transport   TransportType `json:"transport,omitempty" yaml:"transport,omitempty"`
-	Endpoint    string        `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
-	Healthcheck string        `json:"healthcheck,omitempty" yaml:"healthcheck,omitempty"`
+	Tier          RuntimeTier    `json:"tier" yaml:"tier"`
+	Transport     TransportType  `json:"transport,omitempty" yaml:"transport,omitempty"`
+	Endpoint      string         `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Healthcheck   string         `json:"healthcheck,omitempty" yaml:"healthcheck,omitempty"`
+	RPCTimeoutSec int            `json:"rpcTimeoutSec,omitempty" yaml:"rpcTimeoutSec,omitempty"`
+	RouteTimeouts map[string]int `json:"routeTimeouts,omitempty" yaml:"routeTimeouts,omitempty"`
 }
 
 // StorageSpec configures PostgreSQL storage isolation for stateful extensions/apps.
@@ -413,6 +415,18 @@ func validateRuntimeSpec(license string, rt *RuntimeSpec) error {
 	}
 	if rt.Healthcheck != "" && rt.Healthcheck[0] != '/' {
 		return fmt.Errorf("runtime healthcheck %q must start with '/'", rt.Healthcheck)
+	}
+	if rt.RPCTimeoutSec < 0 || rt.RPCTimeoutSec > 3600 {
+		return fmt.Errorf("runtime rpcTimeoutSec %d must be between 0 and 3600", rt.RPCTimeoutSec)
+	}
+	for routePattern, sec := range rt.RouteTimeouts {
+		trimmed := strings.TrimSpace(routePattern)
+		if trimmed == "" || trimmed[0] != '/' {
+			return fmt.Errorf("runtime routeTimeouts key %q must start with '/'", routePattern)
+		}
+		if sec <= 0 || sec > 3600 {
+			return fmt.Errorf("runtime routeTimeouts[%q]=%d must be between 1 and 3600 seconds", routePattern, sec)
+		}
 	}
 	return nil
 }

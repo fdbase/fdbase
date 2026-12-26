@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
@@ -14,6 +17,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
@@ -41,7 +45,14 @@ func NewCordisWireHub(container *extruntime.Container, extRegistry *registry.Reg
 		OnDisconnect: func(slug string, _ *extwire.Peer) { slog.Info("ext/wire v2 plugin disconnected", "slug", slug) },
 	})
 	if container != nil {
-		hub.BindRuntime(extwire.BindOptions{Container: container, Registry: extRegistry})
+		hub.BindRuntime(extwire.BindOptions{
+			Container: container,
+			Registry:  extRegistry,
+			OnMount: func(slug string, scope *extruntime.Scope, params *extwire.RegisterParams) {
+				channels.MountWireChannelDriver(hub, slug, scope, params)
+			},
+		})
+		BindCordisWireChannels(hub, container)
 	}
 	return hub
 }
@@ -199,4 +210,56 @@ func startDaemonNetsecProxy(
 		return nil, err
 	}
 	return srv, nil
+}
+
+// BindCordisWireCluster attaches persistent PG approval ownership tracking and multi-replica HA
+// WireClusterBridge routing to hub (bound cleanly to Container.RootScope teardown).
+func BindCordisWireCluster(
+	hub *extwire.Hub,
+	container *extruntime.Container,
+	directPool *pgxpool.Pool,
+	haBus *platformha.ControlBus,
+	selfPeerURL string,
+) *extwire.WireClusterBridge {
+	if hub == nil || directPool == nil {
+		return nil
+	}
+	hub.SetApprovalOwnerStore(extwire.NewPGApprovalOwnerStore(directPool))
+	if haBus == nil {
+		return nil
+	}
+	cb := extwire.AttachClusterBridge(context.Background(), extwire.WireClusterBridgeConfig{
+		Hub:         hub,
+		LeaseStore:  extwire.NewPGWireLeaseStore(directPool),
+		HABus:       haBus,
+		NodeID:      haBus.NodeID(),
+		SelfPeerURL: selfPeerURL,
+	})
+	if cb != nil && container != nil {
+		container.RootScope().Defer(func(context.Context) error { return cb.Close() })
+	}
+	return cb
+}
+
+// BindCordisWireChannels bridges `channel.inbound` and `channel.ping` on hub into CapChannelsService.
+func BindCordisWireChannels(hub *extwire.Hub, container *extruntime.Container) {
+	var lookup func() (*channels.Service, bool)
+	if container != nil {
+		lookup = func() (*channels.Service, bool) { return extruntime.LookupOne(container, CapChannelsService) }
+	}
+	channels.BindWireChannels(hub, lookup)
+}
+
+func bindCordisWireRuntime(rt ControlPlaneRuntime) {
+	if rt.WireHub == nil {
+		return
+	}
+	BindCordisWireChannels(rt.WireHub, rt.CordisContainer)
+	if !rt.IncludeAllForOpenAPI {
+		clusterPool := rt.DirectPool
+		if clusterPool == nil {
+			clusterPool = rt.Pool
+		}
+		BindCordisWireCluster(rt.WireHub, rt.CordisContainer, clusterPool, rt.HABus, strings.TrimSpace(os.Getenv("FDBASE_NODE_PEER_URL")))
+	}
 }

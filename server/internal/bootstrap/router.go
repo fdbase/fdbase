@@ -383,13 +383,14 @@ func buildExtensionsHandler(
 	if strings.TrimSpace(rt.Cfg.DataDir) != "" {
 		blobDataDir = filepath.Join(rt.Cfg.DataDir, "blobs")
 	}
+	bindCordisWireRuntime(rt)
 	extHandler := &apiext.Handler{
 		Auth: rt.AuthSvc, Audit: auditSvc, ExtRegistry: rt.ExtRegistry,
 		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,
 		PluginSupervisor: pluginSup, FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
 		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
-		BlobStore: blobStore, BlobDataDir: blobDataDir,
+		BlobStore: blobStore, BlobDataDir: blobDataDir, TrustedESMDir: rt.Cfg.EffectiveTrustedESMDir(),
 	}
 	if builtinCtrl, ok := extruntime.LookupOne(rt.CordisContainer, extruntime.CapBuiltinModuleController); ok && builtinCtrl != nil {
 		extHandler.BuiltinToggler = builtinPresetTogglerAdapter{ctrl: builtinCtrl}

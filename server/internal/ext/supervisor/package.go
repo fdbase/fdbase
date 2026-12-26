@@ -34,8 +34,12 @@ type PackageVerifyOptions struct {
 	// When empty, VerifyAndStagePackage verifies the stream in memory without writing to disk.
 	InstallRoot       string
 	TrustedPublicKeys []ed25519.PublicKey
+	RevokedKeyIDs     []string
 	RequireSignature  bool
-	MaxCompressed     int64
+	// CheckBeforeStage is invoked after cryptographic verification and manifest validation
+	// BEFORE touching InstallRoot on disk (used for zero-side-effect downgrade protection).
+	CheckBeforeStage func(manifest *extsdk.ManifestV2) error
+	MaxCompressed    int64
 	MaxDecompressed   int64
 	MaxSingleFile     int64
 	MaxFiles          int
@@ -257,9 +261,9 @@ func VerifyAndStagePackage(r io.Reader, opts PackageVerifyOptions) (*VerifiedPac
 		if len(sigRaw) == 0 {
 			return nil, ErrSignatureRequired
 		}
-		doc, err := fitout.VerifyChecksumsSignature(checksumsRaw, sigRaw, opts.TrustedPublicKeys)
+		doc, err := VerifyPackageChecksumsSignature(checksumsRaw, sigRaw, opts.TrustedPublicKeys, opts.RevokedKeyIDs)
 		if err != nil {
-			return nil, mapFitoutSigErr(err)
+			return nil, err
 		}
 		sigDoc = doc
 		sigVerified = true
@@ -303,6 +307,11 @@ func VerifyAndStagePackage(r io.Reader, opts PackageVerifyOptions) (*VerifiedPac
 	}
 	if _, _, err := ResolveAppSchemaTarget(manifest); err != nil {
 		return nil, err
+	}
+	if opts.CheckBeforeStage != nil {
+		if err := opts.CheckBeforeStage(manifest); err != nil {
+			return nil, err
+		}
 	}
 
 	// 5. Parse optional package.json, detect multi-arch fat packages, and enforce GOOS/GOARCH match.

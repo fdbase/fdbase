@@ -31,10 +31,10 @@ afterEach(() => {
 });
 
 describe("Host SDK Facade symbol regression guard", () => {
-  it("pins HOST_SDK_VERSION=1.0.0 and exposes every guaranteed CI export symbol", () => {
-    assert.equal(HOST_SDK_VERSION, "1.0.0");
+  it("pins HOST_SDK_VERSION=1.1.0 and exposes every guaranteed CI export symbol", () => {
+    assert.equal(HOST_SDK_VERSION, "1.1.0");
     const facade = getHostSDKFacade();
-    assert.equal(facade.sdkVersion, "1.0.0");
+    assert.equal(facade.sdkVersion, "1.1.0");
     assert.equal(Object.isFrozen(facade), true);
 
     for (const sym of HOST_SDK_EXPORT_SYMBOLS) {

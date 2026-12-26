@@ -7981,6 +7981,9 @@
           "created_index": {
             "type": "string"
           },
+          "delete_action": {
+            "type": "string"
+          },
           "direction": {
             "type": "string"
           },
@@ -7989,6 +7992,15 @@
           },
           "has_index": {
             "type": "boolean"
+          },
+          "ref_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "ref_schema": {
             "type": "string"
@@ -8000,6 +8012,9 @@
             "type": "string"
           },
           "source_table": {
+            "type": "string"
+          },
+          "update_action": {
             "type": "string"
           }
         },
@@ -25466,6 +25481,17 @@
           "healthcheck": {
             "type": "string"
           },
+          "routeTimeouts": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "rpcTimeoutSec": {
+            "format": "int64",
+            "type": "integer"
+          },
           "tier": {
             "type": "string"
           },
@@ -30261,6 +30287,9 @@
       "TrustedESMPluginRecord": {
         "additionalProperties": false,
         "properties": {
+          "enterprise_signed": {
+            "type": "boolean"
+          },
           "entry": {
             "type": "string"
           },
@@ -39227,6 +39256,132 @@
           }
         },
         "summary": "Atomically write back the single VFS file bound to a mode=write scoped ticket with optimistic SHA-256 locking and audit logging",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/ext/wire/bootstrap": {
+      "post": {
+        "operationId": "bootstrap-ext-wire-sidecar",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-FDBase-Bootstrap-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-FDBase-Bootstrap-Nonce",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-FDBase-Bootstrap-Signature",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "manifest": {
+                    "description": "Validated fdbase.ext/v2 plugin manifest",
+                    "type": "object"
+                  },
+                  "slug": {
+                    "description": "Allowlisted external sidecar plugin slug",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "slug",
+                  "manifest"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "plugin_token": {
+                      "type": "string"
+                    },
+                    "role_name": {
+                      "type": "string"
+                    },
+                    "schema_name": {
+                      "type": "string"
+                    },
+                    "scoped_database_url": {
+                      "type": "string"
+                    },
+                    "slug": {
+                      "type": "string"
+                    },
+                    "token_expires_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "wire_http_endpoint": {
+                      "type": "string"
+                    },
+                    "wire_ws_endpoint": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "plugin_token",
+                    "token_expires_at",
+                    "wire_ws_endpoint",
+                    "wire_http_endpoint"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Provisioned plugin token, wire endpoints, and optional scoped database credentials"
+          },
+          "400": {
+            "description": "Invalid JSON payload or missing slug/manifest"
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or replayed bootstrap HMAC signature"
+          },
+          "403": {
+            "description": "Sidecar bootstrap disabled or plugin slug not allowlisted"
+          },
+          "413": {
+            "description": "Bootstrap payload exceeds 512 KiB limit"
+          },
+          "422": {
+            "description": "Manifest validation failed, slug mismatch, reserved event, or invalid schema ownership"
+          },
+          "500": {
+            "description": "Failed to provision schema or issue plugin token"
+          },
+          "503": {
+            "description": "Host auth or database schema provisioner unavailable"
+          }
+        },
+        "summary": "Zero-secret sidecar bootstrap authenticated via HMAC-SHA256 headers to provision plugin token and scoped app_schema DSN",
         "tags": [
           "Extensions"
         ]

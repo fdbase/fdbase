@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -340,6 +341,23 @@ func (t *WSTransport) WriteFrame(ctx context.Context, payload []byte) error {
 // Close closes the underlying WebSocket connection immediately.
 func (t *WSTransport) Close() error { return t.conn.CloseNow() }
 
+// ErrStreamIdleTimeout is returned when a Streamable HTTP SSE downlink receives no bytes
+// (neither data frames nor server pings) within the configured idle watchdog window.
+var ErrStreamIdleTimeout = errors.New("wireclient/http: downlink stream idle timeout")
+
+type activityReadCloser struct {
+	io.ReadCloser
+	lastReadNano *atomic.Int64
+}
+
+func (a *activityReadCloser) Read(p []byte) (int, error) {
+	n, err := a.ReadCloser.Read(p)
+	if n > 0 {
+		a.lastReadNano.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
 // HTTPStreamTransport implements full-duplex Framed JSON-RPC 2.0 over Streamable HTTP
 // (GET SSE for host -> plugin frames, POST for plugin -> host frames, DELETE on close).
 type HTTPStreamTransport struct {
@@ -347,6 +365,9 @@ type HTTPStreamTransport struct {
 	pluginToken  string
 	sessionID    string
 	maxBytes     int
+	idleTimeout  time.Duration
+	lastReadNano atomic.Int64
+	idleTimedOut atomic.Bool
 	client       *http.Client
 	httpTr       *http.Transport
 	streamCancel context.CancelFunc
@@ -357,8 +378,14 @@ type HTTPStreamTransport struct {
 	closed       chan struct{}
 }
 
-// DialHTTPStream connects to an FDBase host wire v2 Streamable HTTP endpoint.
+// DialHTTPStream connects to an FDBase host wire v2 Streamable HTTP endpoint using DefaultStreamIdleTimeout.
 func DialHTTPStream(ctx context.Context, endpointURL, pluginToken string, maxBytes uint32) (*HTTPStreamTransport, error) {
+	return DialHTTPStreamWithIdleTimeout(ctx, endpointURL, pluginToken, maxBytes, DefaultStreamIdleTimeout)
+}
+
+// DialHTTPStreamWithIdleTimeout connects to an FDBase host wire v2 Streamable HTTP endpoint
+// and monitors the SSE downlink with an idle watchdog (disabled if idleTimeout <= 0).
+func DialHTTPStreamWithIdleTimeout(ctx context.Context, endpointURL, pluginToken string, maxBytes uint32, idleTimeout time.Duration) (*HTTPStreamTransport, error) {
 	if strings.TrimSpace(endpointURL) == "" {
 		return nil, errors.New("wireclient/http: endpoint URL is required")
 	}
@@ -370,9 +397,16 @@ func DialHTTPStream(ctx context.Context, endpointURL, pluginToken string, maxByt
 	}
 
 	httpTr := &http.Transport{
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     60 * time.Second,
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   DefaultHandshakeTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   DefaultHandshakeTimeout,
+		ResponseHeaderTimeout: DefaultReadTimeout,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
 	}
 	client := &http.Client{Transport: httpTr}
 	streamCtx, streamCancel := context.WithCancel(context.Background())
@@ -394,6 +428,9 @@ func DialHTTPStream(ctx context.Context, endpointURL, pluginToken string, maxByt
 	if err != nil {
 		streamCancel()
 		httpTr.CloseIdleConnections()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("wireclient/http: dial %q: %w", endpointURL, ctx.Err())
+		}
 		return nil, fmt.Errorf("wireclient/http: dial %q: %w", endpointURL, err)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -410,18 +447,54 @@ func DialHTTPStream(ctx context.Context, endpointURL, pluginToken string, maxByt
 		httpTr.CloseIdleConnections()
 		return nil, errors.New("wireclient/http: response missing " + HeaderWireSession)
 	}
-	return &HTTPStreamTransport{
+	tr := &HTTPStreamTransport{
 		endpointURL:  endpointURL,
 		pluginToken:  strings.TrimSpace(pluginToken),
 		sessionID:    sessionID,
 		maxBytes:     int(maxBytes),
+		idleTimeout:  idleTimeout,
 		client:       client,
 		httpTr:       httpTr,
 		streamCancel: streamCancel,
-		streamBody:   resp.Body,
-		reader:       bufio.NewReaderSize(resp.Body, 64*1024),
 		closed:       make(chan struct{}),
-	}, nil
+	}
+	tr.lastReadNano.Store(time.Now().UnixNano())
+	wrappedBody := &activityReadCloser{
+		ReadCloser:   resp.Body,
+		lastReadNano: &tr.lastReadNano,
+	}
+	tr.streamBody = wrappedBody
+	tr.reader = bufio.NewReaderSize(wrappedBody, 64*1024)
+	if idleTimeout > 0 {
+		go tr.runIdleWatchdog()
+	}
+	return tr, nil
+}
+
+func (t *HTTPStreamTransport) runIdleWatchdog() {
+	interval := t.idleTimeout / 3
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	if interval > 5*time.Second {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-t.closed:
+			return
+		case <-ticker.C:
+			last := time.Unix(0, t.lastReadNano.Load())
+			if time.Since(last) > t.idleTimeout {
+				t.idleTimedOut.Store(true)
+				t.streamCancel()
+				_ = t.streamBody.Close()
+				return
+			}
+		}
+	}
 }
 
 // Kind returns extsdk.TransportStreamableHTTP.
@@ -437,9 +510,17 @@ func (t *HTTPStreamTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	}
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
+	stopReadCancel := context.AfterFunc(ctx, func() {
+		t.streamCancel()
+		_ = t.streamBody.Close()
+	})
+	defer stopReadCancel()
 	for {
 		ev, data, err := readSSEBlock(t.reader, t.maxBytes)
 		if err != nil {
+			if t.idleTimedOut.Load() {
+				return nil, ErrStreamIdleTimeout
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -459,6 +540,11 @@ func (t *HTTPStreamTransport) WriteFrame(ctx context.Context, payload []byte) er
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if _, hasDL := ctx.Deadline(); !hasDL {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultWriteTimeout)
+		defer cancel()
 	}
 	select {
 	case <-t.closed:

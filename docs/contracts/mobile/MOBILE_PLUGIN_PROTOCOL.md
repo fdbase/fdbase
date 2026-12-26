@@ -28,7 +28,7 @@ Each entry in `slots[]` (`UIManifestSlotContribution`) carries:
 | `entry_url` | Top-level | `string` | Host-validated iframe entry URL (same-origin `/apps/...`, `/api/v1/ext/...`, or allowlisted HTTPS origin). |
 | `tone_ir_endpoint` | Top-level & `meta.tone_ir_endpoint` | `string` | Strict plugin-scoped relative endpoint returning `tone.blocks/v1` JSON (e.g., `/api/v1/ext/routes/<slug>/mobile/summary`). |
 | `platforms` | `meta.platforms` | `string[]` | Allowlisted target platforms: `"web"`, `"desktop"`, `"mobile"`. |
-| `mobile_fallback` | `meta.mobile_fallback` | `string \| object` | Allowlisted fallback policy: `"summary_card"`, `"link"`, `"hidden"` (legacy alias `"hide"` accepted), or structured `SlotMobileFallback` object (`{ "mode": "summary_card", "title_zh": ..., "title_en": ..., "hint_zh": ..., "hint_en": ..., "action_label_zh": ..., "action_label_en": ... }`). |
+| `mobile_fallback` | `meta.mobile_fallback` | `string \| object` | Unified allowlisted fallback policy: `"tone_ir"` (paired with `tone_ir_endpoint`), `"tone_ir_compact"`, `"summary_card"`, `"link"`, `"hidden"` (legacy alias `"hide"` accepted), or structured `SlotMobileFallback` object (`{ "mode": "tone_ir" \| "tone_ir_compact" \| "summary_card" \| "link" \| "hidden" \| "hide", "tone_ir_endpoint"?: ..., "title_zh"?: ..., "title_en"?: ..., "hint_zh"?: ..., "hint_en"?: ..., "action_label_zh"?: ..., "action_label_en"?: ... }`). |
 | `tone_ir` | `meta.tone_ir` | `object` | Optional static `tone.blocks/v1` document (validated fail-closed by host and mobile). |
 
 ---
@@ -37,12 +37,12 @@ Each entry in `slots[]` (`UIManifestSlotContribution`) carries:
 
 To prevent mobile clients from misclassifying iframe slots as `l1_block` or dropping `entry_url`:
 
-1. **Missing `render_tier` with iframe hint**: If `props.render_tier` is absent and ANY of:
+1. **Missing `render_tier` with iframe / Trusted ESM hint**: If `props.render_tier` is absent and ANY of:
    - `props.render_mode == "iframe"`, OR
-   - `UISlotContribution.RenderMode == "iframe"`, OR
+   - `UISlotContribution.RenderMode` (or inherited top-level `ManifestV2.UI.RenderMode`) is `"sandboxed_iframe"` or `"trusted_esm"`, OR
    - validated `entry_url` starts with `"/apps/"`
    
-   then the host automatically normalizes `render_tier = "l2_iframe"` (both top-level and `meta.render_tier`) while preserving the validated `entry_url`.
+   then the host automatically normalizes `render_tier = "l2_iframe"` (both top-level and `meta.render_tier`) while preserving the validated `entry_url` (and `trusted_esm` bundle metadata for Web Shell).
 2. **Missing `render_tier` with Tone IR hint**: If `props.render_tier` is absent (and not iframe) and the slot declares static `tone_ir` or a valid `tone_ir_endpoint` (or `RenderMode == "tone_ir"`), the host normalizes `render_tier = "l1_block"`.
 3. **Explicit `l2_iframe` / `l3_iframe` without `render_mode`**: If `render_tier` is `"l2_iframe"` or `"l3_iframe"` and `meta.render_mode` is unset, the host populates `meta.render_mode = "iframe"`.
 4. **Client defense-in-depth**: Mobile clients (`SlotDegrader` / `UiManifestMobileResolver`) MUST apply the same fallback inference if talking to an older host binary.
@@ -68,8 +68,10 @@ Allowed modes:
 
 | Mode | Mobile Behavior |
 | :--- | :--- |
-| `summary_card` | If a valid `tone_ir_endpoint` is present, fetch live `tone.blocks/v1` JSON with authenticated user credentials and render natively via Tone IR renderer. On network/offline error or absent `tone_ir_endpoint`, degrade gracefully to a native static summary card with retry and safe external browser link (`entry_url`, if valid). |
-| `link` | Render a concise native external-link card opening validated `entry_url` in system browser (`SFSafariViewController` / Chrome Custom Tabs). |
+| `tone_ir` | Fetch live `tone.blocks/v1` JSON from the slot's validated `tone_ir_endpoint` (or `mobile_fallback.tone_ir_endpoint`) with authenticated user credentials, validate locally against `tone-ir-golden.json`, and render natively via the L1 Tone IR engine. Degrade to `summary_card` on offline/network error. |
+| `tone_ir_compact` | Render a compact mobile-optimized L1 Tone IR projection (fetched from `tone_ir_endpoint` when provided, or compact native table/record card projection for Tier 1.5 data views). |
+| `summary_card` | If a valid `tone_ir_endpoint` is present, fetch live `tone.blocks/v1` JSON with authenticated user credentials and render natively via Tone IR renderer. On network/offline error or absent `tone_ir_endpoint`, degrade gracefully to a native static summary card with retry and safe Web Shell link (never opening bare `/apps/<slug>/index.html` without a host shell). |
+| `link` | Render a concise native external-link card opening the host Web Shell route in system browser (`SFSafariViewController` / Chrome Custom Tabs). |
 | `hidden` *(or legacy `hide`)* | Hide the slot entry completely on mobile. |
 
 For `l1_block` slots:

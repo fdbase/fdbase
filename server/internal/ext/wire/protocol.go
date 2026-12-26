@@ -55,7 +55,9 @@ const (
 	MethodTriggerDisable          = extsdk.WireMethodTriggerDisable
 	MethodTriggerPoll             = extsdk.WireMethodTriggerPoll
 	MethodHTTPInvoke              = "http.invoke"
-	MethodHTTPStreamChunk         = "http.stream_chunk"
+	MethodHTTPStreamOpen          = "http.stream.open"
+	MethodHTTPStreamChunk         = "http.stream.chunk"
+	MethodHTTPStreamClose         = "http.stream.close"
 	MethodConnectorDiscoverSchema = extsdk.MethodConnectorDiscoverSchema
 	MethodConnectorSyncBatch      = "connector.sync_batch"
 	MethodConnectorWriteback      = "connector.writeback"
@@ -68,6 +70,9 @@ const (
 	MethodApprovalDecided         = "approval.decided"
 	MethodSpaceLifecycle          = "space.lifecycle"
 	MethodRPCCancel               = "rpc.cancel"
+	MethodChannelInbound          = "channel.inbound"
+	MethodChannelOutbound         = "channel.outbound"
+	MethodChannelPing             = "channel.ping"
 
 	// Plugin -> Host security-gated Host-RPC primitives.
 	MethodHostKVGet             = extsdk.WireMethodHostKVGet
@@ -119,7 +124,9 @@ func CanonicalPrimitives() []string {
 		MethodTriggerDisable,
 		MethodTriggerPoll,
 		MethodHTTPInvoke,
+		MethodHTTPStreamOpen,
 		MethodHTTPStreamChunk,
+		MethodHTTPStreamClose,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
@@ -133,6 +140,9 @@ func CanonicalPrimitives() []string {
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
 		MethodRPCCancel,
+		MethodChannelInbound,
+		MethodChannelOutbound,
+		MethodChannelPing,
 		MethodHostKVGet,
 		MethodHostKVSet,
 		MethodHostKVDelete,
@@ -210,7 +220,9 @@ func IsSupportedMethod(method string) bool {
 		MethodTriggerDisable,
 		MethodTriggerPoll,
 		MethodHTTPInvoke,
+		MethodHTTPStreamOpen,
 		MethodHTTPStreamChunk,
+		MethodHTTPStreamClose,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
@@ -224,6 +236,9 @@ func IsSupportedMethod(method string) bool {
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
 		MethodRPCCancel,
+		MethodChannelInbound,
+		MethodChannelOutbound,
+		MethodChannelPing,
 		MethodHostKVGet,
 		MethodHostKVSet,
 		MethodHostKVDelete,
@@ -327,7 +342,7 @@ type Frame struct {
 	Traceparent string          `json:"traceparent,omitempty"`
 }
 
-// HTTPStreamChunkParams carries a 64 KiB chunked streaming frame (`http.stream_chunk`)
+// HTTPStreamChunkParams carries a single ordered streaming frame (`http.stream.chunk`)
 // over the Data-Lane for SSE or large asset streaming without 8 MiB heap buffering.
 type HTTPStreamChunkParams struct {
 	StreamID    string            `json:"stream_id"`
@@ -336,6 +351,9 @@ type HTTPStreamChunkParams struct {
 	ContentType string            `json:"content_type,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	ChunkB64    string            `json:"chunk_b64,omitempty"`
+	DataText    string            `json:"data_text,omitempty"`
+	DataBase64  string            `json:"data_base64,omitempty"`
+	Flush       bool              `json:"flush,omitempty"`
 	EOF         bool              `json:"eof,omitempty"`
 }
 
@@ -549,6 +567,12 @@ func internWireString(b []byte) string {
 		return MethodEventDeliver
 	case MethodHTTPInvoke:
 		return MethodHTTPInvoke
+	case MethodHTTPStreamOpen:
+		return MethodHTTPStreamOpen
+	case MethodHTTPStreamChunk:
+		return MethodHTTPStreamChunk
+	case MethodHTTPStreamClose:
+		return MethodHTTPStreamClose
 	case MethodConnectorDiscoverSchema:
 		return MethodConnectorDiscoverSchema
 	case MethodConnectorSyncBatch:
@@ -575,6 +599,12 @@ func internWireString(b []byte) string {
 		return MethodSpaceLifecycle
 	case MethodRPCCancel:
 		return MethodRPCCancel
+	case MethodChannelInbound:
+		return MethodChannelInbound
+	case MethodChannelOutbound:
+		return MethodChannelOutbound
+	case MethodChannelPing:
+		return MethodChannelPing
 	case MethodToolOptions:
 		return MethodToolOptions
 	case MethodEventEmit:
@@ -1059,12 +1089,43 @@ type EventDeliverParams struct {
 
 // HTTPInvokeParams is the wire v2 RPC payload for `http.invoke` (plugin HTTP route invocation).
 type HTTPInvokeParams struct {
-	Principal extsdk.Principal  `json:"principal,omitempty"`
-	Method    string            `json:"method"`
-	Path      string            `json:"path"`
-	Query     string            `json:"query,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      json.RawMessage   `json:"body,omitempty"`
+	Principal      extsdk.Principal  `json:"principal,omitempty"`
+	Method         string            `json:"method"`
+	Path           string            `json:"path"`
+	Query          string            `json:"query,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           json.RawMessage   `json:"body,omitempty"`
+	BodyBase64     string            `json:"body_base64,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+}
+
+// HTTPStreamOpenParams initiates a streaming HTTP response over wire v2 (`http.stream.open`).
+type HTTPStreamOpenParams struct {
+	StreamID       string            `json:"stream_id"`
+	Principal      extsdk.Principal  `json:"principal,omitempty"`
+	Method         string            `json:"method"`
+	Path           string            `json:"path"`
+	Query          string            `json:"query,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           json.RawMessage   `json:"body,omitempty"`
+	BodyBase64     string            `json:"body_base64,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+}
+
+// HTTPStreamOpenResult acknowledges an `http.stream.open` call with status and headers.
+type HTTPStreamOpenResult struct {
+	Accepted   bool              `json:"accepted"`
+	StatusCode int               `json:"status_code"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Done       bool              `json:"done,omitempty"`
+	BodyText   string            `json:"body_text,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+}
+
+// HTTPStreamCloseParams terminates an open wire v2 HTTP stream (`http.stream.close`).
+type HTTPStreamCloseParams struct {
+	StreamID string `json:"stream_id"`
+	Error    string `json:"error,omitempty"`
 }
 
 // HTTPInvokeResult is the wire v2 RPC response for `http.invoke`.

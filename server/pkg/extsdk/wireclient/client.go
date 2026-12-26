@@ -2,6 +2,8 @@ package wireclient
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +60,11 @@ type Config struct {
 	MaxConcurrentRequests int
 	OutboundQueueSize     int
 
-	// Reconnect enables automatic reconnect with exponential backoff when a session drops.
+	// StreamIdleTimeout bounds downlink silence on Streamable HTTP before reconnecting.
+	// Zero uses max(3*HeartbeatInterval, DefaultStreamIdleTimeout); negative disables the watchdog.
+	StreamIdleTimeout time.Duration
+
+	// Reconnect enables automatic reconnect with jittered exponential backoff when a session drops.
 	// Use DefaultConfig(...) or Client.RunWithReconnect(ctx) for reconnect-by-default while
 	// preserving zero-value Config{} single-session compatibility for legacy callers/tests.
 	// Setting DisableReconnect to true always forces single-session execution even on RunWithReconnect.
@@ -66,6 +72,8 @@ type Config struct {
 	DisableReconnect      bool
 	ReconnectInitialDelay time.Duration
 	ReconnectMaxDelay     time.Duration
+	// DisableReconnectJitter disables random backoff jitter (used only in deterministic unit tests).
+	DisableReconnectJitter bool
 
 	// Dialer optionally overrides the default transport dialer (useful for loopback tests).
 	Dialer func(ctx context.Context) (Transport, error)
@@ -92,6 +100,8 @@ type activeSession struct {
 	inFlightMu  sync.Mutex
 	inFlight    map[uint64]inFlightEntry
 	inFlightSeq uint64
+	streamsMu   sync.Mutex
+	streams     map[string]context.CancelFunc
 	reqSem      chan struct{}
 	wg          sync.WaitGroup
 }
@@ -100,8 +110,9 @@ type activeSession struct {
 type Client struct {
 	cfg Config
 
-	mu              sync.RWMutex
-	httpHandler     HTTPHandler
+	mu                sync.RWMutex
+	httpHandler       HTTPHandler
+	httpStreamHandler HTTPStreamHandler
 	toolOrder       []string
 	toolSpecs       map[string]extsdk.ToolSpec
 	toolHandlers    map[string]ToolHandler
@@ -437,7 +448,12 @@ func (c *Client) runLoop(ctx context.Context, shouldReconnect bool) error {
 			backoff = c.cfg.ReconnectInitialDelay
 		}
 
-		timer := time.NewTimer(backoff)
+		sleepFor := backoff
+		if !c.cfg.DisableReconnectJitter && backoff > 0 {
+			sleepFor = fullJitterDuration(backoff)
+		}
+
+		timer := time.NewTimer(sleepFor)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -487,6 +503,28 @@ func isFatalRegisterError(err error) bool {
 	return false
 }
 
+// fullJitterDuration returns a uniform random duration in [capDur/4, capDur], desynchronizing
+// reconnect storms across 50+ sidecars while remaining bounded.
+func fullJitterDuration(capDur time.Duration) time.Duration {
+	if capDur <= 1 {
+		return capDur
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return capDur / 2
+	}
+	n := binary.LittleEndian.Uint64(b[:])
+	floor := capDur / 4
+	if floor < time.Millisecond && capDur >= time.Millisecond {
+		floor = time.Millisecond
+	}
+	span := capDur - floor
+	if span <= 0 {
+		return capDur
+	}
+	return floor + time.Duration(n%uint64(span+1))
+}
+
 func (c *Client) runOnce(ctx context.Context) error {
 	link, err := c.dial(ctx)
 	if err != nil {
@@ -511,6 +549,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 		sendCh:   make(chan outboundFrame, c.cfg.OutboundQueueSize),
 		pending:  make(map[uint64]chan Frame),
 		inFlight: make(map[uint64]inFlightEntry),
+		streams:  make(map[string]context.CancelFunc),
 		reqSem:   make(chan struct{}, c.cfg.MaxConcurrentRequests),
 	}
 
@@ -570,7 +609,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			}
 			var frame Frame
 			if err := unmarshalFrame(raw, &frame); err != nil {
-				_ = s.tryEnqueue(Frame{
+				s.enqueueErrorFrame(c.cfg.WriteTimeout, Frame{
 					JSONRPC: JSONRPCVersion,
 					Error:   &RPCError{Code: CodeParseError, Message: "invalid json"},
 				})
@@ -578,7 +617,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			}
 			if frame.JSONRPC != JSONRPCVersion {
 				if frame.ID != 0 && frame.Method != "" {
-					_ = s.tryEnqueue(Frame{
+					s.enqueueErrorFrame(c.cfg.WriteTimeout, Frame{
 						JSONRPC: JSONRPCVersion,
 						ID:      frame.ID,
 						Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("invalid jsonrpc version %q", frame.JSONRPC)},
@@ -600,6 +639,20 @@ func (c *Client) runOnce(ctx context.Context) error {
 				}
 				continue
 			}
+			if frame.Method == MethodHTTPStreamClose {
+				var scp HTTPStreamCloseParams
+				if json.Unmarshal(frame.Params, &scp) == nil && scp.StreamID != "" {
+					s.cancelStream(scp.StreamID)
+				}
+				if frame.ID != 0 {
+					s.enqueueErrorFrame(c.cfg.WriteTimeout, Frame{
+						JSONRPC: JSONRPCVersion,
+						ID:      frame.ID,
+						Result:  json.RawMessage(`{"ok":true}`),
+					})
+				}
+				continue
+			}
 			select {
 			case s.reqSem <- struct{}{}:
 				reqCtx, reqCancel := context.WithCancel(sessCtx)
@@ -608,7 +661,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 					if !s.registerInFlight(frame.ID, reqCancel, &entry) {
 						reqCancel()
 						<-s.reqSem
-						_ = s.tryEnqueue(Frame{
+						s.enqueueErrorFrame(c.cfg.WriteTimeout, Frame{
 							JSONRPC: JSONRPCVersion,
 							ID:      frame.ID,
 							Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
@@ -624,7 +677,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 				}(frame, reqCtx, reqCancel, entry)
 			default:
 				if frame.ID != 0 {
-					_ = s.tryEnqueue(Frame{
+					s.enqueueErrorFrame(c.cfg.WriteTimeout, Frame{
 						JSONRPC: JSONRPCVersion,
 						ID:      frame.ID,
 						Error:   &RPCError{Code: CodeInternalError, Message: "too many concurrent requests"},
@@ -688,6 +741,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 
 	<-sessCtx.Done()
+	s.cancelAllStreams()
 	s.cancelAllInFlight()
 	s.failAllPending()
 	_ = link.Close()
@@ -708,16 +762,33 @@ func (c *Client) runOnce(ctx context.Context) error {
 }
 
 func (c *Client) dial(ctx context.Context) (Transport, error) {
+	dialCtx := ctx
+	var cancel context.CancelFunc
+	if c.cfg.HandshakeTimeout > 0 {
+		dialCtx, cancel = context.WithTimeout(ctx, c.cfg.HandshakeTimeout)
+		defer cancel()
+	}
 	if c.cfg.Dialer != nil {
-		return c.cfg.Dialer(ctx)
+		return c.cfg.Dialer(dialCtx)
 	}
 	switch c.cfg.Transport {
 	case string(extsdk.TransportUnixSocket):
-		return DialUDS(ctx, c.cfg.SocketPath, c.cfg.MaxFrameBytes, c.cfg.ReadTimeout)
+		return DialUDS(dialCtx, c.cfg.SocketPath, c.cfg.MaxFrameBytes, c.cfg.ReadTimeout)
 	case string(extsdk.TransportStreamableHTTP):
-		return DialHTTPStream(ctx, c.cfg.Endpoint, c.cfg.Token, c.cfg.MaxFrameBytes)
+		idleTimeout := c.cfg.StreamIdleTimeout
+		if idleTimeout == 0 {
+			if c.cfg.HeartbeatInterval > 0 {
+				idleTimeout = 3 * c.cfg.HeartbeatInterval
+			} else {
+				idleTimeout = DefaultStreamIdleTimeout
+			}
+			if idleTimeout < DefaultStreamIdleTimeout && c.cfg.HeartbeatInterval >= DefaultHeartbeatInterval {
+				idleTimeout = DefaultStreamIdleTimeout
+			}
+		}
+		return DialHTTPStreamWithIdleTimeout(dialCtx, c.cfg.Endpoint, c.cfg.Token, c.cfg.MaxFrameBytes, idleTimeout)
 	case string(extsdk.TransportReverseWS), "":
-		return DialWS(ctx, c.cfg.Endpoint, c.cfg.Token, c.cfg.MaxFrameBytes)
+		return DialWS(dialCtx, c.cfg.Endpoint, c.cfg.Token, c.cfg.MaxFrameBytes)
 	default:
 		return nil, fmt.Errorf("wireclient: unsupported transport %q", c.cfg.Transport)
 	}
@@ -730,6 +801,7 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 		tools = append(tools, c.toolSpecs[name])
 	}
 	hasHTTP := c.httpHandler != nil
+	hasHTTPStream := c.httpStreamHandler != nil
 	hasSearch := c.searchHandler != nil
 	hasRes := c.resourceHandler != nil
 	hasEvent := c.eventHandler != nil
@@ -760,6 +832,9 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 		}
 		if hasHTTP {
 			capSet[MethodHTTPInvoke] = true
+		}
+		if hasHTTPStream {
+			capSet[MethodHTTPStreamOpen] = true
 		}
 		if hasSearch {
 			capSet[MethodSearchQuery] = true
@@ -861,6 +936,10 @@ func (c *Client) handleSessionRequest(s *activeSession, reqCtx context.Context, 
 		defer reqCancel()
 	}
 
+	if frame.Method == MethodHTTPStreamOpen {
+		c.handleHTTPStreamOpen(s, reqCtx, frame)
+		return
+	}
 	res, rpcErr := c.DispatchFrame(reqCtx, frame)
 	if frame.ID == 0 {
 		return
@@ -1049,4 +1128,24 @@ func (s *activeSession) cancelAllInFlight() {
 		delete(s.inFlight, id)
 	}
 	s.inFlightMu.Unlock()
+}
+
+// enqueueErrorFrame attempts a non-blocking send first; if the outbound queue is saturated,
+// it spawns a bounded write so peer requests never hang silently until RPC timeout.
+func (s *activeSession) enqueueErrorFrame(timeout time.Duration, f Frame) {
+	if s.tryEnqueue(f) {
+		return
+	}
+	if timeout <= 0 {
+		timeout = DefaultWriteTimeout
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		wCtx, cancel := context.WithTimeout(s.ctx, timeout)
+		defer cancel()
+		if err := s.enqueue(wCtx, f); err != nil && s.ctx.Err() == nil {
+			s.cancel()
+		}
+	}()
 }

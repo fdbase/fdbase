@@ -9,7 +9,7 @@ import type { TablePluginSlotRegistry } from "../../components/tables/table-plug
  * to the frozen `globalThis.__FDBASE_HOST_SDK__` singleton installed by `main.tsx`, ensuring
  * zero React duplication and zero main bundle inflation.
  */
-export const HOST_SDK_VERSION = "1.0.0" as const;
+export const HOST_SDK_VERSION = "1.1.0" as const;
 export const HOST_SDK_GLOBAL_KEY = "__FDBASE_HOST_SDK__" as const;
 export const HOST_TABLE_SLOTS_GLOBAL_KEY = "__FDBASE_TABLE_SLOTS__" as const;
 
@@ -141,6 +141,23 @@ export const toneTokens = Object.freeze({
   resolveThemeMode,
 });
 
+export const api = Object.freeze({
+  requestJson: <T = unknown>(
+    ...args: Parameters<HostSDKFacade["api"]["requestJson"]>
+  ): Promise<T> => getHostSDK().api.requestJson<T>(...args),
+});
+
+export const context = Object.freeze({
+  getSnapshot: () => getHostSDK().context.getSnapshot(),
+  subscribe: (listener: () => void) => getHostSDK().context.subscribe(listener),
+});
+
+export const events = Object.freeze({
+  emit: (topic: string, payload?: unknown) => getHostSDK().events.emit(topic, payload),
+  subscribe: (topic: string, listener: (payload: unknown) => void) =>
+    getHostSDK().events.subscribe(topic, listener),
+});
+
 export default Object.freeze({
   HOST_SDK_VERSION,
   HOST_SDK_GLOBAL_KEY,
@@ -152,6 +169,9 @@ export default Object.freeze({
   react,
   shell,
   toneTokens,
+  api,
+  context,
+  events,
   createElement,
   Fragment,
   useState,

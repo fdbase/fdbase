@@ -10,14 +10,22 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const (
 	// DefaultHostSDKVersion is the current canonical FDBase shell host SDK version.
-	DefaultHostSDKVersion = "1.0.0"
+	DefaultHostSDKVersion = "1.1.0"
+
+	// SignerTrustOfficial indicates an official FDBase first-party signed Tier 1.5 plugin.
+	SignerTrustOfficial = "official"
+	// SignerTrustEnterpriseFDE indicates an enterprise FDE self-signed Tier 1.5 plugin.
+	SignerTrustEnterpriseFDE = "enterprise_fde"
 
 	// OfficialRootPublicKeyPEM pins the official FDBase first-party Ed25519 SPKI root public key.
 	// Only first-party bundles signed by this official root key may declare ui.renderMode="trusted_esm".
@@ -47,9 +55,15 @@ type TrustedESMAdmissionOptions struct {
 	// OfficialRootKeys overrides the compiled-in official Ed25519 root public keys (intended for key rotation/tests).
 	// When empty, OfficialRootPublicKeys() is always enforced.
 	OfficialRootKeys []ed25519.PublicKey
+	// EnterpriseRootKeys lists optional enterprise FDE Ed25519 public keys authorized via
+	// FDBASE_TRUSTED_ESM_FDE_PUBKEYS to self-sign internal Tier 1.5 Trusted ESM bundles.
+	EnterpriseRootKeys []ed25519.PublicKey
+	// RevokedKeyIDs lists revoked release or signing key IDs rejected fail-closed.
+	RevokedKeyIDs []string
 	// SignedPayload is the exact byte payload covered by Signature (e.g. manifest JSON or checksums.json).
 	SignedPayload []byte
-	// Signature carries raw 64-byte Ed25519 signature, base64/hex string, or OfficialSignatureDocument JSON.
+	// Signature carries raw 64-byte Ed25519 signature, base64/hex string, OfficialSignatureDocument JSON,
+	// or a two-tier updater.SignatureEnvelope (Root -> ReleaseKeyCert -> payload).
 	Signature []byte
 	// TUFVerifier optionally enables offline TUF-Lite delegated key & revocation verification
 	// anchored on OfficialRootPublicKeys(). When nil, direct OfficialRootKeys verification is used.
@@ -137,7 +151,7 @@ func ValidateManifestV2(m *extsdk.ManifestV2, opts TrustedESMAdmissionOptions) e
 			if _, err := opts.TUFVerifier.Verify(TUFRoleTier15FirstParty, m.Slug, m.Version, "", opts.SignedPayload, opts.Signature); err != nil {
 				return err
 			}
-		} else if _, err := VerifyOfficialTrustedESMSignature(opts.SignedPayload, opts.Signature, opts.OfficialRootKeys); err != nil {
+		} else if _, _, err := VerifyTrustedESMSignatureWithOptions(opts); err != nil {
 			return err
 		}
 		sdkRange := m.EffectiveHostSDKRange()
@@ -167,34 +181,207 @@ func ValidateManifestV2(m *extsdk.ManifestV2, opts TrustedESMAdmissionOptions) e
 	return nil
 }
 
+// ParseEnterpriseFDEPublicKeys parses optional enterprise FDE Ed25519 public keys from PEM, hex, or base64.
+func ParseEnterpriseFDEPublicKeys(raw string) ([]ed25519.PublicKey, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return nil, nil
+	}
+	if strings.Contains(cleaned, `\n`) && strings.Contains(cleaned, "BEGIN PUBLIC KEY") {
+		cleaned = strings.ReplaceAll(cleaned, `\n`, "\n")
+	}
+	var out []ed25519.PublicKey
+	if strings.Contains(cleaned, "-----BEGIN ") {
+		rest := []byte(cleaned)
+		for {
+			block, next := pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+			if err != nil {
+				return nil, err
+			}
+			pub, ok := pubAny.(ed25519.PublicKey)
+			if !ok || len(pub) != ed25519.PublicKeySize {
+				return nil, errors.New("manifest: enterprise FDE PEM key is not Ed25519")
+			}
+			out = append(out, pub)
+			rest = next
+		}
+		return out, nil
+	}
+	for _, part := range strings.Split(cleaned, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		if len(tok) == ed25519.PublicKeySize*2 {
+			if b, err := hex.DecodeString(tok); err == nil && len(b) == ed25519.PublicKeySize {
+				out = append(out, ed25519.PublicKey(b))
+				continue
+			}
+		}
+		dec, err := base64.StdEncoding.DecodeString(tok)
+		if err != nil {
+			dec, err = base64.RawStdEncoding.DecodeString(tok)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(dec) == ed25519.PublicKeySize {
+			out = append(out, ed25519.PublicKey(dec))
+			continue
+		}
+		pubAny, err := x509.ParsePKIXPublicKey(dec)
+		if err != nil {
+			return nil, err
+		}
+		pub, ok := pubAny.(ed25519.PublicKey)
+		if !ok || len(pub) != ed25519.PublicKeySize {
+			return nil, errors.New("manifest: enterprise FDE key is not Ed25519")
+		}
+		out = append(out, pub)
+	}
+	return out, nil
+}
+
+// VerifyTrustedESMSignatureWithOptions verifies Tier 1.5 Trusted ESM signatures using either
+// two-tier Root -> ReleaseKeyCert envelopes (`updater.SignatureEnvelope`) or single-tier Ed25519
+// signatures against OfficialRootKeys and optional EnterpriseRootKeys (`FDBASE_TRUSTED_ESM_FDE_PUBKEYS`).
+// Returns (signerKeyID, trustTier, err) where trustTier is "official" or "enterprise_fde".
+func VerifyTrustedESMSignatureWithOptions(opts TrustedESMAdmissionOptions) (string, string, error) {
+	if len(strings.TrimSpace(string(opts.Signature))) == 0 {
+		return "", "", ErrTrustedESMRequiresOfficialSignature
+	}
+	if len(opts.SignedPayload) == 0 {
+		return "", "", fmt.Errorf("%w: signed payload is empty", ErrTrustedESMInvalidSignature)
+	}
+	officialKeys := opts.OfficialRootKeys
+	if len(officialKeys) == 0 {
+		officialKeys = OfficialRootPublicKeys()
+	}
+	entKeys := opts.EnterpriseRootKeys
+	if len(entKeys) == 0 {
+		if rawEnv := strings.TrimSpace(os.Getenv("FDBASE_TRUSTED_ESM_FDE_PUBKEYS")); rawEnv != "" {
+			if parsed, err := ParseEnterpriseFDEPublicKeys(rawEnv); err == nil {
+				entKeys = parsed
+			}
+		}
+	}
+
+	// 1. Check for two-tier updater.SignatureEnvelope (contains "key_cert").
+	trimmed := strings.TrimSpace(string(opts.Signature))
+	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"key_cert"`) {
+		if keyID, err := verifyTwoTierEnvelope(opts.SignedPayload, []byte(trimmed), officialKeys, opts.RevokedKeyIDs, true); err == nil {
+			return keyID, SignerTrustOfficial, nil
+		} else if len(entKeys) > 0 {
+			if entID, entErr := verifyTwoTierEnvelope(opts.SignedPayload, []byte(trimmed), entKeys, opts.RevokedKeyIDs, false); entErr == nil {
+				return entID, SignerTrustEnterpriseFDE, nil
+			}
+		} else {
+			return "", "", err
+		}
+	}
+
+	// 2. Single-tier official verification.
+	if keyID, err := verifySingleTierKeys(opts.SignedPayload, opts.Signature, officialKeys, opts.RevokedKeyIDs); err == nil {
+		return keyID, SignerTrustOfficial, nil
+	} else if len(entKeys) == 0 {
+		return "", "", err
+	}
+
+	// 3. Single-tier enterprise FDE verification.
+	keyID, err := verifySingleTierKeys(opts.SignedPayload, opts.Signature, entKeys, opts.RevokedKeyIDs)
+	if err != nil {
+		return "", "", err
+	}
+	return keyID, SignerTrustEnterpriseFDE, nil
+}
+
+func verifyTwoTierEnvelope(payload, sigRaw []byte, roots []ed25519.PublicKey, revoked []string, includeUpdaterDefaultRoots bool) (string, error) {
+	var updaterRoots []updater.RootKey
+	for _, pub := range roots {
+		if len(pub) == ed25519.PublicKeySize {
+			kid := KeyIDFromEd25519PublicKey(pub)
+			updaterRoots = append(updaterRoots, updater.RootKey{ID: kid, PublicKey: pub})
+		}
+	}
+	if includeUpdaterDefaultRoots {
+		updaterRoots = append(updaterRoots, updater.DefaultRootKeys()...)
+	}
+	// Also bind by explicitly named RootKeyID inside the envelope when a single root key is pinned.
+	var probe struct {
+		KeyCert *struct {
+			RootKeyID string `json:"root_key_id"`
+		} `json:"key_cert"`
+	}
+	if json.Unmarshal(sigRaw, &probe) == nil && probe.KeyCert != nil && len(roots) == 1 && len(roots[0]) == ed25519.PublicKeySize {
+		if rid := strings.TrimSpace(probe.KeyCert.RootKeyID); rid != "" {
+			already := false
+			for _, rk := range updaterRoots {
+				if rk.ID == rid {
+					already = true
+					break
+				}
+			}
+			if !already {
+				updaterRoots = append(updaterRoots, updater.RootKey{ID: rid, PublicKey: roots[0]})
+			}
+		}
+	}
+	v := updater.NewVerifier(updater.VerifierConfig{
+		RootKeys:      updaterRoots,
+		RevokedKeyIDs: revoked,
+		Now:           func() time.Time { return time.Now().UTC() },
+	})
+	env, err := v.VerifyDetachedFile(payload, sigRaw)
+	if err != nil {
+		if errors.Is(err, updater.ErrUnknownRootKey) || errors.Is(err, updater.ErrRevokedKey) {
+			return "", fmt.Errorf("%w: %v", ErrTrustedESMUntrustedSigner, err)
+		}
+		return "", fmt.Errorf("%w: %v", ErrTrustedESMInvalidSignature, err)
+	}
+	return strings.TrimSpace(env.KeyID), nil
+}
+
 // VerifyOfficialTrustedESMSignature verifies that sig is a valid Ed25519 signature over payload
 // produced by one of officialKeys (defaults to OfficialRootPublicKeys() when empty).
 func VerifyOfficialTrustedESMSignature(payload, sig []byte, officialKeys []ed25519.PublicKey) (string, error) {
-	if len(strings.TrimSpace(string(sig))) == 0 {
-		return "", ErrTrustedESMRequiresOfficialSignature
-	}
-	if len(payload) == 0 {
-		return "", fmt.Errorf("%w: signed payload is empty", ErrTrustedESMInvalidSignature)
-	}
-	keys := officialKeys
-	if len(keys) == 0 {
-		keys = OfficialRootPublicKeys()
-	}
-	if len(keys) == 0 {
-		return "", fmt.Errorf("%w: no official Ed25519 root keys available", ErrTrustedESMUntrustedSigner)
-	}
+	kid, _, err := VerifyTrustedESMSignatureWithOptions(TrustedESMAdmissionOptions{
+		OfficialRootKeys: officialKeys,
+		SignedPayload:    payload,
+		Signature:        sig,
+	})
+	return kid, err
+}
 
+func verifySingleTierKeys(payload, sig []byte, keys []ed25519.PublicKey, revoked []string) (string, error) {
+	if len(keys) == 0 {
+		return "", fmt.Errorf("%w: no Ed25519 root keys available", ErrTrustedESMUntrustedSigner)
+	}
+	revSet := make(map[string]bool, len(revoked))
+	for _, r := range revoked {
+		if t := strings.TrimSpace(r); t != "" {
+			revSet[t] = true
+		}
+	}
 	sigBytes, keyIDHint, err := decodeEd25519Signature(sig)
 	if err != nil {
 		return "", err
 	}
-
+	if keyIDHint != "" && revSet[keyIDHint] {
+		return "", fmt.Errorf("%w: key_id %q is revoked", ErrTrustedESMUntrustedSigner, keyIDHint)
+	}
 	var matchedKeyID bool
 	for _, pub := range keys {
 		if len(pub) != ed25519.PublicKeySize {
 			continue
 		}
 		derivedID := KeyIDFromEd25519PublicKey(pub)
+		if revSet[derivedID] {
+			continue
+		}
 		if keyIDHint != "" && keyIDHint != derivedID {
 			continue
 		}
@@ -204,9 +391,9 @@ func VerifyOfficialTrustedESMSignature(payload, sig []byte, officialKeys []ed255
 		}
 	}
 	if keyIDHint != "" && !matchedKeyID {
-		return "", fmt.Errorf("%w: key_id %q is not an official FDBase root key", ErrTrustedESMUntrustedSigner, keyIDHint)
+		return "", fmt.Errorf("%w: key_id %q is not in trusted root key set", ErrTrustedESMUntrustedSigner, keyIDHint)
 	}
-	return "", fmt.Errorf("%w: signature does not verify against any official FDBase root key", ErrTrustedESMInvalidSignature)
+	return "", fmt.Errorf("%w: signature does not verify against any trusted root key", ErrTrustedESMInvalidSignature)
 }
 
 func decodeEd25519Signature(raw []byte) (sigBytes []byte, keyIDHint string, err error) {

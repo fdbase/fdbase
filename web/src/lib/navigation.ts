@@ -10,6 +10,7 @@ export type NavKey =
   | "approvals"
   | "workflows"
   | "dev_studio"
+  | "agent-runs"
   | "settings"
   | (string & {});
 
@@ -81,22 +82,31 @@ export function registerNavigationResolver(
 }
 
 const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
+  hub: "hub",
+  "workspace-hub-chat": "hub",
   spaces: "spaces",
   vault: "spaces",
   tables: "tables",
   ontology: "ontology",
   "data-foundation": "ontology",
+  projects: "projects",
+  "workspace-projects": "projects",
+  meetings: "meetings",
+  "workspace-meetings": "meetings",
+  calendar: "calendar",
+  "workspace-calendar": "calendar",
   approvals: "approvals",
   workflows: "workflows",
   automations: "workflows",
   dashboard: "dashboard",
   "dev-studio": "dev_studio",
   dev_studio: "dev_studio",
+  "agent-runs": "agent-runs",
   settings: "settings",
 };
 
 const KNOWN_CANONICAL_PROVIDERS = new Set(
-  "vfs,kb,tables,ontology,connectors,projects,meetings,calendar,conversations,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
+  "vfs,kb,tables,ontology,connectors,projects,workspace-projects,meetings,workspace-meetings,calendar,workspace-calendar,conversations,workspace-hub-chat,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
     ",",
   ),
 );

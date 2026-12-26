@@ -67,6 +67,7 @@ func TestRegistryInstall_Tier15TrustedESMDispatch(t *testing.T) {
 		true,
 		netsec.Policy{AllowLoopback: true},
 		active,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("installSingleCatalogEntry(tier1.5): %v", err)

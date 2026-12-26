@@ -24,8 +24,9 @@ export interface TrustedEsmPluginDescriptor {
   readonly renderMode: PluginRenderMode;
   readonly entryUrl: string;
   readonly hostSdkRange: string;
-  /** Must be true as attested by the server control plane after Ed25519 root verification. */
+  /** Must be true (or enterpriseSigned) as attested by the server control plane after Ed25519 verification. */
   readonly officialSigned: boolean;
+  readonly enterpriseSigned?: boolean;
   readonly fallbackViewId?: string;
 }
 
@@ -326,13 +327,13 @@ export async function loadTrustedEsmPlugin<
     };
   }
 
-  if (!descriptor.officialSigned) {
+  if (!descriptor.officialSigned && !descriptor.enterpriseSigned) {
     return {
       status: "fallback",
       pluginId: descriptor.pluginId,
       fallbackViewId,
       reason: "unsigned_or_third_party",
-      detail: "trusted_esm is restricted to official Ed25519-signed first-party plugins",
+      detail: "trusted_esm is restricted to official or enterprise Ed25519-signed plugins",
     };
   }
 
@@ -417,6 +418,53 @@ export function clearTrustedEsmModuleCache(): void {
 }
 
 /**
+ * Evicts all cached ESM module instances belonging to `pluginId` (e.g. on plugin uninstall or upgrade).
+ * Returns the number of evicted cache entries.
+ */
+export function evictTrustedEsmPlugin(
+  pluginId: string,
+  cache: Map<string, TrustedEsmPluginModule> = defaultModuleCache,
+): number {
+  const prefix = `${pluginId.trim()}@`;
+  if (prefix === "@") return 0;
+  let removed = 0;
+  for (const key of Array.from(cache.keys())) {
+    if (key.startsWith(prefix)) {
+      cache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Evicts any cached Trusted ESM module entries that are no longer active in the latest `ui-manifest`
+ * (either because the plugin was uninstalled or upgraded to a new `<sha256>` digest).
+ */
+export function pruneTrustedEsmCacheForManifest<
+  TModule extends TrustedEsmPluginModule = TrustedEsmPluginModule,
+>(
+  items: ReadonlyArray<UIManifestTrustedEsmDescriptor>,
+  cache: Map<string, TModule> = defaultModuleCache as Map<string, TModule>,
+): number {
+  const activeCacheKeys = new Set<string>();
+  for (const item of items) {
+    const parsed = validateTrustedEsmEntryUrl((item.entry_url ?? "").trim());
+    if (parsed) {
+      activeCacheKeys.add(`${parsed.pluginId}@${parsed.sha256}:${parsed.asset}`);
+    }
+  }
+  let removed = 0;
+  for (const key of Array.from(cache.keys())) {
+    if (!activeCacheKeys.has(key)) {
+      cache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
  * Normalizes a server `/api/v1/extensions/ui-manifest` `trusted_esm` item into a strict
  * `TrustedEsmPluginDescriptor` validated by `loadTrustedEsmPlugin`.
  */
@@ -439,12 +487,14 @@ export function toTrustedEsmPluginDescriptor(
     entryUrl: (item.entry_url ?? "").trim(),
     hostSdkRange: (item.host_sdk_range ?? item.sdk_version ?? "").trim(),
     officialSigned: item.official_signed === true,
+    enterpriseSigned: item.enterprise_signed === true,
     fallbackViewId: item.fallback_view_id?.trim() || item.mobile_fallback?.trim() || undefined,
   };
 }
 
 /**
- * Loads all official Ed25519-signed Tier 1.5 Trusted ESM descriptors declared in `ui-manifest`.
+ * Loads all official Ed25519-signed Tier 1.5 Trusted ESM descriptors declared in `ui-manifest`,
+ * evicting any previously cached modules that were uninstalled or superseded by a newer `<sha256>`.
  * Never throws; every invalid, unsigned, incompatible, or failing bundle cleanly resolves
  * to a `{ status: "fallback" }` entry.
  */
@@ -454,11 +504,16 @@ export async function hydrateTrustedEsmPluginsFromManifest<
   items: ReadonlyArray<UIManifestTrustedEsmDescriptor>,
   options: TrustedEsmLoadOptions<TModule> = {},
 ): Promise<ReadonlyArray<TrustedEsmLoadResult<TModule>>> {
-  if (!Array.isArray(items) || items.length === 0) {
+  const cache = options.cache ?? (defaultModuleCache as Map<string, TModule>);
+  const safeItems = Array.isArray(items) ? items : [];
+  pruneTrustedEsmCacheForManifest(safeItems, cache);
+  if (safeItems.length === 0) {
     return Object.freeze([]);
   }
   const results = await Promise.all(
-    items.map((item) => loadTrustedEsmPlugin<TModule>(toTrustedEsmPluginDescriptor(item), options)),
+    safeItems.map((item) =>
+      loadTrustedEsmPlugin<TModule>(toTrustedEsmPluginDescriptor(item), options),
+    ),
   );
   return Object.freeze(results);
 }
