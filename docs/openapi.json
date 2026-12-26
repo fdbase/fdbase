@@ -17878,6 +17878,15 @@
               "null"
             ]
           },
+          "publicRoutes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "requires": {
             "items": {
               "type": "string"
@@ -17886,6 +17895,9 @@
               "array",
               "null"
             ]
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceQuotaSpec"
           },
           "runtime": {
             "$ref": "#/components/schemas/RuntimeSpec"
@@ -23882,6 +23894,28 @@
           "panels",
           "actions"
         ],
+        "type": "object"
+      },
+      "ResourceQuotaSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "cpuMillis": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idleTimeoutSec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "maxPids": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "memoryMiB": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "ResourceURI": {
