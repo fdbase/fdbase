@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -287,49 +287,30 @@ func (d *WritebackOutboxDispatcher) Run(ctx context.Context) {
 func (d *WritebackOutboxDispatcher) listenWakeupLoop(ctx context.Context) {
 	defer d.listening.Store(false)
 	directPool := d.store.directPool(nil)
-	if directPool == nil {
+	mux := db.SharedNotificationMux(directPool)
+	if mux == nil {
 		<-ctx.Done()
 		return
 	}
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		err := d.listenOnce(ctx, directPool)
-		d.listening.Store(false)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
-	}
-}
-
-func (d *WritebackOutboxDispatcher) listenOnce(ctx context.Context, directPool *pgxpool.Pool) error {
-	conn, err := directPool.Acquire(ctx)
+	unsub, err := mux.Subscribe(ctx, db.NotificationSubscriptionConfig{
+		Channel: WritebackWakeupNotifyChannel,
+		OnConnect: func() {
+			d.listening.Store(true)
+			d.NotifyWakeup()
+		},
+		OnDisconnect: func() {
+			d.listening.Store(false)
+		},
+		OnNotify: func(_, _ string) {
+			d.NotifyWakeup()
+		},
+	})
 	if err != nil {
-		return err
+		<-ctx.Done()
+		return
 	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `LISTEN `+WritebackWakeupNotifyChannel); err != nil {
-		return err
-	}
-	d.listening.Store(true)
-	d.NotifyWakeup()
-
-	for {
-		_, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return err
-		}
-		d.NotifyWakeup()
-	}
+	defer unsub()
+	<-ctx.Done()
 }
 
 func (d *WritebackOutboxDispatcher) workerLoop(ctx context.Context) {

@@ -690,13 +690,19 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 		return out, nil
 	}
 
+	spacePrincipal := "space:" + strings.TrimSpace(sc.SpaceID)
 	rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
-		AllowedSpaceIDs: []string{sc.SpaceID},
-		Query:           query,
-		TopK:            topK,
+		AllowedSpaceIDs:   []string{sc.SpaceID},
+		AllowedPrincipals: []string{spacePrincipal},
+		Query:             query,
+		TopK:              topK * 2,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("workflows kb_search: %w", err)
+	}
+	rawHits, err = s.filterWorkflowKBSearchHits(ctx, sc.SpaceID, spacePrincipal, rawHits, topK)
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search acl filter: %w", err)
 	}
 
 	hits := make([]map[string]any, 0, len(rawHits))
@@ -726,6 +732,73 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 		"mode":    "fts_fallback",
 	})
 	return out, nil
+}
+
+func (s *Service) filterWorkflowKBSearchHits(
+	ctx context.Context,
+	spaceID, spacePrincipal string,
+	rawHits []contracts.ChunkSearchHit,
+	topK int,
+) ([]contracts.ChunkSearchHit, error) {
+	if len(rawHits) == 0 {
+		return rawHits, nil
+	}
+	if aclFilter := s.resolveKBHitACLFilter(); aclFilter != nil {
+		var err error
+		rawHits, err = aclFilter(ctx, spaceID, []string{spacePrincipal}, rawHits)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]contracts.ChunkSearchHit, 0, min(len(rawHits), topK))
+	for _, h := range rawHits {
+		if !workflowChunkAllowsPrincipal(h.AnchorMeta, spacePrincipal) {
+			continue
+		}
+		out = append(out, h)
+		if len(out) >= topK {
+			break
+		}
+	}
+	return out, nil
+}
+
+func workflowChunkAllowsPrincipal(anchor map[string]any, spacePrincipal string) bool {
+	if anchor == nil {
+		return true
+	}
+	raw, exists := anchor["allowed_principals"]
+	if !exists || raw == nil {
+		return true
+	}
+	switch vals := raw.(type) {
+	case []string:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			t := strings.TrimSpace(v)
+			if t == "*" || t == spacePrincipal {
+				return true
+			}
+		}
+		return false
+	case []any:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, item := range vals {
+			if s, ok := item.(string); ok {
+				t := strings.TrimSpace(s)
+				if t == "*" || t == spacePrincipal {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func (s *Service) executeNotifyStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {

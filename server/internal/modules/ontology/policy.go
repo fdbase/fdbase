@@ -17,11 +17,12 @@ const (
 
 // CompiledOSPSQL holds a parameterized PostgreSQL WHERE clause produced from a safe OSP rowFilter AST.
 type CompiledOSPSQL struct {
-	SQL             string
-	Args            []any
-	AlwaysTrue      bool
-	AlwaysFalse     bool
-	ReferencedProps []string
+	SQL              string
+	Args             []any
+	AlwaysTrue       bool
+	AlwaysFalse      bool
+	DegradedInMemory bool
+	ReferencedProps  []string
 }
 
 // --- Lexer ---

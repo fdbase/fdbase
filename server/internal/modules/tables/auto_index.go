@@ -3,6 +3,7 @@ package tables
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -183,7 +184,8 @@ func (a *AutoIndexAdvisor) FindColdIndexes(ctx context.Context, directPool *pgxp
 	return out, rows.Err()
 }
 
-// PruneColdIndexes drops unused dynamic indexes via DROP INDEX CONCURRENTLY when dryRun is false.
+// PruneColdIndexes drops unused dynamic indexes via DROP INDEX CONCURRENTLY when dryRun is false,
+// resetting table_fields.indexed = false and invalidating cached table schemas so pruned slots are freed.
 func (a *AutoIndexAdvisor) PruneColdIndexes(ctx context.Context, directPool *pgxpool.Pool, minScans int64, dryRun bool) ([]ColdIndexReport, error) {
 	cold, err := a.FindColdIndexes(ctx, directPool, minScans)
 	if err != nil || dryRun || len(cold) == 0 {
@@ -191,6 +193,7 @@ func (a *AutoIndexAdvisor) PruneColdIndexes(ctx context.Context, directPool *pgx
 	}
 	ddlPool := a.store.directPool(directPool)
 	pruned := make([]ColdIndexReport, 0, len(cold))
+	invalidated := make(map[string]struct{})
 	for _, c := range cold {
 		if err := db.ValidateIdentifier(c.SchemaName); err != nil {
 			continue
@@ -201,9 +204,43 @@ func (a *AutoIndexAdvisor) PruneColdIndexes(ctx context.Context, directPool *pgx
 		if err := execConcurrentDDL(ctx, ddlPool, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s.%s`, c.SchemaName, c.IndexName)); err != nil {
 			return pruned, err
 		}
+		if tShort, fShort, ok := parseDynamicIndexPrefixes(c.IndexName); ok && a.store.pooled != nil {
+			rows, uErr := a.store.pooled.Query(ctx, `
+				UPDATE table_fields
+				SET indexed = false, updated_at = now()
+				WHERE indexed = true
+				  AND LEFT(REPLACE(table_id::text, '-', ''), 12) = $1
+				  AND LEFT(REPLACE(id::text, '-', ''), 12) = $2
+				RETURNING table_id::text
+			`, tShort, fShort)
+			if uErr == nil {
+				for rows.Next() {
+					var tblID string
+					if rows.Scan(&tblID) == nil && tblID != "" {
+						invalidated[tblID] = struct{}{}
+					}
+				}
+				rows.Close()
+			}
+		}
 		pruned = append(pruned, c)
 	}
+	for tblID := range invalidated {
+		a.store.InvalidateTableSchema(tblID)
+	}
 	return pruned, nil
+}
+
+func parseDynamicIndexPrefixes(indexName string) (tablePrefix, fieldPrefix string, ok bool) {
+	if !strings.HasPrefix(indexName, DynamicIndexPrefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(indexName, DynamicIndexPrefix)
+	parts := strings.SplitN(rest, "_", 2)
+	if len(parts) != 2 || len(parts[0]) != 12 || len(parts[1]) != 12 {
+		return "", "", false
+	}
+	return strings.ToLower(parts[0]), strings.ToLower(parts[1]), true
 }
 
 func buildDynamicIndexDDL(tbl Table, f Field, idxName string) (string, error) {

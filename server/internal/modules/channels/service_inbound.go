@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -18,51 +19,138 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
+const (
+	// MaxInboundAttachmentBytes caps a single base64-encoded inbound IM attachment (25 MiB)
+	// using streaming io.LimitReader decoding to prevent OOM amplification.
+	MaxInboundAttachmentBytes int64 = 25 << 20
+	// MaxInboundTotalAttachmentsBytes caps total decoded attachment bytes per inbound event (50 MiB).
+	MaxInboundTotalAttachmentsBytes int64 = 50 << 20
+)
+
+type verifiedInboundChannelCtxKey struct{}
+
+// WithVerifiedChannel binds a cryptographically authenticated Channel (OrgID + ChannelID)
+// onto ctx so multi-tenant inbound routing never crosses tenant boundaries on identical slugs.
+func WithVerifiedChannel(ctx context.Context, ch Channel) context.Context {
+	return context.WithValue(ctx, verifiedInboundChannelCtxKey{}, ch)
+}
+
+func verifiedChannelFromContext(ctx context.Context) (Channel, bool) {
+	if ctx == nil {
+		return Channel{}, false
+	}
+	ch, ok := ctx.Value(verifiedInboundChannelCtxKey{}).(Channel)
+	return ch, ok && ch.ID != "" && ch.OrgID != ""
+}
+
 // AcceptPluginWS authenticates a Mode A Reverse WebSocket plugin connection against the stored
-// channel webhook_secret (when a Store is configured) and delegates to ReverseWSHub.AcceptPlugin.
+// channel webhook_secret (disambiguating identical slugs across tenants cryptographically or via
+// X-FDBase-Org-ID / org_id) and delegates to ReverseWSHub.AcceptPlugin.
 func (s *Service) AcceptPluginWS(w http.ResponseWriter, r *http.Request, slug string) error {
 	authVerifier := func(ctx context.Context, pluginSlug string, req *http.Request) error {
 		if s.store == nil {
 			return nil
 		}
-		sec, err := s.store.GetSecretsBySlug(ctx, pluginSlug)
+		reqOrgID := ""
+		if req != nil {
+			reqOrgID = strings.TrimSpace(firstNonEmpty(req.Header.Get("X-FDBase-Org-ID"), req.URL.Query().Get("org_id")))
+		}
+		candidates, err := s.store.ListSecretsBySlug(ctx, reqOrgID, pluginSlug)
 		if err != nil {
 			return err
 		}
-		if !sec.Channel.Enabled {
+		enabled := make([]ChannelSecrets, 0, len(candidates))
+		for _, c := range candidates {
+			if c.Channel.Enabled {
+				enabled = append(enabled, c)
+			}
+		}
+		if len(enabled) == 0 {
 			return errors.New("channel is disabled")
 		}
-		if strings.TrimSpace(sec.WebhookSecret) == "" {
-			return nil
-		}
+
 		token := extractBearerOrPluginToken(req)
-		if token == "" {
-			return errors.New("missing plugin bearer token")
+		matched := make([]ChannelSecrets, 0, 1)
+		for _, c := range enabled {
+			sec := strings.TrimSpace(c.WebhookSecret)
+			if sec == "" {
+				// Unauthenticated Reverse WS is only allowed when strictly 1 tenant owns this slug.
+				if len(enabled) == 1 && token == "" {
+					matched = append(matched, c)
+				}
+				continue
+			}
+			if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(sec)) == 1 {
+				matched = append(matched, c)
+			}
 		}
-		if subtle.ConstantTimeCompare([]byte(token), []byte(sec.WebhookSecret)) != 1 {
+		if len(matched) == 0 {
+			if token == "" {
+				return errors.New("missing plugin bearer token")
+			}
 			return errors.New("invalid plugin bearer token")
 		}
+		if len(matched) > 1 {
+			return errors.New("ambiguous multi-tenant plugin channel slug: provide X-FDBase-Org-ID or distinct webhook_secret")
+		}
+		s.mu.Lock()
+		s.wsBoundChannels[strings.ToLower(strings.TrimSpace(pluginSlug))] = matched[0].Channel
+		s.mu.Unlock()
 		return nil
 	}
 	return s.hub.AcceptPlugin(w, r, slug, authVerifier)
 }
 
 // VerifyAndHandleWebhook verifies a Mode B HMAC-signed HTTP webhook request (±300s replay window +
-// constant-time sha256=<hex> + delivery_id dedupe) and routes the decoded PluginEvent into HandlePluginEvent.
+// constant-time sha256=<hex> + PG-persisted delivery_id dedupe), cryptographically resolving the exact
+// tenant channel when multiple organizations register the same slug, and routes the decoded PluginEvent.
 func (s *Service) VerifyAndHandleWebhook(ctx context.Context, slug, timestampHeader, sigHeader, deliveryID string, body []byte) (HandleEventAck, error) {
+	return s.VerifyAndHandleWebhookForOrg(ctx, "", slug, timestampHeader, sigHeader, deliveryID, body)
+}
+
+// VerifyAndHandleWebhookForOrg is like VerifyAndHandleWebhook with an optional explicit orgID scope.
+func (s *Service) VerifyAndHandleWebhookForOrg(ctx context.Context, orgID, slug, timestampHeader, sigHeader, deliveryID string, body []byte) (HandleEventAck, error) {
 	if s.store == nil {
 		return HandleEventAck{}, fmt.Errorf("%w: store is required to resolve webhook secret", ErrInvalidInput)
 	}
-	sec, err := s.store.GetSecretsBySlug(ctx, slug)
+	candidates, err := s.store.ListSecretsBySlug(ctx, orgID, slug)
 	if err != nil {
 		return HandleEventAck{}, err
 	}
-	if !sec.Channel.Enabled {
+	enabled := make([]ChannelSecrets, 0, len(candidates))
+	for _, c := range candidates {
+		if c.Channel.Enabled {
+			enabled = append(enabled, c)
+		}
+	}
+	if len(enabled) == 0 {
 		return HandleEventAck{}, fmt.Errorf("%w: channel %q is disabled", ErrInvalidInput, slug)
 	}
-	if err := s.webhookVerifier.Verify(sec.WebhookSecret, timestampHeader, sigHeader, deliveryID, body); err != nil {
-		return HandleEventAck{}, err
+
+	var (
+		matched     []ChannelSecrets
+		firstVerErr error
+	)
+	for _, c := range enabled {
+		scopedDeliveryID := strings.TrimSpace(deliveryID)
+		if scopedDeliveryID != "" {
+			scopedDeliveryID = c.Channel.ID + ":" + scopedDeliveryID
+		}
+		if vErr := s.webhookVerifier.Verify(c.WebhookSecret, timestampHeader, sigHeader, scopedDeliveryID, body); vErr != nil {
+			if firstVerErr == nil {
+				firstVerErr = vErr
+			}
+			continue
+		}
+		matched = append(matched, c)
 	}
+	if len(matched) == 0 {
+		return HandleEventAck{}, firstVerErr
+	}
+	if len(matched) > 1 {
+		return HandleEventAck{}, fmt.Errorf("%w: ambiguous webhook signature across multiple tenant channels for slug %q", ErrInvalidInput, slug)
+	}
+
 	var ev PluginEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
 		return HandleEventAck{}, fmt.Errorf("%w: invalid plugin event JSON: %v", ErrInvalidInput, err)
@@ -70,7 +158,8 @@ func (s *Service) VerifyAndHandleWebhook(ctx context.Context, slug, timestampHea
 	if ev.DeliveryID == "" {
 		ev.DeliveryID = deliveryID
 	}
-	return s.HandlePluginEvent(ctx, slug, ev)
+	verifiedCtx := WithVerifiedChannel(ctx, matched[0].Channel)
+	return s.HandlePluginEvent(verifiedCtx, slug, ev)
 }
 
 // HandlePluginEvent processes an inbound plugin/driver event with fast-path idempotency locking
@@ -134,7 +223,15 @@ func (s *Service) handleReverseWSInbound(ctx context.Context, slug string, param
 		OccurredAt:        time.Now().UTC(),
 	}
 
-	ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
+	if _, hasVerified := verifiedChannelFromContext(ctx); !hasVerified {
+		s.mu.RLock()
+		bound, ok := s.wsBoundChannels[strings.ToLower(strings.TrimSpace(slug))]
+		s.mu.RUnlock()
+		if ok && bound.ID != "" {
+			ctx = WithVerifiedChannel(ctx, bound)
+		}
+	}
+	ack, postAck, err := s.handleReverseWSInboundWithCtx(ctx, slug, ev)
 	if err != nil {
 		return bridge.ChannelInboundResult{}, err
 	}
@@ -152,17 +249,27 @@ func (s *Service) handleReverseWSInbound(ctx context.Context, slug string, param
 	}, nil
 }
 
+func (s *Service) handleReverseWSInboundWithCtx(ctx context.Context, slug string, ev PluginEvent) (HandleEventAck, func(), error) {
+	return s.handlePluginEventInternal(ctx, slug, ev)
+}
+
 func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev PluginEvent) (HandleEventAck, func(), error) {
-	started := time.Now()
+	started := s.now()
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return HandleEventAck{}, nil, fmt.Errorf("%w: channel slug is required", ErrInvalidInput)
 	}
 
+	verifiedCh, hasVerified := verifiedChannelFromContext(ctx)
 	deliveryKey := ""
-	if trimmedID := strings.TrimSpace(ev.DeliveryID); trimmedID != "" {
-		deliveryKey = slug + ":" + trimmedID
-		if !s.claimDelivery(deliveryKey, started.UTC()) {
+	trimmedDeliveryID := strings.TrimSpace(ev.DeliveryID)
+	if trimmedDeliveryID != "" {
+		scopePrefix := slug
+		if hasVerified {
+			scopePrefix = verifiedCh.ID
+		}
+		deliveryKey = scopePrefix + ":" + trimmedDeliveryID
+		if !s.claimDelivery(deliveryKey, started) {
 			return HandleEventAck{
 				OK:           true,
 				Status:       "duplicate",
@@ -170,11 +277,31 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 				ProcessingMS: time.Since(started).Milliseconds(),
 			}, nil, nil
 		}
+		if s.store != nil && hasVerified {
+			claimedPG, pgErr := s.store.ClaimInboundDelivery(ctx, verifiedCh.ID, trimmedDeliveryID, started, s.idempotencyTTL)
+			if pgErr != nil {
+				s.releaseDelivery(deliveryKey)
+				return HandleEventAck{}, nil, pgErr
+			}
+			if !claimedPG {
+				return HandleEventAck{
+					OK:           true,
+					Status:       "duplicate",
+					Message:      "event already processed",
+					ProcessingMS: time.Since(started).Milliseconds(),
+				}, nil, nil
+			}
+		}
 	}
 
 	releaseOnError := func() {
 		if deliveryKey != "" {
 			s.releaseDelivery(deliveryKey)
+		}
+		if s.store != nil && hasVerified && trimmedDeliveryID != "" {
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			_ = s.store.ReleaseInboundDelivery(relCtx, verifiedCh.ID, trimmedDeliveryID)
+			cancel()
 		}
 	}
 
@@ -393,13 +520,27 @@ func decodeInboundAttachments(in []bridge.InboundAttachment) ([]InboundAttachmen
 		return nil, nil
 	}
 	out := make([]InboundAttachmentInput, 0, len(in))
+	var totalBytes int64
 	for _, att := range in {
 		var content []byte
-		if strings.TrimSpace(att.ContentBase64) != "" {
+		trimmed := strings.TrimSpace(att.ContentBase64)
+		if trimmed != "" {
+			// Fast pre-allocation guard before streaming base64 decode.
+			if int64(len(trimmed))*3/4 > MaxInboundAttachmentBytes+4 {
+				return nil, fmt.Errorf("attachment %q exceeds %d bytes limit", att.FileName, MaxInboundAttachmentBytes)
+			}
+			dec := base64.NewDecoder(base64.StdEncoding, strings.NewReader(trimmed))
 			var err error
-			content, err = base64.StdEncoding.DecodeString(strings.TrimSpace(att.ContentBase64))
+			content, err = io.ReadAll(io.LimitReader(dec, MaxInboundAttachmentBytes+1))
 			if err != nil {
 				return nil, fmt.Errorf("attachment %q invalid base64: %w", att.FileName, err)
+			}
+			if int64(len(content)) > MaxInboundAttachmentBytes {
+				return nil, fmt.Errorf("attachment %q exceeds %d bytes limit", att.FileName, MaxInboundAttachmentBytes)
+			}
+			totalBytes += int64(len(content))
+			if totalBytes > MaxInboundTotalAttachmentsBytes {
+				return nil, fmt.Errorf("inbound attachments exceed %d total bytes limit", MaxInboundTotalAttachmentsBytes)
 			}
 		}
 		out = append(out, InboundAttachmentInput{
@@ -451,6 +592,9 @@ func normalizeConversationSourceDriver(raw, slug string) string {
 }
 
 func (s *Service) resolveInboundChannelMeta(ctx context.Context, slug, channelHint, sourceDriver string) (orgID, channelID string) {
+	if verified, ok := verifiedChannelFromContext(ctx); ok {
+		return verified.OrgID, verified.ID
+	}
 	if s.store == nil {
 		return "", ""
 	}
@@ -477,9 +621,30 @@ func (s *Service) resolveInboundChannelMeta(ctx context.Context, slug, channelHi
 	addCand(slug)
 
 	for _, c := range candidates {
-		if ch, err := s.store.FindBySlugAnyOrg(ctx, c); err == nil {
-			return ch.OrgID, ch.ID
+		matches, err := s.store.ListBySlugAnyOrg(ctx, c)
+		if err != nil || len(matches) == 0 {
+			continue
 		}
+		// Filter enabled matches first; fail closed (never guess another tenant's OrgID) if
+		// multiple distinct organizations own an enabled channel with the same unverified slug!
+		var enabled []Channel
+		for _, m := range matches {
+			if m.Enabled {
+				enabled = append(enabled, m)
+			}
+		}
+		pool := enabled
+		if len(pool) == 0 {
+			pool = matches
+		}
+		distinctOrgs := make(map[string]struct{}, len(pool))
+		for _, m := range pool {
+			distinctOrgs[m.OrgID] = struct{}{}
+		}
+		if len(distinctOrgs) == 1 {
+			return pool[0].OrgID, pool[0].ID
+		}
+		return "", ""
 	}
 	return "", ""
 }

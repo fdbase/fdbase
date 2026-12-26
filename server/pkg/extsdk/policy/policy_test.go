@@ -410,3 +410,54 @@ func TestCombineWhereSQL(t *testing.T) {
 		t.Fatalf("unexpected combined args: %#v", argsOut)
 	}
 }
+
+func TestCompileOSP_ScalarInObjectArrayAnd2VLAndIndexAlignment(t *testing.T) {
+	fieldTypes := map[string]string{
+		"acl_users": "multi_select",
+		"acl_tags":  "text[]",
+		"region":    "single_select",
+		"owner":     "text",
+		"backup":    "text",
+	}
+	p := extsdk.Principal{UserID: "u-77", Role: "member"}
+
+	// 1. <principal.user_id> in object.<array_prop> across JSONB and Physical dialects.
+	resJSONB, err := policy.CompileOSPWithOptions("principal.user_id in object.acl_users", policy.CompileOptions{
+		Dialect:           policy.DialectJSONB,
+		IndexAlignedJSONB: true,
+		FieldTypes:        fieldTypes,
+	}, p)
+	if err != nil {
+		t.Fatalf("CompileOSP(principal.user_id in object.acl_users, JSONB): %v", err)
+	}
+	if resJSONB.SQL != `(data @> $1::jsonb)` || len(resJSONB.Args) != 1 || resJSONB.Args[0] != `{"acl_users":["u-77"]}` {
+		t.Fatalf("unexpected JSONB GIN array membership SQL: (%q, %#v)", resJSONB.SQL, resJSONB.Args)
+	}
+
+	resPhysJSONBArr, err := policy.CompileOSPWithOptions("principal.user_id in object.acl_users && principal.user_id in object.acl_tags", policy.CompileOptions{
+		Dialect:    policy.DialectPhysical,
+		FieldTypes: fieldTypes,
+	}, p)
+	if err != nil {
+		t.Fatalf("CompileOSP(principal.user_id in physical arrays): %v", err)
+	}
+	if !strings.Contains(resPhysJSONBArr.SQL, `("acl_users" ? $1)`) || !strings.Contains(resPhysJSONBArr.SQL, `($2 = ANY("acl_tags"))`) {
+		t.Fatalf("unexpected physical array membership SQL: %s", resPhysJSONBArr.SQL)
+	}
+
+	// 2. 2VL parity for NOT and field-vs-field != / ==.
+	res2VL, err := policy.CompileOSPWithOptions("!(object.region == 'EU') && object.owner != object.backup", policy.CompileOptions{
+		Dialect:           policy.DialectJSONB,
+		IndexAlignedJSONB: true,
+		FieldTypes:        fieldTypes,
+	}, p)
+	if err != nil {
+		t.Fatalf("CompileOSP 2VL: %v", err)
+	}
+	if !strings.Contains(res2VL.SQL, "NOT COALESCE(") || !strings.Contains(res2VL.SQL, "IS DISTINCT FROM") {
+		t.Fatalf("expected 2VL NOT COALESCE and IS DISTINCT FROM, got: %s", res2VL.SQL)
+	}
+	if strings.Contains(res2VL.SQL, "data @>") {
+		t.Fatalf("negated subtree must never emit data @>, got: %s", res2VL.SQL)
+	}
+}

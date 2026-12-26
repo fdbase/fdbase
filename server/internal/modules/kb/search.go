@@ -85,8 +85,9 @@ func (s *SearchService) SetPGVectorAvailable(available bool) {
 	}
 }
 
-// HasPGVector reports whether the target PostgreSQL instance has pgvector installed
-// (and an active RAG ChunkIndexStore is available).
+// HasPGVector reports whether an active RAG ChunkIndexStore is mounted and reports pgvector availability.
+// When no ChunkIndexStore plugin is mounted, mod-kb remains strictly decoupled from pgvector and
+// never probes pg_extension directly.
 func (s *SearchService) HasPGVector(ctx context.Context) bool {
 	if s == nil {
 		return false
@@ -97,28 +98,17 @@ func (s *SearchService) HasPGVector(ctx context.Context) bool {
 	case 2:
 		return false
 	}
-	if ci := s.resolveChunkIndex(); ci != nil {
-		installed := ci.HasPGVector(ctx)
-		if installed {
-			s.pgVectorState.Store(1)
-		} else {
-			s.pgVectorState.Store(2)
-		}
-		return installed
-	}
-	if s.pool == nil {
+	ci := s.resolveChunkIndex()
+	if ci == nil {
 		return false
 	}
-	var installed bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&installed); err != nil {
-		return false
-	}
+	installed := ci.HasPGVector(ctx)
 	if installed {
 		s.pgVectorState.Store(1)
-		return true
+	} else {
+		s.pgVectorState.Store(2)
 	}
-	s.pgVectorState.Store(2)
-	return false
+	return installed
 }
 
 // Search executes permission-first retrieval across AllowedSpaceIDs.
@@ -200,6 +190,17 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 	return s.searchNativeSpaceFiles(ctx, allowedSpaces, allowedPrincipals, filterPrincipals, normalizeStringList(in.SourceProviders), in.Query, topK)
 }
 
+// FilterChunkHitsForPrincipals filters raw ChunkIndexStore hits against space_file_fts.allowed_principals,
+// restricted kb_acl_policies, and anchor_meta.allowed_principals using mod-kb's authoritative table ownership.
+func (s *SearchService) FilterChunkHitsForPrincipals(
+	ctx context.Context,
+	allowedSpaces []string,
+	allowedPrincipals []string,
+	rawHits []contracts.ChunkSearchHit,
+) ([]contracts.ChunkSearchHit, error) {
+	return s.filterChunkHitsByPrincipals(ctx, allowedSpaces, allowedPrincipals, rawHits)
+}
+
 func (s *SearchService) hasSpaceFileFTSTable(ctx context.Context) bool {
 	if s == nil || s.pool == nil {
 		return false
@@ -215,18 +216,73 @@ func (s *SearchService) hasSpaceFileFTSTable(ctx context.Context) bool {
 	return false
 }
 
+func anchorMetaAllowsPrincipalSet(anchor map[string]any, principalSet map[string]struct{}) bool {
+	if anchor == nil {
+		return true
+	}
+	raw, exists := anchor["allowed_principals"]
+	if !exists || raw == nil {
+		return true
+	}
+	switch vals := raw.(type) {
+	case []string:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			t := strings.TrimSpace(v)
+			if t == "*" {
+				return true
+			}
+			if _, ok := principalSet[t]; ok {
+				return true
+			}
+		}
+		return false
+	case []any:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, item := range vals {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			t := strings.TrimSpace(s)
+			if t == "*" {
+				return true
+			}
+			if _, ok := principalSet[t]; ok {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func (s *SearchService) filterChunkHitsByPrincipals(
 	ctx context.Context,
 	allowedSpaces []string,
 	allowedPrincipals []string,
 	rawHits []contracts.ChunkSearchHit,
 ) ([]contracts.ChunkSearchHit, error) {
-	if s == nil || s.pool == nil || len(rawHits) == 0 || !s.hasSpaceFileFTSTable(ctx) {
+	if len(rawHits) == 0 {
 		return rawHits, nil
 	}
 	principalSet := make(map[string]struct{}, len(allowedPrincipals))
 	for _, p := range allowedPrincipals {
 		principalSet[p] = struct{}{}
+	}
+	if s == nil || s.pool == nil || !s.hasSpaceFileFTSTable(ctx) {
+		filtered := make([]contracts.ChunkSearchHit, 0, len(rawHits))
+		for _, h := range rawHits {
+			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+				filtered = append(filtered, h)
+			}
+		}
+		return filtered, nil
 	}
 
 	fileIDs := make([]string, 0, len(rawHits))
@@ -285,7 +341,13 @@ func (s *SearchService) filterChunkHitsByPrincipals(
 		}
 	}
 	if !hasVFS {
-		return rawHits, nil
+		filtered := make([]contracts.ChunkSearchHit, 0, len(rawHits))
+		for _, h := range rawHits {
+			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+				filtered = append(filtered, h)
+			}
+		}
+		return filtered, nil
 	}
 
 	type spacePathKey struct {
@@ -347,7 +409,9 @@ func (s *SearchService) filterChunkHitsByPrincipals(
 	for i, h := range rawHits {
 		hk := keys[i]
 		if !hk.isVFS {
-			filtered = append(filtered, h)
+			if anchorMetaAllowsPrincipalSet(h.AnchorMeta, principalSet) {
+				filtered = append(filtered, h)
+			}
 			continue
 		}
 		if hk.fileID != "" {

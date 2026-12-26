@@ -590,3 +590,85 @@ func TestPluginCAS_FailClosedWhenAuthNil(t *testing.T) {
 		t.Fatalf("expected 503 when Auth is nil, got %d", rec.Code)
 	}
 }
+
+func TestPluginCAS_DeleteBlocksReferencedObject_409ConflictAndFailClosed(t *testing.T) {
+	const orgID = "00000000-0000-0000-0000-000000000010"
+	payload := []byte("referenced-meeting-recording-chunk")
+	digest := sha256Of(payload)
+	url := fmt.Sprintf("/api/v1/ext/cas/%s/%s", orgID, digest)
+
+	h := &Handler{
+		PluginTokenVerifier: func(_ context.Context, raw string) (coreauth.Principal, error) {
+			if raw != "tok-gc" {
+				return coreauth.Principal{}, coreauth.ErrUnauthorized
+			}
+			return coreauth.Principal{
+				User:   coreauth.User{ID: "u1", OrgID: orgID, Role: coreauth.RoleOwner, Status: coreauth.StatusActive},
+				Scopes: []string{"ext:manage:workspace-meetings", ScopeBlobCASWrite, ScopeBlobCASGC},
+			}, nil
+		},
+		BlobDataDir: t.TempDir(),
+	}
+	t.Cleanup(func() { _ = h.Close() })
+
+	var (
+		refActive = true
+		refErr    error
+	)
+	h.SetCASReferenceChecker(func(_ context.Context, gotOrg, gotSlug, gotKey, gotSHA string) (bool, error) {
+		if gotOrg != orgID || gotSlug != "workspace-meetings" || gotSHA != digest || !strings.Contains(gotKey, "/ext/workspace-meetings/") {
+			return false, fmt.Errorf("unexpected reference checker args: org=%s slug=%s key=%s sha=%s", gotOrg, gotSlug, gotKey, gotSHA)
+		}
+		return refActive, refErr
+	})
+
+	r := mountExtensionsRouter(h)
+
+	// Upload object first.
+	reqPut := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(payload))
+	reqPut.Header.Set(extwire.HeaderPluginToken, "tok-gc")
+	recPut := httptest.NewRecorder()
+	r.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusCreated {
+		t.Fatalf("PUT expected 201, got %d body=%s", recPut.Code, recPut.Body.String())
+	}
+
+	// 1) Active reference -> DELETE MUST return 409 Conflict and preserve object!
+	reqDel := httptest.NewRequest(http.MethodDelete, url, nil)
+	reqDel.Header.Set(extwire.HeaderPluginToken, "tok-gc")
+	recDel := httptest.NewRecorder()
+	r.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusConflict {
+		t.Fatalf("DELETE of referenced CAS object expected 409 Conflict, got %d body=%s", recDel.Code, recDel.Body.String())
+	}
+
+	// Object must still be readable!
+	reqHead := httptest.NewRequest(http.MethodHead, url, nil)
+	reqHead.Header.Set(extwire.HeaderPluginToken, "tok-gc")
+	recHead := httptest.NewRecorder()
+	r.ServeHTTP(recHead, reqHead)
+	if recHead.Code != http.StatusOK {
+		t.Fatalf("expected referenced CAS object preserved (200), got %d", recHead.Code)
+	}
+
+	// 2) Reference check DB failure -> fail-closed 503 Service Unavailable (never deletes on error!).
+	refErr = fmt.Errorf("pg unavailable")
+	reqDelErr := httptest.NewRequest(http.MethodDelete, url, nil)
+	reqDelErr.Header.Set(extwire.HeaderPluginToken, "tok-gc")
+	recDelErr := httptest.NewRecorder()
+	r.ServeHTTP(recDelErr, reqDelErr)
+	if recDelErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("DELETE on reference-check error expected 503 fail-closed, got %d", recDelErr.Code)
+	}
+
+	// 3) Once active reference is cleared -> DELETE returns 204 No Content and removes object.
+	refErr = nil
+	refActive = false
+	reqDelOK := httptest.NewRequest(http.MethodDelete, url, nil)
+	reqDelOK.Header.Set(extwire.HeaderPluginToken, "tok-gc")
+	recDelOK := httptest.NewRecorder()
+	r.ServeHTTP(recDelOK, reqDelOK)
+	if recDelOK.Code != http.StatusNoContent {
+		t.Fatalf("DELETE of unreferenced CAS object expected 204, got %d", recDelOK.Code)
+	}
+}

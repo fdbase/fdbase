@@ -63,6 +63,7 @@ var (
 	ErrAutoApproveDenied          = errors.New("connectors: policy:auto_l1 denied")
 	ErrAutoApproveRateLimited     = errors.New("connectors: policy:auto_l1 rate limit exceeded")
 	ErrAutoApprovePayloadTooLarge = errors.New("connectors: policy:auto_l1 payload exceeds 8 KiB limit")
+	ErrOutboundPaused             = errors.New("connectors: outbound writeback paused by restore safety fence")
 )
 
 // ConnectorSource is the public metadata view of an external data connector.
@@ -172,6 +173,7 @@ type TriggerSyncInput struct {
 	MaxBatches             int             `json:"max_batches,omitempty"`
 	CheckpointEveryBatches int             `json:"checkpoint_every_batches,omitempty"`
 	ColdBackfill           bool            `json:"cold_backfill,omitempty"`
+	PruneMissing           bool            `json:"prune_missing,omitempty"`
 	ColdBackfillThreshold  int             `json:"-"`
 	PipelineBufferSize     int             `json:"-"`
 	Principal              extsdk.Principal

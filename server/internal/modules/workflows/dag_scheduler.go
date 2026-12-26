@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -555,11 +557,44 @@ func (s *Service) runDAGCore(
 	var activeTimers []*time.Timer
 
 	runCtx, cancelRun := context.WithCancel(ctx)
+	var leaseLost atomic.Bool
+	leaseLossCh := make(chan struct{}, 1)
+	hbStop := make(chan struct{})
+	var hbWG sync.WaitGroup
+	if in.Persist && s.pool != nil && strings.TrimSpace(run.ID) != "" && strings.TrimSpace(run.LeaseOwner) != "" {
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			ticker := time.NewTicker(s.runLeaseHeartbeat())
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbStop:
+					return
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					ok, rErr := s.renewDAGRunLease(runCtx, run.ID)
+					if rErr == nil && !ok {
+						leaseLost.Store(true)
+						select {
+						case leaseLossCh <- struct{}{}:
+						default:
+						}
+						cancelRun()
+						return
+					}
+				}
+			}
+		}()
+	}
 	defer func() {
+		close(hbStop)
 		cancelRun()
 		for _, tm := range activeTimers {
 			tm.Stop()
 		}
+		hbWG.Wait()
 	}()
 
 	dispatchReady := func() {
@@ -667,6 +702,10 @@ func (s *Service) runDAGCore(
 		select {
 		case <-ctx.Done():
 			fatalErr = ctx.Err()
+			cancelRun()
+
+		case <-leaseLossCh:
+			fatalErr = ErrRunLeaseLost
 			cancelRun()
 
 		case rtTask := <-retryCh:
@@ -863,6 +902,10 @@ func (s *Service) runDAGCore(
 	run.ContextJSON = ctxBytes
 	run.FrontierJSON = frontierBytes
 	run.UpdatedAt = now
+
+	if leaseLost.Load() || errors.Is(fatalErr, ErrRunLeaseLost) {
+		return WorkflowRunWithNodes{}, state.Vars, ErrRunLeaseLost
+	}
 
 	if fatalErr != nil {
 		run.Status = RunStatusFailed

@@ -222,6 +222,7 @@ type Service struct {
 	mu                sync.RWMutex
 	defaultThreads    map[string]string
 	seenDeliveries    map[string]time.Time
+	wsBoundChannels   map[string]Channel
 	cardDeliveries    map[string]cardDeliveryEntry
 	seenNotices       map[string]time.Time
 	cardDeliveryStore CardDeliveryStore
@@ -291,6 +292,7 @@ func NewService(cfg ServiceConfig) *Service {
 		nowFn:             func() time.Time { return time.Now().UTC() },
 		defaultThreads:    make(map[string]string),
 		seenDeliveries:    make(map[string]time.Time),
+		wsBoundChannels:   make(map[string]Channel),
 		cardDeliveries:    make(map[string]cardDeliveryEntry),
 		seenNotices:       make(map[string]time.Time),
 		cardDeliveryStore: cfg.CardDeliveryStore,

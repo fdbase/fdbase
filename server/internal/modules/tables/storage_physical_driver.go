@@ -544,49 +544,59 @@ func (d *physicalStorageDriver) QueryRecords(ctx context.Context, schema TableWi
 	dataArgs[len(whereArgs)] = fetchLimit
 	dataArgs[len(whereArgs)+1] = offset
 
-	rows, err := d.store.pooled.Query(ctx, fmt.Sprintf(`
-		SELECT %s FROM %s %s ORDER BY %s LIMIT $%d OFFSET $%d
-	`, selCols, physName, whereSQL, orderSQL, len(whereArgs)+1, len(whereArgs)+2), dataArgs...)
-	if err != nil {
-		return QueryRecordsResult{}, mapPGError(err)
-	}
-	defer rows.Close()
-
-	items := make([]Record, 0, limit)
-	for rows.Next() {
-		rec, scanErr := scanPhysicalRecord(rows, schema, physFields)
-		if scanErr != nil {
-			return QueryRecordsResult{}, scanErr
+	var (
+		items   []Record
+		hasMore bool
+		total   int64
+	)
+	if err := d.store.WithRLSTx(ctx, schema.Table.SpaceID, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, fmt.Sprintf(`
+			SELECT %s FROM %s %s ORDER BY %s LIMIT $%d OFFSET $%d
+		`, selCols, physName, whereSQL, orderSQL, len(whereArgs)+1, len(whereArgs)+2), dataArgs...)
+		if qErr != nil {
+			return mapPGError(qErr)
 		}
-		items = append(items, rec)
-	}
-	if err := rows.Err(); err != nil {
+		items = make([]Record, 0, limit)
+		for rows.Next() {
+			rec, scanErr := scanPhysicalRecord(rows, schema, physFields)
+			if scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			items = append(items, rec)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			rows.Close()
+			return rErr
+		}
+		rows.Close()
+
+		hasMore = len(items) > limit
+		if hasMore {
+			items = items[:limit]
+		}
+
+		if hErr := hydrateCellProvenance(ctx, tx, schema.Table.ID, items); hErr != nil {
+			return hErr
+		}
+
+		if !hasMore && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
+			total = int64(len(items))
+		} else if in.SkipTotal {
+			total = -1
+		} else {
+			cntB, cErr := buildPhysicalWhereSQL(schema.Fields, queryIn)
+			if cErr != nil {
+				return cErr
+			}
+			cntWhere, cntArgs := cntB.Build()
+			if cErr := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s %s`, physName, cntWhere), cntArgs...).Scan(&total); cErr != nil {
+				return mapPGError(cErr)
+			}
+		}
+		return nil
+	}); err != nil {
 		return QueryRecordsResult{}, err
-	}
-
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-
-	if err := hydrateCellProvenance(ctx, d.store.pooled, schema.Table.ID, items); err != nil {
-		return QueryRecordsResult{}, err
-	}
-
-	var total int64
-	if !hasMore && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
-		total = int64(len(items))
-	} else if in.SkipTotal {
-		total = -1
-	} else {
-		cntB, err := buildPhysicalWhereSQL(schema.Fields, queryIn)
-		if err != nil {
-			return QueryRecordsResult{}, err
-		}
-		cntWhere, cntArgs := cntB.Build()
-		if err := d.store.pooled.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s %s`, physName, cntWhere), cntArgs...).Scan(&total); err != nil {
-			return QueryRecordsResult{}, mapPGError(err)
-		}
 	}
 
 	items = StripSensitive(schema.Fields, items, in.CanViewSensitive)

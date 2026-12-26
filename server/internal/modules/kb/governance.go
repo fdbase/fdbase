@@ -1263,33 +1263,30 @@ const (
 	reviewSLASweepBatchLimit            = 200
 )
 
-// SweepReviewSLA performs a single-leader, bounded (LIMIT 200) SLA review sweep using a PG advisory lock:
-//   - Acquires pg_try_advisory_lock so multi-replica schedulers never stampede the same batch.
+// SweepReviewSLA performs a single-leader, bounded (LIMIT 200) SLA review sweep using a transaction-scoped PG advisory lock:
+//   - Acquires pg_try_advisory_xact_lock inside a single transaction so PgBouncer transaction pooling never suffers session-lock drift.
 //   - Transitions ok -> due_soon for documents entering the 7-day window and emits kb.doc.review_due.
 //   - Transitions ok|due_soon -> overdue for documents past next_review_at and emits kb.doc.review_overdue.
-//   - Always closes pgx.Rows BEFORE publishing events to eliminate connection pool deadlock risk.
+//   - Commits the transaction BEFORE publishing events to eliminate connection pool deadlock risk.
 func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult, error) {
 	if s == nil || s.pool == nil || !s.hasGovernanceTables(ctx) {
 		return &SweepReviewSLAResult{}, nil
 	}
-	conn, err := s.pool.Acquire(ctx)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("kb: acquire conn for review SLA sweep: %w", err)
+		return nil, fmt.Errorf("kb: begin tx for review SLA sweep: %w", err)
 	}
-	defer conn.Release()
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
 
 	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, reviewSLASweepAdvisoryLockKey).Scan(&locked); err != nil {
-		return nil, fmt.Errorf("kb: acquire review SLA advisory lock: %w", err)
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, reviewSLASweepAdvisoryLockKey).Scan(&locked); err != nil {
+		return nil, fmt.Errorf("kb: acquire review SLA advisory xact lock: %w", err)
 	}
 	if !locked {
 		return &SweepReviewSLAResult{}, nil
 	}
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, reviewSLASweepAdvisoryLockKey)
-	}()
 
 	now := s.now()
 	dueHorizon := now.Add(DefaultReviewDueWindow)
@@ -1307,7 +1304,7 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 	var pendingEvents []slaEventRecord
 
 	// 1. Atomic overdue sweep (bounded LIMIT 200 with FOR UPDATE SKIP LOCKED).
-	overdueRows, err := conn.Query(ctx, `
+	overdueRows, err := tx.Query(ctx, `
 		WITH target AS (
 			SELECT g.file_id
 			FROM kb_doc_governance g
@@ -1358,7 +1355,7 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 	}
 
 	// 2. Atomic due_soon sweep (bounded LIMIT 200 with FOR UPDATE SKIP LOCKED).
-	dueRows, err := conn.Query(ctx, `
+	dueRows, err := tx.Query(ctx, `
 		WITH target AS (
 			SELECT g.file_id
 			FROM kb_doc_governance g
@@ -1407,6 +1404,10 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 	dueRows.Close()
 	if err := dueRows.Err(); err != nil {
 		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("kb: commit review SLA sweep: %w", err)
 	}
 
 	// Emit events strictly AFTER all pgx.Rows cursors are closed to eliminate pool deadlock risk.

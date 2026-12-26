@@ -48,10 +48,14 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 		limit = 12
 	}
 
+	caller := resolveComposeKBCaller(ctx, p.VFS, principal, sc.OrgID)
+	callerPrincipals := buildComposeKBCallerPrincipals(sc.AllowedSpaceIDs, sc.OrgID, caller)
+
 	searchIn := kb.SearchInput{
-		AllowedSpaceIDs: sc.AllowedSpaceIDs,
-		Query:           q.Query,
-		TopK:            limit * 2,
+		AllowedSpaceIDs:   sc.AllowedSpaceIDs,
+		AllowedPrincipals: callerPrincipals,
+		Query:             q.Query,
+		TopK:              limit * 2,
 	}
 	if p.Embedder != nil && p.KBSearch.HasPGVector(ctx) {
 		scopeSpace := ""
@@ -73,14 +77,13 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 		return &extsdk.SearchResponse{}, err
 	}
 
-	caller := kb.CallerIdentity{}
-	if p.VFS != nil {
-		caller = p.VFS.ResolveCallerIdentity(ctx, principal)
-	}
 	permBySpace := make(map[string]string, len(sc.AllowedSpaceIDs))
 
 	hits := make([]extsdk.SearchHit, 0, len(rawHits))
 	for _, h := range rawHits {
+		if !composeAnchorAllowsPrincipals(h.AnchorMeta, callerPrincipals) {
+			continue
+		}
 		sp := sc.SpaceByID[h.SpaceID]
 		relPath := ""
 		if h.AnchorMeta != nil {
@@ -166,7 +169,10 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.
 	if r == nil {
 		return nil, nil
 	}
-	sp, ok := LookupSpaceForResolve(ctx, r.Store, uri.Space)
+	sp, ok, err := resolveSpaceForURI(ctx, r.Store, nil, uri.Space)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, nil
 	}
@@ -225,12 +231,16 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.
 		if unesc, uErr := url.PathUnescape(vfsTarget); uErr == nil && unesc != "" {
 			vfsTarget = unesc
 		}
-		if fc, err := r.VFS.ReadTextFile(ctx, sp.Slug, vfsTarget); err == nil {
-			found = true
-			relPath = fc.RelPath
-			mimeType = fc.MimeType
-			sizeBytes = fc.SizeBytes
-			snippet = TruncateSnippet(fc.Content, 240)
+		if isSafeRelativeKBPath(vfsTarget) {
+			if st, err := r.VFS.StatFile(ctx, sp.Slug, vfsTarget); err == nil && st != nil {
+				found = true
+				fileID = st.ID
+				relPath = st.RelPath
+				mimeType = st.MimeType
+				sizeBytes = st.SizeBytes
+				sha = st.SHA256
+				refStatus = st.RefineryStatus
+			}
 		}
 	}
 
@@ -247,6 +257,8 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.
 		}
 		eff, aclErr := r.VFS.EnforcePathACL(ctx, sp.ID, relPath, false, caller, l1Perm, kb.ACLPermRead)
 		if aclErr != nil {
+			// Return Anti-IDOR (nil, nil); DocumentChunkFallbackResolver.CanResolve explicitly
+			// excludes "vfs" and "kb" URIs so restricted VFS files can NEVER leak via chunk fallback.
 			return nil, nil
 		}
 		effPerm = eff
@@ -291,23 +303,41 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.
 
 // DocumentChunkFallbackResolver is a wildcard fallback resolver checking indexed chunks by URI
 // when the optional ext-rag-pgvector ChunkIndexStore is active.
+// Enforces Space ACL, VFS PathACL (when VFS is attached), and fail-closed anchor_meta.allowed_principals.
 type DocumentChunkFallbackResolver struct {
 	Store      storage.Store
+	Auth       *auth.Service
+	VFS        *kb.VFSService
 	ChunkIndex contracts.ChunkIndexStore
 }
 
-func (r *DocumentChunkFallbackResolver) CanResolve(_ extsdk.ResourceURI) bool {
-	return r != nil && r.Store != nil && r.ChunkIndex != nil
+func (r *DocumentChunkFallbackResolver) CanResolve(uri extsdk.ResourceURI) bool {
+	if r == nil || r.Store == nil || r.ChunkIndex == nil {
+		return false
+	}
+	// Never bypass authoritative VFSFileResolver / KBDocResolver PathACL & Anti-IDOR decisions
+	// for "vfs" or "kb" URIs via raw document_chunks fallback.
+	if uri.Provider == "vfs" || uri.Provider == extsdk.URIProviderKB {
+		return false
+	}
+	return true
 }
 
-func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
-	if r == nil || r.ChunkIndex == nil {
+func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+	if !r.CanResolve(uri) {
 		return nil, nil
 	}
-	sp, ok := LookupSpaceForResolve(ctx, r.Store, uri.Space)
+	sp, ok, err := resolveSpaceForURI(ctx, r.Store, r.Auth, uri.Space)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, nil
 	}
+	if pOrg := strings.TrimSpace(principal.OrgID); pOrg != "" && sp.OrgID != "" && pOrg != sp.OrgID {
+		return nil, contracts.ErrSynergyForbidden
+	}
+
 	canonical := uri.Format()
 	baseURI := canonical
 	if idx := strings.IndexByte(baseURI, '#'); idx >= 0 {
@@ -317,6 +347,40 @@ func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ e
 	if !found {
 		return nil, nil
 	}
+
+	caller := resolveComposeKBCaller(ctx, r.VFS, principal, sp.OrgID)
+	callerPrincipals := buildComposeKBCallerPrincipals([]string{sp.ID}, sp.OrgID, caller)
+	if !composeAnchorAllowsPrincipals(rec.AnchorMeta, callerPrincipals) {
+		return nil, contracts.ErrSynergyForbidden
+	}
+
+	if r.VFS != nil {
+		relPath := ""
+		if rec.AnchorMeta != nil {
+			if rp, ok := rec.AnchorMeta["rel_path"].(string); ok {
+				relPath = strings.TrimSpace(rp)
+			}
+		}
+		isVFSURI := uri.Provider == "vfs" || uri.Provider == "kb"
+		if isVFSURI && relPath == "" {
+			if meta, ok := r.VFS.LookupSpaceFile(ctx, sp.ID, uri.ResourceID); ok && meta != nil {
+				relPath = strings.TrimSpace(meta.RelPath)
+			}
+		}
+		if isVFSURI || relPath != "" {
+			if relPath == "" {
+				return nil, contracts.ErrSynergyForbidden
+			}
+			l1Perm, pErr := r.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller)
+			if pErr != nil {
+				return nil, contracts.ErrSynergyForbidden
+			}
+			if _, aclErr := r.VFS.EnforcePathACL(ctx, sp.ID, relPath, false, caller, l1Perm, kb.ACLPermRead); aclErr != nil {
+				return nil, contracts.ErrSynergyForbidden
+			}
+		}
+	}
+
 	resMeta := make(map[string]any, len(rec.AnchorMeta)+1)
 	for k, v := range rec.AnchorMeta {
 		resMeta[k] = v
@@ -331,6 +395,124 @@ func (r *DocumentChunkFallbackResolver) ResolveResource(ctx context.Context, _ e
 		Summary:   TruncateSnippet(rec.Content, 220),
 		Metadata:  resMeta,
 	}, nil
+}
+
+func resolveComposeKBCaller(ctx context.Context, vfs *kb.VFSService, principal extsdk.Principal, fallbackOrgID string) kb.CallerIdentity {
+	if vfs != nil {
+		c := vfs.ResolveCallerIdentity(ctx, principal)
+		if c.OrgID == "" {
+			c.OrgID = strings.TrimSpace(fallbackOrgID)
+		}
+		return c
+	}
+	c := kb.CallerIdentity{
+		OrgID:  strings.TrimSpace(principal.OrgID),
+		UserID: strings.TrimSpace(principal.UserID),
+		Role:   strings.TrimSpace(principal.Role),
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if strings.TrimSpace(p.Org.ID) != "" {
+			c.OrgID = strings.TrimSpace(p.Org.ID)
+		}
+		if strings.TrimSpace(p.User.ID) != "" {
+			c.UserID = strings.TrimSpace(p.User.ID)
+		}
+		if strings.TrimSpace(p.User.Role) != "" {
+			c.Role = strings.TrimSpace(p.User.Role)
+		}
+		if p.User.DepartmentID != nil {
+			c.DepartmentID = strings.TrimSpace(*p.User.DepartmentID)
+		}
+	}
+	if c.OrgID == "" {
+		c.OrgID = strings.TrimSpace(fallbackOrgID)
+	}
+	return c
+}
+
+func buildComposeKBCallerPrincipals(spaceIDs []string, orgID string, caller kb.CallerIdentity) []string {
+	seen := make(map[string]struct{}, len(spaceIDs)+4)
+	out := make([]string, 0, len(spaceIDs)+4)
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return
+		}
+		if _, exists := seen[tok]; !exists {
+			seen[tok] = struct{}{}
+			out = append(out, tok)
+		}
+	}
+	for _, sid := range spaceIDs {
+		if s := strings.TrimSpace(sid); s != "" {
+			add("space:" + s)
+		}
+	}
+	if uid := strings.TrimSpace(caller.UserID); uid != "" {
+		add(extsdk.PrincipalPrefixUser + uid)
+		effOrg := strings.TrimSpace(caller.OrgID)
+		if effOrg == "" {
+			effOrg = strings.TrimSpace(orgID)
+		}
+		if effOrg != "" {
+			add(extsdk.PrincipalPrefixOrg + effOrg)
+		}
+	}
+	if did := strings.TrimSpace(caller.DepartmentID); did != "" {
+		add(extsdk.PrincipalPrefixDept + did)
+	}
+	if role := strings.TrimSpace(caller.Role); role != "" {
+		add("role:" + role)
+	}
+	return out
+}
+
+func composeAnchorAllowsPrincipals(anchor map[string]any, callerPrincipals []string) bool {
+	if anchor == nil {
+		return true
+	}
+	raw, exists := anchor["allowed_principals"]
+	if !exists || raw == nil {
+		return true
+	}
+	set := make(map[string]struct{}, len(callerPrincipals))
+	for _, p := range callerPrincipals {
+		set[strings.TrimSpace(p)] = struct{}{}
+	}
+	switch vals := raw.(type) {
+	case []string:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			t := strings.TrimSpace(v)
+			if t == "*" {
+				return true
+			}
+			if _, ok := set[t]; ok {
+				return true
+			}
+		}
+		return false
+	case []any:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, item := range vals {
+			if s, ok := item.(string); ok {
+				t := strings.TrimSpace(s)
+				if t == "*" {
+					return true
+				}
+				if _, ok := set[t]; ok {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // resolveSpaceForURI resolves the space strictly matching uriSpace and enforces Space ACL

@@ -147,13 +147,37 @@ type Service struct {
 	digest          *DigestBuffer
 	nowFn              func() time.Time
 	leaseOwner         string
+	leaseTTL           atomic.Int64
+	leaseHeartbeat     atomic.Int64
 	stepTimeout        atomic.Int64
 	maxWaveConcurrency atomic.Int32
 	getWorkflowHook    func(ctx context.Context, id string) (Workflow, error)
 
-	chunkMu       sync.RWMutex
-	chunkIndex    contracts.ChunkIndexStore
-	chunkIndexSet bool
+	chunkMu        sync.RWMutex
+	chunkIndex     contracts.ChunkIndexStore
+	chunkIndexSet  bool
+	kbHitACLFilter func(ctx context.Context, spaceID string, allowedPrincipals []string, hits []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error)
+}
+
+// SetKBHitACLFilter attaches an optional L2 ACL filter callback (backed by mod-kb's SearchService)
+// so fallback workflow kb_search steps enforce VFS PathACL without cross-module SQL penetration.
+func (s *Service) SetKBHitACLFilter(fn func(ctx context.Context, spaceID string, allowedPrincipals []string, hits []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error)) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.kbHitACLFilter = fn
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveKBHitACLFilter() func(ctx context.Context, spaceID string, allowedPrincipals []string, hits []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error) {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	fn := s.kbHitACLFilter
+	s.chunkMu.RUnlock()
+	return fn
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for kb_search steps.
@@ -195,7 +219,40 @@ func NewService(pool *pgxpool.Pool, executor ActionExecutor, bus drivers.EventBu
 	}
 	s.stepTimeout.Store(int64(defaultStepTimeout))
 	s.maxWaveConcurrency.Store(defaultMaxWaveConcurrency)
+	s.leaseTTL.Store(int64(defaultRunLeaseTTL))
+	s.leaseHeartbeat.Store(int64(defaultRunLeaseHeartbeat))
 	return s
+}
+
+// SetRunLeaseTiming configures the DAG run lease TTL and background heartbeat cadence (primarily for tests).
+func (s *Service) SetRunLeaseTiming(ttl, heartbeat time.Duration) {
+	if s == nil {
+		return
+	}
+	if ttl > 0 {
+		s.leaseTTL.Store(int64(ttl))
+	}
+	if heartbeat > 0 {
+		s.leaseHeartbeat.Store(int64(heartbeat))
+	}
+}
+
+func (s *Service) runLeaseTTL() time.Duration {
+	if s != nil {
+		if v := s.leaseTTL.Load(); v > 0 {
+			return time.Duration(v)
+		}
+	}
+	return defaultRunLeaseTTL
+}
+
+func (s *Service) runLeaseHeartbeat() time.Duration {
+	if s != nil {
+		if v := s.leaseHeartbeat.Load(); v > 0 {
+			return time.Duration(v)
+		}
+	}
+	return defaultRunLeaseHeartbeat
 }
 
 // SetV2Executor attaches an optional V2NodeExecutor for tool, LLM direct, and HTTP v2 nodes.

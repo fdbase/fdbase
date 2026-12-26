@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -25,6 +26,43 @@ import (
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
+
+// CASReferenceChecker reports whether a plugin CAS object (`key` / `sha256Hex`) is still
+// referenced by active domain metadata and therefore must not be deleted.
+type CASReferenceChecker func(ctx context.Context, orgID, pluginSlug, blobKey, sha256Hex string) (bool, error)
+
+type casHandlerRuntimeState struct {
+	mu      sync.RWMutex
+	checker CASReferenceChecker
+}
+
+var casRuntimeByHandler sync.Map // map[*Handler]*casHandlerRuntimeState
+
+func getCASRuntimeState(h *Handler, create bool) *casHandlerRuntimeState {
+	if h == nil {
+		return nil
+	}
+	if v, ok := casRuntimeByHandler.Load(h); ok {
+		return v.(*casHandlerRuntimeState)
+	}
+	if !create {
+		return nil
+	}
+	actual, _ := casRuntimeByHandler.LoadOrStore(h, &casHandlerRuntimeState{})
+	return actual.(*casHandlerRuntimeState)
+}
+
+// SetCASReferenceChecker registers a fail-closed active-reference guard invoked before
+// DELETE /api/v1/ext/cas/{org_id}/{sha256} removes an object from BlobStore.
+func (h *Handler) SetCASReferenceChecker(fn CASReferenceChecker) {
+	if h == nil {
+		return
+	}
+	st := getCASRuntimeState(h, true)
+	st.mu.Lock()
+	st.checker = fn
+	st.mu.Unlock()
+}
 
 const (
 	// DefaultMaxPluginCASObjectBytes is the hard ceiling per uploaded plugin CAS object (128 MiB).
@@ -190,6 +228,7 @@ func (h *Handler) registerCASRawOpenAPI(api huma.API) {
 			"400": {Description: "Invalid org_id or sha256 digest"},
 			"401": {Description: "Missing or invalid plugin token"},
 			"403": {Description: "Cross-tenant, cross-plugin, or missing CAS GC scope"},
+			"409": {Description: "Object is still referenced by active records and cannot be deleted"},
 		},
 	})
 }
@@ -205,6 +244,12 @@ func (h *Handler) Close() error {
 	if h == nil {
 		return nil
 	}
+	if v, ok := casRuntimeByHandler.LoadAndDelete(h); ok {
+		st := v.(*casHandlerRuntimeState)
+		st.mu.Lock()
+		st.checker = nil
+		st.mu.Unlock()
+	}
 	h.casMu.Lock()
 	bs := h.lazyBlobStore
 	h.lazyBlobStore = nil
@@ -213,6 +258,21 @@ func (h *Handler) Close() error {
 		return bs.Close()
 	}
 	return nil
+}
+
+func (h *Handler) isPluginCASObjectReferenced(ctx context.Context, auth pluginCASAuth, key, normSHA string) (bool, error) {
+	if h == nil {
+		return false, nil
+	}
+	if st := getCASRuntimeState(h, false); st != nil {
+		st.mu.RLock()
+		fn := st.checker
+		st.mu.RUnlock()
+		if fn != nil {
+			return fn(ctx, auth.OrgID, auth.Slug, key, normSHA)
+		}
+	}
+	return false, nil
 }
 
 func (h *Handler) resolveCASBlobStore() (drivers.BlobStore, error) {
@@ -699,8 +759,17 @@ func (h *Handler) handlePluginCASDelete(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	key, _, ok := resolvePluginCASKeyOrWriteErr(w, auth, chi.URLParam(r, "sha256"))
+	key, normSHA, ok := resolvePluginCASKeyOrWriteErr(w, auth, chi.URLParam(r, "sha256"))
 	if !ok {
+		return
+	}
+	referenced, refErr := h.isPluginCASObjectReferenced(r.Context(), auth, key, normSHA)
+	if refErr != nil {
+		httpx.WriteCodedStatusError(w, http.StatusServiceUnavailable, "CAS_REFERENCE_CHECK_FAILED", "failed to verify active CAS object references")
+		return
+	}
+	if referenced {
+		httpx.WriteCodedStatusError(w, http.StatusConflict, "CAS_OBJECT_REFERENCED", "cannot delete CAS object while active database references exist")
 		return
 	}
 	bs, err := h.resolveCASBlobStore()

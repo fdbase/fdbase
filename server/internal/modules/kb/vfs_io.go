@@ -212,6 +212,116 @@ func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([
 	return data, meta, nil
 }
 
+// ReadFileBounded streams at most maxBytes from the Space VFS (or backing BlobStore without
+// filling AssetCache) using io.LimitReader(maxBytes+1), returning ErrTooLarge immediately if
+// the underlying file exceeds maxBytes (closing any StatFile -> ReadFile TOCTOU growth window).
+func (s *VFSService) ReadFileBounded(ctx context.Context, spaceSlug, relPath string, maxBytes int64) ([]byte, *SpaceFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if maxBytes <= 0 {
+		return s.ReadFile(ctx, spaceSlug, relPath)
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deletedOnly {
+		return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+	}
+	if meta != nil && meta.SizeBytes > maxBytes {
+		return nil, nil, fmt.Errorf("%w: %s (%d bytes > %d limit)", ErrTooLarge, cleanPath, meta.SizeBytes, maxBytes)
+	}
+
+	readBoundedStream := func(r io.Reader) ([]byte, error) {
+		data, rErr := io.ReadAll(io.LimitReader(r, maxBytes+1))
+		if rErr != nil {
+			return nil, rErr
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("%w: %s exceeds %d bytes limit", ErrTooLarge, cleanPath, maxBytes)
+		}
+		return data, nil
+	}
+
+	handle, err := s.getSpaceHandleForSpace(space)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, openErr := handle.root.Open(cleanPath)
+	if openErr != nil {
+		if os.IsNotExist(openErr) {
+			if meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+				rc, _, bErr := s.blobStore.Get(ctx, meta.BlobKey)
+				if bErr != nil {
+					if errors.Is(bErr, drivers.ErrBlobNotFound) {
+						return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+					}
+					return nil, nil, bErr
+				}
+				defer rc.Close()
+				data, rErr := readBoundedStream(rc)
+				if rErr != nil {
+					return nil, nil, rErr
+				}
+				return data, meta, nil
+			}
+			if meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+				cloudBytes, cErr := s.fetchCloudAssetBytes(ctx, meta)
+				if cErr != nil {
+					return nil, nil, cErr
+				}
+				if int64(len(cloudBytes)) > maxBytes {
+					return nil, nil, fmt.Errorf("%w: %s exceeds %d bytes limit", ErrTooLarge, cleanPath, maxBytes)
+				}
+				return cloudBytes, meta, nil
+			}
+			return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
+		}
+		return nil, nil, openErr
+	}
+	defer f.Close()
+
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return nil, nil, statErr
+	}
+	if info.IsDir() {
+		return nil, nil, fmt.Errorf("%w: %s", ErrIsDir, cleanPath)
+	}
+	if info.Size() > maxBytes {
+		return nil, nil, fmt.Errorf("%w: %s (%d bytes > %d limit)", ErrTooLarge, cleanPath, info.Size(), maxBytes)
+	}
+	data, rErr := readBoundedStream(f)
+	if rErr != nil {
+		return nil, nil, rErr
+	}
+	if meta == nil {
+		sum := sha256.Sum256(data)
+		meta = &SpaceFile{
+			SpaceID:        space.ID,
+			SpaceSlug:      space.Slug,
+			RelPath:        cleanPath,
+			SizeBytes:      info.Size(),
+			MimeType:       detectMimeType(cleanPath),
+			SHA256:         hex.EncodeToString(sum[:]),
+			RefineryTier:   "meta_only",
+			RefineryStatus: "pending",
+			UpdatedAt:      info.ModTime().UTC(),
+			CreatedAt:      info.ModTime().UTC(),
+		}
+	}
+	return data, meta, nil
+}
+
 // StatFile returns active file metadata (including normalized RelPath, SizeBytes, MimeType, and
 // SHA256) without loading the full file into memory. Returns ErrFileNotFound when missing/deleted
 // and ErrIsDir when relPath points to a directory.

@@ -270,6 +270,54 @@ func TestLintMigrationSQL_RulesAndDirectives(t *testing.T) {
 			`,
 			wantRules: nil,
 		},
+		{
+			name: "rejects non-concurrent CREATE INDEX on existing table",
+			sql:  `CREATE INDEX IF NOT EXISTS idx_spaces_org ON spaces (org_id);`,
+			wantRules: []string{
+				"NON_CONCURRENT_INDEX_ON_EXISTING_TABLE",
+			},
+		},
+		{
+			name: "allows non-concurrent CREATE INDEX on brand-new table created in same migration",
+			sql: `
+				CREATE TABLE IF NOT EXISTS fresh_events (
+					id UUID NOT NULL PRIMARY KEY,
+					org_id UUID NOT NULL
+				);
+				CREATE INDEX IF NOT EXISTS idx_fresh_events_org ON fresh_events (org_id);
+			`,
+			wantRules: nil,
+		},
+		{
+			name: "rejects ADD CONSTRAINT CHECK and FOREIGN KEY without NOT VALID on existing table",
+			sql: `
+				ALTER TABLE spaces
+					ADD CONSTRAINT chk_spaces_slug_nonempty CHECK (slug <> ''),
+					ADD CONSTRAINT fk_spaces_org FOREIGN KEY (org_id) REFERENCES organizations(id);
+			`,
+			wantRules: []string{
+				"ADD_CONSTRAINT_WITHOUT_NOT_VALID",
+				"ADD_CONSTRAINT_WITHOUT_NOT_VALID",
+			},
+		},
+		{
+			name: "allows ADD CONSTRAINT CHECK and FOREIGN KEY with NOT VALID on existing table",
+			sql: `
+				ALTER TABLE spaces
+					ADD CONSTRAINT chk_spaces_slug_nonempty CHECK (slug <> '') NOT VALID,
+					ADD CONSTRAINT fk_spaces_org FOREIGN KEY (org_id) REFERENCES organizations(id) NOT VALID;
+			`,
+			wantRules: nil,
+		},
+		{
+			name: "allows table-locking index and constraint when -- fdbase:allow-table-lock is declared",
+			sql: `
+				-- fdbase:allow-table-lock
+				CREATE INDEX IF NOT EXISTS idx_spaces_org ON spaces (org_id);
+				ALTER TABLE spaces ADD CONSTRAINT chk_spaces_slug_nonempty CHECK (slug <> '');
+			`,
+			wantRules: nil,
+		},
 	}
 
 	for _, tc := range tests {

@@ -201,7 +201,7 @@ func (s *Store) searchHybridRRF(
 	var args []any
 
 	if len(providers) == 0 && len(kinds) == 0 && !filterPrincipals {
-		sqlStr, err = db.BuildHybridSearchSQL(db.HybridSearchSpec{
+		sqlStr, err = BuildHybridSearchSQL(HybridSearchSpec{
 			TableName:      TableName,
 			EmbeddingModel: in.EmbeddingModel,
 			EmbeddingDim:   dim,
