@@ -206,10 +206,12 @@ services:
         max-file: "3"
 
   # ----------------------------------------------------------------------------
-  # Tier-2 External ` + "`.fdbpkg`" + ` Plugin Supervisor (Forward-Compatible P0-1 Slot)
-  # Uncomment once your ` + "`fdbased`" + ` image includes ` + "`--plugin-supervisor`" + ` support.
-  # Runs as unprivileged UID/GID 10002 with ` + "`read_only: true`" + `, ` + "`cap_drop: [ALL]`" + `,
-  # zero ` + "`/data/.master.key`" + ` access, and joins ` + "`fdbase-internal`" + ` (never public edge).
+  # Tier-2 External ` + "`.fdbpkg`" + ` Plugin Supervisor (Optional P0-1 Dedicated Slot)
+  # Uncomment to host signed Tier-2 ` + "`.fdbpkg`" + ` code plugins on UID 10002 with
+  # ` + "`read_only: true`" + `, ` + "`cap_drop: [ALL]`" + `, zero ` + "`/data/.master.key`" + ` access, and
+  # ` + "`fdbase-internal`" + ` network access (never public edge).
+  # Also set ` + "`FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock`" + `
+  # on the ` + "`fdbase`" + ` service above when enabled.
   # ----------------------------------------------------------------------------
   # fdbase-plugin-supervisor:
   #   image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -229,14 +231,15 @@ services:
   #       condition: service_healthy
   #   command:
   #     - /usr/local/bin/fdbased
-  #     - --plugin-supervisor
-  #     - --plugin-supervisor-socket
+  #     - --agent-supervisor
+  #     - --supervisor-socket
   #     - /data/runtime/supervisor/plugin-supervisor.sock
   #   environment:
   #     FDBASE_DATA_DIR: /data
   #     FDBASE_GATEWAY_URL: http://fdbase:8080
   #     FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
   #     FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+  #     FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
   #   volumes:
   #     - fdbase_personal_data:/data
   #   networks:

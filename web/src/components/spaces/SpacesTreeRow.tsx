@@ -1,4 +1,5 @@
 import {
+  Blocks,
   ChevronDown,
   ChevronRight,
   Download,
@@ -25,10 +26,17 @@ import { ToneInput } from "@/components/ui/input";
 import type { KBTreeEntry } from "@/lib/api-kb";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
-import { type ShellSlotEntry, useVisibleShellSlots } from "@/shell/plugin-registry";
+import type { FdbNavigateHandler } from "@/lib/navigation";
+import {
+  type ShellSlotEntry,
+  shellPluginRegistry,
+  useVisibleShellSlots,
+} from "@/shell/plugin-registry";
 import {
   type SlotBadgeTone,
+  type SpaceFileActionPayload,
   type SpaceFileBadgePayload,
+  resolveDeclarativeFileActions,
   resolveDeclarativeFileBadge,
 } from "@/shell/slot-helpers";
 import {
@@ -162,6 +170,8 @@ const FILE_BADGE_TONE_CLASS: Readonly<Record<SlotBadgeTone, string>> = Object.fr
 export interface SpacesTreeRowProps {
   spaceSlug?: string;
   fileBadgeSlots?: ReadonlyArray<ShellSlotEntry<SpaceFileBadgePayload>>;
+  fileActionSlots?: ReadonlyArray<ShellSlotEntry<SpaceFileActionPayload>>;
+  onNavigateUri?: FdbNavigateHandler;
   row: FlattenedTreeRow<KBTreeEntry>;
   globalIdx: number;
   rowHeight: number;
@@ -196,23 +206,39 @@ export interface SpacesTreeRowProps {
 
 function SpacesTreeRowWithRegistrySlots(props: SpacesTreeRowProps) {
   const registryFileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
-  return <SpacesTreeRowInner {...props} activeFileBadgeSlots={registryFileBadgeSlots} />;
+  const registryFileActionSlots = useVisibleShellSlots<SpaceFileActionPayload>("space.fileAction");
+  return (
+    <SpacesTreeRowInner
+      {...props}
+      activeFileBadgeSlots={props.fileBadgeSlots ?? registryFileBadgeSlots}
+      activeFileActionSlots={props.fileActionSlots ?? registryFileActionSlots}
+    />
+  );
 }
 
 export function SpacesTreeRow(props: SpacesTreeRowProps) {
-  if (props.fileBadgeSlots !== undefined) {
-    return <SpacesTreeRowInner {...props} activeFileBadgeSlots={props.fileBadgeSlots} />;
+  if (props.fileBadgeSlots !== undefined && props.fileActionSlots !== undefined) {
+    return (
+      <SpacesTreeRowInner
+        {...props}
+        activeFileBadgeSlots={props.fileBadgeSlots}
+        activeFileActionSlots={props.fileActionSlots}
+      />
+    );
   }
   return <SpacesTreeRowWithRegistrySlots {...props} />;
 }
 
 interface SpacesTreeRowInnerProps extends SpacesTreeRowProps {
   activeFileBadgeSlots: ReadonlyArray<ShellSlotEntry<SpaceFileBadgePayload>>;
+  activeFileActionSlots: ReadonlyArray<ShellSlotEntry<SpaceFileActionPayload>>;
 }
 
 function SpacesTreeRowInner({
   spaceSlug,
   activeFileBadgeSlots,
+  activeFileActionSlots,
+  onNavigateUri,
   row,
   globalIdx,
   rowHeight,
@@ -256,6 +282,26 @@ function SpacesTreeRowInner({
     relPath: row.relPath,
     isDir: row.isDir,
   };
+  const resolvedPluginFileActions =
+    activeFileActionSlots.length > 0
+      ? resolveDeclarativeFileActions(
+          activeFileActionSlots,
+          {
+            ...fileBadgePayload,
+            onNavigateUri,
+            openResourceDrawer: (uri, title, initialSlotId) => {
+              shellPluginRegistry.openResourceDrawer({
+                uri,
+                spaceSlug: spaceSlug || "default",
+                title,
+                initialSlotId,
+                onNavigateUri,
+              });
+            },
+          },
+          isZh,
+        )
+      : [];
 
   const contextItems: ToneDropdownMenuItem[] = [
     {
@@ -385,6 +431,20 @@ function SpacesTreeRowInner({
           },
         ]
       : []),
+    ...(resolvedPluginFileActions.length > 0
+      ? [
+          { type: "separator" as const, id: "plugin-file-actions-sep" },
+          ...resolvedPluginFileActions.map((act) => ({
+            id: act.id,
+            label: act.label,
+            destructive: act.destructive,
+            icon: (
+              <Blocks className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            ),
+            onSelect: act.run,
+          })),
+        ]
+      : []),
     { type: "separator" },
     {
       id: "delete",
@@ -399,6 +459,9 @@ function SpacesTreeRowInner({
     <ToneContextMenu items={contextItems} mobileTitle={row.displayName} locale={toneLocale}>
       <div
         role="treeitem"
+        data-file-action-count={
+          resolvedPluginFileActions.length > 0 ? resolvedPluginFileActions.length : undefined
+        }
         aria-level={row.depth + 1}
         aria-posinset={row.posInSet}
         aria-setsize={row.setSize}

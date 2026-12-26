@@ -1,5 +1,5 @@
 import type { FdbNavigateHandler, NavKey } from "../lib/navigation.ts";
-import type { ShellSlotEntry } from "./plugin-registry.ts";
+import type { ShellNavBadgeContext, ShellSlotEntry } from "./plugin-registry.ts";
 
 export type SlotBadgeTone =
   | "neutral"
@@ -432,5 +432,296 @@ export function resolveCommandProviderEntries<TPayload = unknown>(
     }
   }
 
+  return out;
+}
+
+export interface MobileBottomTabDescriptor {
+  readonly id: string;
+  readonly kind: "slot" | "vault" | "capture";
+  readonly slot?: ShellSlotEntry;
+  readonly badge?: number;
+}
+
+export interface ResolvedMobileBottomTabs {
+  readonly tabs: ReadonlyArray<MobileBottomTabDescriptor>;
+  readonly hasMergedVaultTab: boolean;
+}
+
+function resolveNumericSlotBadge(
+  slot: ShellSlotEntry,
+  badgeContext: ShellNavBadgeContext,
+): number | undefined {
+  if (typeof slot.resolveBadgeCount === "function") {
+    const raw = slot.resolveBadgeCount(badgeContext);
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      return raw;
+    }
+  }
+  if (slot.navKey === "approvals" && badgeContext.pendingApprovalsCount > 0) {
+    return badgeContext.pendingApprovalsCount;
+  }
+  return undefined;
+}
+
+/**
+ * Dynamically builds up to `maxTabs` (default 5) mobile bottom dock descriptors from
+ * visible `nav.workspace` slots (including installed external plugins) and `nav.operations`
+ * slots in deterministic registry `(order, id)` order with zero hardcoded navKey allowlist.
+ */
+export function resolveMobileBottomTabDescriptors(params: {
+  workspaceSlots: ReadonlyArray<ShellSlotEntry>;
+  opsSlots: ReadonlyArray<ShellSlotEntry>;
+  badgeContext: ShellNavBadgeContext;
+  maxTabs?: number;
+}): ResolvedMobileBottomTabs {
+  const maxTabs = Math.max(1, params.maxTabs ?? 5);
+  const workspaceSlots = params.workspaceSlots.filter((s) => Boolean(s.navKey));
+  const opsSlots = params.opsSlots.filter((s) => Boolean(s.navKey));
+
+  const hasSpaces = workspaceSlots.some((s) => s.navKey === "spaces");
+  const hasTables = workspaceSlots.some((s) => s.navKey === "tables");
+  const hasMergedVaultTab = hasSpaces && hasTables;
+
+  const urgentApprovalsSlot =
+    params.badgeContext.pendingApprovalsCount > 0
+      ? opsSlots.find((s) => s.navKey === "approvals")
+      : undefined;
+  const workspaceQuota = urgentApprovalsSlot && maxTabs >= 2 ? maxTabs - 1 : maxTabs;
+
+  const tabs: MobileBottomTabDescriptor[] = [];
+  const seen = new Set<string>();
+
+  for (const slot of workspaceSlots) {
+    if (tabs.length >= workspaceQuota) break;
+    const navKey = slot.navKey!;
+    if (hasMergedVaultTab && (navKey === "spaces" || navKey === "tables")) {
+      if (seen.has("vault")) continue;
+      seen.add("vault");
+      seen.add("spaces");
+      seen.add("tables");
+      tabs.push({ id: "vault", kind: "vault", slot });
+      continue;
+    }
+    if (seen.has(navKey)) continue;
+    seen.add(navKey);
+    const badge = resolveNumericSlotBadge(slot, params.badgeContext);
+    tabs.push({ id: navKey, kind: "slot", slot, ...(badge !== undefined ? { badge } : {}) });
+  }
+
+  if (urgentApprovalsSlot && !seen.has("approvals") && tabs.length < maxTabs) {
+    seen.add("approvals");
+    const badge = resolveNumericSlotBadge(urgentApprovalsSlot, params.badgeContext);
+    tabs.push({
+      id: "approvals",
+      kind: "slot",
+      slot: urgentApprovalsSlot,
+      ...(badge !== undefined ? { badge } : {}),
+    });
+  }
+
+  for (const slot of opsSlots) {
+    if (tabs.length >= maxTabs) break;
+    const navKey = slot.navKey!;
+    if (seen.has(navKey)) continue;
+    seen.add(navKey);
+    const badge = resolveNumericSlotBadge(slot, params.badgeContext);
+    tabs.push({ id: navKey, kind: "slot", slot, ...(badge !== undefined ? { badge } : {}) });
+  }
+
+  const hasCaptureCapableSlot = workspaceSlots.some(
+    (s) => s.navKey === "hub" || s.navKey === "meetings",
+  );
+  if (hasCaptureCapableSlot && !seen.has("capture") && tabs.length < maxTabs) {
+    seen.add("capture");
+    tabs.push({ id: "capture", kind: "capture" });
+  }
+
+  return { tabs, hasMergedVaultTab };
+}
+
+export interface SpaceFileActionPayload extends SpaceFileBadgePayload {
+  onNavigateUri?: FdbNavigateHandler;
+  openResourceDrawer?: (uri: string, title?: string, initialSlotId?: string) => void;
+}
+
+export interface ResolvedFileAction {
+  readonly id: string;
+  readonly slotId: string;
+  readonly label: string;
+  readonly destructive?: boolean;
+  readonly run: () => void;
+}
+
+function interpolateFileTemplate(template: string, payload: SpaceFileBadgePayload): string {
+  const space = encodeURIComponent(payload.spaceSlug ?? "default");
+  const encodedPath = payload.relPath
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return template
+    .replaceAll("{space}", space)
+    .replaceAll("{spaceSlug}", space)
+    .replaceAll("{path}", encodedPath)
+    .replaceAll("{relPath}", encodedPath)
+    .replaceAll("{name}", encodeURIComponent(payload.entry.name));
+}
+
+function pickLocalizedPair(zhPreferred: boolean, zhValue: string, enValue: string): string {
+  if (zhPreferred) return zhValue || enValue;
+  return enValue || zhValue;
+}
+
+export function resolveDeclarativeFileActions<TPayload = SpaceFileActionPayload>(
+  slots: ReadonlyArray<ShellSlotEntry<TPayload>>,
+  payload: SpaceFileActionPayload,
+  isZh: boolean,
+): ReadonlyArray<ResolvedFileAction> {
+  const out: ResolvedFileAction[] = [];
+  for (const slot of slots) {
+    if (!matchesFileBadgeSlot(slot, payload)) continue;
+    const meta = slot.meta;
+    const label =
+      pickLocalizedPair(
+        isZh,
+        asCleanString(meta?.labelZh) || asCleanString(slot.titleZh),
+        asCleanString(meta?.label) || asCleanString(slot.title),
+      ) || slot.id;
+    const destructive = meta?.destructive === true;
+
+    let run: (() => void) | null = null;
+    if (typeof meta?.onSelect === "function") {
+      const fn = meta.onSelect as (p: SpaceFileActionPayload) => void;
+      run = () => {
+        try {
+          fn(payload);
+        } catch {
+          // Isolate misbehaving plugin file action handlers
+        }
+      };
+    } else if (typeof meta?.execute === "function") {
+      const fn = meta.execute as (p: SpaceFileActionPayload) => void;
+      run = () => {
+        try {
+          fn(payload);
+        } catch {
+          // Isolate misbehaving plugin file action handlers
+        }
+      };
+    } else if (asCleanString(meta?.drawerSlotId) && payload.openResourceDrawer) {
+      const drawerSlotId = asCleanString(meta?.drawerSlotId);
+      const fileUri = `fdb://${payload.spaceSlug || "default"}/vfs/file/${payload.relPath}`;
+      run = () => payload.openResourceDrawer?.(fileUri, payload.entry.name, drawerSlotId);
+    } else if (asCleanString(meta?.uri)) {
+      const resolvedUri = interpolateFileTemplate(asCleanString(meta?.uri), payload);
+      if (meta?.openInDrawer === true && payload.openResourceDrawer) {
+        run = () => payload.openResourceDrawer?.(resolvedUri, payload.entry.name);
+      } else if (payload.onNavigateUri) {
+        run = () => payload.onNavigateUri?.(resolvedUri);
+      }
+    } else if (asCleanString(slot.path) || asCleanString(meta?.path)) {
+      const rawPath = interpolateFileTemplate(
+        asCleanString(meta?.path) || asCleanString(slot.path),
+        payload,
+      );
+      const hashTarget = rawPath.startsWith("#")
+        ? rawPath
+        : rawPath.startsWith("/")
+          ? `#${rawPath}`
+          : `#/${rawPath}`;
+      if (payload.onNavigateUri) {
+        run = () => payload.onNavigateUri?.(hashTarget);
+      }
+    }
+
+    if (!run) continue;
+    out.push({
+      id: `file-action:${slot.id}`,
+      slotId: slot.id,
+      label,
+      ...(destructive ? { destructive: true } : {}),
+      run,
+    });
+  }
+  return out;
+}
+
+export function matchHubToolRendererSlots<TPayload = unknown>(
+  slots: ReadonlyArray<ShellSlotEntry<TPayload>>,
+  toolName: string,
+): ReadonlyArray<ShellSlotEntry<TPayload>> {
+  const normalizedTool = toolName.trim();
+  if (!normalizedTool || slots.length === 0) return [];
+  const matched: ShellSlotEntry<TPayload>[] = [];
+  for (const slot of slots) {
+    const meta = slot.meta;
+    const patterns: string[] = [];
+    const single = asCleanString(meta?.toolName) || asCleanString(meta?.tool_name);
+    if (single) patterns.push(single);
+    const list = meta?.toolNames ?? meta?.tool_names;
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (typeof item === "string" && item.trim()) patterns.push(item.trim());
+      }
+    }
+    const uriPat = asCleanString(slot.uriPattern);
+    if (uriPat) patterns.push(uriPat);
+
+    if (patterns.length > 0) {
+      if (patterns.some((pat) => matchesSimpleGlob(pat, normalizedTool))) {
+        matched.push(slot);
+      }
+    } else if (meta?.matchAll === true || meta?.match_all === true) {
+      matched.push(slot);
+    }
+  }
+  return matched;
+}
+
+export interface ResolvedHubContextProvider {
+  readonly id: string;
+  readonly pluginId: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly badge?: string;
+  readonly uriPattern?: string;
+  readonly extensionSlug?: string;
+  readonly isExternal: boolean;
+  readonly slot: ShellSlotEntry;
+}
+
+export function resolveHubContextProviders(
+  slots: ReadonlyArray<ShellSlotEntry>,
+  isZh: boolean,
+  opts?: { includeBuiltin?: boolean },
+): ReadonlyArray<ResolvedHubContextProvider> {
+  const includeBuiltin = opts?.includeBuiltin ?? true;
+  const out: ResolvedHubContextProvider[] = [];
+  for (const slot of slots) {
+    const isExternal = slot.renderTier !== "builtin";
+    if (!includeBuiltin && !isExternal) continue;
+    const meta = slot.meta;
+    const label = resolveLocalizedSlotTitle(slot, isZh);
+    const description =
+      pickLocalizedPair(
+        isZh,
+        asCleanString(meta?.descriptionZh) || asCleanString(meta?.subtitleZh),
+        asCleanString(meta?.description) || asCleanString(meta?.subtitle),
+      ) || undefined;
+    const defaultBadge = isExternal
+      ? pickLocalizedPair(isZh, "扩展", "Plugin")
+      : pickLocalizedPair(isZh, "内置", "Built-in");
+    const badge = asCleanString(meta?.badge) || asCleanString(slot.extensionSlug) || defaultBadge;
+    out.push({
+      id: slot.id,
+      pluginId: slot.pluginId,
+      label,
+      description,
+      badge,
+      uriPattern: asCleanString(slot.uriPattern) || undefined,
+      extensionSlug: asCleanString(slot.extensionSlug) || undefined,
+      isExternal,
+      slot,
+    });
+  }
   return out;
 }

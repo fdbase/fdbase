@@ -130,11 +130,11 @@ export const STANDARD_UI_SLOT_METADATA: Readonly<Record<ShellSlotKind, ShellSlot
     }),
     "space.fileAction": Object.freeze({
       slot: "space.fileAction",
-      status: "planned",
-      mode: "planned",
-      host: "SpacesTreeRow (planned)",
+      status: "active",
+      mode: "host_rendered",
+      host: "SpacesTreeRow",
       description:
-        "Planned per-file context menu action extension slot; not yet dynamically rendered.",
+        "Per-file context menu action extension slot dynamically rendered in Space file tree row menus.",
     }),
     "resource.drawer": Object.freeze({
       slot: "resource.drawer",
@@ -146,19 +146,19 @@ export const STANDARD_UI_SLOT_METADATA: Readonly<Record<ShellSlotKind, ShellSlot
     }),
     "hub.toolRenderer": Object.freeze({
       slot: "hub.toolRenderer",
-      status: "planned",
-      mode: "planned",
-      host: "HubView (planned)",
+      status: "active",
+      mode: "host_rendered",
+      host: "ToneToolCallCard / HubToolRendererHost",
       description:
-        "Planned custom AI tool-call output renderer slot in Hub conversations; not yet dynamically rendered.",
+        "Custom AI tool-call output renderer slot in conversation tool cards with L1 Tone IR, sandboxed iframe, and ErrorBoundary isolation.",
     }),
     "hub.contextProvider": Object.freeze({
       slot: "hub.contextProvider",
-      status: "planned",
-      mode: "planned",
-      host: "HubView (planned)",
+      status: "active",
+      mode: "host_rendered",
+      host: "ToneContextTray / HubContextProviderHost",
       description:
-        "Planned AI conversation context provider slot; built-in entries are declared for discovery only.",
+        "AI conversation context provider slot surfacing built-in and external plugin context sources inside the context injection tray.",
     }),
     "command.provider": Object.freeze({
       slot: "command.provider",

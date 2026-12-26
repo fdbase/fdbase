@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,6 +18,57 @@ import (
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 )
+
+// BuiltinSnapshotSchemaVersionV1 is the canonical schema version for exported/imported
+// runtime built-in module state snapshots (ADR-0014 P2-3).
+const BuiltinSnapshotSchemaVersionV1 = "fdbase.builtin-snapshot/v1"
+
+// BuiltinModuleSnapshotEntry captures the portable activation state of a single built-in module.
+type BuiltinModuleSnapshotEntry struct {
+	Slug       string `json:"slug"`
+	Enabled    bool   `json:"enabled"`
+	CoreLocked bool   `json:"core_locked,omitempty"`
+	Category   string `json:"category,omitempty"`
+	Source     string `json:"source,omitempty"`
+}
+
+// ExportBuiltinSnapshotOutput is the JSON response for GET /api/v1/extensions/builtin/snapshot.
+type ExportBuiltinSnapshotOutput struct {
+	Body struct {
+		SchemaVersion  string                       `json:"schema_version"`
+		ExportedAt     time.Time                    `json:"exported_at"`
+		Mode           string                       `json:"mode"`
+		ActivePresetID string                       `json:"active_preset_id,omitempty"`
+		Modules        []BuiltinModuleSnapshotEntry `json:"modules"`
+	}
+}
+
+// RestoreBuiltinSnapshotInput is the request payload for POST /api/v1/extensions/builtin/snapshot.
+type RestoreBuiltinSnapshotInput struct {
+	DryRunQuery bool `query:"dry_run" doc:"Preview snapshot changes without mutating runtime or database state"`
+	Body        struct {
+		SchemaVersion  string                       `json:"schema_version,omitempty" doc:"Snapshot schema version (expected fdbase.builtin-snapshot/v1)"`
+		Mode           string                       `json:"mode,omitempty" doc:"Source instance mode captured in snapshot (informational)"`
+		ActivePresetID string                       `json:"active_preset_id,omitempty" doc:"Optional active preset ID to persist when restoring"`
+		Modules        []BuiltinModuleSnapshotEntry `json:"modules" required:"true" doc:"Target built-in module enabled states"`
+		DryRun         bool                         `json:"dry_run,omitempty" doc:"When true, computes diff and validations without mutating state"`
+	}
+}
+
+// RestoreBuiltinSnapshotOutput is the JSON response for POST /api/v1/extensions/builtin/snapshot.
+type RestoreBuiltinSnapshotOutput struct {
+	Body struct {
+		SchemaVersion     string   `json:"schema_version"`
+		DryRun            bool     `json:"dry_run"`
+		Mode              string   `json:"mode"`
+		ActivePresetID    string   `json:"active_preset_id,omitempty"`
+		Enabled           []string `json:"enabled"`
+		Disabled          []string `json:"disabled"`
+		Unchanged         []string `json:"unchanged"`
+		SkippedUnknown    []string `json:"skipped_unknown"`
+		UIManifestVersion uint64   `json:"ui_manifest_version"`
+	}
+}
 
 // ListBuiltinModulesOutput is the JSON response for GET /api/v1/extensions/builtin.
 type ListBuiltinModulesOutput struct {
@@ -110,6 +162,26 @@ func (h *BuiltinToggleHandler) RegisterHuma(api huma.API) {
 		return h.handleToggle(ctx, in.Slug, false)
 	})
 
+	huma.Register(api, huma.Operation{
+		OperationID: "export-builtin-modules-snapshot",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/extensions/builtin/snapshot",
+		Summary:     "Export portable runtime built-in module snapshot (mode, active_preset_id, enabled states; Owner/Admin only)",
+		Tags:        []string{"Extensions"},
+	}, func(ctx context.Context, _ *struct{}) (*ExportBuiltinSnapshotOutput, error) {
+		return h.handleExportSnapshot(ctx)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "restore-builtin-modules-snapshot",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/extensions/builtin/snapshot",
+		Summary:     "Restore built-in module states from snapshot with dry_run support (Owner/Admin only, never drops tables)",
+		Tags:        []string{"Extensions"},
+	}, func(ctx context.Context, in *RestoreBuiltinSnapshotInput) (*RestoreBuiltinSnapshotOutput, error) {
+		return h.handleRestoreSnapshot(ctx, in)
+	})
+
 	api.OpenAPI().AddOperation(&huma.Operation{
 		OperationID: "stream-extension-events",
 		Method:      http.MethodGet,
@@ -149,6 +221,265 @@ func (h *BuiltinToggleHandler) handleToggle(ctx context.Context, slug string, en
 		out.Body.UIManifestVersion = h.Container.UIManifestVersion()
 	}
 	return out, nil
+}
+
+func resolveSnapshotMode(ctx context.Context, principal coreauth.Principal) string {
+	if m := strings.TrimSpace(principal.Org.Mode); m != "" {
+		return coreauth.NormalizeMode(m)
+	}
+	if p, ok := coreauth.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Org.Mode) != "" {
+		return coreauth.NormalizeMode(p.Org.Mode)
+	}
+	return coreauth.DefaultOrgMode
+}
+
+func (h *BuiltinToggleHandler) handleExportSnapshot(ctx context.Context) (*ExportBuiltinSnapshotOutput, error) {
+	principal, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := h.requireController()
+	if err != nil {
+		return nil, err
+	}
+	items, err := ctrl.ListBuiltinModules(ctx)
+	if err != nil {
+		return nil, mapBuiltinToggleErr(err)
+	}
+	activePresetID := ""
+	if full, ok := ctrl.(*extruntime.BuiltinModuleController); ok && full != nil {
+		if presetID, pErr := full.ActivePreset(ctx); pErr == nil {
+			activePresetID = strings.TrimSpace(presetID)
+		}
+	}
+
+	entries := make([]BuiltinModuleSnapshotEntry, 0, len(items))
+	for _, item := range items {
+		entries = append(entries, BuiltinModuleSnapshotEntry{
+			Slug:       item.Slug,
+			Enabled:    item.Enabled,
+			CoreLocked: item.CoreLocked,
+			Category:   item.Category,
+			Source:     item.Source,
+		})
+	}
+	mode := resolveSnapshotMode(ctx, principal)
+
+	h.recordBuiltinSnapshotAudit(ctx, "extension.builtin.snapshot.exported", map[string]any{
+		"schema_version":   BuiltinSnapshotSchemaVersionV1,
+		"mode":             mode,
+		"active_preset_id": activePresetID,
+		"module_count":     len(entries),
+	})
+
+	out := &ExportBuiltinSnapshotOutput{}
+	out.Body.SchemaVersion = BuiltinSnapshotSchemaVersionV1
+	out.Body.ExportedAt = time.Now().UTC()
+	out.Body.Mode = mode
+	out.Body.ActivePresetID = activePresetID
+	out.Body.Modules = entries
+	return out, nil
+}
+
+func (h *BuiltinToggleHandler) handleRestoreSnapshot(ctx context.Context, in *RestoreBuiltinSnapshotInput) (*RestoreBuiltinSnapshotOutput, error) {
+	principal, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := h.requireController()
+	if err != nil {
+		return nil, err
+	}
+
+	schemaVer := strings.TrimSpace(in.Body.SchemaVersion)
+	if schemaVer != "" && schemaVer != BuiltinSnapshotSchemaVersionV1 {
+		return nil, httpx.NewCodedError(
+			http.StatusBadRequest,
+			"INVALID_SNAPSHOT_SCHEMA",
+			fmt.Sprintf("unsupported snapshot schema_version %q (expected %q)", schemaVer, BuiltinSnapshotSchemaVersionV1),
+		)
+	}
+
+	currentItems, err := ctrl.ListBuiltinModules(ctx)
+	if err != nil {
+		return nil, mapBuiltinToggleErr(err)
+	}
+	currentBySlug := make(map[string]extruntime.BuiltinModuleState, len(currentItems))
+	for _, item := range currentItems {
+		currentBySlug[strings.ToLower(strings.TrimSpace(item.Slug))] = item
+	}
+
+	fullCtrl, hasFullCtrl := ctrl.(*extruntime.BuiltinModuleController)
+	resolveCanonical := func(raw string) (string, bool) {
+		trimmed := strings.ToLower(strings.TrimSpace(raw))
+		if trimmed == "" {
+			return "", false
+		}
+		if hasFullCtrl && fullCtrl != nil {
+			return fullCtrl.ResolveSlug(trimmed)
+		}
+		if _, exists := currentBySlug[trimmed]; exists {
+			return trimmed, true
+		}
+		return "", false
+	}
+
+	skippedSet := make(map[string]struct{})
+	skippedUnknown := make([]string, 0)
+	desiredOrder := make([]string, 0, len(in.Body.Modules))
+	desiredEnabled := make(map[string]bool, len(in.Body.Modules))
+
+	for _, mod := range in.Body.Modules {
+		rawSlug := strings.TrimSpace(mod.Slug)
+		canonical, ok := resolveCanonical(rawSlug)
+		if !ok {
+			if rawSlug != "" {
+				normRaw := strings.ToLower(rawSlug)
+				if _, seen := skippedSet[normRaw]; !seen {
+					skippedSet[normRaw] = struct{}{}
+					skippedUnknown = append(skippedUnknown, rawSlug)
+				}
+			}
+			continue
+		}
+		cur, exists := currentBySlug[canonical]
+		if !exists {
+			if _, seen := skippedSet[canonical]; !seen {
+				skippedSet[canonical] = struct{}{}
+				skippedUnknown = append(skippedUnknown, rawSlug)
+			}
+			continue
+		}
+		if cur.CoreLocked && !mod.Enabled {
+			return nil, httpx.NewCodedError(
+				http.StatusConflict,
+				"MODULE_CORE_LOCKED",
+				fmt.Sprintf("core-locked module %q cannot be disabled by snapshot", canonical),
+			)
+		}
+		if _, already := desiredEnabled[canonical]; !already {
+			desiredOrder = append(desiredOrder, canonical)
+		}
+		desiredEnabled[canonical] = mod.Enabled
+	}
+
+	toEnable := make([]string, 0)
+	toDisable := make([]string, 0)
+	unchanged := make([]string, 0)
+	for _, slug := range desiredOrder {
+		cur := currentBySlug[slug]
+		target := desiredEnabled[slug]
+		switch {
+		case cur.CoreLocked:
+			unchanged = append(unchanged, slug)
+		case cur.Enabled == target:
+			unchanged = append(unchanged, slug)
+		case target:
+			toEnable = append(toEnable, slug)
+		default:
+			toDisable = append(toDisable, slug)
+		}
+	}
+	sort.Strings(toEnable)
+	sort.Strings(toDisable)
+	sort.Strings(unchanged)
+	sort.Strings(skippedUnknown)
+
+	dryRun := in.DryRunQuery || in.Body.DryRun
+	actor := httpx.CurrentActor(ctx)
+	mode := resolveSnapshotMode(ctx, principal)
+	targetPresetID := strings.TrimSpace(in.Body.ActivePresetID)
+
+	activePresetID := ""
+	if hasFullCtrl && fullCtrl != nil {
+		if curPreset, pErr := fullCtrl.ActivePreset(ctx); pErr == nil {
+			activePresetID = strings.TrimSpace(curPreset)
+		}
+	}
+
+	if !dryRun {
+		applyToggle := func(slug string, enabled bool) error {
+			if hasFullCtrl && fullCtrl != nil {
+				_, toggleErr := fullCtrl.SetBuiltinModuleEnabledWithSource(ctx, slug, enabled, actor.ID, "snapshot")
+				return toggleErr
+			}
+			_, toggleErr := ctrl.SetBuiltinModuleEnabled(ctx, slug, enabled, actor.ID)
+			return toggleErr
+		}
+		for _, slug := range toEnable {
+			if toggleErr := applyToggle(slug, true); toggleErr != nil {
+				return nil, mapBuiltinToggleErr(toggleErr)
+			}
+		}
+		for _, slug := range toDisable {
+			if toggleErr := applyToggle(slug, false); toggleErr != nil {
+				return nil, mapBuiltinToggleErr(toggleErr)
+			}
+		}
+		presetChanged := false
+		if targetPresetID != "" && targetPresetID != activePresetID && hasFullCtrl && fullCtrl != nil {
+			if pErr := fullCtrl.SetActivePreset(ctx, targetPresetID, actor.ID); pErr != nil {
+				return nil, mapBuiltinToggleErr(pErr)
+			}
+			activePresetID = targetPresetID
+			presetChanged = true
+		}
+		if h.Container != nil && (len(toEnable) > 0 || len(toDisable) > 0 || presetChanged) {
+			h.Container.NotifyUIManifestChanged(ctx, "builtin-snapshot", true, "snapshot_restored")
+		}
+	} else if targetPresetID != "" {
+		activePresetID = targetPresetID
+	}
+
+	var manifestVer uint64
+	if h.Container != nil {
+		manifestVer = h.Container.UIManifestVersion()
+	}
+
+	auditAction := "extension.builtin.snapshot.restored"
+	if dryRun {
+		auditAction = "extension.builtin.snapshot.dry_run"
+	}
+	h.recordBuiltinSnapshotAudit(ctx, auditAction, map[string]any{
+		"schema_version":      BuiltinSnapshotSchemaVersionV1,
+		"dry_run":             dryRun,
+		"mode":                mode,
+		"active_preset_id":    activePresetID,
+		"enabled":             toEnable,
+		"disabled":            toDisable,
+		"unchanged":           unchanged,
+		"skipped_unknown":     skippedUnknown,
+		"ui_manifest_version": manifestVer,
+	})
+
+	out := &RestoreBuiltinSnapshotOutput{}
+	out.Body.SchemaVersion = BuiltinSnapshotSchemaVersionV1
+	out.Body.DryRun = dryRun
+	out.Body.Mode = mode
+	out.Body.ActivePresetID = activePresetID
+	out.Body.Enabled = toEnable
+	out.Body.Disabled = toDisable
+	out.Body.Unchanged = unchanged
+	out.Body.SkippedUnknown = skippedUnknown
+	out.Body.UIManifestVersion = manifestVer
+	return out, nil
+}
+
+func (h *BuiltinToggleHandler) recordBuiltinSnapshotAudit(ctx context.Context, action string, detail map[string]any) {
+	if h == nil || h.Audit == nil {
+		return
+	}
+	actor := httpx.CurrentActor(ctx)
+	h.Audit.Record(ctx, coreops.AuditWriteInput{
+		OrgID:      httpx.CurrentOrgID(ctx),
+		ActorType:  actor.Type,
+		ActorID:    actor.ID,
+		Action:     action,
+		TargetType: "builtin_snapshot",
+		TargetID:   "instance",
+		Detail:     detail,
+		IPAddr:     httpx.MetaFromContext(ctx).ClientIP,
+	})
 }
 
 func (h *BuiltinToggleHandler) requireController() (extruntime.BuiltinModuleToggleController, error) {

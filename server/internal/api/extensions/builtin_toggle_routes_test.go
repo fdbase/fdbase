@@ -203,3 +203,183 @@ func TestBuiltinToggleRoutes_SSEUIManifestChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltinToggleRoutes_SnapshotExportDryRunRestoreRBACAndSSE(t *testing.T) {
+	authSvc := &coreauth.Service{}
+	r, c, ctrl := newBuiltinToggleTestRouter(t, authSvc)
+
+	if err := ctrl.SetActivePreset(context.Background(), "enterprise-ontology-fde", "owner-1"); err != nil {
+		t.Fatalf("SetActivePreset: %v", err)
+	}
+
+	withRoleMode := func(req *http.Request, role, mode string) *http.Request {
+		p := coreauth.Principal{
+			User: coreauth.User{ID: "user-" + role, Role: role, Status: coreauth.StatusActive},
+			Org:  coreauth.Organization{ID: "org-1", Mode: mode},
+		}
+		return req.WithContext(coreauth.WithPrincipal(req.Context(), p))
+	}
+
+	// 1. RBAC: Member cannot export or restore built-in snapshot (403 Forbidden).
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, withRoleMode(httptest.NewRequest(http.MethodGet, "/api/v1/extensions/builtin/snapshot", nil), coreauth.RoleMember, coreauth.ModeEnterprise))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("member GET /builtin/snapshot = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/builtin/snapshot", strings.NewReader(`{"modules":[]}`))
+	postReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, withRoleMode(postReq, coreauth.RoleMember, coreauth.ModeEnterprise))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("member POST /builtin/snapshot = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Owner exports snapshot -> 200 with schema_version, mode, active_preset_id, modules.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, withRoleMode(httptest.NewRequest(http.MethodGet, "/api/v1/extensions/builtin/snapshot", nil), coreauth.RoleOwner, coreauth.ModeEnterprise))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner GET /builtin/snapshot = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var exported struct {
+		SchemaVersion  string                       `json:"schema_version"`
+		ExportedAt     time.Time                    `json:"exported_at"`
+		Mode           string                       `json:"mode"`
+		ActivePresetID string                       `json:"active_preset_id"`
+		Modules        []BuiltinModuleSnapshotEntry `json:"modules"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &exported); err != nil {
+		t.Fatalf("unmarshal snapshot export: %v", err)
+	}
+	if exported.SchemaVersion != BuiltinSnapshotSchemaVersionV1 {
+		t.Fatalf("schema_version = %q, want %q", exported.SchemaVersion, BuiltinSnapshotSchemaVersionV1)
+	}
+	if exported.Mode != coreauth.ModeEnterprise {
+		t.Fatalf("mode = %q, want %q", exported.Mode, coreauth.ModeEnterprise)
+	}
+	if exported.ActivePresetID != "enterprise-ontology-fde" {
+		t.Fatalf("active_preset_id = %q, want enterprise-ontology-fde", exported.ActivePresetID)
+	}
+	if len(exported.Modules) == 0 {
+		t.Fatalf("expected non-empty modules list in snapshot")
+	}
+
+	// 3. Invalid schema_version -> 400 INVALID_SNAPSHOT_SCHEMA.
+	rec = httptest.NewRecorder()
+	badSchemaReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/builtin/snapshot", strings.NewReader(`{"schema_version":"bad/v99","modules":[]}`))
+	badSchemaReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, withRoleMode(badSchemaReq, coreauth.RoleOwner, coreauth.ModeEnterprise))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_SNAPSHOT_SCHEMA") {
+		t.Fatalf("invalid schema = %d body=%s, want 400 INVALID_SNAPSHOT_SCHEMA", rec.Code, rec.Body.String())
+	}
+
+	// 4. Attempting to disable core_locked module in snapshot -> 409 MODULE_CORE_LOCKED with zero side effects.
+	rec = httptest.NewRecorder()
+	coreLockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/builtin/snapshot", strings.NewReader(`{
+		"schema_version": "fdbase.builtin-snapshot/v1",
+		"modules": [
+			{"slug": "auth", "enabled": false},
+			{"slug": "workflows", "enabled": false}
+		]
+	}`))
+	coreLockedReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, withRoleMode(coreLockedReq, coreauth.RoleAdmin, coreauth.ModeEnterprise))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "MODULE_CORE_LOCKED") {
+		t.Fatalf("core_locked snapshot = %d body=%s, want 409 MODULE_CORE_LOCKED", rec.Code, rec.Body.String())
+	}
+	if !c.IsActive("workflows") {
+		t.Fatalf("workflows must remain active when snapshot rejected for core_locked violation")
+	}
+
+	// 5. Dry-run computes exact diff, skips unknown/retired slugs, and performs zero mutations.
+	verBefore := c.UIManifestVersion()
+	restorePayload := `{
+		"schema_version": "fdbase.builtin-snapshot/v1",
+		"active_preset_id": "personal-workspace",
+		"dry_run": true,
+		"modules": [
+			{"slug": "auth", "enabled": true},
+			{"slug": "workflows", "enabled": false},
+			{"slug": "calendar", "enabled": true},
+			{"slug": "retired-legacy-samples", "enabled": true}
+		]
+	}`
+	rec = httptest.NewRecorder()
+	dryReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/builtin/snapshot", strings.NewReader(restorePayload))
+	dryReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, withRoleMode(dryReq, coreauth.RoleOwner, coreauth.ModeOPC))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dry_run restore = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var dryResp struct {
+		DryRun            bool     `json:"dry_run"`
+		Enabled           []string `json:"enabled"`
+		Disabled          []string `json:"disabled"`
+		Unchanged         []string `json:"unchanged"`
+		SkippedUnknown    []string `json:"skipped_unknown"`
+		UIManifestVersion uint64   `json:"ui_manifest_version"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("unmarshal dry_run response: %v", err)
+	}
+	if !dryResp.DryRun {
+		t.Fatalf("expected dry_run=true")
+	}
+	if strings.Join(dryResp.Enabled, ",") != "mod-calendar" ||
+		strings.Join(dryResp.Disabled, ",") != "workflows" ||
+		strings.Join(dryResp.SkippedUnknown, ",") != "retired-legacy-samples" {
+		t.Fatalf("unexpected dry_run diff: %+v", dryResp)
+	}
+	if !c.IsActive("workflows") || c.IsActive("mod-calendar") || c.UIManifestVersion() != verBefore {
+		t.Fatalf("dry_run must not mutate runtime state or ui_manifest_version")
+	}
+
+	// 6. Live restore applies batch changes, skips unknown slugs, bumps ui-manifest & broadcasts SSE.
+	ch, cancel := c.SubscribeUIManifestChanges()
+	defer cancel()
+
+	livePayload := strings.Replace(restorePayload, `"dry_run": true`, `"dry_run": false`, 1)
+	rec = httptest.NewRecorder()
+	liveReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/builtin/snapshot", strings.NewReader(livePayload))
+	liveReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, withRoleMode(liveReq, coreauth.RoleOwner, coreauth.ModeOPC))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("live restore = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var liveResp struct {
+		DryRun            bool     `json:"dry_run"`
+		ActivePresetID    string   `json:"active_preset_id"`
+		Enabled           []string `json:"enabled"`
+		Disabled          []string `json:"disabled"`
+		SkippedUnknown    []string `json:"skipped_unknown"`
+		UIManifestVersion uint64   `json:"ui_manifest_version"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &liveResp); err != nil {
+		t.Fatalf("unmarshal live restore response: %v", err)
+	}
+	if liveResp.DryRun || liveResp.ActivePresetID != "personal-workspace" {
+		t.Fatalf("unexpected live restore metadata: %+v", liveResp)
+	}
+	if c.IsActive("workflows") || !c.IsActive("mod-calendar") {
+		t.Fatalf("expected workflows inactive and mod-calendar active after live restore")
+	}
+	if liveResp.UIManifestVersion <= verBefore {
+		t.Fatalf("expected ui_manifest_version > %d, got %d", verBefore, liveResp.UIManifestVersion)
+	}
+	if gotPreset, err := ctrl.ActivePreset(context.Background()); err != nil || gotPreset != "personal-workspace" {
+		t.Fatalf("expected persisted active_preset_id=personal-workspace, got %q err=%v", gotPreset, err)
+	}
+
+	sawSnapshotBroadcast := false
+	deadline := time.After(2 * time.Second)
+	for !sawSnapshotBroadcast {
+		select {
+		case ev := <-ch:
+			if ev.Reason == "snapshot_restored" {
+				sawSnapshotBroadcast = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for snapshot_restored ui_manifest_changed event")
+		}
+	}
+}

@@ -34,6 +34,7 @@ import {
   resolveActiveRemoteSlot,
   shellPluginRegistry,
 } from "@/shell/plugin-registry";
+import { resolveMobileBottomTabDescriptors } from "@/shell/slot-helpers";
 import { ShellResourceDrawerHost } from "@/shell/ResourceDrawerHost";
 import { ShellHeader } from "@/shell/ShellHeader";
 import { ShellSidebar } from "@/shell/ShellSidebar";
@@ -188,75 +189,51 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
   const opsSlots = useVisibleShellSlots("nav.operations");
   const visibleRouteSlots = useVisibleShellSlots("view.route");
 
-  const mobileBottomTabItems = useMemo<ReadonlyArray<ToneBottomTabItem>>(() => {
-    const items: ToneBottomTabItem[] = [];
-    const seen = new Set<string>();
-    const allSlots = [...workspaceSlots, ...opsSlots];
-    const findSlot = (navKey: string) => allSlots.find((s) => s.navKey === navKey);
-    const pushSlotTab = (navKey: string, badge?: number) => {
-      if (seen.has(navKey) || items.length >= 5) return;
-      const slot = findSlot(navKey);
-      if (!slot) return;
+  const { mobileBottomTabItems, hasMergedVaultTab } = useMemo<{
+    mobileBottomTabItems: ReadonlyArray<ToneBottomTabItem>;
+    hasMergedVaultTab: boolean;
+  }>(() => {
+    const resolved = resolveMobileBottomTabDescriptors({
+      workspaceSlots,
+      opsSlots,
+      badgeContext,
+      maxTabs: 5,
+    });
+    const items: ToneBottomTabItem[] = resolved.tabs.map((tab) => {
+      if (tab.kind === "vault") {
+        const VaultIcon = tab.slot?.iconComponent ?? FolderKanban;
+        return {
+          id: "vault",
+          label: t("nav.mobile.vaultAndTables"),
+          icon: (
+            <VaultIcon className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          ),
+        };
+      }
+      if (tab.kind === "capture") {
+        return {
+          id: "capture",
+          label: t("nav.mobile.capture"),
+          icon: <Camera className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+        };
+      }
+      const slot = tab.slot!;
       const Icon = slot.iconComponent ?? Blocks;
       const label = slot.mobileLabelKey
         ? t(slot.mobileLabelKey)
         : resolveSlotLabel(slot, locale, t);
-      seen.add(navKey);
-      items.push({
-        id: navKey,
+      return {
+        id: tab.id,
         label,
         icon: <Icon className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-        ...(badge !== undefined ? { badge } : {}),
-      });
+        ...(tab.badge !== undefined ? { badge: tab.badge } : {}),
+      };
+    });
+    return {
+      mobileBottomTabItems: items,
+      hasMergedVaultTab: resolved.hasMergedVaultTab,
     };
-
-    if (shellCapabilities.isNavEnabled("hub")) {
-      pushSlotTab("hub");
-    }
-    if (shellCapabilities.isNavEnabled("ontology")) {
-      pushSlotTab("ontology");
-    }
-    if (shellCapabilities.isNavEnabled("calendar")) {
-      pushSlotTab("calendar");
-    }
-    if (shellCapabilities.isNavEnabled("approvals")) {
-      pushSlotTab(
-        "approvals",
-        badgeContext.pendingApprovalsCount > 0 ? badgeContext.pendingApprovalsCount : undefined,
-      );
-    }
-    if (
-      items.length < 5 &&
-      (shellCapabilities.isNavEnabled("spaces") || shellCapabilities.isNavEnabled("tables"))
-    ) {
-      const vaultSlot = findSlot("spaces") ?? findSlot("tables");
-      const VaultIcon = vaultSlot?.iconComponent ?? FolderKanban;
-      seen.add("vault");
-      items.push({
-        id: "vault",
-        label: t("nav.mobile.vaultAndTables"),
-        icon: <VaultIcon className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      });
-    }
-    if (
-      items.length < 5 &&
-      (shellCapabilities.isNavEnabled("hub") || shellCapabilities.isNavEnabled("meetings"))
-    ) {
-      seen.add("capture");
-      items.push({
-        id: "capture",
-        label: t("nav.mobile.capture"),
-        icon: <Camera className="h-5 w-5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      });
-    }
-    if (shellCapabilities.isNavEnabled("dashboard")) {
-      pushSlotTab("dashboard");
-    }
-    if (!shellCapabilities.isNavEnabled("hub") && shellCapabilities.isNavEnabled("settings")) {
-      pushSlotTab("settings");
-    }
-    return items;
-  }, [badgeContext.pendingApprovalsCount, locale, opsSlots, shellCapabilities, t, workspaceSlots]);
+  }, [badgeContext, locale, opsSlots, t, workspaceSlots]);
 
   const mobileVaultTableOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"spaces" | "tables">>>(
     () =>
@@ -769,7 +746,7 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
           activeId={
             mobileCaptureOpen
               ? "capture"
-              : effectiveNav === "spaces" || effectiveNav === "tables"
+              : hasMergedVaultTab && (effectiveNav === "spaces" || effectiveNav === "tables")
                 ? "vault"
                 : effectiveNav
           }

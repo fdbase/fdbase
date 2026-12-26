@@ -5,11 +5,33 @@ export type ToneBlockDatasetResolver = (
   source: string,
 ) => ReadonlyArray<Record<string, unknown>> | undefined;
 
+export interface ToneBlockPageFieldFilter {
+  readonly value: string;
+  readonly exact?: boolean;
+}
+
+export interface ToneBlockPageFilterState {
+  readonly query: string;
+  readonly fieldValues: Readonly<Record<string, ToneBlockPageFieldFilter>>;
+}
+
+export const EMPTY_PAGE_FILTER: ToneBlockPageFilterState = Object.freeze({
+  query: "",
+  fieldValues: Object.freeze({}),
+});
+
 export interface ToneBlockRuntime {
   locale: string;
   isZh: boolean;
+  spaceSlug?: string;
   datasets?: Record<string, ReadonlyArray<Record<string, unknown>>>;
   resolveDataset?: ToneBlockDatasetResolver;
+  pageFilter?: ToneBlockPageFilterState;
+  onSetPageFilterQuery?: (query: string) => void;
+  onSetPageFieldFilter?: (fieldKey: string, value: string, exact?: boolean) => void;
+  onClearPageFilters?: () => void;
+  onNavigateUri?: (uri: string) => void;
+  onOpenResourceDrawer?: (uri: string, title?: string) => void;
   onSubmitForm?: (
     formId: string,
     values: Record<string, unknown>,
@@ -132,6 +154,78 @@ export function resolveNodeDatasetSource(node: ToneIRNode): string {
     readSourceKey(node.chart) ||
     readSourceKey(rec)
   );
+}
+
+export function hasActivePageFilter(filter?: ToneBlockPageFilterState): boolean {
+  if (!filter) return false;
+  if (filter.query.trim().length > 0) return true;
+  for (const entry of Object.values(filter.fieldValues)) {
+    if (entry && entry.value.trim().length > 0) return true;
+  }
+  return false;
+}
+
+export function matchesRecordPageFilter(
+  record: Record<string, unknown>,
+  filter?: ToneBlockPageFilterState,
+): boolean {
+  if (!filter) return true;
+  const q = filter.query.trim().toLowerCase();
+  if (q) {
+    const matchedQuery = Object.values(record).some((val) => asText(val).toLowerCase().includes(q));
+    if (!matchedQuery) return false;
+  }
+  for (const [fieldKey, cond] of Object.entries(filter.fieldValues)) {
+    if (!cond) continue;
+    const target = cond.value.trim().toLowerCase();
+    if (!target) continue;
+    const rawVal = asText(record[fieldKey]).trim().toLowerCase();
+    if (cond.exact ? rawVal !== target : !rawVal.includes(target)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function filterRecordsByPageFilter(
+  records: ReadonlyArray<Record<string, unknown>>,
+  filter?: ToneBlockPageFilterState,
+): ReadonlyArray<Record<string, unknown>> {
+  if (!hasActivePageFilter(filter) || records.length === 0) return records;
+  return records.filter((rec) => matchesRecordPageFilter(rec, filter));
+}
+
+export function filterDataGridRows(
+  rows: ReadonlyArray<ReadonlyArray<unknown>>,
+  columns: ReadonlyArray<{ readonly key: string; readonly label: string }>,
+  localFilterText: string,
+  pageFilter?: ToneBlockPageFilterState,
+): ReadonlyArray<ReadonlyArray<unknown>> {
+  const q = localFilterText.trim().toLowerCase();
+  const pageQ = pageFilter?.query.trim().toLowerCase() ?? "";
+  const activeFieldEntries = pageFilter
+    ? Object.entries(pageFilter.fieldValues).filter(([, cond]) => cond.value.trim().length > 0)
+    : [];
+  if (!q && !pageQ && activeFieldEntries.length === 0) return rows;
+  return rows.filter((row) => {
+    if (q && !row.some((cell) => asText(cell).toLowerCase().includes(q))) return false;
+    if (pageQ && !row.some((cell) => asText(cell).toLowerCase().includes(pageQ))) return false;
+    for (const [fieldKey, cond] of activeFieldEntries) {
+      const target = cond.value.trim().toLowerCase();
+      const colIdx = columns.findIndex((col) => col.key === fieldKey || col.label === fieldKey);
+      if (colIdx >= 0) {
+        const cellText = asText(row[colIdx]).trim().toLowerCase();
+        if (cond.exact ? cellText !== target : !cellText.includes(target)) return false;
+      } else {
+        const matchedAny = row.some((cell) => {
+          const cellText = asText(cell).trim().toLowerCase();
+          return cond.exact ? cellText === target : cellText.includes(target);
+        });
+        if (!matchedAny) return false;
+      }
+    }
+    return true;
+  });
 }
 
 export function resolveNodeDataset(

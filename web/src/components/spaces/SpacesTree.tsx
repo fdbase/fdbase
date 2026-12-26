@@ -21,9 +21,10 @@ import {
 } from "@/components/visuals/WorkspaceIllustrations";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
+import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
-import type { SpaceFileBadgePayload } from "@/shell/slot-helpers";
+import type { SpaceFileActionPayload, SpaceFileBadgePayload } from "@/shell/slot-helpers";
 import type { GitRepository } from "@/types";
 import { type FlattenedTreeRow, type TreeSortBy, flattenVisibleTree } from "./kb-tree-utils";
 import {
@@ -94,6 +95,7 @@ export interface SpacesTreeProps {
   onExpandGitSection?: () => void;
   onToggleGitFolder: (repo: GitRepository, dirPath: string) => void;
   onOpenGitBlob: (repo: GitRepository, filePath: string) => void;
+  onNavigateUri?: FdbNavigateHandler;
 }
 
 export function SpacesTree({
@@ -139,12 +141,14 @@ export function SpacesTree({
   onExpandGitSection,
   onToggleGitFolder,
   onOpenGitBlob,
+  onNavigateUri,
 }: SpacesTreeProps) {
   const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
   const topicHomeLabel = t("kbLiving.topicHome");
   const { refineryEnabled, isExtensionEnabled } = useShellCapabilities();
   const fileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
+  const fileActionSlots = useVisibleShellSlots<SpaceFileActionPayload>("space.fileAction");
   const gitEnabled = isExtensionEnabled("mod-git-kb", ["ext-git-kb", "ext-git", "git-kb", "gitkb"]);
   const connectorsEnabled = isExtensionEnabled("kb-connectors", [
     "ext-kb-connectors",
@@ -682,6 +686,8 @@ export function SpacesTree({
                         key={row.rowKey}
                         spaceSlug={spaceSlug}
                         fileBadgeSlots={fileBadgeSlots}
+                        fileActionSlots={fileActionSlots}
+                        onNavigateUri={onNavigateUri}
                         row={row}
                         globalIdx={globalIdx}
                         rowHeight={ROW_HEIGHT}

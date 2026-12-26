@@ -11,6 +11,9 @@ import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { toneCn } from "@/lib/tone-cn";
 import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
+import { HubContextProviderHost } from "@/shell/HubSlotHosts";
+import type { ShellSlotEntry } from "@/shell/plugin-registry";
+import type { ResolvedHubContextProvider } from "@/shell/slot-helpers";
 import { Layers, Pin, Scissors, Trash2 } from "lucide-react";
 import * as React from "react";
 
@@ -42,6 +45,12 @@ export interface ToneContextTrayProps {
   onCompact?: () => void;
   onPrune?: () => void;
   compacting?: boolean;
+  /** When true, also lists built-in `hub.contextProvider` entries alongside external plugins. */
+  showAllContextProviders?: boolean;
+  /** Callback when a user toggles a `hub.contextProvider` source pill. */
+  onToggleContextProvider?: (provider: ResolvedHubContextProvider, selected: boolean) => void;
+  /** Optional explicit `hub.contextProvider` slots override for isolated testing. */
+  contextProviderSlots?: ReadonlyArray<ShellSlotEntry>;
   locale?: ToneLocale;
   className?: string;
 }
@@ -62,6 +71,9 @@ export function ToneContextTray({
   onCompact,
   onPrune,
   compacting = false,
+  showAllContextProviders = false,
+  onToggleContextProvider,
+  contextProviderSlots,
   locale: localeProp,
   className = "",
 }: ToneContextTrayProps) {
@@ -342,6 +354,14 @@ export function ToneContextTray({
           })
         )}
       </div>
+
+      {/* Plugin Context Provider Sources (`hub.contextProvider`) */}
+      <HubContextProviderHost
+        locale={activeLocale}
+        includeBuiltin={showAllContextProviders}
+        onToggleProvider={onToggleContextProvider}
+        slots={contextProviderSlots}
+      />
 
       {/* Footer Actions: Compact & Prune */}
       {(onCompact || onPrune) && (
