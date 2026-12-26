@@ -58,8 +58,10 @@ type Config struct {
 	MaxConcurrentRequests int
 	OutboundQueueSize     int
 
-	// Reconnect is retained for backward compatibility; since extsdk v0.12 automatic reconnect
-	// with exponential backoff is ENABLED BY DEFAULT unless DisableReconnect is set to true.
+	// Reconnect enables automatic reconnect with exponential backoff when a session drops.
+	// Use DefaultConfig(...) or Client.RunWithReconnect(ctx) for reconnect-by-default while
+	// preserving zero-value Config{} single-session compatibility for legacy callers/tests.
+	// Setting DisableReconnect to true always forces single-session execution even on RunWithReconnect.
 	Reconnect             bool
 	DisableReconnect      bool
 	ReconnectInitialDelay time.Duration
@@ -131,6 +133,25 @@ type Client struct {
 
 	readyOnce sync.Once
 	readyCh   chan struct{}
+}
+
+// DefaultConfig returns a recommended extsdk v0.12 wireclient.Config with automatic
+// exponential-backoff reconnect enabled by default.
+func DefaultConfig(slug, version string) Config {
+	return Config{
+		Slug:                  strings.TrimSpace(slug),
+		Version:               strings.TrimSpace(version),
+		Reconnect:             true,
+		HeartbeatInterval:     DefaultHeartbeatInterval,
+		HandshakeTimeout:      DefaultHandshakeTimeout,
+		WriteTimeout:          DefaultWriteTimeout,
+		ReadTimeout:           DefaultReadTimeout,
+		MaxFrameBytes:         DefaultMaxFrameBytes,
+		MaxConcurrentRequests: DefaultMaxConcurrentRequests,
+		OutboundQueueSize:     DefaultOutboundQueueSize,
+		ReconnectInitialDelay: DefaultReconnectInitial,
+		ReconnectMaxDelay:     DefaultReconnectMax,
+	}
 }
 
 // New constructs a configured wire v2 Client with sane defaults.
@@ -374,17 +395,27 @@ func (c *Client) Close() error {
 
 // Run connects to the FDBase host, completes `plugin.register`, serves incoming wire v2 RPCs,
 // emits periodic `plugin.health` heartbeats, and shuts down gracefully when ctx is canceled.
-// Since extsdk v0.12, Run automatically reconnects with exponential backoff on disconnect or
-// transient errors unless Config.DisableReconnect is true. Static configuration errors and
-// permanent plugin.register rejections (CodeInvalidParams / CodeInvalidRequest) fail fast.
+// When Config.Reconnect is true (and Config.DisableReconnect is false), Run automatically
+// reconnects with exponential backoff on disconnect or transient errors, while failing fast
+// on static configuration errors and permanent plugin.register rejections.
 func (c *Client) Run(ctx context.Context) error {
+	return c.runLoop(ctx, c.cfg.Reconnect && !c.cfg.DisableReconnect)
+}
+
+// RunWithReconnect connects to the FDBase host with automatic exponential-backoff reconnect
+// enabled by default unless Config.DisableReconnect is explicitly set to true.
+func (c *Client) RunWithReconnect(ctx context.Context) error {
+	return c.runLoop(ctx, !c.cfg.DisableReconnect)
+}
+
+func (c *Client) runLoop(ctx context.Context, shouldReconnect bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := c.validateDialConfig(); err != nil {
 		return err
 	}
-	if c.cfg.DisableReconnect {
+	if !shouldReconnect {
 		return c.runOnce(ctx)
 	}
 

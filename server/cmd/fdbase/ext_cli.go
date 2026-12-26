@@ -284,7 +284,7 @@ func main() {
 		Endpoint:   os.Getenv("FDBASE_WIRE_ENDPOINT"),
 		Token:      os.Getenv("FDBASE_PLUGIN_TOKEN"),
 	})
-	if err := client.Run(ctx); err != nil {
+	if err := client.RunWithReconnect(ctx); err != nil {
 		log.Fatalf("%s exited: %%v", err)
 	}
 }

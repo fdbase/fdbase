@@ -118,7 +118,7 @@ func main() {
 	BindWireClient(client, host)
 
 	log.Printf("fdbase-wasm-worker: starting slug=%s mem_cap=%dMiB egress=%v", slug, host.maxMemMiB, egressDomains)
-	if err := client.Run(ctx); err != nil {
+	if err := client.RunWithReconnect(ctx); err != nil {
 		log.Fatalf("fdbase-wasm-worker: wire client exited: %v", err)
 	}
 }

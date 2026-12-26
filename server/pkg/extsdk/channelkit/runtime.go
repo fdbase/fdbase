@@ -107,6 +107,9 @@ func NewRuntime(cfg Config, adapter Adapter) (*Runtime, error) {
 		AllowDomains: cfg.EgressDomains,
 	}, cfg.HTTPTimeout)
 
+	if !cfg.Wire.DisableReconnect {
+		cfg.Wire.Reconnect = true
+	}
 	client := wireclient.New(cfg.Wire)
 	rt := &Runtime{
 		client:     client,

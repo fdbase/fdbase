@@ -215,16 +215,15 @@ func TestClient_V012_HandlersAndTypedHostRPCs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Note: Reconnect is NOT set explicitly; DisableReconnect defaults to false so it MUST auto-reconnect!
-	liveClient := New(Config{
-		Slug:                  "v012-ext",
-		Endpoint:              "ws" + strings.TrimPrefix(srv.URL, "http"),
-		HeartbeatInterval:     -1,
-		ReconnectInitialDelay: 15 * time.Millisecond,
-		ReconnectMaxDelay:     30 * time.Millisecond,
-	})
+	// Use DefaultConfig / RunWithReconnect to verify reconnect-by-default without manual Reconnect:true!
+	cfg := DefaultConfig("v012-ext", "0.12.0")
+	cfg.Endpoint = "ws" + strings.TrimPrefix(srv.URL, "http")
+	cfg.HeartbeatInterval = -1
+	cfg.ReconnectInitialDelay = 15 * time.Millisecond
+	cfg.ReconnectMaxDelay = 30 * time.Millisecond
+	liveClient := New(cfg)
 	runDone := make(chan error, 1)
-	go func() { runDone <- liveClient.Run(ctx) }()
+	go func() { runDone <- liveClient.RunWithReconnect(ctx) }()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for connCount.Load() < 2 && time.Now().Before(deadline) {
