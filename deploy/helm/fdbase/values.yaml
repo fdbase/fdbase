@@ -28,11 +28,18 @@ database:
   pooledUrlKey: FDBASE_DATABASE_URL
   directUrlKey: FDBASE_DATABASE_DIRECT_URL
 
-# Master encryption key (leave empty to auto-generate /data/.master.key with 0600)
+# Master encryption key (leave empty on single-node to auto-generate /data/.master.key with 0600).
+# In HA / multi-replica mode (ha.enabled=true, replicaCount > 1, or autoscaling.enabled=true):
+# - Strongly recommend providing existingSecret; when empty and gitopsMode=false (with persistence.enabled=true),
+#   the chart provisions a shared <fullname>-master-key Secret (helm.sh/resource-policy: keep) across all replicas.
+# - Fails closed at Helm render time when multi-replica has empty existingSecret with persistence.enabled=false,
+#   gitopsMode=true, or requireExistingSecret=true (prevents per-Pod ephemeral .master.key split-brain).
 masterKey:
   existingSecret: ""
   key: FDBASE_MASTER_KEY
   prevKey: FDBASE_MASTER_KEY_PREV
+  gitopsMode: false
+  requireExistingSecret: false
 
 # Optional external stateless document refinery Secret (Kreuzberg MIT / Docling Serve)
 refinery:
@@ -177,19 +184,89 @@ securityContext:
       - ALL
 
 # Dedicated UID 10002 agent process supervisor sidecar (zero control-plane secrets)
-# Uses a Pod-local emptyDir socket path so HA replicas sharing an RWX PVC never collide.
+# Uses a Pod-local emptyDir socket path so HA replicas sharing an RWX PVC never collide,
+# and mounts ONLY scoped agent subPaths (never root /data containing .master.key or backups).
 agentSupervisor:
   enabled: true
   socketPath: "/run/fdbase-agent/supervisor/agent-supervisor.sock"
+  # Optional kernel UID-owner netfilter initContainer blocking UID 10002 from direct PG (5432/6432),
+  # RustFS (9000), and IMDS inside the Pod network namespace (requires NET_ADMIN on clusters that allow it).
+  enforceUidNetfilter: false
   resources: {}
   securityContext:
     runAsNonRoot: true
     runAsUser: 10002
     runAsGroup: 10002
+    readOnlyRootFilesystem: true
     allowPrivilegeEscalation: false
     capabilities:
       drop:
         - ALL
+
+# Optional Official Workspace Suite Tier 3 Sidecars (standalone Deployments/Services, NEVER co-located
+# inside the main fdbase Pod so HPA scaling of fdbase never multiplies sidecar PostgreSQL connection pools).
+# Versions are locked in deploy/workspace-suite.lock.json and verified by scripts/sync-deploy-manifests.sh.
+workspaceSuite:
+  enabled: false
+  version: "0.9.0"
+  imageRegistry: "ghcr.io/fdbase"
+  imagePullPolicy: IfNotPresent
+  wireTransport: "reverse_ws"
+  # Defaults to http://<fullname>:<service.port> and ws://<fullname>:<service.port>/api/v1/ext/wire/ws when empty
+  gatewayUrl: ""
+  wireEndpoint: ""
+  # Existing Secret holding FDBASE_SIDECAR_BOOTSTRAP_SECRET (shared with fdbase for zero-manual-token bootstrap)
+  # and/or optional per-slug WORKSPACE_<SLUG>_PLUGIN_TOKEN + WORKSPACE_<SLUG>_APP_SCHEMA_DSN keys.
+  existingSecret: ""
+  bootstrapSecretKey: "FDBASE_SIDECAR_BOOTSTRAP_SECRET"
+  gitopsMode: false
+  bootstrapSecret: ""
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  apps:
+    calendar:
+      enabled: true
+      slug: "workspace-calendar"
+      repository: "workspace-calendar"
+      healthPort: 18101
+      pluginTokenKey: "WORKSPACE_CALENDAR_PLUGIN_TOKEN"
+      appSchemaDsnKey: "WORKSPACE_CALENDAR_APP_SCHEMA_DSN"
+    meetings:
+      enabled: true
+      slug: "workspace-meetings"
+      repository: "workspace-meetings"
+      healthPort: 18102
+      pluginTokenKey: "WORKSPACE_MEETINGS_PLUGIN_TOKEN"
+      appSchemaDsnKey: "WORKSPACE_MEETINGS_APP_SCHEMA_DSN"
+    projects:
+      enabled: true
+      slug: "workspace-projects"
+      repository: "workspace-projects"
+      healthPort: 18103
+      pluginTokenKey: "WORKSPACE_PROJECTS_PLUGIN_TOKEN"
+      appSchemaDsnKey: "WORKSPACE_PROJECTS_APP_SCHEMA_DSN"
+    hubChat:
+      enabled: true
+      slug: "workspace-hub-chat"
+      repository: "workspace-hub-chat"
+      healthPort: 18104
+      pluginTokenKey: "WORKSPACE_HUB_CHAT_PLUGIN_TOKEN"
+      appSchemaDsnKey: "WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN"
 
 # Optional Dify .difypkg plugin runtime sidecar (Apache-2.0, UID 10002, zero DB/Redis)
 extDify:
@@ -366,13 +443,20 @@ upgradeHook:
       cpu: "1"
       memory: 1Gi
 
-# Kubernetes NetworkPolicy: blocks egress to cloud Instance Metadata Services (IMDS)
-# while permitting cluster DNS, in-cluster PG17/RustFS/peer traffic, and external HTTPS.
+# Kubernetes NetworkPolicy: blocks egress to cloud Instance Metadata Services (IMDS),
+# restricts RustFS :9000 ingress exclusively to control-plane Pods, and confines workspaceSuite
+# sidecar egress strictly to DNS, FDBase control plane, and PostgreSQL (5432/6432).
 networkPolicy:
   enabled: true
   blockedEgressCidrs:
     - 169.254.169.254/32
     - fd00:ec2::254/128
+  databasePorts:
+    - 5432
+    - 6432
+  refineryPorts:
+    - 8000
+    - 5001
   extraEgress: []
 
 nodeSelector: {}

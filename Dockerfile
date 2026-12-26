@@ -13,8 +13,9 @@
 #   - Control plane runs as non-root `fdbased` (UID/GID 10001).
 #   - Agent subprocesses drop privileges to `fdbase-agent` (UID/GID 10002).
 #   - Directory hierarchy is initialized via `fdbased --init-dirs` (single source of truth).
-#   - Official 7-channel Tier C sidecar (`ghcr.io/fdbase/channel-plugin`) is delivered
-#     independently from https://github.com/fdbase/plugins (enable via `docker compose --profile channels`).
+#   - Official Workspace Suite sidecars (`ghcr.io/fdbase/workspace-*`) are locked in
+#     `deploy/workspace-suite.lock.json` (`docker compose --profile workspace`), and per-channel
+#     IM plugins (`channel-*`) are delivered independently from https://github.com/fdbase/plugins.
 # ==============================================================================
 
 # 1. Shared React 19 Web OS source & dependency staging layer (BuildKit skips unreachable slim/full stages)
@@ -136,12 +137,13 @@ COPY --from=web-builder-slim /app/web/dist /app/web/dist
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 # Note: /data/cache/updates and /data/trusted-esm are strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
-    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
+    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins /run/fdbase-agent /run/fdbase-plugin /opt/fdbase/seed-plugins \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills /run/fdbase-agent /run/fdbase-plugin \
     && chmod 0700 /data/backups /data/blobs /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
-    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor /run/fdbase-agent /run/fdbase-plugin \
+    && chmod 0755 /opt/fdbase/seed-plugins
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
@@ -224,12 +226,13 @@ COPY --from=web-builder /app/web/dist /app/web/dist
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 # Note: /data/cache/updates and /data/trusted-esm are strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
-    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
+    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins /run/fdbase-agent /run/fdbase-plugin /opt/fdbase/seed-plugins \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills /run/fdbase-agent /run/fdbase-plugin \
     && chmod 0700 /data/backups /data/blobs /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
-    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor /run/fdbase-agent /run/fdbase-plugin \
+    && chmod 0755 /opt/fdbase/seed-plugins
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \

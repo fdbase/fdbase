@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "suite": "fdbase/workspace-suite",
+  "version": "0.9.0",
+  "wire_protocol": "ext/wire/v2",
+  "bootstrap_env": "FDBASE_SIDECAR_BOOTSTRAP_SECRET",
+  "seed_plugins_dir": "/opt/fdbase/seed-plugins",
+  "plugins": [
+    {
+      "slug": "workspace-calendar",
+      "image": "ghcr.io/fdbase/workspace-calendar:0.9.0",
+      "fdbpkg": "workspace-calendar.fdbpkg",
+      "app_schema": "app_workspace_calendar",
+      "db_role": "role_app_workspace_calendar",
+      "token_scope": "ext:manage:workspace-calendar",
+      "health_port": 18101
+    },
+    {
+      "slug": "workspace-meetings",
+      "image": "ghcr.io/fdbase/workspace-meetings:0.9.0",
+      "fdbpkg": "workspace-meetings.fdbpkg",
+      "app_schema": "app_workspace_meetings",
+      "db_role": "role_app_workspace_meetings",
+      "token_scope": "ext:manage:workspace-meetings",
+      "health_port": 18102
+    },
+    {
+      "slug": "workspace-projects",
+      "image": "ghcr.io/fdbase/workspace-projects:0.9.0",
+      "fdbpkg": "workspace-projects.fdbpkg",
+      "app_schema": "app_workspace_projects",
+      "db_role": "role_app_workspace_projects",
+      "token_scope": "ext:manage:workspace-projects",
+      "health_port": 18103
+    },
+    {
+      "slug": "workspace-hub-chat",
+      "image": "ghcr.io/fdbase/workspace-hub-chat:0.9.0",
+      "fdbpkg": "workspace-hub-chat.fdbpkg",
+      "app_schema": "app_workspace_hub_chat",
+      "db_role": "role_app_workspace_hub_chat",
+      "token_scope": "ext:manage:workspace-hub-chat",
+      "health_port": 18104
+    }
+  ]
+}

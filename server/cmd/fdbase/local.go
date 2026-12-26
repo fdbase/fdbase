@@ -26,6 +26,7 @@ import (
 const (
 	localComposeFilename     = "docker-compose.personal.yml"
 	localEnvFilename         = ".env"
+	localSeedPluginsDirname  = "seed-plugins"
 	defaultLocalBindIP       = "127.0.0.1"
 	defaultLocalPort         = 8080
 	defaultLocalWaitTimeout  = 90 * time.Second
@@ -38,13 +39,15 @@ const (
 // Parity with deploy/compose/docker-compose.personal.yml is enforced by TestEmbeddedPersonalComposeParity.
 const personalComposeYAML = `# FDBase Personal & Lightweight Docker Compose Deployment (Mac / Windows / NAS / 2C4G)
 # ==============================================================================
-# Minimal 3-container personal footprint with zero RustFS overhead:
-#   - postgres:17              Standard PostgreSQL 17 (swap FDBASE_POSTGRES_IMAGE=pgvector/pgvector:pg17 if using RAG)
-#   - fdbase                   Control plane (UID 10001, FDBASE_STORAGE_BACKEND=local, /api/v1/readyz probe)
-#   - fdbase-agent-supervisor  Isolated UID 10002 agent runtime on internal-only ` + "`fdbase-agent`" + ` network
+# Minimal personal footprint with zero RustFS overhead + Dual-Supervisor isolation:
+#   - postgres:17               Standard PostgreSQL 17 (swap FDBASE_POSTGRES_IMAGE=pgvector/pgvector:pg17 if using RAG)
+#   - fdbase                    Control plane (UID 10001, FDBASE_STORAGE_BACKEND=local, /api/v1/readyz probe)
+#   - fdbase-agent-supervisor   Isolated UID 10002 agent runtime on internal-only ` + "`" + `fdbase-agent` + "`" + ` network (zero PG access)
+#   - fdbase-plugin-supervisor  Dedicated UID 10002 Tier-2 ` + "`" + `.fdbpkg` + "`" + ` plugin supervisor on ` + "`" + `fdbase-sandbox-net` + "`" + ` (isolated UDS volume)
 #
 # Quick start via CLI (auto-generates 0600 .env with strong random secrets):
 #   fdbase local up
+#   fdbase local up --workspace
 #   fdbase local status
 #   fdbase local down
 #
@@ -52,9 +55,9 @@ const personalComposeYAML = `# FDBase Personal & Lightweight Docker Compose Depl
 #   POSTGRES_PASSWORD="$(openssl rand -hex 32)" docker compose -f deploy/compose/docker-compose.personal.yml up -d
 #
 # Security & Dual-UID Hardening (ARCHITECTURE.md §1.1 & §7):
-#   - Control plane runs as non-root ` + "`fdbased`" + ` (UID/GID 10001), sole owner of ` + "`/data/.master.key`" + ` (0600).
-#   - Agent sidecar drops privileges to ` + "`fdbase-agent`" + ` (UID/GID 10002), ` + "`read_only: true`" + `,
-#     ` + "`cap_drop: [ALL]`" + `, ` + "`no-new-privileges:true`" + `, isolated on ` + "`fdbase-agent`" + ` (` + "`internal: true`" + `).
+#   - Control plane runs as non-root ` + "`" + `fdbased` + "`" + ` (UID/GID 10001), sole owner of ` + "`" + `/data/.master.key` + "`" + ` (0600).
+#   - Agent & plugin supervisors drop privileges to ` + "`" + `fdbase-agent` + "`" + ` (UID/GID 10002), ` + "`" + `read_only: true` + "`" + `,
+#     ` + "`" + `cap_drop: [ALL]` + "`" + `, ` + "`" + `no-new-privileges:true` + "`" + `, using separate UDS socket volumes to prevent cross-hijacking.
 #   - Fails closed when POSTGRES_PASSWORD is unset; binds to 127.0.0.1 by default (set FDBASE_BIND_IP=0.0.0.0 for LAN/NAS).
 # ==============================================================================
 
@@ -83,6 +86,7 @@ services:
       - fdbase_personal_pgdata:/var/lib/postgresql/data
     networks:
       - fdbase-internal
+      - fdbase-sandbox-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
       interval: 5s
@@ -122,16 +126,26 @@ services:
       FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
       FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
       # Personal lightweight profile defaults to local POSIX storage (omits RustFS to save RAM on 2C4G/Mac/NAS).
-      # Switch to ` + "`s3`" + ` and configure FDBASE_S3_* anytime when scaling out.
+      # Switch to ` + "`" + `s3` + "`" + ` and configure FDBASE_S3_* anytime when scaling out.
       FDBASE_STORAGE_BACKEND: ${FDBASE_STORAGE_BACKEND:-local}
+      FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-}
       FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
       FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
       FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
-      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /run/fdbase-agent/agent-supervisor.sock
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /run/fdbase-plugin/plugin-supervisor.sock
+      FDBASE_WIRE_SOCKET_PATH: /run/fdbase-plugin/wire.sock
+      FDBASE_NETSEC_PROXY_ADDR: ${FDBASE_NETSEC_PROXY_ADDR:-0.0.0.0:8081}
+      FDBASE_NETSEC_PROXY_URL: ${FDBASE_NETSEC_PROXY_URL:-http://fdbase:8081}
       FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_SEED_PLUGINS_DIR: ${FDBASE_SEED_PLUGINS_DIR:-/opt/fdbase/seed-plugins}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
+      FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
+      FDBASE_REFINERY_ENGINE: ${FDBASE_REFINERY_ENGINE:-auto}
+      FDBASE_REFINERY_API_KEY: ${FDBASE_REFINERY_API_KEY:-}
       FDBASE_DEPLOY_MODE: ${FDBASE_DEPLOY_MODE:-docker}
       FDBASE_OFFLINE_MODE: ${FDBASE_OFFLINE_MODE:-false}
       FDBASE_UPDATE_CHECK_ENABLED: ${FDBASE_UPDATE_CHECK_ENABLED:-true}
@@ -141,10 +155,14 @@ services:
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
     volumes:
       - fdbase_personal_data:/data
+      - fdbase_personal_plugins_runtime:/data/runtime/plugins
+      - fdbase_personal_agent_sock:/run/fdbase-agent
+      - fdbase_personal_plugin_sock:/run/fdbase-plugin
+      - ./seed-plugins:/opt/fdbase/seed-plugins:ro
     ports:
       - "${FDBASE_BIND_IP:-127.0.0.1}:${FDBASE_PORT:-8080}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/readyz >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/healthz >/dev/null && curl -fsS http://127.0.0.1:8080/api/v1/readyz >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -153,6 +171,7 @@ services:
       - fdbase-internal
       - fdbase-edge
       - fdbase-agent
+      - fdbase-sandbox-net
     logging:
       driver: json-file
       options:
@@ -172,8 +191,8 @@ services:
     tmpfs:
       - /tmp:size=256M,noexec,nosuid,nodev
     init: true
-    # Isolated on ` + "`fdbase-agent`" + ` (internal: true): only reaches control-plane gateway fdbase:8080,
-    # never joins ` + "`fdbase-internal`" + ` (no direct PG17 access) and cannot read ` + "`/data/.master.key`" + ` (0600 UID 10001).
+    # Isolated on ` + "`" + `fdbase-agent` + "`" + ` (internal: true): only reaches control-plane gateway fdbase:8080,
+    # never joins ` + "`" + `fdbase-internal` + "`" + ` (no direct PG17 access) and cannot read ` + "`" + `/data/.master.key` + "`" + ` (0600 UID 10001).
     depends_on:
       fdbase:
         condition: service_healthy
@@ -181,20 +200,21 @@ services:
       - /usr/local/bin/fdbased
       - --agent-supervisor
       - --supervisor-socket
-      - /data/runtime/supervisor/agent-supervisor.sock
+      - /run/fdbase-agent/agent-supervisor.sock
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
       FDBASE_GATEWAY_URL: http://fdbase:8080
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
-      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /run/fdbase-agent/agent-supervisor.sock
     volumes:
       - fdbase_personal_data:/data
+      - fdbase_personal_agent_sock:/run/fdbase-agent
     networks:
       - fdbase-agent
     healthcheck:
-      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      test: ["CMD-SHELL", "test -S /run/fdbase-agent/agent-supervisor.sock"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -206,44 +226,201 @@ services:
         max-file: "3"
 
   # ----------------------------------------------------------------------------
-  # Tier-2 External ` + "`.fdbpkg`" + ` Plugin Supervisor (Optional P0-1 Dedicated Slot)
-  # Uncomment to host signed Tier-2 ` + "`.fdbpkg`" + ` code plugins on UID 10002 with
-  # ` + "`read_only: true`" + `, ` + "`cap_drop: [ALL]`" + `, zero ` + "`/data/.master.key`" + ` access, and
-  # ` + "`fdbase-internal`" + ` network access (never public edge).
-  # Also set ` + "`FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock`" + `
-  # on the ` + "`fdbase`" + ` service above when enabled.
+  # Dedicated UID 10002 Tier-2 External ` + "`" + `.fdbpkg` + "`" + ` Plugin Supervisor
+  # Joins ` + "`" + `fdbase-sandbox-net` + "`" + ` (internal: true) so outbound internet egress is
+  # forced through the HTTP CONNECT netsec proxy on fdbase:8081 while using isolated
+  # ` + "`" + `/run/fdbase-plugin` + "`" + ` and ` + "`" + `/data/runtime/plugins` + "`" + ` volumes (zero UDS overlap).
   # ----------------------------------------------------------------------------
-  # fdbase-plugin-supervisor:
-  #   image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
-  #   user: "10002:10002"
-  #   restart: unless-stopped
-  #   security_opt:
-  #     - no-new-privileges:true
-  #   cap_drop:
-  #     - ALL
-  #   read_only: true
-  #   pids_limit: 256
-  #   tmpfs:
-  #     - /tmp:size=256M,noexec,nosuid,nodev
-  #   init: true
-  #   depends_on:
-  #     fdbase:
-  #       condition: service_healthy
-  #   command:
-  #     - /usr/local/bin/fdbased
-  #     - --agent-supervisor
-  #     - --supervisor-socket
-  #     - /data/runtime/supervisor/plugin-supervisor.sock
-  #   environment:
-  #     FDBASE_DATA_DIR: /data
-  #     FDBASE_GATEWAY_URL: http://fdbase:8080
-  #     FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
-  #     FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
-  #     FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
-  #   volumes:
-  #     - fdbase_personal_data:/data
-  #   networks:
-  #     - fdbase-internal
+  fdbase-plugin-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 1024
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    init: true
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /run/fdbase-plugin/plugin-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /run/fdbase-plugin/plugin-supervisor.sock
+    volumes:
+      - fdbase_personal_plugins_runtime:/data/runtime/plugins
+      - fdbase_personal_plugin_sock:/run/fdbase-plugin
+    networks:
+      - fdbase-sandbox-net
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/fdbase-plugin/plugin-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ----------------------------------------------------------------------------
+  # Optional Profile: --profile workspace (` + "`" + `fdbase local up --workspace` + "`" + `)
+  # Official 4-sidecar Workspace Suite (locked in deploy/workspace-suite.lock.json).
+  # ----------------------------------------------------------------------------
+  workspace-calendar:
+    image: ${WORKSPACE_CALENDAR_IMAGE:-ghcr.io/fdbase/workspace-calendar:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-calendar
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_CALENDAR_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_CALENDAR_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_CALENDAR_APP_SCHEMA_DSN:-}
+      WORKSPACE_HEALTH_ADDR: ":18101"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18101/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-meetings:
+    image: ${WORKSPACE_MEETINGS_IMAGE:-ghcr.io/fdbase/workspace-meetings:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-meetings
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_MEETINGS_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_MEETINGS_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_MEETINGS_APP_SCHEMA_DSN:-}
+      MEETINGS_VFS_BASE_URL: ${MEETINGS_VFS_BASE_URL:-http://fdbase:8080}
+      MEETINGS_TICKET_SECRET: ${MEETINGS_TICKET_SECRET:-}
+      WORKSPACE_HEALTH_ADDR: ":18102"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18102/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-projects:
+    image: ${WORKSPACE_PROJECTS_IMAGE:-ghcr.io/fdbase/workspace-projects:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-projects
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_PROJECTS_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_PROJECTS_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_PROJECTS_APP_SCHEMA_DSN:-}
+      WORKSPACE_HEALTH_ADDR: ":18103"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18103/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
+  workspace-hub-chat:
+    image: ${WORKSPACE_HUB_CHAT_IMAGE:-ghcr.io/fdbase/workspace-hub-chat:0.9.0}
+    profiles: ["workspace"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_PLUGIN_SLUG: workspace-hub-chat
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: ${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}
+      FDBASE_PLUGIN_TOKEN: ${WORKSPACE_HUB_CHAT_PLUGIN_TOKEN:-}
+      FDBASE_APP_SCHEMA_DSN: ${WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN:-}
+      FDBASE_PLUGIN_DATABASE_URL: ${WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN:-}
+      FDBASE_HOST_API_URL: ${FDBASE_HOST_API_URL:-http://fdbase:8080}
+      WORKSPACE_HEALTH_ADDR: ":18104"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fdbase-plugin", "-healthcheck-url", "http://127.0.0.1:18104/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - fdbase-internal
 
 networks:
   fdbase-internal:
@@ -254,10 +431,16 @@ networks:
   fdbase-agent:
     driver: bridge
     internal: true
+  fdbase-sandbox-net:
+    driver: bridge
+    internal: true
 
 volumes:
   fdbase_personal_pgdata:
   fdbase_personal_data:
+  fdbase_personal_plugins_runtime:
+  fdbase_personal_agent_sock:
+  fdbase_personal_plugin_sock:
 `
 
 type localRuntimeInfo struct {
@@ -273,12 +456,14 @@ type localEnvConfig struct {
 }
 
 type localBootstrapResult struct {
-	Dir            string
-	EnvPath        string
-	ComposePath    string
-	EnvCreated     bool
-	ComposeCreated bool
-	Config         localEnvConfig
+	Dir               string
+	EnvPath           string
+	ComposePath       string
+	SeedPluginsDir    string
+	SeedPluginsStaged int
+	EnvCreated        bool
+	ComposeCreated    bool
+	Config            localEnvConfig
 }
 
 type localContainerStatus struct {
@@ -329,7 +514,7 @@ func cmdLocal(ctx context.Context, env cliEnv, opts cliOptions, args []string) i
 		fmt.Fprintln(env.stdout, `fdbase local - One-command personal local FDBase deployment (zero RustFS)
 
 Usage:
-  fdbase local up [--dir <path>] [--port 8080] [--bind 127.0.0.1] [--wait 90s] [--no-wait]
+  fdbase local up [--dir <path>] [--port 8080] [--bind 127.0.0.1] [--workspace] [--seed-plugins-dir <path>] [--wait 90s] [--no-wait]
   fdbase local status [--dir <path>] [--port 8080] [--json|--table]
   fdbase local down [--dir <path>]`)
 		return ExitOK
@@ -488,7 +673,7 @@ func readLocalEnvPublicConfig(envPath string) (localEnvConfig, error) {
 	return cfg, nil
 }
 
-func formatLocalEnvContent(cfg localEnvConfig, pgPassword, masterKey string) string {
+func formatLocalEnvContent(cfg localEnvConfig, pgPassword, masterKey, bootstrapSecret string) string {
 	bindIP := strings.TrimSpace(cfg.BindIP)
 	if bindIP == "" {
 		bindIP = defaultLocalBindIP
@@ -517,14 +702,66 @@ POSTGRES_USER=fdbase
 POSTGRES_DB=fdbase
 POSTGRES_PASSWORD=%s
 FDBASE_MASTER_KEY=%s
-`, ver, bindIP, port, pubURL, pgPassword, masterKey)
+FDBASE_SIDECAR_BOOTSTRAP_SECRET=%s
+`, ver, bindIP, port, pubURL, pgPassword, masterKey, bootstrapSecret)
 }
 
-func ensureLocalStackFiles(dir string, req localEnvConfig, refreshCompose bool) (localBootstrapResult, error) {
+func stageSeedPluginsDir(seedDir, srcDir string) (int, error) {
+	if err := os.MkdirAll(seedDir, 0o755); err != nil {
+		return 0, fmt.Errorf("create seed-plugins directory %s: %w", seedDir, err)
+	}
+	seedInfo, err := os.Lstat(seedDir)
+	if err != nil {
+		return 0, fmt.Errorf("stat seed-plugins directory %s: %w", seedDir, err)
+	}
+	if seedInfo.Mode()&os.ModeSymlink != 0 || !seedInfo.IsDir() {
+		return 0, fmt.Errorf("seed-plugins path %s must be a real directory (not a symlink)", seedDir)
+	}
+	src := strings.TrimSpace(srcDir)
+	if src == "" {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return 0, fmt.Errorf("read --seed-plugins-dir %s: %w", src, err)
+	}
+	staged := 0
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".fdbpkg") && name != "workspace-suite.lock.json" {
+			continue
+		}
+		srcPath := filepath.Join(src, name)
+		srcInfo, lErr := os.Lstat(srcPath)
+		if lErr != nil {
+			return staged, lErr
+		}
+		if srcInfo.Mode()&os.ModeSymlink != 0 || !srcInfo.Mode().IsRegular() {
+			return staged, fmt.Errorf("refusing non-regular seed file %s", srcPath)
+		}
+		raw, rErr := os.ReadFile(srcPath)
+		if rErr != nil {
+			return staged, rErr
+		}
+		if err := writeFileAtomic(filepath.Join(seedDir, name), raw, 0o644); err != nil {
+			return staged, err
+		}
+		if strings.HasSuffix(name, ".fdbpkg") {
+			staged++
+		}
+	}
+	return staged, nil
+}
+
+func ensureLocalStackFiles(dir string, req localEnvConfig, refreshCompose bool, seedPluginsSrc ...string) (localBootstrapResult, error) {
 	res := localBootstrapResult{
-		Dir:         dir,
-		EnvPath:     filepath.Join(dir, localEnvFilename),
-		ComposePath: filepath.Join(dir, localComposeFilename),
+		Dir:            dir,
+		EnvPath:        filepath.Join(dir, localEnvFilename),
+		ComposePath:    filepath.Join(dir, localComposeFilename),
+		SeedPluginsDir: filepath.Join(dir, localSeedPluginsDirname),
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -571,6 +808,10 @@ func ensureLocalStackFiles(dir string, req localEnvConfig, refreshCompose bool) 
 		if err != nil {
 			return res, err
 		}
+		bootstrapSecret, err := generateRandomHexSecret(localEnvSecretBytes)
+		if err != nil {
+			return res, err
+		}
 		if req.BindIP == "" {
 			req.BindIP = defaultLocalBindIP
 		}
@@ -587,7 +828,7 @@ func ensureLocalStackFiles(dir string, req localEnvConfig, refreshCompose bool) 
 			}
 			req.PublicURL = fmt.Sprintf("http://%s:%d", host, req.Port)
 		}
-		content := formatLocalEnvContent(req, pgPass, masterKey)
+		content := formatLocalEnvContent(req, pgPass, masterKey, bootstrapSecret)
 		if err := writeFileAtomic(res.EnvPath, []byte(content), 0o600); err != nil {
 			return res, fmt.Errorf("write %s: %w", res.EnvPath, err)
 		}
@@ -616,6 +857,18 @@ func ensureLocalStackFiles(dir string, req localEnvConfig, refreshCompose bool) 
 	} else {
 		return res, fmt.Errorf("stat %s: %w", res.ComposePath, statErr)
 	}
+
+	// 3. Ensure <dir>/seed-plugins exists (for ./seed-plugins:/opt/fdbase/seed-plugins:ro mount)
+	// and optionally stage pre-downloaded workspace-*.fdbpkg bundles.
+	srcSeed := ""
+	if len(seedPluginsSrc) > 0 {
+		srcSeed = seedPluginsSrc[0]
+	}
+	stagedCount, seedErr := stageSeedPluginsDir(res.SeedPluginsDir, srcSeed)
+	if seedErr != nil {
+		return res, seedErr
+	}
+	res.SeedPluginsStaged = stagedCount
 
 	return res, nil
 }
@@ -836,6 +1089,8 @@ func cmdLocalUp(ctx context.Context, env cliEnv, opts cliOptions, args []string)
 	waitDur := fs.Duration("wait", defaultLocalWaitTimeout, "Maximum wait duration for /api/v1/readyz")
 	noWait := fs.Bool("no-wait", false, "Return immediately after starting containers without waiting for /api/v1/readyz")
 	refreshCompose := fs.Bool("refresh-compose", false, "Overwrite local docker-compose.personal.yml with the latest embedded template")
+	withWorkspace := fs.Bool("workspace", false, "Enable official 4-sidecar Workspace Suite (--profile workspace)")
+	seedPluginsFlag := fs.String("seed-plugins-dir", "", "Optional directory containing workspace-*.fdbpkg seed bundles to stage into <dir>/seed-plugins")
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		return ExitBadArgs
 	}
@@ -865,13 +1120,17 @@ func cmdLocalUp(ctx context.Context, env cliEnv, opts cliOptions, args []string)
 		BindIP:  strings.TrimSpace(*bindFlag),
 		Port:    *portFlag,
 		Version: normalizeLocalVersion(config.Version),
-	}, *refreshCompose)
+	}, *refreshCompose, *seedPluginsFlag)
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitServerError
 	}
 
-	bin, cArgs := buildComposeArgs(rt, boot.Dir, boot.EnvPath, boot.ComposePath, "up", "-d")
+	composeTail := []string{"up", "-d"}
+	if *withWorkspace {
+		composeTail = []string{"--profile", "workspace", "up", "-d"}
+	}
+	bin, cArgs := buildComposeArgs(rt, boot.Dir, boot.EnvPath, boot.ComposePath, composeTail...)
 	if out, execErr := localExecCmd(ctx, bin, cArgs...); execErr != nil {
 		writeErrJSON(env.stderr, fmt.Sprintf("%s up failed: %v (%s)", strings.Join(rt.ComposeCmd, " "), execErr, truncateString(strings.TrimSpace(string(out)), 300)))
 		return ExitServerError
@@ -915,8 +1174,11 @@ func cmdLocalUp(ctx context.Context, env cliEnv, opts cliOptions, args []string)
 		"compose_file":      boot.ComposePath,
 		"env_file":          boot.EnvPath,
 		"env_created":       boot.EnvCreated,
-		"compose_created":   boot.ComposeCreated,
-		"url":               openURL,
+		"compose_created":     boot.ComposeCreated,
+		"seed_plugins_dir":    boot.SeedPluginsDir,
+		"seed_plugins_staged": boot.SeedPluginsStaged,
+		"workspace_enabled":   *withWorkspace,
+		"url":                 openURL,
 		"readyz_url":        readyzURL,
 		"ready":             ready,
 		"ready_http_status": readyStatus,

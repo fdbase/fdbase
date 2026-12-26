@@ -12,6 +12,7 @@ SupplementaryGroups=fdbase-agent
 WorkingDirectory=/var/lib/fdbase
 Environment=FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
 Environment=FDBASE_PLUGIN_SUPERVISOR_SOCKET=/run/fdbase-plugin/supervisor.sock
+Environment=FDBASE_SEED_PLUGINS_DIR=/opt/fdbase/seed-plugins
 EnvironmentFile=-/etc/fdbase/fdbase.env
 ExecStart=/usr/local/bin/fdbased
 Restart=on-failure

@@ -58,6 +58,7 @@ services:
       FDBASE_WIRE_URL: "${FDBASE_WIRE_URL:-${FDBASE_WIRE_ENDPOINT:-}}"
       FDBASE_WIRE_ENDPOINT: "${FDBASE_WIRE_ENDPOINT:-${FDBASE_WIRE_URL:-}}"
       FDBASE_WIRE_SOCKET: "${FDBASE_WIRE_SOCKET:-}"
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: "${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}"
       # Single-slug bound token: scope must be `ext:manage:workspace-calendar`
       FDBASE_PLUGIN_TOKEN: "${WORKSPACE_CALENDAR_PLUGIN_TOKEN:?WORKSPACE_CALENDAR_PLUGIN_TOKEN (ext:manage:workspace-calendar) must be set}"
       # Least-privilege PG17 DSN for role_app_workspace_calendar (search_path=app_workspace_calendar)
@@ -84,6 +85,7 @@ services:
       FDBASE_WIRE_URL: "${FDBASE_WIRE_URL:-${FDBASE_WIRE_ENDPOINT:-}}"
       FDBASE_WIRE_ENDPOINT: "${FDBASE_WIRE_ENDPOINT:-${FDBASE_WIRE_URL:-}}"
       FDBASE_WIRE_SOCKET: "${FDBASE_WIRE_SOCKET:-}"
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: "${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}"
       # Single-slug bound token: scope must be `ext:manage:workspace-meetings`
       FDBASE_PLUGIN_TOKEN: "${WORKSPACE_MEETINGS_PLUGIN_TOKEN:?WORKSPACE_MEETINGS_PLUGIN_TOKEN (ext:manage:workspace-meetings) must be set}"
       # Least-privilege PG17 DSN for role_app_workspace_meetings (search_path=app_workspace_meetings)
@@ -112,6 +114,7 @@ services:
       FDBASE_WIRE_URL: "${FDBASE_WIRE_URL:-${FDBASE_WIRE_ENDPOINT:-}}"
       FDBASE_WIRE_ENDPOINT: "${FDBASE_WIRE_ENDPOINT:-${FDBASE_WIRE_URL:-}}"
       FDBASE_WIRE_SOCKET: "${FDBASE_WIRE_SOCKET:-}"
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: "${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}"
       # Single-slug bound token: scope must be `ext:manage:workspace-projects`
       FDBASE_PLUGIN_TOKEN: "${WORKSPACE_PROJECTS_PLUGIN_TOKEN:?WORKSPACE_PROJECTS_PLUGIN_TOKEN (ext:manage:workspace-projects) must be set}"
       # Least-privilege PG17 DSN for role_app_workspace_projects (search_path=app_workspace_projects)
@@ -138,6 +141,7 @@ services:
       FDBASE_WIRE_URL: "${FDBASE_WIRE_URL:-${FDBASE_WIRE_ENDPOINT:-}}"
       FDBASE_WIRE_ENDPOINT: "${FDBASE_WIRE_ENDPOINT:-${FDBASE_WIRE_URL:-}}"
       FDBASE_WIRE_SOCKET: "${FDBASE_WIRE_SOCKET:-}"
+      FDBASE_SIDECAR_BOOTSTRAP_SECRET: "${FDBASE_SIDECAR_BOOTSTRAP_SECRET:-}"
       # Single-slug bound token: scope must be `ext:manage:workspace-hub-chat`
       FDBASE_PLUGIN_TOKEN: "${WORKSPACE_HUB_CHAT_PLUGIN_TOKEN:?WORKSPACE_HUB_CHAT_PLUGIN_TOKEN (ext:manage:workspace-hub-chat) must be set}"
       # Least-privilege PG17 DSN for role_app_workspace_hub_chat (search_path=app_workspace_hub_chat)

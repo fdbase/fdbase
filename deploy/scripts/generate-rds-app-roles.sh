@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# FDBase Managed RDS / Cloud PostgreSQL 17 App-Schema & Least-Privilege Role SQL Generator
+# ==============================================================================
+# Purpose:
+#   On managed PostgreSQL services (AWS RDS / Aurora, GCP Cloud SQL / AlloyDB,
+#   Aliyun RDS, TencentDB) where the control-plane database role (`fdbase`) is
+#   not granted `CREATEROLE`, run the generated SQL once as the cloud DB admin
+#   (e.g., `postgres` / `rds_superuser`) before starting Tier 2/3 external plugins.
+#
+# Security & Isolation Guarantees (ADR-0006):
+#   - Creates dedicated `role_app_<slug>` LOGIN roles with unique CSPRNG passwords
+#   - Isolates each plugin into `app_<slug>` (`search_path = app_<slug>`)
+#   - Revokes `CREATE` on `public` so plugins cannot pollute control-plane tables
+#   - Grants read-only (`USAGE` + `SELECT` default privileges) back to `fdbase`
+#     for backup/search/inspection without cross-plugin write access
+#   -Optionally writes a `0600` `.env` snippet (`--env-out <file>`) so passwords
+#     never appear in shell history or stdout logs when `--env-out` is used.
+#
+# Usage:
+#   ./deploy/scripts/generate-rds-app-roles.sh > bootstrap-rds-roles.sql
+#   ./deploy/scripts/generate-rds-app-roles.sh --host-role fdbase --db fdbase --env-out .env.workspace-rds > bootstrap.sql
+#   ./deploy/scripts/generate-rds-app-roles.sh --slug workspace-calendar --slug channel-feishu
+# ==============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCK_FILE="${SCRIPT_DIR}/../workspace-suite.lock.json"
+
+HOST_ROLE="fdbase"
+DB_NAME="fdbase"
+DB_HOST_PLACEHOLDER="pg-primary.internal:5432"
+SSL_MODE="require"
+ENV_OUT=""
+SLUGS=()
+
+usage() {
+  cat <<'EOF'
+Generate idempotent PostgreSQL 17 SQL to pre-provision isolated external plugin roles & schemas
+on managed RDS instances where the FDBase control-plane DB role lacks CREATEROLE.
+
+Usage:
+  generate-rds-app-roles.sh [options]
+
+Options:
+  --host-role <role>     FDBase control-plane PostgreSQL role (default: fdbase)
+  --db <database>        Target PostgreSQL database name (default: fdbase)
+  --endpoint <host:port> Endpoint placeholder for --env-out DSNs (default: pg-primary.internal:5432)
+  --sslmode <mode>       PostgreSQL sslmode for --env-out DSNs (default: require)
+  --slug <plugin-slug>   Plugin slug (repeatable; defaults to all slugs in deploy/workspace-suite.lock.json)
+  --lock-file <path>     Override workspace-suite.lock.json path
+  --env-out <path>       Write 0600 env file with WORKSPACE_<SLUG>_APP_SCHEMA_DSN entries
+  -h, --help             Show this help message
+EOF
+}
+
+die() {
+  printf '[generate-rds-app-roles] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+validate_pg_ident() {
+  local ident="$1"
+  local label="$2"
+  [[ "$ident" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "Invalid PostgreSQL identifier for ${label}: ${ident}"
+}
+
+gen_password() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  else
+    od -An -tx1 -N24 /dev/urandom | tr -d ' \n'
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host-role)
+      [[ $# -ge 2 ]] || die "--host-role requires a role name"
+      HOST_ROLE="$2"
+      shift 2
+      ;;
+    --db)
+      [[ $# -ge 2 ]] || die "--db requires a database name"
+      DB_NAME="$2"
+      shift 2
+      ;;
+    --endpoint)
+      [[ $# -ge 2 ]] || die "--endpoint requires host:port"
+      DB_HOST_PLACEHOLDER="$2"
+      shift 2
+      ;;
+    --sslmode)
+      [[ $# -ge 2 ]] || die "--sslmode requires a mode"
+      SSL_MODE="$2"
+      shift 2
+      ;;
+    --slug)
+      [[ $# -ge 2 ]] || die "--slug requires a plugin slug"
+      SLUGS+=("$2")
+      shift 2
+      ;;
+    --lock-file)
+      [[ $# -ge 2 ]] || die "--lock-file requires a path"
+      LOCK_FILE="$2"
+      shift 2
+      ;;
+    --env-out)
+      [[ $# -ge 2 ]] || die "--env-out requires a path"
+      ENV_OUT="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1 (use --help for usage)"
+      ;;
+  esac
+done
+
+validate_pg_ident "$HOST_ROLE" "--host-role"
+validate_pg_ident "$DB_NAME" "--db"
+
+if [[ ${#SLUGS[@]} -eq 0 ]]; then
+  [[ -f "$LOCK_FILE" ]] || die "Lock file not found: ${LOCK_FILE} (pass --slug <slug> explicitly)"
+  while IFS= read -r slug; do
+    [[ -n "$slug" ]] && SLUGS+=("$slug")
+  done < <(python3 -c '
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+for item in doc.get("plugins", []):
+    s = str(item.get("slug", "")).strip()
+    if s:
+        print(s)
+' "$LOCK_FILE")
+fi
+
+[[ ${#SLUGS[@]} -gt 0 ]] || die "No plugin slugs resolved"
+
+if [[ -n "$ENV_OUT" ]]; then
+  old_umask="$(umask)"
+  umask 0177
+  : > "$ENV_OUT"
+  chmod 0600 "$ENV_OUT"
+  umask "$old_umask"
+  printf '# Generated by generate-rds-app-roles.sh (mode 0600 — keep private)\n' >> "$ENV_OUT"
+fi
+
+cat <<SQL
+-- =============================================================================
+-- FDBase Managed RDS External Plugin Role & App-Schema Bootstrap SQL (PG17)
+-- Database : ${DB_NAME}
+-- Host Role: ${HOST_ROLE}
+-- Execute connected to database "${DB_NAME}" as rds_superuser / cloud admin.
+-- =============================================================================
+BEGIN;
+
+SQL
+
+for raw_slug in "${SLUGS[@]}"; do
+  [[ "$raw_slug" =~ ^[a-z0-9][a-z0-9-]{1,48}$ ]] || die "Invalid plugin slug: ${raw_slug}"
+  norm="${raw_slug//-/_}"
+  schema_name="app_${norm}"
+  role_name="role_app_${norm}"
+  validate_pg_ident "$schema_name" "schema for ${raw_slug}"
+  validate_pg_ident "$role_name" "role for ${raw_slug}"
+
+  role_pass="$(gen_password)"
+  env_prefix="$(printf '%s' "$norm" | tr '[:lower:]' '[:upper:]')"
+
+  if [[ -n "$ENV_OUT" ]]; then
+    printf '%s_APP_SCHEMA_DSN=postgres://%s:%s@%s/%s?sslmode=%s\n' \
+      "$env_prefix" "$role_name" "$role_pass" "$DB_HOST_PLACEHOLDER" "$DB_NAME" "$SSL_MODE" >> "$ENV_OUT"
+  fi
+
+  cat <<SQL
+-- Plugin: ${raw_slug} -> role=${role_name}, schema=${schema_name}
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role_name}') THEN
+    CREATE ROLE ${role_name} LOGIN PASSWORD '${role_pass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+  ELSE
+    ALTER ROLE ${role_name} WITH LOGIN PASSWORD '${role_pass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+  END IF;
+END
+\$\$;
+
+GRANT CONNECT ON DATABASE ${DB_NAME} TO ${role_name};
+CREATE SCHEMA IF NOT EXISTS ${schema_name} AUTHORIZATION ${role_name};
+ALTER SCHEMA ${schema_name} OWNER TO ${role_name};
+REVOKE CREATE ON SCHEMA public FROM ${role_name};
+GRANT USAGE, CREATE ON SCHEMA ${schema_name} TO ${role_name};
+ALTER ROLE ${role_name} IN DATABASE ${DB_NAME} SET search_path = ${schema_name};
+
+-- Allow control-plane role (${HOST_ROLE}) read/reconcile visibility on ${schema_name}
+GRANT ${role_name} TO ${HOST_ROLE};
+GRANT USAGE ON SCHEMA ${schema_name} TO ${HOST_ROLE};
+GRANT SELECT ON ALL TABLES IN SCHEMA ${schema_name} TO ${HOST_ROLE};
+ALTER DEFAULT PRIVILEGES FOR ROLE ${role_name} IN SCHEMA ${schema_name}
+  GRANT SELECT ON TABLES TO ${HOST_ROLE};
+
+SQL
+done
+
+cat <<'SQL'
+COMMIT;
+SQL

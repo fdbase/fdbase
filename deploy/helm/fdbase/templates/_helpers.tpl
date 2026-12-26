@@ -80,3 +80,34 @@ Resolve RustFS Secret name
 {{- printf "%s-rustfs-secret" (include "fdbase.fullname" .) }}
 {{- end }}
 {{- end }}
+
+{{/*
+Return "true" when running in HA / multi-replica topology (ha.enabled, replicaCount > 1, or autoscaling.enabled)
+*/}}
+{{- define "fdbase.isMultiReplica" -}}
+{{- if or .Values.ha.enabled (gt (int (.Values.replicaCount | default 1)) 1) .Values.autoscaling.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Resolve Master Key Secret name (explicit existingSecret or shared HA auto-secret)
+*/}}
+{{- define "fdbase.masterKeySecretName" -}}
+{{- if .Values.masterKey.existingSecret }}
+{{- .Values.masterKey.existingSecret }}
+{{- else if (include "fdbase.isMultiReplica" .) }}
+{{- printf "%s-master-key" (include "fdbase.fullname" .) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Resolve Workspace Suite Bootstrap Secret name
+*/}}
+{{- define "fdbase.workspaceSuiteSecretName" -}}
+{{- if and .Values.workspaceSuite .Values.workspaceSuite.existingSecret }}
+{{- .Values.workspaceSuite.existingSecret }}
+{{- else }}
+{{- printf "%s-workspace-bootstrap" (include "fdbase.fullname" .) }}
+{{- end }}
+{{- end }}

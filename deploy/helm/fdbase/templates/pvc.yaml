@@ -1,3 +1,6 @@
+{{- if and (include "fdbase.isMultiReplica" .) .Values.persistence.enabled (not .Values.persistence.existingClaim) (has "ReadWriteOnce" .Values.persistence.accessModes) (ne (.Values.storage.backend | default "local") "s3") -}}
+{{- fail "HA / multi-replica mode (ha.enabled=true, replicaCount > 1, or autoscaling.enabled=true) with storage.backend=local CANNOT use ReadWriteOnce PVC (causes multi-node volume attach deadlock & local blob split-brain). Either set storage.backend=s3 (default) or switch persistence.accessModes to [ReadWriteMany]." -}}
+{{- end -}}
 {{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) -}}
 apiVersion: v1
 kind: PersistentVolumeClaim

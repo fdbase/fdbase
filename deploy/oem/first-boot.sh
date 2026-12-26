@@ -20,6 +20,10 @@ set -euo pipefail
 
 DRY_RUN=false
 FDBASED_BIN="${FDBASED_BIN:-/usr/local/bin/fdbased}"
+RELEASE_ROOT="${FDBASE_RELEASE_ROOT:-/opt/fdbase}"
+BIN_DIR="${FDBASE_BIN_DIR:-/usr/local/bin}"
+WEB_DIST_DIR="${FDBASE_WEB_DIST_DIR:-/usr/share/fdbase/web}"
+SEED_PLUGINS_DIR="${FDBASE_SEED_PLUGINS_DIR:-/opt/fdbase/seed-plugins}"
 DATA_DIR="${FDBASE_DATA_DIR:-/var/lib/fdbase}"
 PORT="${FDBASE_PORT:-8080}"
 BRAND_SOURCE="${FDBASE_OEM_BRAND_SOURCE:-/etc/fdbase/oem-brand.json}"
@@ -162,15 +166,15 @@ prepare_data_dir() {
   fi
 
   run_cmd "$FDBASED_BIN" --init-dirs --data-dir "$DATA_DIR"
-  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm" "${DATA_DIR}/runtime/plugins" "$SEED_PLUGINS_DIR"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] chown -R %s:%s %s\n' "$FDBASED_USER" "$FDBASED_USER" "$DATA_DIR"
-    printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/supervisor,runtime/tokens,shared-cache,skills}\n' \
+    printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/supervisor,runtime/plugins,runtime/tokens,shared-cache,skills}\n' \
       "$FDBASED_USER" "$AGENT_USER" "$DATA_DIR"
     printf '[dry-run] chmod 0700 %s/{backups,blobs,agents,refinery,refinery/.cache,cache/assets,cache/blobs}\n' "$DATA_DIR"
-    printf '[dry-run] chmod 0750 %s/{cache,cache/updates,git,runtime,runtime/tokens,runtime/git,runtime/pids,shared-cache,skills,brand,apps,trusted-esm}\n' "$DATA_DIR"
-    printf '[dry-run] chmod 0770 %s/{spaces,sessions,runtime/sessions,runtime/supervisor}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0750 %s/{cache,cache/updates,git,runtime,runtime/plugins,runtime/tokens,runtime/git,runtime/pids,shared-cache,skills,brand,apps,trusted-esm}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0770 %s/{spaces,sessions,runtime/sessions,runtime/supervisor} && chmod 0755 %s\n' "$DATA_DIR" "$SEED_PLUGINS_DIR"
   elif id -u "$FDBASED_USER" >/dev/null 2>&1; then
     chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
     if getent group "$AGENT_USER" >/dev/null 2>&1; then
@@ -180,6 +184,7 @@ prepare_data_dir() {
         "${DATA_DIR}/runtime" \
         "${DATA_DIR}/runtime/sessions" \
         "${DATA_DIR}/runtime/supervisor" \
+        "${DATA_DIR}/runtime/plugins" \
         "${DATA_DIR}/runtime/tokens" \
         "${DATA_DIR}/shared-cache" \
         "${DATA_DIR}/skills"
@@ -197,6 +202,7 @@ prepare_data_dir() {
       "${DATA_DIR}/cache/updates" \
       "${DATA_DIR}/git" \
       "${DATA_DIR}/runtime" \
+      "${DATA_DIR}/runtime/plugins" \
       "${DATA_DIR}/runtime/tokens" \
       "${DATA_DIR}/runtime/git" \
       "${DATA_DIR}/runtime/pids" \
@@ -206,6 +212,58 @@ prepare_data_dir() {
       "${DATA_DIR}/apps" \
       "${DATA_DIR}/trusted-esm"
     chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions" "${DATA_DIR}/runtime/supervisor"
+    chmod 0755 "$SEED_PLUGINS_DIR"
+  fi
+}
+
+ensure_ab_release_layout_and_runtime_deps() {
+  log "Verifying /opt/fdbase/current A/B symlink layout, seed-plugins directory, and runtime dependencies"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] ensure %s/current -> %s/releases/<ver> and %s/{fdbased,fdbase,fdbase-conformance,fdbase-updater} symlinks\n' \
+      "$RELEASE_ROOT" "$RELEASE_ROOT" "$BIN_DIR"
+    printf '[dry-run] check runtime dependencies: fdbased, fdbase, fdbase-updater, pg_dump (17), node/pi\n'
+    return 0
+  fi
+
+  mkdir -p "${RELEASE_ROOT}/releases" "$SEED_PLUGINS_DIR"
+  chmod 0755 "$RELEASE_ROOT" "${RELEASE_ROOT}/releases" "$SEED_PLUGINS_DIR"
+
+  # If factory image placed raw binaries in /usr/local/bin without /opt/fdbase/current,
+  # migrate them into /opt/fdbase/releases/<ver>/bin + /opt/fdbase/current symlinks so
+  # fdbase-updater (ProtectSystem=strict, ReadWritePaths=/opt/fdbase) can atomically flip releases.
+  if [[ ! -L "${RELEASE_ROOT}/current" && -x "$FDBASED_BIN" ]]; then
+    local detected_ver
+    detected_ver="$("$FDBASED_BIN" --version 2>/dev/null | awk '{print $2}' | sed 's/^v//' || true)"
+    [[ -n "$detected_ver" ]] || detected_ver="0.3.0"
+    local slot_dir="${RELEASE_ROOT}/releases/${detected_ver}"
+    mkdir -p "${slot_dir}/bin" "${slot_dir}/web/dist"
+    for b in fdbased fdbase fdbase-conformance fdbase-updater; do
+      if [[ -f "${BIN_DIR}/${b}" && ! -L "${BIN_DIR}/${b}" ]]; then
+        install -m 0755 "${BIN_DIR}/${b}" "${slot_dir}/bin/${b}"
+      fi
+    done
+    if [[ -d "$WEB_DIST_DIR" && ! -L "$WEB_DIST_DIR" ]]; then
+      cp -a "${WEB_DIST_DIR}/." "${slot_dir}/web/dist/"
+      rm -rf "$WEB_DIST_DIR"
+    fi
+    ln -sfn "$slot_dir" "${RELEASE_ROOT}/current"
+    for b in fdbased fdbase fdbase-conformance fdbase-updater; do
+      if [[ -x "${slot_dir}/bin/${b}" ]]; then
+        ln -sfn "${RELEASE_ROOT}/current/bin/${b}" "${BIN_DIR}/${b}"
+      fi
+    done
+    mkdir -p "$(dirname "$WEB_DIST_DIR")"
+    ln -sfn "${RELEASE_ROOT}/current/web/dist" "$WEB_DIST_DIR"
+    log "Initialized immutable A/B slot ${slot_dir} -> ${RELEASE_ROOT}/current"
+  fi
+
+  for dep in fdbased fdbase fdbase-updater pg_dump psql; do
+    if ! command -v "$dep" >/dev/null 2>&1; then
+      log "WARN: recommended OEM binary '${dep}' not found on PATH"
+    fi
+  done
+  if ! command -v pi >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then
+    log "WARN: Node 22 / pi coding harness not found on PATH (native agent execution requires node + pi or container driver)"
   fi
 }
 
@@ -417,6 +475,7 @@ main() {
     exit 0
   fi
 
+  ensure_ab_release_layout_and_runtime_deps
   prepare_data_dir
   generate_master_key
   inject_oem_brand

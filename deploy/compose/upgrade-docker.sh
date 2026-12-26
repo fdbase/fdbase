@@ -46,6 +46,8 @@ ROLLBACK_VERSION=""
 COMPOSE_FILE=""
 ENV_FILE=""
 HA_MODE=false
+WITH_WORKSPACE=false
+RESTORE_BACKUP_FILE=""
 DRY_RUN=false
 SKIP_BACKUP=false
 IMAGE_REPO="${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}"
@@ -62,6 +64,7 @@ WATCHDOG_TIMEOUT="${FDBASE_UPGRADE_TIMEOUT:-60}"
 MIN_DISK_MB=500
 STANDALONE_SERVICE="fdbase"
 HA_SERVICES=("fdbase-a" "fdbase-b")
+WORKSPACE_SIDECAR_SERVICES=("workspace-calendar" "workspace-meetings" "workspace-projects" "workspace-hub-chat")
 
 PREV_VERSION=""
 PREV_IMAGE=""
@@ -78,9 +81,11 @@ Usage:
 Options:
   --version <ver>        Target version tag to upgrade to (e.g. 0.4.0 or 0.4.0-slim)
   --rollback <prev-ver>  Roll back to a specific previous version tag (skips --migrate-only)
+  --restore <dump-path>  Stop serving containers, restore PG17 backup, run --reconcile-app-schemas & restart
   --compose-file <path>  Docker Compose file (default: deploy/compose/docker-compose.prod.yml)
   --env-file <path>      Optional .env / .env.prod file to atomically update & back up
   --ha                   Rolling upgrade node-by-node for --profile ha (fdbase-a -> fdbase-b)
+  --with-workspace       Explicitly enable --profile workspace and recreate all 4 workspace-* sidecars
   --variant <full|slim>  Image variant suffix (auto-detected if omitted)
   --digest <sha256:...>  Pin expected OCI sha256 digest (cross-checked against signed manifest)
   --manifest <path>      Local signed manifest.json path (for air-gapped / deterministic verification)
@@ -139,6 +144,12 @@ parse_args() {
         TARGET_VERSION="$2"
         shift 2
         ;;
+      --restore)
+        [[ $# -ge 2 ]] || die "--restore requires a backup file path (inside /data/backups/... or host path)"
+        MODE="restore"
+        RESTORE_BACKUP_FILE="$2"
+        shift 2
+        ;;
       --compose-file)
         [[ $# -ge 2 ]] || die "--compose-file requires a path"
         COMPOSE_FILE="$2"
@@ -151,6 +162,10 @@ parse_args() {
         ;;
       --ha)
         HA_MODE=true
+        shift
+        ;;
+      --with-workspace)
+        WITH_WORKSPACE=true
         shift
         ;;
       --variant)
@@ -244,10 +259,10 @@ parse_args() {
   fi
 
   if [[ -z "$TARGET_VERSION" ]]; then
-    if [[ "$DRY_RUN" == "true" ]]; then
+    if [[ "$DRY_RUN" == "true" || "$MODE" == "restore" ]]; then
       TARGET_VERSION="$DEFAULT_VERSION"
     else
-      die "Missing --version <ver> (or --rollback <prev-ver>). Use --help for usage."
+      die "Missing --version <ver> (or --rollback <prev-ver> / --restore <dump>). Use --help for usage."
     fi
   fi
 
@@ -271,6 +286,9 @@ build_compose_base_cmd() {
   elif grep -qE 'profiles:\s*\[.*"standalone".*\]' "$COMPOSE_FILE" 2>/dev/null; then
     COMPOSE_CMD+=(--profile standalone)
   fi
+  if [[ "$WITH_WORKSPACE" == "true" ]]; then
+    COMPOSE_CMD+=(--profile workspace)
+  fi
 }
 
 supervisor_service_for() {
@@ -278,6 +296,15 @@ supervisor_service_for() {
     fdbase) printf 'fdbase-agent-supervisor' ;;
     fdbase-a) printf 'fdbase-a-supervisor' ;;
     fdbase-b) printf 'fdbase-b-supervisor' ;;
+    *) printf '' ;;
+  esac
+}
+
+plugin_supervisor_service_for() {
+  case "$1" in
+    fdbase) printf 'fdbase-plugin-supervisor' ;;
+    fdbase-a) printf 'fdbase-a-plugin-supervisor' ;;
+    fdbase-b) printf 'fdbase-b-plugin-supervisor' ;;
     *) printf '' ;;
   esac
 }
@@ -291,44 +318,118 @@ recreate_supervisor_for() {
   local svc="$1"
   local ver="$2"
   local img="$3"
-  local sup_svc
+  local sup_svc plug_svc
   sup_svc="$(supervisor_service_for "$svc")"
-  if ! compose_has_service "$sup_svc"; then
-    return 0
+  if compose_has_service "$sup_svc"; then
+    log "Recreating paired agent supervisor ${sup_svc} -> ${img} (isolated agent network)"
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps --force-recreate %s\n' \
+        "$ver" "$img" "${COMPOSE_CMD[*]}" "$sup_svc"
+    else
+      FDBASE_VERSION="$ver" FDBASE_IMAGE="$img" \
+        "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate "$sup_svc"
+    fi
   fi
-  log "Recreating paired agent supervisor ${sup_svc} -> ${img} (isolated agent network)"
-  if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps --force-recreate %s\n' \
-      "$ver" "$img" "${COMPOSE_CMD[*]}" "$sup_svc"
-    return 0
+
+  plug_svc="$(plugin_supervisor_service_for "$svc")"
+  if compose_has_service "$plug_svc"; then
+    log "Recreating paired Tier-2 plugin supervisor ${plug_svc} -> ${img} (fdbase-internal network)"
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps --force-recreate %s\n' \
+        "$ver" "$img" "${COMPOSE_CMD[*]}" "$plug_svc"
+    else
+      FDBASE_VERSION="$ver" FDBASE_IMAGE="$img" \
+        "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate "$plug_svc"
+    fi
   fi
-  FDBASE_VERSION="$ver" FDBASE_IMAGE="$img" \
-    "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate "$sup_svc"
 }
 
 poll_supervisor_for() {
   local svc="$1"
-  local sup_svc
+  local sup_svc plug_svc
   sup_svc="$(supervisor_service_for "$svc")"
-  if ! compose_has_service "$sup_svc"; then
+  if compose_has_service "$sup_svc"; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] watchdog: verify paired agent supervisor %s socket is active (timeout=%ss)\n' \
+        "$sup_svc" "$WATCHDOG_TIMEOUT"
+    else
+      log "Watchdog verifying paired agent supervisor ${sup_svc} (timeout=${WATCHDOG_TIMEOUT}s)..."
+      local deadline=$(( $(date +%s) + WATCHDOG_TIMEOUT ))
+      local ok=false
+      while (( $(date +%s) <= deadline )); do
+        if "${COMPOSE_CMD[@]}" exec -T "$sup_svc" sh -c 'test -S "${FDBASE_AGENT_SUPERVISOR_SOCKET:-/run/fdbase-agent/agent-supervisor.sock}" || test -S /data/runtime/supervisor/agent-supervisor.sock' >/dev/null 2>&1; then
+          log "Supervisor watchdog PASSED for ${sup_svc}"
+          ok=true
+          break
+        fi
+        sleep 2
+      done
+      if [[ "$ok" != "true" ]]; then
+        warn "Supervisor watchdog TIMEOUT (${WATCHDOG_TIMEOUT}s) for ${sup_svc}"
+        return 1
+      fi
+    fi
+  fi
+
+  plug_svc="$(plugin_supervisor_service_for "$svc")"
+  if compose_has_service "$plug_svc"; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] watchdog: verify paired plugin supervisor %s socket is active (timeout=%ss)\n' \
+        "$plug_svc" "$WATCHDOG_TIMEOUT"
+    else
+      log "Watchdog verifying paired plugin supervisor ${plug_svc} (timeout=${WATCHDOG_TIMEOUT}s)..."
+      local p_deadline=$(( $(date +%s) + WATCHDOG_TIMEOUT ))
+      local p_ok=false
+      while (( $(date +%s) <= p_deadline )); do
+        if "${COMPOSE_CMD[@]}" exec -T "$plug_svc" sh -c 'test -S "${FDBASE_PLUGIN_SUPERVISOR_SOCKET:-/run/fdbase-plugin/plugin-supervisor.sock}" || test -S /data/runtime/supervisor/plugin-supervisor.sock' >/dev/null 2>&1; then
+          log "Plugin supervisor watchdog PASSED for ${plug_svc}"
+          p_ok=true
+          break
+        fi
+        sleep 2
+      done
+      if [[ "$p_ok" != "true" ]]; then
+        warn "Plugin supervisor watchdog TIMEOUT (${WATCHDOG_TIMEOUT}s) for ${plug_svc}"
+        return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
+recreate_active_workspace_sidecars() {
+  local active_ws=()
+  local ws_svc
+  for ws_svc in "${WORKSPACE_SIDECAR_SERVICES[@]}"; do
+    compose_has_service "$ws_svc" || continue
+    if [[ "$WITH_WORKSPACE" == "true" ]]; then
+      active_ws+=("$ws_svc")
+    elif [[ "$DRY_RUN" == "false" ]]; then
+      local cid
+      cid="$(docker compose -f "$COMPOSE_FILE" ${ENV_FILE:+--env-file "$ENV_FILE"} --profile workspace ps -q "$ws_svc" 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$cid" ]]; then
+        active_ws+=("$ws_svc")
+      fi
+    fi
+  done
+
+  if [[ ${#active_ws[@]} -eq 0 ]]; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] check active workspace-* sidecars (%s) and recreate if enabled\n' "${WORKSPACE_SIDECAR_SERVICES[*]}"
+    fi
     return 0
+  fi
+
+  log "Recreating enabled workspace-suite sidecars (${active_ws[*]}) to re-bind ext/wire v2 sessions..."
+  local ws_cmd=("${COMPOSE_CMD[@]}")
+  if [[ "$WITH_WORKSPACE" != "true" ]]; then
+    ws_cmd+=(--profile workspace)
   fi
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] watchdog: verify paired supervisor %s socket is active (timeout=%ss)\n' \
-      "$sup_svc" "$WATCHDOG_TIMEOUT"
+    printf '[dry-run] %s up -d --no-deps --force-recreate %s\n' "${ws_cmd[*]}" "${active_ws[*]}"
     return 0
   fi
-  log "Watchdog verifying paired supervisor ${sup_svc} (timeout=${WATCHDOG_TIMEOUT}s)..."
-  local deadline=$(( $(date +%s) + WATCHDOG_TIMEOUT ))
-  while (( $(date +%s) <= deadline )); do
-    if "${COMPOSE_CMD[@]}" exec -T "$sup_svc" sh -c 'test -S "${FDBASE_AGENT_SUPERVISOR_SOCKET:-/data/runtime/supervisor/agent-supervisor.sock}"' >/dev/null 2>&1; then
-      log "Supervisor watchdog PASSED for ${sup_svc}"
-      return 0
-    fi
-    sleep 2
-  done
-  warn "Supervisor watchdog TIMEOUT (${WATCHDOG_TIMEOUT}s) for ${sup_svc}"
-  return 1
+  "${ws_cmd[@]}" up -d --no-deps --force-recreate "${active_ws[@]}"
 }
 
 read_env_var() {
@@ -724,14 +825,72 @@ run_migrations() {
   fi
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s run --rm --no-deps --entrypoint /usr/local/bin/fdbased %s --migrate-only\n' \
+    printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s run --rm --no-deps --entrypoint /usr/local/bin/fdbased %s --migrate-only (plus --reconcile-app-schemas if supported)\n' \
       "$TARGET_TAG" "$TARGET_IMAGE" "${COMPOSE_CMD[*]}" "$probe_svc"
   else
     FDBASE_VERSION="$TARGET_TAG" FDBASE_IMAGE="$TARGET_IMAGE" \
-      "${COMPOSE_CMD[@]}" run --rm --no-deps --entrypoint /usr/local/bin/fdbased "$probe_svc" --migrate-only \
-      || die "Database migration (--migrate-only) failed! Live containers remain on ${PREV_IMAGE}. Backup: ${LAST_BACKUP_FILE}"
-    log "Schema migrations completed cleanly."
+      "${COMPOSE_CMD[@]}" run --rm --no-deps --entrypoint /bin/sh "$probe_svc" -ec \
+      '/usr/local/bin/fdbased --migrate-only; if /usr/local/bin/fdbased --help 2>&1 | grep -q -- "--reconcile-app-schemas"; then /usr/local/bin/fdbased --reconcile-app-schemas; fi' \
+      || die "Database migration (--migrate-only / --reconcile-app-schemas) failed! Live containers remain on ${PREV_IMAGE}. Backup: ${LAST_BACKUP_FILE}"
+    log "Schema migrations & external app-schema grant reconciliation completed cleanly."
   fi
+}
+
+restore_database() {
+  local dump_path="$RESTORE_BACKUP_FILE"
+  [[ -n "$dump_path" ]] || die "--restore requires a backup path (e.g. /data/backups/pre-upgrade-v0.10.0.dump)"
+  build_compose_base_cmd
+
+  local probe_svc="$STANDALONE_SERVICE"
+  if [[ "$HA_MODE" == "true" ]]; then
+    probe_svc="${HA_SERVICES[0]}"
+  fi
+
+  log "Restoring PostgreSQL 17 backup ${dump_path} and reconciling external app-schema grants (--reconcile-app-schemas)..."
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] stop active fdbase control-plane & supervisor services\n'
+    printf '[dry-run] %s run --rm --no-deps --entrypoint /bin/sh %s -ec "pg_restore --clean --if-exists --no-owner --no-privileges -d \"\$FDBASE_DATABASE_DIRECT_URL\" %s && /usr/local/bin/fdbased --reconcile-app-schemas"\n' \
+      "${COMPOSE_CMD[*]}" "$probe_svc" "$dump_path"
+    printf '[dry-run] restart control-plane, paired agent/plugin supervisors, and active workspace-* sidecars\n'
+    return 0
+  fi
+
+  if [[ "$HA_MODE" == "true" ]]; then
+    "${COMPOSE_CMD[@]}" stop "${HA_SERVICES[@]}" fdbase-a-supervisor fdbase-a-plugin-supervisor fdbase-b-supervisor fdbase-b-plugin-supervisor || true
+  else
+    "${COMPOSE_CMD[@]}" stop "$STANDALONE_SERVICE" fdbase-agent-supervisor fdbase-plugin-supervisor || true
+  fi
+
+  "${COMPOSE_CMD[@]}" run --rm --no-deps --entrypoint /bin/sh "$probe_svc" -ec "
+    set -eu
+    DSN=\"\${FDBASE_DATABASE_DIRECT_URL:-\${FDBASE_DATABASE_URL:-}}\"
+    test -n \"\$DSN\"
+    test -f '${dump_path}'
+    if [ -f '${dump_path}.sha256' ]; then
+      sha256sum -c '${dump_path}.sha256'
+    fi
+    case '${dump_path}' in
+      *.sql) psql -v ON_ERROR_STOP=1 \"\$DSN\" -f '${dump_path}' ;;
+      *) pg_restore --clean --if-exists --no-owner --no-privileges -d \"\$DSN\" '${dump_path}' ;;
+    esac
+    if /usr/local/bin/fdbased --help 2>&1 | grep -q -- '--reconcile-app-schemas'; then
+      /usr/local/bin/fdbased --reconcile-app-schemas
+    fi
+  " || die "Database restore or --reconcile-app-schemas failed for ${dump_path}"
+
+  if [[ "$HA_MODE" == "true" ]]; then
+    for svc in "${HA_SERVICES[@]}"; do
+      "${COMPOSE_CMD[@]}" up -d --no-deps "$svc"
+      recreate_supervisor_for "$svc" "$PREV_VERSION" "$PREV_IMAGE"
+      poll_supervisor_for "$svc"
+    done
+  else
+    "${COMPOSE_CMD[@]}" up -d --no-deps "$STANDALONE_SERVICE"
+    recreate_supervisor_for "$STANDALONE_SERVICE" "$PREV_VERSION" "$PREV_IMAGE"
+    poll_supervisor_for "$STANDALONE_SERVICE"
+  fi
+  recreate_active_workspace_sidecars
+  log "Restore and external app-schema grant reconciliation completed cleanly."
 }
 
 atomic_update_env_file() {
@@ -851,11 +1010,16 @@ auto_rollback() {
   if [[ "$DRY_RUN" == "false" ]]; then
     warn "--- Recent logs from failed service (${failed_svc}) ---"
     "${COMPOSE_CMD[@]}" logs --tail=60 "$failed_svc" >&2 || true
-    local failed_sup
+    local failed_sup failed_plug_sup
     failed_sup="$(supervisor_service_for "$failed_svc")"
     if compose_has_service "$failed_sup"; then
-      warn "--- Recent logs from paired supervisor (${failed_sup}) ---"
+      warn "--- Recent logs from paired agent supervisor (${failed_sup}) ---"
       "${COMPOSE_CMD[@]}" logs --tail=30 "$failed_sup" >&2 || true
+    fi
+    failed_plug_sup="$(plugin_supervisor_service_for "$failed_svc")"
+    if compose_has_service "$failed_plug_sup"; then
+      warn "--- Recent logs from paired plugin supervisor (${failed_plug_sup}) ---"
+      "${COMPOSE_CMD[@]}" logs --tail=30 "$failed_plug_sup" >&2 || true
     fi
   fi
 
@@ -890,9 +1054,12 @@ auto_rollback() {
     poll_supervisor_for "$STANDALONE_SERVICE" || warn "Rollback supervisor check failed on ${STANDALONE_SERVICE}"
   fi
 
-  warn "Automatic rollback finished. If database schema was incompatible, restore PG17 backup:"
+  recreate_active_workspace_sidecars || true
+
+  warn "Automatic rollback finished. If database schema was incompatible, restore PG17 backup & reconcile external app schemas:"
   warn "  Backup snapshot: ${LAST_BACKUP_FILE:-<none>}"
-  warn "  Restore hint:    pg_restore --clean --if-exists --no-owner -d \"\$FDBASE_DATABASE_DIRECT_URL\" ${LAST_BACKUP_FILE:-/data/backups/<file>.dump}"
+  warn "  Restore command: ./deploy/compose/upgrade-docker.sh --restore ${LAST_BACKUP_FILE:-/data/backups/<file>.dump}"
+  warn "  Manual fallback: pg_restore --clean --if-exists --no-owner --no-privileges -d \"\$FDBASE_DATABASE_DIRECT_URL\" ${LAST_BACKUP_FILE:-/data/backups/<file>.dump} && fdbased --reconcile-app-schemas"
   exit 1
 }
 
@@ -948,6 +1115,7 @@ deploy_and_verify() {
     fi
   fi
 
+  recreate_active_workspace_sidecars
   log "Phase 6/6: ${MODE} to ${TARGET_IMAGE} succeeded! Previous image ${PREV_IMAGE} retained locally for fast rollback."
 }
 
@@ -955,6 +1123,11 @@ main() {
   parse_args "$@"
   if [[ "$VERIFY_MANIFEST_ONLY" == "true" ]]; then
     resolve_verified_digest
+    return 0
+  fi
+  if [[ "$MODE" == "restore" ]]; then
+    preflight_checks
+    restore_database
     return 0
   fi
   preflight_checks

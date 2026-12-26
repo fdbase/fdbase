@@ -36,6 +36,15 @@ func TestEmbeddedPersonalComposeParity(t *testing.T) {
 		"10002:10002",
 		"POSTGRES_PASSWORD:?",
 		"internal: true",
+		"fdbase-plugin-supervisor:",
+		"/run/fdbase-agent/agent-supervisor.sock",
+		"/run/fdbase-plugin/plugin-supervisor.sock",
+		"FDBASE_SIDECAR_BOOTSTRAP_SECRET",
+		"FDBASE_SEED_PLUGINS_DIR",
+		"workspace-calendar:",
+		"workspace-meetings:",
+		"workspace-projects:",
+		"workspace-hub-chat:",
 	} {
 		if !strings.Contains(personalComposeYAML, want) {
 			t.Errorf("personalComposeYAML missing required security/config token %q", want)
@@ -43,6 +52,9 @@ func TestEmbeddedPersonalComposeParity(t *testing.T) {
 	}
 	if strings.Contains(personalComposeYAML, "change_me") {
 		t.Errorf("personalComposeYAML must not contain hardcoded weak change_me secrets")
+	}
+	if strings.Contains(personalComposeYAML, "--plugin-supervisor") {
+		t.Errorf("personalComposeYAML must not reference non-existent --plugin-supervisor flag")
 	}
 }
 
@@ -80,14 +92,18 @@ func TestEnsureLocalStackFilesPermissionsRandomAndIdempotent(t *testing.T) {
 	envStr1 := string(envRaw1)
 	pgPass1 := extractEnvValue(envStr1, "POSTGRES_PASSWORD")
 	master1 := extractEnvValue(envStr1, "FDBASE_MASTER_KEY")
-	if len(pgPass1) != 64 || len(master1) != 64 {
-		t.Fatalf("expected 64-hex random secrets, got pg=%d master=%d", len(pgPass1), len(master1))
+	bootSec1 := extractEnvValue(envStr1, "FDBASE_SIDECAR_BOOTSTRAP_SECRET")
+	if len(pgPass1) != 64 || len(master1) != 64 || len(bootSec1) != 64 {
+		t.Fatalf("expected 64-hex random secrets, got pg=%d master=%d bootstrap=%d", len(pgPass1), len(master1), len(bootSec1))
 	}
-	if pgPass1 == master1 {
-		t.Fatalf("POSTGRES_PASSWORD and FDBASE_MASTER_KEY must be distinct random secrets")
+	if pgPass1 == master1 || pgPass1 == bootSec1 || master1 == bootSec1 {
+		t.Fatalf("POSTGRES_PASSWORD, FDBASE_MASTER_KEY, and FDBASE_SIDECAR_BOOTSTRAP_SECRET must be distinct random secrets")
 	}
 	if !strings.Contains(envStr1, "FDBASE_STORAGE_BACKEND=local") {
 		t.Errorf("expected FDBASE_STORAGE_BACKEND=local in generated .env")
+	}
+	if st, statErr := os.Stat(res1.SeedPluginsDir); statErr != nil || !st.IsDir() {
+		t.Fatalf("expected seed-plugins directory created at %s, err=%v", res1.SeedPluginsDir, statErr)
 	}
 
 	// Second call on same dir MUST be idempotent and NEVER overwrite existing .env secrets.
@@ -121,8 +137,31 @@ func TestEnsureLocalStackFilesPermissionsRandomAndIdempotent(t *testing.T) {
 	}
 	pgPass2 := extractEnvValue(string(envRaw2), "POSTGRES_PASSWORD")
 	master2 := extractEnvValue(string(envRaw2), "FDBASE_MASTER_KEY")
-	if pgPass2 == pgPass1 || master2 == master1 {
+	bootSec2 := extractEnvValue(string(envRaw2), "FDBASE_SIDECAR_BOOTSTRAP_SECRET")
+	if pgPass2 == pgPass1 || master2 == master1 || bootSec2 == bootSec1 {
 		t.Fatalf("expected fresh random secrets per installation")
+	}
+
+	// Stage pre-built workspace-*.fdbpkg seed bundles into <dir>/seed-plugins
+	seedSrc := filepath.Join(t.TempDir(), "seed-src")
+	if err := os.MkdirAll(seedSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedSrc, "workspace-calendar.fdbpkg"), []byte("dummy-pkg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedSrc, "workspace-suite.lock.json"), []byte(`{"version":"0.9.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resSeed, err := ensureLocalStackFiles(dir2, localEnvConfig{BindIP: "127.0.0.1", Port: 8081}, false, seedSrc)
+	if err != nil {
+		t.Fatalf("ensureLocalStackFiles with seedSrc: %v", err)
+	}
+	if resSeed.SeedPluginsStaged != 1 {
+		t.Fatalf("expected SeedPluginsStaged=1, got %d", resSeed.SeedPluginsStaged)
+	}
+	if _, err := os.Stat(filepath.Join(resSeed.SeedPluginsDir, "workspace-calendar.fdbpkg")); err != nil {
+		t.Fatalf("expected staged workspace-calendar.fdbpkg: %v", err)
 	}
 }
 
@@ -325,8 +364,10 @@ func TestLocalCLIUpStatusDownZeroSecretLeak(t *testing.T) {
 	}
 	pgSecret := extractEnvValue(string(envBytes), "POSTGRES_PASSWORD")
 	masterSecret := extractEnvValue(string(envBytes), "FDBASE_MASTER_KEY")
+	bootSecret := extractEnvValue(string(envBytes), "FDBASE_SIDECAR_BOOTSTRAP_SECRET")
 	if strings.Contains(out.String(), pgSecret) || strings.Contains(errBuf.String(), pgSecret) ||
-		strings.Contains(out.String(), masterSecret) || strings.Contains(errBuf.String(), masterSecret) {
+		strings.Contains(out.String(), masterSecret) || strings.Contains(errBuf.String(), masterSecret) ||
+		strings.Contains(out.String(), bootSecret) || strings.Contains(errBuf.String(), bootSecret) {
 		t.Fatalf("SECRET LEAK DETECTED in local up output!")
 	}
 	var upResp map[string]any

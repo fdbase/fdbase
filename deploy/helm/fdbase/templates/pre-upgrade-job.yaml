@@ -66,6 +66,9 @@ spec:
               fi
               {{- end }}
               /usr/local/bin/fdbased --migrate-only
+              if /usr/local/bin/fdbased --help 2>&1 | grep -q -- '--reconcile-app-schemas'; then
+                /usr/local/bin/fdbased --reconcile-app-schemas
+              fi
           envFrom:
             - configMapRef:
                 name: {{ include "fdbase.fullname" . }}-config
@@ -96,19 +99,22 @@ spec:
               value: {{ .Values.database.directUrl | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.masterKey.existingSecret }}
+            {{- $masterKeySecret := include "fdbase.masterKeySecretName" . }}
+            {{- if $masterKeySecret }}
             - name: FDBASE_MASTER_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.masterKey.existingSecret | quote }}
-                  key: {{ .Values.masterKey.key | quote }}
-                  optional: true
+                  name: {{ $masterKeySecret | quote }}
+                  key: {{ .Values.masterKey.key | default "FDBASE_MASTER_KEY" | quote }}
+                  optional: {{ if .Values.masterKey.existingSecret }}true{{ else }}false{{ end }}
+            {{- if .Values.masterKey.existingSecret }}
             - name: FDBASE_MASTER_KEY_PREV
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.masterKey.existingSecret | quote }}
                   key: {{ .Values.masterKey.prevKey | quote }}
                   optional: true
+            {{- end }}
             {{- end }}
           resources:
             {{- toYaml .Values.upgradeHook.resources | nindent 12 }}

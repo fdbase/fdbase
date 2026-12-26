@@ -1,4 +1,4 @@
-{{- if or .Values.pdb.enabled .Values.ha.enabled (gt (int .Values.replicaCount) 1) -}}
+{{- if or .Values.pdb.enabled (include "fdbase.isMultiReplica" .) -}}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

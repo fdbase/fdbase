@@ -41,6 +41,7 @@ VERIFY_FILE=""
 VERIFY_SIG=""
 FROM_LOCAL=""
 WEB_DIST_SRC=""
+SEED_PLUGINS_SRC=""
 RESTORE_FILE=""
 RELEASE_ROOT="/opt/fdbase"
 BIN_DIR="/usr/local/bin"
@@ -77,6 +78,7 @@ Options:
   --version <ver>          Release version to install (default: 0.3.0)
   --from-local <dir>       Install prebuilt binaries from local directory
   --web-dist <dir>         Copy Web OS static dist directory into release web/dist
+  --seed-plugins-dir <dir> Pre-stage workspace-*.fdbpkg seed bundles into <release-root>/seed-plugins
   --release-root <dir>     A/B versioned release root (default: /opt/fdbase)
   --bin-dir <dir>          Compatibility symlink bin directory (default: /usr/local/bin)
   --data-dir <dir>         Data directory (default: /var/lib/fdbase)
@@ -151,6 +153,11 @@ parse_args() {
       --web-dist)
         [[ $# -ge 2 ]] || die "--web-dist requires a directory"
         WEB_DIST_SRC="$2"
+        shift 2
+        ;;
+      --seed-plugins-dir)
+        [[ $# -ge 2 ]] || die "--seed-plugins-dir requires a directory"
+        SEED_PLUGINS_SRC="$2"
         shift 2
         ;;
       --release-root)
@@ -526,9 +533,10 @@ stage_release() {
   local release_dir="${RELEASE_ROOT}/releases/${ver}"
   local rel_bin="${release_dir}/bin"
   local rel_web="${release_dir}/web/dist"
+  local seed_dir="${RELEASE_ROOT}/seed-plugins"
 
   log "Staging FDBase release v${ver} into immutable A/B slot ${release_dir} (arch=${ARCH})"
-  run_cmd mkdir -p "$rel_bin" "$rel_web" "$BIN_DIR" "$(dirname "$WEB_DIST_DIR")"
+  run_cmd mkdir -p "$rel_bin" "$rel_web" "$seed_dir" "$BIN_DIR" "$(dirname "$WEB_DIST_DIR")"
 
   if [[ -n "$FROM_LOCAL" ]]; then
     for bin in fdbased fdbase; do
@@ -570,15 +578,34 @@ stage_release() {
         die "sha256sum is required to verify release archive integrity (fail-closed)"
       fi
       tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir"
-      install -m 0755 "${tmpdir}/fdbased" "${rel_bin}/fdbased"
-      install -m 0755 "${tmpdir}/fdbase" "${rel_bin}/fdbase"
+      for req_bin in fdbased fdbase; do
+        if [[ -f "${tmpdir}/bin/${req_bin}" ]]; then
+          install -m 0755 "${tmpdir}/bin/${req_bin}" "${rel_bin}/${req_bin}"
+        elif [[ -f "${tmpdir}/${req_bin}" ]]; then
+          install -m 0755 "${tmpdir}/${req_bin}" "${rel_bin}/${req_bin}"
+        else
+          die "Release archive ${tarball} missing required binary ${req_bin}"
+        fi
+      done
       for opt_bin in fdbase-conformance fdbase-updater; do
-        if [[ -f "${tmpdir}/${opt_bin}" ]]; then
+        if [[ -f "${tmpdir}/bin/${opt_bin}" ]]; then
+          install -m 0755 "${tmpdir}/bin/${opt_bin}" "${rel_bin}/${opt_bin}"
+        elif [[ -f "${tmpdir}/${opt_bin}" ]]; then
           install -m 0755 "${tmpdir}/${opt_bin}" "${rel_bin}/${opt_bin}"
         fi
       done
       if [[ -f "${tmpdir}/install.sh" ]]; then
         install -m 0755 "${tmpdir}/install.sh" "${release_dir}/install.sh"
+      fi
+      if [[ -f "${tmpdir}/workspace-suite.lock.json" ]]; then
+        install -m 0644 "${tmpdir}/workspace-suite.lock.json" "${release_dir}/workspace-suite.lock.json"
+        install -m 0644 "${tmpdir}/workspace-suite.lock.json" "${seed_dir}/workspace-suite.lock.json"
+      fi
+      if [[ -d "${tmpdir}/seed-plugins" ]]; then
+        for pkg in "${tmpdir}/seed-plugins"/*.fdbpkg; do
+          [[ -f "$pkg" ]] || continue
+          install -m 0644 "$pkg" "${seed_dir}/$(basename "$pkg")"
+        done
       fi
       if [[ -d "${tmpdir}/systemd" ]]; then
         mkdir -p "${release_dir}/systemd"
@@ -612,7 +639,15 @@ stage_release() {
       for cand_dir in "${SCRIPT_DIR}/systemd" "${SCRIPT_DIR}"; do
         if [[ -f "${cand_dir}/fdbased.service" && -f "${cand_dir}/fdbase-agent-supervisor.service" ]]; then
           mkdir -p "${release_dir}/systemd"
-          for asset in fdbased.service fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
+          for asset in \
+            fdbased.service \
+            fdbase-agent-supervisor.service \
+            fdbase-plugin-supervisor.service \
+            fdbase-dify-runtime.service \
+            fdbase-js-connectors.service \
+            fdbase-updater.service \
+            fdbase-updater.socket \
+            pigsty-pg17.env.example; do
             if [[ -f "${cand_dir}/${asset}" ]]; then
               install -m 0644 "${cand_dir}/${asset}" "${release_dir}/systemd/${asset}"
             fi
@@ -621,12 +656,37 @@ stage_release() {
         fi
       done
     fi
+    if [[ ! -f "${release_dir}/workspace-suite.lock.json" && -f "${SCRIPT_DIR}/../workspace-suite.lock.json" ]]; then
+      install -m 0644 "${SCRIPT_DIR}/../workspace-suite.lock.json" "${release_dir}/workspace-suite.lock.json"
+      install -m 0644 "${SCRIPT_DIR}/../workspace-suite.lock.json" "${seed_dir}/workspace-suite.lock.json"
+    fi
+  fi
+
+  local seed_src_dir="$SEED_PLUGINS_SRC"
+  if [[ -z "$seed_src_dir" && -n "$FROM_LOCAL" && -d "${FROM_LOCAL}/seed-plugins" ]]; then
+    seed_src_dir="${FROM_LOCAL}/seed-plugins"
+  fi
+  if [[ -n "$seed_src_dir" ]]; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      printf '[dry-run] stage workspace-*.fdbpkg seed bundles from %s -> %s (mode 0644)\n' "$seed_src_dir" "$seed_dir"
+    elif [[ -d "$seed_src_dir" ]]; then
+      for pkg in "$seed_src_dir"/*.fdbpkg; do
+        [[ -f "$pkg" ]] || continue
+        install -m 0644 "$pkg" "${seed_dir}/$(basename "$pkg")"
+      done
+      if [[ -f "${seed_src_dir}/workspace-suite.lock.json" ]]; then
+        install -m 0644 "${seed_src_dir}/workspace-suite.lock.json" "${seed_dir}/workspace-suite.lock.json"
+      fi
+    else
+      die "--seed-plugins-dir directory not found: ${seed_src_dir}"
+    fi
   fi
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] chown -R root:root %s && chown -R %s:%s %s\n' "$release_dir" "$FDBASED_USER" "$FDBASED_USER" "$rel_web"
+    printf '[dry-run] chown -R root:root %s %s && chmod 0755 %s && chown -R %s:%s %s\n' "$release_dir" "$seed_dir" "$seed_dir" "$FDBASED_USER" "$FDBASED_USER" "$rel_web"
   else
-    chown -R root:root "$release_dir"
+    chown -R root:root "$release_dir" "$seed_dir"
+    chmod 0755 "$seed_dir"
     if id -u "$FDBASED_USER" >/dev/null 2>&1; then
       chown -R "${FDBASED_USER}:${FDBASED_USER}" "$rel_web"
     fi
@@ -842,6 +902,11 @@ install_config_and_units() {
   if [[ -f "$plugin_supervisor_unit_src" ]]; then
     install -m 0644 "$plugin_supervisor_unit_src" "$plugin_supervisor_unit_dst"
   fi
+  for opt_sidecar_unit in fdbase-dify-runtime.service fdbase-js-connectors.service; do
+    if [[ -f "${unit_dir}/${opt_sidecar_unit}" ]]; then
+      install -m 0644 "${unit_dir}/${opt_sidecar_unit}" "${SYSTEMD_DIR}/${opt_sidecar_unit}"
+    fi
+  done
   install -m 0644 "$unit_src" "$unit_dst"
   if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
     install -m 0644 "$updater_sock_src" "${SYSTEMD_DIR}/fdbase-updater.socket"
@@ -952,15 +1017,42 @@ run_release_migrations() {
   local env_file="${CONFIG_DIR}/fdbase.env"
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] load %s and run as %s: %s --migrate-only\n' "$env_file" "$FDBASED_USER" "$bin_path"
+    printf '[dry-run] load %s and run as %s: %s --migrate-only (and --reconcile-app-schemas if supported)\n' "$env_file" "$FDBASED_USER" "$bin_path"
     return 0
   fi
 
   log "Running schema migrations as ${FDBASED_USER}: ${bin_path} --migrate-only"
   if [[ -f "$env_file" ]]; then
-    run_as_fdbased /bin/sh -ec "set -a; . '${env_file}'; set +a; exec '${bin_path}' --migrate-only"
+    run_as_fdbased /bin/sh -ec "set -a; . '${env_file}'; set +a; '${bin_path}' --migrate-only; if '${bin_path}' --help 2>&1 | grep -q -- '--reconcile-app-schemas'; then '${bin_path}' --reconcile-app-schemas; fi"
   else
     run_as_fdbased "$bin_path" --migrate-only
+    if "$bin_path" --help 2>&1 | grep -q -- '--reconcile-app-schemas'; then
+      run_as_fdbased "$bin_path" --reconcile-app-schemas
+    fi
+  fi
+}
+
+run_reconcile_app_schemas() {
+  local bin_path="$1"
+  local env_file="${CONFIG_DIR}/fdbase.env"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] load %s and run as %s: %s --reconcile-app-schemas\n' "$env_file" "$FDBASED_USER" "$bin_path"
+    return 0
+  fi
+  if [[ ! -x "$bin_path" ]]; then
+    warn "Cannot run --reconcile-app-schemas: ${bin_path} not executable"
+    return 0
+  fi
+  if ! "$bin_path" --help 2>&1 | grep -q -- '--reconcile-app-schemas'; then
+    warn "${bin_path} does not yet support --reconcile-app-schemas; skipping post-restore app-schema grant reconciliation."
+    return 0
+  fi
+  log "Reconciling isolated external plugin Role/Schema grants (--reconcile-app-schemas) as ${FDBASED_USER}..."
+  if [[ -f "$env_file" ]]; then
+    run_as_fdbased /bin/sh -ec "set -a; . '${env_file}'; set +a; exec '${bin_path}' --reconcile-app-schemas"
+  else
+    run_as_fdbased "$bin_path" --reconcile-app-schemas
   fi
 }
 
@@ -1119,8 +1211,9 @@ do_restore() {
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] verify %s.sha256 (if present)\n' "$backup"
     printf '[dry-run] systemctl stop fdbased.service\n'
-    printf '[dry-run] pg_restore --clean --if-exists --no-owner -d "$FDBASE_DATABASE_DIRECT_URL" %s (preserving %s/.master.key & %s/fdbase.env)\n' \
+    printf '[dry-run] pg_restore --clean --if-exists --no-owner --no-privileges -d "$FDBASE_DATABASE_DIRECT_URL" %s (preserving %s/.master.key & %s/fdbase.env)\n' \
       "$backup" "$DATA_DIR" "$CONFIG_DIR"
+    printf '[dry-run] %s/fdbased --reconcile-app-schemas (re-apply role_app_<slug> & app_<slug> privileges stripped by --no-owner --no-privileges)\n' "$BIN_DIR"
     printf '[dry-run] systemctl start fdbased.service && poll /api/v1/readyz\n'
     return 0
   fi
@@ -1154,6 +1247,7 @@ do_restore() {
   esac
 
   log "Database restore completed (preserved ${DATA_DIR}/.master.key & ${CONFIG_DIR}/fdbase.env)."
+  run_reconcile_app_schemas "${BIN_DIR}/fdbased"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl start fdbased.service
   fi
