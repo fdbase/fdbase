@@ -7,7 +7,8 @@
     "run_event": "run.event",
     "run_cancel": "run.cancel",
     "run_permission_request": "run.permission_request",
-    "local_llm_proxy": "local_llm.proxy"
+    "local_llm_proxy": "local_llm.proxy",
+    "local_asr_transcribe": "local_asr.transcribe"
   },
   "terminal_close_codes": {
     "auth_revoked": 4401,
@@ -25,7 +26,8 @@
     "invalid_cwd": -32014,
     "duplicate_run_id": -32016,
     "slots_exhausted": -32017,
-    "response_too_large": -32018
+    "response_too_large": -32018,
+    "voiceprint_forbidden": -32019
   },
   "frames": {
     "register_capabilities_request": {
@@ -49,7 +51,9 @@
           "local_files": true,
           "local_llm": true,
           "local_cli_agents": true,
-          "tags": ["local_files", "local_llm", "local_cli_agents"]
+          "local_asr": true,
+          "local_asr_methods": ["local_asr.transcribe"],
+          "tags": ["local_files", "local_llm", "local_cli_agents", "local_asr", "local_asr.transcribe"]
         },
         "installed_agents": [
           {
@@ -267,6 +271,42 @@
           "model": "qwen2.5-coder:7b",
           "message": { "role": "assistant", "content": "hello!" },
           "done": true
+        }
+      }
+    },
+    "local_asr_transcribe_request": {
+      "jsonrpc": "2.0",
+      "id": "srv-5-deadbeef",
+      "method": "local_asr.transcribe",
+      "params": {
+        "request_id": "asr-req-1",
+        "engine": "ext-local-asr",
+        "action": "transcribe",
+        "audio_ticket_url": "https://fdbase.example.com/api/v1/ext/vfs-stream/tkt-asr-01",
+        "channel_layout": "dual_track_lr",
+        "hotwords": ["FDBase", "Tone UI"],
+        "speakers_hint": 2,
+        "language": "zh",
+        "timeout_ms": 120000
+      }
+    },
+    "local_asr_transcribe_response": {
+      "jsonrpc": "2.0",
+      "id": "srv-5-deadbeef",
+      "result": {
+        "status": 200,
+        "content_type": "application/json",
+        "body": {
+          "ok": true,
+          "language": "zh",
+          "segments": [
+            {
+              "start_ms": 0,
+              "end_ms": 2400,
+              "speaker": "Speaker 1",
+              "text": "欢迎使用 FDBase 本地语音转写。"
+            }
+          ]
         }
       }
     },

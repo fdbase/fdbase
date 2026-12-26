@@ -120,6 +120,7 @@ export function RuntimesEnrollDialog({
               enrollResult.ws_path,
               enrollResult.node_token,
               typeof window !== "undefined" ? window.location : undefined,
+              enrollResult.node?.slug,
             );
             return (
               <>

@@ -100,16 +100,36 @@ export function buildDesktopNodeDisplayName(
   return info?.platform === "darwin" ? "Mac Desktop" : "FDBase Desktop";
 }
 
+function shellSingleQuote(raw: string): string {
+  return `'${raw.replace(/'/g, "'\\''")}'`;
+}
+
+function extractSlugFromWsPath(wsPath: string): string | null {
+  const match = /\/compute-nodes\/([^/?#]+)\/ws(?:$|[?#])/.exec(wsPath.trim());
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 export function buildComputeNodeWsCommand(
   wsPath: string,
   nodeToken: string,
   loc?: { protocol?: string; host?: string },
-): { fullWsUrl: string; cliCmd: string } {
-  const wsProto = loc?.protocol === "https:" ? "wss:" : "ws:";
+  nodeSlug?: string,
+): { fullWsUrl: string; serverOrigin: string; cliCmd: string } {
+  const isHttps = loc?.protocol === "https:";
+  const wsProto = isHttps ? "wss:" : "ws:";
+  const httpProto = isHttps ? "https:" : "http:";
   const wsHost = loc?.host || "127.0.0.1:8080";
   const fullWsUrl = `${wsProto}//${wsHost}${wsPath}`;
-  const cliCmd = `fdbase-node --ws-url "${fullWsUrl}" --token "${nodeToken}"`;
-  return { fullWsUrl, cliCmd };
+  const serverOrigin = `${httpProto}//${wsHost}`;
+  const resolvedSlug = nodeSlug?.trim() || extractSlugFromWsPath(wsPath);
+  const slugArg = resolvedSlug ? ` --slug ${shellSingleQuote(resolvedSlug)}` : "";
+  const cliCmd = `printf '%s\\n' ${shellSingleQuote(nodeToken)} | fdbase-node pair --server ${shellSingleQuote(serverOrigin)}${slugArg} --token-stdin && fdbase-node run`;
+  return { fullWsUrl, serverOrigin, cliCmd };
 }
 
 export function normalizeEnrollSlug(raw: string): string {

@@ -13,8 +13,9 @@ export function useDesktopShell() {
   const [desktopAppInfo, setDesktopAppInfo] = useState<DesktopAppInfo | null>(null);
   const [desktopServer, setDesktopServer] = useState<DesktopServerSummary | null>(null);
   const [chromeOverride, setChromeOverride] = useState<{
-    hasTopChrome: boolean;
-    isFullScreen: boolean;
+    hasTopChrome?: boolean;
+    showTopChrome?: boolean;
+    isFullScreen?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function useDesktopShell() {
     const unsubChrome =
       typeof bridge.onTopChromeChange === "function"
         ? bridge.onTopChromeChange((state) => {
-            if (active) setChromeOverride(state);
+            if (active && state) setChromeOverride(state);
           })
         : undefined;
     return () => {
@@ -68,12 +69,17 @@ export function useDesktopShell() {
     }
   }, []);
 
-  const hasTopChrome = chromeOverride ? chromeOverride.hasTopChrome : desktopAppInfo?.hasTopChrome;
-  const isFullScreen = chromeOverride ? chromeOverride.isFullScreen : desktopAppInfo?.isFullScreen;
+  const hasTopChrome = chromeOverride
+    ? (chromeOverride.hasTopChrome ?? chromeOverride.showTopChrome ?? desktopAppInfo?.hasTopChrome)
+    : desktopAppInfo?.hasTopChrome;
+  const isFullScreen = chromeOverride
+    ? (chromeOverride.isFullScreen ?? desktopAppInfo?.isFullScreen)
+    : desktopAppInfo?.isFullScreen;
 
   return {
     inDesktop,
     hasTopChrome: Boolean(hasTopChrome),
+    isFullScreen: Boolean(isFullScreen),
     macDesktop: needsMacTrafficLightInset(desktopAppInfo?.platform, hasTopChrome, isFullScreen),
     desktopAppInfo,
     desktopServer,

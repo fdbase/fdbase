@@ -654,17 +654,23 @@ describe("SettingsIntelligenceRuntimes pure helpers (runtimes-utils.ts)", () => 
       "FDBase Desktop",
     );
 
-    const httpsCmd = buildComputeNodeWsCommand("/ws/nodes", "tok_abc", {
+    const httpsCmd = buildComputeNodeWsCommand("/api/v1/compute-nodes/gpu-01/ws", "tok_abc", {
       protocol: "https:",
       host: "app.fdbase.io",
     });
-    assert.equal(httpsCmd.fullWsUrl, "wss://app.fdbase.io/ws/nodes");
+    assert.equal(httpsCmd.fullWsUrl, "wss://app.fdbase.io/api/v1/compute-nodes/gpu-01/ws");
+    assert.equal(httpsCmd.serverOrigin, "https://app.fdbase.io");
     assert.equal(
       httpsCmd.cliCmd,
-      'fdbase-node --ws-url "wss://app.fdbase.io/ws/nodes" --token "tok_abc"',
+      "printf '%s\\n' 'tok_abc' | fdbase-node pair --server 'https://app.fdbase.io' --slug 'gpu-01' --token-stdin && fdbase-node run",
     );
+    assert.equal(httpsCmd.cliCmd.includes("--token "), false);
     const defaultCmd = buildComputeNodeWsCommand("/ws/nodes", "tok_local");
     assert.equal(defaultCmd.fullWsUrl, "ws://127.0.0.1:8080/ws/nodes");
+    assert.equal(
+      defaultCmd.cliCmd,
+      "printf '%s\\n' 'tok_local' | fdbase-node pair --server 'http://127.0.0.1:8080' --token-stdin && fdbase-node run",
+    );
 
     assert.equal(normalizeEnrollSlug("  Mac-Mini-01 "), "mac-mini-01");
     assert.equal(resolveEnrollName("  ", "mac-mini-01"), "mac-mini-01");

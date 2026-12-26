@@ -72,8 +72,14 @@ export const settingsApi = {
     });
   },
 
-  login(input: { username: string; password: string }): Promise<AuthMeResponse> {
-    return requestJSON<AuthMeResponse>("/api/v1/auth/login", {
+  login(input: {
+    username: string;
+    password: string;
+    issue_desktop_token?: boolean;
+    client_type?: string;
+    device_name?: string;
+  }): Promise<AuthMeResponse & { desktop_token?: string }> {
+    return requestJSON<AuthMeResponse & { desktop_token?: string }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify(input),
     });

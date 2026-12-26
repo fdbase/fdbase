@@ -13,6 +13,7 @@ import {
   hasDesktopMethod,
   isFDBaseDesktop,
   isMacDesktop,
+  needsMacTrafficLightInset,
   shouldSkipMirroredLocalSseEvent,
 } from "../lib/desktop-bridge.ts";
 
@@ -53,7 +54,9 @@ function makeMockDesktopBridge(): FDBaseDesktopBridge {
     openServerLauncher: async () => {},
     openDesktopPreferences: async () => {},
     startOIDCLogin: async () => ({ ok: true }),
+    cancelOIDCLogin: async () => true,
     redeemManualOidcCode: async () => ({ ok: true }),
+    bindServerVfsToken: async () => ({ ok: true, serverId: "srv-1", hasToken: true }),
     onLocalRunSyncStatus: () => () => {},
     discoverLocalIntelligence: async () => ({
       discovered_at: "2026-01-01T00:00:00Z",
@@ -156,6 +159,11 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
     assert.equal(isMacDesktop("darwin"), true);
     assert.equal(isMacDesktop("linux"), false);
     assert.equal(isMacDesktop("win32"), false);
+    assert.equal(needsMacTrafficLightInset("darwin", false, false), true);
+    assert.equal(needsMacTrafficLightInset("darwin", true, false), false);
+    assert.equal(needsMacTrafficLightInset("darwin", false, true), false);
+    assert.equal(hasDesktopMethod("cancelOIDCLogin"), true);
+    assert.equal(hasDesktopMethod("bindServerVfsToken"), true);
 
     const requiredMethods: ReadonlyArray<keyof FDBaseDesktopBridge> = [
       "getAppInfo",
@@ -206,7 +214,9 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
     assert.match(src, /\bstopNativeRecording\b/);
     assert.match(src, /\bonRecordingLevel\b/);
     assert.match(src, /\bstartOIDCLogin\b/);
+    assert.match(src, /\bcancelOIDCLogin\b/);
     assert.match(src, /\bredeemManualOidcCode\b/);
+    assert.match(src, /\bbindServerVfsToken\b/);
     assert.match(src, /\bopenDesktopPreferences\b/);
     assert.match(src, /\bonLocalRunSyncStatus\b/);
     assert.match(src, /\bgetComputeNodeStatus\b/);
@@ -265,5 +275,69 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
 describe("desktop local execution & external run sync API contract", () => {
   afterEach(() => {
     restoreGlobals();
+  });
+
+  it("enforces same-origin and active-view alignment before binding Desktop VFS tokens (P0-1)", async () => {
+    const { canBindDesktopVfsTokenForView, isDesktopOriginAligned } =
+      await import("../shell/app-shell-utils.ts");
+    const originA = ["http:", "//127.0.0.1:8080"].join("");
+    const originB = ["http:", "//127.0.0.1:9090"].join("");
+
+    assert.equal(isDesktopOriginAligned(originA, `${originA}/spaces`), true);
+    assert.equal(isDesktopOriginAligned(originA, originB), false);
+    assert.equal(isDesktopOriginAligned("null", originA), false);
+    assert.equal(isDesktopOriginAligned("data:text/html,hi", "data:text/html,hi"), false);
+
+    // Direct LoginView token bind: allows matching view serverMeta even if user switched foreground tab
+    assert.equal(
+      canBindDesktopVfsTokenForView({
+        windowOrigin: originA,
+        serverMeta: { serverId: "srv-a", serverOrigin: originA },
+        activeServer: { id: "srv-b", url: originB, hasToken: false },
+      }),
+      true,
+    );
+
+    // Direct LoginView token bind: rejects cross-origin mismatch on serverMeta
+    assert.equal(
+      canBindDesktopVfsTokenForView({
+        windowOrigin: originB,
+        serverMeta: { serverId: "srv-a", serverOrigin: originA },
+      }),
+      false,
+    );
+
+    // Post-login fallback PAT minting (requireUnboundActiveServer): blocks background tab when foreground activeServer differs
+    assert.equal(
+      canBindDesktopVfsTokenForView({
+        windowOrigin: originA,
+        serverMeta: { serverId: "srv-a", serverOrigin: originA },
+        activeServer: { id: "srv-b", url: originB, hasToken: false },
+        requireUnboundActiveServer: true,
+      }),
+      false,
+    );
+
+    // Post-login fallback PAT minting: blocks when activeServer already has a VFS token
+    assert.equal(
+      canBindDesktopVfsTokenForView({
+        windowOrigin: originA,
+        serverMeta: { serverId: "srv-a", serverOrigin: originA },
+        activeServer: { id: "srv-a", url: originA, hasToken: true },
+        requireUnboundActiveServer: true,
+      }),
+      false,
+    );
+
+    // Post-login fallback PAT minting: allows when windowOrigin, serverMeta, and unbound activeServer all match
+    assert.equal(
+      canBindDesktopVfsTokenForView({
+        windowOrigin: originA,
+        serverMeta: { serverId: "srv-a", serverOrigin: originA },
+        activeServer: { id: "srv-a", url: originA, hasToken: false },
+        requireUnboundActiveServer: true,
+      }),
+      true,
+    );
   });
 });

@@ -10,6 +10,7 @@ import {
   type IframeRpcChannelHost,
   type IframeSyncRouteRequest,
   createIframeRpcChannelHost,
+  isDesktopAudioBridgeAllowed,
   resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
 } from "@/shell/iframe-security";
@@ -162,6 +163,9 @@ function ShellViewHostInner() {
     [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
   const boundPluginSlug = resolveSafeBoundPluginSlug(remoteView.extensionSlug, safeRemoteEntryUrl);
+  const allowDesktopAudioBridge = Boolean(
+    safeRemoteEntryUrl?.startsWith("/") && isDesktopAudioBridgeAllowed(boundPluginSlug),
+  );
   const iframeRpcContext = useMemo(
     () => ({
       locale,
@@ -171,6 +175,7 @@ function ShellViewHostInner() {
       routeSubTarget,
       routeQuery,
       ...(boundPluginSlug ? { boundPluginSlug } : {}),
+      ...(allowDesktopAudioBridge ? { allowDesktopAudioBridge: true } : {}),
       onNavigateUri,
       syncHash,
       onSyncRoute: (req: IframeSyncRouteRequest) => {
@@ -204,6 +209,7 @@ function ShellViewHostInner() {
     }),
     [
       activeNav,
+      allowDesktopAudioBridge,
       boundPluginSlug,
       locale,
       onNavigateUri,

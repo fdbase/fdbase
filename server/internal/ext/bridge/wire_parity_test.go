@@ -33,6 +33,8 @@ type computeNodeWireGolden struct {
 		PermissionResponse          json.RawMessage   `json:"permission_response"`
 		LocalLLMProxyRequest        json.RawMessage   `json:"local_llm_proxy_request"`
 		LocalLLMProxyResponse       json.RawMessage   `json:"local_llm_proxy_response"`
+		LocalASRTranscribeRequest   json.RawMessage   `json:"local_asr_transcribe_request"`
+		LocalASRTranscribeResponse  json.RawMessage   `json:"local_asr_transcribe_response"`
 		RPCErrorResponse            json.RawMessage   `json:"rpc_error_response"`
 	} `json:"frames"`
 }
@@ -64,6 +66,7 @@ func TestGoRustWireParity_ConstantsAndGoldenFrames(t *testing.T) {
 		"run_cancel":                 MethodRunCancel,
 		"run_permission_request":     MethodRunPermissionRequest,
 		"local_llm_proxy":            MethodLocalLLMProxy,
+		"local_asr_transcribe":       MethodLocalASRTranscribe,
 	}
 	for key, goVal := range methodPairs {
 		if g.Methods[key] != goVal {
@@ -106,7 +109,8 @@ func TestGoRustWireParity_ConstantsAndGoldenFrames(t *testing.T) {
 		capPayload.InstalledAgents[0].ID != "pi" ||
 		len(capPayload.LocalModels) != 1 ||
 		capPayload.LocalModels[0].Engine != "ollama" ||
-		capPayload.Capabilities["local_cli_agents"] != true {
+		capPayload.Capabilities["local_cli_agents"] != true ||
+		!NodeSupportsLocalASR(capPayload.Capabilities) {
 		t.Fatalf("unexpected NodeCapabilitiesPayload parsed from golden: %+v", capPayload)
 	}
 
@@ -133,6 +137,37 @@ func TestGoRustWireParity_ConstantsAndGoldenFrames(t *testing.T) {
 	}
 	if proxyResp.Status != 200 || proxyResp.ContentType != "application/json" || !strings.Contains(string(proxyResp.Body), "hello!") {
 		t.Fatalf("unexpected LocalLLMProxyResponse: %+v", proxyResp)
+	}
+
+	// local_asr.transcribe request & response parity (PIPL-compliant: zero extract_voiceprint)
+	var asrReqFrame NodeRPCFrame
+	if err := json.Unmarshal(g.Frames.LocalASRTranscribeRequest, &asrReqFrame); err != nil {
+		t.Fatalf("unmarshal local_asr.transcribe request: %v", err)
+	}
+	if asrReqFrame.Method != MethodLocalASRTranscribe {
+		t.Fatalf("unexpected local_asr.transcribe method: %q", asrReqFrame.Method)
+	}
+	var asrReq LocalASRTranscribeRequest
+	if err := json.Unmarshal(asrReqFrame.Params, &asrReq); err != nil {
+		t.Fatalf("unmarshal LocalASRTranscribeRequest: %v", err)
+	}
+	if _, err := ValidateLocalASRTranscribeRequest(asrReq); err != nil {
+		t.Fatalf("golden LocalASRTranscribeRequest failed validation: %v", err)
+	}
+	if asrReq.Engine != "ext-local-asr" || asrReq.Action != "transcribe" || asrReq.ChannelLayout != "dual_track_lr" || asrReq.TimeoutMs != 120000 {
+		t.Fatalf("unexpected LocalASRTranscribeRequest: %+v", asrReq)
+	}
+
+	var asrRespFrame NodeRPCFrame
+	if err := json.Unmarshal(g.Frames.LocalASRTranscribeResponse, &asrRespFrame); err != nil {
+		t.Fatalf("unmarshal local_asr.transcribe response: %v", err)
+	}
+	var asrResp LocalASRTranscribeResponse
+	if err := json.Unmarshal(asrRespFrame.Result, &asrResp); err != nil {
+		t.Fatalf("unmarshal LocalASRTranscribeResponse: %v", err)
+	}
+	if asrResp.Status != 200 || asrResp.ContentType != "application/json" || !strings.Contains(string(asrResp.Body), "FDBase") {
+		t.Fatalf("unexpected LocalASRTranscribeResponse: %+v", asrResp)
 	}
 
 	// Error frame parity
