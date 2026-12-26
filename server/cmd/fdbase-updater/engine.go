@@ -1,9 +1,7 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -41,8 +39,9 @@ type EngineConfig struct {
 	OptDir        string // e.g. /opt/fdbase (contains releases/<ver>, current, previous)
 	DataDir       string // e.g. /var/lib/fdbase (writes cache/updates/upgrade-events.jsonl)
 	ReadyzURL     string // e.g. http://127.0.0.1:8080/api/v1/readyz
-	ServiceName   string // e.g. fdbased.service
-	AvahiFile     string // e.g. /etc/avahi/services/fdbase.service
+	ServiceName       string   // e.g. fdbased.service
+	CompanionServices []string // Optional companion systemd units (e.g. fdbase-agent-supervisor.service, fdbase-plugin-supervisor.service)
+	AvahiFile         string   // e.g. /etc/avahi/services/fdbase.service
 	FDBasedUID    uint32
 	FDBasedGID    uint32
 	HealthTimeout    time.Duration
@@ -391,10 +390,10 @@ func (e *Engine) runUpgrade(ctx context.Context, jobID string, req upgradeReques
 	e.refreshAvahiVersion(req.TargetVersion)
 	e.emit(jobID, "switch", "ok", fromVer, req.TargetVersion, 85, "Symlink switched to "+releaseDir)
 
-	// Phase 5: Restart fdbased.service.
+	// Phase 5: Restart fdbased.service and any configured companion supervisor units.
 	e.setPhase("restart")
 	e.emit(jobID, "restart", "running", fromVer, req.TargetVersion, 88, "Restarting "+e.cfg.ServiceName)
-	if err := e.cfg.RestartFn(ctx, e.cfg.ServiceName); err != nil {
+	if err := e.restartServices(ctx); err != nil {
 		e.autoRollback(ctx, jobID, fromVer, req.TargetVersion, fromTarget, "restart failed: "+err.Error())
 		return
 	}
@@ -422,7 +421,7 @@ func (e *Engine) autoRollback(ctx context.Context, jobID, fromVer, targetVer, pr
 		}
 		e.refreshAvahiVersion(fromVer)
 	}
-	if err := e.cfg.RestartFn(ctx, e.cfg.ServiceName); err != nil {
+	if err := e.restartServices(ctx); err != nil {
 		e.emit(jobID, "failed", "failed", targetVer, fromVer, 100, "Automatic rollback restart failed: "+err.Error())
 		return
 	}
@@ -446,7 +445,7 @@ func (e *Engine) runRollback(ctx context.Context, jobID, reason string) {
 		return
 	}
 	e.refreshAvahiVersion(prevVer)
-	if err := e.cfg.RestartFn(ctx, e.cfg.ServiceName); err != nil {
+	if err := e.restartServices(ctx); err != nil {
 		e.emit(jobID, "failed", "failed", curVer, prevVer, 100, "Rollback service restart failed: "+err.Error())
 		return
 	}
@@ -1132,10 +1131,31 @@ func scrubUpdaterPgDSN(rawDSN string) (safeConn, user, password string, err erro
 	return strings.Join(kept, " "), user, password, nil
 }
 
+var defaultCompanionSystemdUnits = []string{
+	"fdbase-agent-supervisor.service",
+	"fdbase-plugin-supervisor.service",
+}
+
+func (e *Engine) restartServices(ctx context.Context) error {
+	if err := e.cfg.RestartFn(ctx, e.cfg.ServiceName); err != nil {
+		return err
+	}
+	for _, companion := range e.cfg.CompanionServices {
+		unit := strings.TrimSpace(companion)
+		if unit == "" || unit == e.cfg.ServiceName {
+			continue
+		}
+		if err := e.cfg.RestartFn(ctx, unit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) defaultMigrate(ctx context.Context, releaseDir string) error {
-	bin := filepath.Join(releaseDir, "fdbased")
-	if _, err := os.Stat(bin); err != nil {
-		return fmt.Errorf("release binary missing at %s: %w", bin, err)
+	bin, err := resolveReleaseMigrateBinary(releaseDir)
+	if err != nil {
+		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, "--migrate-only")
 	dropPrivileges(cmd, e.cfg.FDBasedUID, e.cfg.FDBasedGID)
@@ -1149,6 +1169,16 @@ func (e *Engine) defaultRestart(ctx context.Context, serviceName string) error {
 	cmd := exec.CommandContext(ctx, "systemctl", "restart", serviceName)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl restart %s: %w: %s", serviceName, err, strings.TrimSpace(string(out)))
+	}
+	if serviceName == e.cfg.ServiceName && len(e.cfg.CompanionServices) == 0 {
+		for _, unit := range defaultCompanionSystemdUnits {
+			if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() == nil {
+				cCmd := exec.CommandContext(ctx, "systemctl", "restart", unit)
+				if out, err := cCmd.CombinedOutput(); err != nil {
+					return fmt.Errorf("systemctl restart %s: %w: %s", unit, err, strings.TrimSpace(string(out)))
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -1244,112 +1274,6 @@ func atomicSetSymlink(linkPath, target string) error {
 		_ = os.Remove(tmpLink)
 		return err
 	}
-	return nil
-}
-
-func extractReleaseTarGz(archivePath, destDir string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	// Extract into sibling staging directory on the same filesystem, then atomically rename.
-	parentDir := filepath.Dir(destDir)
-	if err := os.MkdirAll(parentDir, 0o755); err != nil {
-		return err
-	}
-	tmpDir := destDir + ".extracting"
-	_ = os.RemoveAll(tmpDir)
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.RemoveAll(tmpDir)
-		}
-	}()
-
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	const maxExtract = 1 << 30 // 1 GiB safety cap
-	var written int64
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		clean := filepath.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		if clean == "." || clean == "" {
-			continue
-		}
-		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-			return fmt.Errorf("unsafe tar path: %q", hdr.Name)
-		}
-		target := filepath.Join(tmpDir, clean)
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			mode := os.FileMode(hdr.Mode) & 0o755
-			if mode == 0 {
-				mode = 0o644
-			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-			if err != nil {
-				return err
-			}
-			n, copyErr := io.Copy(out, io.LimitReader(tr, maxExtract-written+1))
-			closeErr := out.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			written += n
-			if written > maxExtract {
-				return errors.New("release archive exceeded 1 GiB extraction limit")
-			}
-		default:
-			return fmt.Errorf("disallowed tar entry type %d for %q", hdr.Typeflag, hdr.Name)
-		}
-	}
-
-	// Preserve existing destDir until rename succeeds so a failed rename never leaves destDir missing.
-	var oldBackup string
-	if _, statErr := os.Lstat(destDir); statErr == nil {
-		var rnd [4]byte
-		_, _ = rand.Read(rnd[:])
-		oldBackup = destDir + ".old." + hex.EncodeToString(rnd[:])
-		if err := os.Rename(destDir, oldBackup); err != nil {
-			return fmt.Errorf("move existing release dir aside: %w", err)
-		}
-	}
-	if err := os.Rename(tmpDir, destDir); err != nil {
-		if oldBackup != "" {
-			_ = os.Rename(oldBackup, destDir)
-		}
-		return err
-	}
-	if oldBackup != "" {
-		_ = os.RemoveAll(oldBackup)
-	}
-	ok = true
 	return nil
 }
 

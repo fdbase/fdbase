@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -20,15 +21,37 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 )
 
+const (
+	// MaxFitoutUploadArchiveBytes caps raw .fdbpkg archive size accepted over HTTP (50 MiB).
+	MaxFitoutUploadArchiveBytes int64 = 50 << 20
+	maxFitoutMultipartBodyBytes int64 = 64 << 20
+	maxFitoutJSONBodyBytes      int64 = 68 << 20
+)
+
 type ImportFitoutArchiveInput struct {
 	Body struct {
-		ArchiveB64       string `json:"archive_b64" required:"true" doc:"Base64-encoded .fdbpkg archive payload"`
-		PubKeyB64        string `json:"pubkey_b64,omitempty" doc:"Optional base64-encoded Ed25519 public key for signature verification"`
-		RequireSignature bool   `json:"require_signature,omitempty" doc:"When true, reject unsigned or untrusted archives"`
-		DryRun           bool   `json:"dry_run,omitempty" doc:"When true, return TransitionPlan without mutating database state"`
-		ProvisionSchema  bool   `json:"provision_schema,omitempty" doc:"When true, provision isolated app_<slug> PG schema and role"`
-		SpaceID          string `json:"space_id,omitempty" doc:"Optional space ID for tenant overlay conflict analysis"`
+		ArchiveB64          string `json:"archive_b64" required:"true" doc:"Base64-encoded .fdbpkg archive payload"`
+		PubKeyB64           string `json:"pubkey_b64,omitempty" doc:"Optional base64-encoded Ed25519 public key for signature verification"`
+		RequireSignature    bool   `json:"require_signature,omitempty" doc:"When true, reject unsigned or untrusted archives"`
+		DryRun              bool   `json:"dry_run,omitempty" doc:"When true, return TransitionPlan without mutating database state"`
+		ProvisionSchema     bool   `json:"provision_schema,omitempty" doc:"When true, provision isolated app_<slug> PG schema and role"`
+		ForceOverwriteDrift bool   `json:"force_overwrite_drift,omitempty" doc:"When true, overwrite customer L5 drifted assets instead of preserving them"`
+		SpaceID             string `json:"space_id,omitempty" doc:"Optional space ID for tenant overlay conflict analysis"`
 	}
+}
+
+type UploadFitoutMultipartForm struct {
+	Archive             huma.FormFile `form:"archive" required:"true" doc:"Signed .fdbpkg archive file (up to 50 MiB)"`
+	PubKeyB64           string        `form:"pubkey_b64" doc:"Optional base64-encoded Ed25519 public key for signature verification"`
+	RequireSignature    bool          `form:"require_signature" doc:"When true, reject unsigned or untrusted archives"`
+	DryRun              bool          `form:"dry_run" doc:"When true, return TransitionPlan without mutating database state"`
+	ProvisionSchema     bool          `form:"provision_schema" doc:"When true, provision isolated app_<slug> PG schema and role"`
+	ForceOverwriteDrift bool          `form:"force_overwrite_drift" doc:"When true, overwrite customer L5 drifted assets instead of preserving them"`
+	SpaceID             string        `form:"space_id" doc:"Optional space ID for tenant overlay conflict analysis"`
+}
+
+type UploadFitoutArchiveInput struct {
+	RawBody huma.MultipartFormFiles[UploadFitoutMultipartForm]
 }
 
 type ImportFitoutArchiveOutput struct {
@@ -54,6 +77,8 @@ type PlanFitoutTransitionInput struct {
 		Assets               fitout.FitoutAssets `json:"assets,omitempty" doc:"Optional declarative starter assets summary"`
 		RequiresCoreVersion  string              `json:"requires_core_version,omitempty" doc:"Optional SemVer constraint on host core version"`
 		RequiredCapabilities []string            `json:"required_capabilities,omitempty" doc:"Optional required host capabilities/extensions"`
+		RequiresPlugins      []string            `json:"requires_plugins,omitempty" doc:"Optional required external plugin slugs"`
+		ForceOverwriteDrift  bool                `json:"force_overwrite_drift,omitempty" doc:"Report drift items as overwritten instead of preserved"`
 	}
 }
 
@@ -139,7 +164,42 @@ func (h *Handler) requireFitoutLifecycle() (*fitout.LifecycleStore, error) {
 	if h.FitoutLifecycle == nil {
 		return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "FITOUT_LIFECYCLE_UNAVAILABLE", "fit-out lifecycle store is not configured")
 	}
+	if bs, err := h.resolveCASBlobStore(); err == nil && bs != nil {
+		h.FitoutLifecycle.SetBlobStore(bs)
+	}
 	return h.FitoutLifecycle, nil
+}
+
+func (h *Handler) resolveActivePluginSet() map[string]bool {
+	if h == nil {
+		return nil
+	}
+	var out map[string]bool
+	if h.Container != nil {
+		for _, slug := range h.Container.ActivePlugins() {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[strings.ToLower(strings.TrimSpace(slug))] = true
+		}
+	}
+	if h.ExtRegistry != nil {
+		for _, snap := range h.ExtRegistry.List() {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[strings.ToLower(strings.TrimSpace(snap.Slug))] = true
+		}
+	}
+	if h.PluginSupervisor != nil {
+		for _, st := range h.PluginSupervisor.List() {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[strings.ToLower(strings.TrimSpace(st.Slug))] = true
+		}
+	}
+	return out
 }
 
 // mustRequireFitoutSignature enforces fail-closed .fdbpkg signature verification:
@@ -183,14 +243,151 @@ func (h *Handler) recordFitoutAudit(ctx context.Context, spaceID, action, slug s
 	})
 }
 
+type fitoutImportOptions struct {
+	RawArchive          []byte
+	PubKeyB64           string
+	RequireSignature    bool
+	DryRun              bool
+	ProvisionSchema     bool
+	ForceOverwriteDrift bool
+	SpaceID             string
+}
+
+func (h *Handler) executeFitoutArchiveImport(ctx context.Context, store *fitout.LifecycleStore, opts fitoutImportOptions) (*ImportFitoutArchiveOutput, error) {
+	spaceID := strings.TrimSpace(opts.SpaceID)
+	if spaceID != "" {
+		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
+			return nil, err
+		}
+	}
+	if len(opts.RawArchive) == 0 {
+		return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", ".fdbpkg archive payload must not be empty")
+	}
+	if int64(len(opts.RawArchive)) > MaxFitoutUploadArchiveBytes {
+		return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "ARCHIVE_TOO_LARGE", ".fdbpkg archive exceeds 50 MiB upload limit")
+	}
+
+	effectiveRequireSig := h.mustRequireFitoutSignature(opts.RequireSignature)
+	var trustedKeys []ed25519.PublicKey
+	usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0 && (!h.AllowUnsignedFitout || effectiveRequireSig)
+	if usingServerTrustRoot {
+		trustedKeys = h.FitoutTrustedPublicKeys
+	} else {
+		if effectiveRequireSig {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FITOUT_TRUST_ROOT_UNCONFIGURED", "signature verification requires server-configured FDBASE_FITOUT_TRUSTED_PUBKEYS")
+		}
+		if pk := strings.TrimSpace(opts.PubKeyB64); pk != "" {
+			pub, err := fitout.ParsePublicKeyBase64(pk)
+			if err != nil {
+				return nil, mapFitoutErr(err)
+			}
+			trustedKeys = append(trustedKeys, pub)
+		}
+	}
+
+	extracted, err := fitout.InspectAndExtract(bytes.NewReader(opts.RawArchive), fitout.ExtractOptions{
+		TrustedPublicKeys: trustedKeys,
+		RequireSignature:  effectiveRequireSig,
+	})
+	if err != nil {
+		return nil, mapFitoutErr(err)
+	}
+
+	spec, defaults, err := fitout.ResolveArchiveSpec(extracted)
+	if err != nil {
+		return nil, mapFitoutErr(err)
+	}
+
+	orgID := httpx.CurrentOrgID(ctx)
+	sigKeyID := ""
+	if extracted.Signature != nil {
+		sigKeyID = extracted.Signature.KeyID
+	}
+	serverVerified := usingServerTrustRoot && extracted.SignatureVerified
+	activePlugins := h.resolveActivePluginSet()
+
+	out := &ImportFitoutArchiveOutput{}
+	out.Body.DryRun = opts.DryRun
+	out.Body.SHA256 = extracted.SHA256
+	out.Body.SignatureVerified = serverVerified
+	out.Body.SignatureKeyID = sigKeyID
+	out.Body.Spec = *spec
+
+	if opts.DryRun {
+		plan, err := store.PlanWithSpec(ctx, fitout.PlanInput{
+			OrgID:                orgID,
+			SpaceID:              spaceID,
+			Slug:                 spec.Slug,
+			Version:              spec.Version,
+			Defaults:             defaults,
+			Assets:               spec.Assets,
+			RequiresCoreVersion:  spec.RequiresCoreVersion,
+			RequiredCapabilities: spec.RequiredCapabilities,
+			RequiresPlugins:      spec.RequiresPlugins,
+			ActivePlugins:        activePlugins,
+			Spec:                 spec,
+			ArchiveFiles:         extracted.Files,
+			ForceOverwriteDrift:  opts.ForceOverwriteDrift,
+		})
+		if err != nil {
+			return nil, mapFitoutErr(err)
+		}
+		out.Body.Plan = *plan
+		return out, nil
+	}
+
+	actor := httpx.CurrentActor(ctx)
+	provisionSchema := opts.ProvisionSchema || spec.StorageIsolation == fitout.StorageIsolationAppSchema
+	res, err := store.InstallOrUpgrade(ctx, fitout.InstallInput{
+		OrgID:                orgID,
+		SpaceID:              spaceID,
+		Slug:                 spec.Slug,
+		Version:              spec.Version,
+		DisplayName:          spec.Name.DisplayName(spec.Slug),
+		Defaults:             defaults,
+		Assets:               spec.Assets,
+		Manifest:             spec.ToMap(),
+		RequiresCoreVersion:  spec.RequiresCoreVersion,
+		RequiredCapabilities: spec.RequiredCapabilities,
+		RequiresPlugins:      spec.RequiresPlugins,
+		ActivePlugins:        activePlugins,
+		Spec:                 spec,
+		ArchiveFiles:         extracted.Files,
+		RawArchive:           opts.RawArchive,
+		BundleSHA256:         extracted.SHA256,
+		SignatureVerified:    serverVerified,
+		SignatureKeyID:       sigKeyID,
+		ProvisionSchema:      provisionSchema,
+		ForceOverwriteDrift:  opts.ForceOverwriteDrift,
+		Actor:                actor.ID,
+	})
+	if err != nil {
+		return nil, mapFitoutErr(err)
+	}
+	out.Body.Plan = res.Plan
+	out.Body.Bundle = &res.Bundle
+	out.Body.Release = &res.Release
+	out.Body.Materialized = res.Materialized
+	h.recordFitoutAudit(ctx, spaceID, "fitout.imported", spec.Slug, map[string]any{
+		"version":               spec.Version,
+		"revision":              res.Release.Revision,
+		"sha256":                extracted.SHA256,
+		"signature_verified":    serverVerified,
+		"signature_key_id":      sigKeyID,
+		"provision_schema":      provisionSchema,
+		"force_overwrite_drift": opts.ForceOverwriteDrift,
+	})
+	return out, nil
+}
+
 func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:  "import-fitout-archive",
 		Method:       http.MethodPost,
 		Path:         "/api/v1/extensions/fitouts/import",
-		Summary:      "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive",
+		Summary:      "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive (Base64 JSON)",
 		Tags:         []string{"Extensions"},
-		MaxBodyBytes: 16 << 20,
+		MaxBodyBytes: maxFitoutJSONBodyBytes,
 	}, func(ctx context.Context, in *ImportFitoutArchiveInput) (*ImportFitoutArchiveOutput, error) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -202,121 +399,65 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		spaceID := strings.TrimSpace(in.Body.SpaceID)
-		if spaceID != "" {
-			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
-				return nil, err
-			}
-		}
-
 		rawArchive, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Body.ArchiveB64))
 		if err != nil || len(rawArchive) == 0 {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "archive_b64 must be a valid non-empty base64-encoded .fdbpkg archive")
 		}
-
-		// Server-configured trust root takes strict precedence; non-binary production modes
-		// enforce fail-closed signature verification regardless of client require_signature=false.
-		effectiveRequireSig := h.mustRequireFitoutSignature(in.Body.RequireSignature)
-		var trustedKeys []ed25519.PublicKey
-		usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0 && (!h.AllowUnsignedFitout || effectiveRequireSig)
-		if usingServerTrustRoot {
-			trustedKeys = h.FitoutTrustedPublicKeys
-		} else {
-			if effectiveRequireSig {
-				return nil, httpx.NewCodedError(http.StatusForbidden, "FITOUT_TRUST_ROOT_UNCONFIGURED", "signature verification requires server-configured FDBASE_FITOUT_TRUSTED_PUBKEYS")
-			}
-			if pk := strings.TrimSpace(in.Body.PubKeyB64); pk != "" {
-				pub, err := fitout.ParsePublicKeyBase64(pk)
-				if err != nil {
-					return nil, mapFitoutErr(err)
-				}
-				trustedKeys = append(trustedKeys, pub)
-			}
-		}
-
-		extracted, err := fitout.InspectAndExtract(bytes.NewReader(rawArchive), fitout.ExtractOptions{
-			TrustedPublicKeys: trustedKeys,
-			RequireSignature:  effectiveRequireSig,
+		return h.executeFitoutArchiveImport(ctx, store, fitoutImportOptions{
+			RawArchive:          rawArchive,
+			PubKeyB64:           in.Body.PubKeyB64,
+			RequireSignature:    in.Body.RequireSignature,
+			DryRun:              in.Body.DryRun,
+			ProvisionSchema:     in.Body.ProvisionSchema,
+			ForceOverwriteDrift: in.Body.ForceOverwriteDrift,
+			SpaceID:             in.Body.SpaceID,
 		})
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:  "upload-fitout-archive-multipart",
+		Method:       http.MethodPost,
+		Path:         "/api/v1/extensions/fitouts/upload",
+		Summary:      "Stream, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive via multipart/form-data (up to 50 MiB)",
+		Tags:         []string{"Extensions"},
+		MaxBodyBytes: maxFitoutMultipartBodyBytes,
+	}, func(ctx context.Context, in *UploadFitoutArchiveInput) (*ImportFitoutArchiveOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if _, err := httpx.RequireSessionCookie(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		store, err := h.requireFitoutLifecycle()
 		if err != nil {
-			return nil, mapFitoutErr(err)
+			return nil, err
 		}
+		form := in.RawBody.Data()
+		if form == nil || !form.Archive.IsSet || form.Archive.File == nil {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "multipart field 'archive' is required")
+		}
+		defer form.Archive.Close()
 
-		spec, defaults, err := fitout.ResolveArchiveSpec(extracted)
+		rawArchive, err := io.ReadAll(io.LimitReader(form.Archive, MaxFitoutUploadArchiveBytes+1))
 		if err != nil {
-			return nil, mapFitoutErr(err)
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "failed to stream multipart archive: "+err.Error())
+		}
+		if len(rawArchive) == 0 {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "uploaded .fdbpkg archive is empty")
+		}
+		if int64(len(rawArchive)) > MaxFitoutUploadArchiveBytes {
+			return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "ARCHIVE_TOO_LARGE", ".fdbpkg archive exceeds 50 MiB upload limit")
 		}
 
-		orgID := httpx.CurrentOrgID(ctx)
-		sigKeyID := ""
-		if extracted.Signature != nil {
-			sigKeyID = extracted.Signature.KeyID
-		}
-		// Only mark signature_verified=true in responses & audit ledger when backed by server trust root.
-		serverVerified := usingServerTrustRoot && extracted.SignatureVerified
-
-		out := &ImportFitoutArchiveOutput{}
-		out.Body.DryRun = in.Body.DryRun
-		out.Body.SHA256 = extracted.SHA256
-		out.Body.SignatureVerified = serverVerified
-		out.Body.SignatureKeyID = sigKeyID
-		out.Body.Spec = *spec
-
-		if in.Body.DryRun {
-			plan, err := store.PlanWithSpec(ctx, fitout.PlanInput{
-				OrgID:                orgID,
-				SpaceID:              spaceID,
-				Slug:                 spec.Slug,
-				Version:              spec.Version,
-				Defaults:             defaults,
-				Assets:               spec.Assets,
-				RequiresCoreVersion:  spec.RequiresCoreVersion,
-				RequiredCapabilities: spec.RequiredCapabilities,
-			})
-			if err != nil {
-				return nil, mapFitoutErr(err)
-			}
-			out.Body.Plan = *plan
-			return out, nil
-		}
-
-		actor := httpx.CurrentActor(ctx)
-		provisionSchema := in.Body.ProvisionSchema || spec.StorageIsolation == fitout.StorageIsolationAppSchema
-		res, err := store.InstallOrUpgrade(ctx, fitout.InstallInput{
-			OrgID:                orgID,
-			SpaceID:              spaceID,
-			Slug:                 spec.Slug,
-			Version:              spec.Version,
-			DisplayName:          spec.Name.DisplayName(spec.Slug),
-			Defaults:             defaults,
-			Assets:               spec.Assets,
-			Manifest:             spec.ToMap(),
-			RequiresCoreVersion:  spec.RequiresCoreVersion,
-			RequiredCapabilities: spec.RequiredCapabilities,
-			Spec:                 spec,
-			ArchiveFiles:         extracted.Files,
-			BundleSHA256:         extracted.SHA256,
-			SignatureVerified:    serverVerified,
-			SignatureKeyID:       sigKeyID,
-			ProvisionSchema:      provisionSchema,
-			Actor:                actor.ID,
+		return h.executeFitoutArchiveImport(ctx, store, fitoutImportOptions{
+			RawArchive:          rawArchive,
+			PubKeyB64:           form.PubKeyB64,
+			RequireSignature:    form.RequireSignature,
+			DryRun:              form.DryRun,
+			ProvisionSchema:     form.ProvisionSchema,
+			ForceOverwriteDrift: form.ForceOverwriteDrift,
+			SpaceID:             form.SpaceID,
 		})
-		if err != nil {
-			return nil, mapFitoutErr(err)
-		}
-		out.Body.Plan = res.Plan
-		out.Body.Bundle = &res.Bundle
-		out.Body.Release = &res.Release
-		out.Body.Materialized = res.Materialized
-		h.recordFitoutAudit(ctx, spaceID, "fitout.imported", spec.Slug, map[string]any{
-			"version":            spec.Version,
-			"revision":           res.Release.Revision,
-			"sha256":             extracted.SHA256,
-			"signature_verified": serverVerified,
-			"signature_key_id":   sigKeyID,
-			"provision_schema":   provisionSchema,
-		})
-		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -349,6 +490,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			Assets:               in.Body.Assets,
 			RequiresCoreVersion:  in.Body.RequiresCoreVersion,
 			RequiredCapabilities: in.Body.RequiredCapabilities,
+			RequiresPlugins:      in.Body.RequiresPlugins,
+			ActivePlugins:        h.resolveActivePluginSet(),
+			ForceOverwriteDrift:  in.Body.ForceOverwriteDrift,
 		})
 		if err != nil {
 			return nil, mapFitoutErr(err)
@@ -370,7 +514,8 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		items, err := store.ListReleases(ctx, in.Slug)
+		orgID := httpx.CurrentOrgID(ctx)
+		items, err := store.ListReleasesForOrg(ctx, orgID, in.Slug)
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
@@ -440,9 +585,10 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			return nil, mapFitoutErr(err)
 		}
 		h.recordFitoutAudit(ctx, "", "fitout.uninstalled", in.Slug, map[string]any{
-			"purge_overlays":  in.PurgeOverlays,
-			"overlays_purged": res.OverlaysPurged,
-			"removed":         res.Removed,
+			"purge_overlays":     in.PurgeOverlays,
+			"overlays_purged":    res.OverlaysPurged,
+			"assets_deactivated": res.AssetsDeactivated,
+			"removed":            res.Removed,
 		})
 		return &UninstallFitoutOutput{Body: *res}, nil
 	})

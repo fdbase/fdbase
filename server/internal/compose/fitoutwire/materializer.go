@@ -3,21 +3,24 @@ package fitoutwire
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/ext/fitout"
-	extmanifest "github.com/fdbase/fdbase/server/internal/ext/manifest"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -26,38 +29,61 @@ import (
 )
 
 // Deps holds Layer 1/2/3 services used by Materializer to turn declarative Fit-Out
-// bundles into live spaces, tables, workflows, skills, and Tone IR UI slots.
+// bundles into live spaces, tables, workflows, skills, KB documents, VFS templates,
+// controlled demo seeds, and Tone IR UI slots.
 type Deps struct {
 	Store       storage.Store
 	Tables      *tables.Store
 	Workflows   *workflows.Service
 	DevStudio   *devstudio.Service
 	Ontology    *ontology.Service
+	KBVFS       *kb.VFSService
 	Container   *extruntime.Container
 	ExtRegistry *registry.Registry
+	SecretProbe func(ctx context.Context, orgID, spaceID, key, scope string) bool
 }
 
-// Materializer implements fitout.AssetMaterializer and fitout.FitoutUICleaner.
+// Materializer implements fitout.TransactionalAssetMaterializer and fitout.FitoutUICleaner.
 type Materializer struct {
 	deps Deps
 
-	mu          sync.Mutex
-	fitoutScope map[string]*extruntime.Scope
-	fitoutHash  map[string]string
+	mu             sync.Mutex
+	fitoutScope    map[string]*extruntime.Scope
+	fitoutHash     map[string]string
+	baseOntologies map[string]*extsdk.OntologySchema // key: orgID + ":" + slug
+	ontologySpaces map[string]storage.Space          // key: orgID + ":" + slug
 }
 
 var (
-	_ fitout.AssetMaterializer = (*Materializer)(nil)
-	_ fitout.FitoutUICleaner   = (*Materializer)(nil)
+	_ fitout.AssetMaterializer              = (*Materializer)(nil)
+	_ fitout.TransactionalAssetMaterializer = (*Materializer)(nil)
+	_ fitout.FitoutUICleaner                = (*Materializer)(nil)
 )
 
 // NewMaterializer constructs a real declarative Fit-Out asset materializer.
 func NewMaterializer(deps Deps) *Materializer {
 	return &Materializer{
-		deps:        deps,
-		fitoutScope: make(map[string]*extruntime.Scope),
-		fitoutHash:  make(map[string]string),
+		deps:           deps,
+		fitoutScope:    make(map[string]*extruntime.Scope),
+		fitoutHash:     make(map[string]string),
+		baseOntologies: make(map[string]*extsdk.OntologySchema),
+		ontologySpaces: make(map[string]storage.Space),
 	}
+}
+
+func (m *Materializer) resolveKBVFS() *kb.VFSService {
+	if m == nil {
+		return nil
+	}
+	if m.deps.KBVFS != nil {
+		return m.deps.KBVFS
+	}
+	if m.deps.Container != nil {
+		if svc, ok := extruntime.LookupOne(m.deps.Container, kb.CapVFSService); ok && svc != nil {
+			return svc
+		}
+	}
+	return nil
 }
 
 // ResolveActiveCapabilities derives the live host capability set from Cordis Container
@@ -145,7 +171,7 @@ func ResolveActiveCapabilities(container *extruntime.Container, reg *registry.Re
 	return caps
 }
 
-// UnregisterFitoutUI disposes any live Cordis UI slots owned by a Fit-Out slug.
+// UnregisterFitoutUI disposes any live Cordis UI slots and ExtRegistry entries owned by a Fit-Out slug.
 func (m *Materializer) UnregisterFitoutUI(ctx context.Context, slug string) {
 	if m == nil {
 		return
@@ -165,62 +191,145 @@ func (m *Materializer) UnregisterFitoutUI(ctx context.Context, slug string) {
 		}
 		_ = sc.Dispose(ctx)
 	}
+	if m.deps.ExtRegistry != nil {
+		_ = m.deps.ExtRegistry.Unregister(slug)
+		_ = m.deps.ExtRegistry.Unregister("fitout." + slug)
+	}
 }
 
-// Materialize idempotently materializes Spaces, Tables (with exact fld_* keys & formulas),
-// Workflows (with HITL approval metadata), Skills, and validated L1 Tone IR views.
-// Never drops existing columns, tables, or tenant records.
+// Materialize idempotently materializes all Fit-Out assets and commits UI registrations immediately.
+// LifecycleStore prefers MaterializeStaged so DB transactions commit before UI slots flip.
 func (m *Materializer) Materialize(ctx context.Context, req fitout.MaterializeRequest) (*fitout.MaterializeReport, error) {
+	staged, err := m.MaterializeStaged(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if staged.CommitUI != nil {
+		if err := staged.CommitUI(ctx); err != nil {
+			if staged.RollbackDB != nil {
+				_ = staged.RollbackDB(context.WithoutCancel(ctx))
+			}
+			return nil, err
+		}
+	}
+	return staged.Report.Normalize(), nil
+}
+
+type rollbackJournal struct {
+	steps []func(context.Context) error
+}
+
+func (j *rollbackJournal) push(fn func(context.Context) error) {
+	if fn != nil {
+		j.steps = append(j.steps, fn)
+	}
+}
+
+func (j *rollbackJournal) runLIFO(ctx context.Context) error {
+	if j == nil || len(j.steps) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var firstErr error
+	for i := len(j.steps) - 1; i >= 0; i-- {
+		if err := j.steps[i](ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	j.steps = nil
+	return firstErr
+}
+
+// MaterializeStaged executes declarative Fit-Out materialization with a LIFO compensating rollback
+// journal (reverting all partial DB mutations immediately on any step error) and defers in-memory
+// Cordis Tone IR UI slot + ExtRegistry activation until CommitUI is invoked after DB Commit.
+func (m *Materializer) MaterializeStaged(ctx context.Context, req fitout.MaterializeRequest) (*fitout.StagedMaterialization, error) {
 	if m == nil {
-		return (&fitout.MaterializeReport{}).Normalize(), nil
+		rep := (&fitout.MaterializeReport{}).Normalize()
+		return &fitout.StagedMaterialization{Report: rep}, nil
 	}
 	report := (&fitout.MaterializeReport{}).Normalize()
 	files := normalizeFileMap(req.Files)
+	journal := &rollbackJournal{}
+	var ledger []fitout.AssetLedgerEntry
 
-	// 1. Materialize declared spaces and resolve target space for tables/workflows/skills.
-	firstSpace, err := m.materializeSpaces(ctx, req, files, &report.Spaces)
+	abortWithRollback := func(err error) (*fitout.StagedMaterialization, error) {
+		_ = journal.runLIFO(context.WithoutCancel(ctx))
+		return nil, err
+	}
+
+	// 1. Materialize declared spaces (+ default space grants) and build multi-space routing index.
+	firstSpace, spaceMap, err := m.materializeSpacesStaged(ctx, req, files, &report.Spaces, &ledger, journal)
 	if err != nil {
-		return nil, err
+		return abortWithRollback(err)
 	}
-	targetSpace, err := m.resolveTargetSpace(ctx, req.OrgID, req.SpaceID, firstSpace)
+	defaultSpace, err := m.resolveTargetSpace(ctx, req.OrgID, req.SpaceID, firstSpace)
 	if err != nil {
-		return nil, err
+		return abortWithRollback(err)
 	}
 
-	// 2. Materialize multi-dimensional tables (additive & non-destructive).
-	if err := m.materializeTables(ctx, req, targetSpace, files, &report.Tables); err != nil {
-		return nil, err
+	// 2. Materialize declarative industry/domain business roles.
+	if err := m.materializeRolesStaged(req, &report.Roles, &ledger); err != nil {
+		return abortWithRollback(err)
 	}
 
-	// 3. Materialize declarative workflows (preserving HITL approval_gate metadata).
-	if err := m.materializeWorkflows(ctx, req, targetSpace, files, &report.Workflows); err != nil {
-		return nil, err
+	// 3. Materialize multi-dimensional tables (with space_slug routing & Day-2 3-way drift protection).
+	if err := m.materializeTablesStaged(ctx, req, defaultSpace, spaceMap, files, &report.Tables, &report.AssetDrifts, &ledger, journal); err != nil {
+		return abortWithRollback(err)
 	}
 
-	// 4. Materialize SKILL.md assets via DevStudio (with mandatory static security scanning).
-	if err := m.materializeSkills(ctx, req, targetSpace, files, &report.Skills); err != nil {
-		return nil, err
+	// 4. Materialize declarative workflows (with space_slug routing & Day-2 L5 drift protection).
+	if err := m.materializeWorkflowsStaged(ctx, req, defaultSpace, spaceMap, files, &report.Workflows, &report.AssetDrifts, &ledger, journal); err != nil {
+		return abortWithRollback(err)
 	}
 
-	// 5. Validate & register L1 Tone IR dashboards on Cordis UI manifest.
-	if err := m.materializeToneBlocks(ctx, req, files, &report.ToneBlocks); err != nil {
-		return nil, err
+	// 5. Materialize SKILL.md assets via DevStudio (with static security scan & Day-2 L5 drift protection).
+	if err := m.materializeSkillsStaged(ctx, req, defaultSpace, files, &report.Skills, &report.AssetDrifts, &ledger, journal); err != nil {
+		return abortWithRollback(err)
 	}
 
-	// 6. Materialize declarative Enterprise Ontology schema (if declared in fitout.json).
-	if err := m.materializeOntology(ctx, req, targetSpace, files); err != nil {
-		return nil, err
+	// 6. Materialize Living KB handbooks (kb_documents + legacy assets.brand.kb_handbooks).
+	if err := m.materializeKBDocumentsStaged(ctx, req, defaultSpace, spaceMap, files, &report.KBDocuments, &report.AssetDrifts, &ledger, journal); err != nil {
+		return abortWithRollback(err)
 	}
 
-	// 7. Resolve required_ecosystem_packages (.difypkg / @activepieces/piece-* / MIT n8n-nodes-*)
-	//    and report pending ecosystem packages for guided installation.
+	// 7. Materialize VFS document templates (.docx/.xlsx/.md).
+	if err := m.materializeVFSTemplatesStaged(ctx, req, defaultSpace, spaceMap, files, &report.VFSTemplates, &report.AssetDrifts, &ledger, journal); err != nil {
+		return abortWithRollback(err)
+	}
+
+	// 8. Materialize controlled demo_seeds inside audited approved execution context (zero lock stripping).
+	if err := m.materializeDemoSeedsStaged(ctx, req, defaultSpace, spaceMap, files, &report.DemoSeeds, &ledger, journal); err != nil {
+		return abortWithRollback(err)
+	}
+
+	// 9. Validate L1 Tone IR dashboards and stage deferred CommitUI closure (zero premature memory mutation).
+	commitUI, err := m.stageToneBlocksUI(req, files, &report.ToneBlocks, &ledger)
+	if err != nil {
+		return abortWithRollback(err)
+	}
+
+	// 10. Materialize Enterprise Ontology schema with live L5 Tenant Overlay composition.
+	if err := m.materializeOntologyStaged(ctx, req, defaultSpace, files, &ledger, journal); err != nil {
+		return abortWithRollback(err)
+	}
+
+	// 11. Evaluate required_secrets readiness probes and required_ecosystem_packages.
+	report.SecretReadiness = m.evaluateSecretReadiness(ctx, req, defaultSpace, files)
 	pendingEco, err := m.resolvePendingEcosystemPackages(req, files)
 	if err != nil {
-		return nil, err
+		return abortWithRollback(err)
 	}
 	report.PendingEcosystemPackages = pendingEco
 
-	return report.Normalize(), nil
+	return &fitout.StagedMaterialization{
+		Report:        report.Normalize(),
+		LedgerEntries: ledger,
+		CommitUI:      commitUI,
+		RollbackDB:    journal.runLIFO,
+	}, nil
 }
 
 func normalizeFileMap(in map[string][]byte) map[string][]byte {
@@ -242,20 +351,24 @@ func cleanAssetRef(ref string) string {
 }
 
 type spaceAssetJSON struct {
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	Description string `json:"description"`
+	Slug        string                  `json:"slug"`
+	Name        string                  `json:"name"`
+	Kind        string                  `json:"kind"`
+	Description string                  `json:"description"`
+	Grants      []fitout.SpaceGrantSpec `json:"grants,omitempty"`
 }
 
-func (m *Materializer) materializeSpaces(
+func (m *Materializer) materializeSpacesStaged(
 	ctx context.Context,
 	req fitout.MaterializeRequest,
 	files map[string][]byte,
 	summary *fitout.MaterializedResourceSummary,
-) (storage.Space, error) {
+	ledger *[]fitout.AssetLedgerEntry,
+	journal *rollbackJournal,
+) (storage.Space, map[string]storage.Space, error) {
+	spaceMap := make(map[string]storage.Space)
 	if len(req.Spec.Assets.Spaces) == 0 || m.deps.Store == nil || strings.TrimSpace(req.OrgID) == "" {
-		return storage.Space{}, nil
+		return storage.Space{}, spaceMap, nil
 	}
 	var first storage.Space
 	seen := make(map[string]bool, len(req.Spec.Assets.Spaces))
@@ -270,7 +383,7 @@ func (m *Materializer) materializeSpaces(
 		refPath := cleanAssetRef(entry)
 		if rawBytes, ok := files[refPath]; ok && strings.HasSuffix(strings.ToLower(refPath), ".json") {
 			if err := json.Unmarshal(rawBytes, &def); err != nil {
-				return storage.Space{}, fmt.Errorf("parse space asset %q: %w", refPath, err)
+				return storage.Space{}, nil, fmt.Errorf("parse space asset %q: %w", refPath, err)
 			}
 			if strings.TrimSpace(def.Slug) == "" {
 				def.Slug = stemOf(refPath)
@@ -281,62 +394,145 @@ func (m *Materializer) materializeSpaces(
 
 		slug := normalizeSpaceSlug(def.Slug)
 		if err := storage.ValidateSlug(slug); err != nil {
-			return storage.Space{}, fmt.Errorf("invalid space slug %q (from %q): %w", slug, entry, err)
+			return storage.Space{}, nil, fmt.Errorf("invalid space slug %q (from %q): %w", slug, entry, err)
 		}
 		if seen[slug] {
 			continue
 		}
 		seen[slug] = true
 
+		var resolvedSpace storage.Space
 		if existing, err := m.deps.Store.GetSpaceBySlug(ctx, req.OrgID, slug); err == nil {
 			summary.Reused++
 			summary.IDs = append(summary.IDs, existing.ID)
-			if first.ID == "" {
-				first = existing
-			}
-			continue
+			resolvedSpace = existing
 		} else if !errors.Is(err, storage.ErrNotFound) {
-			return storage.Space{}, fmt.Errorf("lookup space %q: %w", slug, err)
+			return storage.Space{}, nil, fmt.Errorf("lookup space %q: %w", slug, err)
+		} else {
+			name := strings.TrimSpace(def.Name)
+			if name == "" {
+				name = humanizeSlug(slug)
+			}
+			kind := strings.TrimSpace(def.Kind)
+			if kind == "" {
+				kind = "department"
+			}
+			created, cErr := m.deps.Store.CreateSpace(ctx, storage.CreateSpaceInput{
+				OrgID:       req.OrgID,
+				OwnerID:     ownerID,
+				Slug:        slug,
+				Name:        name,
+				Kind:        kind,
+				Description: strings.TrimSpace(def.Description),
+			})
+			if errors.Is(cErr, storage.ErrConflict) {
+				existing, getErr := m.deps.Store.GetSpaceBySlug(ctx, req.OrgID, slug)
+				if getErr != nil {
+					return storage.Space{}, nil, fmt.Errorf("re-fetch space %q after conflict: %w", slug, getErr)
+				}
+				summary.Reused++
+				summary.IDs = append(summary.IDs, existing.ID)
+				resolvedSpace = existing
+			} else if cErr != nil {
+				return storage.Space{}, nil, fmt.Errorf("create space %q: %w", slug, cErr)
+			} else {
+				createdID := created.ID
+				orgID := req.OrgID
+				journal.push(func(rCtx context.Context) error {
+					if deleter, ok := m.deps.Store.(interface {
+						DeleteSpace(ctx context.Context, spaceID, orgID string) error
+					}); ok {
+						return deleter.DeleteSpace(rCtx, createdID, orgID)
+					}
+					return nil
+				})
+				summary.Created++
+				summary.IDs = append(summary.IDs, created.ID)
+				resolvedSpace = created
+			}
 		}
 
-		name := strings.TrimSpace(def.Name)
-		if name == "" {
-			name = humanizeSlug(slug)
-		}
-		kind := strings.TrimSpace(def.Kind)
-		if kind == "" {
-			kind = "department"
-		}
-		created, err := m.deps.Store.CreateSpace(ctx, storage.CreateSpaceInput{
-			OrgID:       req.OrgID,
-			OwnerID:     ownerID,
-			Slug:        slug,
-			Name:        name,
-			Kind:        kind,
-			Description: strings.TrimSpace(def.Description),
-		})
-		if errors.Is(err, storage.ErrConflict) {
-			existing, getErr := m.deps.Store.GetSpaceBySlug(ctx, req.OrgID, slug)
-			if getErr != nil {
-				return storage.Space{}, fmt.Errorf("re-fetch space %q after conflict: %w", slug, getErr)
-			}
-			summary.Reused++
-			summary.IDs = append(summary.IDs, existing.ID)
-			if first.ID == "" {
-				first = existing
-			}
-			continue
-		}
-		if err != nil {
-			return storage.Space{}, fmt.Errorf("create space %q: %w", slug, err)
-		}
-		summary.Created++
-		summary.IDs = append(summary.IDs, created.ID)
 		if first.ID == "" {
-			first = created
+			first = resolvedSpace
+		}
+		spaceMap[slug] = resolvedSpace
+		*ledger = append(*ledger, fitout.AssetLedgerEntry{
+			OrgID:              req.OrgID,
+			FitoutSlug:         req.Slug,
+			AssetKind:          fitout.AssetKindSpace,
+			AssetSlug:          slug,
+			SpaceID:            resolvedSpace.ID,
+			SpaceSlug:          resolvedSpace.Slug,
+			ResourceID:         resolvedSpace.ID,
+			BaseHash:           hashCanonicalJSON(map[string]any{"slug": slug, "name": resolvedSpace.Name, "kind": resolvedSpace.Kind}),
+			LastAppliedVersion: req.Version,
+		})
+
+		for gi, g := range def.Grants {
+			grantKey := fmt.Sprintf("%s/grant-%d-%s-%s-%s", slug, gi, g.SubjectType, firstNonEmpty(g.Role, g.Department, g.SubjectID), g.Permission)
+			var grantID string
+			if req.SpaceGrants != nil {
+				applied, gid, gErr := req.SpaceGrants.ApplySpaceGrant(ctx, req.OrgID, resolvedSpace.ID, g)
+				if gErr != nil {
+					return storage.Space{}, nil, fmt.Errorf("apply space grant on %q: %w", slug, gErr)
+				}
+				if applied && gid != "" {
+					grantID = gid
+					applier := req.SpaceGrants
+					journal.push(func(rCtx context.Context) error {
+						return applier.RemoveSpaceGrantByID(rCtx, gid)
+					})
+				}
+			}
+			*ledger = append(*ledger, fitout.AssetLedgerEntry{
+				OrgID:              req.OrgID,
+				FitoutSlug:         req.Slug,
+				AssetKind:          fitout.AssetKindSpaceGrant,
+				AssetSlug:          grantKey,
+				SpaceID:            resolvedSpace.ID,
+				SpaceSlug:          resolvedSpace.Slug,
+				ResourceID:         grantID,
+				BaseHash:           hashCanonicalJSON(g),
+				LastAppliedVersion: req.Version,
+				Metadata: map[string]any{
+					"subject_type": g.SubjectType,
+					"subject_id":   g.SubjectID,
+					"department":   g.Department,
+					"role":         g.Role,
+					"permission":   g.Permission,
+				},
+			})
 		}
 	}
-	return first, nil
+	return first, spaceMap, nil
+}
+
+func (m *Materializer) resolveAssetSpace(
+	ctx context.Context,
+	orgID, explicitSpaceSlug string,
+	spaceMap map[string]storage.Space,
+	defaultSpace storage.Space,
+) (storage.Space, error) {
+	trimmed := strings.TrimSpace(explicitSpaceSlug)
+	if trimmed == "" {
+		return defaultSpace, nil
+	}
+	normSlug := normalizeSpaceSlug(trimmed)
+	if sp, ok := spaceMap[normSlug]; ok && (sp.ID != "" || sp.Slug != "") {
+		return sp, nil
+	}
+	if m.deps.Store != nil && strings.TrimSpace(orgID) != "" {
+		sp, err := m.deps.Store.GetSpaceBySlug(ctx, strings.TrimSpace(orgID), normSlug)
+		if err == nil {
+			spaceMap[normSlug] = sp
+			return sp, nil
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return storage.Space{}, fmt.Errorf("lookup asset space_slug %q: %w", normSlug, err)
+		}
+		return storage.Space{}, fmt.Errorf("declared asset space_slug %q not found in organization spaces", normSlug)
+	}
+	return storage.Space{Slug: normSlug, OrgID: orgID}, nil
 }
 
 func (m *Materializer) resolveTargetSpace(ctx context.Context, orgID, requestedSpaceID string, fallbackSpace storage.Space) (storage.Space, error) {
@@ -382,529 +578,15 @@ func (m *Materializer) resolveTargetSpace(ctx context.Context, orgID, requestedS
 	return storage.Space{}, nil
 }
 
-type tableAssetJSON struct {
-	ID                 string            `json:"id"`
-	Slug               string            `json:"slug"`
-	Name               string            `json:"name"`
-	Description        string            `json:"description"`
-	BackingMode        string            `json:"backing_mode"`
-	ApprovalLockFields []string          `json:"approval_lock_fields"`
-	Fields             []tableFieldAsset `json:"fields"`
-	Views              []tableViewAsset  `json:"views"`
-}
-
-type tableViewAsset struct {
-	Slug   string         `json:"slug"`
-	Name   string         `json:"name"`
-	Kind   string         `json:"kind"`
-	Type   string         `json:"type"`
-	Config map[string]any `json:"config"`
-}
-
-type tableFieldAsset struct {
-	FieldKey      string          `json:"field_key"`
-	Key           string          `json:"key"`
-	Name          string          `json:"name"`
-	Label         string          `json:"label"`
-	Type          string          `json:"type"`
-	AIBlockPreset string          `json:"ai_block_preset"`
-	Sensitive     bool            `json:"sensitive"`
-	Required      bool            `json:"required"`
-	Formula       string          `json:"formula"`
-	Expression    string          `json:"expression"`
-	Options       json.RawMessage `json:"options"`
-}
-
-func (m *Materializer) materializeTables(
-	ctx context.Context,
-	req fitout.MaterializeRequest,
-	targetSpace storage.Space,
-	files map[string][]byte,
-	summary *fitout.MaterializedResourceSummary,
-) error {
-	if len(req.Spec.Assets.Tables) == 0 {
-		return nil
-	}
-	if m.deps.Tables == nil {
-		return errors.New("tables module is not active; cannot materialize declared assets.tables")
-	}
-	if strings.TrimSpace(targetSpace.ID) == "" && strings.TrimSpace(targetSpace.Slug) == "" {
-		return errors.New("no target space available to materialize tables")
-	}
-
-	seen := make(map[string]bool, len(req.Spec.Assets.Tables))
-	for _, rawRef := range req.Spec.Assets.Tables {
-		refPath := cleanAssetRef(rawRef)
-		if refPath == "" || seen[refPath] {
-			continue
-		}
-		seen[refPath] = true
-
-		rawBytes, ok := files[refPath]
-		if !ok {
-			return fmt.Errorf("declared table asset %q not found in archive", refPath)
-		}
-		var doc tableAssetJSON
-		if err := json.Unmarshal(rawBytes, &doc); err != nil {
-			return fmt.Errorf("parse table asset %q: %w", refPath, err)
-		}
-
-		tblSlug := normalizeTableSlug(doc.Slug, doc.ID, refPath)
-		tblName := strings.TrimSpace(doc.Name)
-		if tblName == "" {
-			tblName = humanizeSlug(tblSlug)
-		}
-		tblDesc := strings.TrimSpace(doc.Description)
-
-		addFields, err := parseTableFields(refPath, doc.Fields)
-		if err != nil {
-			return err
-		}
-		declaredViews, err := parseTableViews(refPath, doc.Views)
-		if err != nil {
-			return err
-		}
-		backingMode := strings.TrimSpace(doc.BackingMode)
-		if backingMode != "" && backingMode != tables.BackingModeNativeTable && backingMode != tables.BackingModeExternalProjection {
-			return fmt.Errorf("table asset %q invalid backing_mode %q", refPath, backingMode)
-		}
-
-		spaceKey := targetSpace.ID
-		if spaceKey == "" {
-			spaceKey = targetSpace.Slug
-		}
-		existing, err := m.deps.Tables.GetTableBySlug(ctx, spaceKey, tblSlug)
-		if err != nil {
-			if !errors.Is(err, tables.ErrNotFound) {
-				return fmt.Errorf("lookup table %q: %w", tblSlug, err)
-			}
-			created, cErr := m.deps.Tables.CreateTable(ctx, tables.CreateTableInput{
-				OrgID:              req.OrgID,
-				SpaceID:            targetSpace.ID,
-				SpaceSlug:          targetSpace.Slug,
-				Slug:               tblSlug,
-				Name:               tblName,
-				Description:        tblDesc,
-				ApprovalLockFields: doc.ApprovalLockFields,
-				CreatedBy:          validUUIDOrEmpty(req.Actor),
-				Fields:             addFields,
-			})
-			if cErr != nil {
-				return fmt.Errorf("create table %q (%s): %w", tblSlug, refPath, cErr)
-			}
-			if backingMode != "" && created.Table.BackingMode != backingMode {
-				bm := backingMode
-				if _, uErr := m.deps.Tables.UpdateTable(ctx, created.Table.ID, tables.UpdateTableInput{
-					BackingMode: &bm,
-				}); uErr != nil {
-					return fmt.Errorf("set backing_mode %q on table %q: %w", backingMode, tblSlug, uErr)
-				}
-			}
-			if _, vErr := m.syncTableViews(ctx, created.Table.ID, tblSlug, created.Views, declaredViews, true); vErr != nil {
-				return vErr
-			}
-			summary.Created++
-			summary.IDs = append(summary.IDs, created.Table.ID)
-			continue
-		}
-
-		// Table already exists: apply strictly non-destructive additive updates only.
-		// Existing columns, extra user fields, and all table_records are 100% preserved.
-		changed := false
-		needsMetaUpdate := existing.Table.Name != tblName || existing.Table.Description != tblDesc ||
-			(backingMode != "" && existing.Table.BackingMode != backingMode)
-		if needsMetaUpdate {
-			n, d := tblName, tblDesc
-			updTbl := tables.UpdateTableInput{
-				Name:               &n,
-				Description:        &d,
-				ApprovalLockFields: doc.ApprovalLockFields,
-			}
-			if backingMode != "" && existing.Table.BackingMode != backingMode {
-				bm := backingMode
-				updTbl.BackingMode = &bm
-			}
-			if _, uErr := m.deps.Tables.UpdateTable(ctx, existing.Table.ID, updTbl); uErr != nil {
-				return fmt.Errorf("update table metadata %q: %w", tblSlug, uErr)
-			}
-			changed = true
-		}
-
-		existingByKey := make(map[string]tables.Field, len(existing.Fields))
-		for _, f := range existing.Fields {
-			existingByKey[f.FieldKey] = f
-		}
-		for _, fi := range addFields {
-			cur, exists := existingByKey[fi.FieldKey]
-			if !exists {
-				if _, aErr := m.deps.Tables.AddField(ctx, existing.Table.ID, fi); aErr != nil {
-					return fmt.Errorf("add field %q on table %q: %w", fi.FieldKey, tblSlug, aErr)
-				}
-				changed = true
-				continue
-			}
-			if fieldNeedsNonDestructiveUpdate(cur, fi) {
-				upd := tables.UpdateFieldInput{
-					MergeOptions: true,
-				}
-				if cur.Name != fi.Name {
-					n := fi.Name
-					upd.Name = &n
-				}
-				if cur.Sensitive != fi.Sensitive {
-					s := fi.Sensitive
-					upd.Sensitive = &s
-				}
-				if len(fi.Options) > 0 && !jsonMapsEqual(cur.Options, mergeMapCopy(cur.Options, fi.Options)) {
-					upd.Options = fi.Options
-				}
-				if _, uErr := m.deps.Tables.UpdateField(ctx, existing.Table.ID, cur.ID, upd); uErr != nil {
-					return fmt.Errorf("update field %q on table %q: %w", fi.FieldKey, tblSlug, uErr)
-				}
-				changed = true
-			}
-		}
-
-		if viewsChanged, vErr := m.syncTableViews(ctx, existing.Table.ID, tblSlug, existing.Views, declaredViews, false); vErr != nil {
-			return vErr
-		} else if viewsChanged {
-			changed = true
-		}
-
-		if changed {
-			summary.Updated++
-		} else {
-			summary.Reused++
-		}
-		summary.IDs = append(summary.IDs, existing.Table.ID)
-	}
-	return nil
-}
-
-type parsedTableView struct {
-	Slug   string
-	Name   string
-	Kind   string
-	Config map[string]any
-}
-
-func parseTableViews(assetPath string, rawViews []tableViewAsset) ([]parsedTableView, error) {
-	if len(rawViews) == 0 {
-		return nil, nil
-	}
-	out := make([]parsedTableView, 0, len(rawViews))
-	for i, v := range rawViews {
-		kind := strings.ToLower(strings.TrimSpace(firstNonEmpty(v.Kind, v.Type)))
-		if kind == "" {
-			kind = tables.ViewKindGrid
-		}
-		if !tables.IsValidViewKind(kind) {
-			return nil, fmt.Errorf("table asset %q view[%d] has unsupported kind %q", assetPath, i, kind)
-		}
-		slug := strings.TrimSpace(v.Slug)
-		name := strings.TrimSpace(v.Name)
-		if name == "" {
-			name = humanizeSlug(slug)
-		}
-		if name == "" {
-			name = kind
-		}
-		cfg := make(map[string]any, len(v.Config)+1)
-		for k, val := range v.Config {
-			cfg[k] = val
-		}
-		if slug != "" {
-			if _, exists := cfg["slug"]; !exists {
-				cfg["slug"] = slug
-			}
-		}
-		out = append(out, parsedTableView{Slug: slug, Name: name, Kind: kind, Config: cfg})
-	}
-	return out, nil
-}
-
-func (m *Materializer) syncTableViews(
-	ctx context.Context,
-	tableID, tblSlug string,
-	existingViews []tables.View,
-	declared []parsedTableView,
-	isNewTable bool,
-) (bool, error) {
-	if len(declared) == 0 {
-		return false, nil
-	}
-	changed := false
-	if isNewTable && len(existingViews) == 1 {
-		first := declared[0]
-		n, k, pos := first.Name, first.Kind, 0
-		if _, err := m.deps.Tables.UpdateView(ctx, tableID, existingViews[0].ID, tables.UpdateViewInput{
-			Name:     &n,
-			Kind:     &k,
-			Config:   first.Config,
-			Position: &pos,
-		}); err != nil {
-			return false, fmt.Errorf("update default view %q on table %q: %w", first.Name, tblSlug, err)
-		}
-		for _, v := range declared[1:] {
-			if _, err := m.deps.Tables.CreateView(ctx, tableID, v.Name, v.Kind, v.Config); err != nil {
-				return false, fmt.Errorf("create view %q (%s) on table %q: %w", v.Name, v.Kind, tblSlug, err)
-			}
-		}
-		return true, nil
-	}
-
-	bySlug := make(map[string]tables.View, len(existingViews))
-	byNameKind := make(map[string]tables.View, len(existingViews))
-	for _, ev := range existingViews {
-		if sl, ok := ev.Config["slug"].(string); ok && strings.TrimSpace(sl) != "" {
-			bySlug[strings.TrimSpace(sl)] = ev
-		}
-		byNameKind[ev.Kind+"\x00"+ev.Name] = ev
-	}
-	for _, dv := range declared {
-		var match *tables.View
-		if dv.Slug != "" {
-			if ev, ok := bySlug[dv.Slug]; ok {
-				match = &ev
-			}
-		}
-		if match == nil {
-			if ev, ok := byNameKind[dv.Kind+"\x00"+dv.Name]; ok {
-				match = &ev
-			}
-		}
-		if match == nil {
-			if _, err := m.deps.Tables.CreateView(ctx, tableID, dv.Name, dv.Kind, dv.Config); err != nil {
-				return false, fmt.Errorf("create view %q (%s) on table %q: %w", dv.Name, dv.Kind, tblSlug, err)
-			}
-			changed = true
-			continue
-		}
-		mergedCfg := mergeMapCopy(match.Config, dv.Config)
-		if match.Name != dv.Name || match.Kind != dv.Kind || !jsonMapsEqual(match.Config, mergedCfg) {
-			n, k := dv.Name, dv.Kind
-			if _, err := m.deps.Tables.UpdateView(ctx, tableID, match.ID, tables.UpdateViewInput{
-				Name:   &n,
-				Kind:   &k,
-				Config: mergedCfg,
-			}); err != nil {
-				return false, fmt.Errorf("update view %q (%s) on table %q: %w", dv.Name, dv.Kind, tblSlug, err)
-			}
-			changed = true
-		}
-	}
-	return changed, nil
-}
-
-func parseTableFields(assetPath string, rawFields []tableFieldAsset) ([]tables.AddFieldInput, error) {
-	out := make([]tables.AddFieldInput, 0, len(rawFields))
-	seenKeys := make(map[string]bool, len(rawFields))
-	for i, f := range rawFields {
-		key := strings.TrimSpace(f.FieldKey)
-		if key == "" {
-			key = strings.TrimSpace(f.Key)
-		}
-		if key == "" || !tables.IsValidFieldKey(key) {
-			return nil, fmt.Errorf("table asset %q field[%d] has invalid field_key %q", assetPath, i, key)
-		}
-		if seenKeys[key] {
-			return nil, fmt.Errorf("table asset %q duplicate field_key %q", assetPath, key)
-		}
-		seenKeys[key] = true
-
-		name := strings.TrimSpace(f.Name)
-		if name == "" {
-			name = strings.TrimSpace(f.Label)
-		}
-		if name == "" {
-			name = key
-		}
-
-		opts, err := parseFieldOptions(f.Options)
-		if err != nil {
-			return nil, fmt.Errorf("table asset %q field %q options: %w", assetPath, key, err)
-		}
-		if f.Required {
-			opts["required"] = true
-		}
-
-		rawType := strings.ToLower(strings.TrimSpace(f.Type))
-		var normType string
-		switch rawType {
-		case "", "string":
-			normType = tables.FieldTypeText
-		case "phone":
-			normType = tables.FieldTypeText
-			if _, ok := opts["format"]; !ok {
-				opts["format"] = "phone"
-			}
-		case "json":
-			normType = tables.FieldTypeLongText
-			if _, ok := opts["format"]; !ok {
-				opts["format"] = "json"
-			}
-		default:
-			normType = tables.NormalizeFieldType(rawType)
-		}
-		if !tables.IsValidFieldType(normType) {
-			return nil, fmt.Errorf("table asset %q field %q unsupported type %q", assetPath, key, f.Type)
-		}
-		if expr := firstNonEmpty(f.Expression, f.Formula); expr != "" {
-			opts["expression"] = expr
-		}
-
-		pos := i
-		out = append(out, tables.AddFieldInput{
-			FieldKey:      key,
-			Name:          name,
-			Type:          normType,
-			AIBlockPreset: strings.TrimSpace(f.AIBlockPreset),
-			Options:       opts,
-			Position:      &pos,
-			Sensitive:     f.Sensitive,
-		})
-	}
-	return out, nil
-}
-
-func parseFieldOptions(raw json.RawMessage) (map[string]any, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return map[string]any{}, nil
-	}
-	if trimmed[0] == '[' {
-		var choices []string
-		if err := json.Unmarshal(trimmed, &choices); err != nil {
-			return nil, err
-		}
-		return map[string]any{"choices": choices}, nil
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return nil, err
-	}
-	if obj == nil {
-		obj = map[string]any{}
-	}
-	return obj, nil
-}
-
-func fieldNeedsNonDestructiveUpdate(cur tables.Field, want tables.AddFieldInput) bool {
-	if cur.Name != want.Name || cur.Sensitive != want.Sensitive {
-		return true
-	}
-	if len(want.Options) > 0 {
-		merged := mergeMapCopy(cur.Options, want.Options)
-		if !jsonMapsEqual(cur.Options, merged) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Materializer) materializeSkills(
-	ctx context.Context,
-	req fitout.MaterializeRequest,
-	targetSpace storage.Space,
-	files map[string][]byte,
-	summary *fitout.MaterializedResourceSummary,
-) error {
-	type skillEntry struct {
-		path     string
-		explicit bool
-	}
-	var entries []skillEntry
-	seen := make(map[string]bool)
-	for _, rawRef := range req.Spec.Assets.Skills {
-		p := cleanAssetRef(rawRef)
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		entries = append(entries, skillEntry{path: p, explicit: true})
-	}
-	if _, hasRoot := files["SKILL.md"]; hasRoot && !seen["SKILL.md"] {
-		seen["SKILL.md"] = true
-		entries = append(entries, skillEntry{path: "SKILL.md", explicit: false})
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	if m.deps.DevStudio == nil {
-		for _, e := range entries {
-			if e.explicit {
-				return errors.New("dev-studio module is not active; cannot materialize declared assets.skills")
-			}
-		}
-		return nil
-	}
-
-	existingList, err := m.deps.DevStudio.ListSkills(ctx, devstudio.ListSkillsFilter{
-		OrgID:   req.OrgID,
-		SpaceID: targetSpace.ID,
-		Limit:   200,
-	})
-	if err != nil {
-		return fmt.Errorf("list existing skills: %w", err)
-	}
-	existingBySlug := make(map[string]devstudio.Skill, len(existingList))
-	for _, sk := range existingList {
-		if sk.SpaceID == targetSpace.ID {
-			existingBySlug[sk.Slug] = sk
-		}
-	}
-
-	for _, e := range entries {
-		rawBytes, ok := files[e.path]
-		if !ok {
-			if e.explicit {
-				return fmt.Errorf("declared skill asset %q not found in archive", e.path)
-			}
-			continue
-		}
-		content := string(rawBytes)
-		fm, _ := extmanifest.ParseSkillFrontmatter(content)
-
-		skillSlug := deriveSkillSlug(req.Slug, e.path, fm.Name)
-		name := firstNonEmpty(fm.Name, req.Spec.Name.DisplayName(skillSlug))
-		desc := firstNonEmpty(fm.Description, req.Spec.Description.DisplayName(""))
-		ver := firstNonEmpty(fm.Version, req.Version, "1.0.0")
-		enabled := true
-
-		prev, existed := existingBySlug[skillSlug]
-		installed, iErr := m.deps.DevStudio.InstallSkill(ctx, devstudio.InstallSkillInput{
-			OrgID:       req.OrgID,
-			SpaceID:     targetSpace.ID,
-			Slug:        skillSlug,
-			Name:        name,
-			Description: desc,
-			Version:     ver,
-			SourcePath:  e.path,
-			Content:     content,
-			Enabled:     &enabled,
-		})
-		if iErr != nil {
-			return fmt.Errorf("install skill %q (%s): %w", skillSlug, e.path, iErr)
-		}
-		if !existed {
-			summary.Created++
-		} else if prev.ContentMD != installed.ContentMD || prev.Version != installed.Version || prev.Name != installed.Name {
-			summary.Updated++
-		} else {
-			summary.Reused++
-		}
-		summary.IDs = append(summary.IDs, installed.ID)
-		existingBySlug[skillSlug] = *installed
-	}
-	return nil
-}
-
-func (m *Materializer) materializeToneBlocks(
-	ctx context.Context,
+// stageToneBlocksUI validates all Tone IR documents up front (so invalid JSON/IR aborts the
+// entire installation before DB commit) and returns a CommitUI closure that atomically flips
+// m.fitoutScope[req.Slug] and ExtRegistry ONLY AFTER PostgreSQL commit succeeds.
+func (m *Materializer) stageToneBlocksUI(
 	req fitout.MaterializeRequest,
 	files map[string][]byte,
 	summary *fitout.MaterializedResourceSummary,
-) error {
+	ledger *[]fitout.AssetLedgerEntry,
+) (func(context.Context) error, error) {
 	var paths []string
 	seen := make(map[string]bool)
 	for _, rawRef := range req.Spec.Assets.ToneBlocks {
@@ -920,7 +602,13 @@ func (m *Materializer) materializeToneBlocks(
 		paths = append(paths, "tone-blocks.json")
 	}
 	if len(paths) == 0 {
-		return nil
+		return func(c context.Context) error {
+			if req.IsRollback {
+				m.UnregisterFitoutUI(c, req.Slug)
+			}
+			m.registerDeclarativeFitoutInRegistry(req)
+			return nil
+		}, nil
 	}
 
 	type parsedToneBlock struct {
@@ -937,19 +625,18 @@ func (m *Materializer) materializeToneBlocks(
 	for idx, p := range paths {
 		rawBytes, ok := files[p]
 		if !ok {
-			return fmt.Errorf("declared tone_blocks asset %q not found in archive", p)
+			return nil, fmt.Errorf("declared tone_blocks asset %q not found in archive", p)
 		}
 		if _, err := extsdk.ValidateToneIRDocument(rawBytes); err != nil {
-			return fmt.Errorf("tone_blocks %q failed L1 Tone IR validation: %w", p, err)
+			return nil, fmt.Errorf("tone_blocks %q failed L1 Tone IR validation: %w", p, err)
 		}
 		var doc map[string]any
 		if err := json.Unmarshal(rawBytes, &doc); err != nil || doc == nil {
-			return fmt.Errorf("parse tone_blocks %q: %w", p, err)
+			return nil, fmt.Errorf("parse tone_blocks %q: %w", p, err)
 		}
 		docID, _ := doc["id"].(string)
 		docID = normalizeSkillSlug(firstNonEmpty(docID, fmt.Sprintf("%s-view-%d", req.Slug, idx+1)))
 		if seenDocIDs[docID] {
-			// Skip byte-duplicate declarations pointing to identical Tone IR doc IDs.
 			continue
 		}
 		seenDocIDs[docID] = true
@@ -964,18 +651,29 @@ func (m *Materializer) materializeToneBlocks(
 			}
 		}
 
-		parsed = append(parsed, parsedToneBlock{
+		tb := parsedToneBlock{
 			slotID:  fmt.Sprintf("fitout.%s.%s", req.Slug, docID),
 			docID:   docID,
 			titleEN: titleEN,
 			titleZH: titleZH,
 			doc:     doc,
 			raw:     rawBytes,
+		}
+		parsed = append(parsed, tb)
+		*ledger = append(*ledger, fitout.AssetLedgerEntry{
+			OrgID:              req.OrgID,
+			FitoutSlug:         req.Slug,
+			AssetKind:          fitout.AssetKindToneBlock,
+			AssetSlug:          tb.slotID,
+			ResourceID:         tb.slotID,
+			BaseHash:           sha256HexBytes(bytes.TrimSpace(rawBytes)),
+			LastAppliedVersion: req.Version,
 		})
 	}
 
-	// Compute deterministic content fingerprint across all parsed Tone IR docs for created/updated/reused reporting.
 	var fpBuf bytes.Buffer
+	fpBuf.WriteString(req.Version)
+	fpBuf.WriteByte('\n')
 	for _, tb := range parsed {
 		fpBuf.WriteString(tb.slotID)
 		fpBuf.WriteByte(':')
@@ -989,54 +687,26 @@ func (m *Materializer) materializeToneBlocks(
 			summary.Reused++
 			summary.IDs = append(summary.IDs, tb.slotID)
 		}
-		return nil
+		return func(context.Context) error {
+			m.registerDeclarativeFitoutInRegistry(req)
+			return nil
+		}, nil
 	}
 
 	m.mu.Lock()
 	prevScope := m.fitoutScope[req.Slug]
 	prevFP, hadPrev := m.fitoutHash[req.Slug]
+	m.mu.Unlock()
+
 	if hadPrev && prevFP == fingerprint && prevScope != nil {
-		m.mu.Unlock()
 		for _, tb := range parsed {
 			summary.Reused++
 			summary.IDs = append(summary.IDs, tb.slotID)
 		}
-		return nil
-	}
-
-	newScope := m.deps.Container.RootScope().ForkPlugin("fitout:"+req.Slug, req.Slug, extsdk.ScopeLevelHost, nil)
-	for idx, tb := range parsed {
-		slot := extsdk.UISlotContribution{
-			ID:         tb.slotID,
-			PluginSlug: req.Slug,
-			Slot:       extsdk.UISlotViewRoute,
-			Title: map[string]string{
-				"en":    tb.titleEN,
-				"zh-CN": tb.titleZH,
-			},
-			Icon:         "layout-dashboard",
-			Path:         fmt.Sprintf("/fitouts/%s/%s", req.Slug, tb.docID),
-			Order:        100 + idx,
-			RequiredRole: extsdk.RoleMember,
-			Props: map[string]any{
-				"render_tier":    "L1",
-				"fitout_slug":    req.Slug,
-				"fitout_version": req.Version,
-				"tone_ir":        tb.doc,
-			},
-		}
-		if _, err := newScope.RegisterUISlotE(slot); err != nil {
-			m.mu.Unlock()
-			_ = newScope.Dispose(ctx)
-			return fmt.Errorf("register tone_blocks UI slot %q: %w", tb.slotID, err)
-		}
-	}
-	m.fitoutScope[req.Slug] = newScope
-	m.fitoutHash[req.Slug] = fingerprint
-	m.mu.Unlock()
-
-	if prevScope != nil {
-		_ = prevScope.Dispose(ctx)
+		return func(context.Context) error {
+			m.registerDeclarativeFitoutInRegistry(req)
+			return nil
+		}, nil
 	}
 
 	for _, tb := range parsed {
@@ -1047,7 +717,90 @@ func (m *Materializer) materializeToneBlocks(
 		}
 		summary.IDs = append(summary.IDs, tb.slotID)
 	}
-	return nil
+
+	commitFn := func(c context.Context) error {
+		if c == nil {
+			c = context.Background()
+		}
+		m.mu.Lock()
+		oldScope := m.fitoutScope[req.Slug]
+		newScope := m.deps.Container.RootScope().ForkPlugin("fitout:"+req.Slug, req.Slug, extsdk.ScopeLevelHost, nil)
+		for idx, tb := range parsed {
+			slot := extsdk.UISlotContribution{
+				ID:         tb.slotID,
+				PluginSlug: req.Slug,
+				Slot:       extsdk.UISlotViewRoute,
+				Title: map[string]string{
+					"en":    tb.titleEN,
+					"zh-CN": tb.titleZH,
+				},
+				Icon:         "layout-dashboard",
+				Path:         fmt.Sprintf("/fitouts/%s/%s", req.Slug, tb.docID),
+				Order:        100 + idx,
+				RequiredRole: extsdk.RoleMember,
+				Props: map[string]any{
+					"render_tier":    "L1",
+					"fitout_slug":    req.Slug,
+					"fitout_version": req.Version,
+					"tone_ir":        tb.doc,
+				},
+			}
+			if _, err := newScope.RegisterUISlotE(slot); err != nil {
+				m.mu.Unlock()
+				_ = newScope.Dispose(c)
+				return fmt.Errorf("register tone_blocks UI slot %q: %w", tb.slotID, err)
+			}
+		}
+		m.fitoutScope[req.Slug] = newScope
+		m.fitoutHash[req.Slug] = fingerprint
+		m.mu.Unlock()
+
+		if oldScope != nil {
+			_ = oldScope.Dispose(c)
+		}
+		m.registerDeclarativeFitoutInRegistry(req)
+		return nil
+	}
+
+	return commitFn, nil
+}
+
+func (m *Materializer) registerDeclarativeFitoutInRegistry(req fitout.MaterializeRequest) {
+	if m == nil || m.deps.ExtRegistry == nil || strings.TrimSpace(req.Slug) == "" {
+		return
+	}
+	if rawExt, ok := req.Files["fdbase-extension.json"]; ok && len(bytes.TrimSpace(rawExt)) > 0 {
+		if parsed, err := extsdk.ParseManifestV2(rawExt); err == nil && parsed != nil {
+			_ = m.deps.ExtRegistry.UpsertManifest(parsed, nil)
+			return
+		}
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(req.Version), "v")
+	if strings.Count(ver, ".") == 1 {
+		ver += ".0"
+	}
+	if ver == "" {
+		ver = "0.1.0"
+	}
+	manifest := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
+		ID:            "fitout." + req.Slug,
+		Slug:          req.Slug,
+		Version:       ver,
+		Name: map[string]string{
+			"en":    firstNonEmpty(req.Spec.Name.EN, req.Spec.Name.ZH, req.Slug),
+			"zh-CN": firstNonEmpty(req.Spec.Name.ZH, req.Spec.Name.EN, req.Slug),
+		},
+		License: "Apache-2.0",
+		Runtime: extsdk.RuntimeSpec{
+			Tier:      extsdk.TierDeclarative,
+			Transport: extsdk.TransportNone,
+		},
+	}
+	if manifest.Validate() != nil {
+		manifest.Version = "0.1.0"
+	}
+	_ = m.deps.ExtRegistry.UpsertManifest(manifest, nil)
 }
 
 var (
@@ -1177,13 +930,39 @@ func jsonMapsEqual(a, b map[string]any) bool {
 	return bytes.Equal(ab, bb)
 }
 
-func (m *Materializer) materializeOntology(
+func stringSetsEqual(a, b []string) bool {
+	sa := append([]string(nil), a...)
+	sb := append([]string(nil), b...)
+	sort.Strings(sa)
+	sort.Strings(sb)
+	if len(sa) != len(sb) {
+		return false
+	}
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Materializer) materializeOntologyStaged(
 	ctx context.Context,
 	req fitout.MaterializeRequest,
 	targetSpace storage.Space,
 	files map[string][]byte,
+	ledger *[]fitout.AssetLedgerEntry,
+	journal *rollbackJournal,
 ) error {
 	ontRef := cleanAssetRef(req.Spec.Ontology)
+	if ontRef == "" {
+		for _, candidate := range []string{"ontology.yaml", "ontology.yml", "ontology.json"} {
+			if _, has := files[candidate]; has {
+				ontRef = candidate
+				break
+			}
+		}
+	}
 	if ontRef == "" || m.deps.Ontology == nil {
 		return nil
 	}
@@ -1194,26 +973,156 @@ func (m *Materializer) materializeOntology(
 	if !ok || len(bytes.TrimSpace(rawBytes)) == 0 {
 		return fmt.Errorf("fitoutwire: ontology file %q declared in fitout.json not found in archive", ontRef)
 	}
-	schema, err := extsdk.DecodeOntologyRaw(rawBytes)
+	baseSchema, err := extsdk.DecodeOntologyRaw(rawBytes)
 	if err != nil {
 		return fmt.Errorf("fitoutwire: decode ontology %q: %w", ontRef, err)
 	}
-	if err := schema.Validate(); err != nil {
+	if err := baseSchema.Validate(); err != nil {
 		return fmt.Errorf("fitoutwire: invalid ontology %q: %w", ontRef, err)
 	}
-	// Idempotency check: skip re-deploying if an active schema with the exact same base definition already exists.
-	if existing, getErr := m.deps.Ontology.GetSchema(ctx, targetSpace.ID, schema.Namespace); getErr == nil && existing != nil {
-		wantJSON, errA := json.Marshal(schema)
+
+	effectiveSchema, _, err := fitout.ApplyTenantOntologyOverlay(baseSchema, req.TenantOverlay)
+	if err != nil {
+		return fmt.Errorf("fitoutwire: apply tenant ontology overlay on %q: %w", ontRef, err)
+	}
+
+	var prevSchema *extsdk.OntologySchema
+	if existing, getErr := m.deps.Ontology.GetSchema(ctx, targetSpace.ID, effectiveSchema.Namespace); getErr == nil && existing != nil {
+		cp := existing.BaseSchema
+		prevSchema = &cp
+		wantJSON, errA := json.Marshal(effectiveSchema)
 		curJSON, errB := json.Marshal(existing.BaseSchema)
 		if errA == nil && errB == nil && bytes.Equal(wantJSON, curJSON) {
+			m.cacheBaseOntology(req.OrgID, req.Slug, targetSpace, baseSchema)
+			*ledger = append(*ledger, fitout.AssetLedgerEntry{
+				OrgID:              req.OrgID,
+				FitoutSlug:         req.Slug,
+				AssetKind:          fitout.AssetKindOntology,
+				AssetSlug:          effectiveSchema.Namespace,
+				SpaceID:            targetSpace.ID,
+				SpaceSlug:          targetSpace.Slug,
+				ResourceID:         effectiveSchema.Namespace,
+				BaseHash:           hashCanonicalJSON(baseSchema),
+				LastAppliedVersion: req.Version,
+			})
 			return nil
 		}
 	}
-	_, _, err = m.deps.Ontology.UpsertSchema(ctx, req.OrgID, targetSpace.ID, targetSpace.Slug, validUUIDOrEmpty(req.Actor), schema)
+
+	_, _, err = m.deps.Ontology.UpsertSchema(ctx, req.OrgID, targetSpace.ID, targetSpace.Slug, validUUIDOrEmpty(req.Actor), effectiveSchema)
 	if err != nil {
-		return fmt.Errorf("fitoutwire: deploy ontology namespace %q: %w", schema.Namespace, err)
+		return fmt.Errorf("fitoutwire: deploy ontology namespace %q: %w", effectiveSchema.Namespace, err)
 	}
+	if prevSchema != nil {
+		restoreCopy := prevSchema
+		orgID, spID, spSlug, actorID := req.OrgID, targetSpace.ID, targetSpace.Slug, validUUIDOrEmpty(req.Actor)
+		journal.push(func(rCtx context.Context) error {
+			_, _, rErr := m.deps.Ontology.UpsertSchema(rCtx, orgID, spID, spSlug, actorID, restoreCopy)
+			return rErr
+		})
+	}
+	m.cacheBaseOntology(req.OrgID, req.Slug, targetSpace, baseSchema)
+	*ledger = append(*ledger, fitout.AssetLedgerEntry{
+		OrgID:              req.OrgID,
+		FitoutSlug:         req.Slug,
+		AssetKind:          fitout.AssetKindOntology,
+		AssetSlug:          effectiveSchema.Namespace,
+		SpaceID:            targetSpace.ID,
+		SpaceSlug:          targetSpace.Slug,
+		ResourceID:         effectiveSchema.Namespace,
+		BaseHash:           hashCanonicalJSON(baseSchema),
+		LastAppliedVersion: req.Version,
+	})
 	return nil
+}
+
+func (m *Materializer) cacheBaseOntology(orgID, slug string, sp storage.Space, base *extsdk.OntologySchema) {
+	if m == nil || base == nil {
+		return
+	}
+	key := strings.TrimSpace(orgID) + ":" + strings.TrimSpace(slug)
+	m.mu.Lock()
+	m.baseOntologies[key] = base
+	m.ontologySpaces[key] = sp
+	m.mu.Unlock()
+}
+
+// GetDeployedBaseOntology returns the active base OntologySchema for (orgID, spaceID, slug).
+func (m *Materializer) GetDeployedBaseOntology(ctx context.Context, orgID, spaceID, slug, hintNamespace string) (*extsdk.OntologySchema, error) {
+	if m == nil {
+		return nil, nil
+	}
+	key := strings.TrimSpace(orgID) + ":" + strings.TrimSpace(slug)
+	m.mu.Lock()
+	cached := m.baseOntologies[key]
+	sp := m.ontologySpaces[key]
+	m.mu.Unlock()
+	if cached != nil {
+		return cached, nil
+	}
+	if m.deps.Ontology == nil {
+		return nil, nil
+	}
+	targetSpaceID := strings.TrimSpace(spaceID)
+	if targetSpaceID == "" {
+		targetSpaceID = sp.ID
+	}
+	if targetSpaceID == "" {
+		if resolved, err := m.resolveTargetSpace(ctx, orgID, "", storage.Space{}); err == nil {
+			targetSpaceID = resolved.ID
+		}
+	}
+	if targetSpaceID == "" {
+		return nil, nil
+	}
+	if ns := strings.TrimSpace(hintNamespace); ns != "" {
+		if rec, err := m.deps.Ontology.GetSchema(ctx, targetSpaceID, ns); err == nil && rec != nil {
+			cp := rec.BaseSchema
+			return &cp, nil
+		}
+	}
+	list, err := m.deps.Ontology.ListSchemas(ctx, targetSpaceID)
+	if err == nil && len(list) == 1 {
+		cp := list[0].BaseSchema
+		return &cp, nil
+	}
+	return nil, nil
+}
+
+// ApplyEffectiveOntology deploys a recomputed effective OntologySchema (Base <- L5 Tenant Overlay).
+func (m *Materializer) ApplyEffectiveOntology(ctx context.Context, orgID, spaceID, slug, actor string, schema *extsdk.OntologySchema) error {
+	if m == nil || m.deps.Ontology == nil || schema == nil {
+		return nil
+	}
+	key := strings.TrimSpace(orgID) + ":" + strings.TrimSpace(slug)
+	m.mu.Lock()
+	sp := m.ontologySpaces[key]
+	m.mu.Unlock()
+	if strings.TrimSpace(spaceID) != "" || sp.ID == "" {
+		resolved, err := m.resolveTargetSpace(ctx, orgID, spaceID, sp)
+		if err != nil {
+			return err
+		}
+		sp = resolved
+	}
+	if strings.TrimSpace(sp.ID) == "" {
+		return nil
+	}
+	_, _, err := m.deps.Ontology.UpsertSchema(ctx, strings.TrimSpace(orgID), sp.ID, sp.Slug, validUUIDOrEmpty(actor), schema)
+	return err
+}
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func hashCanonicalJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return sha256HexBytes(raw)
 }
 
 func jsonRawEqual(a, b json.RawMessage) bool {

@@ -42,11 +42,16 @@ func TestPreflightCapabilitiesAndHelpers(t *testing.T) {
 
 func TestCoreMigrationsOrderAndPureKernelPlaceholders(t *testing.T) {
 	files := EmbeddedCoreMigrations()
-	if len(files) < 15 {
-		t.Fatalf("expected >= 15 embedded core migrations, got %v", files)
+	if len(files) < 16 {
+		t.Fatalf("expected >= 16 embedded core migrations, got %v", files)
 	}
-	if files[0] != "0001_init.sql" || files[1] != "0002_perf_and_kernel_detach.sql" || files[len(files)-1] != "0015_l1_sharded_audit_and_budget_rollups.sql" {
+	if files[0] != "0001_init.sql" || files[1] != "0002_perf_and_kernel_detach.sql" || files[len(files)-1] < "0018_fitout_day2_ledger.sql" {
 		t.Fatalf("unexpected core migrations order: %v", files)
+	}
+	for i := 1; i < len(files); i++ {
+		if files[i] <= files[i-1] {
+			t.Fatalf("non-monotonic core migrations order at %d: %q <= %q", i, files[i], files[i-1])
+		}
 	}
 
 	for _, name := range files {

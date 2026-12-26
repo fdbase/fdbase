@@ -166,6 +166,7 @@ var knownDomainTables = map[string]string{
 	"fitout_bundles":            "internal/ext/overlay",
 	"fitout_tenant_overlays":    "internal/ext/overlay",
 	"fitout_releases":           "internal/ext/fitout",
+	"fitout_asset_ledger":       "internal/ext/fitout",
 	"instance_plugin_states":    "internal/ext/runtime",
 	"instance_runtime_settings": "internal/ext/runtime",
 
