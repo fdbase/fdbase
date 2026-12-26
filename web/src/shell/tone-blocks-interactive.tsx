@@ -16,6 +16,8 @@ import {
   asRecordList,
   asStringList,
   asText,
+  filterDataGridRows,
+  hasActivePageFilter,
   humanizeToneBlockError,
   resolveNodeDataset,
 } from "@/shell/tone-blocks-shared";
@@ -715,11 +717,9 @@ export const ToneDataGridBlock = memo(function ToneDataGridBlock({
   const [scrollTop, setScrollTop] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
+  const pageFilter = runtime.pageFilter;
   const visibleRows = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    const filtered = q
-      ? rows.filter((row) => row.some((cell) => asText(cell).toLowerCase().includes(q)))
-      : rows;
+    const filtered = filterDataGridRows(rows, columns, filterText, pageFilter);
     if (!sortState) return filtered;
     const { colIndex, dir } = sortState;
     return [...filtered].sort((a, b) => {
@@ -731,7 +731,9 @@ export const ToneDataGridBlock = memo(function ToneDataGridBlock({
           : asText(a[colIndex]).localeCompare(asText(b[colIndex]), undefined, { numeric: true });
       return dir === "asc" ? cmp : -cmp;
     });
-  }, [filterText, rows, sortState]);
+  }, [columns, filterText, pageFilter, rows, sortState]);
+
+  const pageFiltered = hasActivePageFilter(pageFilter);
 
   const resetScroll = () => {
     setScrollTop(0);
@@ -762,7 +764,11 @@ export const ToneDataGridBlock = memo(function ToneDataGridBlock({
   const spacerColSpan = Math.max(columns.length, renderedRows[0]?.length ?? 1, 1);
 
   return (
-    <section data-tone-block={node.type || "DataGridBlock"} className={TONE_STYLES.tableShell}>
+    <section
+      data-tone-block={node.type || "DataGridBlock"}
+      data-page-filtered={pageFiltered ? "true" : undefined}
+      className={TONE_STYLES.tableShell}
+    >
       {node.title || rows.length > 0 ? (
         <div className={TONE_STYLES.tableHeader}>
           <span>{node.title || ""}</span>

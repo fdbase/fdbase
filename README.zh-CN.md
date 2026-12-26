@@ -8,24 +8,25 @@
   </picture>
 </a>
 
-<h3>FDE 行业的 Supabase · 开源企业级数据本体与行动基座</h3>
+<h3>开源、可自由拼装的个人与企业 AI-Native 数字化底座</h3>
 
 <p>
-  <strong>开源企业数据本体（Open Enterprise Ontology &times; Supabase 极简哲学） &times; 极薄零信任安全微核 &times; 零 Fork 签名精装交付（<code>.fdbpkg</code>）</strong>
+  <strong>1 个极简不可变内核（512&nbsp;MB Go + 标准 PG17 + S3） &times; 个人 / 企业双模式开箱（零迁移原地升级） &times; 声明式预制组合与插件自由热装卸</strong>
   <br />
-  声明式本体（<code>ObjectType</code> / <code>LinkType</code> / <code>Interface</code>） &middot; 动力层 <code>ActionType</code> + L1 HITL 审批 &middot; 企业数据源连接器 &middot; OSP/PSP 行列动态安全 &middot; Ontology-as-MCP &amp; 强类型 OSDK &middot; <code>fdbase eval</code> 沙箱评测
+  4 套官方预制组合（<code>personal-ai-starter</code> &middot; <code>personal-workspace</code> &middot; <code>enterprise-collab-suite</code> &middot; <code>enterprise-ontology-fde</code>） &middot; 开源企业数据本体（Open Enterprise Ontology） &middot; 动力层 <code>ActionType</code> + L1 HITL &middot; <code>.fdbpkg</code> 精装交付
   <br />
-  FDBase 开源协议（Apache-2.0 附加商业条款） &middot; 单企业私有化免费自用 &middot; 单静态 Go 二进制 + 标准 PostgreSQL 17 + 标准 S3 &middot; 512&nbsp;MB 内存即可运行
+  FDBase 开源协议（Apache-2.0 附加商业条款） &middot; 个人与单企业私有化永久免费自用 &middot; 停用与卸载绝不 <code>DROP TABLE</code>
 </p>
 
 <p>
   <a href="https://fdbase.com"><strong>官方网站</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>FDE 课程中心</strong></a> &middot;
-  <a href="https://github.com/fdbase"><strong>七仓开源生态</strong></a> &middot;
-  <a href="docs/EXTENSION_STANDARD.md"><strong>扩展开发标准</strong></a> &middot;
+  <a href="https://github.com/fdbase"><strong>多仓开源生态</strong></a> &middot;
+  <a href="docs/adr/ADR-0014-dual-mode-modular-ai-base.md"><strong>ADR-0014 双模式底座</strong></a> &middot;
   <a href="docs/ARCHITECTURE.md"><strong>顶层系统架构</strong></a> &middot;
   <a href="docs/FITOUT_STANDARD.md"><strong>精装交付标准</strong></a> &middot;
   <a href="docs/PLUGIN_ARCHITECTURE.md"><strong>插件协议宪法</strong></a> &middot;
+  <a href="docs/EXTENSION_STANDARD.md"><strong>扩展开发标准</strong></a> &middot;
   <a href="plugins/README.md"><strong>官方插件</strong></a> &middot;
   <a href="docs/README.md"><strong>文档目录</strong></a> &middot;
   <a href="docs/openapi.json"><strong>OpenAPI 3.1</strong></a> &middot;
@@ -45,6 +46,7 @@
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+">
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19">
   <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17">
+  <img src="https://img.shields.io/badge/双模式-个人%20%7C%20企业-09090b?style=flat-square" alt="个人与企业双模式">
   <img src="https://img.shields.io/badge/Ontology-fdbase.ontology%2Fv1-09090b?style=flat-square" alt="fdbase.ontology/v1">
   <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-09090b?style=flat-square" alt="Streamable HTTP MCP">
   <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial%20License-白标与多租户授权-006fca?style=flat-square" alt="商业授权说明"></a>
@@ -56,11 +58,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
-    <img alt="FDBase 开源企业级数据本体与行动基座实机截图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
+    <img alt="FDBase 开源可自由拼装的个人与企业 AI-Native 数字化底座实机截图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
   </picture>
 </a>
 
-<p><em>自动跟随系统深/浅色主题 — 原生 AI 员工运行于受治理的企业数据本体、结构化表、合同文件与 HITL 审批门禁之上。</em></p>
+<p><em>自动跟随系统深/浅色主题 — 同一套极简内核，既可作为安静纯粹的个人 AI 知识与数据底座，也可按需拼装为企业团队协作台、开源企业数据本体与 HITL 审批治理基座。</em></p>
 
 </div>
 
@@ -68,41 +70,40 @@
 
 ## 什么是 FDBase？
 
-**FDBase** 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与企业 AI 时代** 的开源企业级数据与行动基座——用 **Supabase 的「标准 PostgreSQL 17 极简开发者哲学」** 落地 **Palantir Foundry 的「企业数据本体与受控行动模型」**，并焊死一层**不可绕过的 AI 零信任安全微核**。
+**FDBase** 是一款开源、私有化自托管的 **个人与企业双模式 AI-Native 模块化数字化底座（Modular Self-Hosted AI-Native Base）**（详见 [ADR-0014](docs/adr/ADR-0014-dual-mode-modular-ai-base.md)）。我们拒绝把个人与企业割裂成两套代码，也拒绝用沉重单体绑架用户——全栈仅依赖 **1 个静态 Go 1.26+ 二进制（512 MB 内存起步）+ 1 个标准 PostgreSQL 17 + 1 个标准 S3（或零内存开销的 `local` 本地存储）**，**零 Neo4j、零 Spark/Kafka、零厂商锁定**：
 
-企业 AI 落地真正的卡点从来不是模型不够聪明，而是核心业务数据散落在存量 ERP、SQL 库、合同 PDF 与电子表格中，缺乏统一的行列权限边界、安全的业务写回通道、以及“不 Fork 主干就能交付垂直行业方案”的交付体系。
-
-FDBase 用 **1 个静态 Go 1.26+ 二进制（512 MB 内存起步）+ 1 个标准 PostgreSQL 17 + 1 个标准 S3（默认 RustFS 或本地盘）** 彻底解决这一难题——**零 Neo4j、零 Spark/Kafka、零厂商锁定**：
-
-- **一份 `ontology.yaml`，同时驱动 5 大消费面**：声明一次 `ObjectType`、`LinkType`、`Interface`、OSP/PSP 动态安全策略与 Kinetic `ActionType`，即可自动生成统一 REST 查询 API、**Ontology-as-MCP** AI 工具集、零依赖强类型 **OSDK（TS / Python / Go）**、**L1 Tone IR 声明式作战面板（开源版 Workshop）**，以及 **`fdbase eval`** 沙箱回归评测。
-- **不可绕过的 L1 零信任安全微核**：Auth/RBAC/OIDC（含 `Principal.Attrs` ABAC 属性信封）、Space ACL、零暴露主密钥保险箱（`0600 .master.key`）、双 UID 进程隔离（`10001`/`10002`）、`netsec` 防 SSRF 出网白名单、LLM 网关（`RunToken`/`local_only`/预算熔断）、持久化 HITL 审批总闸（CLI 退出码 `10`）、不可篡改审计账本与双层 Ed25519 签名更新全部锁死在第一层，任何插件与 AI Agent 绝不可绕过。
-- **零 Fork 签名精装交付（`.fdbpkg`）× L5 客户软装永不覆盖**：FDE 团队无需修改或重编译 `fdbased`，在独立仓库打包 Ed25519 签名的 `.fdbpkg` 行业精装包即可离线气隙交付；客户入住后的字段扩展与审批阈值微调保存在顶层 RFC 7396 **L5 Tenant Overlay** 中，精装升版与一键回滚**永不覆盖客户软装、绝不 `DROP TABLE`**。
-- **先做极简纯粹的数据基座，办公套件按需选装**：提供 **`base`**（纯数据本体与治理 Studio）、**`fde`**（FDE 精装与自动化交付底座）、**`workspace`**（可选电池全包办公套件）三档渐进 Profile。
+- **同源单二进制，个人 / 企业双模式开箱（零迁移原地升级）**：首次启动即可自选 **「个人模式（Personal / `opc`）」**——享受单人零打扰安静壳、受控二次确认自批与轻量本地存储，远离企业黑话噪音；或选择 **「团队与企业模式（Enterprise / `enterprise`）」**——开启完整多成员 RBAC/OIDC、Space ACL、强制双人复核 HITL 与不可篡改审计。个人工作区未来随时可**零停机、零数据迁移原地升级为企业模式**。
+- **4 套声明式预制组合 × 预制插件自由热装卸（卸载绝不 `DROP TABLE`）**：开箱与统一扩展中心提供 4 套官方预制组合（`personal-ai-starter`、`personal-workspace`、`enterprise-collab-suite`、`enterprise-ontology-fde`）一键装配；装后仍可对 **12 块内置核心 L3 模块** 与外置插件（含 `fdbase/workspace-suite` 4 个办公协作边车、`fdbase/plugins`、`fdbase/templates`）进行运行期热启停与自由组合。**一切停用与卸载操作严守绝不 `DROP TABLE` / `DROP SCHEMA` 铁律**，重新启用即无损恢复历史数据。
+- **不可绕过的 L1 零信任安全微核 × 独立 `fdbase-plugin-supervisor` 沙盒**：Auth/RBAC/OIDC（含 `Principal.Attrs`）、Space ACL、`0600 .master.key` 主密钥保险箱、双 UID 隔离（`10001` 控制面 / `10002` 纯内网 `fdbase-agent-supervisor` 与专职 `fdbase-plugin-supervisor`）、`netsec` 防 SSRF 出网白名单、LLM 网关（`RunToken`/`local_only`/预算熔断）、持久化 HITL 审批总闸（CLI 退出码 `10`）、不可篡改审计账本与 Ed25519 签名更新全部锁死在第一层。
+- **企业级王牌支柱：Open Enterprise Ontology、Kinetic Action + HITL 与 FDE `.fdbpkg` 精装交付**：面向严肃企业 AI 与前线交付工程（FDE），FDBase 原生提供**声明式企业数据本体**、**动力层 `ActionType` + 审批写回**、**增量游标企业数据源连接器**、**OSP/PSP 行列动态安全**、**Ontology-as-MCP & 强类型 OSDK**、**`fdbase eval` 沙箱评测**，以及**零 Fork 的 Ed25519 签名 `.fdbpkg` 行业精装交付**（顶层 RFC 7396 **L5 Tenant Overlay** 永不覆盖客户软装）。
 
 ---
 
-## v0.9.0 六大核心支柱（开源企业数据本体与行动基座）
+## 双模式拼装与 4 套官方声明式预制组合（`ADR-0014`）
 
-| 核心支柱 | 开箱即用的硬核能力 |
+FDBase 严守 [ADR-0005](docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md) 四物种物理正交边界（**代码插件 / 业务模板 / 主题白标 / 无头换壳**）。`fdbase/registry` 中的预制组合（Preset）均为纯声明式签名清单指针，由控制面按 Kahn 拓扑序自动装配，装后各模块与插件依然完全解耦、独立可控：
+
+| 预制组合 ID | 默认模式 | 适用场景 | 预装核心模块、插件与业务模板 |
+| :--- | :--- | :--- | :--- |
+| **`personal-ai-starter`** | `opc` *(个人模式)* | 个人知识管理、研究者与极简 AI 助手用户 | 内置：`kb`、`tables`、`dev-studio` · 关闭全部团队协作噪音 · 主题：`tone-light` |
+| **`personal-workspace`** | `opc` *(个人模式)* | 独立开发者与全能个人创作者 | 内置：`kb`、`tables`、`workflows`、`dev-studio`、`git-kb` · 外置插件：`ext-office-tools` |
+| **`enterprise-collab-suite`** | `enterprise` *(企业模式)* | 希望一站式私有化部署 AI 协作台的团队 | 内置：`kb`、`tables`、`collab`、`workflows`、`channels`、`dev-studio` · 4 款 `workspace-suite` 办公边车（`workspace-hub-chat`、`workspace-calendar`、`workspace-meetings`、`workspace-projects`）+ `ext-approval-flow`、`ext-pm` · 模板：`project-delivery-starter` |
+| **`enterprise-ontology-fde`** | `enterprise` *(企业模式)* | 企业数据架构师与 FDE 前线交付团队 | 内置：`ontology`、`connectors`、`workflows`、`kb`、`tables`、`collab`、`dev-studio`、`git-kb`、`kb-connectors` · 插件：`ext-erp-sync` · 模板：`ontology-trade-starter` |
+
+> **运行期快照迁移**：支持通过 `GET/POST /api/v1/extensions/builtin/snapshot`（支持 `dry_run: true`）一键导出/恢复当前实例的 `mode`、`active_preset_id` 与内置模块启停快照（强守 `core_locked` 不可关闭、绝不删表）；既有 `FDBASE_PROFILE`（`base` / `fde` / `workspace` / `minimal` / `enterprise`）继续 100% 向后兼容。
+
+---
+
+## 企业级高阶支柱（Open Enterprise Ontology & FDE 交付引擎）
+
+| 核心支柱 | 开箱即用的企业级硬核能力 |
 | :--- | :--- |
 | **1. 声明式企业数据本体（`fdbase.ontology/v1`）** | 将**原生 PG17 结构化表**（不可变 `fld_*` 键、乐观锁与单元格血缘）、**非结构化 VFS 资产**（合同 PDF/图纸 `fdb://` 零搬迁直连）与**外部 ERP 投影**统一建模为强类型 `ObjectType`、`LinkType`（`1:1`/`1:N`/`M:N`）与多态 `Interface`。 |
 | **2. 动力层 `ActionType` + L1 HITL 人工审批** | 彻底终结 AI 裸写 SQL。所有数据变更经由 `expr` 安全沙箱前置校验 → Dry-Run 暂存 Diff → 条件触发 **L1 HITL 审批总闸**（`requireApprovalWhen`）→ 原子提交 → 外部写回 Outbox + CloudEvents + 不可篡改审计全链路。 |
-| **3. 企业数据源连接器（`fdbase.connector/v1`）** | 对标 Palantir OSv2 的**增量游标物化投影**架构（绝不用脆弱的实时 FDW 跨网 JOIN 拖垮主站），每条投影数据强制保留 `source_system`/`source_pk`/`synced_at` 血缘；内置纯 Go 驱动（`postgres`、带 SSRF 防护的 `rest_api`、`mock_erp`），并支持经 `ext/wire` v2 接入金蝶/用友/SAP Sidecar（`connector.sync_batch` + 审批门控 `connector.writeback`）。 |
-| **4. 动态安全层（OSP 行级谓词 + PSP 字段掩码）** | 在 Space ACL 之上，将 **OSP 行级过滤**编译为绑定 `Principal.Attrs` 的参数化 SQL 谓词，并在 REST 序列化与 MCP 工具返回前执行 **PSP 字段掩码**（如对非财务角色与 AI Agent 自动剥离底价与授信额度，彻底防 Prompt Injection 套底价）。 |
-| **5. Ontology-as-MCP & 强类型 OSDK 代码生成** | 本体命名空间激活后自动向 Streamable HTTP MCP 注册强类型语义查询、关系遍历与受控 Action 工具（卸载时 Cordis LIFO 零残留回收）；一条 `fdbase ontology codegen --lang ts\|python\|go` 即可生成零外部依赖的客户专属业务 SDK。 |
-| **6. 沙箱 AI 回归评测（`fdbase eval`）** | 基于 `testkernel` 独立临时 PG17 沙箱，在交付上线前自动化回归检验 AI Agent 的对象检索准确率、校验规则拦截、条件 HITL 触发与 OSP/PSP 零越权泄漏，跑绿才准上线。 |
-
----
-
-## 三档渐进 Profile（`base` · `fde` · `workspace`）
-
-FDBase 将**企业级数据与行动基座**与**可选终端办公应用**彻底分家；既有 `minimal` 与 `enterprise` Profile 作为兼容别名 100% 保留。
-
-| Profile（`FDBASE_PROFILE`） | 适用角色与心智对标 | 包含能力 |
-| :--- | :--- | :--- |
-| **`base`** *(纯数据与治理基座)* | 企业架构师、后端与 AI Agent 工程师（对标 Supabase Core + Studio） | L1 安全微核 + L2 协议总线 + **FDBase Studio** + 核心数据引擎（`ontology`、`connectors`、`tables`、`vfs`、`collab`、`devstudio`）+ Streamable HTTP MCP / OpenAPI 3.1 / CLI，零重型办公 UI 负担。 |
-| **`fde`** *(FDE 精装交付底座)* | FDE 前线交付团队（对标轻量开源 Palantir Foundry） | `base` 全部能力 + `workflows` + 可选 `refinery`（OCR）/ `ragpgvector` / `gitkb` + **`.fdbpkg` 签名精装交付引擎** + `fdbase-node` 边缘桥接 + **L1 Tone IR 声明式作战台**。 |
-| **`workspace`** *(可选办公套件)* | 希望零前端开发、一站式拎包入住的团队 | `fde` 全部能力 + 可选官方办公套件插件（**AI 员工工作台 Hub**、**AI 会议中心**、**项目空间**、**多 Agent 编排室**、重型看板/表单视图及全渠道 IM 插件）。 |
+| **3. 企业数据源连接器（`fdbase.connector/v1`）** | 采用**增量游标物化投影**架构（绝不用脆弱的实时 FDW 跨网 JOIN 拖垮主站），每条投影数据强制保留 `source_system`/`source_pk`/`synced_at` 血缘；内置纯 Go 驱动（`postgres`、带 SSRF 防护的 `rest_api`、`mock_erp`），并支持经 `ext/wire` v2 接入金蝶/用友/SAP 边车（`connector.sync_batch` + 审批门控 `connector.writeback`）。 |
+| **4. 动态安全层（OSP 行级谓词 + PSP 字段掩码）** | 在 Space ACL 之上，将 **OSP 行级过滤**编译为绑定 `Principal.Attrs` 的参数化 SQL 谓词，并在 REST 序列化与 MCP 工具返回前执行 **PSP 字段掩码**（对非授权角色与 AI Agent 自动剥离底价与授信额度，彻底防 Prompt Injection 套底价）。 |
+| **5. Ontology-as-MCP、强类型 OSDK & `fdbase eval`** | 本体命名空间激活后自动向 Streamable HTTP MCP 注册强类型语义查询、关系遍历与受控 Action 工具（卸载时 Cordis LIFO 零残留回收）；一条 `fdbase ontology codegen --lang ts\|python\|go` 生成零依赖业务 SDK，上线前可用 `fdbase eval run` 在临时 PG17 沙箱跑通 AI 准确率与零越权回归。 |
+| **6. 零 Fork `.fdbpkg` 精装交付 × L5 客户软装保护** | FDE 团队无需修改或重编译 `fdbased`，在独立仓库打包 Ed25519 签名的 `.fdbpkg` 行业精装包即可离线气隙交付；客户入住后的字段扩展与审批阈值微调锁在顶层 RFC 7396 **L5 Tenant Overlay** 中，升版与回滚永不覆盖客户软装。 |
 
 ---
 
@@ -176,30 +177,30 @@ fdbase eval run evals/trade-eval.yaml --ontology ontology.yaml
 
 ---
 
-## 四层能力归位与工程架构
+## 四层模块化工程架构
 
-完整三层自由度边界、L4 精装交付规范与决策总账见 **[《顶层系统架构总纲》](docs/ARCHITECTURE.md)**、**[《Layer 4 精装房工程标准》](docs/FITOUT_STANDARD.md)** 与 **[《架构决策总账》](docs/DECISIONS.md)**。
+完整三层自由度边界、双模式裁决、L4 精装交付规范与决策总账见 **[《顶层系统架构总纲》](docs/ARCHITECTURE.md)**、**[《ADR-0014 双模式模块化底座》](docs/adr/ADR-0014-dual-mode-modular-ai-base.md)**、**[《Layer 4 精装房工程标准》](docs/FITOUT_STANDARD.md)** 与 **[《架构决策总账》](docs/DECISIONS.md)**。
 
 ```mermaid
 flowchart TB
-    subgraph L4["第四层 · 可选办公套件与 FDE 独立仓行业精装（.fdbpkg + L5 客户软装永不覆盖）"]
+    subgraph L4["第四层 · 声明式预制组合、外置办公套件与 FDE 行业精装（.fdbpkg + L5 客户软装永不覆盖）"]
         direction LR
-        Apps["可选官方办公套件（Profile: workspace · 战略冻结）<br/>Hub 对话 · AI 会议 · 项目空间 · AgentRooms · 全渠道 IM · Electron 薄壳"]
-        FitOuts["FDE 独立仓行业精装包（.fdbpkg）<br/>ontology.yaml · evals/*.yaml · Tone IR 作战面板 · SKILL.md · app_&lt;slug&gt; 边车"]
+        Workspace["外置办公协作套件（fdbase/workspace-suite · 4 个边车）<br/>Hub 对话 · 日历 · AI 会议 · 项目空间 · 全渠道 IM · Desktop / 原生 iOS &amp; Android"]
+        FitOuts["声明式预制组合与 FDE 行业精装包（.fdbpkg）<br/>4 套官方 Preset · ontology.yaml · evals/*.yaml · L1 Tone IR 作战面板 · app_&lt;slug&gt; 边车"]
     end
 
-    subgraph L3["第三层 · 核心数据引擎与 FDBase Studio 控制面（Profile: base / fde · 零跨模块 SQL）"]
+    subgraph L3["第三层 · 12 块内置核心 L3 模块与单一全量懒加载 Web Studio（运行期热启停 · 绝不 DROP TABLE）"]
         direction LR
-        Engines["核心企业数据与行动引擎<br/>modules/ontology（查询 · OSP/PSP · ActionType · MCP）· modules/connectors（物化投影 · 写回 Outbox）<br/>tables · vfs(kb) · collab · workflows · 可选数据增强：refinery · ragpgvector · gitkb"]
-        Studio["FDBase Studio 控制台（React 19 · Tone UI v1.3 · 主包 ≤ 200 KB gzip）<br/>本体浏览器 · 动作与审批台 · 连接器与血缘 · HITL 审批队 · 审计 · MCP 调试台"]
+        Engines["12 块核心内置 L3 模块（instance_plugin_states）<br/>kb · tables · ontology · connectors · collab · dev-studio<br/>workflows · git-kb · kb-connectors · channels · ext-refinery · rag-pgvector"]
+        Studio["FDBase Web Studio 壳层（React 19 · Tone UI v1.3 · 主包 ≤ 200 KB gzip · 12 槽位全激活）<br/>个人安静壳 &harr; 企业控制台 · 统一扩展与预制组合中心 · 本体与 MCP 调试台"]
     end
 
-    subgraph L2["第二层 · 锁死协议与运行时总线（1 套标准协议 · 100% 放开实现与语言）"]
-        Proto["pkg/extsdk SSOT：fdb:// · ManifestV2 · fdbase.ontology/v1 · fdbase.connector/v1 · Tone IR（ontology:// &amp; action://）<br/>Cordis Container/Scope（LIFO 回收）· ext/wire v2（WS/UDS/Streamable HTTP）· ext/fitout &amp; ext/overlay · OpenAPI 3.1 · fdbase-conformance"]
+    subgraph L2["第二层 · 锁死协议总线与双监督器运行时（1 套标准协议 · 100% 放开实现与语言）"]
+        Proto["pkg/extsdk SSOT：fdb:// · ManifestV2 · fdbase.ontology/v1 · fdbase.connector/v1 · 14 块 Tone IR<br/>Cordis Container/Scope（LIFO）· ext/wire v2（WS/UDS/HTTP）· fdbase-plugin-supervisor（UID 10002）· fdbase-conformance"]
     end
 
     subgraph L1["第一层 · 锁死稳固安全微核（0% 替换自由 · 不可绕过承重墙）"]
-        Core["标准 PostgreSQL 17（双 DSN · 零 pgvector 硬依赖）· 标准 S3 BlobStore（默认 RustFS / local）+ os.Root<br/>Auth/RBAC/OIDC（Principal.Attrs）· Space ACL · .master.key 保险箱 · 双 UID 10001/10002 · netsec 防 SSRF<br/>LLM 网关（RunToken/local_only/预算）· HITL 审批总闸 · 不可篡改审计 · Ed25519 签名更新"]
+        Core["标准 PostgreSQL 17（双 DSN · 零 pgvector 硬依赖）· 标准 S3 BlobStore（RustFS 或 local）+ os.Root<br/>Auth/RBAC/OIDC（个人 opc &harr; 企业）· Space ACL · .master.key 保险箱 · 双 UID 10001/10002 · netsec 防 SSRF<br/>LLM 网关（RunToken/local_only/预算）· HITL 审批总闸 · 不可篡改审计 · Ed25519 签名更新"]
     end
 
     L4 --> L3
@@ -211,7 +212,7 @@ flowchart TB
 
 ## 实机界面预览
 
-### FDBase Studio、治理控制面与数据引擎
+### FDBase Studio、治理控制面与模块化数据引擎
 
 <table>
   <tr>
@@ -247,7 +248,7 @@ flowchart TB
 </table>
 
 <details>
-  <summary><strong>展开查看可选办公套件与移动端 PWA（<code>FDBASE_PROFILE=workspace</code>）</strong></summary>
+  <summary><strong>展开查看外置办公协作套件（<code>fdbase/workspace-suite</code>）与移动端 PWA</strong></summary>
   <br />
   <table>
     <tr>
@@ -257,7 +258,7 @@ flowchart TB
           <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
           <img alt="AI 员工工作台" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
         </picture>
-        <p align="center"><strong>AI 员工对话工作台（可选 Workspace）</strong></p>
+        <p align="center"><strong>AI 员工对话工作台（<code>workspace-hub-chat</code>）</strong></p>
       </td>
       <td width="50%" valign="top">
         <picture>
@@ -265,23 +266,23 @@ flowchart TB
           <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp">
           <img alt="AI 会议中心" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp" width="100%">
         </picture>
-        <p align="center"><strong>AI 会议中心（可选 Workspace）</strong></p>
+        <p align="center"><strong>AI 会议中心（<code>workspace-meetings</code>）</strong></p>
       </td>
     </tr>
     <tr>
       <td width="50%" valign="top">
         <img alt="看板视图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/tables-kanban-light.webp" width="100%">
-        <p align="center"><strong>看板视图（可选 Workspace）</strong></p>
+        <p align="center"><strong>多维表看板视图</strong></p>
       </td>
       <td width="50%" valign="top">
         <img alt="项目空间" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/projects-space-light.webp" width="100%">
-        <p align="center"><strong>项目空间与白盒记忆</strong></p>
+        <p align="center"><strong>项目空间（<code>workspace-projects</code>）</strong></p>
       </td>
     </tr>
   </table>
   <div align="center">
     <img alt="FDBase 移动端 PWA" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/mobile-showcase-390.webp" width="320">
-    <p><sub>免安装应用商店，手机浏览器随时拍板高风险审批与查阅业务记录。</sub></p>
+    <p><sub>免安装应用商店，支持动态外置插件底栏，手机浏览器随时拍板审批与查阅业务记录。</sub></p>
   </div>
 </details>
 
@@ -289,19 +290,35 @@ flowchart TB
 
 ## 快速开始（Quick Start）
 
-### 方式一：Docker Compose 一键启动（推荐，1 分钟跑起来）
+### 方式一：个人 1 分钟极速上手（Mac / Windows / NAS / 2C4G · 零 RustFS 开销）
+
+```bash
+# 最快：一条 CLI 命令自动生成 0600 随机密钥 .env 并拉起个人轻量底座
+fdbase local up
+fdbase local status
+fdbase local down      # 安全停止容器，默认保留全部业务数据卷
+
+# 或直接使用 Docker / OrbStack / Podman 启动个人轻量 Compose：
+POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+  docker compose -f deploy/compose/docker-compose.personal.yml up -d
+```
+
+启动后访问 **`http://127.0.0.1:8080`**，首次空库自动进入 `/setup`：自选 **个人模式** 或 **企业模式**、一键装配 **4 套官方预制组合**，内置零 API Key 沙盒与国内外大模型预设。
+
+### 方式二：全功能与企业级 Docker Compose（含 RustFS S3、`fdbase-plugin-supervisor` 与可选 `workspace-suite`）
 
 ```bash
 git clone https://github.com/fdbase/fdbase.git
 cd fdbase
 cp .env.example .env
-# 可选：通过 FDBASE_PROFILE=base | fde | workspace 按需选择底座档位
 make docker-up
+# 可选：按需拉起 4 个外置办公协作边车（hub-chat / calendar / meetings / projects）
+# docker compose --profile workspace up -d
 ```
 
-启动后访问 **`http://localhost:8080`**，首次空库自动进入 `/setup` 引导，内置零 API Key 沙盒与国内外大模型一键预设；OpenAPI 文档位于 `/docs` 与 `/openapi.json`。
+OpenAPI 3.1 交互文档位于 `http://localhost:8080/docs` 与 `/openapi.json`。
 
-### 方式二：源码本地开发（PG17 容器化 + 业务原生跑）
+### 方式三：源码本地开发（PG17 容器化 + 业务原生跑）
 
 **环境要求**：Go `1.26+`、Node.js `22 LTS`、pnpm `12+`、Docker（仅用于启动标准 PostgreSQL 17）。
 
@@ -312,7 +329,7 @@ make dev-server        # 启动 Go 控制面（:8080，自动执行迁移）
 make dev-web           # 启动 Vite 开发服（:5173 代理 :8080）
 ```
 
-### 方式三：Ontology CLI、OSDK 代码生成与 Streamable HTTP MCP
+### 方式四：Ontology CLI、OSDK 代码生成与 Streamable HTTP MCP
 
 ```bash
 # 纯 HTTP 零 DB 静态 CLI（超 12 KB 自动落盘，命中 HITL 审批返回退出码 10）
@@ -328,32 +345,33 @@ fdbase eval run evals/trade-eval.yaml --ontology ontology.yaml
 
 ---
 
-## 4 大生产交付形态 + 边缘算力节点与轻桌面壳
+## 个人与企业全形态部署矩阵 + 边缘与多端客户端
 
-FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**，同一静态 Go 内核（`CGO_ENABLED=0`）+ 标准 PG17 + 标准 S3 同源产出 4 种生产形态：
+FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**，同一静态 Go 内核（`CGO_ENABLED=0`）+ 标准 PG17 + 标准 S3（`local` 或 RustFS/S3）同源产出全部交付形态：
 
 | 交付形态 | 适用场景 | 入口配置 / 文档 |
 | :--- | :--- | :--- |
-| **Docker Compose & 应用商店** | 单机服务器、NAS、1Panel / CasaOS 一键装，支持可选 `refinery` / `observability` / 双机 `ha` | [`deploy/compose/docker-compose.prod.yml`](deploy/compose/docker-compose.prod.yml) · [`1panel`](deploy/stores/1panel/) · [`casaos`](deploy/stores/casaos/) |
-| **Linux 裸机 `systemd` + Pigsty** | 脱离容器的生产宿主机，双 UID 隔离（`10001`/`10002`）与外置 Pigsty PG17 高可用搭档 | [`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`fdbased.service`](deploy/systemd/fdbased.service) |
-| **Kubernetes Helm Chart** | 云原生无状态多副本部署、HPA 自动伸缩、Ingress 与外置双 DSN PG17 | [`deploy/helm/fdbase/`](deploy/helm/fdbase/) |
+| **个人轻量 Compose & CLI** | Mac、Windows、NAS、2C4G 轻量主机（`postgres:17` + `fdbase` + `local` 存储，零 RustFS） | [`deploy/compose/docker-compose.personal.yml`](deploy/compose/docker-compose.personal.yml) · `fdbase local up` |
+| **企业 Compose & 应用商店** | 单机服务器、1Panel / CasaOS 一键装，独立 `fdbase-plugin-supervisor`，可选 `--profile workspace` / `channels` / `refinery` / `observability` / `ha` | [`deploy/compose/docker-compose.prod.yml`](deploy/compose/docker-compose.prod.yml) · [`1panel`](deploy/stores/1panel/) · [`casaos`](deploy/stores/casaos/) |
+| **Linux 裸机 `systemd` + Pigsty** | 脱离容器的生产宿主机，双 UID 隔离（`10001`/`10002`）、`fdbase-plugin-supervisor.service` 与外置 Pigsty PG17 高可用 | [`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`fdbased.service`](deploy/systemd/fdbased.service) |
+| **Kubernetes Helm Chart** | 云原生不可变容器、无状态多副本 HPA、Ingress 与外置双 DSN PG17 | [`deploy/helm/fdbase/`](deploy/helm/fdbase/) |
 | **OEM 软硬一体机（Cloud-init）** | Debian 12 / Ubuntu 24.04 气隙一体机镜像，首次开机生成唯一 `.master.key` 并注入白标 `brand.json` | [`deploy/oem/README.md`](deploy/oem/README.md) |
 | **FDBase Node / Edge（Rust）** | 面向 FDE 现场的无头边缘数据与算力桥接节点 `fdbase-node` + 4 协议本地 Agent Harness | [`fdbase/desktop`（`edge/`）](https://github.com/fdbase/desktop/tree/main/edge) |
-| **FDBase Desktop（可选安全壳）** | 超薄防 RCE Electron 多服壳（`contextIsolation` + `sandbox` + OS 钥匙串，零内嵌 PG17） | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
-| **FDBase iOS（纯原生）** | 纯原生 iOS（Swift 6 + SwiftUI）客户端，内置 Tone UI v1.3、14 块 / 9 图表 L1 Tone IR 与 GRDB 离线缓存 | [`fdbase/ios`](https://github.com/fdbase/ios) |
-| **FDBase Android（纯原生）** | 纯原生 Android（Kotlin 2 + Jetpack Compose）客户端，内置 Tone UI v1.3、14 块 / 9 图表 L1 Tone IR 与 Room 离线缓存 | [`fdbase/android`](https://github.com/fdbase/android) |
+| **FDBase Desktop（可选安全壳）** | 超薄防 RCE Electron 多服壳（`< 3,000 LOC`，首屏三入口个人开箱引导，零内嵌 PG17） | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
+| **FDBase iOS & Android（纯原生）** | 纯原生 Swift 6（SwiftUI）与 Kotlin 2（Jetpack Compose）客户端，内置 Tone UI v1.3、14 块 / 9 图表 L1 Tone IR 与动态外置插件入口 | [`fdbase/ios`](https://github.com/fdbase/ios) · [`fdbase/android`](https://github.com/fdbase/android) |
 
 ### 多仓开源生态矩阵（`github.com/fdbase`）
 
 | 开源仓库 | 定位与核心产物 |
 | :--- | :--- |
-| **`fdbase/fdbase`** *（本仓）* | 核心服务端、L1/L2 协议、19 块内置 L3 模块、Web Studio、`server/pkg/extsdk@v0.8.0`、TS/Python Wire SDK、移动端契约真源（`docs/contracts/mobile/`）与 `fdbase-conformance` |
-| [`fdbase/desktop`](https://github.com/fdbase/desktop) | 跨平台轻量 Electron 安全壳（`< 3,000 LOC`）+ 原生 Rust `edge/` 守护进程（严禁内嵌 PG17 / Docker） |
-| [`fdbase/ios`](https://github.com/fdbase/ios) | 纯原生 iOS（Swift 6 + SwiftUI）客户端，内置 14 块 / 9 图表 L1 Tone IR |
-| [`fdbase/android`](https://github.com/fdbase/android) | 纯原生 Android（Kotlin 2 + Jetpack Compose）客户端，内置 14 块 / 9 图表 L1 Tone IR |
-| [`fdbase/plugins`](https://github.com/fdbase/plugins) | 10 款 Gold 认证云端代码插件（`v0.8.0`）：7 条全渠道 IM 通道（`channel-bundle`）+ 3 款知识库连接器（飞书 / Notion / Confluence） |
-| [`fdbase/templates`](https://github.com/fdbase/templates) | 3 套 Gold 零代码业务模板（`v0.8.0`）+ 3 套纯 JSON OKLCH Tone UI v1.3 主题 |
-| [`fdbase/registry`](https://github.com/fdbase/registry) | 17/17 Ed25519 签名分发目录，发布 `https://fdbase.com/registry/index.json`（+ `.sig`），支持私有镜像与气隙离线 |
+| **`fdbase/fdbase`** *（本仓）* | 核心服务端、L1/L2 协议、12 块内置核心 L3 模块、单一全量懒加载 Web Studio（12 槽位全激活）、`fdbase-plugin-supervisor`、`server/pkg/extsdk`、TS/Python Wire SDK、移动端契约真源（`docs/contracts/mobile/`）与 `fdbase-conformance` |
+| [`fdbase/workspace-suite`](https://github.com/fdbase/workspace-suite) | 4 个外置办公协作边车插件（`workspace-hub-chat`、`workspace-calendar`、`workspace-meetings`、`workspace-projects`），支持 `ext/wire` v2、`app_<slug>` Schema 隔离与移动端 L1 降级 |
+| [`fdbase/desktop`](https://github.com/fdbase/desktop) | 跨平台轻量 Electron 安全壳（`< 3,000 LOC`，个人本机引导与局域网 mDNS）+ 原生 Rust `edge/` 守护进程 |
+| [`fdbase/ios`](https://github.com/fdbase/ios) | 纯原生 iOS（Swift 6 + SwiftUI）客户端，内置 14 块 / 9 图表 L1 Tone IR 与 GRDB 离线缓存 |
+| [`fdbase/android`](https://github.com/fdbase/android) | 纯原生 Android（Kotlin 2 + Jetpack Compose）客户端，内置 14 块 / 9 图表 L1 Tone IR 与 Room 离线缓存 |
+| [`fdbase/plugins`](https://github.com/fdbase/plugins) | 官方云端代码插件：7 条全渠道 IM 通道（`channel-bundle`）、3 款知识库连接器（飞书 / Notion / Confluence）、办公文档工具、ERP 同步与项目管理插件 |
+| [`fdbase/templates`](https://github.com/fdbase/templates) | Gold 认证零代码业务模板与纯 JSON OKLCH Tone UI v1.3 主题 |
+| [`fdbase/registry`](https://github.com/fdbase/registry) | Ed25519 签名分发目录与 4 套声明式 `presets/`，发布 `https://fdbase.com/registry/index.json`（+ `.sig`），支持私有镜像与气隙离线 |
 | [`fdbase/site`](https://github.com/fdbase/site) | 官方网站（`https://fdbase.com`）与 Cloudflare R2 边缘分发网关（`fdbase.com/releases/*` 与 `fdbase.com/registry/*`） |
 
 ---
@@ -362,12 +380,12 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 
 | 维度 | 强制工程标准 | 真源路径 |
 | :--- | :--- | :--- |
-| **静态 Go 二进制矩阵** | `fdbased`（362 行声明式薄壳）、`fdbase` CLI、`fdbase-conformance`、`fdbase-updater`（官方插件见 `fdbase/plugins`） | [`server/cmd/`](server/cmd/) · [`fdbase/plugins`](https://github.com/fdbase/plugins) |
+| **静态 Go 二进制矩阵** | `fdbased`（声明式薄壳 + `--agent-supervisor` / 插件监督器）、`fdbase` CLI（含 `local up\|status\|down`）、`fdbase-conformance`、`fdbase-updater` | [`server/cmd/`](server/cmd/) · [`fdbase/plugins`](https://github.com/fdbase/plugins) |
 | **L1–L4 架构边界棘轮** | **9 条 Go AST 单向依赖守卫** + **零跨模块 SQL / 外键静态检查** | [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
 | **自动化验房认证** | 5 大验房套件：`host`、`manifest`、`fitout`（Gold/Silver）、`openapi` 与 **`ontology`** | [`server/cmd/fdbase-conformance/`](server/cmd/fdbase-conformance/) |
-| **前端体积与 HCI v2.0** | React 19 + Tone UI v1.3（`@base-ui/react` + Tailwind v4）· 主包 gzip `≤ 200 KB` | [`web/`](web/) |
-| **零信任安全隔离** | 非 root UID `10001`（独占 `0600 .master.key`）+ 降权 `10002` + `cap_drop: [ALL]` + `netsec` 防 SSRF | [`Dockerfile`](Dockerfile) · [`AGENTS.md`](AGENTS.md) |
-| **高可用与离线供应链** | PG17 `LISTEN/NOTIFY` 控制总线 + 双层 Ed25519 签名 `.fdbpkg` 精装与升级控制面 | [`server/internal/platform/ha/`](server/internal/platform/ha/) · [`docs/FITOUT_STANDARD.md`](docs/FITOUT_STANDARD.md) |
+| **前端体积与 HCI v2.0** | React 19 + Tone UI v1.3（`@base-ui/react` + Tailwind v4）· 单一全量懒加载主包 gzip `≤ 200 KB` · 12/12 标准槽位全激活 | [`web/`](web/) |
+| **双监督器零信任隔离** | 非 root UID `10001`（独占 `0600 .master.key`）+ UID `10002`（纯内网 `fdbase-agent-supervisor` 与 `fdbase-plugin-supervisor` `role_app_<slug>` + `netsec`）+ `cap_drop: [ALL]` | [`Dockerfile`](Dockerfile) · [`AGENTS.md`](AGENTS.md) |
+| **高可用与离线供应链** | PG17 `LISTEN/NOTIFY` 控制总线 + 双层 Ed25519 签名 `.fdbpkg`、预制组合与升级控制面 | [`server/internal/platform/ha/`](server/internal/platform/ha/) · [`docs/FITOUT_STANDARD.md`](docs/FITOUT_STANDARD.md) |
 
 <p align="center">
   <a href="brand/BRAND_GUIDELINES.md">
@@ -389,10 +407,11 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 
 | 文档 | 内容说明 |
 | :--- | :--- |
+| [ADR-0014](docs/adr/ADR-0014-dual-mode-modular-ai-base.md) | **双模式模块化 AI-Native 底座**：个人/企业双模式、4 套预制组合、`fdbase-plugin-supervisor` 与热启停架构 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | **顶层系统架构总纲**：L1–L5 自由度边界、开源企业数据本体与四层能力归位 |
 | [FITOUT_STANDARD.md](docs/FITOUT_STANDARD.md) | **Layer 4 精装房工程标准**：确定性 `.fdbpkg` 离线验签、Dry-Run Diff 与 L5 软装永不覆盖 |
 | [DECISIONS.md](docs/DECISIONS.md) | Append-Only 架构决策总账与深度 ADR 目录 |
-| [PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md) | 开放插件协议（`fdb://`、`ManifestV2`、`ext/wire` v2、Tone IR 与 Cordis `Scope`） |
+| [PLUGIN_ARCHITECTURE.md](docs/PLUGIN_ARCHITECTURE.md) | 开放插件协议（`fdb://`、`ManifestV2`、`ext/wire` v2、12 标准槽位、Tone IR 与 Cordis `Scope`） |
 | [plugins/README.md](plugins/README.md) | 官方插件、Tier C 进程外边车与 Gold 认证声明式精装样板包 |
 | [DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md) | 本机开发调试、CI 门禁与四态发版 SOP |
 | [UPDATE_AND_RELEASE_ARCHITECTURE.md](docs/UPDATE_AND_RELEASE_ARCHITECTURE.md) | 双层 Ed25519 签名发行控制面、`fdbase-updater` 与离线升级架构 |

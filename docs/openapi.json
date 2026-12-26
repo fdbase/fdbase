@@ -3861,6 +3861,31 @@
         ],
         "type": "object"
       },
+      "BuiltinModuleSnapshotEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "core_locked": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "enabled"
+        ],
+        "type": "object"
+      },
       "BuiltinModuleState": {
         "additionalProperties": false,
         "properties": {
@@ -10732,6 +10757,49 @@
           "title_en",
           "detail_zh",
           "detail_en"
+        ],
+        "type": "object"
+      },
+      "ExportBuiltinSnapshotOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ExportBuiltinSnapshotOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "active_preset_id": {
+            "type": "string"
+          },
+          "exported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/components/schemas/BuiltinModuleSnapshotEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "exported_at",
+          "mode",
+          "modules"
         ],
         "type": "object"
       },
@@ -23840,6 +23908,128 @@
           "provider",
           "kind",
           "resource_id"
+        ],
+        "type": "object"
+      },
+      "RestoreBuiltinSnapshotInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RestoreBuiltinSnapshotInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "active_preset_id": {
+            "description": "Optional active preset ID to persist when restoring",
+            "type": "string"
+          },
+          "dry_run": {
+            "description": "When true, computes diff and validations without mutating state",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "Source instance mode captured in snapshot (informational)",
+            "type": "string"
+          },
+          "modules": {
+            "description": "Target built-in module enabled states",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinModuleSnapshotEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "description": "Snapshot schema version (expected fdbase.builtin-snapshot/v1)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "modules"
+        ],
+        "type": "object"
+      },
+      "RestoreBuiltinSnapshotOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RestoreBuiltinSnapshotOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "active_preset_id": {
+            "type": "string"
+          },
+          "disabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "skipped_unknown": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ui_manifest_version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unchanged": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "schema_version",
+          "dry_run",
+          "mode",
+          "enabled",
+          "disabled",
+          "unchanged",
+          "skipped_unknown",
+          "ui_manifest_version"
         ],
         "type": "object"
       },
@@ -38005,6 +38195,88 @@
           }
         },
         "summary": "List all built-in core-locked and runtime-toggleable L3 modules with live activation state",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/builtin/snapshot": {
+      "get": {
+        "operationId": "export-builtin-modules-snapshot",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportBuiltinSnapshotOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Export portable runtime built-in module snapshot (mode, active_preset_id, enabled states; Owner/Admin only)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "post": {
+        "operationId": "restore-builtin-modules-snapshot",
+        "parameters": [
+          {
+            "description": "Preview snapshot changes without mutating runtime or database state",
+            "explode": false,
+            "in": "query",
+            "name": "dry_run",
+            "schema": {
+              "description": "Preview snapshot changes without mutating runtime or database state",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreBuiltinSnapshotInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreBuiltinSnapshotOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Restore built-in module states from snapshot with dry_run support (Owner/Admin only, never drops tables)",
         "tags": [
           "Extensions"
         ]

@@ -19,6 +19,8 @@ import {
 } from "@/lib/tone-format";
 import { resolveToneTransition, TONE_SPRING_SNAPPY } from "@/lib/tone-motion";
 import { triggerToneHaptic, useToneLocale, useToneMotionMode } from "@/lib/tone-runtime";
+import { HubToolRendererHost, type HubToolRendererPayload } from "@/shell/HubSlotHosts";
+import type { ShellSlotEntry } from "@/shell/plugin-registry";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -126,6 +128,9 @@ export interface ToneToolCallCardProps {
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   locale?: ToneLocale;
+  spaceSlug?: string;
+  /** Optional explicit `hub.toolRenderer` slots override for isolated testing. */
+  toolRendererSlots?: ReadonlyArray<ShellSlotEntry<HubToolRendererPayload>>;
   className?: string;
 }
 
@@ -206,9 +211,12 @@ export function ToneToolCallCard({
   expanded: controlledExpanded,
   onExpandedChange,
   locale: localeProp,
+  spaceSlug,
+  toolRendererSlots,
   className = "",
 }: ToneToolCallCardProps) {
-  const isZh = isToneZhLocale(useToneLocale(localeProp));
+  const activeLocale = useToneLocale(localeProp);
+  const isZh = isToneZhLocale(activeLocale);
   const motionMode = useToneMotionMode();
 
   const [internalExpanded, setInternalExpanded] = React.useState(defaultExpanded);
@@ -778,6 +786,18 @@ export function ToneToolCallCard({
                 {error}
               </ToneAlert>
             )}
+
+            {/* Plugin Tool Renderer Slot (`hub.toolRenderer`, sandboxed & fault-isolated) */}
+            <HubToolRendererHost
+              toolName={toolName}
+              status={status}
+              input={input}
+              output={output}
+              error={error}
+              locale={activeLocale}
+              spaceSlug={spaceSlug}
+              slots={toolRendererSlots}
+            />
 
             {/* Collapsible Structured Input / Output Payload (Lazy Serialization) */}
             {hasStructuredIO && (

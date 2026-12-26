@@ -42,6 +42,9 @@ describe("Wave 1H: STANDARD_UI_SLOT_METADATA parity & honest lifecycle inventory
       "resource.drawer",
       "space.rightPanel",
       "space.fileBadge",
+      "space.fileAction",
+      "hub.toolRenderer",
+      "hub.contextProvider",
       "command.provider",
     ];
     for (const slot of expectedHostRendered) {
@@ -62,17 +65,10 @@ describe("Wave 1H: STANDARD_UI_SLOT_METADATA parity & honest lifecycle inventory
       assert.ok(meta.host.includes("useShellCapabilities"));
     }
 
-    const expectedPlanned: ShellSlotKind[] = [
-      "space.fileAction",
-      "hub.contextProvider",
-      "hub.toolRenderer",
-    ];
-    for (const slot of expectedPlanned) {
-      const meta = STANDARD_UI_SLOT_METADATA[slot];
-      assert.equal(meta.slot, slot);
-      assert.equal(meta.status, "planned", `${slot} must be explicitly marked planned`);
-      assert.equal(meta.mode, "planned", `${slot} must have mode=planned`);
-    }
+    const plannedSlots = Object.values(STANDARD_UI_SLOT_METADATA).filter(
+      (meta) => meta.status === "planned" || meta.mode === "planned",
+    );
+    assert.equal(plannedSlots.length, 0, "All 12 STANDARD_UI_SLOTS must be active (0 planned)");
   });
 });
 
@@ -481,6 +477,7 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
         React.createElement(SpacesTreeRow, {
           ...rowPropsBase,
           fileBadgeSlots: [],
+          fileActionSlots: [],
           row: {
             rowKey: "quote.pdf",
             relPath: "quote.pdf",
@@ -606,9 +603,33 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
       treeRowSrc.includes('useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge")'),
     );
     assert.ok(
-      treeRowSrc.includes("if (props.fileBadgeSlots !== undefined)"),
-      "SpacesTreeRow must bypass per-row useVisibleShellSlots subscription when fileBadgeSlots is passed",
+      treeRowSrc.includes('useVisibleShellSlots<SpaceFileActionPayload>("space.fileAction")'),
     );
+    assert.ok(
+      treeRowSrc.includes(
+        "if (props.fileBadgeSlots !== undefined && props.fileActionSlots !== undefined)",
+      ),
+      "SpacesTreeRow must bypass per-row useVisibleShellSlots subscriptions when slot arrays are passed",
+    );
+
+    const hubHostsSrc = fs.readFileSync(path.join(SRC_DIR, "shell/HubSlotHosts.tsx"), "utf8");
+    assert.ok(
+      hubHostsSrc.includes('useVisibleShellSlots<HubToolRendererPayload>("hub.toolRenderer")'),
+    );
+    assert.ok(hubHostsSrc.includes('useVisibleShellSlots("hub.contextProvider")'));
+    assert.ok(hubHostsSrc.includes("HubSlotErrorBoundary"));
+
+    const toolCardSrc = fs.readFileSync(
+      path.join(SRC_DIR, "components/tone/tool-call-card.tsx"),
+      "utf8",
+    );
+    assert.ok(toolCardSrc.includes("HubToolRendererHost"));
+
+    const contextTraySrc = fs.readFileSync(
+      path.join(SRC_DIR, "components/tone/context-tray.tsx"),
+      "utf8",
+    );
+    assert.ok(contextTraySrc.includes("HubContextProviderHost"));
     assert.ok(
       resourceHostSrc.includes("ResourceDrawerSlotErrorBoundary"),
       "ResourceDrawerHost must wrap third-party plugin slot output in a local ErrorBoundary",
@@ -624,6 +645,7 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
       "shell/tone-blocks-interactive.tsx",
       "shell/slot-helpers.ts",
       "shell/ResourceDrawerHost.tsx",
+      "shell/HubSlotHosts.tsx",
       "shell/plugin-registry.ts",
       "components/spaces/SpacesRightCanvas.tsx",
       "components/spaces/SpacesTreeRow.tsx",

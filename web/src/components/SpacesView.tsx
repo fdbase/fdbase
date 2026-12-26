@@ -267,6 +267,7 @@ export function SpacesView({
   const treePane = (
     <SpacesTree
       spaceSlug={space.slug}
+      onNavigateUri={onNavigateUri}
       childrenByParent={treeState.childrenByParent}
       loadingDirs={treeState.loadingDirs}
       expandedPaths={treeState.expandedPaths}

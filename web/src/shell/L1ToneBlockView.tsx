@@ -1,5 +1,6 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 
+import { shellPluginRegistry } from "@/shell/plugin-registry";
 import { ToneChartBlock } from "@/shell/tone-blocks-charts";
 import {
   ToneActionButtonBlock,
@@ -10,19 +11,25 @@ import {
   ToneTabsContainer,
 } from "@/shell/tone-blocks-interactive";
 import {
+  EMPTY_PAGE_FILTER,
   EMPTY_RECORDS,
   TONE_STYLES,
   type ToneBlockDatasetResolver,
+  type ToneBlockPageFilterState,
   type ToneBlockRuntime,
   asRecordList,
   asStringList,
   asText,
+  filterRecordsByPageFilter,
+  hasActivePageFilter,
+  resolveNodeDataset,
 } from "@/shell/tone-blocks-shared";
 import {
   MAX_TONE_BLOCK_COUNT,
   MAX_TONE_BLOCK_DEPTH,
   type ToneIRNode,
   type ValidatedToneIRDocument,
+  isValidActionUri,
 } from "@/shell/tone-ir";
 import {
   buildSafeApprovalUri,
@@ -54,6 +61,29 @@ export interface L1ToneBlockViewProps {
     note?: string,
   ) => void | Promise<void>;
   onAction?: (actionType: "export_doc" | "run_agent", node: ToneIRNode) => void | Promise<void>;
+}
+
+const L1_BLOCK_COPY = Object.freeze({
+  zh: {
+    noMatchingItems: "暂无匹配条目",
+    unassignedLane: "未分组",
+    filterPagePlaceholder: "筛选页面数据…",
+    filterPageLabel: "筛选页面数据",
+    clearFilters: "清除筛选",
+    filterFieldPlaceholder: "筛选",
+  },
+  en: {
+    noMatchingItems: "No matching items",
+    unassignedLane: "Unassigned",
+    filterPagePlaceholder: "Filter page data…",
+    filterPageLabel: "Filter page data",
+    clearFilters: "Clear",
+    filterFieldPlaceholder: "Filter",
+  },
+});
+
+function getL1BlockCopy(locale: string) {
+  return locale.toLowerCase().startsWith("zh") ? L1_BLOCK_COPY.zh : L1_BLOCK_COPY.en;
 }
 
 function renderActionStateFeedback(
@@ -221,7 +251,8 @@ function renderToneNode(
       return <ToneChartBlock key={key} node={node} heading={heading} runtime={runtime} />;
 
     case "DataGridBlock":
-    case "DataTableBlock": {
+    case "DataTableBlock":
+    case "TableBlock": {
       const ontUri = extractNodeOntologyUri(node);
       const bound = ontUri ? ontologyRuntime.bindingsByUri[ontUri.uri] : undefined;
       const gridEl = <ToneDataGridBlock key={key} node={node} nodeKey={key} runtime={runtime} />;
@@ -238,26 +269,301 @@ function renderToneNode(
       );
     }
 
-    case "KanbanBlock": {
-      const groupBy = asText(node.binding?.group_by_field_key);
-      const lanes = Array.isArray(node.columns)
-        ? node.columns.map((c) => (typeof c === "string" ? c : asText(c.label ?? c.field_key)))
-        : asRecordList(node.items).map((item) => asText(item.label ?? item.title));
+    case "ListBlock": {
+      const datasetRecords = resolveNodeDataset(node, runtime);
+      const rawRecords =
+        datasetRecords ?? asRecordList(node.items ?? node.props?.items ?? node.props?.data);
+      const filteredRecords = filterRecordsByPageFilter(rawRecords, runtime.pageFilter);
+      const isFiltered = hasActivePageFilter(runtime.pageFilter);
       return (
-        <section key={key} data-tone-block="KanbanBlock" className={TONE_STYLES.surfaceCardSpaced}>
+        <section
+          key={key}
+          data-tone-block="ListBlock"
+          data-page-filtered={isFiltered ? "true" : undefined}
+          className={TONE_STYLES.surfaceCardSpaced}
+        >
+          <div className={TONE_STYLES.rowHeader}>
+            <span className={TONE_STYLES.heading}>{heading}</span>
+            <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
+              {filteredRecords.length}
+            </span>
+          </div>
+          {filteredRecords.length === 0 ? (
+            <div className={TONE_STYLES.mutedText}>
+              {getL1BlockCopy(runtime.locale).noMatchingItems}
+            </div>
+          ) : (
+            <ul className="divide-y divide-[var(--tone-border-subtle)]">
+              {filteredRecords.map((item, idx) => {
+                const title =
+                  asText(item.title ?? item.label ?? item.name ?? item.id) || `#${idx + 1}`;
+                const subtitle = asText(item.subtitle ?? item.description ?? item.status);
+                const fdbUri = asText(item.fdb_uri ?? item.fdbUri ?? item.uri);
+                const isFdb = fdbUri.toLowerCase().startsWith("fdb://");
+                const handleOpen = isFdb
+                  ? () => runtime.onOpenResourceDrawer?.(fdbUri, title)
+                  : undefined;
+                return (
+                  <li key={`${key}.list.${idx}`} className="py-1.5">
+                    {handleOpen ? (
+                      <button
+                        type="button"
+                        data-list-item-interactive="true"
+                        onClick={handleOpen}
+                        className="tone-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1 text-left transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+                      >
+                        <span className="truncate text-xs font-medium text-[var(--tone-ink)]">
+                          {title}
+                        </span>
+                        {subtitle ? (
+                          <span className="shrink-0 text-xs text-[var(--tone-ink-secondary)]">
+                            {subtitle}
+                          </span>
+                        ) : null}
+                      </button>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1">
+                        <span className="truncate text-xs font-medium text-[var(--tone-ink)]">
+                          {title}
+                        </span>
+                        {subtitle ? (
+                          <span className="shrink-0 text-xs text-[var(--tone-ink-secondary)]">
+                            {subtitle}
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
+        </section>
+      );
+    }
+
+    case "KanbanBlock": {
+      const groupBy = asText(node.binding?.group_by_field_key ?? node.props?.group_by_field_key);
+      const rawNodeActionUri = extractNodeActionUri(node);
+      const actionState = ontologyRuntime.actionStates[key];
+      const datasetCards = resolveNodeDataset(node, runtime);
+      const propCards = asRecordList(node.props?.cards ?? node.props?.items ?? node.props?.data);
+
+      interface KanbanLaneSpec {
+        key: string;
+        label: string;
+        cards: Record<string, unknown>[];
+      }
+
+      const declaredLanes: KanbanLaneSpec[] = [];
+      const laneByKey = new Map<string, KanbanLaneSpec>();
+      const registerLane = (laneKey: string, label: string): KanbanLaneSpec => {
+        const norm = laneKey.trim() || label.trim();
+        const existing = laneByKey.get(norm.toLowerCase());
+        if (existing) return existing;
+        const created: KanbanLaneSpec = { key: norm, label: label.trim() || norm, cards: [] };
+        laneByKey.set(norm.toLowerCase(), created);
+        declaredLanes.push(created);
+        return created;
+      };
+
+      const inlineColumnCards: Array<{ laneKey: string; card: Record<string, unknown> }> = [];
+      if (Array.isArray(node.columns)) {
+        for (const col of node.columns) {
+          if (typeof col === "string") {
+            registerLane(col, col);
+          } else if (col && typeof col === "object") {
+            const laneKey = asText(col.value ?? col.key ?? col.field_key ?? col.label ?? col.title);
+            const laneLabel = asText(col.label ?? col.title ?? col.field_key ?? col.key);
+            const lane = registerLane(laneKey || laneLabel, laneLabel || laneKey);
+            for (const c of asRecordList(col.cards ?? col.items)) {
+              inlineColumnCards.push({ laneKey: lane.key, card: c });
+            }
+          }
+        }
+      }
+
+      const rawItems = asRecordList(node.items);
+      const hasExplicitCards =
+        Boolean(datasetCards && datasetCards.length > 0) ||
+        propCards.length > 0 ||
+        inlineColumnCards.length > 0 ||
+        (declaredLanes.length > 0 && rawItems.length > 0);
+
+      if (!hasExplicitCards && declaredLanes.length === 0 && rawItems.length > 0) {
+        for (const item of rawItems) {
+          const laneLabel = asText(item.label ?? item.title);
+          if (laneLabel) registerLane(laneLabel, laneLabel);
+        }
+      }
+
+      const sourceCards: ReadonlyArray<Record<string, unknown>> =
+        datasetCards && datasetCards.length > 0
+          ? datasetCards
+          : propCards.length > 0
+            ? propCards
+            : declaredLanes.length > 0 && rawItems.length > 0
+              ? rawItems
+              : EMPTY_RECORDS;
+
+      const filteredSourceCards = filterRecordsByPageFilter(sourceCards, runtime.pageFilter);
+      const filteredInlineCards = hasActivePageFilter(runtime.pageFilter)
+        ? inlineColumnCards.filter(
+            ({ card }) => filterRecordsByPageFilter([card], runtime.pageFilter).length > 0,
+          )
+        : inlineColumnCards;
+
+      for (const { laneKey, card } of filteredInlineCards) {
+        const lane = registerLane(laneKey, laneKey);
+        lane.cards.push(card);
+      }
+      for (const card of filteredSourceCards) {
+        const rawGroupVal = groupBy
+          ? asText(card[groupBy])
+          : asText(card.lane ?? card.status ?? card.stage ?? card.column);
+        const targetLaneKey =
+          rawGroupVal || declaredLanes[0]?.key || getL1BlockCopy(runtime.locale).unassignedLane;
+        const lane = registerLane(targetLaneKey, targetLaneKey);
+        lane.cards.push(card);
+      }
+
+      const resolveKanbanCardAction = (card: Record<string, unknown>) => {
+        const rawActionUri = asText(card.action_uri ?? card.actionUri);
+        if (rawActionUri && isValidActionUri(rawActionUri)) {
+          const rest = rawActionUri.slice("action://".length);
+          const slashIdx = rest.indexOf("/");
+          if (slashIdx > 0) {
+            const parsedUri = {
+              uri: rawActionUri,
+              namespace: rest.slice(0, slashIdx),
+              actionType: rest.slice(slashIdx + 1),
+            };
+            return () =>
+              void ontologyRuntime.executeNodeAction(key, parsedUri, {
+                ...buildToneActionParams(node),
+                ...card,
+              });
+          }
+        }
+        const fdbUri = asText(card.fdb_uri ?? card.fdbUri ?? card.uri);
+        if (fdbUri.toLowerCase().startsWith("fdb://")) {
+          const cardTitle = asText(card.title ?? card.label ?? card.name ?? card.id) || undefined;
+          if (
+            asText(card.navigate_mode ?? card.navigateMode) === "route" &&
+            runtime.onNavigateUri
+          ) {
+            return () => runtime.onNavigateUri?.(fdbUri);
+          }
+          if (runtime.onOpenResourceDrawer) {
+            return () => runtime.onOpenResourceDrawer?.(fdbUri, cardTitle);
+          }
+          if (runtime.onNavigateUri) {
+            return () => runtime.onNavigateUri?.(fdbUri);
+          }
+        }
+        const actionType = asText(card.action_type ?? card.actionType);
+        if ((actionType === "export_doc" || actionType === "run_agent") && runtime.onAction) {
+          return () => void runtime.onAction?.(actionType, node);
+        }
+        if (rawNodeActionUri) {
+          return () =>
+            void ontologyRuntime.executeNodeAction(key, rawNodeActionUri, {
+              ...buildToneActionParams(node),
+              ...card,
+            });
+        }
+        return null;
+      };
+
+      return (
+        <section
+          key={key}
+          data-tone-block="KanbanBlock"
+          data-page-filtered={hasActivePageFilter(runtime.pageFilter) ? "true" : undefined}
+          className={TONE_STYLES.surfaceCardSpaced}
+        >
           <div className={TONE_STYLES.rowHeader}>
             <span className={TONE_STYLES.heading}>{heading}</span>
             {groupBy ? <span className={TONE_STYLES.pill}>{groupBy}</span> : null}
           </div>
-          {lanes.length > 0 ? (
+          {declaredLanes.length > 0 ? (
             <div className="grid gap-3 sm:grid-cols-3">
-              {lanes.map((lane, idx) => (
-                <div key={`${key}.lane.${idx}`} className={TONE_STYLES.metricCard}>
-                  <div className={TONE_STYLES.heading}>{lane}</div>
+              {declaredLanes.map((lane, idx) => (
+                <div
+                  key={`${key}.lane.${idx}`}
+                  data-kanban-lane={lane.key}
+                  className={`${TONE_STYLES.metricCard} space-y-2`}
+                >
+                  <div className={TONE_STYLES.rowHeader}>
+                    <span className={TONE_STYLES.heading}>{lane.label}</span>
+                    {hasExplicitCards ? (
+                      <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
+                        {lane.cards.length}
+                      </span>
+                    ) : null}
+                  </div>
+                  {lane.cards.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {lane.cards.map((card, cIdx) => {
+                        const cardTitle =
+                          asText(
+                            card.title ?? card.label ?? card.name ?? card.id ?? card.fld_title,
+                          ) || `#${cIdx + 1}`;
+                        const cardSubtitle = asText(
+                          card.subtitle ?? card.description ?? card.owner ?? card.assignee,
+                        );
+                        const cardBadge = asText(card.badge ?? card.priority ?? card.tag);
+                        const onCardClick = resolveKanbanCardAction(card);
+                        const cardBody = (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-xs font-medium text-[var(--tone-ink)]">
+                                {cardTitle}
+                              </span>
+                              {cardBadge ? (
+                                <span className={TONE_STYLES.pill}>{cardBadge}</span>
+                              ) : null}
+                            </div>
+                            {cardSubtitle ? (
+                              <div className="mt-0.5 truncate text-xs text-[var(--tone-ink-secondary)]">
+                                {cardSubtitle}
+                              </div>
+                            ) : null}
+                          </>
+                        );
+                        if (onCardClick) {
+                          return (
+                            <button
+                              key={`${key}.lane.${idx}.card.${cIdx}`}
+                              type="button"
+                              data-kanban-card="true"
+                              data-kanban-card-interactive="true"
+                              onClick={onCardClick}
+                              className="tone-focus block w-full cursor-pointer rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-2 text-left transition-colors duration-[var(--tone-dur-micro)] hover:border-[var(--tone-accent)] hover:bg-[var(--tone-bg-hover)]"
+                            >
+                              {cardBody}
+                            </button>
+                          );
+                        }
+                        return (
+                          <div
+                            key={`${key}.lane.${idx}.card.${cIdx}`}
+                            data-kanban-card="true"
+                            data-kanban-card-interactive="false"
+                            className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-2"
+                          >
+                            {cardBody}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
           ) : null}
+          {renderActionStateFeedback(actionState, ontologyRuntime)}
           {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
         </section>
       );
@@ -266,25 +572,94 @@ function renderToneNode(
     case "FilterBarBlock": {
       const filters = asStringList(node.binding?.filter_fields ?? node.props?.filter_fields);
       const filterItems = asRecordList(node.items);
+      const pageFilter = runtime.pageFilter ?? EMPTY_PAGE_FILTER;
+      const isFiltered = hasActivePageFilter(pageFilter);
+      const copy = getL1BlockCopy(runtime.locale);
       return (
         <section key={key} data-tone-block="FilterBarBlock" className={TONE_STYLES.surfaceCard}>
           <div className={TONE_STYLES.rowHeader}>
             <span className={TONE_STYLES.heading}>{heading}</span>
-            {filters.length > 0 || filterItems.length > 0 ? (
-              <div className={TONE_STYLES.chipRow}>
-                {filters.map((field, idx) => (
-                  <span key={`${key}.flt.${idx}`} className={TONE_STYLES.pill}>
-                    {field}
-                  </span>
-                ))}
-                {filterItems.map((item, idx) => (
-                  <span key={`${key}.flti.${idx}`} className={TONE_STYLES.pill}>
-                    {asText(item.label ?? item.field_key)}
-                  </span>
-                ))}
-              </div>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="search"
+                data-tone-filter-query="true"
+                value={pageFilter.query}
+                onChange={(e) => runtime.onSetPageFilterQuery?.(e.target.value)}
+                placeholder={copy.filterPagePlaceholder}
+                aria-label={copy.filterPageLabel}
+                className="tone-focus w-40 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-control)] bg-[var(--tone-bg-input)] px-2 py-1 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)] sm:text-xs"
+              />
+              {isFiltered ? (
+                <button
+                  type="button"
+                  data-tone-filter-clear="true"
+                  onClick={() => runtime.onClearPageFilters?.()}
+                  className={TONE_STYLES.actionButton}
+                >
+                  {copy.clearFilters}
+                </button>
+              ) : null}
+            </div>
           </div>
+          {filters.length > 0 || filterItems.length > 0 ? (
+            <div className={TONE_STYLES.chipRow}>
+              {filters.map((field, idx) => {
+                const curVal = pageFilter.fieldValues[field]?.value ?? "";
+                return (
+                  <label
+                    key={`${key}.flt.${idx}`}
+                    className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2 py-0.5 text-xs text-[var(--tone-ink-secondary)]"
+                  >
+                    <span>{field}</span>
+                    <input
+                      type="text"
+                      data-tone-filter-field={field}
+                      aria-label={field}
+                      value={curVal}
+                      onChange={(e) => runtime.onSetPageFieldFilter?.(field, e.target.value, false)}
+                      placeholder={copy.filterFieldPlaceholder}
+                      className="tone-focus w-20 bg-transparent text-xs text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:outline-none"
+                    />
+                  </label>
+                );
+              })}
+              {filterItems.map((item, idx) => {
+                const chipLabel = asText(item.label ?? item.field_key);
+                const chipFieldKey = asText(item.field_key);
+                const chipValue = asText(item.value ?? item.label ?? item.field_key);
+                const isActive =
+                  chipFieldKey && item.value !== undefined
+                    ? pageFilter.fieldValues[chipFieldKey]?.value.toLowerCase() ===
+                      chipValue.toLowerCase()
+                    : Boolean(chipValue) &&
+                      pageFilter.query.trim().toLowerCase() === chipValue.toLowerCase();
+                return (
+                  <button
+                    key={`${key}.flti.${idx}`}
+                    type="button"
+                    data-tone-filter-chip={chipValue}
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      if (chipFieldKey && item.value !== undefined) {
+                        runtime.onSetPageFieldFilter?.(
+                          chipFieldKey,
+                          isActive ? "" : chipValue,
+                          true,
+                        );
+                      } else {
+                        runtime.onSetPageFilterQuery?.(isActive ? "" : chipValue);
+                      }
+                    }}
+                    className={`${TONE_STYLES.tabButton} transition-colors duration-[var(--tone-dur-micro)] ${
+                      isActive ? TONE_STYLES.tabActive : TONE_STYLES.tabInactive
+                    }`}
+                  >
+                    {chipLabel}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </section>
       );
     }
@@ -463,6 +838,38 @@ export function L1ToneBlockView({
   onAction,
 }: L1ToneBlockViewProps) {
   const nodes = Array.isArray(doc?.nodes) ? doc.nodes : EMPTY_NODES;
+  const [pageFilter, setPageFilter] = useState<ToneBlockPageFilterState>(EMPTY_PAGE_FILTER);
+  const handleSetPageFilterQuery = useCallback((query: string) => {
+    setPageFilter((prev) => ({ ...prev, query }));
+  }, []);
+  const handleSetPageFieldFilter = useCallback(
+    (fieldKey: string, value: string, exact?: boolean) => {
+      setPageFilter((prev) => {
+        const nextFieldValues = { ...prev.fieldValues };
+        if (!value.trim()) {
+          delete nextFieldValues[fieldKey];
+        } else {
+          nextFieldValues[fieldKey] = { value, exact };
+        }
+        return { ...prev, fieldValues: nextFieldValues };
+      });
+    },
+    [],
+  );
+  const handleClearPageFilters = useCallback(() => {
+    setPageFilter(EMPTY_PAGE_FILTER);
+  }, []);
+  const handleOpenResourceDrawer = useCallback(
+    (uri: string, cardTitle?: string) => {
+      shellPluginRegistry.openResourceDrawer({
+        uri,
+        spaceSlug: spaceSlug || "default",
+        title: cardTitle,
+        onNavigateUri,
+      });
+    },
+    [onNavigateUri, spaceSlug],
+  );
   const ontologyRuntime = useToneIROntologyRuntime(nodes, { spaceSlug, locale, onNavigateUri });
   const bindingsByUri = ontologyRuntime.bindingsByUri;
   const combinedResolveDataset = useCallback<ToneBlockDatasetResolver>(
@@ -481,13 +888,34 @@ export function L1ToneBlockView({
     () => ({
       locale,
       isZh: locale.toLowerCase().startsWith("zh"),
+      spaceSlug,
       datasets,
       resolveDataset: combinedResolveDataset,
+      pageFilter,
+      onSetPageFilterQuery: handleSetPageFilterQuery,
+      onSetPageFieldFilter: handleSetPageFieldFilter,
+      onClearPageFilters: handleClearPageFilters,
+      onNavigateUri,
+      onOpenResourceDrawer: handleOpenResourceDrawer,
       onSubmitForm,
       onApprovalDecision,
       onAction,
     }),
-    [combinedResolveDataset, datasets, locale, onAction, onApprovalDecision, onSubmitForm],
+    [
+      combinedResolveDataset,
+      datasets,
+      handleClearPageFilters,
+      handleOpenResourceDrawer,
+      handleSetPageFieldFilter,
+      handleSetPageFilterQuery,
+      locale,
+      onAction,
+      onApprovalDecision,
+      onNavigateUri,
+      onSubmitForm,
+      pageFilter,
+      spaceSlug,
+    ],
   );
   if (!doc || !Array.isArray(doc.nodes)) return null;
   const pageTitle = doc.title || title || "";
