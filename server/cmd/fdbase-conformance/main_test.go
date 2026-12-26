@@ -662,7 +662,7 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 		t.Fatalf("expected Gold verdict, got %+v", goldRep)
 	}
 
-	// 2. Silver certification (valid manifest, single-locale name, missing x-secret annotation on api_token)
+	// 2. Silver certification (valid manifest, single-locale name, missing healthcheck/scopes -> 2 warnings)
 	silver := &extsdk.ManifestV2{
 		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "community.crm-sync",
@@ -677,7 +677,7 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 		ConfigSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"api_token": map[string]any{"type": "string"},
+				"api_token": map[string]any{"type": "string", "x-secret": true},
 			},
 		},
 		Provides: []string{"tool:mcp_streamable_http"},
@@ -699,6 +699,27 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 	}
 	if silverRep.Summary.Warned < 2 {
 		t.Fatalf("expected >=2 warnings for Silver manifest, got %+v", silverRep.Summary)
+	}
+
+	// 2b. Unannotated secret field & SSRF egressDomain MUST hard-fail (not warn!).
+	badSec := *silver
+	badSec.ConfigSchema = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"api_token": map[string]any{"type": "string"},
+		},
+	}
+	badSecPath := writeTempManifest(t, &badSec)
+	stdout.Reset()
+	if code := run(context.Background(), []string{"manifest", badSecPath, "--json"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitFail {
+		t.Fatalf("expected exitFail for unannotated x-secret, got %d", code)
+	}
+	badEgress := *silver
+	badEgress.Permissions.EgressDomains = []string{"metadata.google.internal"}
+	badEgressPath := writeTempManifest(t, &badEgress)
+	stdout.Reset()
+	if code := run(context.Background(), []string{"manifest", badEgressPath, "--json"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitFail {
+		t.Fatalf("expected exitFail for IMDS egressDomain, got %d", code)
 	}
 
 	// Verify human table rendering on manifest command.
@@ -1054,8 +1075,8 @@ func TestZeroInternalImports(t *testing.T) {
 			if strings.Contains(p, "/internal/") || strings.HasSuffix(p, "/internal") {
 				t.Errorf("%s imports forbidden internal package %q", e.Name(), p)
 			}
-			if strings.Contains(p, ".") && p != "github.com/fdbase/fdbase/server/pkg/extsdk" {
-				t.Errorf("%s imports unexpected external dependency %q (only stdlib, pkg/extsdk, and internal/config allowed)", e.Name(), p)
+			if strings.Contains(p, ".") && p != "github.com/fdbase/fdbase/server/pkg/extsdk" && p != "github.com/fdbase/fdbase/server/pkg/extconformance" {
+				t.Errorf("%s imports unexpected external dependency %q (only stdlib, pkg/extsdk, pkg/extconformance, and internal/config allowed)", e.Name(), p)
 			}
 		}
 	}

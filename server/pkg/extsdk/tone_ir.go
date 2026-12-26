@@ -10,8 +10,12 @@ import (
 )
 
 const (
-	// ToneBlocksSchemaVersionV1 is the canonical schema version for L1 Tone Blocks IR documents.
+	// ToneBlocksSchemaVersionV1 is the canonical schema version for L1 Tone Blocks IR v1 documents.
 	ToneBlocksSchemaVersionV1 = "tone.blocks/v1"
+
+	// ToneBlocksSchemaVersionV2 is the canonical schema version for Tone IR v2 documents
+	// adding declarative `data_query` and `action_submit` bindings for cross-platform L2 apps.
+	ToneBlocksSchemaVersionV2 = "tone.blocks/v2"
 
 	// MaxToneBlockDepth caps Tone IR tree nesting depth across all Go/TS validators.
 	MaxToneBlockDepth = 16
@@ -19,6 +23,100 @@ const (
 	// MaxToneBlockCount caps total Tone IR nodes per document across all Go/TS validators.
 	MaxToneBlockCount = 200
 )
+
+// ToneDataQuery models a declarative Tone IR v2 `data_query` block binding that fetches
+// live data from either an Ontology URI (`ontology://<ns>/<type>`) or a same-origin plugin route
+// (`/api/v1/ext/routes/<slug>/...`) without bespoke client JavaScript.
+type ToneDataQuery struct {
+	Source         string         `json:"source"`
+	Method         string         `json:"method,omitempty"`
+	Params         map[string]any `json:"params,omitempty"`
+	FieldKeys      []string       `json:"field_keys,omitempty"`
+	RefreshSeconds int            `json:"refresh_seconds,omitempty"`
+	CacheKey       string         `json:"cache_key,omitempty"`
+}
+
+// Validate checks ToneDataQuery invariants.
+func (q ToneDataQuery) Validate() error {
+	src := strings.TrimSpace(q.Source)
+	if src == "" {
+		return errors.New("tone ir data_query.source is required")
+	}
+	if !isValidToneDataSource(src) {
+		return fmt.Errorf("tone ir data_query.source %q must be an ontology:// URI or safe same-origin /api/v1/ext/routes/ path", q.Source)
+	}
+	if m := strings.ToUpper(strings.TrimSpace(q.Method)); m != "" && m != "GET" && m != "POST" {
+		return fmt.Errorf("tone ir data_query.method %q must be GET or POST", q.Method)
+	}
+	if q.RefreshSeconds < 0 || q.RefreshSeconds > 86400 {
+		return fmt.Errorf("tone ir data_query.refresh_seconds %d must be between 0 and 86400", q.RefreshSeconds)
+	}
+	for i, fk := range q.FieldKeys {
+		if fk != "" && !IsValidFieldKey(fk) {
+			return fmt.Errorf("tone ir data_query.field_keys[%d] %q must use immutable fld_* key", i, fk)
+		}
+	}
+	return nil
+}
+
+// ToneActionSubmit models a declarative Tone IR v2 `action_submit` block binding that executes
+// either a governed Ontology Action (`action://<ns>/<action>`) or a same-origin plugin route
+// (`/api/v1/ext/routes/<slug>/...`) with optional HITL confirmation and refresh targets.
+type ToneActionSubmit struct {
+	Target         string         `json:"target"`
+	Method         string         `json:"method,omitempty"`
+	ConfirmMessage string         `json:"confirm_message,omitempty"`
+	PayloadFields  []string       `json:"payload_fields,omitempty"`
+	StaticPayload  map[string]any `json:"static_payload,omitempty"`
+	RefreshQueries []string       `json:"refresh_queries,omitempty"`
+	RequiresHITL   bool           `json:"requires_hitl,omitempty"`
+}
+
+// Validate checks ToneActionSubmit invariants.
+func (a ToneActionSubmit) Validate() error {
+	tgt := strings.TrimSpace(a.Target)
+	if tgt == "" {
+		return errors.New("tone ir action_submit.target is required")
+	}
+	if !isValidToneActionTarget(tgt) {
+		return fmt.Errorf("tone ir action_submit.target %q must be an action:// URI or safe same-origin /api/v1/ext/routes/ path", a.Target)
+	}
+	if m := strings.ToUpper(strings.TrimSpace(a.Method)); m != "" && m != "POST" && m != "PUT" && m != "PATCH" && m != "DELETE" {
+		return fmt.Errorf("tone ir action_submit.method %q must be POST, PUT, PATCH, or DELETE", a.Method)
+	}
+	for i, fk := range a.PayloadFields {
+		if fk != "" && !IsValidFieldKey(fk) {
+			return fmt.Errorf("tone ir action_submit.payload_fields[%d] %q must use immutable fld_* key", i, fk)
+		}
+	}
+	return nil
+}
+
+func isValidToneDataSource(src string) bool {
+	if hasPrefixFoldASCII(src, 0, OntologyURIScheme) {
+		return IsValidOntologyURI(src)
+	}
+	return isSafeToneRoutePath(src)
+}
+
+func isValidToneActionTarget(tgt string) bool {
+	if hasPrefixFoldASCII(tgt, 0, ActionURIScheme) {
+		return IsValidActionURI(tgt)
+	}
+	return isSafeToneRoutePath(tgt)
+}
+
+func isSafeToneRoutePath(raw string) bool {
+	s, ok := ValidateUISlotSessionEndpoint(raw)
+	if !ok {
+		return false
+	}
+	return strings.HasPrefix(s, "/api/v1/ext/routes/") || strings.HasPrefix(s, "/public/ext/")
+}
+
+func isSupportedToneSchemaVersion(sv string) bool {
+	return sv == "" || sv == ToneBlocksSchemaVersionV1 || sv == ToneBlocksSchemaVersionV2
+}
 
 type byteSeq interface {
 	~string | ~[]byte
@@ -263,8 +361,8 @@ func validateToneIRPropsDepth(doc map[string]any, unwrapDepth int) (int, error) 
 		}
 		return validateToneIRPropsDepth(sub, unwrapDepth+1)
 	}
-	if sv, ok := doc["schema_version"].(string); ok && sv != "" && sv != ToneBlocksSchemaVersionV1 {
-		return 0, fmt.Errorf("unsupported tone ir schema_version %q (expected %q)", sv, ToneBlocksSchemaVersionV1)
+	if sv, ok := doc["schema_version"].(string); ok && !isSupportedToneSchemaVersion(sv) {
+		return 0, fmt.Errorf("unsupported tone ir schema_version %q (expected %q or %q)", sv, ToneBlocksSchemaVersionV1, ToneBlocksSchemaVersionV2)
 	}
 
 	totalCount := 0
@@ -336,6 +434,24 @@ func validateToneIRNode(node map[string]any, depth int, totalCount *int) error {
 			}
 		}
 	}
+	if dqRaw, hasDQ := node["data_query"]; hasDQ && dqRaw != nil {
+		dqObj, ok := dqRaw.(map[string]any)
+		if !ok {
+			return errors.New("tone ir data_query must be an object")
+		}
+		if err := validateToneDataQueryMap(dqObj); err != nil {
+			return err
+		}
+	}
+	if asRaw, hasAS := node["action_submit"]; hasAS && asRaw != nil {
+		asObj, ok := asRaw.(map[string]any)
+		if !ok {
+			return errors.New("tone ir action_submit must be an object")
+		}
+		if err := validateToneActionSubmitMap(asObj); err != nil {
+			return err
+		}
+	}
 	if props, ok := node["props"].(map[string]any); ok && len(props) > 0 {
 		var pathBuf [8]tonePropPathSeg
 		if err := validateToneIRPropsNested(pathBuf[:0], props, 0); err != nil {
@@ -359,6 +475,56 @@ func validateToneIRNode(node map[string]any, depth int, totalCount *int) error {
 		}
 	}
 	return nil
+}
+
+func validateToneDataQueryMap(obj map[string]any) error {
+	src, _ := obj["source"].(string)
+	method, _ := obj["method"].(string)
+	cacheKey, _ := obj["cache_key"].(string)
+	dq := ToneDataQuery{
+		Source:   src,
+		Method:   method,
+		CacheKey: cacheKey,
+	}
+	if rawRefresh, ok := obj["refresh_seconds"]; ok && rawRefresh != nil {
+		switch n := rawRefresh.(type) {
+		case float64:
+			dq.RefreshSeconds = int(n)
+		case int:
+			dq.RefreshSeconds = n
+		default:
+			return errors.New("tone ir data_query.refresh_seconds must be a number")
+		}
+	}
+	if rawFK, ok := obj["field_keys"]; ok && rawFK != nil {
+		arr, ok := toStringSlice(rawFK)
+		if !ok {
+			return errors.New("tone ir data_query.field_keys must be a string array")
+		}
+		dq.FieldKeys = arr
+	}
+	return dq.Validate()
+}
+
+func validateToneActionSubmitMap(obj map[string]any) error {
+	tgt, _ := obj["target"].(string)
+	method, _ := obj["method"].(string)
+	confirm, _ := obj["confirm_message"].(string)
+	requiresHITL, _ := obj["requires_hitl"].(bool)
+	as := ToneActionSubmit{
+		Target:         tgt,
+		Method:         method,
+		ConfirmMessage: confirm,
+		RequiresHITL:   requiresHITL,
+	}
+	if rawPF, ok := obj["payload_fields"]; ok && rawPF != nil {
+		arr, ok := toStringSlice(rawPF)
+		if !ok {
+			return errors.New("tone ir action_submit.payload_fields must be a string array")
+		}
+		as.PayloadFields = arr
+	}
+	return as.Validate()
 }
 
 func validateToneIRBindings(obj map[string]any) error {
@@ -789,8 +955,8 @@ func (p *toneIRJSONParser) validateDoc(unwrapDepth, jsonDepth int) (int, error) 
 				if err != nil {
 					return err
 				}
-				if len(sv) > 0 && string(sv) != ToneBlocksSchemaVersionV1 {
-					recordErr(fmt.Errorf("unsupported tone ir schema_version %q (expected %q)", string(sv), ToneBlocksSchemaVersionV1))
+				if len(sv) > 0 && !isSupportedToneSchemaVersion(string(sv)) {
+					recordErr(fmt.Errorf("unsupported tone ir schema_version %q (expected %q or %q)", string(sv), ToneBlocksSchemaVersionV1, ToneBlocksSchemaVersionV2))
 				}
 			} else {
 				return p.checkValueNoXSS(jsonDepth + 1)
@@ -849,6 +1015,8 @@ func (p *toneIRJSONParser) validateDoc(unwrapDepth, jsonDepth int) (int, error) 
 			if count == 0 {
 				recordErr(errors.New("tone ir blocks must be a non-empty array"))
 			}
+		case "data_query", "action_submit":
+			return errToneIRFallbackUnmarshal
 		default:
 			return p.checkValueNoXSS(jsonDepth + 1)
 		}
@@ -996,6 +1164,8 @@ func (p *toneIRJSONParser) validateNode(depth, jsonDepth int, totalCount *int) e
 				return nil
 			})
 			return err
+		case "data_query", "action_submit":
+			return errToneIRFallbackUnmarshal
 		default:
 			return p.checkValueNoXSS(jsonDepth + 1)
 		}

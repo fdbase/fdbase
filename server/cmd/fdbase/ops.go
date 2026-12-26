@@ -12,28 +12,7 @@ import (
 )
 
 func cmdExt(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
-	if len(args) == 0 {
-		writeErrJSON(env.stderr, "usage: fdbase ext <list> [--json|--table]")
-		return ExitBadArgs
-	}
-	switch args[0] {
-	case "list":
-		fs := flag.NewFlagSet("ext list", flag.ContinueOnError)
-		fs.SetOutput(env.stderr)
-		cf := bindCommonFlags(fs, true)
-		if _, err := parseInterspersedFlags(fs, args[1:]); err != nil {
-			return ExitBadArgs
-		}
-		var err error
-		if opts, err = cf.apply(opts, env.getenv); err != nil {
-			writeErrJSON(env.stderr, err.Error())
-			return ExitBadArgs
-		}
-		return doGatewayFormatted(ctx, env, opts, "json", http.MethodGet, opts.gatewayURL+"/api/v1/extensions", nil, renderExtensionsTable)
-	default:
-		writeErrJSON(env.stderr, fmt.Sprintf("unknown ext subcommand: %s", args[0]))
-		return ExitBadArgs
-	}
+	return dispatchExtSubcommand(ctx, env, opts, args)
 }
 
 func renderExtensionsTable(body []byte) ([]byte, bool) {

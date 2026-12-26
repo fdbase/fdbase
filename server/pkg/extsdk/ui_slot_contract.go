@@ -11,14 +11,16 @@ const (
 	PreviewRenderModeStreamPDF = "stream_pdf"
 	PreviewRenderModeIframe    = "iframe"
 
-	RenderTierL1Native = "l1_native"
-	RenderTierL1Block  = "l1_block"
-	RenderTierL2Iframe = "l2_iframe"
-	RenderTierL3Iframe = "l3_iframe"
+	RenderTierL1Native   = "l1_native"
+	RenderTierL1Block    = "l1_block"
+	RenderTierTrustedESM = "trusted_esm"
+	RenderTierL2Iframe   = "l2_iframe"
+	RenderTierL3Iframe   = "l3_iframe"
 
-	MobileFallbackSummaryCard = "summary_card"
-	MobileFallbackLink        = "link"
-	MobileFallbackHidden      = "hidden"
+	MobileFallbackSummaryCard   = "summary_card"
+	MobileFallbackToneIRCompact = "tone_ir_compact"
+	MobileFallbackLink          = "link"
+	MobileFallbackHidden        = "hidden"
 	// MobileFallbackHide is the legacy alias for MobileFallbackHidden preserved for backward compatibility
 	// with existing tone-ir-golden.json vectors and v1 mobile clients.
 	MobileFallbackHide = "hide"
@@ -137,11 +139,11 @@ func ValidateToneIREndpoint(raw, pluginSlug string) (string, bool) {
 }
 
 // ValidateMobileFallbackMode checks whether mode is on the L2 mobile_fallback allowlist:
-// `summary_card`, `link`, `hidden` (plus legacy alias `hide`).
+// `summary_card`, `tone_ir_compact`, `link`, `hidden` (plus legacy alias `hide`).
 func ValidateMobileFallbackMode(raw string) (string, bool) {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	switch m {
-	case MobileFallbackSummaryCard, MobileFallbackLink, MobileFallbackHidden, MobileFallbackHide:
+	case MobileFallbackSummaryCard, MobileFallbackToneIRCompact, MobileFallbackLink, MobileFallbackHidden, MobileFallbackHide:
 		return m, true
 	default:
 		return "", false
@@ -244,6 +246,9 @@ func DeriveSlotRenderTier(explicitTier, propsRenderMode string, slotRenderMode U
 	}
 	if strings.HasPrefix(strings.TrimSpace(entryURL), "/apps/") {
 		return RenderTierL2Iframe
+	}
+	if slotRenderMode == RenderModeTrustedESM {
+		return RenderTierTrustedESM
 	}
 	if slotRenderMode == RenderModeToneIR {
 		return RenderTierL1Block

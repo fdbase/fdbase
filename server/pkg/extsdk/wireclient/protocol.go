@@ -62,11 +62,35 @@ const (
 	MethodOntologyQuery      = "ontology.query"
 	MethodOntologyGet        = "ontology.get"
 	MethodOntologyMutate     = "ontology.mutate"
-	MethodEventPublish       = "event.publish"
-	MethodApprovalCreate     = "approval.create"
-	MethodApprovalDecided    = "approval.decided"
-	MethodSpaceLifecycle     = "space.lifecycle"
-	MethodRPCCancel          = "rpc.cancel"
+	MethodEventPublish            = "event.publish"
+	MethodApprovalCreate          = "approval.create"
+	MethodApprovalDecided         = "approval.decided"
+	MethodSpaceLifecycle          = "space.lifecycle"
+	MethodRPCCancel               = "rpc.cancel"
+	MethodConnectorDiscoverSchema = extsdk.WireMethodConnectorDiscoverSchema
+	MethodEventEmit               = extsdk.WireMethodEventEmit
+	MethodTriggerEnable           = extsdk.WireMethodTriggerEnable
+	MethodTriggerDisable          = extsdk.WireMethodTriggerDisable
+	MethodTriggerPoll             = extsdk.WireMethodTriggerPoll
+	MethodToolOptions             = extsdk.WireMethodToolOptions
+	MethodHostKVGet               = extsdk.WireMethodHostKVGet
+	MethodHostKVSet               = extsdk.WireMethodHostKVSet
+	MethodHostKVDelete            = extsdk.WireMethodHostKVDelete
+	MethodHostFileUploadInline    = extsdk.WireMethodHostFileUploadInline
+	MethodHostFilePresignUpload   = extsdk.WireMethodHostFilePresignUpload
+	MethodHostFileCommit          = extsdk.WireMethodHostFileCommit
+	MethodHostLLMInvoke           = extsdk.WireMethodHostLLMInvoke
+	MethodHostCredentialRefresh   = extsdk.WireMethodHostCredentialRefresh
+	MethodHostVaultPut            = extsdk.WireMethodHostVaultPut
+	MethodHostVaultGet            = extsdk.WireMethodHostVaultGet
+	MethodHostVaultDelete         = extsdk.WireMethodHostVaultDelete
+	MethodHostDBQuery             = extsdk.WireMethodHostDBQuery
+	MethodHostDBExec              = extsdk.WireMethodHostDBExec
+	MethodHostDBTxBatch           = extsdk.WireMethodHostDBTxBatch
+	MethodHostOntologyQuery       = extsdk.WireMethodHostOntologyQuery
+	MethodHostOntologyGet         = extsdk.WireMethodHostOntologyGet
+	MethodHostOntologyMutate      = extsdk.WireMethodHostOntologyMutate
+	MethodHostCASPutStream        = extsdk.WireMethodHostCASPutStream
 )
 
 // Standard JSON-RPC 2.0 error codes plus wire v2 cancellation code.
@@ -116,6 +140,7 @@ type Frame struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 	Error       *RPCError       `json:"error,omitempty"`
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
+	Traceparent string          `json:"traceparent,omitempty"`
 }
 
 // RegisterParams is the handshake payload sent by a plugin via `plugin.register`.
@@ -340,7 +365,7 @@ func isSimpleASCIIJSONString(s string) bool {
 }
 
 func canMarshalFrameFast(f Frame) bool {
-	if f.Error != nil || len(f.Attachments) > 0 || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) {
+	if f.Error != nil || len(f.Attachments) > 0 || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) || !isSimpleASCIIJSONString(f.Traceparent) {
 		return false
 	}
 	if len(f.Params) > 0 && !validateJSONFast(f.Params) {
@@ -353,7 +378,7 @@ func canMarshalFrameFast(f Frame) bool {
 }
 
 func frameFastEstimate(f Frame) int {
-	est := 24 + len(f.Method) + len(f.Params) + len(f.Result)
+	est := 24 + len(f.Method) + len(f.Params) + len(f.Result) + len(f.Traceparent)
 	if f.ID != 0 {
 		est += 26
 	}
@@ -365,6 +390,9 @@ func frameFastEstimate(f Frame) int {
 	}
 	if len(f.Result) > 0 {
 		est += 10
+	}
+	if len(f.Traceparent) > 0 {
+		est += 18
 	}
 	return est
 }
@@ -387,6 +415,11 @@ func appendFrameFast(buf []byte, f Frame) []byte {
 	if len(f.Result) > 0 {
 		buf = append(buf, `,"result":`...)
 		buf = append(buf, f.Result...)
+	}
+	if f.Traceparent != "" {
+		buf = append(buf, `,"traceparent":"`...)
+		buf = append(buf, f.Traceparent...)
+		buf = append(buf, '"')
 	}
 	buf = append(buf, '}')
 	return buf
@@ -481,10 +514,74 @@ func internWireString(b []byte) string {
 		return MethodConnectorSyncBatch
 	case MethodConnectorWriteback:
 		return MethodConnectorWriteback
+	case MethodConnectorIngestWebhook:
+		return MethodConnectorIngestWebhook
+	case MethodConnectorDiscoverSchema:
+		return MethodConnectorDiscoverSchema
 	case MethodActionExecute:
 		return MethodActionExecute
+	case MethodOntologyQuery:
+		return MethodOntologyQuery
+	case MethodOntologyGet:
+		return MethodOntologyGet
+	case MethodOntologyMutate:
+		return MethodOntologyMutate
+	case MethodEventPublish:
+		return MethodEventPublish
+	case MethodApprovalCreate:
+		return MethodApprovalCreate
+	case MethodApprovalDecided:
+		return MethodApprovalDecided
+	case MethodSpaceLifecycle:
+		return MethodSpaceLifecycle
 	case MethodRPCCancel:
 		return MethodRPCCancel
+	case MethodEventEmit:
+		return MethodEventEmit
+	case MethodTriggerEnable:
+		return MethodTriggerEnable
+	case MethodTriggerDisable:
+		return MethodTriggerDisable
+	case MethodTriggerPoll:
+		return MethodTriggerPoll
+	case MethodToolOptions:
+		return MethodToolOptions
+	case MethodHostKVGet:
+		return MethodHostKVGet
+	case MethodHostKVSet:
+		return MethodHostKVSet
+	case MethodHostKVDelete:
+		return MethodHostKVDelete
+	case MethodHostFileUploadInline:
+		return MethodHostFileUploadInline
+	case MethodHostFilePresignUpload:
+		return MethodHostFilePresignUpload
+	case MethodHostFileCommit:
+		return MethodHostFileCommit
+	case MethodHostLLMInvoke:
+		return MethodHostLLMInvoke
+	case MethodHostCredentialRefresh:
+		return MethodHostCredentialRefresh
+	case MethodHostVaultPut:
+		return MethodHostVaultPut
+	case MethodHostVaultGet:
+		return MethodHostVaultGet
+	case MethodHostVaultDelete:
+		return MethodHostVaultDelete
+	case MethodHostDBQuery:
+		return MethodHostDBQuery
+	case MethodHostDBExec:
+		return MethodHostDBExec
+	case MethodHostDBTxBatch:
+		return MethodHostDBTxBatch
+	case MethodHostOntologyQuery:
+		return MethodHostOntologyQuery
+	case MethodHostOntologyGet:
+		return MethodHostOntologyGet
+	case MethodHostOntologyMutate:
+		return MethodHostOntologyMutate
+	case MethodHostCASPutStream:
+		return MethodHostCASPutStream
 	default:
 		return string(b)
 	}
@@ -863,6 +960,17 @@ func unmarshalFrameFast(raw []byte, dst *Frame) bool {
 			}
 			out.Result = raw[i:e]
 			i = e
+		case "traceparent":
+			if seenMask&32 != 0 {
+				return false
+			}
+			seenMask |= 32
+			v, nextPos, ok := scanSimpleJSONStringBytes(raw, i)
+			if !ok {
+				return false
+			}
+			out.Traceparent = string(v)
+			i = nextPos
 		default:
 			return false
 		}

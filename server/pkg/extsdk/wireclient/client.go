@@ -58,8 +58,10 @@ type Config struct {
 	MaxConcurrentRequests int
 	OutboundQueueSize     int
 
-	// Reconnect enables automatic reconnect with exponential backoff when a session drops.
+	// Reconnect is retained for backward compatibility; since extsdk v0.12 automatic reconnect
+	// with exponential backoff is ENABLED BY DEFAULT unless DisableReconnect is set to true.
 	Reconnect             bool
+	DisableReconnect      bool
 	ReconnectInitialDelay time.Duration
 	ReconnectMaxDelay     time.Duration
 
@@ -114,10 +116,15 @@ type Client struct {
 	actionExecuteHandler      ActionExecuteHandler
 	ontologyQueryHandler      OntologyQueryHandler
 	ontologyGetHandler        OntologyGetHandler
-	ontologyMutateHandler     OntologyMutateHandler
-	approvalDecidedHandler    ApprovalDecidedHandler
-	spaceLifecycleHandler     SpaceLifecycleHandler
-	rawHandlers               map[string]RawHandler
+	ontologyMutateHandler         OntologyMutateHandler
+	approvalDecidedHandler        ApprovalDecidedHandler
+	spaceLifecycleHandler         SpaceLifecycleHandler
+	connectorDiscoverSchemaHandler ConnectorDiscoverSchemaHandler
+	triggerEnableHandler          TriggerLifecycleHandler
+	triggerDisableHandler         TriggerLifecycleHandler
+	triggerPollHandler            TriggerPollHandler
+	toolOptionsHandler            ToolOptionsHandler
+	rawHandlers                   map[string]RawHandler
 
 	sessMu sync.RWMutex
 	sess   *activeSession
@@ -346,9 +353,10 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 		rawParams = b
 	}
 	return s.enqueue(ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		Method:  method,
-		Params:  rawParams,
+		JSONRPC:     JSONRPCVersion,
+		Method:      method,
+		Params:      rawParams,
+		Traceparent: TraceparentFromContext(ctx),
 	})
 }
 
@@ -366,12 +374,17 @@ func (c *Client) Close() error {
 
 // Run connects to the FDBase host, completes `plugin.register`, serves incoming wire v2 RPCs,
 // emits periodic `plugin.health` heartbeats, and shuts down gracefully when ctx is canceled.
-// When Config.Reconnect is true, Run retries with exponential backoff until ctx is canceled.
+// Since extsdk v0.12, Run automatically reconnects with exponential backoff on disconnect or
+// transient errors unless Config.DisableReconnect is true. Static configuration errors and
+// permanent plugin.register rejections (CodeInvalidParams / CodeInvalidRequest) fail fast.
 func (c *Client) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !c.cfg.Reconnect {
+	if err := c.validateDialConfig(); err != nil {
+		return err
+	}
+	if c.cfg.DisableReconnect {
 		return c.runOnce(ctx)
 	}
 
@@ -381,6 +394,9 @@ func (c *Client) Run(ctx context.Context) error {
 		err := c.runOnce(ctx)
 		if ctx.Err() != nil {
 			return nil
+		}
+		if isFatalRegisterError(err) {
+			return err
 		}
 		if c.cfg.OnDisconnect != nil {
 			c.cfg.OnDisconnect(err)
@@ -402,6 +418,42 @@ func (c *Client) Run(ctx context.Context) error {
 			backoff = c.cfg.ReconnectMaxDelay
 		}
 	}
+}
+
+func (c *Client) validateDialConfig() error {
+	if c.cfg.Dialer != nil {
+		return nil
+	}
+	switch c.cfg.Transport {
+	case string(extsdk.TransportUnixSocket):
+		if strings.TrimSpace(c.cfg.SocketPath) == "" {
+			return errors.New("wireclient: unix socket path is required")
+		}
+		return nil
+	case string(extsdk.TransportStreamableHTTP):
+		if strings.TrimSpace(c.cfg.Endpoint) == "" {
+			return errors.New("wireclient: http stream endpoint is required")
+		}
+		return nil
+	case string(extsdk.TransportReverseWS), "":
+		if strings.TrimSpace(c.cfg.Endpoint) == "" {
+			return errors.New("wireclient: websocket endpoint is required")
+		}
+		return nil
+	default:
+		return fmt.Errorf("wireclient: unsupported transport %q", c.cfg.Transport)
+	}
+}
+
+func isFatalRegisterError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && strings.Contains(err.Error(), "wireclient plugin.register:") {
+		return rpcErr.Code == CodeInvalidParams || rpcErr.Code == CodeInvalidRequest
+	}
+	return false
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
@@ -656,6 +708,11 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 	hasOntMutate := c.ontologyMutateHandler != nil
 	hasApprovalDecided := c.approvalDecidedHandler != nil
 	hasSpaceLifecycle := c.spaceLifecycleHandler != nil
+	hasDiscoverSchema := c.connectorDiscoverSchemaHandler != nil
+	hasTriggerEnable := c.triggerEnableHandler != nil
+	hasTriggerDisable := c.triggerDisableHandler != nil
+	hasTriggerPoll := c.triggerPollHandler != nil
+	hasToolOptions := c.toolOptionsHandler != nil
 	searchProv := c.searchProvider
 	resProvs := append([]string(nil), c.resourceProvs...)
 	c.mu.RUnlock()
@@ -699,6 +756,21 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 		}
 		if hasSpaceLifecycle {
 			capSet[MethodSpaceLifecycle] = true
+		}
+		if hasDiscoverSchema {
+			capSet[MethodConnectorDiscoverSchema] = true
+		}
+		if hasTriggerEnable {
+			capSet[MethodTriggerEnable] = true
+		}
+		if hasTriggerDisable {
+			capSet[MethodTriggerDisable] = true
+		}
+		if hasTriggerPoll {
+			capSet[MethodTriggerPoll] = true
+		}
+		if hasToolOptions {
+			capSet[MethodToolOptions] = true
 		}
 		for k := range capSet {
 			caps = append(caps, k)
@@ -758,16 +830,32 @@ func (c *Client) handleSessionRequest(s *activeSession, reqCtx context.Context, 
 		defer reqCancel()
 	}
 
-	res, rpcErr := c.Dispatch(reqCtx, frame.Method, frame.Params)
+	res, rpcErr := c.DispatchFrame(reqCtx, frame)
 	if frame.ID == 0 {
 		return
 	}
 	_ = s.enqueue(s.ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		ID:      frame.ID,
-		Result:  res,
-		Error:   rpcErr,
+		JSONRPC:     JSONRPCVersion,
+		ID:          frame.ID,
+		Result:      res,
+		Error:       rpcErr,
+		Traceparent: frame.Traceparent,
 	})
+}
+
+// DispatchFrame executes a complete incoming wire v2 Frame, propagating Frame.Attachments
+// and Frame.Traceparent into ctx before invoking Dispatch.
+func (c *Client) DispatchFrame(ctx context.Context, frame Frame) (json.RawMessage, *RPCError) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(frame.Attachments) > 0 {
+		ctx = WithAttachments(ctx, frame.Attachments)
+	}
+	if frame.Traceparent != "" {
+		ctx = WithTraceparent(ctx, frame.Traceparent)
+	}
+	return c.Dispatch(ctx, frame.Method, frame.Params)
 }
 
 // Dispatch executes a single wire v2 RPC method against the client's registered handlers.
@@ -1092,6 +1180,119 @@ func (c *Client) Dispatch(ctx context.Context, method string, params json.RawMes
 		}
 		return json.RawMessage(`{"ok":true}`), nil
 
+	case MethodConnectorDiscoverSchema:
+		c.mu.RLock()
+		fn := c.connectorDiscoverSchemaHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req ConnectorDiscoverSchemaParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid connector.discover_schema params: " + err.Error()}
+		}
+		secretsSnapshot := extsdk.CloneSecrets(req.Request.Secrets)
+		defer func() {
+			extsdk.ClearSecrets(req.Request.Secrets)
+			extsdk.ClearSecrets(secretsSnapshot)
+		}()
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: extsdk.ScrubSecrets(err.Error(), secretsSnapshot)}
+		}
+		out, err := fn(ctx, req.Principal, req.Request)
+		if err != nil {
+			return nil, scrubRPCError(toRPCError(err), secretsSnapshot)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: extsdk.ScrubSecrets(err.Error(), secretsSnapshot)}
+		}
+		return b, nil
+
+	case MethodTriggerEnable:
+		c.mu.RLock()
+		fn := c.triggerEnableHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req extsdk.WireTriggerLifecycleParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid trigger.enable params: " + err.Error()}
+		}
+		out, err := fn(ctx, req)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodTriggerDisable:
+		c.mu.RLock()
+		fn := c.triggerDisableHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req extsdk.WireTriggerLifecycleParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid trigger.disable params: " + err.Error()}
+		}
+		out, err := fn(ctx, req)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodTriggerPoll:
+		c.mu.RLock()
+		fn := c.triggerPollHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req extsdk.WireTriggerPollParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid trigger.poll params: " + err.Error()}
+		}
+		out, err := fn(ctx, req)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodToolOptions:
+		c.mu.RLock()
+		fn := c.toolOptionsHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req extsdk.WireToolOptionsParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid tool.options params: " + err.Error()}
+		}
+		out, err := fn(ctx, req)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
 	default:
 		c.mu.RLock()
 		fn := c.rawHandlers[method]
@@ -1201,10 +1402,11 @@ func (s *activeSession) call(ctx context.Context, method string, params any) (js
 	s.pendingMu.Unlock()
 
 	if err := s.enqueue(ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		ID:      id,
-		Method:  method,
-		Params:  rawParams,
+		JSONRPC:     JSONRPCVersion,
+		ID:          id,
+		Method:      method,
+		Params:      rawParams,
+		Traceparent: TraceparentFromContext(ctx),
 	}); err != nil {
 		s.deletePending(id)
 		return nil, err

@@ -171,8 +171,8 @@ func TestManifestChecksComprehensiveFailuresAndWarnings(t *testing.T) {
 			"client_key":  map[string]any{"type": "string"},
 			"public_name": map[string]any{"type": "string"},
 		},
-	}}); res.Status != StatusWarn || !strings.Contains(res.Detail, "api_token") {
-		t.Fatalf("expected StatusWarn for unannotated secret fields, got %+v", res)
+	}}); res.Status != StatusFail || !strings.Contains(res.Detail, "api_token") {
+		t.Fatalf("expected StatusFail for unannotated secret fields, got %+v", res)
 	}
 	if res := checkGoldConfigSchemaSecrets(&extsdk.ManifestV2{ConfigSchema: map[string]any{
 		"properties": map[string]any{
