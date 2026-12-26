@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type pgExecQueryer interface {
@@ -82,6 +84,43 @@ func AppSchemaNameForSlug(slug string) (string, error) {
 		return "", err
 	}
 	return s, nil
+}
+
+// ResolveManifestSchemaName resolves and validates the canonical `app_<slug>` PostgreSQL schema
+// owned by `slug`, treating `storage.SchemaName` (`ManifestV2.Storage.SchemaName`) as the single
+// source of truth when provided and preventing cross-plugin schema hijacking.
+func ResolveManifestSchemaName(slug string, storage *extsdk.StorageSpec) (string, error) {
+	normSlug := strings.ToLower(strings.TrimSpace(slug))
+	if normSlug == "" {
+		return "", fmt.Errorf("%w: plugin slug is required", ErrInvalidSlug)
+	}
+	primary, err := AppSchemaNameForSlug(normSlug)
+	if err != nil {
+		return "", err
+	}
+	short := ""
+	if strings.HasPrefix(normSlug, "ext-") {
+		if trimmed := strings.TrimPrefix(normSlug, "ext-"); trimmed != "" {
+			if s, sErr := AppSchemaNameForSlug(trimmed); sErr == nil {
+				short = s
+			}
+		}
+	}
+	if storage == nil || strings.TrimSpace(storage.SchemaName) == "" {
+		return primary, nil
+	}
+	raw := strings.ToLower(strings.TrimSpace(storage.SchemaName))
+	if err := ValidateAppSchemaName(raw); err != nil {
+		return "", err
+	}
+	if raw == primary || (short != "" && raw == short) {
+		return raw, nil
+	}
+	allowed := primary
+	if short != "" && short != primary {
+		allowed = primary + " or " + short
+	}
+	return "", fmt.Errorf("%w: storage.schemaName %q does not belong to plugin %q (allowed: %s)", ErrInvalidSchemaName, raw, normSlug, allowed)
 }
 
 // BuildScopedDatabaseURL derives a least-privilege PostgreSQL DSN from baseDatabaseURL
@@ -220,6 +259,50 @@ func ensureAppSchemaIsolationExec(ctx context.Context, exec pgExecQueryer, slug 
 	`, roleIdent)
 	if _, err := exec.Exec(ctx, revokeCoreDO); err != nil {
 		return nil, fmt.Errorf("overlay: revoke core tables from PUBLIC and %s: %w", roleName, err)
+	}
+
+	// 4. Reverse read-only & backup visibility grant for the host connection role (current_user):
+	// Under non-superuser cloud RDS / least-privilege deployments, tables created at runtime by
+	// `role_app_<slug>` inside `app_<slug>` are owned by `role_app_<slug>` and would otherwise fail
+	// `pg_dump` executed by `current_user`. Temporarily assume role membership (when permitted) to
+	// register `ALTER DEFAULT PRIVILEGES FOR ROLE role_app_<slug>` + `SELECT, REFERENCES` grants to
+	// `current_user`, then revoke membership so `current_user` stays isolated.
+	hostReadGrantDO := fmt.Sprintf(`
+		DO $fdbase_host_read$
+		DECLARE
+			granted_temp BOOLEAN := FALSE;
+		BEGIN
+			IF current_user <> '%s' THEN
+				IF NOT pg_has_role(current_user, '%s', 'MEMBER') THEN
+					BEGIN
+						EXECUTE format('GRANT %%I TO %%I', '%s', current_user);
+						granted_temp := TRUE;
+					EXCEPTION WHEN insufficient_privilege THEN
+						granted_temp := FALSE;
+					END;
+				END IF;
+				BEGIN
+					EXECUTE format('GRANT USAGE ON SCHEMA %%I TO %%I', '%s', current_user);
+					EXECUTE format('GRANT SELECT, REFERENCES ON ALL TABLES IN SCHEMA %%I TO %%I', '%s', current_user);
+					EXECUTE format('GRANT SELECT, USAGE ON ALL SEQUENCES IN SCHEMA %%I TO %%I', '%s', current_user);
+					EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %%I IN SCHEMA %%I GRANT SELECT, REFERENCES ON TABLES TO %%I', '%s', '%s', current_user);
+					EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %%I IN SCHEMA %%I GRANT SELECT, USAGE ON SEQUENCES TO %%I', '%s', '%s', current_user);
+				EXCEPTION WHEN insufficient_privilege THEN
+					NULL;
+				END;
+				IF granted_temp THEN
+					BEGIN
+						EXECUTE format('REVOKE %%I FROM %%I', '%s', current_user);
+					EXCEPTION WHEN insufficient_privilege THEN
+						NULL;
+					END;
+				END IF;
+			END IF;
+		END
+		$fdbase_host_read$;
+	`, roleName, roleName, roleName, schemaName, schemaName, schemaName, roleName, schemaName, roleName, schemaName, roleName)
+	if _, err := exec.Exec(ctx, hostReadGrantDO); err != nil {
+		return nil, fmt.Errorf("overlay: configure host backup read grants on %s: %w", schemaName, err)
 	}
 
 	return &SchemaIsolationResult{

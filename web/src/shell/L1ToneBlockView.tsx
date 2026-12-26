@@ -14,6 +14,7 @@ import {
   EMPTY_PAGE_FILTER,
   EMPTY_RECORDS,
   TONE_STYLES,
+  type ToneBlockAggregateResolver,
   type ToneBlockDatasetResolver,
   type ToneBlockPageFilterState,
   type ToneBlockRuntime,
@@ -884,6 +885,16 @@ export function L1ToneBlockView({
     },
     [bindingsByUri, resolveDataset],
   );
+  const combinedResolveAggregates = useCallback<ToneBlockAggregateResolver>(
+    (source) => {
+      const bound = bindingsByUri[source];
+      if (bound?.status === "ready" && bound.aggregates) {
+        return bound.aggregates;
+      }
+      return undefined;
+    },
+    [bindingsByUri],
+  );
   const runtime = useMemo<ToneBlockRuntime>(
     () => ({
       locale,
@@ -891,6 +902,7 @@ export function L1ToneBlockView({
       spaceSlug,
       datasets,
       resolveDataset: combinedResolveDataset,
+      resolveAggregates: combinedResolveAggregates,
       pageFilter,
       onSetPageFilterQuery: handleSetPageFilterQuery,
       onSetPageFieldFilter: handleSetPageFieldFilter,
@@ -902,6 +914,7 @@ export function L1ToneBlockView({
       onAction,
     }),
     [
+      combinedResolveAggregates,
       combinedResolveDataset,
       datasets,
       handleClearPageFilters,

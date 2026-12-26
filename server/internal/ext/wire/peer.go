@@ -147,6 +147,31 @@ type rpcOutcome struct {
 	err         error
 }
 
+type peerHTTPStream struct {
+	chunkCh chan HTTPStreamChunkParams
+	closeCh chan string
+	done    chan struct{}
+	once    sync.Once
+}
+
+func newPeerHTTPStream() *peerHTTPStream {
+	return &peerHTTPStream{
+		chunkCh: make(chan HTTPStreamChunkParams, 64),
+		closeCh: make(chan string, 1),
+		done:    make(chan struct{}),
+	}
+}
+
+func (s *peerHTTPStream) finish(errMsg string) {
+	s.once.Do(func() {
+		select {
+		case s.closeCh <- errMsg:
+		default:
+		}
+		close(s.done)
+	})
+}
+
 // Peer runs a full-duplex Framed JSON-RPC 2.0 session over any Transport (UDS or Reverse WS)
 // with monotonic uint64 request IDs, single-pass JSON serialization, context-aware blocking
 // backpressure (never silently dropping frames), and end-to-end rpc.cancel propagation.
@@ -176,6 +201,9 @@ type Peer struct {
 	inFlightMu  sync.Mutex
 	inFlight    map[uint64]inFlightEntry
 	inFlightSeq uint64
+
+	streamsMu sync.Mutex
+	streams   map[string]*peerHTTPStream
 
 	reqSem      chan struct{}
 	sendCh      chan outboundFrame // Control Fast-Lane (<= 16 KiB, cancels, heartbeats, control RPCs)
@@ -244,6 +272,7 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		pinnedSlug:     pinned,
 		pending:        make(map[uint64]chan rpcOutcome),
 		inFlight:       make(map[uint64]inFlightEntry),
+		streams:        make(map[string]*peerHTTPStream),
 		reqSem:         make(chan struct{}, maxConc),
 		sendCh:         make(chan outboundFrame, qSize),
 		dataSendCh:     make(chan outboundFrame, qSize),
@@ -601,6 +630,87 @@ func (p *Peer) tryEnqueue(payload []byte) bool {
 	}
 }
 
+// enqueueControlOrError ensures error/control frames generated on readerLoop are never
+// silently dropped under outbound queue saturation: if sendCh is momentarily full, a bounded
+// writer goroutine waits up to writeTimeout and closes the wedged peer on timeout.
+func (p *Peer) enqueueControlOrError(payload []byte) {
+	if p.tryEnqueue(payload) {
+		return
+	}
+	select {
+	case <-p.closed:
+		return
+	default:
+	}
+	timeout := p.writeTimeout
+	if timeout <= 0 {
+		timeout = defaultWriteTimeout
+	}
+	go func() {
+		wCtx, cancel := context.WithTimeout(p.ctx, timeout)
+		defer cancel()
+		if err := p.enqueue(wCtx, outboundFrame{data: payload, poolIdx: -1}); err != nil && !p.IsClosed() {
+			p.closeAsync()
+		}
+	}()
+}
+
+func (p *Peer) registerHTTPStream(streamID string) *peerHTTPStream {
+	st := newPeerHTTPStream()
+	p.streamsMu.Lock()
+	if prev, exists := p.streams[streamID]; exists {
+		prev.finish("replaced")
+	}
+	p.streams[streamID] = st
+	p.streamsMu.Unlock()
+	return st
+}
+
+func (p *Peer) unregisterHTTPStream(streamID string, st *peerHTTPStream) {
+	p.streamsMu.Lock()
+	if cur, ok := p.streams[streamID]; ok && cur == st {
+		delete(p.streams, streamID)
+	}
+	p.streamsMu.Unlock()
+}
+
+func (p *Peer) dispatchHTTPStreamChunk(raw json.RawMessage) bool {
+	var cp HTTPStreamChunkParams
+	if err := json.Unmarshal(raw, &cp); err != nil || cp.StreamID == "" {
+		return false
+	}
+	p.streamsMu.Lock()
+	st := p.streams[cp.StreamID]
+	p.streamsMu.Unlock()
+	if st == nil {
+		return false
+	}
+	select {
+	case st.chunkCh <- cp:
+	case <-st.done:
+	case <-p.closed:
+	}
+	return true
+}
+
+func (p *Peer) dispatchHTTPStreamClose(raw json.RawMessage) bool {
+	var cp HTTPStreamCloseParams
+	if err := json.Unmarshal(raw, &cp); err != nil || cp.StreamID == "" {
+		return false
+	}
+	p.streamsMu.Lock()
+	st := p.streams[cp.StreamID]
+	if st != nil {
+		delete(p.streams, cp.StreamID)
+	}
+	p.streamsMu.Unlock()
+	if st == nil {
+		return false
+	}
+	st.finish(cp.Error)
+	return true
+}
+
 func (p *Peer) deletePending(id uint64) {
 	p.pendingMu.Lock()
 	delete(p.pending, id)
@@ -634,6 +744,14 @@ func (p *Peer) Close() error {
 			delete(p.pending, id)
 		}
 		p.pendingMu.Unlock()
+
+		// Terminate any open HTTP streams.
+		p.streamsMu.Lock()
+		for id, st := range p.streams {
+			st.finish(ErrPeerClosed.Error())
+			delete(p.streams, id)
+		}
+		p.streamsMu.Unlock()
 	})
 	p.wg.Wait()
 	p.onCloseOnce.Do(func() {
@@ -721,12 +839,11 @@ func (p *Peer) readerLoop() {
 
 		var frame Frame
 		if err := unmarshalFrame(raw, &frame); err != nil {
-			// Best-effort non-blocking JSON-RPC parse error reply (never deadlock readerLoop).
 			errFrame, _ := json.Marshal(Frame{
 				JSONRPC: JSONRPCVersion,
 				Error:   &RPCError{Code: CodeParseError, Message: "invalid json frame"},
 			})
-			_ = p.tryEnqueue(errFrame)
+			p.enqueueControlOrError(errFrame)
 			continue
 		}
 
@@ -738,7 +855,7 @@ func (p *Peer) readerLoop() {
 					ID:      frame.ID,
 					Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("invalid jsonrpc version %q", frame.JSONRPC)},
 				})
-				_ = p.tryEnqueue(errFrame)
+				p.enqueueControlOrError(errFrame)
 			}
 			continue
 		}
@@ -764,6 +881,22 @@ func (p *Peer) readerLoop() {
 				if ok && entry.cancel != nil {
 					entry.cancel()
 				}
+			}
+			continue
+		}
+
+		// Streaming HTTP chunk/close notifications bypass reqSem so active SSE streams never starve.
+		if frame.Method == MethodHTTPStreamChunk && p.dispatchHTTPStreamChunk(frame.Params) {
+			if frame.ID != 0 {
+				ack, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: json.RawMessage(`{"ok":true}`)})
+				p.enqueueControlOrError(ack)
+			}
+			continue
+		}
+		if frame.Method == MethodHTTPStreamClose && p.dispatchHTTPStreamClose(frame.Params) {
+			if frame.ID != 0 {
+				ack, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: json.RawMessage(`{"ok":true}`)})
+				p.enqueueControlOrError(ack)
 			}
 			continue
 		}
@@ -797,7 +930,7 @@ func (p *Peer) readerLoop() {
 						ID:      frame.ID,
 						Error:   &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("duplicate in-flight request id %d", frame.ID)},
 					})
-					_ = p.tryEnqueue(errFrame)
+					p.enqueueControlOrError(errFrame)
 					continue
 				}
 				p.inFlightSeq++
@@ -816,7 +949,7 @@ func (p *Peer) readerLoop() {
 					ID:      frame.ID,
 					Error:   &RPCError{Code: CodeInternalError, Message: "too many concurrent requests"},
 				})
-				_ = p.tryEnqueue(errFrame)
+				p.enqueueControlOrError(errFrame)
 			}
 		}
 	}

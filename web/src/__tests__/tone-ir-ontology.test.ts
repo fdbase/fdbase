@@ -9,10 +9,12 @@ import { createServer, type ViteDevServer } from "vite";
 
 import { ApiError } from "../lib/http.ts";
 import { validateToneIRProps, type ToneIRNode } from "../shell/tone-ir.ts";
+import { ontologyApi } from "../api/ontology.ts";
 import {
   buildSafeApprovalUri,
   buildToneActionParams,
   classifyToneActionOutcome,
+  collectToneIROntologyQuerySpecs,
   collectToneIROntologyUris,
   extractNodeActionUri,
   extractNodeOntologyUri,
@@ -234,5 +236,72 @@ describe("L1ToneBlockView ontology:// and action:// SSR rendering", () => {
     assert.match(html, /data-action-uri="action:\/\/trade\/request_special_discount"/);
     assert.match(html, /data-action-uri="action:\/\/trade\/audit_margin"/);
     assert.match(html, /Execute Action/);
+  });
+
+  it("collects MetricStrip aggregate specs and posts them via POST /api/v1/ontology/batch-query", async () => {
+    const specs = collectToneIROntologyQuerySpecs([
+      {
+        id: "page",
+        type: "AppPage",
+        children: [
+          {
+            id: "kpi",
+            type: "MetricStrip",
+            binding: { ontology_uri: "ontology://trade/sales_order" },
+            items: [
+              { label: "Total Amount", field_key: "amount", aggregate: "sum" },
+              { label: "Order Count", field_key: "id", aggregate: "count" },
+            ],
+          },
+        ],
+      },
+    ]);
+    assert.equal(specs.length, 1);
+    assert.deepEqual(specs[0]?.aggregates, [
+      { alias: "sum:amount", op: "sum", property: "amount" },
+      { alias: "count:id", op: "count", property: "id" },
+    ]);
+
+    const origFetch = globalThis.fetch;
+    let capturedUrl = "";
+    let capturedBody = "";
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              key: "ontology://trade/sales_order",
+              result: {
+                items: [{ id: "so-1", properties: { amount: 1200 } }],
+                total: 1,
+                aggregates: { "sum:amount": 98500, "count:id": 42 },
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    try {
+      const res = await ontologyApi.batchQueryObjects({
+        space_slug: "sales",
+        queries: [
+          {
+            key: "ontology://trade/sales_order",
+            namespace: "trade",
+            object_type: "sales_order",
+            aggregates: [...specs[0]!.aggregates],
+          },
+        ],
+      });
+      assert.equal(capturedUrl, "/api/v1/ontology/batch-query");
+      assert.match(capturedBody, /"sum:amount"/);
+      assert.equal(res.results[0]?.result?.aggregates?.["sum:amount"], 98500);
+      assert.equal(res.results[0]?.result?.aggregates?.["count:id"], 42);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

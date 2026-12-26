@@ -16,10 +16,12 @@ import {
   asRecordList,
   asStringList,
   asText,
+  computeDatasetAggregate,
   filterDataGridRows,
   hasActivePageFilter,
   humanizeToneBlockError,
   resolveNodeDataset,
+  resolveServerAggregate,
 } from "@/shell/tone-blocks-shared";
 
 type FormFieldKind = "text" | "number" | "select" | "textarea" | "checkbox" | "date";
@@ -872,41 +874,25 @@ export const ToneDataGridBlock = memo(function ToneDataGridBlock({
   );
 });
 
-function computeDatasetAggregate(
-  rows: ReadonlyArray<Record<string, unknown>>,
-  fieldKey: string,
-  aggregate: string,
-): string | null {
-  const agg = aggregate.trim().toLowerCase();
-  if (agg === "count") return String(rows.length);
-  let count = 0;
-  let sum = 0;
-  let min = Infinity;
-  let max = -Infinity;
-  for (const row of rows) {
-    const val = asFiniteNumber(row[fieldKey]);
-    if (val === null) continue;
-    count += 1;
-    sum += val;
-    if (val < min) min = val;
-    if (val > max) max = val;
-  }
-  if (count === 0) return null;
-  if (agg === "sum") return Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
-  if (agg === "avg" || agg === "mean") return (sum / count).toFixed(1);
-  if (agg === "min") return String(min);
-  if (agg === "max") return String(max);
-  return null;
-}
-
 export const ToneMetricStrip = memo(function ToneMetricStrip({
   node,
   nodeKey,
   runtime,
 }: NodeRuntimeProps) {
-  const { datasets, resolveDataset } = runtime;
+  const { datasets, resolveDataset, resolveAggregates } = runtime;
   const cards = useMemo(() => {
     const liveRows = resolveNodeDataset(node, { datasets, resolveDataset });
+    const sourceKey =
+      asText(
+        node.binding?.ontology_uri ??
+          node.binding?.ontologyUri ??
+          node.binding?.dataSource ??
+          node.binding?.data_source ??
+          node.binding?.source ??
+          node.props?.ontology_uri ??
+          node.props?.ontologyUri,
+      ) || "";
+    const serverAggs = sourceKey ? resolveAggregates?.(sourceKey) : undefined;
     const rawNode = node as unknown as Record<string, unknown>;
     const declared = asRecordList(
       node.items ??
@@ -919,10 +905,14 @@ export const ToneMetricStrip = memo(function ToneMetricStrip({
       return declared.map((item) => {
         const fieldKey = asText(item.field_key ?? item.fieldKey);
         const aggregate = asText(item.aggregate);
+        const fromServer = aggregate
+          ? resolveServerAggregate(serverAggs, fieldKey, aggregate)
+          : null;
         const computed =
-          liveRows && fieldKey && aggregate
+          fromServer ??
+          (liveRows && fieldKey && aggregate
             ? computeDatasetAggregate(liveRows, fieldKey, aggregate)
-            : null;
+            : null);
         return {
           label: asText(item.label ?? item.title ?? fieldKey),
           value: computed ?? (asText(item.value ?? item.aggregate) || "—"),
@@ -934,10 +924,11 @@ export const ToneMetricStrip = memo(function ToneMetricStrip({
       const singleField = asText(node.binding?.value_field_key ?? node.props?.value_field_key);
       const singleAgg = asText(node.binding?.aggregate ?? node.props?.aggregate);
       if (singleField && singleAgg) {
+        const fromServer = resolveServerAggregate(serverAggs, singleField, singleAgg);
         return [
           {
             label: node.title || node.label || singleField,
-            value: computeDatasetAggregate(liveRows, singleField, singleAgg) ?? "—",
+            value: fromServer ?? computeDatasetAggregate(liveRows, singleField, singleAgg) ?? "—",
             delta: asText(node.props?.delta),
           },
         ];
@@ -958,7 +949,7 @@ export const ToneMetricStrip = memo(function ToneMetricStrip({
       ];
     }
     return [];
-  }, [datasets, node, resolveDataset]);
+  }, [datasets, node, resolveAggregates, resolveDataset]);
 
   return (
     <div data-tone-block={node.type || "MetricStrip"} className="space-y-2">

@@ -31,6 +31,14 @@ const (
 	// HeaderWireSession identifies an active Streamable HTTP wire v2 session.
 	HeaderWireSession = "X-FDBase-Wire-Session"
 
+	// HeaderIdempotencyKey carries the request idempotency token across http.invoke & http.stream.open.
+	HeaderIdempotencyKey = "X-Idempotency-Key"
+
+	// Zero-secret sidecar bootstrap HMAC authentication headers.
+	HeaderSidecarBootstrapSig   = "X-FDBase-Bootstrap-Signature"
+	HeaderSidecarBootstrapTS    = "X-FDBase-Bootstrap-Timestamp"
+	HeaderSidecarBootstrapNonce = "X-FDBase-Bootstrap-Nonce"
+
 	// DefaultMaxFrameBytes caps a single framed JSON-RPC 2.0 message (16 MiB).
 	DefaultMaxFrameBytes uint32 = 16 << 20
 
@@ -39,6 +47,7 @@ const (
 	DefaultWriteTimeout          = 5 * time.Second
 	DefaultHandshakeTimeout      = 5 * time.Second
 	DefaultHeartbeatInterval     = 15 * time.Second
+	DefaultStreamIdleTimeout     = 45 * time.Second
 	DefaultMaxConcurrentRequests = 64
 	DefaultOutboundQueueSize     = 128
 	DefaultReconnectInitial      = 200 * time.Millisecond
@@ -55,6 +64,9 @@ const (
 	MethodSearchQuery        = "search.query"
 	MethodEventDeliver       = "event.deliver"
 	MethodHTTPInvoke         = "http.invoke"
+	MethodHTTPStreamOpen     = "http.stream.open"
+	MethodHTTPStreamChunk    = "http.stream.chunk"
+	MethodHTTPStreamClose    = "http.stream.close"
 	MethodCommandInvoke      = "command.invoke"
 	MethodConnectorSyncBatch = "connector.sync_batch"
 	MethodConnectorWriteback = "connector.writeback"
@@ -199,13 +211,110 @@ type EventDeliverParams struct {
 }
 
 // HTTPInvokeParams is the wire v2 RPC payload for `http.invoke`.
+// JSON request bodies are carried raw in Body; arbitrary binary / multipart request bodies
+// are carried losslessly in BodyBase64.
 type HTTPInvokeParams struct {
-	Principal extsdk.Principal  `json:"principal,omitempty"`
-	Method    string            `json:"method"`
-	Path      string            `json:"path"`
-	Query     string            `json:"query,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Body      json.RawMessage   `json:"body,omitempty"`
+	Principal      extsdk.Principal  `json:"principal,omitempty"`
+	Method         string            `json:"method"`
+	Path           string            `json:"path"`
+	Query          string            `json:"query,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           json.RawMessage   `json:"body,omitempty"`
+	BodyBase64     string            `json:"body_base64,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+}
+
+// DecodeBody extracts the raw HTTP request body bytes from HTTPInvokeParams, preferring lossless
+// BodyBase64 when set, and falling back to Body (unwrapping a JSON string envelope for legacy text
+// payloads or returning raw JSON bytes).
+func (p HTTPInvokeParams) DecodeBody() ([]byte, error) {
+	if p.BodyBase64 != "" {
+		return base64.StdEncoding.DecodeString(p.BodyBase64)
+	}
+	if len(p.Body) == 0 {
+		return nil, nil
+	}
+	if p.Body[0] == '"' {
+		var s string
+		if err := json.Unmarshal(p.Body, &s); err == nil {
+			return []byte(s), nil
+		}
+	}
+	cp := make([]byte, len(p.Body))
+	copy(cp, p.Body)
+	return cp, nil
+}
+
+// HTTPStreamOpenParams initiates a streaming HTTP response over wire v2 (`http.stream.open`),
+// enabling unbounded Server-Sent Events (`text/event-stream`) and chunked binary downloads
+// without single-frame buffering or 15s RPC cutoff.
+type HTTPStreamOpenParams struct {
+	StreamID       string            `json:"stream_id"`
+	Principal      extsdk.Principal  `json:"principal,omitempty"`
+	Method         string            `json:"method"`
+	Path           string            `json:"path"`
+	Query          string            `json:"query,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           json.RawMessage   `json:"body,omitempty"`
+	BodyBase64     string            `json:"body_base64,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+}
+
+// DecodeBody extracts the raw HTTP request body bytes from HTTPStreamOpenParams.
+func (p HTTPStreamOpenParams) DecodeBody() ([]byte, error) {
+	return HTTPInvokeParams{
+		Headers:    p.Headers,
+		Body:       p.Body,
+		BodyBase64: p.BodyBase64,
+	}.DecodeBody()
+}
+
+// HTTPStreamOpenResult acknowledges an `http.stream.open` call with the initial HTTP status code
+// and response headers. When Done is true, the response finishes inline without follow-up chunks.
+type HTTPStreamOpenResult struct {
+	Accepted   bool              `json:"accepted"`
+	StatusCode int               `json:"status_code"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Done       bool              `json:"done,omitempty"`
+	BodyText   string            `json:"body_text,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+}
+
+// HTTPStreamChunkParams carries a single ordered response chunk for an open wire v2 HTTP stream
+// (`http.stream.chunk`).
+type HTTPStreamChunkParams struct {
+	StreamID   string `json:"stream_id"`
+	Seq        uint64 `json:"seq"`
+	DataText   string `json:"data_text,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	Flush      bool   `json:"flush,omitempty"`
+}
+
+// HTTPStreamCloseParams terminates an open wire v2 HTTP stream (`http.stream.close`).
+// Sent plugin -> host when the stream ends, or host -> plugin when the HTTP client disconnects.
+type HTTPStreamCloseParams struct {
+	StreamID string `json:"stream_id"`
+	Error    string `json:"error,omitempty"`
+}
+
+// SidecarBootstrapRequest is sent to `POST /api/v1/ext/wire/bootstrap` authenticated by
+// `FDBASE_SIDECAR_BOOTSTRAP_SECRET` HMAC-SHA256 headers for zero-secret sidecar provisioning.
+type SidecarBootstrapRequest struct {
+	Slug     string             `json:"slug"`
+	Manifest *extsdk.ManifestV2 `json:"manifest"`
+}
+
+// SidecarBootstrapResponse returns freshly provisioned, least-privilege Wire & PostgreSQL
+// app_schema credentials to an allowlisted external sidecar.
+type SidecarBootstrapResponse struct {
+	Slug              string    `json:"slug"`
+	PluginToken       string    `json:"plugin_token"`
+	TokenExpiresAt    time.Time `json:"token_expires_at"`
+	WireWSEndpoint    string    `json:"wire_ws_endpoint"`
+	WireHTTPEndpoint  string    `json:"wire_http_endpoint"`
+	SchemaName        string    `json:"schema_name,omitempty"`
+	RoleName          string    `json:"role_name,omitempty"`
+	ScopedDatabaseURL string    `json:"scoped_database_url,omitempty"`
 }
 
 // HTTPInvokeResult is the wire v2 RPC response for `http.invoke`.

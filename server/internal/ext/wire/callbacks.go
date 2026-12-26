@@ -37,7 +37,106 @@ func (h *Hub) SetApprovalCreator(fn func(ctx context.Context, pluginSlug string,
 	h.mu.Unlock()
 }
 
-// --- 1. Plugin -> Host `event.publish` (manifest `events.emits` whitelist + <= 7,500 B + anti-reserved) ---
+const defaultMaxPublishEventsPerMinute = 120
+
+// standardCollaborativePublishEvents enumerates shared first-party resource/collaboration
+// CloudEvents that out-of-process sidecars (e.g. workspace-*) may publish ONLY when declared
+// in their manifest AND scoped to their own `fdb://` resource provider.
+var standardCollaborativePublishEvents = map[string]bool{
+	extsdk.EventResourceUpserted:      true,
+	extsdk.EventResourceMoved:         true,
+	extsdk.EventResourceDeleted:       true,
+	extsdk.EventRefineryArtifactReady: true,
+	"conv.message.created":            true,
+	"conv.deleted":                    true,
+}
+
+func isAllowedEventNamespaceForPlugin(slug, eventType, subjectURI string) error {
+	et := strings.TrimSpace(eventType)
+	matchesOwnNamespace := extsdk.ValidateWireEventTypeForPlugin(slug, et) == nil
+	if !matchesOwnNamespace && strings.HasPrefix(slug, "ext-") {
+		if short := strings.TrimPrefix(slug, "ext-"); short != "" {
+			matchesOwnNamespace = extsdk.ValidateWireEventTypeForPlugin(short, et) == nil
+		}
+	}
+	if matchesOwnNamespace {
+		if uri := strings.TrimSpace(subjectURI); uri != "" {
+			parsed, err := extsdk.ParseURI(uri)
+			if err != nil {
+				return fmt.Errorf("invalid subject_uri %q: %w", uri, err)
+			}
+			if !isAllowedWireProvider(slug, parsed.Provider) {
+				return fmt.Errorf("subject_uri provider %q is outside plugin %q namespace", parsed.Provider, slug)
+			}
+		}
+		return nil
+	}
+	if standardCollaborativePublishEvents[et] {
+		uri := strings.TrimSpace(subjectURI)
+		if strings.HasPrefix(et, "resource.") || strings.HasPrefix(et, "refinery.") {
+			if uri == "" {
+				return fmt.Errorf("event.publish of %q requires a plugin-owned subject_uri", et)
+			}
+		}
+		if uri != "" {
+			parsed, err := extsdk.ParseURI(uri)
+			if err != nil {
+				return fmt.Errorf("invalid subject_uri %q: %w", uri, err)
+			}
+			if !isAllowedWireProvider(slug, parsed.Provider) {
+				return fmt.Errorf("event.publish rejected: subject_uri provider %q is outside plugin %q namespace", parsed.Provider, slug)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("event.publish rejected: event type %q must belong to ext.%s.* (or allowlisted collaborative resource events)", et, slug)
+}
+
+func (h *Hub) allowPluginPublishRate(slug string, now time.Time) bool {
+	h.publishRateMu.Lock()
+	defer h.publishRateMu.Unlock()
+	if h.publishTimes == nil {
+		h.publishTimes = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-time.Minute)
+	hist := h.publishTimes[slug]
+	keep := hist[:0]
+	for _, ts := range hist {
+		if ts.After(cutoff) {
+			keep = append(keep, ts)
+		}
+	}
+	if len(keep) >= defaultMaxPublishEventsPerMinute {
+		h.publishTimes[slug] = keep
+		return false
+	}
+	h.publishTimes[slug] = append(keep, now)
+	return true
+}
+
+func extractAndValidateEventDepth(raw json.RawMessage) (int, error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	var probe struct {
+		Depth      *int `json:"depth"`
+		UnderDepth *int `json:"_depth"`
+	}
+	if json.Unmarshal(raw, &probe) != nil {
+		return 0, nil
+	}
+	d := 0
+	if probe.Depth != nil {
+		d = *probe.Depth
+	}
+	if probe.UnderDepth != nil && *probe.UnderDepth > d {
+		d = *probe.UnderDepth
+	}
+	if d < 0 || d >= extsdk.WireMaxEventDepth {
+		return d, fmt.Errorf("event.publish recursion depth %d exceeds ceiling %d", d, extsdk.WireMaxEventDepth)
+	}
+	return d, nil
+}
 
 func isHostReservedPublishType(eventType string) bool {
 	t := strings.ToLower(strings.TrimSpace(eventType))
@@ -136,6 +235,31 @@ func (h *Hub) handleEventPublish(ctx context.Context, peer *Peer, rawParams json
 			Message: fmt.Sprintf("event.publish rejected: event type %q is not declared in plugin %q manifest events.emits", req.Type, slug),
 		}
 	}
+	if err := isAllowedEventNamespaceForPlugin(slug, req.Type, req.SubjectURI); err != nil {
+		return nil, nil, &RPCError{
+			Code:    CodeInvalidParams,
+			Message: err.Error(),
+		}
+	}
+	if _, err := extractAndValidateEventDepth(req.Data); err != nil {
+		return nil, nil, &RPCError{
+			Code:    CodeInvalidParams,
+			Message: err.Error(),
+		}
+	}
+	if _, err := extractAndValidateEventDepth(trimmed); err != nil {
+		return nil, nil, &RPCError{
+			Code:    CodeInvalidParams,
+			Message: err.Error(),
+		}
+	}
+	now := time.Now().UTC()
+	if !h.allowPluginPublishRate(slug, now) {
+		return nil, nil, &RPCError{
+			Code:    CodeInvalidRequest,
+			Message: fmt.Sprintf("event.publish rate limit exceeded for plugin %q", slug),
+		}
+	}
 
 	var dataBytes json.RawMessage
 	if len(bytes.TrimSpace(req.Data)) > 0 {
@@ -154,7 +278,6 @@ func (h *Hub) handleEventPublish(ctx context.Context, peer *Peer, rawParams json
 	if eventID == "" {
 		eventID = uuid.NewString()
 	}
-	now := time.Now().UTC()
 	evt := &extsdk.DomainEvent{
 		SpecVersion:     extsdk.CloudEventsSpecVersion,
 		ID:              eventID,
@@ -319,21 +442,48 @@ func (h *Hub) handleApprovalCreate(ctx context.Context, peer *Peer, rawParams js
 		}
 		h.approvalOrgs[resp.ApprovalID] = orgID
 	}
+	store := h.approvalStore
 	h.mu.Unlock()
+
+	if store != nil {
+		_ = store.SaveApprovalOwner(ctx, ApprovalOwnershipRecord{
+			ApprovalID: resp.ApprovalID,
+			PluginSlug: slug,
+			OrgID:      orgID,
+			Kind:       req.Kind,
+		})
+	}
 
 	out, err := json.Marshal(resp)
 	return out, nil, err
 }
 
-// ApprovalOwner returns the originating plugin slug for a wire-created approvalID, if tracked.
+// ApprovalOwner returns the originating plugin slug for a wire-created approvalID, if tracked
+// in memory or in the persistent PG approval owner store.
 func (h *Hub) ApprovalOwner(approvalID string) (string, bool) {
 	if h == nil {
 		return "", false
 	}
+	aid := strings.TrimSpace(approvalID)
+	if aid == "" {
+		return "", false
+	}
 	h.mu.RLock()
-	slug, ok := h.approvalOwners[strings.TrimSpace(approvalID)]
+	slug, ok := h.approvalOwners[aid]
+	store := h.approvalStore
 	h.mu.RUnlock()
-	return slug, ok
+	if ok && slug != "" {
+		return slug, true
+	}
+	if store != nil {
+		lCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		rec, found, err := store.LookupApprovalOwner(lCtx, aid)
+		cancel()
+		if err == nil && found && rec.PluginSlug != "" {
+			return rec.PluginSlug, true
+		}
+	}
+	return "", false
 }
 
 // SetApprovalOwnerResolver installs a persistent fallback resolver (e.g. querying PG
@@ -360,17 +510,21 @@ func (h *Hub) SetApprovalDecidedEnqueuer(fn func(ctx context.Context, pluginSlug
 
 // HandlesApprovalKind implements extsdk.ApprovalHook for targeted wire approval callbacks.
 // Only non-reserved plugin-scoped approval kinds are candidates; exact ownership by approvalID
-// is strictly enforced inside OnApprovalDecided / DispatchApprovalDecided.
+// (backed by memory + persistent PG store) is strictly enforced inside DispatchApprovalDecided.
 func (h *Hub) HandlesApprovalKind(kind string) bool {
 	if h == nil {
 		return false
 	}
 	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "" || strings.HasPrefix(k, "ontology.") || strings.HasPrefix(k, "core.") || strings.HasPrefix(k, "approval.") {
+	if k == "" ||
+		strings.HasPrefix(k, "ontology.") || strings.HasPrefix(k, "ontology:") ||
+		strings.HasPrefix(k, "core.") || strings.HasPrefix(k, "core:") ||
+		strings.HasPrefix(k, "approval.") || strings.HasPrefix(k, "approval:") ||
+		strings.HasPrefix(k, "system.") || strings.HasPrefix(k, "system:") {
 		return false
 	}
 	h.mu.RLock()
-	canRoute := len(h.approvalOwners) > 0 || h.approvalOwnerResolver != nil
+	canRoute := len(h.approvalOwners) > 0 || h.approvalOwnerResolver != nil || h.approvalStore != nil || h.clusterBridge != nil
 	h.mu.RUnlock()
 	return canRoute
 }
@@ -400,8 +554,19 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 	orgID := h.approvalOrgs[approvalID]
 	resolver := h.approvalOwnerResolver
 	enqueuer := h.approvalDecidedEnqueuer
+	store := h.approvalStore
 	h.mu.RUnlock()
 
+	if (!ok || ownerSlug == "") && store != nil {
+		rec, found, err := store.LookupApprovalOwner(ctx, approvalID)
+		if err == nil && found && rec.PluginSlug != "" {
+			ownerSlug = rec.PluginSlug
+			if orgID == "" {
+				orgID = rec.OrgID
+			}
+			ok = true
+		}
+	}
 	if (!ok || ownerSlug == "") && resolver != nil {
 		if resolvedSlug, resolvedOrg, found := resolver(ctx, approvalID); found && strings.TrimSpace(resolvedSlug) != "" {
 			ownerSlug = strings.TrimSpace(resolvedSlug)
@@ -436,6 +601,9 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 		delete(h.approvalOwners, approvalID)
 		delete(h.approvalOrgs, approvalID)
 		h.mu.Unlock()
+		if store != nil {
+			_ = store.DeleteApprovalOwner(ctx, approvalID)
+		}
 		return nil
 	}
 	if errors.Is(err, ErrPluginOffline) || errors.Is(err, ErrPeerClosed) {
@@ -450,7 +618,7 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 }
 
 // DeliverApprovalNotification delivers a pre-resolved approval.decided notification directly
-// to pluginSlug if connected on this node, returning ErrPluginOffline if not connected locally.
+// to pluginSlug if connected on this node (or via WireClusterBridge), returning ErrPluginOffline if unreachable.
 func (h *Hub) DeliverApprovalNotification(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error {
 	if h == nil {
 		return nil
@@ -461,18 +629,35 @@ func (h *Hub) DeliverApprovalNotification(ctx context.Context, pluginSlug string
 	}
 	h.mu.RLock()
 	peer := h.peers[slug]
+	cb := h.clusterBridge
+	store := h.approvalStore
 	h.mu.RUnlock()
-	if peer == nil || peer.IsClosed() {
-		return fmt.Errorf("%w: %s", ErrPluginOffline, slug)
-	}
 	payload, err := json.Marshal(ApprovalDecidedParams{Notification: note})
 	if err != nil {
 		return fmt.Errorf("wire: marshal approval.decided: %w", err)
 	}
-	if _, _, err := peer.Call(ctx, MethodApprovalDecided, payload); err != nil {
-		return err
+
+	if peer != nil && !peer.IsClosed() {
+		if _, _, err := peer.Call(ctx, MethodApprovalDecided, payload); err != nil {
+			return err
+		}
+	} else if cb != nil {
+		if _, _, handled, fwdErr := cb.ForwardRPC(ctx, slug, MethodApprovalDecided, payload); !handled {
+			return fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+		} else if fwdErr != nil {
+			return fwdErr
+		}
+	} else {
+		return fmt.Errorf("%w: %s", ErrPluginOffline, slug)
 	}
 	h.removePendingApproval(slug, note.ApprovalID)
+	h.mu.Lock()
+	delete(h.approvalOwners, note.ApprovalID)
+	delete(h.approvalOrgs, note.ApprovalID)
+	h.mu.Unlock()
+	if store != nil {
+		_ = store.DeleteApprovalOwner(ctx, note.ApprovalID)
+	}
 	return nil
 }
 

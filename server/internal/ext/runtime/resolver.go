@@ -144,15 +144,37 @@ func (rr *ResolverRegistry) Resolve(
 	// Fast path: most canonical URIs already carry lowercase provider names (0 allocs).
 	candidates := snap.byProvider[providerKey]
 	if len(candidates) == 0 && providerKey != "" {
-		lower := strings.ToLower(providerKey)
+		lower := strings.ToLower(strings.TrimSpace(providerKey))
 		if lower != providerKey {
 			candidates = snap.byProvider[lower]
+		}
+		if len(candidates) == 0 {
+			if strings.HasPrefix(lower, "ext:") {
+				bare := strings.TrimPrefix(lower, "ext:")
+				for _, c := range snap.byProvider[bare] {
+					if c.pluginSlug != "" {
+						candidates = append(candidates, c)
+					}
+				}
+			} else {
+				candidates = snap.byProvider["ext:"+lower]
+			}
 		}
 	}
 
 	for _, cand := range candidates {
 		if !cand.resolver.CanResolve(uri) {
-			continue
+			// Also allow matching when the URI omits or includes the `ext:` prefix alias.
+			altURI := uri
+			lower := strings.ToLower(strings.TrimSpace(uri.Provider))
+			if strings.HasPrefix(lower, "ext:") {
+				altURI.Provider = strings.TrimPrefix(lower, "ext:")
+			} else if lower != "" {
+				altURI.Provider = "ext:" + lower
+			}
+			if altURI.Provider == uri.Provider || !cand.resolver.CanResolve(altURI) {
+				continue
+			}
 		}
 		res, err := cand.resolver.ResolveResource(ctx, principal, uri)
 		if err != nil {
@@ -192,10 +214,22 @@ func (rr *ResolverRegistry) HasProvider(provider string) bool {
 		return true
 	}
 	norm := strings.ToLower(strings.TrimSpace(provider))
-	if norm == provider {
+	if norm == "" {
 		return false
 	}
-	return len(snap.byProvider[norm]) > 0
+	if len(snap.byProvider[norm]) > 0 {
+		return true
+	}
+	if strings.HasPrefix(norm, "ext:") {
+		bare := strings.TrimPrefix(norm, "ext:")
+		for _, c := range snap.byProvider[bare] {
+			if c.pluginSlug != "" {
+				return true
+			}
+		}
+		return false
+	}
+	return len(snap.byProvider["ext:"+norm]) > 0
 }
 
 // Providers returns the sorted list of explicitly registered fdb:// provider keys (lock-free).

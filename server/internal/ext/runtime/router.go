@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var (
@@ -26,27 +28,37 @@ type routeEntry struct {
 	handler    http.Handler
 }
 
+type reconnectingEntry struct {
+	pluginSlug string
+	prefix     string
+	until      time.Time
+}
+
 type routeTable struct {
 	// Sorted by descending len(prefix), then lexicographically, for longest-prefix match.
-	entries []routeEntry
+	entries      []routeEntry
+	reconnecting []reconnectingEntry
 }
 
 // DynamicRouter is an immutable-snapshot HTTP prefix router backed by atomic.Pointer.
 // Read requests execute completely lock-free; unmounting a route swaps in a new snapshot
-// so subsequent requests immediately receive HTTP 404 (zero zombie routes).
+// so subsequent requests immediately receive HTTP 404 (or HTTP 503 Retry-After during a
+// bounded sidecar reconnect window for known plugins).
 type DynamicRouter struct {
-	mu      sync.Mutex
-	nextID  uint64
-	byID    map[uint64]routeEntry
-	table   atomic.Pointer[routeTable]
-	notFunc http.Handler
+	mu           sync.Mutex
+	nextID       uint64
+	byID         map[uint64]routeEntry
+	reconnecting map[string]reconnectingEntry
+	table        atomic.Pointer[routeTable]
+	notFunc      http.Handler
 }
 
 // NewDynamicRouter creates an empty DynamicRouter.
 func NewDynamicRouter() *DynamicRouter {
 	r := &DynamicRouter{
-		byID:    make(map[uint64]routeEntry),
-		notFunc: http.NotFoundHandler(),
+		byID:         make(map[uint64]routeEntry),
+		reconnecting: make(map[string]reconnectingEntry),
+		notFunc:      http.NotFoundHandler(),
 	}
 	r.table.Store(&routeTable{})
 	return r
@@ -85,8 +97,49 @@ func (r *DynamicRouter) Mount(pluginSlug, prefix string, h http.Handler) (uint64
 		prefix:     norm,
 		handler:    h,
 	}
+	delete(r.reconnecting, norm)
 	r.rebuildLocked()
 	return id, nil
+}
+
+// MarkReconnecting registers a bounded reconnect grace window on prefix so transient sidecar
+// disconnects return `503 Service Unavailable` + `Retry-After: 2` instead of a misleading `404`.
+func (r *DynamicRouter) MarkReconnecting(pluginSlug, prefix string, window time.Duration) {
+	if r == nil || window <= 0 {
+		return
+	}
+	norm, err := normalizePrefix(prefix)
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	r.reconnecting[norm] = reconnectingEntry{
+		pluginSlug: strings.TrimSpace(pluginSlug),
+		prefix:     norm,
+		until:      time.Now().UTC().Add(window),
+	}
+	r.rebuildLocked()
+	r.mu.Unlock()
+}
+
+// ClearReconnecting removes any reconnect grace window for prefix (or all prefixes owned by pluginSlug).
+func (r *DynamicRouter) ClearReconnecting(pluginSlug string) {
+	if r == nil {
+		return
+	}
+	slug := strings.TrimSpace(pluginSlug)
+	r.mu.Lock()
+	changed := false
+	for k, v := range r.reconnecting {
+		if slug == "" || v.pluginSlug == slug || k == "/api/v1/ext/routes/"+slug || k == "/apps/"+slug {
+			delete(r.reconnecting, k)
+			changed = true
+		}
+	}
+	if changed {
+		r.rebuildLocked()
+	}
+	r.mu.Unlock()
 }
 
 // Unmount removes a previously mounted route. It is safe and idempotent.
@@ -104,22 +157,34 @@ func (r *DynamicRouter) Unmount(id uint64) {
 	r.rebuildLocked()
 }
 
-// MountedPrefixes returns a sorted list of active mounted route prefixes.
+// MountedPrefixes returns a sorted list of active mounted route prefixes (including prefixes
+// currently in a bounded sidecar reconnect grace window so /apps/<slug> middleware responds 503).
 func (r *DynamicRouter) MountedPrefixes() []string {
 	tbl := r.table.Load()
-	if tbl == nil || len(tbl.entries) == 0 {
+	if tbl == nil || (len(tbl.entries) == 0 && len(tbl.reconnecting) == 0) {
 		return nil
 	}
-	out := make([]string, len(tbl.entries))
-	for i, e := range tbl.entries {
-		out[i] = e.prefix
+	seen := make(map[string]struct{}, len(tbl.entries)+len(tbl.reconnecting))
+	out := make([]string, 0, len(tbl.entries)+len(tbl.reconnecting))
+	for _, e := range tbl.entries {
+		seen[e.prefix] = struct{}{}
+		out = append(out, e.prefix)
+	}
+	now := time.Now().UTC()
+	for _, rc := range tbl.reconnecting {
+		if now.Before(rc.until) {
+			if _, ok := seen[rc.prefix]; !ok {
+				seen[rc.prefix] = struct{}{}
+				out = append(out, rc.prefix)
+			}
+		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// ServeHTTP dispatches to the longest matching mounted prefix lock-free,
-// or responds with 404 Not Found if no active prefix matches.
+// ServeHTTP dispatches to the longest matching mounted prefix lock-free, responds with
+// 503 Retry-After if a known plugin is within its reconnect grace window, or 404 Not Found.
 func (r *DynamicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	tbl := r.table.Load()
 	if tbl != nil {
@@ -128,6 +193,24 @@ func (r *DynamicRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			if matchPathPrefix(path, tbl.entries[i].prefix) {
 				tbl.entries[i].handler.ServeHTTP(w, req)
 				return
+			}
+		}
+		if len(tbl.reconnecting) > 0 {
+			now := time.Now().UTC()
+			for i := range tbl.reconnecting {
+				rc := tbl.reconnecting[i]
+				if now.Before(rc.until) && matchPathPrefix(path, rc.prefix) {
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After", "2")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"code":        "PLUGIN_RECONNECTING",
+						"error":       "plugin sidecar is temporarily reconnecting; please retry shortly",
+						"plugin_slug": rc.pluginSlug,
+					})
+					return
+				}
 			}
 		}
 	}
@@ -145,7 +228,22 @@ func (r *DynamicRouter) rebuildLocked() {
 		}
 		return entries[i].prefix < entries[j].prefix
 	})
-	r.table.Store(&routeTable{entries: entries})
+	now := time.Now().UTC()
+	reconn := make([]reconnectingEntry, 0, len(r.reconnecting))
+	for k, rc := range r.reconnecting {
+		if !now.Before(rc.until) {
+			delete(r.reconnecting, k)
+			continue
+		}
+		reconn = append(reconn, rc)
+	}
+	sort.Slice(reconn, func(i, j int) bool {
+		if len(reconn[i].prefix) != len(reconn[j].prefix) {
+			return len(reconn[i].prefix) > len(reconn[j].prefix)
+		}
+		return reconn[i].prefix < reconn[j].prefix
+	})
+	r.table.Store(&routeTable{entries: entries, reconnecting: reconn})
 }
 
 func normalizePrefix(prefix string) (string, error) {
