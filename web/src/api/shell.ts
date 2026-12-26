@@ -256,4 +256,54 @@ export const shellApi = {
       body: JSON.stringify(input),
     });
   },
+
+  async listAgentRuns(
+    params?: { space_slug?: string; limit?: number },
+    options?: ApiRequestOptions,
+  ): Promise<HeadlessAgentRunItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.space_slug?.trim()) qs.set("space_slug", params.space_slug.trim());
+    if (typeof params?.limit === "number" && params.limit > 0) {
+      qs.set("limit", String(Math.trunc(params.limit)));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const data = await requestOptionalJSON<
+      | { items?: HeadlessAgentRunItem[] | null; runs?: HeadlessAgentRunItem[] | null }
+      | HeadlessAgentRunItem[]
+    >(`/api/v1/agent/runs${suffix}`, { ...options, etag: false });
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.items)) return data.items;
+    if (Array.isArray(data.runs)) return data.runs;
+    return [];
+  },
+
+  createAgentRun(
+    input: { space_slug?: string; prompt: string; async?: boolean },
+    options?: ApiRequestOptions,
+  ): Promise<HeadlessAgentRunItem> {
+    return requestJSON<HeadlessAgentRunItem>("/api/v1/agent/runs", {
+      method: "POST",
+      body: JSON.stringify(input),
+      ...signalInit(options),
+    });
+  },
+
+  cancelAgentRun(runId: string, options?: ApiRequestOptions): Promise<void> {
+    return requestJSON<void>(`/api/v1/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+      ...signalInit(options),
+    });
+  },
 };
+
+export interface HeadlessAgentRunItem {
+  id: string;
+  space_slug?: string;
+  prompt?: string;
+  summary?: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}

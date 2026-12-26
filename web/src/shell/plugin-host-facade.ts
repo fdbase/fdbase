@@ -21,7 +21,7 @@ import { STANDARD_UI_SLOTS, shellPluginRegistry } from "./plugin-registry.ts";
  * Fixed Host Shell SDK SemVer contract shared with official Tier 1.5 Trusted ESM plugins
  * via the nonce-protected `<script type="importmap">` bridge.
  */
-export const HOST_SDK_VERSION = "1.0.0" as const;
+export const HOST_SDK_VERSION = "1.1.0" as const;
 
 /**
  * Frozen inventory of guaranteed exported symbol paths on the Host SDK Facade.
@@ -49,6 +49,9 @@ export const HOST_SDK_EXPORT_SYMBOLS = Object.freeze([
   "api.request",
   "api.get",
   "api.post",
+  "api.requestJson",
+  "context.getSnapshot",
+  "context.subscribe",
   "events.subscribe",
   "events.emit",
   "approvals.listPending",
@@ -82,6 +85,13 @@ export interface HostSDKToneTokensSurface {
   readonly resolveThemeMode: () => "light" | "dark";
 }
 
+export interface HostSDKApiRequestOptions {
+  readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly body?: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
 export interface HostSDKApiSurface {
   readonly request: <T = unknown>(
     pluginSlug: string,
@@ -90,6 +100,21 @@ export interface HostSDKApiSurface {
   ) => Promise<T>;
   readonly get: <T = unknown>(pluginSlug: string, path: string) => Promise<T>;
   readonly post: <T = unknown>(pluginSlug: string, path: string, body?: unknown) => Promise<T>;
+  readonly requestJson: <T = unknown>(
+    sameOriginApiPath: string,
+    options?: HostSDKApiRequestOptions,
+  ) => Promise<T>;
+}
+
+export interface HostSDKContextSnapshot {
+  readonly locale: string;
+  readonly spaceSlug: string;
+  readonly themeMode: "light" | "dark";
+}
+
+export interface HostSDKContextSurface {
+  readonly getSnapshot: () => HostSDKContextSnapshot;
+  readonly subscribe: (listener: () => void) => () => void;
 }
 
 export interface HostSDKEventsSurface {
@@ -112,6 +137,7 @@ export interface HostSDKFacade {
   readonly shell: HostSDKShellSurface;
   readonly toneTokens: HostSDKToneTokensSurface;
   readonly api: HostSDKApiSurface;
+  readonly context: HostSDKContextSurface;
   readonly events: HostSDKEventsSurface;
   readonly approvals: HostSDKApprovalsSurface;
 }
@@ -146,6 +172,9 @@ function resolveToneThemeMode(): "light" | "dark" {
 }
 
 const SAFE_PLUGIN_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$/;
+const SAFE_HOST_SDK_API_HEADER_RE =
+  /^(?:accept|accept-language|content-type|idempotency-key|if-match|if-none-match)$/i;
+const ENCODED_PATH_FORBIDDEN_RE = /%(?:2e|2f|5c|00|0a|0d)/i;
 
 function resolveScopedHostApiPath(pluginSlug: string, rawPath: string): string {
   const slug = pluginSlug.trim();
@@ -199,10 +228,113 @@ async function hostApiRequest<T = unknown>(
   return (await res.text()) as T;
 }
 
+function validateHostSDKApiPath(rawPath: string): string {
+  if (typeof rawPath !== "string") {
+    throw new Error("[FDBase Shell SDK] API path must be a string.");
+  }
+  const trimmed = rawPath.trim();
+  if (
+    !trimmed.startsWith("/api/v1/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    ENCODED_PATH_FORBIDDEN_RE.test(trimmed)
+  ) {
+    throw new Error("[FDBase Shell SDK] Only same-origin /api/v1/... paths are permitted.");
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      throw new Error("[FDBase Shell SDK] API path contains invalid control characters.");
+    }
+  }
+  return trimmed;
+}
+
+async function hostSdkRequestJson<T = unknown>(
+  sameOriginApiPath: string,
+  options: HostSDKApiRequestOptions = {},
+): Promise<T> {
+  const safePath = validateHostSDKApiPath(sameOriginApiPath);
+  const method = options.method ?? "GET";
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (options.headers) {
+    for (const [k, v] of Object.entries(options.headers)) {
+      if (
+        SAFE_HOST_SDK_API_HEADER_RE.test(k.trim()) &&
+        typeof v === "string" &&
+        !/[\r\n\0]/.test(v)
+      ) {
+        headers[k.trim()] = v;
+      }
+    }
+  }
+  let body: string | undefined;
+  if (options.body !== undefined && options.body !== null && method !== "GET") {
+    body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+    if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["Content-Type"] = "application/json";
+    }
+  }
+  const res = await globalThis.fetch(safePath, {
+    method,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+    credentials: "same-origin",
+    redirect: "manual",
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    throw new Error("[FDBase Shell SDK] Redirect responses are forbidden.");
+  }
+  if (!res.ok) {
+    throw new Error(`[FDBase Shell SDK] HTTP ${res.status}`);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return (await res.json()) as T;
+}
+
+let currentContextSnapshot: HostSDKContextSnapshot = Object.freeze({
+  locale: "en",
+  spaceSlug: "",
+  themeMode: "light",
+});
+const contextListeners = new Set<() => void>();
+
+export function updateHostSDKContextSnapshot(
+  partial: Partial<HostSDKContextSnapshot>,
+): HostSDKContextSnapshot {
+  const nextLocale = (partial.locale ?? currentContextSnapshot.locale).trim() || "en";
+  const nextSpace = (partial.spaceSlug ?? currentContextSnapshot.spaceSlug).trim();
+  const nextTheme = partial.themeMode ?? resolveToneThemeMode();
+  if (
+    nextLocale === currentContextSnapshot.locale &&
+    nextSpace === currentContextSnapshot.spaceSlug &&
+    nextTheme === currentContextSnapshot.themeMode
+  ) {
+    return currentContextSnapshot;
+  }
+  currentContextSnapshot = Object.freeze({
+    locale: nextLocale,
+    spaceSlug: nextSpace,
+    themeMode: nextTheme,
+  });
+  for (const listener of contextListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  return currentContextSnapshot;
+}
+
 const hostEventListeners = new Map<string, Set<(detail: unknown) => void>>();
 
 function subscribeHostEvent(topic: string, listener: (detail: unknown) => void): () => void {
-  const key = topic.trim();
+  const key = typeof topic === "string" ? topic.trim() : "";
   if (!key || typeof listener !== "function") {
     return () => undefined;
   }
@@ -221,7 +353,7 @@ function subscribeHostEvent(topic: string, listener: (detail: unknown) => void):
 }
 
 function emitHostEvent(topic: string, detail?: unknown): void {
-  const key = topic.trim();
+  const key = typeof topic === "string" ? topic.trim() : "";
   if (!key) return;
   const bucket = hostEventListeners.get(key);
   if (!bucket || bucket.size === 0) return;
@@ -271,7 +403,6 @@ async function decideHostApproval(
   }
   return res.json();
 }
-
 const HOST_SDK_FACADE_SINGLETON: HostSDKFacade = Object.freeze({
   sdkVersion: HOST_SDK_VERSION,
   react: Object.freeze({
@@ -306,6 +437,16 @@ const HOST_SDK_FACADE_SINGLETON: HostSDKFacade = Object.freeze({
         headers: { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
+    requestJson: hostSdkRequestJson,
+  }),
+  context: Object.freeze({
+    getSnapshot: () => currentContextSnapshot,
+    subscribe: (listener: () => void) => {
+      contextListeners.add(listener);
+      return () => {
+        contextListeners.delete(listener);
+      };
+    },
   }),
   events: Object.freeze({
     subscribe: subscribeHostEvent,

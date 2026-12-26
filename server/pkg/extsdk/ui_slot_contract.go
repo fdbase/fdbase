@@ -17,8 +17,9 @@ const (
 	RenderTierL2Iframe   = "l2_iframe"
 	RenderTierL3Iframe   = "l3_iframe"
 
-	MobileFallbackSummaryCard   = "summary_card"
+	MobileFallbackToneIR        = "tone_ir"
 	MobileFallbackToneIRCompact = "tone_ir_compact"
+	MobileFallbackSummaryCard   = "summary_card"
 	MobileFallbackLink          = "link"
 	MobileFallbackHidden        = "hidden"
 	// MobileFallbackHide is the legacy alias for MobileFallbackHidden preserved for backward compatibility
@@ -42,13 +43,14 @@ type SlotFileMatch struct {
 
 // SlotMobileFallback describes graceful native fallback presentation on mobile clients.
 type SlotMobileFallback struct {
-	Mode          string `json:"mode,omitempty" yaml:"mode,omitempty"`
-	TitleZH       string `json:"title_zh,omitempty" yaml:"title_zh,omitempty"`
-	TitleEN       string `json:"title_en,omitempty" yaml:"title_en,omitempty"`
-	HintZH        string `json:"hint_zh,omitempty" yaml:"hint_zh,omitempty"`
-	HintEN        string `json:"hint_en,omitempty" yaml:"hint_en,omitempty"`
-	ActionLabelZH string `json:"action_label_zh,omitempty" yaml:"action_label_zh,omitempty"`
-	ActionLabelEN string `json:"action_label_en,omitempty" yaml:"action_label_en,omitempty"`
+	Mode           string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	ToneIREndpoint string `json:"tone_ir_endpoint,omitempty" yaml:"tone_ir_endpoint,omitempty"`
+	TitleZH        string `json:"title_zh,omitempty" yaml:"title_zh,omitempty"`
+	TitleEN        string `json:"title_en,omitempty" yaml:"title_en,omitempty"`
+	HintZH         string `json:"hint_zh,omitempty" yaml:"hint_zh,omitempty"`
+	HintEN         string `json:"hint_en,omitempty" yaml:"hint_en,omitempty"`
+	ActionLabelZH  string `json:"action_label_zh,omitempty" yaml:"action_label_zh,omitempty"`
+	ActionLabelEN  string `json:"action_label_en,omitempty" yaml:"action_label_en,omitempty"`
 }
 
 // ValidateUISlotSessionEndpoint validates a same-origin relative session_endpoint path declared
@@ -138,12 +140,30 @@ func ValidateToneIREndpoint(raw, pluginSlug string) (string, bool) {
 	return s, true
 }
 
-// ValidateMobileFallbackMode checks whether mode is on the L2 mobile_fallback allowlist:
-// `summary_card`, `tone_ir_compact`, `link`, `hidden` (plus legacy alias `hide`).
+// StandardMobileFallbackModes returns the canonical allowlist of mobile_fallback modes shared across
+// Host, extsdk, Web, iOS, and Android.
+func StandardMobileFallbackModes() []string {
+	return []string{
+		MobileFallbackToneIR,
+		MobileFallbackToneIRCompact,
+		MobileFallbackSummaryCard,
+		MobileFallbackLink,
+		MobileFallbackHidden,
+		MobileFallbackHide,
+	}
+}
+
+// ValidateMobileFallbackMode checks whether mode is on the unified L2 mobile_fallback allowlist:
+// `tone_ir`, `tone_ir_compact`, `summary_card`, `link`, `hidden` (plus legacy alias `hide`).
 func ValidateMobileFallbackMode(raw string) (string, bool) {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	switch m {
-	case MobileFallbackSummaryCard, MobileFallbackToneIRCompact, MobileFallbackLink, MobileFallbackHidden, MobileFallbackHide:
+	case MobileFallbackToneIR,
+		MobileFallbackToneIRCompact,
+		MobileFallbackSummaryCard,
+		MobileFallbackLink,
+		MobileFallbackHidden,
+		MobileFallbackHide:
 		return m, true
 	default:
 		return "", false
@@ -151,8 +171,9 @@ func ValidateMobileFallbackMode(raw string) (string, bool) {
 }
 
 // ValidateMobileFallback validates a slot's `mobile_fallback` property in either shorthand string
-// form (`"summary_card"` | `"link"` | `"hidden"` | `"hide"`) or structured SlotMobileFallback
-// object form (`{"mode":"summary_card","title_zh":...}`). Returns a safe normalized copy.
+// form (`"tone_ir"` | `"tone_ir_compact"` | `"summary_card"` | `"link"` | `"hidden"` | `"hide"`)
+// or structured SlotMobileFallback object form (`{"mode":"summary_card","title_zh":...}`).
+// Returns a safe normalized copy.
 func ValidateMobileFallback(raw any) (any, bool) {
 	switch v := raw.(type) {
 	case string:
@@ -175,7 +196,7 @@ func ValidateMobileFallback(raw any) (any, bool) {
 			switch k {
 			case "mode":
 				cp[k] = normMode
-			case "title_zh", "title_en", "hint_zh", "hint_en", "action_label_zh", "action_label_en":
+			case "tone_ir_endpoint", "title_zh", "title_en", "hint_zh", "hint_en", "action_label_zh", "action_label_en":
 				if val != nil {
 					if _, isStr := val.(string); !isStr {
 						return nil, false
@@ -228,20 +249,40 @@ func ValidateSlotMobileProps(pluginSlug string, props map[string]any) error {
 		}
 	}
 	if rawMF, exists := props["mobile_fallback"]; exists && rawMF != nil {
-		if _, valid := ValidateMobileFallback(rawMF); !valid {
-			return errors.New("ui slot props.mobile_fallback must be summary_card, link, hidden (or object with allowlisted mode)")
+		normMF, valid := ValidateMobileFallback(rawMF)
+		if !valid {
+			return errors.New("ui slot props.mobile_fallback must be tone_ir, tone_ir_compact, summary_card, link, hidden, hide (or object with allowlisted mode)")
+		}
+		switch mf := normMF.(type) {
+		case map[string]any:
+			if rawEP, hasEP := mf["tone_ir_endpoint"]; hasEP && rawEP != nil {
+				ep, _ := rawEP.(string)
+				if strings.TrimSpace(ep) != "" {
+					if _, epOK := ValidateToneIREndpoint(ep, pluginSlug); !epOK {
+						return fmt.Errorf("ui slot props.mobile_fallback.tone_ir_endpoint %q must be a safe relative path under /api/v1/ext/routes/%s/", ep, pluginSlug)
+					}
+				}
+			}
+		case SlotMobileFallback:
+			if strings.TrimSpace(mf.ToneIREndpoint) != "" {
+				if _, epOK := ValidateToneIREndpoint(mf.ToneIREndpoint, pluginSlug); !epOK {
+					return fmt.Errorf("ui slot props.mobile_fallback.tone_ir_endpoint %q must be a safe relative path under /api/v1/ext/routes/%s/", mf.ToneIREndpoint, pluginSlug)
+				}
+			}
 		}
 	}
 	return nil
 }
 
 // DeriveSlotRenderTier normalizes and derives the canonical `render_tier` from explicit tier,
-// `props.render_mode`, top-level `UISlotContribution.RenderMode`, and validated `entry_url`.
+// `props.render_mode`, `UISlotContribution.RenderMode` (or inherited `ManifestV2.UI.RenderMode`),
+// and validated `entry_url`.
 func DeriveSlotRenderTier(explicitTier, propsRenderMode string, slotRenderMode UIRenderMode, entryURL string) string {
 	if t := strings.TrimSpace(explicitTier); t != "" {
 		return t
 	}
-	if strings.EqualFold(strings.TrimSpace(propsRenderMode), PreviewRenderModeIframe) || slotRenderMode == RenderModeSandboxedIframe {
+	if strings.EqualFold(strings.TrimSpace(propsRenderMode), PreviewRenderModeIframe) ||
+		slotRenderMode == RenderModeSandboxedIframe {
 		return RenderTierL2Iframe
 	}
 	if strings.HasPrefix(strings.TrimSpace(entryURL), "/apps/") {
@@ -252,6 +293,9 @@ func DeriveSlotRenderTier(explicitTier, propsRenderMode string, slotRenderMode U
 	}
 	if slotRenderMode == RenderModeToneIR {
 		return RenderTierL1Block
+	}
+	if slotRenderMode == RenderModeBuiltin {
+		return RenderTierL1Native
 	}
 	return ""
 }

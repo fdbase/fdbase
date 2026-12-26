@@ -437,8 +437,23 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 				// Bidirectional render_tier <-> render_mode derivation:
 				// - iframe render_mode or /apps/... entry without explicit render_tier -> l2_iframe
 				// - tone_ir payload or tone_ir_endpoint without explicit render_tier -> l1_block
+				// - fallback to registered ManifestV2.UI.RenderMode (or TrustedESM record) when slot omits RenderMode
 				// - l2_iframe / l3_iframe without props.render_mode -> render_mode="iframe"
-				renderTier := extsdk.DeriveSlotRenderTier(explicitTier, propsRenderMode, c.RenderMode, entryURL)
+				effectiveSlotRenderMode := c.RenderMode
+				if effectiveSlotRenderMode == "" && opts.ExtRegistry != nil && c.PluginSlug != "" {
+					if snap, _, found := opts.ExtRegistry.Get(c.PluginSlug); found && snap.Manifest != nil {
+						effectiveSlotRenderMode = snap.Manifest.EffectiveUIRenderMode()
+					}
+				}
+				if effectiveSlotRenderMode == "" && c.PluginSlug != "" {
+					for i := range opts.TrustedESM {
+						if opts.TrustedESM[i].PluginID == c.PluginSlug {
+							effectiveSlotRenderMode = extsdk.RenderModeTrustedESM
+							break
+						}
+					}
+				}
+				renderTier := extsdk.DeriveSlotRenderTier(explicitTier, propsRenderMode, effectiveSlotRenderMode, entryURL)
 				if renderTier == "" && (hasToneIRPayload(meta) || toneIREndpoint != "") {
 					renderTier = extsdk.RenderTierL1Block
 				}

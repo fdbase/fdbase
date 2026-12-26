@@ -43,6 +43,18 @@ function extractEventSeq(rawEvt: unknown, rawData: string): number {
   return 0;
 }
 
+function appendAfterSeqParam(baseUrl: string, seq: number): string {
+  if (seq <= 0 || !baseUrl) return baseUrl;
+  const hashIdx = baseUrl.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? baseUrl.slice(0, hashIdx) : baseUrl;
+  const hashSuffix = hashIdx >= 0 ? baseUrl.slice(hashIdx) : "";
+  const qIdx = withoutHash.indexOf("?");
+  const pathPart = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const params = new URLSearchParams(qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "");
+  params.set("after_seq", String(Math.trunc(seq)));
+  return `${pathPart}?${params.toString()}${hashSuffix}`;
+}
+
 const authRevokedListeners = new Set<() => void>();
 let globalChannel: BroadcastChannel | null = null;
 
@@ -185,7 +197,11 @@ export function openLeaderEventStream(options: LeaderStreamOptions): () => void 
     if (closed) return;
     clearReconnectTimer();
     es?.close();
-    const resolvedUrl = getUrl ? getUrl(lastSeenSeq) : url;
+    const resolvedUrl = getUrl
+      ? getUrl(lastSeenSeq)
+      : lastSeenSeq > 0
+        ? appendAfterSeqParam(url, lastSeenSeq)
+        : url;
     const source = new EventSource(resolvedUrl, { withCredentials: true });
     es = source;
 

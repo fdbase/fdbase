@@ -50,6 +50,28 @@ type HubOptions struct {
 	ApprovalDecidedEnqueuer func(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error
 }
 
+// PeerMethodHandler handles a specific plugin -> host RPC method while receiving the authenticated *Peer.
+type PeerMethodHandler func(ctx context.Context, peer *Peer, params json.RawMessage, attachments []AttachmentRef) (json.RawMessage, []AttachmentRef, error)
+
+// ApprovalOwnershipRecord persists the originating plugin slug and tenant org for a wire-created approval.
+type ApprovalOwnershipRecord struct {
+	ApprovalID string
+	PluginSlug string
+	OrgID      string
+	Kind       string
+}
+
+// ApprovalOwnerStore persists wire approval ownership across control-plane restarts and HA replicas.
+type ApprovalOwnerStore interface {
+	SaveApprovalOwner(ctx context.Context, rec ApprovalOwnershipRecord) error
+	LookupApprovalOwner(ctx context.Context, approvalID string) (ApprovalOwnershipRecord, bool, error)
+	DeleteApprovalOwner(ctx context.Context, approvalID string) error
+	DeleteApprovalOwnersByPlugin(ctx context.Context, pluginSlug string) error
+}
+
+// DefaultReconnectGraceWindow is the default HTTP 503 Retry-After window for known managed/bootstrapped sidecars.
+const DefaultReconnectGraceWindow = 30 * time.Second
+
 // Hub is the single unified out-of-process plugin hub supporting both Reverse WS
 // and Unix Domain Socket (UDS) transports under Framed JSON-RPC 2.0 wire v2.
 type Hub struct {
@@ -58,15 +80,19 @@ type Hub struct {
 	onHealth     func(slug string, peer *Peer, status extsdk.HealthStatus)
 	onDisconnect func(slug string, peer *Peer)
 
-	regMu           sync.Mutex
-	mu              sync.RWMutex
-	peers           map[string]*Peer // pluginSlug -> active Peer
-	allPeers        map[*Peer]struct{}
-	peerMeta        map[*Peer]*RegisterParams
-	lastHealth      map[string]extsdk.HealthStatus
+	regMu                   sync.Mutex
+	mu                      sync.RWMutex
+	peers                   map[string]*Peer // pluginSlug -> active Peer
+	allPeers                map[*Peer]struct{}
+	peerMeta                map[*Peer]*RegisterParams
+	lastHealth              map[string]extsdk.HealthStatus
+	knownPlugins            map[string]time.Duration // slug -> reconnect 503 grace window
+	peerMethodHandlers      map[string]PeerMethodHandler
 	approvalOwners          map[string]string // approvalID -> originating pluginSlug
 	approvalOrgs            map[string]string // approvalID -> originating orgID (optional)
 	pendingApprovals        map[string][]extsdk.ApprovalDecidedNotification
+	approvalStore           ApprovalOwnerStore
+	clusterBridge           *ClusterBridge
 	eventPublisher          func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
 	approvalCreator         func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 	approvalOwnerResolver   func(ctx context.Context, approvalID string) (string, string, bool)
@@ -75,20 +101,25 @@ type Hub struct {
 	hostRPC                 *HostRPCGateway
 	activator               *DemandActivator
 	closed                  bool
+
+	publishRateMu sync.Mutex
+	publishTimes  map[string][]time.Time
 }
 
 // NewHub creates a unified wire v2 Hub.
 func NewHub(opts HubOptions) *Hub {
 	return &Hub{
-		handler:         opts.Handler,
-		onConnect:       opts.OnConnect,
-		onHealth:        opts.OnHealth,
-		onDisconnect:    opts.OnDisconnect,
-		hostRPC:         opts.HostRPC,
-		peers:           make(map[string]*Peer),
-		allPeers:        make(map[*Peer]struct{}),
-		peerMeta:        make(map[*Peer]*RegisterParams),
-		lastHealth:      make(map[string]extsdk.HealthStatus),
+		handler:                 opts.Handler,
+		onConnect:               opts.OnConnect,
+		onHealth:                opts.OnHealth,
+		onDisconnect:            opts.OnDisconnect,
+		hostRPC:                 opts.HostRPC,
+		peers:                   make(map[string]*Peer),
+		allPeers:                make(map[*Peer]struct{}),
+		peerMeta:                make(map[*Peer]*RegisterParams),
+		lastHealth:              make(map[string]extsdk.HealthStatus),
+		knownPlugins:            make(map[string]time.Duration),
+		peerMethodHandlers:      make(map[string]PeerMethodHandler),
 		approvalOwners:          make(map[string]string),
 		approvalOrgs:            make(map[string]string),
 		pendingApprovals:        make(map[string][]extsdk.ApprovalDecidedNotification),
@@ -96,6 +127,80 @@ func NewHub(opts HubOptions) *Hub {
 		approvalCreator:         opts.ApprovalCreator,
 		approvalOwnerResolver:   opts.ApprovalOwnerResolver,
 		approvalDecidedEnqueuer: opts.ApprovalDecidedEnqueuer,
+		publishTimes:            make(map[string][]time.Time),
+	}
+}
+
+// SetMethodHandler registers (or clears when fn is nil) a peer-aware RPC method handler on Hub
+// (used to bridge `channel.inbound` / `channel.ping` / `channel.health` onto unified WireHub).
+func (h *Hub) SetMethodHandler(method string, fn PeerMethodHandler) {
+	if h == nil {
+		return
+	}
+	m := strings.TrimSpace(method)
+	if m == "" {
+		return
+	}
+	h.mu.Lock()
+	if fn == nil {
+		delete(h.peerMethodHandlers, m)
+	} else {
+		h.peerMethodHandlers[m] = fn
+	}
+	h.mu.Unlock()
+}
+
+// SetApprovalOwnerStore attaches persistent PG-backed approval ownership tracking.
+func (h *Hub) SetApprovalOwnerStore(store ApprovalOwnerStore) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.approvalStore = store
+	h.mu.Unlock()
+}
+
+// MarkKnownPlugin marks slug as an installed/provisioned sidecar so transient disconnects
+// return `503 Service Unavailable` (`Retry-After: 2`) instead of `404 Not Found`.
+func (h *Hub) MarkKnownPlugin(slug string, graceWindow time.Duration) {
+	if h == nil {
+		return
+	}
+	s := strings.TrimSpace(slug)
+	if s == "" {
+		return
+	}
+	if graceWindow <= 0 {
+		graceWindow = DefaultReconnectGraceWindow
+	}
+	h.mu.Lock()
+	h.knownPlugins[s] = graceWindow
+	h.mu.Unlock()
+}
+
+// UnmarkKnownPlugin removes slug from known sidecars (e.g. on explicit uninstall/stop) and
+// immediately clears any active reconnect 503 grace window so routes return 404.
+func (h *Hub) UnmarkKnownPlugin(slug string) {
+	if h == nil {
+		return
+	}
+	s := strings.TrimSpace(slug)
+	h.mu.Lock()
+	delete(h.knownPlugins, s)
+	for aid, owner := range h.approvalOwners {
+		if owner == s {
+			delete(h.approvalOwners, aid)
+			delete(h.approvalOrgs, aid)
+		}
+	}
+	binding := h.binding
+	store := h.approvalStore
+	h.mu.Unlock()
+	if binding != nil && binding.container != nil && binding.container.Router() != nil {
+		binding.container.Router().ClearReconnecting(s)
+	}
+	if store != nil && s != "" {
+		_ = store.DeleteApprovalOwnersByPlugin(context.Background(), s)
 	}
 }
 
@@ -167,6 +272,12 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 			if gw != nil {
 				return gw.HandlePeerRPC(ctx, h, peerRef, method, params, attachments)
 			}
+		}
+		h.mu.RLock()
+		pmh := h.peerMethodHandlers[method]
+		h.mu.RUnlock()
+		if pmh != nil {
+			return pmh(ctx, peerRef, params, attachments)
 		}
 		if userHandler != nil {
 			return userHandler(ctx, method, params, attachments)
@@ -339,6 +450,7 @@ func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.Raw
 	h.peers[slug] = peer
 	h.peerMeta[peer] = &paramsCopy
 	act := h.activator
+	cb := h.clusterBridge
 	DefaultMetrics.ActivePeers.Store(int64(len(h.peers)))
 	h.mu.Unlock()
 
@@ -350,6 +462,9 @@ func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.Raw
 		go func(old *Peer) { _ = old.Close() }(prev)
 	}
 
+	if cb != nil {
+		cb.onLocalPeerRegistered(ctx, slug, &paramsCopy, tools)
+	}
 	if h.onConnect != nil {
 		h.onConnect(slug, peer, &params)
 	}
@@ -423,8 +538,12 @@ func (h *Hub) handleHealthReport(peer *Peer, rawParams json.RawMessage) (json.Ra
 		return nil, nil, &RPCError{Code: CodeInvalidRequest, Message: "unregistered peer cannot report health"}
 	}
 	h.lastHealth[slug] = status
+	cb := h.clusterBridge
 	h.mu.Unlock()
 
+	if cb != nil {
+		cb.onLocalPeerHealth(slug, status)
+	}
 	if h.onHealth != nil {
 		h.onHealth(slug, peer, status)
 	}
@@ -455,22 +574,43 @@ func (h *Hub) LastReportedHealth(slug string) (extsdk.HealthStatus, bool) {
 func (h *Hub) detachPeer(peer *Peer) {
 	slug := peer.PluginSlug()
 	wasCurrent := false
+	var (
+		meta        *RegisterParams
+		graceWindow time.Duration
+		hubClosed   bool
+		cb          *ClusterBridge
+	)
 
 	h.mu.Lock()
+	hubClosed = h.closed
+	meta = h.peerMeta[peer]
 	delete(h.allPeers, peer)
 	delete(h.peerMeta, peer)
 	if slug != "" && h.peers[slug] == peer {
 		delete(h.peers, slug)
 		delete(h.lastHealth, slug)
 		wasCurrent = true
+		graceWindow = h.knownPlugins[slug]
 	}
 	binding := h.binding
+	cb = h.clusterBridge
 	h.mu.Unlock()
 
 	if binding != nil {
 		binding.unmountPeer(peer)
+		if wasCurrent && !hubClosed && graceWindow > 0 && binding.container != nil && binding.container.Router() != nil {
+			if hasCapTag(meta, MethodHTTPInvoke, MethodHTTPStreamOpen, "http.route", "http") {
+				binding.container.Router().MarkReconnecting(slug, "/api/v1/ext/routes/"+slug, graceWindow)
+			}
+			if hasStaticAssetsCapability(slug, meta) {
+				binding.container.Router().MarkReconnecting(slug, "/apps/"+slug, graceWindow)
+			}
+		}
 	}
 
+	if wasCurrent && cb != nil && !hubClosed {
+		cb.onLocalPeerDisconnected(slug)
+	}
 	if wasCurrent && h.onDisconnect != nil {
 		h.onDisconnect(slug, peer)
 	}
@@ -512,13 +652,22 @@ func (h *Hub) ConnectedSlugs() []string {
 	return out
 }
 
-// Call invokes an RPC method on the connected plugin identified by slug.
+// Call invokes an RPC method on the connected plugin identified by slug (or forwards via
+// WireClusterBridge when the sidecar is connected to a peer HA replica).
 func (h *Hub) Call(ctx context.Context, slug, method string, params json.RawMessage, attachments ...AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
 	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	if ok {
+		return p.Call(ctx, method, params, attachments...)
 	}
-	return p.Call(ctx, method, params, attachments...)
+	h.mu.RLock()
+	cb := h.clusterBridge
+	h.mu.RUnlock()
+	if cb != nil {
+		if res, att, handled, err := cb.ForwardRPC(ctx, slug, method, params, attachments...); handled {
+			return res, att, err
+		}
+	}
+	return nil, nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
 }
 
 // Notify sends a one-way notification to the connected plugin identified by slug.
@@ -559,9 +708,15 @@ func (h *Hub) Close() error {
 	h.lastHealth = make(map[string]extsdk.HealthStatus)
 	h.approvalOwners = make(map[string]string)
 	binding := h.binding
+	cb := h.clusterBridge
 	h.mu.Unlock()
 
 	var errs []error
+	if cb != nil {
+		if err := cb.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, p := range peers {
 		if err := p.Close(); err != nil {
 			errs = append(errs, err)

@@ -1716,4 +1716,44 @@ describe("Web Layer 1 ShellViewHost & ShellWorkspace SSR rendering and zero-bric
       reg.reset();
     }
   });
+
+  it("renders HeadlessAgentRunsPanel and exercises shellApi headless /api/v1/agent/runs endpoints", async () => {
+    const { HeadlessAgentRunsPanel } = (await vite.ssrLoadModule(
+      "/src/shell/HeadlessAgentRunsPanel.tsx",
+    )) as {
+      HeadlessAgentRunsPanel: React.ComponentType<{ spaceSlug?: string; locale?: string }>;
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(HeadlessAgentRunsPanel, { spaceSlug: "sales", locale: "zh-CN" }),
+    );
+    assert.match(html, /headless-agent-runs-panel/);
+    assert.match(html, /无头 Agent 运行面板/);
+
+    const calls: Array<{ url: string; method: string }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, method: init?.method ?? "GET" });
+      if (url.startsWith("/api/v1/agent/runs?") && (init?.method ?? "GET") === "GET") {
+        return new Response(
+          JSON.stringify({ items: [{ id: "run-1", prompt: "audit", status: "running" }] }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/v1/agent/runs" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ id: "run-2", prompt: "sync", status: "queued" }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const runs = await shellApi.listAgentRuns({ space_slug: "sales", limit: 10 });
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0]?.id, "run-1");
+    const created = await shellApi.createAgentRun({ space_slug: "sales", prompt: "sync", async: true });
+    assert.equal(created.id, "run-2");
+    await shellApi.cancelAgentRun("run-1");
+    assert.ok(calls.some((c) => c.url === "/api/v1/agent/runs/run-1/cancel" && c.method === "POST"));
+  });
 });

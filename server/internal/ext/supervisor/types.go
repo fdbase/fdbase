@@ -83,6 +83,7 @@ var (
 	ErrUntrustedKey               = errors.New("supervisor: package signing key is not in trusted key set")
 	ErrChecksumMismatch           = errors.New("supervisor: package file checksum verification failed")
 	ErrInvalidManifest            = errors.New("supervisor: invalid code plugin manifest")
+	ErrVersionDowngrade           = errors.New("supervisor: plugin version downgrade is forbidden without AllowDowngrade")
 	ErrPluginNotFound             = errors.New("supervisor: managed plugin not found")
 	ErrPluginAlreadyRunning       = errors.New("supervisor: managed plugin is already running")
 	ErrDualUIDViolation           = errors.New("supervisor: dual-UID isolation policy violated")
@@ -132,6 +133,19 @@ type WirePeerDrainer interface {
 	DrainAndDisconnectPeer(ctx context.Context, slug string, grace time.Duration)
 }
 
+// KnownWirePeerMarker is an optional extension implemented by *wire.Hub so supervised plugins
+// return HTTP 503 Retry-After during transient crash restarts and HTTP 404 immediately after Stop/Uninstall.
+type KnownWirePeerMarker interface {
+	MarkKnownPlugin(slug string, graceWindow time.Duration)
+	UnmarkKnownPlugin(slug string)
+}
+
+// WireApprovalOwnerCleaner is an optional extension implemented by *wire.Hub to purge persisted
+// approval ownership rows when a plugin is permanently uninstalled.
+type WireApprovalOwnerCleaner interface {
+	ClearPluginApprovalOwners(ctx context.Context, pluginSlug string) error
+}
+
 // Config configures a PluginProcessSupervisor instance.
 // Zero value is fail-closed (LocalExecEnabled=false).
 type Config struct {
@@ -174,6 +188,8 @@ type Config struct {
 	HostMasterKey string
 	// TrustedPublicKeys is the default Ed25519 trust root for .fdbpkg verification.
 	TrustedPublicKeys []ed25519.PublicKey
+	// RevokedKeyIDs lists revoked release or signing key IDs rejected fail-closed.
+	RevokedKeyIDs []string
 	// RequireSignature enforces Ed25519 signatures on all installed .fdbpkg archives.
 	RequireSignature bool
 	// TargetGOOS / TargetGOARCH override runtime.GOOS/GOARCH (primarily for deterministic tests).
@@ -203,8 +219,10 @@ type Config struct {
 // InstallOptions controls a single .fdbpkg streaming install call.
 type InstallOptions struct {
 	TrustedPublicKeys []ed25519.PublicKey
+	RevokedKeyIDs     []string
 	RequireSignature  bool
 	AutoStart         bool
+	AllowDowngrade    bool
 	ExtraEnv          map[string]string
 }
 
@@ -296,34 +314,18 @@ func ValidateAppSchemaOwnership(slug, schemaName string) (string, error) {
 	if normSlug == "" {
 		return "", fmt.Errorf("%w: plugin slug is required for app_schema ownership check", ErrInvalidManifest)
 	}
-	primary, err := overlay.AppSchemaNameForSlug(normSlug)
-	if err != nil {
-		return "", fmt.Errorf("%w: derive app_schema for slug %q: %v", ErrInvalidManifest, slug, err)
-	}
-	short := ""
-	if strings.HasPrefix(normSlug, "ext-") {
-		if trimmed := strings.TrimPrefix(normSlug, "ext-"); trimmed != "" {
-			if s, sErr := overlay.AppSchemaNameForSlug(trimmed); sErr == nil {
-				short = s
-			}
+	var spec *extsdk.StorageSpec
+	if strings.TrimSpace(schemaName) != "" {
+		spec = &extsdk.StorageSpec{
+			PGIsolation: extsdk.IsolationAppSchema,
+			SchemaName:  schemaName,
 		}
 	}
-
-	raw := strings.ToLower(strings.TrimSpace(schemaName))
-	if raw == "" {
-		return primary, nil
+	target, err := overlay.ResolveManifestSchemaName(normSlug, spec)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidManifest, err)
 	}
-	if err := overlay.ValidateAppSchemaName(raw); err != nil {
-		return "", fmt.Errorf("%w: invalid storage.schemaName %q: %v", ErrInvalidManifest, schemaName, err)
-	}
-	if raw == primary || (short != "" && raw == short) {
-		return raw, nil
-	}
-	allowed := primary
-	if short != "" && short != primary {
-		allowed = primary + " or " + short
-	}
-	return "", fmt.Errorf("%w: schema %q does not belong to plugin %q (allowed: %s)", ErrInvalidManifest, raw, normSlug, allowed)
+	return target, nil
 }
 
 // ResolveAppSchemaTarget determines whether manifest requests `app_schema` PostgreSQL isolation

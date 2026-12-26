@@ -1,7 +1,7 @@
 {
   "schema_version": "fdbase.contract-schema/v1",
   "core_version": "0.3.0",
-  "host_sdk_version": "1.0.0",
+  "host_sdk_version": "1.1.0",
   "table_field_types": {
     "canonical": [
       "text",
@@ -295,7 +295,9 @@
     "host.vault.get_secret",
     "host.vault.put_secret",
     "http.invoke",
-    "http.stream_chunk",
+    "http.stream.chunk",
+    "http.stream.close",
+    "http.stream.open",
     "ontology.get",
     "ontology.mutate",
     "ontology.query",

@@ -417,6 +417,53 @@ export function clearTrustedEsmModuleCache(): void {
 }
 
 /**
+ * Evicts all cached ESM module instances belonging to `pluginId` (e.g. on plugin uninstall or upgrade).
+ * Returns the number of evicted cache entries.
+ */
+export function evictTrustedEsmPlugin(
+  pluginId: string,
+  cache: Map<string, TrustedEsmPluginModule> = defaultModuleCache,
+): number {
+  const prefix = `${pluginId.trim()}@`;
+  if (prefix === "@") return 0;
+  let removed = 0;
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(prefix)) {
+      cache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Evicts any cached Trusted ESM module entries that are no longer active in the latest `ui-manifest`
+ * (either because the plugin was uninstalled or upgraded to a new `<sha256>` digest).
+ */
+export function pruneTrustedEsmCacheForManifest<
+  TModule extends TrustedEsmPluginModule = TrustedEsmPluginModule,
+>(
+  items: ReadonlyArray<UIManifestTrustedEsmDescriptor>,
+  cache: Map<string, TModule> = defaultModuleCache as Map<string, TModule>,
+): number {
+  const activeCacheKeys = new Set<string>();
+  for (const item of items) {
+    const parsed = validateTrustedEsmEntryUrl((item.entry_url ?? "").trim());
+    if (parsed) {
+      activeCacheKeys.add(`${parsed.pluginId}@${parsed.sha256}:${parsed.asset}`);
+    }
+  }
+  let removed = 0;
+  for (const key of [...cache.keys()]) {
+    if (!activeCacheKeys.has(key)) {
+      cache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
  * Normalizes a server `/api/v1/extensions/ui-manifest` `trusted_esm` item into a strict
  * `TrustedEsmPluginDescriptor` validated by `loadTrustedEsmPlugin`.
  */
@@ -444,7 +491,8 @@ export function toTrustedEsmPluginDescriptor(
 }
 
 /**
- * Loads all official Ed25519-signed Tier 1.5 Trusted ESM descriptors declared in `ui-manifest`.
+ * Loads all official Ed25519-signed Tier 1.5 Trusted ESM descriptors declared in `ui-manifest`,
+ * evicting any previously cached modules that were uninstalled or superseded by a newer `<sha256>`.
  * Never throws; every invalid, unsigned, incompatible, or failing bundle cleanly resolves
  * to a `{ status: "fallback" }` entry.
  */
@@ -454,11 +502,16 @@ export async function hydrateTrustedEsmPluginsFromManifest<
   items: ReadonlyArray<UIManifestTrustedEsmDescriptor>,
   options: TrustedEsmLoadOptions<TModule> = {},
 ): Promise<ReadonlyArray<TrustedEsmLoadResult<TModule>>> {
-  if (!Array.isArray(items) || items.length === 0) {
+  const cache = options.cache ?? (defaultModuleCache as Map<string, TModule>);
+  const safeItems = Array.isArray(items) ? items : [];
+  pruneTrustedEsmCacheForManifest(safeItems, cache);
+  if (safeItems.length === 0) {
     return Object.freeze([]);
   }
   const results = await Promise.all(
-    items.map((item) => loadTrustedEsmPlugin<TModule>(toTrustedEsmPluginDescriptor(item), options)),
+    safeItems.map((item) =>
+      loadTrustedEsmPlugin<TModule>(toTrustedEsmPluginDescriptor(item), options),
+    ),
   );
   return Object.freeze(results);
 }

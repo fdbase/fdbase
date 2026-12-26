@@ -57,6 +57,14 @@
     "RadialGauge",
     "BreakdownBar"
   ],
+  "standard_mobile_fallback_modes": [
+    "tone_ir",
+    "tone_ir_compact",
+    "summary_card",
+    "link",
+    "hidden",
+    "hide"
+  ],
   "golden_documents": [
     {
       "name": "all_14_blocks_trade_ops_workbench",

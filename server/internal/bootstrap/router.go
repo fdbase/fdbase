@@ -383,6 +383,7 @@ func buildExtensionsHandler(
 	if strings.TrimSpace(rt.Cfg.DataDir) != "" {
 		blobDataDir = filepath.Join(rt.Cfg.DataDir, "blobs")
 	}
+	bindCordisWireRuntime(rt)
 	extHandler := &apiext.Handler{
 		Auth: rt.AuthSvc, Audit: auditSvc, ExtRegistry: rt.ExtRegistry,
 		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,

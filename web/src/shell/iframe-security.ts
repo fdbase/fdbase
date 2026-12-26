@@ -5,12 +5,18 @@ export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
 export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
 export const IFRAME_RPC_THEME_EVENT = "theme_state_changed";
 export const IFRAME_RPC_ROUTE_EVENT = "route_state_changed";
+export const IFRAME_RPC_LOCALE_EVENT = "locale_state_changed";
 export const IFRAME_RPC_COLLAB_EVENT = "collab_channel_event";
+export const IFRAME_RPC_STREAM_EVENT = "api_stream_event";
 export const COLLAB_MAX_FRAME_BYTES = 2 * 1024 * 1024;
 export const COLLAB_MAX_ACTIVE_CHANNELS = 4;
+export const VFS_STREAM_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+export const API_STREAM_MAX_ACTIVE = 4;
 
 const COLLAB_TICKET_TOKEN_RE = /^fdct_v1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}$/;
 const COLLAB_CHANNEL_PATH_PREFIX = "/api/v1/ext/collab-channel/";
+const VFS_STREAM_TICKET_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{15,511}$/;
+const VFS_STREAM_PATH_PREFIX = "/api/v1/ext/vfs-stream/";
 
 const BOUND_PLUGIN_SLUG_RE = /^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$/;
 const API_PROXY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -825,6 +831,8 @@ export interface IframeRpcChannelHost {
   pushThemeState(theme?: IframeThemeStateSnapshot): boolean;
   /** Pushes an updated host route state snapshot over the active bound MessagePort (zero broadcast). */
   pushRouteState(route?: IframeRouteStateSnapshot): boolean;
+  /** Pushes an updated host UI locale snapshot over the active bound MessagePort (zero broadcast). */
+  pushLocaleState(locale?: string): boolean;
   /** Permanently closes the bound `MessagePort` and detaches handlers. */
   dispose(): void;
   /** Current lifecycle state of this per-mount RPC channel. */
@@ -1039,6 +1047,37 @@ export function validateCollabChannelTarget(raw: unknown): string | null {
 }
 
 /**
+ * Validates a signed VFS stream ticket token or same-origin `/api/v1/ext/vfs-stream/<ticket>` path.
+ * Strictly rejects traversal, query/fragment suffixes, schemes, backslashes, and malformed tokens.
+ */
+export function validateVfsStreamTicketTarget(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed !== raw ||
+    hasControlOrSpaceChar(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.includes("..") ||
+    ENCODED_TRAVERSAL_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  if (VFS_STREAM_TICKET_TOKEN_RE.test(trimmed)) {
+    return `${VFS_STREAM_PATH_PREFIX}${trimmed}`;
+  }
+  if (trimmed.startsWith(VFS_STREAM_PATH_PREFIX)) {
+    const token = trimmed.slice(VFS_STREAM_PATH_PREFIX.length);
+    if (!token.includes("/") && VFS_STREAM_TICKET_TOKEN_RE.test(token)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
  * Resolves a validated same-origin `/api/v1/ext/collab-channel/<ticket>` path into a host `ws:`/`wss:` URL.
  */
 export function resolveCollabWebSocketUrl(
@@ -1069,17 +1108,16 @@ function encodeBytesBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function decodeBase64ToBytes(raw: string): Uint8Array | null {
+function decodeBase64ToBytesWithLimit(raw: string, maxBytes: number): Uint8Array | null {
   const trimmed = raw.trim();
   if (!trimmed) return new Uint8Array(0);
-  // Pre-check decoded length ceiling before allocating to prevent memory bombs.
   const estimatedBytes = Math.ceil((trimmed.length * 3) / 4);
-  if (estimatedBytes > COLLAB_MAX_FRAME_BYTES + 4) {
+  if (estimatedBytes > maxBytes + 4) {
     return null;
   }
   try {
     const binary = atob(trimmed);
-    if (binary.length > COLLAB_MAX_FRAME_BYTES) return null;
+    if (binary.length > maxBytes) return null;
     const out = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       out[i] = binary.charCodeAt(i);
@@ -1088,6 +1126,10 @@ function decodeBase64ToBytes(raw: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+function decodeBase64ToBytes(raw: string): Uint8Array | null {
+  return decodeBase64ToBytesWithLimit(raw, COLLAB_MAX_FRAME_BYTES);
 }
 
 function sanitizeCollabTicketResult(raw: unknown): Record<string, unknown> | null {
@@ -1169,6 +1211,53 @@ function createCollabChannelRegistry(
   };
 }
 
+interface ApiStreamRegistry {
+  readonly controllers: Map<string, AbortController>;
+  nextId(): string;
+  emitEvent(params: Record<string, unknown>): void;
+  abortAll(): void;
+}
+
+function createApiStreamRegistry(
+  getPort: () => Pick<IframeRpcMessagePortLike, "postMessage"> | null,
+  isActive: () => boolean,
+): ApiStreamRegistry {
+  const controllers = new Map<string, AbortController>();
+  let seq = 0;
+  return {
+    controllers,
+    nextId() {
+      seq += 1;
+      return `as_${seq}`;
+    },
+    emitEvent(params: Record<string, unknown>) {
+      if (!isActive()) return;
+      const port = getPort();
+      if (!port) return;
+      try {
+        port.postMessage({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          event: IFRAME_RPC_STREAM_EVENT,
+          params,
+        });
+      } catch {
+        // Ignore closed MessagePort errors
+      }
+    },
+    abortAll() {
+      for (const [id, ctrl] of controllers.entries()) {
+        controllers.delete(id);
+        try {
+          ctrl.abort();
+        } catch {
+          // Ignore abort errors
+        }
+      }
+    },
+  };
+}
+
 function handleIframeRpcPayload(
   data: unknown,
   opts: IframeRpcContextSnapshot,
@@ -1178,6 +1267,7 @@ function handleIframeRpcPayload(
     readonly isActive?: () => boolean;
     readonly signal?: AbortSignal;
     readonly collab?: CollabChannelRegistry;
+    readonly streams?: ApiStreamRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -1937,6 +2027,470 @@ function handleIframeRpcPayload(
     return RPC_ACCEPTED;
   }
 
+  if (msg.method === "vfs_stream_upload") {
+    if (!channelControls?.allowApiProxy) {
+      reply(
+        false,
+        undefined,
+        "API_PROXY_PORT_REQUIRED",
+        "vfs_stream_upload requires a bound MessageChannel port",
+      );
+      return rpcReject("api_proxy_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    if (!params) {
+      reply(false, undefined, "INVALID_PARAMS", "vfs_stream_upload params object is required");
+      return rpcReject("invalid_params");
+    }
+    const targetPath = validateVfsStreamTicketTarget(
+      params.ticketUrl ?? params.ticket_url ?? params.streamUrl ?? params.stream_url ?? params.ticket,
+    );
+    if (!targetPath) {
+      reply(
+        false,
+        undefined,
+        "INVALID_VFS_TICKET",
+        "Target must be a valid scoped VFS stream ticket or /api/v1/ext/vfs-stream/<ticket> path",
+      );
+      return rpcReject("invalid_vfs_ticket");
+    }
+
+    let uploadBody: Blob | Uint8Array | null = null;
+    let byteLength = 0;
+    const rawData = params.data;
+    const rawB64 = typeof params.base64 === "string" ? params.base64 : undefined;
+    if (typeof Blob !== "undefined" && rawData instanceof Blob) {
+      byteLength = rawData.size;
+      uploadBody = rawData;
+    } else if (rawData instanceof Uint8Array) {
+      byteLength = rawData.byteLength;
+      uploadBody = rawData;
+    } else if (rawData instanceof ArrayBuffer) {
+      byteLength = rawData.byteLength;
+      uploadBody = new Uint8Array(rawData);
+    } else if (ArrayBuffer.isView(rawData)) {
+      byteLength = rawData.byteLength;
+      uploadBody = new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+    } else if (rawB64 !== undefined) {
+      const decoded = decodeBase64ToBytesWithLimit(rawB64, VFS_STREAM_MAX_UPLOAD_BYTES);
+      if (!decoded) {
+        reply(false, undefined, "INVALID_BODY", "Invalid or oversized base64 binary payload");
+        return rpcReject("invalid_body");
+      }
+      byteLength = decoded.byteLength;
+      uploadBody = decoded;
+    }
+    if (!uploadBody) {
+      reply(
+        false,
+        undefined,
+        "INVALID_BODY",
+        "Binary data (Uint8Array, ArrayBuffer, Blob, or base64) is required",
+      );
+      return rpcReject("invalid_body");
+    }
+    if (byteLength > VFS_STREAM_MAX_UPLOAD_BYTES) {
+      reply(
+        false,
+        undefined,
+        "PAYLOAD_TOO_LARGE",
+        "VFS stream upload exceeds 64 MiB limit",
+      );
+      return rpcReject("payload_too_large");
+    }
+
+    const fetcher =
+      opts.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+    if (!fetcher) {
+      reply(false, undefined, "PROXY_UNAVAILABLE", "Host fetch is unavailable");
+      return rpcReject("proxy_unavailable");
+    }
+
+    const headers: Record<string, string> = {};
+    if (typeof params.contentType === "string" && params.contentType.trim() && !/[\r\n\0]/.test(params.contentType)) {
+      headers["Content-Type"] = params.contentType.trim();
+    }
+    if (typeof params.ifMatch === "string" && params.ifMatch.trim() && !/[\r\n\0]/.test(params.ifMatch)) {
+      headers["If-Match"] = params.ifMatch.trim();
+    }
+    if (
+      typeof params.expectedSha256 === "string" &&
+      /^[0-9a-fA-F]{64}$/.test(params.expectedSha256.trim())
+    ) {
+      headers["X-Expected-SHA256"] = params.expectedSha256.trim().toLowerCase();
+    }
+
+    const fetchBody: BodyInit =
+      uploadBody instanceof Uint8Array
+        ? new Uint8Array(uploadBody).buffer
+        : (uploadBody as BodyInit);
+
+    void Promise.resolve()
+      .then(() =>
+        fetcher(targetPath, {
+          method: "PUT",
+          headers,
+          body: fetchBody,
+          credentials: "same-origin",
+          redirect: "manual",
+          ...(channelControls.signal ? { signal: channelControls.signal } : {}),
+        }),
+      )
+      .then(async (res) => {
+        if (channelControls.isActive && !channelControls.isActive()) return;
+        if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+          reply(false, undefined, "REDIRECT_FORBIDDEN", "VFS stream endpoint must not redirect");
+          return;
+        }
+        const safeHeaders = sanitizeApiProxyResponseHeaders(res.headers);
+        const contentType = safeHeaders["content-type"] ?? "";
+        let responseBody: unknown = null;
+        const text = await res.text();
+        if (text.length > 0) {
+          if (contentType.toLowerCase().includes("json")) {
+            try {
+              responseBody = JSON.parse(text);
+            } catch {
+              responseBody = text;
+            }
+          } else {
+            responseBody = text;
+          }
+        }
+        reply(true, {
+          status: res.status,
+          ok: res.ok,
+          byteLength,
+          headers: safeHeaders,
+          body: responseBody,
+        });
+      })
+      .catch(() => {
+        reply(false, undefined, "VFS_STREAM_UPLOAD_FAILED", "Host VFS stream upload failed");
+      });
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "vfs_stream_blob") {
+    if (!channelControls?.allowApiProxy) {
+      reply(
+        false,
+        undefined,
+        "API_PROXY_PORT_REQUIRED",
+        "vfs_stream_blob requires a bound MessageChannel port",
+      );
+      return rpcReject("api_proxy_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    if (!params) {
+      reply(false, undefined, "INVALID_PARAMS", "vfs_stream_blob params object is required");
+      return rpcReject("invalid_params");
+    }
+    const targetPath = validateVfsStreamTicketTarget(
+      params.ticketUrl ?? params.ticket_url ?? params.streamUrl ?? params.stream_url ?? params.ticket,
+    );
+    if (!targetPath) {
+      reply(
+        false,
+        undefined,
+        "INVALID_VFS_TICKET",
+        "Target must be a valid scoped VFS stream ticket or /api/v1/ext/vfs-stream/<ticket> path",
+      );
+      return rpcReject("invalid_vfs_ticket");
+    }
+
+    const fetcher =
+      opts.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+    if (!fetcher) {
+      reply(false, undefined, "PROXY_UNAVAILABLE", "Host fetch is unavailable");
+      return rpcReject("proxy_unavailable");
+    }
+
+    const headers: Record<string, string> = {};
+    if (
+      typeof params.range === "string" &&
+      /^bytes=\d*-\d*$/.test(params.range.trim()) &&
+      params.range.trim() !== "bytes=-"
+    ) {
+      headers["Range"] = params.range.trim();
+    }
+
+    void Promise.resolve()
+      .then(() =>
+        fetcher(targetPath, {
+          method: "GET",
+          headers,
+          credentials: "same-origin",
+          redirect: "manual",
+          ...(channelControls.signal ? { signal: channelControls.signal } : {}),
+        }),
+      )
+      .then(async (res) => {
+        if (channelControls.isActive && !channelControls.isActive()) return;
+        if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+          reply(false, undefined, "REDIRECT_FORBIDDEN", "VFS stream endpoint must not redirect");
+          return;
+        }
+        const safeHeaders = sanitizeApiProxyResponseHeaders(res.headers);
+        const contentType = safeHeaders["content-type"] ?? "application/octet-stream";
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > VFS_STREAM_MAX_UPLOAD_BYTES) {
+          reply(false, undefined, "PAYLOAD_TOO_LARGE", "VFS stream blob exceeds 64 MiB limit");
+          return;
+        }
+        reply(true, {
+          status: res.status,
+          ok: res.ok,
+          contentType,
+          byteLength: buf.byteLength,
+          headers: safeHeaders,
+          data: buf,
+        });
+      })
+      .catch(() => {
+        reply(false, undefined, "VFS_STREAM_FETCH_FAILED", "Host VFS stream read failed");
+      });
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "api_stream_open") {
+    if (!channelControls?.allowApiProxy || !channelControls.streams) {
+      reply(
+        false,
+        undefined,
+        "API_PROXY_PORT_REQUIRED",
+        "api_stream_open requires a bound MessageChannel port",
+      );
+      return rpcReject("api_proxy_port_required");
+    }
+    const streams = channelControls.streams;
+    if (streams.controllers.size >= API_STREAM_MAX_ACTIVE) {
+      reply(
+        false,
+        undefined,
+        "TOO_MANY_STREAMS",
+        `Maximum of ${API_STREAM_MAX_ACTIVE} concurrent API streams exceeded`,
+      );
+      return rpcReject("too_many_streams");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    if (!params) {
+      reply(false, undefined, "INVALID_PARAMS", "api_stream_open params object is required");
+      return rpcReject("invalid_params");
+    }
+    const method =
+      typeof params.method === "string" && params.method.trim()
+        ? params.method.trim().toUpperCase()
+        : "GET";
+    if (method !== "GET" && method !== "POST") {
+      reply(false, undefined, "INVALID_METHOD", `HTTP stream method ${method} is not allowed`);
+      return rpcReject("invalid_method");
+    }
+    const validated = validateApiProxyTarget(params.path, opts.boundPluginSlug, params.query);
+    if (!validated.ok) {
+      reply(false, undefined, validated.code, validated.message);
+      return rpcReject(validated.code.toLowerCase());
+    }
+
+    const reqHeaders = sanitizeApiProxyRequestHeaders(params.headers);
+    let serializedBody: string | undefined;
+    if (params.body !== undefined && params.body !== null) {
+      if (method === "GET") {
+        reply(false, undefined, "INVALID_BODY", "GET streams must not carry a body");
+        return rpcReject("invalid_body");
+      }
+      if (typeof params.body === "string") {
+        serializedBody = params.body;
+      } else {
+        try {
+          serializedBody = JSON.stringify(params.body);
+        } catch {
+          reply(false, undefined, "INVALID_BODY", "Stream request body could not be serialized");
+          return rpcReject("invalid_body");
+        }
+        const hasContentType = Object.keys(reqHeaders).some(
+          (k) => k.toLowerCase() === "content-type",
+        );
+        if (!hasContentType) {
+          reqHeaders["Content-Type"] = "application/json";
+        }
+      }
+      if (serializedBody.length > MAX_API_PROXY_BODY_BYTES) {
+        reply(false, undefined, "PAYLOAD_TOO_LARGE", "Stream request body exceeds size limit");
+        return rpcReject("payload_too_large");
+      }
+    }
+
+    const fetcher =
+      opts.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+    if (!fetcher) {
+      reply(false, undefined, "PROXY_UNAVAILABLE", "Host fetch is unavailable");
+      return rpcReject("proxy_unavailable");
+    }
+
+    const encoding: "text" | "binary" = params.encoding === "binary" ? "binary" : "text";
+    const streamCtrl = new AbortController();
+    const streamId = streams.nextId();
+    streams.controllers.set(streamId, streamCtrl);
+    const parentSignal = channelControls.signal;
+    const onParentAbort = () => {
+      try {
+        streamCtrl.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    };
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+
+    void Promise.resolve()
+      .then(() =>
+        fetcher(validated.targetUrl, {
+          method,
+          headers: reqHeaders,
+          ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+          credentials: "same-origin",
+          redirect: "manual",
+          signal: streamCtrl.signal,
+        }),
+      )
+      .then(async (res) => {
+        if (channelControls.isActive && !channelControls.isActive()) {
+          streams.controllers.delete(streamId);
+          parentSignal?.removeEventListener("abort", onParentAbort);
+          return;
+        }
+        if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+          streams.controllers.delete(streamId);
+          parentSignal?.removeEventListener("abort", onParentAbort);
+          reply(false, undefined, "REDIRECT_FORBIDDEN", "Streamed endpoints must not redirect");
+          return;
+        }
+        const safeHeaders = sanitizeApiProxyResponseHeaders(res.headers);
+        const contentType = safeHeaders["content-type"] ?? "";
+        reply(true, {
+          streamId,
+          status: res.status,
+          ok: res.ok,
+          headers: safeHeaders,
+          contentType,
+        });
+        streams.emitEvent({
+          streamId,
+          type: "open",
+          status: res.status,
+          ok: res.ok,
+          contentType,
+        });
+
+        if (!res.body || typeof res.body.getReader !== "function") {
+          const fallbackText = await res.text();
+          if (fallbackText.length > 0 && streams.controllers.has(streamId)) {
+            streams.emitEvent({ streamId, type: "chunk", encoding: "text", data: fallbackText });
+          }
+          streams.controllers.delete(streamId);
+          parentSignal?.removeEventListener("abort", onParentAbort);
+          streams.emitEvent({ streamId, type: "end" });
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = encoding === "text" ? new TextDecoder() : null;
+        try {
+          while (streams.controllers.has(streamId)) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            if (decoder) {
+              const chunkText = decoder.decode(value, { stream: true });
+              if (chunkText) {
+                streams.emitEvent({ streamId, type: "chunk", encoding: "text", data: chunkText });
+              }
+            } else {
+              streams.emitEvent({ streamId, type: "chunk", encoding: "binary", data: value });
+            }
+          }
+          if (decoder && streams.controllers.has(streamId)) {
+            const tail = decoder.decode();
+            if (tail) {
+              streams.emitEvent({ streamId, type: "chunk", encoding: "text", data: tail });
+            }
+          }
+          if (streams.controllers.delete(streamId)) {
+            streams.emitEvent({ streamId, type: "end" });
+          }
+        } catch {
+          const wasActive = streams.controllers.delete(streamId);
+          if (wasActive && !streamCtrl.signal.aborted) {
+            streams.emitEvent({
+              streamId,
+              type: "error",
+              error: "STREAM_READ_FAILED",
+              message: "API stream read interrupted",
+            });
+          }
+        } finally {
+          parentSignal?.removeEventListener("abort", onParentAbort);
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancel errors
+          }
+        }
+      })
+      .catch(() => {
+        const wasActive = streams.controllers.delete(streamId);
+        parentSignal?.removeEventListener("abort", onParentAbort);
+        if (wasActive && !streamCtrl.signal.aborted) {
+          reply(false, undefined, "PROXY_FETCH_FAILED", "Host stream request failed");
+        }
+      });
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "api_stream_abort") {
+    if (!channelControls?.allowApiProxy || !channelControls.streams) {
+      reply(
+        false,
+        undefined,
+        "API_PROXY_PORT_REQUIRED",
+        "api_stream_abort requires a bound MessageChannel port",
+      );
+      return rpcReject("api_proxy_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    const streamId =
+      typeof params?.streamId === "string"
+        ? params.streamId.trim()
+        : typeof params?.stream_id === "string"
+          ? params.stream_id.trim()
+          : "";
+    const ctrl = streamId ? channelControls.streams.controllers.get(streamId) : undefined;
+    if (!ctrl) {
+      reply(false, undefined, "STREAM_NOT_FOUND", "Unknown or already closed streamId");
+      return rpcReject("stream_not_found");
+    }
+    channelControls.streams.controllers.delete(streamId);
+    try {
+      ctrl.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    reply(true, { aborted: true, streamId });
+    return RPC_ACCEPTED;
+  }
+
   if (msg.method === "navigate_uri") {
     const params =
       msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
@@ -1968,6 +2522,7 @@ export function dispatchIframeRpcPortMessage(
     readonly isActive?: () => boolean;
     readonly signal?: AbortSignal;
     readonly collab?: CollabChannelRegistry;
+    readonly streams?: ApiStreamRegistry;
   },
 ): IframeRpcDispatchResult {
   if (!port) {
@@ -1984,6 +2539,7 @@ export function dispatchIframeRpcPortMessage(
       isActive: channelControls?.isActive,
       signal: channelControls?.signal,
       collab: channelControls?.collab,
+      streams: channelControls?.streams,
     },
   );
 }
@@ -2001,9 +2557,14 @@ export function createIframeRpcChannelHost(
   let activePort: IframeRpcMessagePortLike | null = null;
   let activeAbort: AbortController | null = null;
   let activeCollab: CollabChannelRegistry | null = null;
+  let activeStreams: ApiStreamRegistry | null = null;
 
   const dispose = () => {
     state = "closed";
+    if (activeStreams) {
+      activeStreams.abortAll();
+      activeStreams = null;
+    }
     if (activeCollab) {
       activeCollab.closeAll();
       activeCollab = null;
@@ -2056,9 +2617,14 @@ export function createIframeRpcChannelHost(
         () => activePort,
         () => state === "bound" && activePort === port1,
       );
+      const streams = createApiStreamRegistry(
+        () => activePort,
+        () => state === "bound" && activePort === port1,
+      );
       activePort = port1;
       activeAbort = controller;
       activeCollab = collab;
+      activeStreams = streams;
       state = "bound";
       port1.onmessage = (event) => {
         if (state !== "bound" || activePort !== port1) return;
@@ -2066,6 +2632,7 @@ export function createIframeRpcChannelHost(
           isActive: () => state === "bound" && activePort === port1,
           signal: controller?.signal,
           collab,
+          streams,
         });
         opts.onDispatchResult?.(result);
       };
@@ -2128,6 +2695,23 @@ export function createIframeRpcChannelHost(
           version: 1,
           event: IFRAME_RPC_ROUTE_EVENT,
           params: snapshot,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    pushLocaleState(locale?: string): boolean {
+      if (state !== "bound" || !activePort) {
+        return false;
+      }
+      const effectiveLocale = (locale ?? opts.getContext().locale ?? "en").trim() || "en";
+      try {
+        activePort.postMessage({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          event: IFRAME_RPC_LOCALE_EVENT,
+          params: { locale: effectiveLocale },
         });
         return true;
       } catch {

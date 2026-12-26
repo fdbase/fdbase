@@ -61,6 +61,9 @@ type CrossSchemaFKInfo struct {
 	Columns        []string `json:"columns"`
 	RefSchema      string   `json:"ref_schema"`
 	RefTable       string   `json:"ref_table"`
+	RefColumns     []string `json:"ref_columns,omitempty"`
+	UpdateAction   string   `json:"update_action,omitempty"`
+	DeleteAction   string   `json:"delete_action,omitempty"`
 	HasIndex       bool     `json:"has_index"`
 	CreatedIndex   string   `json:"created_index,omitempty"`
 	Dropped        bool     `json:"dropped"`
@@ -369,7 +372,7 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 
 			// Idempotently soften any residual outgoing/incoming cross-schema FKs, ensure space_slug
 			// column + backfill, and ensure least-privilege grants on the target table.
-			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, iso.SchemaName, tbl, iso.SchemaName, pluginTableSet)
+			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, iso.SchemaName, tbl, iso.SchemaName, spec.PluginSlug, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
@@ -381,6 +384,9 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 			}
 			tblReport.SpaceSlugAdded = slugAdded
 			tblReport.SpaceSlugUpdated = slugUpdated
+			if err := transferAdoptedTableAndSequencesOwnerTx(ctx, tx, iso.SchemaName, tbl, iso.RoleName); err != nil {
+				return nil, err
+			}
 			if err := grantAdoptedTableLeastPrivilegeTx(ctx, tx, iso.SchemaName, tbl, roleIdent); err != nil {
 				return nil, err
 			}
@@ -394,8 +400,9 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 			}
 			tblReport.RowCount = cnt
 
-			// 1. Soften both outgoing and incoming cross-schema FKs while guaranteeing covering indexes.
-			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, "public", tbl, iso.SchemaName, pluginTableSet)
+			// 1. Soften both outgoing and incoming cross-schema FKs while guaranteeing covering indexes
+			//    and recording FK metadata in app_<slug>._fdbase_softened_fks for lossless rollback.
+			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, "public", tbl, iso.SchemaName, spec.PluginSlug, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
@@ -417,7 +424,11 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 			tblReport.SpaceSlugAdded = slugAdded
 			tblReport.SpaceSlugUpdated = slugUpdated
 
-			// 4. Grant least-privilege DML + owned sequence permissions to role_app_<slug>.
+			// 4. Transfer table + owned sequence DDL ownership to role_app_<slug> (preserving host SELECT)
+			//    and grant least-privilege DML + owned sequence permissions.
+			if err := transferAdoptedTableAndSequencesOwnerTx(ctx, tx, iso.SchemaName, tbl, iso.RoleName); err != nil {
+				return nil, err
+			}
 			if err := grantAdoptedTableLeastPrivilegeTx(ctx, tx, iso.SchemaName, tbl, roleIdent); err != nil {
 				return nil, err
 			}
@@ -534,6 +545,9 @@ func RollbackExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts 
 				return nil, err
 			}
 			tblReport.RowCount = cnt
+			if err := restoreRolledBackTableOwnerTx(ctx, tx, "public", tbl, roleName, roleExists); err != nil {
+				return nil, err
+			}
 			if roleExists {
 				tblIdent := pgx.Identifier{tbl}.Sanitize()
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`REVOKE ALL ON TABLE public.%s FROM %s`, tblIdent, roleIdent)); err != nil {
@@ -554,6 +568,9 @@ func RollbackExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts 
 			if _, err := tx.Exec(ctx, moveBackSQL); err != nil {
 				return nil, fmt.Errorf("overlay: move %s.%s back to public: %w", targetSchema, tbl, err)
 			}
+			if err := restoreRolledBackTableOwnerTx(ctx, tx, "public", tbl, roleName, roleExists); err != nil {
+				return nil, err
+			}
 			if roleExists {
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`REVOKE ALL ON TABLE public.%s FROM %s`, tblIdent, roleIdent)); err != nil {
 					return nil, fmt.Errorf("overlay: revoke restored public.%s from %s: %w", tbl, roleName, err)
@@ -566,6 +583,10 @@ func RollbackExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts 
 			tblReport.Action = "rolled_back"
 		}
 		res.Tables = append(res.Tables, tblReport)
+	}
+
+	if err := restoreSoftenedFKsOnRollbackTx(ctx, tx, targetSchema, spec.PluginSlug); err != nil {
+		return nil, err
 	}
 
 	for _, modSlug := range spec.ModuleSlugs {
@@ -970,7 +991,15 @@ func inspectCrossSchemaFKs(
 				FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
 				JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
 				ORDER BY k.ord
-			) AS cols
+			) AS cols,
+			ARRAY(
+				SELECT a.attname
+				FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
+				JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum
+				ORDER BY k.ord
+			) AS ref_cols,
+			c.confupdtype::text AS upd_action,
+			c.confdeltype::text AS del_action
 		FROM pg_constraint c
 		JOIN pg_class cl ON cl.oid = c.conrelid
 		JOIN pg_namespace sn ON sn.oid = cl.relnamespace
@@ -999,6 +1028,9 @@ func inspectCrossSchemaFKs(
 			&fk.RefSchema,
 			&fk.RefTable,
 			&fk.Columns,
+			&fk.RefColumns,
+			&fk.UpdateAction,
+			&fk.DeleteAction,
 		); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("overlay: scan foreign key on %s.%s: %w", schemaName, tableName, err)
@@ -1046,7 +1078,7 @@ func inspectCrossSchemaFKs(
 func softenCrossSchemaFKsTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	schemaName, tableName, targetSchema string,
+	schemaName, tableName, targetSchema, pluginSlug string,
 	pluginTableSet map[string]struct{},
 ) ([]CrossSchemaFKInfo, []string, error) {
 	fks, indexNames, err := inspectCrossSchemaFKs(ctx, tx, schemaName, tableName, targetSchema, pluginTableSet)
@@ -1055,6 +1087,9 @@ func softenCrossSchemaFKsTx(
 	}
 	if len(fks) == 0 {
 		return nil, indexNames, nil
+	}
+	if err := persistSoftenedFKMetadataTx(ctx, tx, targetSchema, pluginSlug, fks); err != nil {
+		return nil, nil, err
 	}
 
 	indexSeen := toStringSet(indexNames)

@@ -1,7 +1,6 @@
 package extensions
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
@@ -12,32 +11,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/supervisor"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
-
-func (h *Handler) installTier15CatalogEntry(
-	ctx context.Context,
-	rec catalogEntryRecord,
-	payload []byte,
-	actualSHA string,
-	activePlugins map[string]bool,
-) (RegistryInstalledStep, error) {
-	// Tier 1.5 Trusted ESM plugin: strictly requires official Ed25519 signature & installs
-	// into content-addressed TrustedESMStore (never routed to Tier 2 PluginProcessSupervisor).
-	esmRec, _, err := h.installTrustedESMArchiveBytes(ctx, payload, h.effectiveTrustedESMRootKeys())
-	if err != nil {
-		return RegistryInstalledStep{}, err
-	}
-	activePlugins[esmRec.PluginID] = true
-	activePlugins[rec.Slug] = true
-	return RegistryInstalledStep{
-		Slug:              esmRec.PluginID,
-		Species:           firstNonEmptyExtString(rec.Species, "plugin"),
-		Tier:              "tier1.5",
-		Version:           esmRec.Version,
-		Action:            "installed",
-		SHA256:            actualSHA,
-		SignatureVerified: esmRec.OfficialSigned,
-	}, nil
-}
 
 func mapRegistryInstallErr(err error) error {
 	switch {
@@ -51,6 +24,12 @@ func mapRegistryInstallErr(err error) error {
 		return httpx.NewCodedError(http.StatusBadRequest, "CHECKSUM_MISMATCH", err.Error())
 	case errors.Is(err, ErrRegistryArtifactUnavailable):
 		return httpx.NewCodedError(http.StatusUnprocessableEntity, "ARTIFACT_UNAVAILABLE", err.Error())
+	case errors.Is(err, ErrRegistryHostVersionIncompatible):
+		return httpx.NewCodedError(http.StatusUnprocessableEntity, "INCOMPATIBLE_HOST_VERSION", err.Error())
+	case errors.Is(err, ErrRegistryEntryYankedOrRevoked):
+		return httpx.NewCodedError(http.StatusUnprocessableEntity, "ENTRY_YANKED_OR_REVOKED", err.Error())
+	case errors.Is(err, supervisor.ErrVersionDowngrade):
+		return httpx.NewCodedError(http.StatusConflict, "VERSION_DOWNGRADE_FORBIDDEN", err.Error())
 	case errors.Is(err, netsec.ErrSSRFBlocked),
 		errors.Is(err, netsec.ErrCrossOriginRedirect),
 		errors.Is(err, netsec.ErrTooManyRedirects),

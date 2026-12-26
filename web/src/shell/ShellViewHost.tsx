@@ -38,6 +38,9 @@ const LazyToneStatusView = lazy(() =>
 const LazyL1ToneBlockView = lazy(() =>
   import("@/shell/L1ToneBlockView").then((m) => ({ default: m.L1ToneBlockView })),
 );
+const LazyHeadlessAgentRunsPanel = lazy(() =>
+  import("@/shell/HeadlessAgentRunsPanel").then((m) => ({ default: m.HeadlessAgentRunsPanel })),
+);
 
 export function ShellViewSkeleton() {
   return (
@@ -384,6 +387,14 @@ function ShellViewHostInner() {
     );
   }
 
+  if (activeNav === "agent-runs" && !exactActiveRoute) {
+    return (
+      <Suspense fallback={<ShellViewSkeleton />}>
+        <LazyHeadlessAgentRunsPanel spaceSlug={selectedSpaceSlug} locale={locale} />
+      </Suspense>
+    );
+  }
+
   const RouteComponent = activeRoute?.component;
   return (
     <Suspense fallback={<ShellViewSkeleton />}>
@@ -391,6 +402,8 @@ function ShellViewHostInner() {
         <RouteComponent />
       ) : activeRoute?.renderView ? (
         <LegacyPluginRenderView renderView={activeRoute.renderView} />
+      ) : workspaceLoaded && !apiError ? (
+        <LazyHeadlessAgentRunsPanel spaceSlug={selectedSpaceSlug} locale={locale} />
       ) : null}
     </Suspense>
   );

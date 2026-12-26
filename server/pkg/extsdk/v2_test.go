@@ -381,13 +381,20 @@ func TestValidateToneIREndpoint(t *testing.T) {
 }
 
 func TestValidateMobileFallbackAndManifestV2MobileProps(t *testing.T) {
-	for _, mode := range []string{"summary_card", "link", "hidden", "hide", "SUMMARY_CARD"} {
+	for _, mode := range []string{"tone_ir", "tone_ir_compact", "summary_card", "link", "hidden", "hide", "SUMMARY_CARD", "TONE_IR_COMPACT"} {
 		if _, ok := extsdk.ValidateMobileFallback(mode); !ok {
 			t.Fatalf("expected mobile_fallback %q to be valid", mode)
 		}
 	}
-	if _, ok := extsdk.ValidateMobileFallback(map[string]any{"mode": "summary_card", "title_zh": "摘要"}); !ok {
-		t.Fatal("expected structured mobile_fallback object to be valid")
+	if _, ok := extsdk.ValidateMobileFallback(map[string]any{
+		"mode":             "tone_ir",
+		"tone_ir_endpoint": "/api/v1/ext/routes/ext-doc/mobile/summary",
+		"title_zh":         "摘要",
+	}); !ok {
+		t.Fatal("expected structured tone_ir mobile_fallback object to be valid")
+	}
+	if _, ok := extsdk.ValidateMobileFallback(map[string]any{"mode": "tone_ir_compact", "title_zh": "精简视图"}); !ok {
+		t.Fatal("expected structured tone_ir_compact mobile_fallback object to be valid")
 	}
 	for _, bad := range []any{"webview", "raw_html", "", 123, map[string]any{"mode": "eval"}, map[string]any{"mode": "summary_card", "title_zh": 99}} {
 		if _, ok := extsdk.ValidateMobileFallback(bad); ok {
@@ -400,6 +407,12 @@ func TestValidateMobileFallbackAndManifestV2MobileProps(t *testing.T) {
 	}
 	if got := extsdk.DeriveSlotRenderTier("", "", "", "/apps/workspace-calendar/index.html"); got != extsdk.RenderTierL2Iframe {
 		t.Fatalf("DeriveSlotRenderTier(/apps/) = %q, want l2_iframe", got)
+	}
+	if got := extsdk.DeriveSlotRenderTier("", "", extsdk.RenderModeSandboxedIframe, ""); got != extsdk.RenderTierL2Iframe {
+		t.Fatalf("DeriveSlotRenderTier(sandboxed_iframe) = %q, want l2_iframe", got)
+	}
+	if got := extsdk.DeriveSlotRenderTier("", "", extsdk.RenderModeTrustedESM, ""); got != extsdk.RenderTierTrustedESM {
+		t.Fatalf("DeriveSlotRenderTier(trusted_esm) = %q, want %s", got, extsdk.RenderTierTrustedESM)
 	}
 	if got := extsdk.DeriveSlotRenderTier("", "", extsdk.RenderModeToneIR, ""); got != extsdk.RenderTierL1Block {
 		t.Fatalf("DeriveSlotRenderTier(tone_ir) = %q, want l1_block", got)

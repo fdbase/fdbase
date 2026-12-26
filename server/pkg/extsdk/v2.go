@@ -504,6 +504,28 @@ type ManifestUISpec struct {
 	MobileFallback string       `json:"mobileFallback,omitempty" yaml:"mobileFallback,omitempty"`
 }
 
+// UnmarshalJSON decodes ManifestUISpec while accepting legacy `mode` / `mobile_fallback` aliases
+// when `renderMode` / `mobileFallback` are omitted.
+func (u *ManifestUISpec) UnmarshalJSON(data []byte) error {
+	type alias ManifestUISpec
+	var raw struct {
+		alias
+		LegacyMode           UIRenderMode `json:"mode,omitempty"`
+		LegacyMobileFallback string       `json:"mobile_fallback,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*u = ManifestUISpec(raw.alias)
+	if u.RenderMode == "" && raw.LegacyMode != "" {
+		u.RenderMode = raw.LegacyMode
+	}
+	if u.MobileFallback == "" && raw.LegacyMobileFallback != "" {
+		u.MobileFallback = raw.LegacyMobileFallback
+	}
+	return nil
+}
+
 // ManifestV2 models fdbase-extension.json v2 with capability-based DAG declarations,
 // plugin-declared authorization scopes, and explicit PostgreSQL capability requirements.
 type ManifestV2 struct {
@@ -745,6 +767,23 @@ func (m *ManifestV2) UsesTrustedESM() bool {
 	return false
 }
 
+// EffectiveUIRenderMode returns the top-level UI render mode declared on the manifest, if any.
+func (m *ManifestV2) EffectiveUIRenderMode() UIRenderMode {
+	if m == nil || m.UI == nil {
+		return ""
+	}
+	return m.UI.RenderMode
+}
+
+// EffectiveSlotRenderMode returns slot.RenderMode when explicitly set, or falls back to the
+// manifest's top-level ui.renderMode.
+func (m *ManifestV2) EffectiveSlotRenderMode(slot UISlotContribution) UIRenderMode {
+	if slot.RenderMode != "" {
+		return slot.RenderMode
+	}
+	return m.EffectiveUIRenderMode()
+}
+
 // EffectiveHostSDKRange returns the declared hostSdkRange from ui.hostSdkRange, top-level hostSdkRange, or first UI slot.
 func (m *ManifestV2) EffectiveHostSDKRange() string {
 	if m == nil {
@@ -785,6 +824,11 @@ func validateManifestUISpec(ui *ManifestUISpec, topRange string) error {
 		}
 		if ui.Entry != "" && !isSafeTrustedESMEntry(ui.Entry) {
 			return fmt.Errorf("ui.entry %q must be a safe relative or same-origin /api/v1/ext/trusted-esm/ path", ui.Entry)
+		}
+	}
+	if strings.TrimSpace(ui.MobileFallback) != "" {
+		if _, ok := ValidateMobileFallbackMode(ui.MobileFallback); !ok {
+			return fmt.Errorf("ui.mobileFallback %q is invalid", ui.MobileFallback)
 		}
 	}
 	return nil

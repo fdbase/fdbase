@@ -193,11 +193,13 @@ type Handler struct {
 	BuiltinToggler          BuiltinModuleToggler
 	ThemeApplier            func(ctx context.Context, orgID, themeSlug string) error
 	OnUIManifestChanged     func(ctx context.Context, reason string, slugs []string)
-	FitoutTrustedPublicKeys []ed25519.PublicKey
-	TrustedESMRootKeys      []ed25519.PublicKey
-	TrustedESM              *TrustedESMStore
-	TrustedESMDir           string
-	DeployMode              string
+	FitoutTrustedPublicKeys  []ed25519.PublicKey
+	TrustedESMRootKeys       []ed25519.PublicKey
+	TrustedESMEnterpriseKeys []ed25519.PublicKey
+	TrustedESM               *TrustedESMStore
+	TrustedESMDir            string
+	DeployMode               string
+	HostVersion              string
 	AllowUnsignedFitout     bool
 	DatabaseURL             string // Never serialized or logged; used strictly to derive least-privilege scoped DSNs.
 	ListChannels            func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
@@ -213,6 +215,8 @@ type Handler struct {
 	PluginTokenVerifier       func(ctx context.Context, rawToken string) (coreauth.Principal, error)
 	EdgeWebhookResolver       EdgeWebhookBindingResolver
 	EdgeWebhookEnqueueOffline EdgeWebhookOfflineEnqueuer
+	SidecarBootstrapSecret    string
+	SidecarBootstrapAllowlist string
 
 	casMu            sync.Mutex
 	lazyBlobStore    drivers.BlobStore
@@ -227,6 +231,10 @@ func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounte
 	r.Get("/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}", h.handleTrustedESMAsset)
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
+	r.Post("/api/v1/ext/wire/bootstrap", h.handleWireSidecarBootstrap)
+	if h.WireHub != nil {
+		r.Post(extwire.InternalClusterWireRPCPath, h.WireHub.ClusterRPCHandler())
+	}
 	h.registerCASRawRoutes(r)
 	h.registerEdgeWebhookRawRoutes(r)
 	h.registerSupervisorRawRoutes(r, mountStreaming)

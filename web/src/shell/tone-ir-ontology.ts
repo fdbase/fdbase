@@ -4,6 +4,7 @@ import {
   ontologyApi,
   type OntologyActionDiffEntry,
   type OntologyActionExecuteResponse,
+  type OntologyAggregateSpec,
   type OntologyObjectRecord,
   type OntologyQueryResponse,
 } from "../api/ontology.ts";
@@ -27,6 +28,7 @@ export interface ToneOntologyBindingResult {
   readonly status: "idle" | "loading" | "ready" | "error";
   readonly items: ReadonlyArray<OntologyObjectRecord>;
   readonly total: number;
+  readonly aggregates?: Readonly<Record<string, unknown>>;
   readonly maskedFields: ReadonlyArray<string>;
   readonly errorMessage?: string;
 }
@@ -186,6 +188,7 @@ function fetchOntologyBindingDeduplicated(
     space_slug: string;
     namespace: string;
     object_type: string;
+    aggregates?: OntologyAggregateSpec[];
     limit: number;
   },
   cacheKey: string,
@@ -325,17 +328,74 @@ export function extractNodeActionUri(node: ToneIRNode): ParsedActionUri | null {
   return null;
 }
 
-export function collectToneIROntologyUris(
+export interface ToneIROntologyQuerySpec {
+  readonly parsed: ParsedOntologyUri;
+  readonly aggregates: ReadonlyArray<OntologyAggregateSpec>;
+}
+
+function normalizeAggregateOp(raw: unknown): OntologyAggregateSpec["op"] | null {
+  if (typeof raw !== "string") return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "mean") return "avg";
+  if (v === "count" || v === "sum" || v === "avg" || v === "min" || v === "max") {
+    return v;
+  }
+  return null;
+}
+
+function extractNodeAggregateSpecs(node: ToneIRNode): OntologyAggregateSpec[] {
+  const t: string = typeof node.type === "string" ? node.type : "";
+  if (t !== "MetricStrip" && t !== "KPIStrip" && t !== "StatCard") return [];
+  const out: OntologyAggregateSpec[] = [];
+  const pushSpec = (rawOp: unknown, rawField: unknown) => {
+    const op = normalizeAggregateOp(rawOp);
+    if (!op) return;
+    const prop = typeof rawField === "string" ? rawField.trim() : "";
+    if (op !== "count" && !prop) return;
+    const alias = prop ? `${op}:${prop}` : "count";
+    out.push(prop ? { alias, op, property: prop } : { alias, op });
+  };
+  const rawItems = Array.isArray(node.items)
+    ? node.items
+    : Array.isArray(node.binding?.metrics)
+      ? node.binding.metrics
+      : Array.isArray(node.props?.metrics)
+        ? node.props.metrics
+        : [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    pushSpec(rec.aggregate, rec.field_key ?? rec.fieldKey);
+  }
+  if (out.length === 0) {
+    pushSpec(
+      node.binding?.aggregate ?? node.props?.aggregate,
+      node.binding?.value_field_key ?? node.props?.value_field_key,
+    );
+  }
+  return out;
+}
+
+export function collectToneIROntologyQuerySpecs(
   nodes: ReadonlyArray<ToneIRNode>,
-): ReadonlyArray<ParsedOntologyUri> {
-  const seen = new Map<string, ParsedOntologyUri>();
+): ReadonlyArray<ToneIROntologyQuerySpec> {
+  const seen = new Map<string, { parsed: ParsedOntologyUri; aggs: Map<string, OntologyAggregateSpec> }>();
   const walk = (list: ReadonlyArray<ToneIRNode>, depth: number) => {
     if (depth > 16) return;
     for (const node of list) {
       if (!node || typeof node !== "object") continue;
       const uri = extractNodeOntologyUri(node);
-      if (uri && !seen.has(uri.uri)) {
-        seen.set(uri.uri, uri);
+      if (uri) {
+        let entry = seen.get(uri.uri);
+        if (!entry) {
+          entry = { parsed: uri, aggs: new Map() };
+          seen.set(uri.uri, entry);
+        }
+        for (const agg of extractNodeAggregateSpecs(node)) {
+          if (!entry.aggs.has(agg.alias)) {
+            entry.aggs.set(agg.alias, agg);
+          }
+        }
       }
       if (Array.isArray(node.children) && node.children.length > 0) {
         walk(node.children, depth + 1);
@@ -343,7 +403,16 @@ export function collectToneIROntologyUris(
     }
   };
   walk(nodes, 1);
-  return [...seen.values()];
+  return [...seen.values()].map((entry) => ({
+    parsed: entry.parsed,
+    aggregates: [...entry.aggs.values()],
+  }));
+}
+
+export function collectToneIROntologyUris(
+  nodes: ReadonlyArray<ToneIRNode>,
+): ReadonlyArray<ParsedOntologyUri> {
+  return collectToneIROntologyQuerySpecs(nodes).map((spec) => spec.parsed);
 }
 
 function assignSafeEntries(target: Record<string, unknown>, source: Record<string, unknown>): void {
@@ -589,19 +658,33 @@ export function useToneIROntologyRuntime(
     locale?: string;
     onNavigateUri?: (uri: string) => void;
     queryFn?: typeof ontologyApi.queryObjects;
+    batchQueryFn?: typeof ontologyApi.batchQueryObjects;
     executeFn?: typeof ontologyApi.executeAction;
     revision?: number;
     cacheTtlMs?: number;
   } = {},
 ): ToneIROntologyRuntime {
   const isZh = Boolean(opts.locale?.toLowerCase().startsWith("zh"));
+  const hasCustomQueryFn = Boolean(opts.queryFn);
   const queryFn = opts.queryFn ?? ontologyApi.queryObjects;
+  const batchQueryFn =
+    opts.batchQueryFn ?? (!hasCustomQueryFn ? ontologyApi.batchQueryObjects : undefined);
   const executeFn = opts.executeFn ?? ontologyApi.executeAction;
   const spaceSlug = opts.spaceSlug?.trim() ?? "";
   const callerRevision = opts.revision ?? 0;
   const cacheTtlMs = opts.cacheTtlMs ?? ONTOLOGY_CACHE_TTL_MS;
-  const uris = useMemo(() => collectToneIROntologyUris(nodes), [nodes]);
-  const uriKey = useMemo(() => uris.map((u) => u.uri).join("|"), [uris]);
+  const querySpecs = useMemo(() => collectToneIROntologyQuerySpecs(nodes), [nodes]);
+  const uriKey = useMemo(
+    () =>
+      querySpecs
+        .map((spec) =>
+          spec.aggregates.length > 0
+            ? `${spec.parsed.uri}#${spec.aggregates.map((a) => a.alias).join(",")}`
+            : spec.parsed.uri,
+        )
+        .join("|"),
+    [querySpecs],
+  );
   const [actionRevision, setActionRevision] = useState(0);
   const scopeKey =
     spaceSlug && uriKey ? `${spaceSlug}::${callerRevision}:${actionRevision}::${uriKey}` : "";
@@ -615,15 +698,15 @@ export function useToneIROntologyRuntime(
   const abortRef = useRef(createAbortRegistry());
 
   const loadingEntries = useMemo<Readonly<Record<string, ToneOntologyBindingResult>>>(() => {
-    if (!scopeKey || uris.length === 0 || typeof window === "undefined") {
+    if (!scopeKey || querySpecs.length === 0 || typeof window === "undefined") {
       return EMPTY_BINDINGS;
     }
     const entries: Record<string, ToneOntologyBindingResult> = {};
-    for (const u of uris) {
-      entries[u.uri] = LOADING_BINDING_RESULT;
+    for (const spec of querySpecs) {
+      entries[spec.parsed.uri] = LOADING_BINDING_RESULT;
     }
     return entries;
-  }, [scopeKey, uris]);
+  }, [scopeKey, querySpecs]);
 
   const bindingsByUri = useMemo<Readonly<Record<string, ToneOntologyBindingResult>>>(() => {
     if (!scopeKey) return EMPTY_BINDINGS;
@@ -632,7 +715,7 @@ export function useToneIROntologyRuntime(
   }, [bindingsState, loadingEntries, scopeKey]);
 
   useEffect(() => {
-    if (!spaceSlug || !scopeKey || uris.length === 0 || typeof window === "undefined") {
+    if (!spaceSlug || !scopeKey || querySpecs.length === 0 || typeof window === "undefined") {
       abortRef.current.abort("tone-ir-ontology");
       return;
     }
@@ -642,10 +725,12 @@ export function useToneIROntologyRuntime(
     const now = Date.now();
     const cachedReady: Record<string, ToneOntologyBindingResult> = {};
     let cachedCount = 0;
-    const pendingUris: Array<{ parsed: ParsedOntologyUri; cacheKey: string }> = [];
+    const pendingSpecs: Array<{ spec: ToneIROntologyQuerySpec; cacheKey: string }> = [];
 
-    for (const u of uris) {
-      const cacheKey = `${spaceSlug}::${u.namespace}::${u.objectType}::${DEFAULT_ONTOLOGY_QUERY_LIMIT}`;
+    for (const spec of querySpecs) {
+      const u = spec.parsed;
+      const aggSig = spec.aggregates.map((a) => a.alias).join(",");
+      const cacheKey = `${spaceSlug}::${u.namespace}::${u.objectType}::${DEFAULT_ONTOLOGY_QUERY_LIMIT}::${aggSig}`;
       const cached =
         cacheTtlMs > 0 ? readFreshCachedQuery(store, cacheKey, cacheRevisionKey, now) : null;
       if (cached) {
@@ -653,11 +738,12 @@ export function useToneIROntologyRuntime(
           status: "ready",
           items: cached.items,
           total: cached.total,
+          aggregates: cached.aggregates,
           maskedFields: cached.masked_fields ?? EMPTY_MASKED_FIELDS,
         };
         cachedCount += 1;
       } else {
-        pendingUris.push({ parsed: u, cacheKey });
+        pendingSpecs.push({ spec, cacheKey });
       }
     }
 
@@ -674,64 +760,159 @@ export function useToneIROntologyRuntime(
       });
     }
 
-    for (const { parsed: u, cacheKey } of pendingUris) {
-      void fetchOntologyBindingDeduplicated(
-        store,
-        queryFn,
+    const runIndividualQueries = (items: ReadonlyArray<{ spec: ToneIROntologyQuerySpec; cacheKey: string }>) => {
+      for (const { spec, cacheKey } of items) {
+        const u = spec.parsed;
+        void fetchOntologyBindingDeduplicated(
+          store,
+          queryFn,
+          {
+            space_slug: spaceSlug,
+            namespace: u.namespace,
+            object_type: u.objectType,
+            ...(spec.aggregates.length > 0 ? { aggregates: [...spec.aggregates] } : {}),
+            limit: DEFAULT_ONTOLOGY_QUERY_LIMIT,
+          },
+          cacheKey,
+          cacheRevisionKey,
+          callerRevision,
+          cacheTtlMs,
+          signal,
+        ).then(
+          (res) => {
+            if (signal.aborted) return;
+            const readyEntry: ToneOntologyBindingResult = {
+              status: "ready",
+              items: res.items,
+              total: res.total,
+              aggregates: res.aggregates,
+              maskedFields: res.masked_fields ?? EMPTY_MASKED_FIELDS,
+            };
+            setBindingsState((prev) => ({
+              scopeKey,
+              entries: {
+                ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
+                [u.uri]: readyEntry,
+              },
+            }));
+          },
+          (err) => {
+            if (signal.aborted || isAbortError(err)) return;
+            const localized = localizeToneRuntimeError(err, isZh);
+            const errorEntry: ToneOntologyBindingResult = {
+              status: "error",
+              items: EMPTY_ONTOLOGY_ITEMS,
+              total: 0,
+              maskedFields: EMPTY_MASKED_FIELDS,
+              errorMessage: localized.message,
+            };
+            setBindingsState((prev) => ({
+              scopeKey,
+              entries: {
+                ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
+                [u.uri]: errorEntry,
+              },
+            }));
+          },
+        );
+      }
+    };
+
+    if (pendingSpecs.length > 0 && batchQueryFn) {
+      void batchQueryFn(
         {
           space_slug: spaceSlug,
-          namespace: u.namespace,
-          object_type: u.objectType,
-          limit: DEFAULT_ONTOLOGY_QUERY_LIMIT,
+          queries: pendingSpecs.map(({ spec }) => ({
+            key: spec.parsed.uri,
+            space_slug: spaceSlug,
+            namespace: spec.parsed.namespace,
+            object_type: spec.parsed.objectType,
+            ...(spec.aggregates.length > 0 ? { aggregates: [...spec.aggregates] } : {}),
+            limit: DEFAULT_ONTOLOGY_QUERY_LIMIT,
+          })),
         },
-        cacheKey,
-        cacheRevisionKey,
-        callerRevision,
-        cacheTtlMs,
-        signal,
+        { signal },
       ).then(
-        (res) => {
+        (batchRes) => {
           if (signal.aborted) return;
-          const readyEntry: ToneOntologyBindingResult = {
-            status: "ready",
-            items: res.items,
-            total: res.total,
-            maskedFields: res.masked_fields ?? EMPTY_MASKED_FIELDS,
-          };
+          const byKey = new Map(
+            (batchRes?.results ?? []).map((entry, idx) => [
+              entry.key ?? pendingSpecs[idx]?.spec.parsed.uri ?? "",
+              entry,
+            ]),
+          );
+          const nextEntries: Record<string, ToneOntologyBindingResult> = {};
+          const revStillFresh =
+            buildEffectiveRevisionKey(store, spaceSlug, callerRevision) === cacheRevisionKey;
+          for (const { spec, cacheKey } of pendingSpecs) {
+            const u = spec.parsed;
+            const matched = byKey.get(u.uri);
+            if (matched?.result) {
+              if (revStillFresh) {
+                writeCachedQuery(store, cacheKey, matched.result, cacheRevisionKey, cacheTtlMs);
+              }
+              nextEntries[u.uri] = {
+                status: "ready",
+                items: matched.result.items,
+                total: matched.result.total,
+                aggregates: matched.result.aggregates,
+                maskedFields: matched.result.masked_fields ?? EMPTY_MASKED_FIELDS,
+              };
+            } else {
+              nextEntries[u.uri] = {
+                status: "error",
+                items: EMPTY_ONTOLOGY_ITEMS,
+                total: 0,
+                maskedFields: EMPTY_MASKED_FIELDS,
+                errorMessage: matched?.error
+                  ? localizeToneRuntimeError(new Error(matched.error), isZh).message
+                  : localizeToneRuntimeError(new Error("missing batch result"), isZh).message,
+              };
+            }
+          }
           setBindingsState((prev) => ({
             scopeKey,
             entries: {
               ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
-              [u.uri]: readyEntry,
+              ...nextEntries,
             },
           }));
         },
         (err) => {
           if (signal.aborted || isAbortError(err)) return;
+          if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+            runIndividualQueries(pendingSpecs);
+            return;
+          }
           const localized = localizeToneRuntimeError(err, isZh);
-          const errorEntry: ToneOntologyBindingResult = {
-            status: "error",
-            items: EMPTY_ONTOLOGY_ITEMS,
-            total: 0,
-            maskedFields: EMPTY_MASKED_FIELDS,
-            errorMessage: localized.message,
-          };
+          const nextEntries: Record<string, ToneOntologyBindingResult> = {};
+          for (const { spec } of pendingSpecs) {
+            nextEntries[spec.parsed.uri] = {
+              status: "error",
+              items: EMPTY_ONTOLOGY_ITEMS,
+              total: 0,
+              maskedFields: EMPTY_MASKED_FIELDS,
+              errorMessage: localized.message,
+            };
+          }
           setBindingsState((prev) => ({
             scopeKey,
             entries: {
               ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
-              [u.uri]: errorEntry,
+              ...nextEntries,
             },
           }));
         },
       );
+    } else if (pendingSpecs.length > 0) {
+      runIndividualQueries(pendingSpecs);
     }
 
     const reg = abortRef.current;
     return () => {
       reg.abort("tone-ir-ontology");
     };
-  }, [cacheTtlMs, callerRevision, isZh, queryFn, scopeKey, spaceSlug, uris]);
+  }, [batchQueryFn, cacheTtlMs, callerRevision, isZh, queryFn, querySpecs, scopeKey, spaceSlug]);
 
   const executeNodeAction = useCallback(
     async (

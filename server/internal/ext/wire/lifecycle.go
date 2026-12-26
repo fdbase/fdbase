@@ -3,14 +3,19 @@ package wire
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -102,15 +107,35 @@ func (h *Hub) BindRuntime(opts BindOptions) {
 	}
 }
 
+var reservedCoreURIProviders = map[string]bool{
+	"vfs":       true,
+	"kb":        true,
+	"tables":    true,
+	"spaces":    true,
+	"space":     true,
+	"ontology":  true,
+	"git":       true,
+	"core":      true,
+	"approvals": true,
+	"approval":  true,
+	"system":    true,
+	"workflows": true,
+	"workflow":  true,
+	"agent":     true,
+	"skills":    true,
+	"skill":     true,
+}
+
 func isAllowedWireProvider(slug, provider string) bool {
 	norm := strings.ToLower(strings.TrimSpace(provider))
-	if norm == "" {
+	normSlug := strings.ToLower(strings.TrimSpace(slug))
+	if norm == "" || normSlug == "" {
 		return false
 	}
-	if norm == "ext:"+slug {
+	if norm == "ext:"+normSlug {
 		return true
 	}
-	if strings.HasPrefix(slug, "ext-") && norm == slug {
+	if norm == normSlug && !reservedCoreURIProviders[norm] {
 		return true
 	}
 	return false
@@ -220,6 +245,9 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 		for _, slot := range params.Manifest.UISlots {
 			slotCopy := slot
 			slotCopy.PluginSlug = slug
+			if slotCopy.RenderMode == "" {
+				slotCopy.RenderMode = params.Manifest.EffectiveSlotRenderMode(slotCopy)
+			}
 			if _, err := pluginScope.RegisterUISlotE(slotCopy); err != nil {
 				return rollback(fmt.Errorf("wire: register ui slot %q: %w", slotCopy.ID, err))
 			}
@@ -240,7 +268,7 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 	// 4. Provide remote SearchProvider (`search.query`) on Cordis SearchRegistry & CapSearchProvider.
 	if hasSearchCapability(params) {
 		name := "ext:" + slug
-		if strings.HasPrefix(slug, "ext-") {
+		if !reservedCoreURIProviders[strings.ToLower(slug)] {
 			name = slug
 		}
 		if params != nil && strings.TrimSpace(params.SearchProvider) != "" {
@@ -285,9 +313,9 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 
 	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke,
 	// and optional read-only static assets proxy (/apps/<slug>/*) when plugin declares UI assets.
-	if hasCapTag(params, MethodHTTPInvoke, "http.route", "http") {
+	if hasCapTag(params, MethodHTTPInvoke, MethodHTTPStreamOpen, "http.route", "http") {
 		routePrefix := "/api/v1/ext/routes/" + slug
-		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer, b.principalResolver)); err != nil {
+		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxyWithMeta(routePrefix, peer, params, b.principalResolver)); err != nil {
 			return rollback(fmt.Errorf("wire: mount http route %q: %w", routePrefix, err))
 		}
 	}
@@ -408,13 +436,21 @@ func (h *Hub) DeliverEvent(ctx context.Context, slug string, evt *extsdk.DomainE
 	return deliverPeerEvent(ctx, p, evt)
 }
 
-// InvokeHTTP invokes a plugin-exposed HTTP route on slug via `http.invoke` (waking if hibernated).
+// InvokeHTTP invokes a plugin-exposed HTTP route on slug via `http.invoke` (waking if hibernated,
+// or forwarding via WireClusterBridge when hosted on another replica).
 func (h *Hub) InvokeHTTP(ctx context.Context, slug string, params HTTPInvokeParams) (*HTTPInvokeResult, error) {
-	p, err := h.ResolvePeer(ctx, slug)
-	if err != nil {
-		return nil, err
+	if p, err := h.ResolvePeer(ctx, slug); err == nil {
+		return invokePeerHTTP(ctx, p, params)
 	}
-	return invokePeerHTTP(ctx, p, params)
+	h.mu.RLock()
+	cb := h.clusterBridge
+	h.mu.RUnlock()
+	if cb != nil {
+		if res, handled, err := cb.ForwardInvokeHTTP(ctx, slug, params); handled {
+			return res, err
+		}
+	}
+	return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
 }
 
 // RemoteSearchProvider adapts a wire v2 Peer into an extsdk.SearchProvider.
@@ -436,7 +472,14 @@ type RemoteResourceResolver struct {
 }
 
 func (r *RemoteResourceResolver) CanResolve(uri extsdk.ResourceURI) bool {
-	return r.providers[strings.ToLower(strings.TrimSpace(uri.Provider))]
+	prov := strings.ToLower(strings.TrimSpace(uri.Provider))
+	if r.providers[prov] {
+		return true
+	}
+	if strings.HasPrefix(prov, "ext:") {
+		return r.providers[strings.TrimPrefix(prov, "ext:")]
+	}
+	return r.providers["ext:"+prov]
 }
 
 func (r *RemoteResourceResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
@@ -785,17 +828,22 @@ func collectResourceProviders(slug string, params *RegisterParams) map[string]bo
 	if params == nil {
 		return nil
 	}
+	normSlug := strings.ToLower(strings.TrimSpace(slug))
 	out := make(map[string]bool)
 	for _, p := range params.ResourceProviders {
 		if k := strings.ToLower(strings.TrimSpace(p)); k != "" {
 			out[k] = true
+			if k == "ext:"+normSlug && !reservedCoreURIProviders[normSlug] {
+				out[normSlug] = true
+			} else if k == normSlug {
+				out["ext:"+normSlug] = true
+			}
 		}
 	}
 	if len(out) == 0 && hasCapTag(params, MethodResourceResolve, "resource.resolver", "resolver") {
-		if strings.HasPrefix(slug, "ext-") {
-			out[strings.ToLower(strings.TrimSpace(slug))] = true
-		} else {
-			out["ext:"+strings.ToLower(strings.TrimSpace(slug))] = true
+		out["ext:"+normSlug] = true
+		if !reservedCoreURIProviders[normSlug] {
+			out[normSlug] = true
 		}
 	}
 	return out
@@ -880,7 +928,103 @@ func cloneForwardedPrincipal(p extsdk.Principal) extsdk.Principal {
 }
 
 func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*http.Request) (extsdk.Principal, bool)) http.Handler {
+	return newPeerHTTPProxyWithMeta(routePrefix, peer, nil, principalResolver)
+}
+
+func isBinaryOrMultipartContentType(ct string) bool {
+	lower := strings.ToLower(strings.TrimSpace(ct))
+	if lower == "" {
+		return false
+	}
+	return strings.HasPrefix(lower, "multipart/") ||
+		strings.HasPrefix(lower, "application/octet-stream") ||
+		strings.HasPrefix(lower, "audio/") ||
+		strings.HasPrefix(lower, "video/") ||
+		strings.HasPrefix(lower, "image/") ||
+		strings.HasPrefix(lower, "application/pdf") ||
+		strings.HasPrefix(lower, "application/zip") ||
+		strings.HasPrefix(lower, "application/zstd")
+}
+
+func isWriteHTTPMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func resolvePeerHTTPTimeout(params *RegisterParams, relPath string) time.Duration {
+	if params != nil && params.Manifest != nil {
+		rt := params.Manifest.Runtime
+		for pat, sec := range rt.RouteTimeouts {
+			if sec > 0 && matchSimpleRoutePattern(pat, relPath) {
+				return time.Duration(sec) * time.Second
+			}
+		}
+		if rt.RPCTimeoutSec > 0 {
+			return time.Duration(rt.RPCTimeoutSec) * time.Second
+		}
+	}
+	lowerPath := strings.ToLower(relPath)
+	if strings.HasSuffix(lowerPath, "/transcribe") ||
+		strings.HasSuffix(lowerPath, "/enhance") ||
+		strings.HasSuffix(lowerPath, "/export") ||
+		strings.HasSuffix(lowerPath, "/import") ||
+		strings.Contains(lowerPath, "/asr") {
+		return 5 * time.Minute
+	}
+	return 0
+}
+
+func matchSimpleRoutePattern(pattern, target string) bool {
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return false
+	}
+	if pat == target {
+		return true
+	}
+	if strings.HasSuffix(pat, "/*") {
+		pfx := strings.TrimSuffix(pat, "/*")
+		if target == pfx || strings.HasPrefix(target, pfx+"/") {
+			return true
+		}
+	}
+	if ok, err := path.Match(pat, target); err == nil && ok {
+		return true
+	}
+	patSegs := strings.Split(strings.Trim(pat, "/"), "/")
+	tgtSegs := strings.Split(strings.Trim(target, "/"), "/")
+	if len(patSegs) != len(tgtSegs) {
+		return false
+	}
+	for i := range patSegs {
+		if patSegs[i] == "*" || (strings.HasPrefix(patSegs[i], "{") && strings.HasSuffix(patSegs[i], "}")) {
+			continue
+		}
+		if patSegs[i] != tgtSegs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func wantsStreamingHTTPResponse(r *http.Request, relPath string) bool {
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		return true
+	}
+	if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+		return false
+	}
+	lower := strings.ToLower(relPath)
+	return strings.HasSuffix(lower, "/stream") || strings.HasSuffix(lower, "/sse")
+}
+
+func newPeerHTTPProxyWithMeta(routePrefix string, peer *Peer, regMeta *RegisterParams, principalResolver func(*http.Request) (extsdk.Principal, bool)) http.Handler {
 	const maxProxyBodyBytes = 4 << 20
+	supportsStream := hasCapTag(regMeta, MethodHTTPStreamOpen)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		relPath := strings.TrimPrefix(r.URL.Path, routePrefix)
 		if relPath == "" {
@@ -888,24 +1032,38 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*ht
 		} else if relPath[0] != '/' {
 			relPath = "/" + relPath
 		}
-		var bodyRaw json.RawMessage
-		if r.Body != nil {
-			b, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBodyBytes))
+		var (
+			bodyRaw    json.RawMessage
+			bodyBase64 string
+		)
+		if r.Body != nil && r.Body != http.NoBody {
+			limited := http.MaxBytesReader(w, r.Body, maxProxyBodyBytes)
+			b, err := io.ReadAll(limited)
 			if err != nil {
-				http.Error(w, "failed to read request body", http.StatusBadRequest)
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					writeProxyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d byte limit", maxProxyBodyBytes))
+					return
+				}
+				writeProxyError(w, http.StatusBadRequest, "failed to read request body")
 				return
 			}
-			trimmed := bytes.TrimSpace(b)
-			if len(trimmed) > 0 {
-				if json.Valid(trimmed) {
+			if len(b) > 0 {
+				trimmed := bytes.TrimSpace(b)
+				ct := r.Header.Get("Content-Type")
+				if !isBinaryOrMultipartContentType(ct) && utf8.Valid(b) && len(trimmed) > 0 && json.Valid(trimmed) {
 					bodyRaw = json.RawMessage(trimmed)
 				} else {
-					encoded, _ := json.Marshal(string(b))
-					bodyRaw = json.RawMessage(encoded)
+					// Always carry lossless raw bytes in BodyBase64; never corrupt non-UTF-8 binary via string(b).
+					bodyBase64 = base64.StdEncoding.EncodeToString(b)
+					if !isBinaryOrMultipartContentType(ct) && utf8.Valid(b) {
+						encoded, _ := json.Marshal(string(b))
+						bodyRaw = json.RawMessage(encoded)
+					}
 				}
 			}
 		}
-		hdrs := make(map[string]string, len(r.Header))
+		hdrs := make(map[string]string, len(r.Header)+1)
 		for k, vals := range r.Header {
 			lk := strings.ToLower(strings.TrimSpace(k))
 			if lk == "" || hopByHopHeaders[lk] || proxyStrippedRequestHeaders[lk] {
@@ -915,6 +1073,18 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*ht
 				hdrs[k] = vals[0]
 			}
 		}
+		idemKey := strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
+		if idemKey == "" {
+			idemKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		}
+		if idemKey == "" && isWriteHTTPMethod(r.Method) {
+			idemKey = uuid.NewString()
+		}
+		if idemKey != "" {
+			hdrs["X-Idempotency-Key"] = idemKey
+			w.Header().Set("X-Idempotency-Key", idemKey)
+		}
+
 		var principal extsdk.Principal
 		if principalResolver != nil {
 			if resolved, ok := principalResolver(r); ok {
@@ -925,13 +1095,47 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*ht
 		} else if ctxPrincipal, ok := extsdk.PrincipalFromContext(r.Context()); ok {
 			principal = cloneForwardedPrincipal(ctxPrincipal)
 		}
-		res, err := invokePeerHTTP(r.Context(), peer, HTTPInvokeParams{
-			Principal: principal,
-			Method:    r.Method,
-			Path:      relPath,
-			Query:     r.URL.RawQuery,
-			Headers:   hdrs,
-			Body:      bodyRaw,
+
+		if supportsStream && wantsStreamingHTTPResponse(r, relPath) {
+			handled, streamErr := streamPeerHTTP(r.Context(), w, peer, HTTPStreamOpenParams{
+				StreamID:       uuid.NewString(),
+				Principal:      principal,
+				Method:         r.Method,
+				Path:           relPath,
+				Query:          r.URL.RawQuery,
+				Headers:        hdrs,
+				Body:           bodyRaw,
+				BodyBase64:     bodyBase64,
+				IdempotencyKey: idemKey,
+			})
+			if handled {
+				if streamErr != nil {
+					writeProxyError(w, http.StatusBadGateway, streamErr.Error())
+				}
+				return
+			}
+		}
+
+		callCtx := r.Context()
+		var cancel context.CancelFunc
+		if routeTimeout := resolvePeerHTTPTimeout(regMeta, relPath); routeTimeout > 0 {
+			callCtx, cancel = context.WithTimeout(callCtx, routeTimeout)
+			defer cancel()
+		} else if wantsStreamingHTTPResponse(r, relPath) {
+			// Ensure SSE requests without explicit deadline are not killed at 15s defaultRPCTimeout.
+			callCtx, cancel = context.WithTimeout(callCtx, 30*time.Minute)
+			defer cancel()
+		}
+
+		res, err := invokePeerHTTP(callCtx, peer, HTTPInvokeParams{
+			Principal:      principal,
+			Method:         r.Method,
+			Path:           relPath,
+			Query:          r.URL.RawQuery,
+			Headers:        hdrs,
+			Body:           bodyRaw,
+			BodyBase64:     bodyBase64,
+			IdempotencyKey: idemKey,
 		})
 		if err != nil {
 			writeProxyError(w, http.StatusBadGateway, err.Error())
@@ -939,4 +1143,159 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*ht
 		}
 		writePeerHTTPInvokeResponse(w, res)
 	})
+}
+
+// streamPeerHTTP executes a chunked streaming HTTP response over wire v2 (`http.stream.open` ->
+// `http.stream.chunk` -> `http.stream.close`). If the remote peer returns CodeMethodNotFound,
+// handled=false is returned before any response headers are written so the caller seamlessly
+// falls back to single-frame `http.invoke`.
+func streamPeerHTTP(ctx context.Context, w http.ResponseWriter, peer *Peer, params HTTPStreamOpenParams) (handled bool, err error) {
+	if peer == nil {
+		return true, ErrPluginOffline
+	}
+	params.Method = strings.ToUpper(strings.TrimSpace(params.Method))
+	if err := validateHTTPInvokePath(params.Path); err != nil {
+		return true, err
+	}
+	cleanHdrs, err := sanitizeHTTPHeaders(params.Headers, true)
+	if err != nil {
+		return true, err
+	}
+	params.Headers = cleanHdrs
+
+	st := peer.registerHTTPStream(params.StreamID)
+	defer peer.unregisterHTTPStream(params.StreamID, st)
+
+	payload, err := json.Marshal(params)
+	if err != nil {
+		return true, err
+	}
+	openCtx, openCancel := context.WithTimeout(ctx, 30*time.Second)
+	raw, _, callErr := peer.Call(openCtx, MethodHTTPStreamOpen, payload)
+	openCancel()
+	if callErr != nil {
+		var rpcErr *RPCError
+		if errors.As(callErr, &rpcErr) && rpcErr.Code == CodeMethodNotFound {
+			return false, nil
+		}
+		return true, callErr
+	}
+
+	var openRes HTTPStreamOpenResult
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &openRes); err != nil {
+			return true, fmt.Errorf("wire: decode http.stream.open result: %w", err)
+		}
+	}
+	if !openRes.Accepted && openRes.StatusCode == 0 {
+		return false, nil
+	}
+	statusCode := openRes.StatusCode
+	if statusCode < 100 || statusCode > 599 {
+		statusCode = http.StatusOK
+	}
+	openRes.Headers, _ = sanitizeHTTPHeaders(openRes.Headers, false)
+
+	rawCT := lookupHeaderCaseInsensitive(openRes.Headers, "Content-Type")
+	if rawCT == "" {
+		rawCT = "text/event-stream; charset=utf-8"
+	}
+	normCT, mediaType, ok := IsAllowedTransparentMIME(rawCT)
+	if !ok {
+		return true, fmt.Errorf("wire: disallowed http.stream.open content-type %q", rawCT)
+	}
+
+	for k, v := range openRes.Headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || lk == "content-type" || hopByHopHeaders[lk] || proxyStrippedResponseHeaders[lk] || extraStrippedResponseHeaders[lk] {
+			continue
+		}
+		w.Header().Set(k, v)
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", normCT)
+	if mediaType == "text/event-stream" {
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
+	}
+	w.WriteHeader(statusCode)
+	flusher, canFlush := w.(http.Flusher)
+
+	if openRes.BodyBase64 != "" {
+		if dec, decErr := base64.StdEncoding.DecodeString(openRes.BodyBase64); decErr == nil && len(dec) > 0 {
+			_, _ = w.Write(dec)
+		}
+	} else if openRes.BodyText != "" {
+		_, _ = w.Write([]byte(openRes.BodyText))
+	}
+	if canFlush {
+		flusher.Flush()
+	}
+	if openRes.Done {
+		return true, nil
+	}
+
+	for {
+		select {
+		case chunk := <-st.chunkCh:
+			var bytesToWrite []byte
+			if chunk.DataBase64 != "" {
+				dec, decErr := base64.StdEncoding.DecodeString(chunk.DataBase64)
+				if decErr != nil {
+					continue
+				}
+				bytesToWrite = dec
+			} else if chunk.DataText != "" {
+				bytesToWrite = []byte(chunk.DataText)
+			}
+			if len(bytesToWrite) > 0 {
+				if _, wErr := w.Write(bytesToWrite); wErr != nil {
+					sendStreamCloseToPeer(peer, params.StreamID, wErr.Error())
+					return true, nil
+				}
+			}
+			if canFlush && (chunk.Flush || mediaType == "text/event-stream") {
+				flusher.Flush()
+			}
+		case <-st.done:
+			// Drain any buffered chunks that arrived just before http.stream.close.
+			for {
+				select {
+				case chunk := <-st.chunkCh:
+					if chunk.DataBase64 != "" {
+						if dec, decErr := base64.StdEncoding.DecodeString(chunk.DataBase64); decErr == nil && len(dec) > 0 {
+							_, _ = w.Write(dec)
+						}
+					} else if chunk.DataText != "" {
+						_, _ = w.Write([]byte(chunk.DataText))
+					}
+					if canFlush {
+						flusher.Flush()
+					}
+				default:
+					return true, nil
+				}
+			}
+		case <-peer.Closed():
+			return true, nil
+		case <-ctx.Done():
+			sendStreamCloseToPeer(peer, params.StreamID, "client disconnected")
+			return true, nil
+		}
+	}
+}
+
+func sendStreamCloseToPeer(peer *Peer, streamID, reason string) {
+	if peer == nil || peer.IsClosed() || streamID == "" {
+		return
+	}
+	closePayload, _ := json.Marshal(HTTPStreamCloseParams{
+		StreamID: streamID,
+		Error:    reason,
+	})
+	cCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	_ = peer.Notify(cCtx, MethodHTTPStreamClose, closePayload)
+	cancel()
 }
