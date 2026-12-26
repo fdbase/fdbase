@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
@@ -639,17 +640,35 @@ func boundedRetryDelay(base time.Duration, attempt int) time.Duration {
 	return delay
 }
 
-func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {
-	if kbExec, ok := s.executor.(KBSearchExecutor); ok {
-		out, err := kbExec.KBSearch(ctx, sc, config)
-		if err != nil {
-			return nil, err
+func resolveWorkflowStepPrincipals(ctx context.Context, sc StepContext) []string {
+	principals := make([]string, 0, 3)
+	spaceID := strings.TrimSpace(sc.SpaceID)
+	orgID := strings.TrimSpace(sc.OrgID)
+	if p, ok := coreauth.PrincipalFromContext(ctx); ok {
+		if orgID != "" && strings.TrimSpace(p.Org.ID) != "" && strings.TrimSpace(p.Org.ID) != orgID {
+			// Fail-closed: cross-org caller receives empty non-nil principal set.
+			return principals
 		}
-		if len(out) > 0 {
-			return out, nil
+		if spaceID != "" {
+			principals = append(principals, "space:"+spaceID)
 		}
+		if uid := strings.TrimSpace(p.User.ID); uid != "" {
+			principals = append(principals, "user:"+uid)
+		}
+		if p.User.DepartmentID != nil {
+			if did := strings.TrimSpace(*p.User.DepartmentID); did != "" {
+				principals = append(principals, "dept:"+did)
+			}
+		}
+		return principals
 	}
+	if spaceID != "" {
+		principals = append(principals, "space:"+spaceID)
+	}
+	return principals
+}
 
+func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {
 	var cfg struct {
 		Query string `json:"query"`
 		TopK  int    `json:"top_k"`
@@ -669,6 +688,18 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 	}
 	if topK > 20 {
 		topK = 20
+	}
+
+	allowedPrincipals := resolveWorkflowStepPrincipals(ctx, sc)
+
+	if kbExec, ok := s.executor.(KBSearchExecutor); ok {
+		out, err := kbExec.KBSearch(ctx, sc, config)
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > 0 {
+			return s.filterWorkflowKBSearchExecutorOutput(ctx, sc.SpaceID, allowedPrincipals, out, topK)
+		}
 	}
 
 	parts := db.SplitSearchQuery(query)
@@ -695,12 +726,17 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 	}
 
 	rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
-		AllowedSpaceIDs: []string{sc.SpaceID},
-		Query:           query,
-		TopK:            topK,
+		AllowedSpaceIDs:   []string{sc.SpaceID},
+		AllowedPrincipals: allowedPrincipals,
+		Query:             query,
+		TopK:              topK * 2,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("workflows kb_search: %w", err)
+	}
+	rawHits, err = s.filterWorkflowKBSearchHitsForPrincipals(ctx, sc.SpaceID, allowedPrincipals, rawHits, topK)
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search acl filter: %w", err)
 	}
 
 	hits := make([]map[string]any, 0, len(rawHits))
@@ -730,6 +766,233 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 		"mode":    "fts_fallback",
 	})
 	return out, nil
+}
+
+func (s *Service) filterWorkflowKBSearchExecutorOutput(
+	ctx context.Context,
+	spaceID string,
+	allowedPrincipals []string,
+	rawOut json.RawMessage,
+	topK int,
+) (json.RawMessage, error) {
+	var payload map[string]any
+	if err := json.Unmarshal(rawOut, &payload); err != nil {
+		return nil, fmt.Errorf("workflows kb_search acl filter: decode executor output: %w", err)
+	}
+	rawHitsVal, hasHits := payload["hits"]
+	if !hasHits || rawHitsVal == nil {
+		payload["hits"] = []any{}
+		payload["count"] = 0
+		payload["summary"] = ""
+		out, _ := json.Marshal(payload)
+		return out, nil
+	}
+	rawHitsSlice, ok := rawHitsVal.([]any)
+	if !ok {
+		return nil, fmt.Errorf("workflows kb_search acl filter: unexpected hits payload type %T", rawHitsVal)
+	}
+	if len(rawHitsSlice) == 0 {
+		return rawOut, nil
+	}
+
+	chunkHits := make([]contracts.ChunkSearchHit, 0, len(rawHitsSlice))
+	for idx, item := range rawHitsSlice {
+		m, ok := item.(map[string]any)
+		if !ok {
+			// Fail-closed: drop malformed hit entries.
+			continue
+		}
+		hitSpaceID := strings.TrimSpace(anyString(m["space_id"]))
+		if hitSpaceID == "" {
+			hitSpaceID = strings.TrimSpace(spaceID)
+		}
+		id := strings.TrimSpace(anyString(m["id"]))
+		if id == "" {
+			id = fmt.Sprintf("hit-%d", idx)
+		}
+		snippet := anyString(m["snippet"])
+		if snippet == "" {
+			snippet = anyString(m["content"])
+		}
+		var anchor map[string]any
+		if am, ok := m["anchor_meta"].(map[string]any); ok {
+			anchor = am
+		}
+		var score float64
+		if scVal, ok := m["score"].(float64); ok {
+			score = scVal
+		}
+		chunkHits = append(chunkHits, contracts.ChunkSearchHit{
+			ID:             id,
+			SpaceID:        hitSpaceID,
+			SourceProvider: anyString(m["source_provider"]),
+			SourceKind:     anyString(m["source_kind"]),
+			SourceURI:      anyString(m["source_uri"]),
+			HeadingPath:    anyString(m["heading_path"]),
+			Content:        snippet,
+			AnchorMeta:     anchor,
+			Score:          score,
+		})
+	}
+
+	filtered, err := s.filterWorkflowKBSearchHitsForPrincipals(ctx, spaceID, allowedPrincipals, chunkHits, topK)
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search acl filter: %w", err)
+	}
+
+	formattedHits := make([]map[string]any, 0, len(filtered))
+	summaryLines := make([]string, 0, len(filtered))
+	for _, h := range filtered {
+		hitMap := map[string]any{
+			"id":              h.ID,
+			"source_provider": h.SourceProvider,
+			"source_kind":     h.SourceKind,
+			"source_uri":      h.SourceURI,
+			"heading_path":    h.HeadingPath,
+			"snippet":         h.Content,
+			"score":           h.Score,
+		}
+		formattedHits = append(formattedHits, hitMap)
+		summaryLines = append(summaryLines, fmt.Sprintf("[%s] %s", h.SourceURI, h.Content))
+	}
+
+	payload["hits"] = formattedHits
+	payload["count"] = len(formattedHits)
+	payload["summary"] = strings.Join(summaryLines, "\n")
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search acl filter: marshal output: %w", err)
+	}
+	return out, nil
+}
+
+func anyString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func (s *Service) filterWorkflowKBSearchHits(
+	ctx context.Context,
+	spaceID, spacePrincipal string,
+	rawHits []contracts.ChunkSearchHit,
+	topK int,
+) ([]contracts.ChunkSearchHit, error) {
+	var principals []string
+	if p := strings.TrimSpace(spacePrincipal); p != "" {
+		principals = []string{p}
+	} else {
+		principals = []string{}
+	}
+	return s.filterWorkflowKBSearchHitsForPrincipals(ctx, spaceID, principals, rawHits, topK)
+}
+
+func (s *Service) filterWorkflowKBSearchHitsForPrincipals(
+	ctx context.Context,
+	spaceID string,
+	allowedPrincipals []string,
+	rawHits []contracts.ChunkSearchHit,
+	topK int,
+) ([]contracts.ChunkSearchHit, error) {
+	if len(rawHits) == 0 {
+		return rawHits, nil
+	}
+	// Fail-closed: empty principal set can never access any document.
+	if len(allowedPrincipals) == 0 {
+		return []contracts.ChunkSearchHit{}, nil
+	}
+	aclFilter := s.resolveKBHitACLFilter()
+	if aclFilter != nil {
+		var err error
+		rawHits, err = aclFilter(ctx, spaceID, allowedPrincipals, rawHits)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]contracts.ChunkSearchHit, 0, min(len(rawHits), topK))
+	for _, h := range rawHits {
+		prov := strings.ToLower(strings.TrimSpace(h.SourceProvider))
+		isVFS := prov == "" || prov == "vfs" || prov == "kb"
+		if isVFS {
+			// Fail-closed: VFS chunks MUST be verified against PathACL via SetKBHitACLFilter.
+			if aclFilter == nil {
+				continue
+			}
+		}
+		if !workflowChunkAllowsPrincipals(h.SourceProvider, h.AnchorMeta, allowedPrincipals) {
+			continue
+		}
+		out = append(out, h)
+		if len(out) >= topK {
+			break
+		}
+	}
+	return out, nil
+}
+
+func workflowChunkAllowsPrincipal(sourceProvider string, anchor map[string]any, spacePrincipal string) bool {
+	if strings.TrimSpace(spacePrincipal) == "" {
+		return false
+	}
+	return workflowChunkAllowsPrincipals(sourceProvider, anchor, []string{spacePrincipal})
+}
+
+func workflowChunkAllowsPrincipals(sourceProvider string, anchor map[string]any, allowedPrincipals []string) bool {
+	if len(allowedPrincipals) == 0 {
+		return false
+	}
+	principalSet := make(map[string]struct{}, len(allowedPrincipals))
+	for _, p := range allowedPrincipals {
+		if t := strings.TrimSpace(p); t != "" {
+			principalSet[t] = struct{}{}
+		}
+	}
+	if len(principalSet) == 0 {
+		return false
+	}
+	prov := strings.ToLower(strings.TrimSpace(sourceProvider))
+	isVFS := prov == "" || prov == "vfs" || prov == "kb"
+	if anchor == nil {
+		// Fail-closed for non-VFS external connector chunks; VFS chunks are verified by PathACL filter.
+		return isVFS
+	}
+	raw, exists := anchor["allowed_principals"]
+	if !exists || raw == nil {
+		return isVFS
+	}
+	switch vals := raw.(type) {
+	case []string:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			t := strings.TrimSpace(v)
+			if t == "*" {
+				return true
+			}
+			if _, ok := principalSet[t]; ok {
+				return true
+			}
+		}
+		return false
+	case []any:
+		if len(vals) == 0 {
+			return false
+		}
+		for _, item := range vals {
+			if s, ok := item.(string); ok {
+				t := strings.TrimSpace(s)
+				if t == "*" {
+					return true
+				}
+				if _, ok := principalSet[t]; ok {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func (s *Service) executeNotifyStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {

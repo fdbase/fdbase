@@ -182,7 +182,7 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 		return nil, err
 	}
 
-	rawBytes, meta, err := s.ReadFile(ctx, space.Slug, cleanPath)
+	rawBytes, meta, err := s.ReadFileBounded(ctx, space.Slug, cleanPath, washMaxBytesForSource(cleanPath, statMeta.MimeType))
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +423,7 @@ func (s *VFSService) CommitWash(ctx context.Context, spaceSlug, actorID string, 
 		return nil, err
 	}
 
-	rawBytes, srcMeta, err := s.ReadFile(ctx, space.Slug, cleanSource)
+	rawBytes, srcMeta, err := s.ReadFileBounded(ctx, space.Slug, cleanSource, washMaxBytesForSource(cleanSource, statMeta.MimeType))
 	if err != nil {
 		return nil, err
 	}
@@ -776,6 +776,14 @@ func (s *VFSService) markSourceFileArchived(ctx context.Context, fileID string, 
 	return true
 }
 
+func washMaxBytesForSource(relPath, mimeType string) int64 {
+	format := detectWashSourceFormat(relPath, mimeType)
+	if format == "xlsx" || format == "csv" || format == "tsv" {
+		return MaxWashTabularBytes
+	}
+	return MaxWashDocumentBytes
+}
+
 func enforceWashFileSizeLimit(relPath, mimeType string, sizeBytes int64) error {
 	format := detectWashSourceFormat(relPath, mimeType)
 	if format == "xlsx" || format == "csv" || format == "tsv" {
@@ -854,10 +862,10 @@ func (s *VFSService) extractDocumentMarkdownStage1(ctx context.Context, spaceSlu
 	if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
 		return string(data), 1, nil, nil
 	}
-	// Last resort for raw binary PDF without Refinery mounted: extract printable UTF-8/ASCII text runs.
+	// Last resort for raw binary PDF without layout parser mounted: extract printable UTF-8/ASCII text runs.
 	extracted := extractPrintableTextRuns(data)
 	if strings.TrimSpace(extracted) == "" {
-		return "", 1, []string{"未挂载文档解析插件，仅能提取基础元数据，请启用 Refinery 解析器后重试"}, nil
+		return "", 1, []string{"当前未启用高级版面解析服务，已提取基础文本内容"}, nil
 	}
 	return extracted, 1, []string{"已使用内置轻量文本提取回退"}, nil
 }

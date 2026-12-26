@@ -36,10 +36,11 @@ var (
 	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
-	CapMarkdownExtractor  = extruntime.NewToken[extcontracts.MarkdownExtractor](extcontracts.TokenIDMarkdownExtractor, extcontracts.LivingKBTokenVersion)
-	CapTableWashWriter    = extruntime.NewToken[extcontracts.TableWashWriter](extcontracts.TokenIDTableWashWriter, extcontracts.LivingKBTokenVersion)
-	CapWashLLMRunner      = extruntime.NewToken[extcontracts.WashLLMRunner](extcontracts.TokenIDWashLLMRunner, extcontracts.LivingKBTokenVersion)
-	CapConnectorDocReader = extruntime.NewToken[extcontracts.ConnectorDocReader](extcontracts.TokenIDConnectorDocReader, extcontracts.LivingKBTokenVersion)
+	CapMarkdownExtractor      = extruntime.NewToken[extcontracts.MarkdownExtractor](extcontracts.TokenIDMarkdownExtractor, extcontracts.LivingKBTokenVersion)
+	CapTableWashWriter        = extruntime.NewToken[extcontracts.TableWashWriter](extcontracts.TokenIDTableWashWriter, extcontracts.LivingKBTokenVersion)
+	CapWashLLMRunner          = extruntime.NewToken[extcontracts.WashLLMRunner](extcontracts.TokenIDWashLLMRunner, extcontracts.LivingKBTokenVersion)
+	CapConnectorDocReader     = extruntime.NewToken[extcontracts.ConnectorDocReader](extcontracts.TokenIDConnectorDocReader, extcontracts.LivingKBTokenVersion)
+	CapExternalBlobRefChecker = extruntime.NewToken[ExternalBlobRefChecker]("mod.hook.external_blob_ref_checker", "v2")
 )
 
 // PluginConfig configures the self-contained vertical ext-vfs (`kb`) Cordis plugin.
@@ -337,6 +338,14 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			})
 			return nil
 		})
+		extruntime.Inject(s, CapExternalBlobRefChecker, func(child *extruntime.Scope, checker ExternalBlobRefChecker) error {
+			vfsSvc.SetExternalBlobRefChecker(checker)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetExternalBlobRefChecker(nil)
+				return nil
+			})
+			return nil
+		})
 	}
 
 	// 3. SpaceInUseGuard, SpaceDeleteHook, and DashboardMetricCollector bindings (all LIFO-disposed).
@@ -454,6 +463,30 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 				slog.Warn("kb stuck approved proposals reaper failed", "error", err)
 			} else if recovered > 0 {
 				slog.Info("kb stuck approved proposals recovered", "recovered", recovered)
+			}
+		})
+		blobDataDir := ""
+		if strings.TrimSpace(p.cfg.DataDir) != "" {
+			blobDataDir = filepath.Join(strings.TrimSpace(p.cfg.DataDir), "blobs")
+		}
+		s.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "vfs.gc_orphan_blobs",
+			Interval:    6 * time.Hour,
+			TickTimeout: 10 * time.Minute,
+		}, func(tCtx context.Context) {
+			var (
+				rep BlobGCReport
+				err error
+			)
+			if _, isLister := vfsSvc.blobStore.(BlobObjectLister); isLister {
+				rep, err = vfsSvc.SweepOrphanBlobs(tCtx, DefaultBlobOrphanGracePeriod)
+			} else if blobDataDir != "" {
+				rep, err = vfsSvc.SweepOrphanLocalCASBlobs(tCtx, blobDataDir, DefaultBlobOrphanGracePeriod)
+			}
+			if err != nil {
+				slog.Warn("vfs orphan blob GC failed", "error", err)
+			} else if rep.DeletedOrphanObjects > 0 {
+				slog.Info("reclaimed orphan blobs", "deleted", rep.DeletedOrphanObjects, "bytes", rep.ReclaimedBytes, "scanned", rep.ScannedObjects)
 			}
 		})
 	}

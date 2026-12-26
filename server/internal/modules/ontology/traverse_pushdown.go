@@ -23,14 +23,14 @@ func canPushdownAggregatesCompiled(
 	if cot.Def.Backing.Kind != extsdk.BackingKindNativeTable {
 		return false
 	}
-	// If OSP references any formula/default/synthesized-PK property, SQL alone cannot evaluate it faithfully.
+	// If OSP degraded to in-memory or references any formula/default property, SQL alone cannot evaluate it faithfully.
+	if compiledOSP.DegradedInMemory {
+		return false
+	}
 	if cot.HasOSP && !compiledOSP.AlwaysTrue {
 		for _, prop := range compiledOSP.ReferencedProps {
 			pd, ok := cot.PropsByKey[prop]
 			if !ok || pd.Type == extsdk.PropTypeFormula || pd.Default != nil || prop == "_record_id" {
-				return false
-			}
-			if cot.Def.PrimaryKey != "" && prop == cot.Def.PrimaryKey {
 				return false
 			}
 		}
@@ -174,6 +174,10 @@ func (s *Service) fetchAuthorizedRowsByKeys(
 	}
 	if alwaysEmpty {
 		return []authorizedRow{}, true, nil
+	}
+	if compiledOSP.DegradedInMemory && limit > 0 {
+		// Cannot apply a SQL LIMIT before in-memory OSP filtering without risking false truncation.
+		return nil, false, nil
 	}
 	ospPred := compileOSPForRequest(cot, principal)
 	if ospPred.err != nil {

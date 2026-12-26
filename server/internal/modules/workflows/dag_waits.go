@@ -12,7 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const defaultRunLeaseTTL = 30 * time.Second
+const (
+	defaultRunLeaseTTL       = 30 * time.Second
+	defaultRunLeaseHeartbeat = 10 * time.Second
+	unconsumedWaitRetryGrace = 5 * time.Second
+)
+
+// ErrRunLeaseLost indicates this worker no longer holds the active single-flight lease on workflow_runs.
+var ErrRunLeaseLost = errors.New("workflows: run lease lost or reclaimed by another worker")
 
 func (s *Service) insertDAGWorkflowRun(
 	ctx context.Context,
@@ -40,7 +47,7 @@ func (s *Service) insertDAGWorkflowRun(
 	if strings.TrimSpace(parentRunID) != "" {
 		parentArg = strings.TrimSpace(parentRunID)
 	}
-	leaseExp := s.now().Add(defaultRunLeaseTTL)
+	leaseExp := s.now().Add(s.runLeaseTTL())
 
 	var (
 		run            WorkflowRun
@@ -196,12 +203,53 @@ func (s *Service) releaseLeaseRestoreWaitStatus(ctx context.Context, runID strin
 	}
 }
 
+func (s *Service) renewDAGRunLease(ctx context.Context, runID string) (bool, error) {
+	if s == nil || s.pool == nil || strings.TrimSpace(runID) == "" {
+		return true, nil
+	}
+	rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	leaseExp := s.now().Add(s.runLeaseTTL())
+	tag, err := s.pool.Exec(rCtx, `
+		UPDATE workflow_runs
+		SET lease_expires_at = $3,
+		    updated_at = now()
+		WHERE id = $1::uuid
+          AND status = 'running'
+		  AND lease_owner = $2
+	`, runID, s.leaseOwner, leaseExp)
+	if err != nil {
+		return true, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 func (s *Service) persistDAGSuspension(ctx context.Context, wf Workflow, run WorkflowRun, waits []WorkflowRunWait) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("workflows: begin dag suspension tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = $2,
+		    waiting_approval_id = $3,
+		    context_json = $4::jsonb,
+		    frontier_json = $5::jsonb,
+		    lease_owner = '',
+		    lease_expires_at = NULL,
+		    updated_at = now()
+		WHERE id = $1::uuid
+		  AND status = 'running'
+		  AND (lease_owner = $6 OR lease_owner = '')
+	`, run.ID, run.Status, run.WaitingApprovalID, string(normalizeOutSafe(run.ContextJSON)), string(normalizeOutSafe(run.FrontierJSON)), s.leaseOwner)
+	if err != nil {
+		return fmt.Errorf("workflows: mark dag run suspended: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: run %s", ErrRunLeaseLost, run.ID)
+	}
 
 	for _, w := range waits {
 		if _, err := tx.Exec(ctx, `
@@ -219,20 +267,6 @@ func (s *Service) persistDAGSuspension(ctx context.Context, wf Workflow, run Wor
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_runs
-		SET status = $2,
-		    waiting_approval_id = $3,
-		    context_json = $4::jsonb,
-		    frontier_json = $5::jsonb,
-		    lease_owner = '',
-		    lease_expires_at = NULL,
-		    updated_at = now()
-		WHERE id = $1::uuid
-	`, run.ID, run.Status, run.WaitingApprovalID, string(normalizeOutSafe(run.ContextJSON)), string(normalizeOutSafe(run.FrontierJSON))); err != nil {
-		return fmt.Errorf("workflows: mark dag run suspended: %w", err)
-	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("workflows: commit dag suspension tx: %w", err)
 	}
@@ -247,7 +281,7 @@ func (s *Service) finalizeDAGRun(ctx context.Context, wf Workflow, run WorkflowR
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
-	_, err := s.pool.Exec(persistCtx, `
+	tag, err := s.pool.Exec(persistCtx, `
 		UPDATE workflow_runs
 		SET status = $2,
 		    waiting_approval_id = '',
@@ -259,9 +293,16 @@ func (s *Service) finalizeDAGRun(ctx context.Context, wf Workflow, run WorkflowR
 		    finished_at = COALESCE($6, now()),
 		    updated_at = now()
 		WHERE id = $1::uuid
-	`, run.ID, run.Status, string(normalizeOutSafe(run.ContextJSON)), string(normalizeOutSafe(run.FrontierJSON)), run.Error, run.FinishedAt)
+		  AND status = 'running'
+		  AND (lease_owner = $7 OR lease_owner = '')
+	`, run.ID, run.Status, string(normalizeOutSafe(run.ContextJSON)), string(normalizeOutSafe(run.FrontierJSON)), run.Error, run.FinishedAt, s.leaseOwner)
 	if err != nil {
 		slog.Error("workflows: finalizeDAGRun failed", "run_id", run.ID, "status", run.Status, "error", err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		slog.Warn("workflows: skipped finalizeDAGRun due to lost run lease", "run_id", run.ID, "lease_owner", s.leaseOwner)
+		return
 	}
 
 	if run.Status == RunStatusFailed {
@@ -424,6 +465,31 @@ func (s *Service) ProcessDueWaits(ctx context.Context, now time.Time, limit int)
 		return 0, fmt.Errorf("workflows: commit ProcessDueWaits tx: %w", err)
 	}
 
+	// Also sweep orphaned Phase-1 resumed waits (`status = 'resumed' AND consumed_at IS NULL`)
+	// whose caller crashed or timed out before Phase-2 CAS drain completed.
+	orphanRows, oErr := s.pool.Query(ctx, `
+		SELECT DISTINCT run_id::text
+		FROM workflow_run_waits
+		WHERE status = 'resumed'
+		  AND consumed_at IS NULL
+		  AND (resumed_at IS NULL OR resumed_at <= $1)
+		LIMIT $2
+	`, now.Add(-unconsumedWaitRetryGrace), limit)
+	if oErr == nil {
+		for orphanRows.Next() {
+			var rid string
+			if orphanRows.Scan(&rid) == nil && rid != "" && !runIDSet[rid] {
+				runIDSet[rid] = true
+				runIDs = append(runIDs, rid)
+			}
+		}
+		orphanRows.Close()
+	}
+
+	// Reap crashed v2 DAG runs stuck in `status = 'running'` past `lease_expires_at` when no
+	// unconsumed resumed wait is pending to take over the lease.
+	_, _ = s.ReapExpiredRunningDAGRuns(ctx, now, limit)
+
 	woken := 0
 	var firstErr error
 	for _, rid := range runIDs {
@@ -439,7 +505,7 @@ func (s *Service) ProcessDueWaits(ctx context.Context, now time.Time, limit int)
 }
 
 func (s *Service) claimLeaseAndDrainWaits(ctx context.Context, runID string) (WorkflowRunWithNodes, error) {
-	leaseExp := s.now().Add(defaultRunLeaseTTL)
+	leaseExp := s.now().Add(s.runLeaseTTL())
 
 	// Phase 2: CAS-claim single-flight lease on workflow_runs.
 	var (
@@ -584,4 +650,52 @@ func (s *Service) drainUnconsumedWaitsIfAny(ctx context.Context, _ Workflow, run
 	}
 	res, err := s.claimLeaseAndDrainWaits(ctx, runID)
 	return res, err == nil, err
+}
+
+// ReapExpiredRunningDAGRuns transitions zombie v2 `workflow_runs` whose `lease_expires_at` has
+// expired (and that have no unconsumed resumed wait pending takeover) into `failed`.
+func (s *Service) ReapExpiredRunningDAGRuns(ctx context.Context, now time.Time, limit int) (int, error) {
+	if s == nil || s.pool == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = s.now()
+	} else {
+		now = now.UTC()
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	tag, err := s.pool.Exec(ctx, `
+		WITH expired AS (
+			SELECT r.id
+			FROM workflow_runs r
+			WHERE r.status = 'running'
+			  AND r.engine_version = 2
+			  AND r.lease_expires_at IS NOT NULL
+			  AND r.lease_expires_at < $1
+			  AND NOT EXISTS (
+			      SELECT 1 FROM workflow_run_waits w
+			      WHERE w.run_id = r.id
+			        AND w.status = 'resumed'
+			        AND w.consumed_at IS NULL
+			  )
+			ORDER BY r.lease_expires_at ASC
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		UPDATE workflow_runs r
+		SET status = 'failed',
+		    lease_owner = '',
+		    lease_expires_at = NULL,
+		    error = CASE WHEN COALESCE(r.error, '') = '' THEN 'workflow run lease expired (worker crashed)' ELSE r.error END,
+		    finished_at = COALESCE(r.finished_at, $1),
+		    updated_at = now()
+		FROM expired
+		WHERE r.id = expired.id
+	`, now, limit)
+	if err != nil {
+		return 0, fmt.Errorf("workflows: reap expired running dag runs: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }

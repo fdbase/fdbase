@@ -265,7 +265,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 				SpaceID:    spA.ID,
 				SourceURI:  "fdb://prov-a/custom/doc/chunk-1",
 				Content:    "Fallback chunk body for deep lookup",
-				AnchorMeta: map[string]any{"page": 2},
+				AnchorMeta: map[string]any{"page": 2, "allowed_principals": []string{"space:" + spA.ID}},
 			},
 		},
 		searchHits: []contracts.ChunkSearchHit{{

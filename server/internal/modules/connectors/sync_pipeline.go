@@ -48,13 +48,15 @@ type syncPipelineConfig struct {
 	pipelineBuffer        int
 	coldBackfill          bool
 	coldBackfillThreshold int
+	forcePruneMissing     bool
 }
 
 type syncPipelineBatch struct {
-	batchIdx   int
-	records    []extsdk.ProjectedRecord
-	nextCursor *extsdk.SyncCursor
-	err        error
+	batchIdx        int
+	records         []extsdk.ProjectedRecord
+	nextCursor      *extsdk.SyncCursor
+	completedStream bool
+	err             error
 }
 
 type syncPipelineResult struct {
@@ -258,9 +260,10 @@ func (s *Service) runSyncPipeline(ctx context.Context, cfg syncPipelineConfig) (
 			nextCursorVal := syncCursorKey(nextCursor)
 
 			item := syncPipelineBatch{
-				batchIdx:   batchIdx,
-				records:    resp.Records,
-				nextCursor: cloneSyncCursor(nextCursor),
+				batchIdx:        batchIdx,
+				records:         resp.Records,
+				nextCursor:      cloneSyncCursor(nextCursor),
+				completedStream: !resp.HasMore,
 			}
 			select {
 			case batchCh <- item:
@@ -289,16 +292,61 @@ func (s *Service) runSyncPipeline(ctx context.Context, cfg syncPipelineConfig) (
 	}
 
 	var (
-		copySess        *copyColdBackfillSession
-		copyUnavailable bool
-		runErr          error
+		copySess              *copyColdBackfillSession
+		copyUnavailable       bool
+		completedFullStream   bool
+		hasExplicitTombstones bool
+		seenFullRefreshPKs    map[string]map[string]struct{}
+		seenOverflow          bool
+		runErr                error
 	)
+	const maxInMemoryFullRefreshPKs = 500000
+	seenCount := 0
+	if cfg.syncMode == extsdk.SyncModeFullRefresh && !configBool(cfg.src.Config, "disable_full_refresh_prune") {
+		seenFullRefreshPKs = map[string]map[string]struct{}{
+			cfg.sourceTable: {},
+		}
+	}
 
 	for item := range batchCh {
 		if item.err != nil {
 			runErr = item.err
 			cancelPipe()
 			break
+		}
+
+		if seenFullRefreshPKs != nil && !seenOverflow {
+			for _, rec := range item.records {
+				if rec.Deleted {
+					hasExplicitTombstones = true
+					continue
+				}
+				pk := strings.TrimSpace(rec.SourcePK)
+				if pk == "" {
+					pk = strings.TrimSpace(rec.Lineage.SourcePK)
+				}
+				if pk == "" {
+					continue
+				}
+				tbl := strings.TrimSpace(rec.Lineage.SourceTable)
+				if tbl == "" {
+					tbl = cfg.sourceTable
+				}
+				tblMap, ok := seenFullRefreshPKs[tbl]
+				if !ok {
+					tblMap = make(map[string]struct{}, len(item.records))
+					seenFullRefreshPKs[tbl] = tblMap
+				}
+				if _, exists := tblMap[pk]; !exists {
+					seenCount++
+					if seenCount > maxInMemoryFullRefreshPKs {
+						seenOverflow = true
+						seenFullRefreshPKs = nil
+						break
+					}
+					tblMap[pk] = struct{}{}
+				}
+			}
 		}
 
 		var (
@@ -346,6 +394,9 @@ func (s *Service) runSyncPipeline(ctx context.Context, cfg syncPipelineConfig) (
 		res.rowsDeleted += deleted
 		res.batchesIngested++
 		res.cursorAfter = item.nextCursor
+		if item.completedStream {
+			completedFullStream = true
+		}
 
 		if cfg.checkpointEvery > 0 && res.batchesIngested%cfg.checkpointEvery == 0 {
 			if cpErr := s.checkpointSyncProgress(ctx, cfg.src.ID, cfg.runID, res.cursorAfter, res.rowsFetched, res.rowsUpserted, res.rowsDeleted, cfg.syncMode); cpErr != nil {
@@ -368,7 +419,95 @@ func (s *Service) runSyncPipeline(ctx context.Context, cfg syncPipelineConfig) (
 	if runErr == nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}
+	if runErr == nil && cfg.syncMode == extsdk.SyncModeFullRefresh && completedFullStream && !seenOverflow && seenFullRefreshPKs != nil && (!hasExplicitTombstones || cfg.forcePruneMissing) {
+		tombstoned, tombErr := s.sweepFullRefreshTombstones(ctx, cfg.src.ID, cfg.runID, seenFullRefreshPKs)
+		if tombErr != nil {
+			return res, tombErr
+		}
+		res.rowsDeleted += tombstoned
+	}
 	return res, runErr
+}
+
+// sweepFullRefreshTombstones soft-deletes active rows in connector_projections that disappeared
+// from the upstream dataset during a completed full_refresh stream, without rewriting any unchanged
+// rows (preserving 100% HOT/IS DISTINCT FROM WAL suppression) and respecting unexpired writeback echoes.
+func (s *Service) sweepFullRefreshTombstones(
+	ctx context.Context,
+	connectorID, runID string,
+	seenByTable map[string]map[string]struct{},
+) (int, error) {
+	if s == nil || s.pool == nil || len(seenByTable) == 0 {
+		return 0, nil
+	}
+	tables := make([]string, 0, len(seenByTable))
+	for tbl := range seenByTable {
+		if strings.TrimSpace(tbl) != "" {
+			tables = append(tables, tbl)
+		}
+	}
+	if len(tables) == 0 {
+		return 0, nil
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.source_table, p.source_pk
+		FROM connector_projections p
+		WHERE p.connector_id = $1::uuid
+		  AND p.source_table = ANY($2::text[])
+		  AND p.deleted_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM connector_writeback_echo_cache e
+		      WHERE e.connector_id = p.connector_id
+		        AND e.source_table = p.source_table
+		        AND e.source_pk = p.source_pk
+		        AND e.expires_at > now()
+		  )
+	`, connectorID, tables)
+	if err != nil {
+		return 0, err
+	}
+	missingByTable := make(map[string][]string)
+	for rows.Next() {
+		var tbl, pk string
+		if scanErr := rows.Scan(&tbl, &pk); scanErr != nil {
+			rows.Close()
+			return 0, scanErr
+		}
+		if seenSet := seenByTable[tbl]; seenSet != nil {
+			if _, ok := seenSet[pk]; ok {
+				continue
+			}
+		}
+		missingByTable[tbl] = append(missingByTable[tbl], pk)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	totalTombstoned := 0
+	const chunkSize = 2000
+	for tbl, pks := range missingByTable {
+		for start := 0; start < len(pks); start += chunkSize {
+			end := min(start+chunkSize, len(pks))
+			tag, uErr := s.pool.Exec(ctx, `
+				UPDATE connector_projections
+				SET deleted_at = now(),
+				    sync_run_id = $2::uuid,
+				    updated_at = now()
+				WHERE connector_id = $1::uuid
+				  AND source_table = $3
+				  AND source_pk = ANY($4::text[])
+				  AND deleted_at IS NULL
+			`, connectorID, runID, tbl, pks[start:end])
+			if uErr != nil {
+				return totalTombstoned, uErr
+			}
+			totalTombstoned += int(tag.RowsAffected())
+		}
+	}
+	return totalTombstoned, nil
 }
 
 // checkpointSyncProgress persists incremental cursor progress and telemetry mid-run so long
@@ -402,6 +541,16 @@ func (s *Service) checkpointSyncProgress(
 			SET cursor_state = $1::jsonb, updated_at = now()
 			WHERE id = $2::uuid AND status = $3
 		`, cursorJSON, connectorID, SourceStatusSyncing); err != nil {
+			return err
+		}
+	} else {
+		// Refresh updated_at lease heartbeat even for long full_refresh runs so active syncs
+		// are never mistaken for crashed stale leases.
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE connector_sources
+			SET updated_at = now()
+			WHERE id = $1::uuid AND status = $2
+		`, connectorID, SourceStatusSyncing); err != nil {
 			return err
 		}
 	}

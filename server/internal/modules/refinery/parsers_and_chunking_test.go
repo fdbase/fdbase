@@ -446,13 +446,7 @@ func TestSidecarHealthAndHNSWIndexNameDDL(t *testing.T) {
 	}
 
 	idxName := HNSWIndexNameForModel("text-embedding-3-small", 1536)
-	ddl, err := db.BuildHNSWIndexDDL(db.HNSWIndexSpec{
-		IndexName:      idxName,
-		TableName:      "document_chunks",
-		EmbeddingModel: "text-embedding-3-small",
-		EmbeddingDim:   1536,
-	})
-	if err != nil || !strings.Contains(ddl, "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+idxName) {
-		t.Fatalf("expected valid HNSW DDL for %q, got ddl=%q err=%v", idxName, ddl, err)
+	if err := db.ValidateIdentifier(idxName); err != nil {
+		t.Fatalf("expected valid SQL identifier for %q, got err=%v", idxName, err)
 	}
 }

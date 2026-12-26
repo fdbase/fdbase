@@ -28,6 +28,15 @@ const (
 
 	// MaxWaitTimeout caps synchronous HTTP / workflow waits to avoid unbounded request hangs.
 	MaxWaitTimeout = 180 * time.Second
+
+	// DefaultHeartbeatInterval refreshes `runner_meta.last_heartbeat_at` while a server run executes.
+	DefaultHeartbeatInterval = 15 * time.Second
+
+	// DefaultStaleRunTimeout marks dead-node `queued`/`running` server runs as failed when silent past this window.
+	DefaultStaleRunTimeout = 2 * time.Minute
+
+	// DefaultExternalStaleRunTimeout marks abandoned `desktop_local`/`remote_node` runs as failed when silent past this window.
+	DefaultExternalStaleRunTimeout = 15 * time.Minute
 )
 
 // ServiceOption configures optional behavior on headless agent.Service.
@@ -74,9 +83,29 @@ func WithRunnerRegistry(reg *RunnerRegistry) ServiceOption {
 	}
 }
 
+// WithHeartbeatInterval overrides the per-run heartbeat interval (and stale reaper cadence in tests).
+func WithHeartbeatInterval(d time.Duration) ServiceOption {
+	return func(s *Service) {
+		if d > 0 {
+			s.heartbeatInterval = d
+		}
+	}
+}
+
+// WithStaleRunTimeout overrides the silence threshold before dead-node server runs are reaped.
+func WithStaleRunTimeout(d time.Duration) ServiceOption {
+	return func(s *Service) {
+		if d > 0 {
+			s.staleRunTimeout = d
+		}
+	}
+}
+
 type activeHeadlessRun struct {
 	runID   string
 	orgID   string
+	spaceID string
+	convID  string
 	cancel  context.CancelFunc
 	done    chan struct{}
 	lease   *memory.Lease
@@ -98,9 +127,15 @@ type Service struct {
 	ownerNode         string
 	runMemoryWeightMB int
 	killSwitchWait    time.Duration
+	heartbeatInterval time.Duration
+	staleRunTimeout   time.Duration
 
-	mu         sync.Mutex
-	activeRuns map[string]*activeHeadlessRun
+	mu           sync.Mutex
+	activeRuns   map[string]*activeHeadlessRun
+	subs         []drivers.Subscription
+	reaperCancel context.CancelFunc
+	reaperDone   chan struct{}
+	closeOnce    sync.Once
 }
 
 // NewService constructs a standalone Headless Agent Execution Service.
@@ -113,12 +148,14 @@ func NewService(store RunStore, admission *memory.Admission, runner Runner, opts
 		host = "local"
 	}
 	s := &Service{
-		store:          store,
-		admission:      admission,
-		runner:         runner,
-		ownerNode:      host,
-		killSwitchWait: DefaultKillSwitchWait,
-		activeRuns:     make(map[string]*activeHeadlessRun),
+		store:             store,
+		admission:         admission,
+		runner:            runner,
+		ownerNode:         host,
+		killSwitchWait:    DefaultKillSwitchWait,
+		heartbeatInterval: DefaultHeartbeatInterval,
+		staleRunTimeout:   DefaultStaleRunTimeout,
+		activeRuns:        make(map[string]*activeHeadlessRun),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -130,7 +167,167 @@ func NewService(store RunStore, admission *memory.Admission, runner Runner, opts
 			s.registry = reg
 		}
 	}
+	s.initLifecycleSubscriptions()
 	return s
+}
+
+func (s *Service) initLifecycleSubscriptions() {
+	if s == nil {
+		return
+	}
+	if s.bus != nil {
+		for _, topic := range []string{"conv.deleted", "conversation.deleted", "ext.conversations.deleted"} {
+			if sub, err := s.bus.Subscribe(topic, s.handleConversationDeletedEvent); err == nil && sub != nil {
+				s.subs = append(s.subs, sub)
+			}
+		}
+		for _, topic := range []string{"space.deleted", "vfs.space.deleted"} {
+			if sub, err := s.bus.Subscribe(topic, s.handleSpaceDeletedEvent); err == nil && sub != nil {
+				s.subs = append(s.subs, sub)
+			}
+		}
+	}
+	if _, ok := s.store.(NodeLifecycleRunStore); ok && s.staleRunTimeout > 0 {
+		reaperCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		s.reaperCancel = cancel
+		s.reaperDone = done
+		interval := s.staleRunTimeout / 2
+		if interval < 100*time.Millisecond {
+			interval = 100 * time.Millisecond
+		}
+		if interval > 30*time.Second {
+			interval = 30 * time.Second
+		}
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-reaperCtx.Done():
+					return
+				case <-ticker.C:
+					rCtx, rCancel := context.WithTimeout(reaperCtx, 5*time.Second)
+					_, _ = s.ReapStaleRuns(rCtx)
+					rCancel()
+				}
+			}
+		}()
+	}
+}
+
+func (s *Service) handleConversationDeletedEvent(ctx context.Context, evt drivers.Event) {
+	convID := extractDeletionTargetUUID(evt.Data, "conversation_id", "id")
+	if convID == "" {
+		if u, err := extsdk.ParseURI(evt.SubjectURI); err == nil {
+			if _, parseErr := uuid.Parse(strings.TrimSpace(u.ResourceID)); parseErr == nil {
+				convID = strings.TrimSpace(u.ResourceID)
+			}
+		}
+	}
+	if convID == "" {
+		return
+	}
+	s.cancelLocalRunsWhere(func(r *activeHeadlessRun) bool { return r.convID == convID })
+	cCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ls, ok := s.store.(NodeLifecycleRunStore); ok {
+		_, _ = ls.DetachRunsByConversation(cCtx, convID, "conversation_deleted")
+	} else if s.store != nil {
+		_, _ = s.store.AbortActiveRunsByConversation(cCtx, convID, "conversation_deleted")
+	}
+}
+
+func (s *Service) handleSpaceDeletedEvent(ctx context.Context, evt drivers.Event) {
+	spaceID := strings.TrimSpace(evt.SpaceID)
+	if _, err := uuid.Parse(spaceID); err != nil {
+		spaceID = extractDeletionTargetUUID(evt.Data, "space_id", "id")
+	}
+	if spaceID == "" {
+		return
+	}
+	s.cancelLocalRunsWhere(func(r *activeHeadlessRun) bool { return r.spaceID == spaceID })
+	cCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ls, ok := s.store.(NodeLifecycleRunStore); ok {
+		_, _ = ls.AbortRunsBySpace(cCtx, spaceID, "space_deleted")
+	}
+}
+
+func extractDeletionTargetUUID(raw []byte, keys ...string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok {
+			t := strings.TrimSpace(v)
+			if _, err := uuid.Parse(t); err == nil {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Service) cancelLocalRunsWhere(pred func(*activeHeadlessRun) bool) []*activeHeadlessRun {
+	var matched []*activeHeadlessRun
+	s.mu.Lock()
+	for _, r := range s.activeRuns {
+		if pred(r) {
+			r.aborted.Store(true)
+			matched = append(matched, r)
+		}
+	}
+	s.mu.Unlock()
+	for _, r := range matched {
+		r.cancel()
+	}
+	return matched
+}
+
+// ReapStaleRuns transitions orphaned `queued`/`running` runs whose worker node crashed past
+// `staleRunTimeout` into `failed` and emits `agent.run.finished` notifications.
+func (s *Service) ReapStaleRuns(ctx context.Context) ([]AgentRun, error) {
+	if s == nil || s.store == nil {
+		return []AgentRun{}, nil
+	}
+	ls, ok := s.store.(NodeLifecycleRunStore)
+	if !ok {
+		return []AgentRun{}, nil
+	}
+	now := time.Now().UTC()
+	serverTimeout := s.staleRunTimeout
+	if serverTimeout <= 0 {
+		serverTimeout = DefaultStaleRunTimeout
+	}
+	externalTimeout := DefaultExternalStaleRunTimeout
+	if serverTimeout*4 < externalTimeout {
+		externalTimeout = max(serverTimeout*4, serverTimeout)
+	}
+	reaped, err := ls.ReapStaleRuns(ctx, now.Add(-serverTimeout), now.Add(-externalTimeout), "stale run lease expired (worker crashed)")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range reaped {
+		s.publishRunFinished(ctx, extsdk.AgentRunFinishedPayload{
+			OrgID:          r.OrgID,
+			SpaceID:        r.SpaceID,
+			ConversationID: r.ConversationID,
+			RunID:          r.ID,
+			Status:         r.Status,
+			Engine:         r.Engine,
+			Model:          r.ModelAlias,
+			ModelAlias:     r.ModelAlias,
+			Mode:           r.Mode,
+			Error:          r.Error,
+		})
+	}
+	return reaped, nil
 }
 
 // Store returns the underlying core RunStore.
@@ -363,12 +560,14 @@ func (s *Service) CreateRun(ctx context.Context, in StartRunInput) (StartRunResu
 		runCtx = WithSpaceModelPolicy(runCtx, spacePolicy)
 	}
 	active := &activeHeadlessRun{
-		runID:  run.ID,
-		orgID:  orgID,
-		cancel: cancel,
-		done:   make(chan struct{}),
-		lease:  lease,
-		status: RunStatusQueued,
+		runID:   run.ID,
+		orgID:   orgID,
+		spaceID: spaceID,
+		convID:  convID,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		lease:   lease,
+		status:  RunStatusQueued,
 	}
 
 	s.mu.Lock()
@@ -784,13 +983,53 @@ func (s *Service) KillSwitchAll(ctx context.Context, orgID string) (KillSwitchRe
 	}, nil
 }
 
-// Close gracefully cancels in-flight headless runs during daemon shutdown.
+// Close gracefully stops background lifecycle tasks and cancels ONLY local in-flight server runs
+// owned by this HA node (`s.ownerNode`), preserving sibling HA nodes' runs, `desktop_local` runs,
+// and suspended `waiting_approval` runs.
 func (s *Service) Close(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	_, err := s.KillSwitchAll(ctx, "")
-	return err
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.closeOnce.Do(func() {
+		if s.reaperCancel != nil {
+			s.reaperCancel()
+			if s.reaperDone != nil {
+				<-s.reaperDone
+			}
+		}
+		for _, sub := range s.subs {
+			if sub != nil {
+				sub.Unsubscribe()
+			}
+		}
+		s.subs = nil
+	})
+
+	matched := s.cancelLocalRunsWhere(func(*activeHeadlessRun) bool { return true })
+	deadline := time.NewTimer(s.killSwitchWait)
+	for _, r := range matched {
+		select {
+		case <-r.done:
+		case <-deadline.C:
+		case <-ctx.Done():
+		}
+	}
+	deadline.Stop()
+
+	if s.store == nil {
+		return nil
+	}
+	if ls, ok := s.store.(NodeLifecycleRunStore); ok {
+		_, err := ls.AbortServerRunsByOwnerNode(ctx, s.ownerNode, "node_shutdown")
+		return err
+	}
+	for _, r := range matched {
+		_, _ = s.store.AbortRun(ctx, r.runID, "node_shutdown")
+	}
+	return nil
 }
 
 func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, req RunRequest) {
@@ -842,6 +1081,30 @@ func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, 
 	active.status = RunStatusRunning
 	active.mu.Unlock()
 
+	hbStop := make(chan struct{})
+	var hbWG sync.WaitGroup
+	if ls, ok := s.store.(NodeLifecycleRunStore); ok && s.heartbeatInterval > 0 {
+		_ = ls.HeartbeatRun(runCtx, active.runID, time.Now().UTC())
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			ticker := time.NewTicker(s.heartbeatInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbStop:
+					return
+				case <-runCtx.Done():
+					return
+				case now := <-ticker.C:
+					hCtx, hCancel := context.WithTimeout(context.Background(), dbTimeout)
+					_ = ls.HeartbeatRun(hCtx, active.runID, now.UTC())
+					hCancel()
+				}
+			}
+		}()
+	}
+
 	var streamedText strings.Builder
 	emit := func(ev RunEvent) {
 		if ev.Type == RunEventTextDelta && ev.Delta != "" {
@@ -861,6 +1124,8 @@ func (s *Service) executeRun(runCtx context.Context, active *activeHeadlessRun, 
 		}()
 		res, err = s.runner.Run(runCtx, req, emit)
 	}()
+	close(hbStop)
+	hbWG.Wait()
 
 	if active.aborted.Load() || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
 		partial := streamedText.String()

@@ -374,7 +374,22 @@ func executeCodeNode(ctx context.Context, nodeCfg json.RawMessage, env map[strin
 	if err := json.Unmarshal(nodeCfg, &cfg); err != nil {
 		return nodeExecOutcome{}, fmt.Errorf("workflows code: invalid config: %w", err)
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.Language), "expr") {
+	lang := strings.ToLower(strings.TrimSpace(cfg.Language))
+	if lang == "" {
+		lang = "javascript"
+	}
+
+	var timeout time.Duration
+	if cfg.TimeoutMS > 0 {
+		timeout = time.Duration(cfg.TimeoutMS) * time.Millisecond
+	}
+	var memBytes int
+	if cfg.MemoryLimitMB > 0 {
+		memBytes = cfg.MemoryLimitMB * 1024 * 1024
+	}
+
+	switch lang {
+	case "expr", "expression":
 		val, err := EvaluateExpr(cfg.Code, env)
 		if err != nil {
 			return nodeExecOutcome{}, err
@@ -386,25 +401,34 @@ func executeCodeNode(ctx context.Context, nodeCfg json.RawMessage, env map[strin
 			out, _ = json.Marshal(map[string]any{"result": val})
 		}
 		return nodeExecOutcome{Output: normalizeOutSafe(out), SelectedHandles: []string{"default"}}, nil
+
+	case "js", "javascript":
+		res, err := RunJSCode(ctx, JSSandboxRequest{
+			Code:             cfg.Code,
+			Input:            env,
+			Timeout:          timeout,
+			MemoryLimitBytes: memBytes,
+		})
+		if err != nil {
+			return nodeExecOutcome{}, err
+		}
+		return nodeExecOutcome{Output: res.Output, SelectedHandles: []string{"default"}}, nil
+
+	case "py", "python", "python3":
+		res, err := RunPythonCode(ctx, PythonSandboxRequest{
+			Code:             cfg.Code,
+			Input:            env,
+			Timeout:          timeout,
+			MemoryLimitBytes: memBytes,
+		})
+		if err != nil {
+			return nodeExecOutcome{}, err
+		}
+		return nodeExecOutcome{Output: res.Output, SelectedHandles: []string{"default"}}, nil
+
+	default:
+		return nodeExecOutcome{}, fmt.Errorf("%w: unsupported code node language %q (allowed: javascript, python, expr)", ErrInvalidInput, cfg.Language)
 	}
-	var timeout time.Duration
-	if cfg.TimeoutMS > 0 {
-		timeout = time.Duration(cfg.TimeoutMS) * time.Millisecond
-	}
-	var memBytes int
-	if cfg.MemoryLimitMB > 0 {
-		memBytes = cfg.MemoryLimitMB * 1024 * 1024
-	}
-	res, err := RunJSCode(ctx, JSSandboxRequest{
-		Code:             cfg.Code,
-		Input:            env,
-		Timeout:          timeout,
-		MemoryLimitBytes: memBytes,
-	})
-	if err != nil {
-		return nodeExecOutcome{}, err
-	}
-	return nodeExecOutcome{Output: res.Output, SelectedHandles: []string{"default"}}, nil
 }
 
 func (s *Service) executeWaitTimerNode(node WorkflowNode, nodeCfg json.RawMessage, dryRun bool) (nodeExecOutcome, error) {

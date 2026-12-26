@@ -76,8 +76,24 @@ func (e *wfStudioTestExecutor) AgentPrompt(_ context.Context, _ workflows.StepCo
 	return json.RawMessage(`{"assistant_output":"AI summary generated","conversation_id":"conv-test-1"}`), nil
 }
 
-func (e *wfStudioTestExecutor) KBSearch(_ context.Context, _ workflows.StepContext, _ json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"summary":"Found 2 relevant knowledge chunks","hits":2}`), nil
+func (e *wfStudioTestExecutor) KBSearch(_ context.Context, sc workflows.StepContext, _ json.RawMessage) (json.RawMessage, error) {
+	out, _ := json.Marshal(map[string]any{
+		"summary": "Found 2 relevant knowledge chunks",
+		"count":   1,
+		"hits": []map[string]any{
+			{
+				"id":              "hit-1",
+				"space_id":        sc.SpaceID,
+				"source_provider": "feishu",
+				"source_kind":     "doc",
+				"source_uri":      "fdb://ops-lab/feishu/doc/policy",
+				"snippet":         "Found 2 relevant knowledge chunks",
+				"score":           0.95,
+				"anchor_meta":     map[string]any{"allowed_principals": []string{"space:" + sc.SpaceID}},
+			},
+		},
+	})
+	return out, nil
 }
 
 func TestPlatformWorkflowsStudioE2E(t *testing.T) {
@@ -427,7 +443,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	if retriedRun.Status != workflows.RunStatusSucceeded || retriedRun.ParentRunID != failedRun.ID {
 		t.Fatalf("expected succeeded retried run with parent_run_id=%s, got %+v", failedRun.ID, retriedRun)
 	}
-	if got, _ := execSpy.lastNotifText.Load().(string); got != "Pushed: Found 2 relevant knowledge chunks" {
+	if got, _ := execSpy.lastNotifText.Load().(string); !strings.Contains(got, "Pushed:") || !strings.Contains(got, "Found 2 relevant knowledge chunks") {
 		t.Fatalf("expected retried run to preserve upstream kb_search summary, got %q", got)
 	}
 

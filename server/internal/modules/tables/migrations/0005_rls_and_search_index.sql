@@ -137,19 +137,10 @@ BEGIN
     END IF;
 END $$;
 
--- 5. Conditionally activate pgvector halfvec/vector column & HNSW index if vector extension exists.
+-- 5. Conditionally activate pgvector halfvec/vector column & HNSW index only if vector extension is already enabled.
+-- mod-tables never unilaterally runs CREATE EXTENSION vector (owned exclusively by ext-rag-pgvector).
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
-        IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
-            BEGIN
-                CREATE EXTENSION IF NOT EXISTS vector;
-            EXCEPTION WHEN OTHERS THEN
-                NULL;
-            END;
-        END IF;
-    END IF;
-
     IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
         BEGIN
             IF to_regtype('halfvec') IS NOT NULL THEN

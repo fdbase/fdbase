@@ -406,6 +406,166 @@ func (s *Store) GetSecretsBySlug(ctx context.Context, slug string) (ChannelSecre
 	return s.scanChannelSecrets(row)
 }
 
+// ListSecretsBySlug returns decrypted ChannelSecrets for all channels matching slug (optionally
+// restricted to orgID when non-empty), ordered with enabled rows first so multi-tenant webhook
+// and Reverse WS authenticators can cryptographically disambiguate identical slugs across orgs.
+func (s *Store) ListSecretsBySlug(ctx context.Context, orgID, slug string) ([]ChannelSecrets, error) {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
+	}
+	orgID = strings.TrimSpace(orgID)
+	if orgID != "" {
+		if _, err := uuid.Parse(orgID); err != nil {
+			return nil, fmt.Errorf("%w: invalid org_id", ErrInvalidInput)
+		}
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			id::text, org_id::text, kind, driver, transport, slug, name, plugin_endpoint_url,
+			manifest_json, credentials_enc, webhook_secret_enc, risk_level, enabled, risk_ack_at,
+			created_at, updated_at
+		FROM im_channels
+		WHERE slug = $1 AND ($2 = '' OR org_id = $2::uuid)
+		ORDER BY enabled DESC, updated_at DESC, created_at ASC
+	`, slug, orgID)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]ChannelSecrets, 0, 2)
+	var firstDecErr error
+	for rows.Next() {
+		sec, scanErr := s.scanChannelSecrets(rows)
+		if scanErr != nil {
+			if firstDecErr == nil {
+				firstDecErr = scanErr
+			}
+			continue
+		}
+		out = append(out, sec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapPGError(err)
+	}
+	if len(out) == 0 {
+		if firstDecErr != nil {
+			return nil, firstDecErr
+		}
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
+// ListBySlugAnyOrg returns all masked channels matching slug across organizations (enabled first).
+func (s *Store) ListBySlugAnyOrg(ctx context.Context, slug string) ([]Channel, error) {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return nil, fmt.Errorf("%w: slug is required", ErrInvalidInput)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			id::text, org_id::text, kind, driver, transport, slug, name, plugin_endpoint_url,
+			manifest_json, credentials_enc, webhook_secret_enc, risk_level, enabled, risk_ack_at,
+			created_at, updated_at
+		FROM im_channels
+		WHERE slug = $1
+		ORDER BY enabled DESC, updated_at DESC
+	`, slug)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]Channel, 0, 2)
+	for rows.Next() {
+		ch, _, _, scanErr := s.scanChannelRow(rows, false)
+		if scanErr != nil {
+			return nil, mapPGError(scanErr)
+		}
+		out = append(out, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapPGError(err)
+	}
+	return out, nil
+}
+
+// ClaimInboundDelivery atomically records deliveryID under im_channels.inbound_dedupe with
+// inline pruning of expired keys, returning (true, nil) on first claim and (false, nil) on duplicate.
+func (s *Store) ClaimInboundDelivery(ctx context.Context, channelID, deliveryID string, now time.Time, ttl time.Duration) (bool, error) {
+	if s == nil || s.pool == nil {
+		return true, nil
+	}
+	channelID = strings.TrimSpace(channelID)
+	deliveryID = strings.TrimSpace(deliveryID)
+	if channelID == "" || deliveryID == "" {
+		return true, nil
+	}
+	if _, err := uuid.Parse(channelID); err != nil {
+		return true, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if ttl <= 0 {
+		ttl = defaultIdempotencyTTL
+	}
+	nowMS := now.UTC().UnixMilli()
+	expMS := now.UTC().Add(ttl).UnixMilli()
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE im_channels
+		SET inbound_dedupe = COALESCE((
+		        SELECT jsonb_object_agg(k, v)
+		        FROM jsonb_each(COALESCE(inbound_dedupe, '{}'::jsonb)) AS e(k, v)
+		        WHERE k <> $2 AND (v #>> '{}')::bigint > $3
+		    ), '{}'::jsonb) || jsonb_build_object($2::text, $4::bigint)
+		WHERE id = $1::uuid
+		  AND (
+		      NOT (COALESCE(inbound_dedupe, '{}'::jsonb) ? $2)
+		      OR COALESCE((inbound_dedupe->>$2)::bigint, 0) <= $3
+		  )
+	`, channelID, deliveryID, nowMS, expMS)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42703" {
+			// Graceful fallback if 0002_channels_inbound_dedupe.sql has not been applied yet.
+			return true, nil
+		}
+		return false, mapPGError(err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ReleaseInboundDelivery removes deliveryID from im_channels.inbound_dedupe when processing fails
+// transiently so upstream retries can re-deliver.
+func (s *Store) ReleaseInboundDelivery(ctx context.Context, channelID, deliveryID string) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	channelID = strings.TrimSpace(channelID)
+	deliveryID = strings.TrimSpace(deliveryID)
+	if channelID == "" || deliveryID == "" {
+		return nil
+	}
+	if _, err := uuid.Parse(channelID); err != nil {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE im_channels
+		SET inbound_dedupe = COALESCE(inbound_dedupe, '{}'::jsonb) - $2::text
+		WHERE id = $1::uuid
+	`, channelID, deliveryID)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42703" {
+		return nil
+	}
+	return mapPGError(err)
+}
+
 // FindBySlugAnyOrg looks up a masked channel row by slug across organizations (preferring enabled rows)
 // without decrypting stored secrets. Used to resolve org_id and channel_id UUIDs for inbound messages.
 func (s *Store) FindBySlugAnyOrg(ctx context.Context, slug string) (Channel, error) {

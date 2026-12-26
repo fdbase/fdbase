@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -64,6 +66,7 @@ const (
 	defaultRetryBase              = 5 * time.Second
 	defaultRetryMax               = 30 * time.Minute
 	defaultMaxAttempts            = 5
+	defaultStaleSyncLeaseTTL      = 30 * time.Minute
 )
 
 // ServiceConfig configures the Enterprise Data Connectors service.
@@ -76,6 +79,9 @@ type ServiceConfig struct {
 	Wire                   WireDispatcher
 	JobPool                *platformjobs.WorkerPool
 	NetsecPolicy           netsec.Policy
+	DataDir                string
+	OutboundPaused         bool
+	StaleSyncLeaseTTL      time.Duration
 	RetryBase              time.Duration
 	RetryMax               time.Duration
 	MaxSyncBatchesPerRun   int
@@ -96,6 +102,9 @@ type Service struct {
 	eventBus               drivers.EventBus
 	jobPool                *platformjobs.WorkerPool
 	netsecPolicy           netsec.Policy
+	dataDir                string
+	staleSyncLeaseNanos    atomic.Int64
+	outboundPaused         atomic.Bool
 	retryBase              time.Duration
 	retryMax               time.Duration
 	maxSyncBatchesPerRun   int
@@ -185,6 +194,7 @@ func NewService(cfg ServiceConfig) *Service {
 		eventBus:               cfg.EventBus,
 		jobPool:                cfg.JobPool,
 		netsecPolicy:           pol,
+		dataDir:                strings.TrimSpace(cfg.DataDir),
 		retryBase:              retryBase,
 		retryMax:               retryMax,
 		maxSyncBatchesPerRun:   maxBatches,
@@ -195,6 +205,14 @@ func NewService(cfg ServiceConfig) *Service {
 		wire:                   cfg.Wire,
 		drivers:                make(map[extsdk.ConnectorDriverKind]Driver, 6),
 		syncActive:             make(map[string]struct{}),
+	}
+	staleTTL := cfg.StaleSyncLeaseTTL
+	if staleTTL <= 0 {
+		staleTTL = defaultStaleSyncLeaseTTL
+	}
+	s.staleSyncLeaseNanos.Store(int64(staleTTL))
+	if cfg.OutboundPaused {
+		s.outboundPaused.Store(true)
 	}
 
 	s.drivers[extsdk.ConnectorDriverRestAPI] = NewRestAPIDriver(pol)
@@ -260,6 +278,64 @@ func (s *Service) SetCordisEventPublisher(fn func(context.Context, *extsdk.Domai
 	s.mu.Lock()
 	s.publishCordis = fn
 	s.mu.Unlock()
+}
+
+// SetOutboundPaused toggles the restore-mode outbound writeback safety fence.
+// When enabled, external writebacks are suppressed and any pre-snapshot in-flight `dispatched`
+// rows are quarantined into `dead_letter` instead of being blindly replayed against external ERPs.
+func (s *Service) SetOutboundPaused(paused bool) {
+	if s == nil {
+		return
+	}
+	s.outboundPaused.Store(paused)
+}
+
+// SetStaleSyncLeaseTTL configures the crash-recovery timeout after which a stale `status='syncing'`
+// connector source can be taken over by a new sync run.
+func (s *Service) SetStaleSyncLeaseTTL(ttl time.Duration) {
+	if s == nil || ttl <= 0 {
+		return
+	}
+	s.staleSyncLeaseNanos.Store(int64(ttl))
+}
+
+func (s *Service) staleSyncLeaseTTL() time.Duration {
+	if s != nil {
+		if v := s.staleSyncLeaseNanos.Load(); v > 0 {
+			return time.Duration(v)
+		}
+	}
+	return defaultStaleSyncLeaseTTL
+}
+
+// IsOutboundWritebackPaused reports whether outbound external writebacks are fenced due to
+// restore safe-mode (`SetOutboundPaused(true)`, `FDBASE_PAUSE_OUTBOUND=1`, `FDBASE_RESTORE_SAFE_MODE=1`,
+// or `<DataDir>/.restore-pause-outbound` / `<DataDir>/restore_fence.json`).
+func (s *Service) IsOutboundWritebackPaused() bool {
+	if s == nil {
+		return false
+	}
+	if s.outboundPaused.Load() {
+		return true
+	}
+	for _, envKey := range []string{"FDBASE_PAUSE_OUTBOUND", "FDBASE_RESTORE_SAFE_MODE"} {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv(envKey))) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	dir := s.dataDir
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("FDBASE_DATA_DIR"))
+	}
+	if dir != "" {
+		for _, marker := range []string{".restore-pause-outbound", "restore_fence.json"} {
+			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) tryLockSourceSync(connectorID string) (unlock func(), acquired bool) {

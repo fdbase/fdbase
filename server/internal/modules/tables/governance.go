@@ -127,10 +127,11 @@ func buildOSPCompileOptions(schema TableWithSchema) policy.CompileOptions {
 		}
 	}
 	return policy.CompileOptions{
-		Dialect:     dialect,
-		JSONBColumn: "data",
-		FieldTypes:  fieldTypes,
-		ColumnMap:   colMap,
+		Dialect:           dialect,
+		JSONBColumn:       "data",
+		FieldTypes:        fieldTypes,
+		ColumnMap:         colMap,
+		IndexAlignedJSONB: dialect == policy.DialectJSONB,
 	}
 }
 

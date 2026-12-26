@@ -6,12 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// NodeLifecycleRunStore extends RunStore with HA node-scoped shutdown cleanup, lease heartbeats,
+// dead-node stale run reaping, and decoupled conversation/space deletion compensation.
+type NodeLifecycleRunStore interface {
+	AbortServerRunsByOwnerNode(ctx context.Context, ownerNode, reason string) ([]string, error)
+	HeartbeatRun(ctx context.Context, runID string, now time.Time) error
+	ReapStaleRuns(ctx context.Context, serverStaleBefore, externalStaleBefore time.Time, reason string) ([]AgentRun, error)
+	DetachRunsByConversation(ctx context.Context, convID, reason string) ([]string, error)
+	AbortRunsBySpace(ctx context.Context, spaceID, reason string) ([]string, error)
+}
 
 // RunStore defines the core persistence contract for the `agent_runs` table owned by
 // `internal/runtime/agent`.
@@ -33,7 +44,10 @@ type PGStore struct {
 	pool *pgxpool.Pool
 }
 
-var _ RunStore = (*PGStore)(nil)
+var (
+	_ RunStore              = (*PGStore)(nil)
+	_ NodeLifecycleRunStore = (*PGStore)(nil)
+)
 
 // NewPGStore wraps a PostgreSQL connection pool for `agent_runs` persistence.
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
@@ -548,6 +562,179 @@ func (s *PGStore) AbortActiveRunsByOrg(ctx context.Context, orgID, reason string
 			return nil, err
 		}
 		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
+// AbortServerRunsByOwnerNode transitions ONLY local server-side (`server_process` / `server_container`)
+// `queued` or `running` runs owned by `ownerNode` to `aborted` during single-node daemon shutdown,
+// preserving runs on sibling HA nodes, `desktop_local` / `remote_node` runs, and `waiting_approval` runs.
+func (s *PGStore) AbortServerRunsByOwnerNode(ctx context.Context, ownerNode, reason string) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return []string{}, nil
+	}
+	ownerNode = strings.TrimSpace(ownerNode)
+	if ownerNode == "" {
+		return []string{}, nil
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "node_shutdown")
+	rows, err := s.pool.Query(ctx, `
+		UPDATE agent_runs
+		SET status = 'aborted',
+		    finished_at = COALESCE(finished_at, now()),
+		    error = COALESCE(NULLIF(error, ''), $2)
+		WHERE owner_node = $1
+		  AND execution_locality IN ('server_process', 'server_container')
+		  AND status IN ('queued', 'running')
+		RETURNING id::text
+	`, ownerNode, reason)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// HeartbeatRun refreshes `runner_meta.last_heartbeat_at` for an actively executing run.
+func (s *PGStore) HeartbeatRun(ctx context.Context, runID string, now time.Time) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	runID = strings.TrimSpace(runID)
+	if _, err := uuid.Parse(runID); err != nil {
+		return fmt.Errorf("%w: invalid run_id", ErrInvalid)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET runner_meta = COALESCE(runner_meta, '{}'::jsonb) || jsonb_build_object('last_heartbeat_at', $2::text)
+		WHERE id = $1::uuid
+		  AND status IN ('queued', 'running')
+	`, runID, now.UTC().Format(time.RFC3339Nano))
+	return mapPGError(err)
+}
+
+// ReapStaleRuns reclaims orphaned `queued`/`running` runs whose owner process crashed without
+// updating heartbeats/checkpoints, leaving `waiting_approval` runs untouched.
+func (s *PGStore) ReapStaleRuns(ctx context.Context, serverStaleBefore, externalStaleBefore time.Time, reason string) ([]AgentRun, error) {
+	if s == nil || s.pool == nil {
+		return []AgentRun{}, nil
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "stale run lease expired (worker crashed)")
+	rows, err := s.pool.Query(ctx, `
+		UPDATE agent_runs
+		SET status = 'failed',
+		    finished_at = COALESCE(finished_at, now()),
+		    error = COALESCE(NULLIF(error, ''), $3)
+		WHERE status IN ('queued', 'running')
+		  AND (
+		      (
+		          execution_locality IN ('server_process', 'server_container')
+		          AND COALESCE(
+		              NULLIF(runner_meta->>'last_heartbeat_at', '')::timestamptz,
+		              NULLIF(runner_meta->>'last_sync_at', '')::timestamptz,
+		              started_at
+		          ) < $1
+		      )
+		      OR (
+		          execution_locality IN ('desktop_local', 'remote_node')
+		          AND COALESCE(
+		              NULLIF(runner_meta->>'last_heartbeat_at', '')::timestamptz,
+		              NULLIF(runner_meta->>'last_sync_at', '')::timestamptz,
+		              started_at
+		          ) < $2
+		      )
+		  )
+		RETURNING `+runSelectColumns,
+		serverStaleBefore.UTC(),
+		externalStaleBefore.UTC(),
+		reason,
+	)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]AgentRun, 0)
+	for rows.Next() {
+		r, scanErr := scanRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DetachRunsByConversation aborts active runs for convID and clears the decoupled cross-schema
+// `conversation_id` / `participant_id` / `thread_root_message_id` pointers when a conversation is deleted.
+func (s *PGStore) DetachRunsByConversation(ctx context.Context, convID, reason string) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return []string{}, nil
+	}
+	convID = strings.TrimSpace(convID)
+	if _, err := uuid.Parse(convID); err != nil {
+		return nil, fmt.Errorf("%w: invalid conversation id", ErrInvalid)
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "conversation_deleted")
+	aborted, err := s.AbortActiveRunsByConversation(ctx, convID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET conversation_id = NULL,
+		    participant_id = NULL,
+		    thread_root_message_id = NULL
+		WHERE conversation_id = $1::uuid
+	`, convID); err != nil {
+		return aborted, mapPGError(err)
+	}
+	return aborted, nil
+}
+
+// AbortRunsBySpace transitions all non-terminal runs in spaceID to aborted when a space is deleted.
+func (s *PGStore) AbortRunsBySpace(ctx context.Context, spaceID, reason string) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return []string{}, nil
+	}
+	spaceID = strings.TrimSpace(spaceID)
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return nil, fmt.Errorf("%w: invalid space id", ErrInvalid)
+	}
+	reason = defaultIfEmpty(strings.TrimSpace(reason), "space_deleted")
+	rows, err := s.pool.Query(ctx, `
+		UPDATE agent_runs
+		SET status = 'aborted',
+		    finished_at = COALESCE(finished_at, now()),
+		    error = COALESCE(NULLIF(error, ''), $2)
+		WHERE space_id = $1::uuid
+		  AND status IN ('queued', 'running', 'waiting_approval')
+		RETURNING id::text
+	`, spaceID, reason)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }

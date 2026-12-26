@@ -1,12 +1,17 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
+
+var rePolicyISOUTCLiteral = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z)?$`)
 
 // CompileOSPWithOptions compiles an OSP `rowFilter` expression with extended options such as
 // custom JSONB column name, table alias, and physical column remapping.
@@ -53,14 +58,15 @@ func CompileOSPWithOptions(
 	}
 
 	c := &sqlCompiler{
-		dialect:    dialect,
-		principal:  principal,
-		fieldTypes: opts.FieldTypes,
-		columnMap:  opts.ColumnMap,
-		jsonbCol:   jsonbCol,
-		tableAlias: tableAlias,
-		nextArg:    offset + 1,
-		refProps:   make(map[string]struct{}),
+		dialect:           dialect,
+		principal:         principal,
+		fieldTypes:        opts.FieldTypes,
+		columnMap:         opts.ColumnMap,
+		jsonbCol:          jsonbCol,
+		tableAlias:        tableAlias,
+		indexAlignedJSONB: opts.IndexAlignedJSONB && dialect == DialectJSONB,
+		nextArg:           offset + 1,
+		refProps:          make(map[string]struct{}),
 	}
 	frag, err := c.compileBool(node)
 	if err != nil {
@@ -113,15 +119,17 @@ type resolvedField struct {
 }
 
 type sqlCompiler struct {
-	dialect    Dialect
-	principal  extsdk.Principal
-	fieldTypes map[string]string
-	columnMap  map[string]string
-	jsonbCol   string
-	tableAlias string
-	nextArg    int
-	args       []any
-	refProps   map[string]struct{}
+	dialect           Dialect
+	principal         extsdk.Principal
+	fieldTypes        map[string]string
+	columnMap         map[string]string
+	jsonbCol          string
+	tableAlias        string
+	indexAlignedJSONB bool
+	underNot          bool
+	nextArg           int
+	args              []any
+	refProps          map[string]struct{}
 }
 
 func (c *sqlCompiler) addArg(v any) string {
@@ -215,7 +223,10 @@ func (c *sqlCompiler) compileBool(node polNode) (sqlBoolFrag, error) {
 
 	switch n := node.(type) {
 	case *polNotNode:
+		prevUnderNot := c.underNot
+		c.underNot = true
 		sub, err := c.compileBool(n.inner)
+		c.underNot = prevUnderNot
 		if err != nil {
 			return sqlBoolFrag{}, err
 		}
@@ -225,7 +236,8 @@ func (c *sqlCompiler) compileBool(node polNode) (sqlBoolFrag, error) {
 			}
 			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
 		}
-		return sqlBoolFrag{sql: fmt.Sprintf("(NOT (%s))", sub.sql)}, nil
+		// COALESCE(..., FALSE) preserves Go 2-valued boolean semantics when inner SQL evaluates to NULL.
+		return sqlBoolFrag{sql: fmt.Sprintf("(NOT COALESCE((%s), FALSE))", sub.sql)}, nil
 
 	case *polLogicNode:
 		l, err := c.compileBool(n.left)
@@ -278,6 +290,14 @@ func (c *sqlCompiler) compileBool(node polNode) (sqlBoolFrag, error) {
 		if c.dialect == DialectPhysical && isBooleanFieldType(f.fieldType) {
 			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS TRUE)", f.sqlRef)}, nil
 		}
+		if c.indexAlignedJSONB && !c.underNot && c.jsonbCol == "data" && isBooleanFieldType(f.fieldType) {
+			condJSON, _ := json.Marshal(map[string]any{f.prop: true})
+			ph := c.addArg(string(condJSON))
+			return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+		}
+		if c.indexAlignedJSONB {
+			return sqlBoolFrag{sql: fmt.Sprintf("(fdbase_jsonb_text(%s -> '%s') = 'true')", c.jsonbCol, f.prop)}, nil
+		}
 		return sqlBoolFrag{sql: fmt.Sprintf("(%s = 'true')", f.sqlRef)}, nil
 
 	default:
@@ -308,8 +328,8 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 		return c.compileFieldVsConst(f, n.op, n.negated, rv)
 	}
 
-	// Case 2: <const/principal> <op> object.prop (flip comparison for ==, !=, <, <=, >, >=).
-	if !leftIsObj && rightIsObj && n.op != tokIn {
+	// Case 2: <const/principal> <op> object.prop (flip comparison for ==, !=, <, <=, >, >=, or scalar-in-array for `in` / `not in`).
+	if !leftIsObj && rightIsObj {
 		f, err := c.resolveObjectField(rightObj)
 		if err != nil {
 			return sqlBoolFrag{}, err
@@ -318,11 +338,14 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 		if err != nil {
 			return sqlBoolFrag{}, err
 		}
+		if n.op == tokIn {
+			return c.compileConstInField(lv, f, n.negated)
+		}
 		flipped := flipCompareOp(n.op)
 		return c.compileFieldVsConst(f, flipped, n.negated, lv)
 	}
 
-	// Case 3: object.prop1 <op> object.prop2
+	// Case 3: object.prop1 <op> object.prop2 (2-valued NULL-safe comparison matching Go policyValuesEqual).
 	if leftIsObj && rightIsObj && (n.op == tokEq || n.op == tokNeq) {
 		lf, err := c.resolveObjectField(leftObj)
 		if err != nil {
@@ -332,21 +355,245 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 		if err != nil {
 			return sqlBoolFrag{}, err
 		}
-		sqlOp := "="
 		if n.op == tokNeq {
-			sqlOp = "<>"
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS DISTINCT FROM %s)", lf.sqlRef, rf.sqlRef)}, nil
 		}
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s %s %s)", lf.sqlRef, sqlOp, rf.sqlRef)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NOT DISTINCT FROM %s)", lf.sqlRef, rf.sqlRef)}, nil
 	}
 
 	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported comparison form in OSP SQL compiler", ErrPolicyViolation)
+}
+
+func (c *sqlCompiler) compileConstInField(lv any, f resolvedField, negated bool) (sqlBoolFrag, error) {
+	if lv == nil {
+		if negated {
+			return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+		}
+		return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+	}
+	if c.dialect == DialectPhysical {
+		switch {
+		case isJSONBArrayFieldType(f.fieldType):
+			ph := c.addArg(fmt.Sprint(lv))
+			if negated {
+				return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s ? %s))", f.sqlRef, f.sqlRef, ph)}, nil
+			}
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s ? %s)", f.sqlRef, ph)}, nil
+		case isArrayFieldType(f.fieldType):
+			ph := c.addArg(fmt.Sprint(lv))
+			if negated {
+				return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s = ANY(%s)))", f.sqlRef, ph, f.sqlRef)}, nil
+			}
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s = ANY(%s))", ph, f.sqlRef)}, nil
+		default:
+			if negated {
+				return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+			}
+			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+		}
+	}
+
+	jsonExpr := fmt.Sprintf("%s->'%s'", c.jsonbCol, f.prop)
+	if num, ok := toFloat64(lv); ok {
+		ph := c.addArg(num)
+		elemMatch := fmt.Sprintf(
+			"(CASE WHEN jsonb_typeof(%[1]s) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(%[1]s) AS elem(v) WHERE elem.v ~ '^-?[0-9]+(\\.[0-9]+)?$' AND (elem.v)::double precision = %[2]s) ELSE FALSE END)",
+			jsonExpr, ph,
+		)
+		if negated {
+			return sqlBoolFrag{sql: fmt.Sprintf("(NOT (%s))", elemMatch)}, nil
+		}
+		return sqlBoolFrag{sql: elemMatch}, nil
+	}
+
+	s := fmt.Sprint(lv)
+	if !c.underNot && !negated && c.jsonbCol == "data" && len(s) <= 512 {
+		condJSON, _ := json.Marshal(map[string]any{f.prop: []string{s}})
+		ph := c.addArg(string(condJSON))
+		return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+	}
+	ph := c.addArg(s)
+	if negated {
+		return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) IS DISTINCT FROM 'array' OR NOT ((%s) @> to_jsonb(%s::text)))", jsonExpr, jsonExpr, ph)}, nil
+	}
+	return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) = 'array' AND (%s) @> to_jsonb(%s::text))", jsonExpr, jsonExpr, ph)}, nil
 }
 
 func (c *sqlCompiler) compileFieldVsConst(f resolvedField, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
 	if c.dialect == DialectPhysical {
 		return c.compilePhysicalFieldVsConst(f, op, negated, rv)
 	}
+	if c.indexAlignedJSONB {
+		return c.compileIndexAlignedJSONBFieldVsConst(f, op, negated, rv)
+	}
 	return c.compileJSONBFieldVsConst(f, op, negated, rv)
+}
+
+func (c *sqlCompiler) compileIndexAlignedJSONBFieldVsConst(f resolvedField, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+	jsonExpr := fmt.Sprintf("%s -> '%s'", c.jsonbCol, f.prop)
+	rawTextExpr := fmt.Sprintf("(%s->>'%s')", c.jsonbCol, f.prop)
+	isCurrency := f.fieldType == "currency"
+	isTypedGINStr := f.fieldType == "text" || f.fieldType == "single_select" || f.fieldType == "link"
+	textExpr := func(maxLen int) string {
+		if maxLen > 512 {
+			return rawTextExpr
+		}
+		if isCurrency {
+			return fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), fdbase_jsonb_text((%s) -> 'amount'))", jsonExpr, jsonExpr)
+		}
+		return fmt.Sprintf("fdbase_jsonb_text(%s)", jsonExpr)
+	}
+	numExpr := func() string {
+		if isCurrency {
+			return fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", jsonExpr, jsonExpr)
+		}
+		return fmt.Sprintf("fdbase_jsonb_num(%s)", jsonExpr)
+	}
+
+	switch op {
+	case tokIn:
+		list := toStringSlice(rv)
+		if len(list) == 0 {
+			if negated {
+				return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+			}
+			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+		}
+		if f.fieldType == "multi_select" {
+			ph := c.addArg(list)
+			if negated {
+				return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) IS DISTINCT FROM 'array' OR NOT ((%s) ?| %s::text[]))", jsonExpr, jsonExpr, ph)}, nil
+			}
+			return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) = 'array' AND (%s) ?| %s::text[])", jsonExpr, jsonExpr, ph)}, nil
+		}
+		if !negated && !c.underNot && c.jsonbCol == "data" && isTypedGINStr && len(list) <= 32 {
+			maxLen := 0
+			for _, s := range list {
+				if len(s) > maxLen {
+					maxLen = len(s)
+				}
+			}
+			if maxLen <= 512 {
+				if len(list) == 1 {
+					condJSON, _ := json.Marshal(map[string]any{f.prop: list[0]})
+					ph := c.addArg(string(condJSON))
+					return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+				}
+				parts := make([]string, len(list))
+				for i, item := range list {
+					condJSON, _ := json.Marshal(map[string]any{f.prop: item})
+					ph := c.addArg(string(condJSON))
+					parts[i] = fmt.Sprintf("data @> %s::jsonb", ph)
+				}
+				return sqlBoolFrag{sql: "(" + strings.Join(parts, " OR ") + ")"}, nil
+			}
+		}
+		if isNumericFieldType(f.fieldType) {
+			if nums := toFloat64Slice(rv); len(nums) > 0 {
+				numStrs := make([]string, len(nums))
+				for i, n := range nums {
+					numStrs[i] = strconv.FormatFloat(n, 'f', -1, 64)
+				}
+				ne := numExpr()
+				ph := c.addArg(numStrs)
+				if negated {
+					return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s = ANY(%s::numeric[])))", ne, ne, ph)}, nil
+				}
+				return sqlBoolFrag{sql: fmt.Sprintf("(%s = ANY(%s::numeric[]))", ne, ph)}, nil
+			}
+		}
+		maxLen := 0
+		for _, s := range list {
+			if len(s) > maxLen {
+				maxLen = len(s)
+			}
+		}
+		te := textExpr(maxLen)
+		ph := c.addArg(list)
+		if negated {
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s = ANY(%s::text[])))", te, te, ph)}, nil
+		}
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s = ANY(%s::text[]))", te, ph)}, nil
+
+	case tokEq:
+		if rv == nil {
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL)", rawTextExpr)}, nil
+		}
+		if !c.underNot && c.jsonbCol == "data" {
+			if isTypedGINStr {
+				if s, ok := rv.(string); ok && len(s) <= 512 {
+					condJSON, _ := json.Marshal(map[string]any{f.prop: s})
+					ph := c.addArg(string(condJSON))
+					return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+				}
+			}
+			if isBooleanFieldType(f.fieldType) {
+				if b, ok := rv.(bool); ok {
+					condJSON, _ := json.Marshal(map[string]any{f.prop: b})
+					ph := c.addArg(string(condJSON))
+					return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+				}
+			}
+		}
+		if num, ok := toFloat64(rv); ok {
+			ne := numExpr()
+			ph := c.addArg(num)
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s)", ne, ph)}, nil
+		}
+		if isTemporalFieldType(f.fieldType) {
+			if s, ok := rv.(string); ok && rePolicyISOUTCLiteral.MatchString(s) {
+				ph := c.addArg(s)
+				return sqlBoolFrag{sql: fmt.Sprintf("(fdbase_jsonb_iso_utc(%s) = %s)", jsonExpr, ph)}, nil
+			}
+		}
+		s := fmt.Sprint(rv)
+		te := textExpr(len(s))
+		ph := c.addArg(s)
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s)", te, ph)}, nil
+
+	case tokNeq:
+		if rv == nil {
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NOT NULL)", rawTextExpr)}, nil
+		}
+		if num, ok := toFloat64(rv); ok {
+			ne := numExpr()
+			ph := c.addArg(num)
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR %s <> %s)", ne, ne, ph)}, nil
+		}
+		if isTemporalFieldType(f.fieldType) {
+			if s, ok := rv.(string); ok && rePolicyISOUTCLiteral.MatchString(s) {
+				de := fmt.Sprintf("fdbase_jsonb_iso_utc(%s)", jsonExpr)
+				ph := c.addArg(s)
+				return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR %s <> %s)", de, de, ph)}, nil
+			}
+		}
+		s := fmt.Sprint(rv)
+		te := textExpr(len(s))
+		ph := c.addArg(s)
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR %s <> %s)", te, te, ph)}, nil
+
+	case tokLt, tokLte, tokGt, tokGte:
+		if rv == nil {
+			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+		}
+		sqlOp := orderedSQLOp(op)
+		if num, ok := toFloat64(rv); ok {
+			ne := numExpr()
+			ph := c.addArg(num)
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s %s %s)", ne, sqlOp, ph)}, nil
+		}
+		if isTemporalFieldType(f.fieldType) {
+			if s, ok := rv.(string); ok && rePolicyISOUTCLiteral.MatchString(s) {
+				ph := c.addArg(s)
+				return sqlBoolFrag{sql: fmt.Sprintf("(fdbase_jsonb_iso_utc(%s) %s %s)", jsonExpr, sqlOp, ph)}, nil
+			}
+		}
+		s := fmt.Sprint(rv)
+		te := textExpr(len(s))
+		ph := c.addArg(s)
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s %s %s)", te, sqlOp, ph)}, nil
+	}
+	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported comparison operator", ErrPolicyViolation)
 }
 
 func (c *sqlCompiler) compileJSONBFieldVsConst(f resolvedField, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {

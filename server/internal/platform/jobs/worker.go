@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
 const (
@@ -624,98 +626,52 @@ GROUP BY queue, state`
 }
 
 func (w *WorkerPool) runListenLoop(ctx context.Context) {
-	backoff := 100 * time.Millisecond
-	const maxBackoff = 5 * time.Second
+	mux := db.SharedNotificationMux(w.directPool)
+	if mux == nil {
+		w.connected.Store(false)
+		<-ctx.Done()
+		return
+	}
 
-	for {
-		if ctx.Err() != nil {
-			w.connected.Store(false)
-			return
-		}
-
-		connectedOnce, err := w.listenOnce(ctx)
-		wasConnected := w.connected.Swap(false)
-		if wasConnected {
-			// Immediately wake queue dispatchers so any 60s healthy timer switches back to 2s fallback.
+	unsub, err := mux.Subscribe(ctx, db.NotificationSubscriptionConfig{
+		Channel: w.channel,
+		OnConnect: func() {
+			w.connected.Store(true)
+			w.readyOnce.Do(func() { close(w.readyCh) })
+			// Wake all queues once after (re)connect in case notifications were missed while disconnected.
 			w.signalAllQueues()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if connectedOnce {
-			backoff = 100 * time.Millisecond
-		}
-		if err != nil {
-			w.logger.Warn("jobs LISTEN connection interrupted; reconnecting",
-				"worker_id", w.workerID,
-				"channel", w.channel,
-				"backoff", backoff.String(),
-				"error", err,
-			)
-		}
-
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
-	}
-}
-
-func (w *WorkerPool) listenOnce(ctx context.Context) (connectedOnce bool, retErr error) {
-	conn, err := w.directPool.Acquire(ctx)
-	if err != nil {
-		return false, err
-	}
-	listened := false
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		needClose := conn.Conn().IsClosed() ||
-			(retErr != nil && !errors.Is(retErr, context.Canceled) && !errors.Is(retErr, context.DeadlineExceeded))
-		if listened && !needClose {
-			if _, unlistenErr := conn.Exec(cleanupCtx, "UNLISTEN *"); unlistenErr != nil {
-				needClose = true
+		},
+		OnDisconnect: func() {
+			if w.connected.Swap(false) {
+				// Immediately wake queue dispatchers so any 60s healthy timer switches back to 2s fallback.
+				w.signalAllQueues()
 			}
-		}
-		if needClose {
-			_ = conn.Conn().Close(cleanupCtx)
-		}
-		conn.Release()
+		},
+		OnNotify: func(_, payload string) {
+			targetQueue := strings.TrimSpace(payload)
+			if targetQueue == "" || targetQueue == "*" {
+				w.signalAllQueues()
+			} else {
+				w.signalQueue(targetQueue)
+			}
+		},
+	})
+	if err != nil {
+		w.connected.Store(false)
+		w.logger.Warn("jobs failed to subscribe to shared PG notification mux",
+			"worker_id", w.workerID,
+			"channel", w.channel,
+			"error", err,
+		)
+		<-ctx.Done()
+		return
+	}
+	defer func() {
+		unsub()
+		w.connected.Store(false)
 	}()
 
-	// w.channel is validated as a safe SQL identifier by validateChannel.
-	if _, err := conn.Exec(ctx, "LISTEN "+w.channel); err != nil {
-		return false, err
-	}
-	listened = true
-
-	w.connected.Store(true)
-	w.readyOnce.Do(func() { close(w.readyCh) })
-	// Wake all queues once after (re)connect in case notifications were missed while disconnected.
-	w.signalAllQueues()
-
-	for {
-		notif, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return true, err
-		}
-		if notif == nil {
-			continue
-		}
-		targetQueue := strings.TrimSpace(notif.Payload)
-		if targetQueue == "" || targetQueue == "*" {
-			w.signalAllQueues()
-		} else {
-			w.signalQueue(targetQueue)
-		}
-	}
+	<-ctx.Done()
 }
 
 func (w *WorkerPool) runReaperLoop(ctx context.Context) {

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -346,6 +347,10 @@ func (s *Service) ProcessDueWritebacks(ctx context.Context, limit int) (int, err
 	if s == nil || s.pool == nil {
 		return 0, nil
 	}
+	if s.IsOutboundWritebackPaused() {
+		_, _ = s.QuarantineInFlightWritebacksOnRestore(ctx)
+		return 0, nil
+	}
 	if limit <= 0 {
 		limit = 20
 	}
@@ -357,6 +362,27 @@ func (s *Service) ProcessDueWritebacks(ctx context.Context, limit int) (int, err
 		return 0, nil
 	}
 	return s.executeWritebackBatch(ctx, claimed)
+}
+
+// QuarantineInFlightWritebacksOnRestore moves any pre-snapshot zombie `status = 'dispatched'`
+// outbox rows into `dead_letter` during backup-restore safe mode so ambiguous external ERP
+// mutations are never auto-replayed without human verification.
+func (s *Service) QuarantineInFlightWritebacksOnRestore(ctx context.Context) (int, error) {
+	if s == nil || s.pool == nil {
+		return 0, nil
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE connector_writeback_outbox
+		SET status = $1,
+		    last_error = 'quarantined by backup restore safety fence: verify external state before manual retry',
+		    completed_at = COALESCE(completed_at, now()),
+		    updated_at = now()
+		WHERE status = $2
+	`, OutboxStatusDeadLetter, OutboxStatusDispatched)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // notifyWriteback emits a PostgreSQL NOTIFY on WritebackNotifyChannel to wake listening workers.
@@ -382,97 +408,38 @@ func (s *Service) runWritebackListener(ctx context.Context, onReady func(), onWa
 	if listenPool == nil {
 		listenPool = s.pool
 	}
-	if listenPool == nil {
+	mux := db.SharedNotificationMux(listenPool)
+	if mux == nil {
 		return
 	}
 
-	backoff := 100 * time.Millisecond
-	const maxBackoff = 5 * time.Second
 	var readyOnce sync.Once
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		connectedOnce, err := s.listenWritebackOnce(ctx, func() {
+	unsub, err := mux.Subscribe(ctx, db.NotificationSubscriptionConfig{
+		Channel: WritebackNotifyChannel,
+		OnConnect: func() {
 			if onReady != nil {
 				readyOnce.Do(onReady)
 			}
-		}, onWake)
-		if ctx.Err() != nil {
-			return
-		}
-		if connectedOnce {
-			backoff = 100 * time.Millisecond
-		}
-		if err != nil {
-			slog.Warn("connectors writeback LISTEN connection interrupted; reconnecting",
-				"channel", WritebackNotifyChannel,
-				"backoff", backoff.String(),
-				"error", err,
-			)
-		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
-	}
-}
-
-func (s *Service) listenWritebackOnce(ctx context.Context, onReady func(), onWake func()) (connectedOnce bool, retErr error) {
-	listenPool := s.directPool
-	if listenPool == nil {
-		listenPool = s.pool
-	}
-	conn, err := listenPool.Acquire(ctx)
-	if err != nil {
-		return false, err
-	}
-	listened := false
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		needClose := conn.Conn().IsClosed() ||
-			(retErr != nil && !errors.Is(retErr, context.Canceled) && !errors.Is(retErr, context.DeadlineExceeded))
-		if listened && !needClose {
-			if _, unlistenErr := conn.Exec(cleanupCtx, "UNLISTEN *"); unlistenErr != nil {
-				needClose = true
+			// Trigger an immediate catch-up sweep after (re)connect so nothing enqueued before LISTEN is missed.
+			if onWake != nil {
+				onWake()
 			}
-		}
-		if needClose {
-			_ = conn.Conn().Close(cleanupCtx)
-		}
-		conn.Release()
-	}()
-
-	if _, err := conn.Exec(ctx, "LISTEN "+WritebackNotifyChannel); err != nil {
-		return false, err
+		},
+		OnNotify: func(_, _ string) {
+			if onWake != nil {
+				onWake()
+			}
+		},
+	})
+	if err != nil {
+		slog.Warn("connectors writeback failed to subscribe to shared PG notification mux",
+			"channel", WritebackNotifyChannel,
+			"error", err,
+		)
+		return
 	}
-	listened = true
-	if onReady != nil {
-		onReady()
-	}
-	// Trigger an immediate catch-up sweep after (re)connect so nothing enqueued before LISTEN is missed.
-	if onWake != nil {
-		onWake()
-	}
-
-	for {
-		notif, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return true, err
-		}
-		if notif != nil && onWake != nil {
-			onWake()
-		}
-	}
+	defer unsub()
+	<-ctx.Done()
 }
 
 // RunWritebackWorker runs an event-driven writeback outbox dispatcher backed by PG LISTEN/NOTIFY
@@ -550,6 +517,10 @@ func (s *Service) runWritebackWorkerWithReady(ctx context.Context, fallbackInter
 func (s *Service) DispatchWriteback(ctx context.Context, orgID, spaceID, outboxID string) (*extsdk.WritebackOutboxItem, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
+	}
+	if s.IsOutboundWritebackPaused() {
+		_, _ = s.QuarantineInFlightWritebacksOnRestore(ctx)
+		return nil, ErrOutboundPaused
 	}
 	if _, err := uuid.Parse(strings.TrimSpace(outboxID)); err != nil {
 		return nil, ErrNotFound
@@ -743,9 +714,7 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 
 	now := s.now()
 	resJSON, _ := json.Marshal(resp.Result)
-	if len(resJSON) == 0 || string(resJSON) == "null" {
-		resJSON = []byte(`{}`)
-	}
+	resJSON = sanitizePGJSONBBytes(resJSON)
 	_, err = s.pool.Exec(ctx, `
 		UPDATE connector_writeback_outbox
 		SET status = $1, external_ref = $2, result_jsonb = $3::jsonb,

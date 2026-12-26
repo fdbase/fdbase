@@ -66,85 +66,14 @@ func TestInlineEmbeddingModelLiteral(t *testing.T) {
 			t.Fatalf("expected ErrInvalidEmbeddingModel for %q, got %v", m, err)
 		}
 	}
-}
-
-func TestBuildHNSWIndexDDL(t *testing.T) {
-	ddl, err := BuildHNSWIndexDDL(HNSWIndexSpec{
-		IndexName:      "idx_document_chunks_hnsw_bgem3_d1024",
-		TableName:      "document_chunks",
-		EmbeddingModel: "bge-m3",
-		EmbeddingDim:   1024,
-	})
-	if err != nil {
-		t.Fatalf("BuildHNSWIndexDDL failed: %v", err)
+	if err := ValidateEmbeddingDim(0); !errors.Is(err, ErrInvalidEmbeddingDim) {
+		t.Fatalf("expected ErrInvalidEmbeddingDim for 0, got %v", err)
 	}
-	wantSubstrings := []string{
-		"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_document_chunks_hnsw_bgem3_d1024",
-		"ON document_chunks",
-		"USING hnsw ((embedding::halfvec(1024)) halfvec_cosine_ops)",
-		"WITH (m = 16, ef_construction = 64)",
-		"WHERE embedding_model = 'bge-m3' AND embedding_dim = 1024",
+	if err := ValidateEmbeddingDim(MaxEmbeddingDim + 1); !errors.Is(err, ErrInvalidEmbeddingDim) {
+		t.Fatalf("expected ErrInvalidEmbeddingDim for >MaxEmbeddingDim, got %v", err)
 	}
-	for _, sub := range wantSubstrings {
-		if !strings.Contains(ddl, sub) {
-			t.Fatalf("DDL missing %q:\n%s", sub, ddl)
-		}
-	}
-
-	// Reject out-of-range dimensions (>4000 or <=0)
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{
-		IndexName:      "idx_bad_dim",
-		TableName:      "document_chunks",
-		EmbeddingModel: "bge-m3",
-		EmbeddingDim:   4001,
-	}); !errors.Is(err, ErrInvalidEmbeddingDim) {
-		t.Fatalf("expected ErrInvalidEmbeddingDim for 4001, got %v", err)
-	}
-
-	// Reject SQL injection in model name
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{
-		IndexName:      "idx_bad_model",
-		TableName:      "document_chunks",
-		EmbeddingModel: "bge-m3' OR 1=1--",
-		EmbeddingDim:   1024,
-	}); !errors.Is(err, ErrInvalidEmbeddingModel) {
-		t.Fatalf("expected ErrInvalidEmbeddingModel, got %v", err)
-	}
-}
-
-func TestBuildHybridSearchSQL(t *testing.T) {
-	sqlStr, err := BuildHybridSearchSQL(HybridSearchSpec{
-		TableName:      "document_chunks",
-		EmbeddingModel: "bge-m3",
-		EmbeddingDim:   1024,
-	})
-	if err != nil {
-		t.Fatalf("BuildHybridSearchSQL failed: %v", err)
-	}
-
-	// Must inline constants rather than bind embedding_model as $N
-	if !strings.Contains(sqlStr, "WHERE embedding_model = 'bge-m3' AND embedding_dim = 1024 AND space_id = ANY($2::uuid[])") {
-		t.Fatalf("expected inlined embedding_model & embedding_dim in SQL:\n%s", sqlStr)
-	}
-	if !strings.Contains(sqlStr, "ORDER BY embedding::halfvec(1024) <=> $1::halfvec(1024)") {
-		t.Fatalf("expected halfvec(1024) distance expression:\n%s", sqlStr)
-	}
-	if !strings.Contains(sqlStr, "plainto_tsquery('simple', $3)") || !strings.Contains(sqlStr, "plainto_tsquery('english', $5)") {
-		t.Fatalf("expected dual-track tsquery branches ($3 simple, $5 english):\n%s", sqlStr)
-	}
-
-	preamble := HybridSearchPreamble(64)
-	joined := strings.Join(preamble, "; ")
-	for _, req := range []string{
-		"SET LOCAL statement_timeout = '30s'",
-		"SET LOCAL plan_cache_mode = force_custom_plan",
-		"SET LOCAL hnsw.iterative_scan = relaxed_order",
-		"SET LOCAL hnsw.max_scan_tuples = 20000",
-		"SET LOCAL hnsw.ef_search = 64",
-	} {
-		if !strings.Contains(joined, req) {
-			t.Fatalf("preamble missing %q: %s", req, joined)
-		}
+	if err := ValidateEmbeddingDim(1536); err != nil {
+		t.Fatalf("expected valid dim 1536, got %v", err)
 	}
 }
 

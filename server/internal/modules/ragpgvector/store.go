@@ -878,7 +878,7 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ddl, err := db.BuildHNSWIndexDDL(db.HNSWIndexSpec{
+	ddl, err := BuildHNSWIndexDDL(HNSWIndexSpec{
 		IndexName:      indexName,
 		TableName:      TableName,
 		EmbeddingModel: embeddingModel,

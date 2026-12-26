@@ -9,8 +9,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
+
+// ErrUnsupportedOSPSQL indicates a valid OSP expression uses a construct that cannot be
+// compiled to a Tier-1 SQL WHERE predicate and must fall back safely to in-memory evaluation.
+var ErrUnsupportedOSPSQL = errors.New("ontology: unsupported OSP construct for SQL pushdown")
 
 const (
 	maxGINStringBytes = 512
@@ -70,6 +76,17 @@ func compileOSPSQLFromAST(
 	jsonbCol string,
 	startArgIdx int,
 ) (CompiledOSPSQL, error) {
+	return compileOSPSQLFromASTWithPK(node, principal, allowedProps, "", jsonbCol, startArgIdx)
+}
+
+func compileOSPSQLFromASTWithPK(
+	node polNode,
+	principal extsdk.Principal,
+	allowedProps map[string]extsdk.PropertyDef,
+	primaryKey string,
+	jsonbCol string,
+	startArgIdx int,
+) (CompiledOSPSQL, error) {
 	if node == nil {
 		return CompiledOSPSQL{SQL: "TRUE", AlwaysTrue: true}, nil
 	}
@@ -82,6 +99,7 @@ func compileOSPSQLFromAST(
 	c := &sqlCompiler{
 		principal:    principal,
 		allowedProps: allowedProps,
+		primaryKey:   strings.TrimSpace(primaryKey),
 		jsonbCol:     jsonbCol,
 		nextArg:      startArgIdx,
 		refProps:     make(map[string]struct{}),
@@ -119,11 +137,13 @@ type sqlPropTarget struct {
 	def            extsdk.PropertyDef
 	isDirectColumn bool
 	directColumn   string
+	isPrimaryKey   bool
 }
 
 type sqlCompiler struct {
 	principal    extsdk.Principal
 	allowedProps map[string]extsdk.PropertyDef
+	primaryKey   string
 	jsonbCol     string
 	nextArg      int
 	args         []any
@@ -139,8 +159,21 @@ func (c *sqlCompiler) addArg(v any) string {
 }
 
 func (c *sqlCompiler) resolvePropTarget(n *polPathNode) (sqlPropTarget, error) {
-	if n == nil || n.root != "object" || len(n.segs) != 1 {
-		return sqlPropTarget{}, fmt.Errorf("%w: SQL OSP supports top-level object.<property> references", ErrPolicyViolation)
+	if n == nil || n.root != "object" {
+		return sqlPropTarget{}, fmt.Errorf("%w: SQL OSP supports object.<property> references", ErrPolicyViolation)
+	}
+	if len(n.segs) != 1 {
+		for _, seg := range n.segs {
+			if !extsdk.IsValidOntologyIdent(seg) {
+				return sqlPropTarget{}, fmt.Errorf("%w: unsafe object property %q", ErrPolicyViolation, seg)
+			}
+		}
+		if len(c.allowedProps) > 0 && len(n.segs) > 0 {
+			if _, ok := c.allowedProps[n.segs[0]]; !ok {
+				return sqlPropTarget{}, fmt.Errorf("%w: unknown object property %q in rowFilter", ErrPolicyViolation, n.segs[0])
+			}
+		}
+		return sqlPropTarget{}, fmt.Errorf("%w: nested object path %q requires in-memory OSP evaluation", ErrUnsupportedOSPSQL, strings.Join(n.segs, "."))
 	}
 	prop := n.segs[0]
 	if !extsdk.IsValidOntologyIdent(prop) {
@@ -167,8 +200,17 @@ func (c *sqlCompiler) resolvePropTarget(n *polPathNode) (sqlPropTarget, error) {
 	if prop == "source_pk" && c.jsonbCol == "payload_jsonb" {
 		t.isDirectColumn = true
 		t.directColumn = "p.source_pk"
+	} else if c.primaryKey != "" && prop == c.primaryKey && (c.jsonbCol == "data" || c.jsonbCol == "payload_jsonb") {
+		t.isPrimaryKey = true
 	}
 	return t, nil
+}
+
+func (c *sqlCompiler) primaryKeyFallbackColumn() string {
+	if c.jsonbCol == "payload_jsonb" {
+		return "p.source_pk"
+	}
+	return "id::text"
 }
 
 func (c *sqlCompiler) propJSONExpr(t sqlPropTarget) string {
@@ -179,12 +221,21 @@ func (c *sqlCompiler) propRawTextExpr(t sqlPropTarget) string {
 	if t.isDirectColumn {
 		return t.directColumn
 	}
+	if t.isPrimaryKey {
+		return fmt.Sprintf("COALESCE((%s->>'%s'), %s)", c.jsonbCol, t.prop, c.primaryKeyFallbackColumn())
+	}
 	return fmt.Sprintf("(%s->>'%s')", c.jsonbCol, t.prop)
 }
 
 func (c *sqlCompiler) propTextExpr(t sqlPropTarget, maxValLen int) string {
 	if t.isDirectColumn {
 		return t.directColumn
+	}
+	if t.isPrimaryKey {
+		if maxValLen > maxGINStringBytes {
+			return fmt.Sprintf("COALESCE((%s->>'%s'), %s)", c.jsonbCol, t.prop, c.primaryKeyFallbackColumn())
+		}
+		return fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), %s)", c.propJSONExpr(t), c.primaryKeyFallbackColumn())
 	}
 	if maxValLen > maxGINStringBytes {
 		return fmt.Sprintf("(%s->>'%s')", c.jsonbCol, t.prop)
@@ -209,14 +260,14 @@ func (c *sqlCompiler) propDateExpr(t sqlPropTarget) string {
 }
 
 func (c *sqlCompiler) canUseNativeGINString(t sqlPropTarget) bool {
-	if c.underNot || c.jsonbCol != "data" || t.isDirectColumn || !t.hasDef {
+	if c.underNot || c.jsonbCol != "data" || t.isDirectColumn || t.isPrimaryKey || !t.hasDef {
 		return false
 	}
 	return isStrictlyTypedGINStringProp(t.def.Type)
 }
 
 func (c *sqlCompiler) canUseNativeGINBool(t sqlPropTarget) bool {
-	if c.underNot || c.jsonbCol != "data" || t.isDirectColumn || !t.hasDef {
+	if c.underNot || c.jsonbCol != "data" || t.isDirectColumn || t.isPrimaryKey || !t.hasDef {
 		return false
 	}
 	return t.def.Type == extsdk.PropTypeBoolean
@@ -439,8 +490,8 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 		return c.compilePropVsConst(t, n.op, n.negated, rv)
 	}
 
-	// Case 2: <const/principal> <op> object.prop (flip comparison for ==, !=, <, <=, >, >=).
-	if !leftIsObj && rightIsObj && n.op != tokIn {
+	// Case 2: <const/principal> <op> object.prop (flip comparison for ==, !=, <, <=, >, >=, or scalar-in-array for `in` / `not in`).
+	if !leftIsObj && rightIsObj {
 		t, err := c.resolvePropTarget(rightObj)
 		if err != nil {
 			return sqlBoolFrag{}, err
@@ -449,11 +500,14 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 		if err != nil {
 			return sqlBoolFrag{}, err
 		}
+		if n.op == tokIn {
+			return c.compileConstInProp(lv, t, n.negated)
+		}
 		flipped := flipCompareOp(n.op)
 		return c.compilePropVsConst(t, flipped, n.negated, lv)
 	}
 
-	// Case 3: object.prop1 <op> object.prop2
+	// Case 3: object.prop1 <op> object.prop2 (2-valued NULL-safe comparison matching Go policyValuesEqual).
 	if leftIsObj && rightIsObj && (n.op == tokEq || n.op == tokNeq) {
 		lt, err := c.resolvePropTarget(leftObj)
 		if err != nil {
@@ -469,20 +523,114 @@ func (c *sqlCompiler) compileCmp(n *polCmpNode) (sqlBoolFrag, error) {
 			if n.op == tokNeq {
 				return sqlBoolFrag{sql: fmt.Sprintf("(%s IS DISTINCT FROM %s)", lnum, rnum)}, nil
 			}
-			return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s)", lnum, rnum)}, nil
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NOT DISTINCT FROM %s)", lnum, rnum)}, nil
 		}
 		lcol := c.propTextExpr(lt, 0)
 		rcol := c.propTextExpr(rt, 0)
 		if n.op == tokNeq {
 			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS DISTINCT FROM %s)", lcol, rcol)}, nil
 		}
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s)", lcol, rcol)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NOT DISTINCT FROM %s)", lcol, rcol)}, nil
 	}
 
-	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported comparison form in OSP SQL compiler", ErrPolicyViolation)
+	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported comparison form in OSP SQL compiler", ErrUnsupportedOSPSQL)
+}
+
+func (c *sqlCompiler) compileConstInProp(lv any, t sqlPropTarget, negated bool) (sqlBoolFrag, error) {
+	if lv == nil {
+		if negated {
+			return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+		}
+		return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+	}
+	if t.isDirectColumn {
+		if negated {
+			return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+		}
+		return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+	}
+	je := c.propJSONExpr(t)
+	if num, ok := toFloat64(lv); ok {
+		ph := c.addArg(num)
+		elemSQL := fmt.Sprintf("(CASE WHEN jsonb_typeof(%s) = 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(%s) AS elem WHERE fdbase_jsonb_num(elem) = %s) ELSE FALSE END)", je, je, ph)
+		if negated {
+			return sqlBoolFrag{sql: fmt.Sprintf("(NOT (%s))", elemSQL)}, nil
+		}
+		return sqlBoolFrag{sql: elemSQL}, nil
+	}
+	s := fmt.Sprint(lv)
+	if !c.underNot && !negated && c.jsonbCol == "data" && len(s) <= maxGINStringBytes {
+		condJSON, _ := json.Marshal(map[string]any{t.prop: []string{s}})
+		ph := c.addArg(string(condJSON))
+		return sqlBoolFrag{sql: fmt.Sprintf("(data @> %s::jsonb)", ph)}, nil
+	}
+	ph := c.addArg(s)
+	if negated {
+		return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) IS DISTINCT FROM 'array' OR NOT ((%s) @> to_jsonb(%s::text)))", je, je, ph)}, nil
+	}
+	return sqlBoolFrag{sql: fmt.Sprintf("(jsonb_typeof(%s) = 'array' AND (%s) @> to_jsonb(%s::text))", je, je, ph)}, nil
+}
+
+func (c *sqlCompiler) compilePrimaryKeyEqOrIn(t sqlPropTarget, op polTokKind, negated bool, rv any) (sqlBoolFrag, bool) {
+	if !t.isPrimaryKey || negated {
+		return sqlBoolFrag{}, false
+	}
+	jsonTextExpr := fmt.Sprintf("fdbase_jsonb_text(%s)", c.propJSONExpr(t))
+	notHasKey := fmt.Sprintf("NOT (%s ? '%s')", c.jsonbCol, t.prop)
+	switch op {
+	case tokEq:
+		if rv == nil {
+			return sqlBoolFrag{}, false
+		}
+		s := fmt.Sprint(rv)
+		if len(s) > maxGINStringBytes {
+			jsonTextExpr = fmt.Sprintf("(%s->>'%s')", c.jsonbCol, t.prop)
+		}
+		if c.jsonbCol == "payload_jsonb" {
+			ph := c.addArg(s)
+			return sqlBoolFrag{sql: fmt.Sprintf("((p.source_pk = %[1]s AND %[2]s) OR %[3]s = %[1]s)", ph, notHasKey, jsonTextExpr)}, true
+		}
+		if _, err := uuid.Parse(s); err == nil {
+			phUUID := c.addArg(s)
+			phText := c.addArg(s)
+			return sqlBoolFrag{sql: fmt.Sprintf("((id = %s::uuid AND %s) OR %s = %s)", phUUID, notHasKey, jsonTextExpr, phText)}, true
+		}
+		ph := c.addArg(s)
+		return sqlBoolFrag{sql: fmt.Sprintf("((id::text = %[1]s AND %[2]s) OR %[3]s = %[1]s)", ph, notHasKey, jsonTextExpr)}, true
+
+	case tokIn:
+		list := toStringSlice(rv)
+		if len(list) == 0 {
+			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, true
+		}
+		if maxSliceStringLen(list) > maxGINStringBytes {
+			jsonTextExpr = fmt.Sprintf("(%s->>'%s')", c.jsonbCol, t.prop)
+		}
+		if c.jsonbCol == "payload_jsonb" {
+			ph := c.addArg(list)
+			return sqlBoolFrag{sql: fmt.Sprintf("((p.source_pk = ANY(%[1]s::text[]) AND %[2]s) OR %[3]s = ANY(%[1]s::text[]))", ph, notHasKey, jsonTextExpr)}, true
+		}
+		validUUIDs := make([]string, 0, len(list))
+		for _, item := range list {
+			if _, err := uuid.Parse(item); err == nil {
+				validUUIDs = append(validUUIDs, item)
+			}
+		}
+		if len(validUUIDs) > 0 {
+			phUUIDs := c.addArg(validUUIDs)
+			phTexts := c.addArg(list)
+			return sqlBoolFrag{sql: fmt.Sprintf("((id = ANY(%s::uuid[]) AND %s) OR %s = ANY(%s::text[]))", phUUIDs, notHasKey, jsonTextExpr, phTexts)}, true
+		}
+		ph := c.addArg(list)
+		return sqlBoolFrag{sql: fmt.Sprintf("((id::text = ANY(%[1]s::text[]) AND %[2]s) OR %[3]s = ANY(%[1]s::text[]))", ph, notHasKey, jsonTextExpr)}, true
+	}
+	return sqlBoolFrag{}, false
 }
 
 func (c *sqlCompiler) compilePropVsConst(t sqlPropTarget, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+	if frag, ok := c.compilePrimaryKeyEqOrIn(t, op, negated, rv); ok {
+		return frag, nil
+	}
 	switch op {
 	case tokIn:
 		list := toStringSlice(rv)
@@ -661,12 +809,22 @@ func CompileFiltersSQL(
 	for _, pd := range objDef.Properties {
 		propByKey[pd.Key] = pd
 	}
-	return compileFiltersSQLWithProps(filters, propByKey, jsonbCol, startArgIdx)
+	return compileFiltersSQLWithPropsAndPK(filters, propByKey, objDef.PrimaryKey, jsonbCol, startArgIdx)
 }
 
 func compileFiltersSQLWithProps(
 	filters []FilterClause,
 	propByKey map[string]extsdk.PropertyDef,
+	jsonbCol string,
+	startArgIdx int,
+) (sqlOut string, argsOut []any, pushed []FilterClause, remaining []FilterClause, alwaysFalse bool, err error) {
+	return compileFiltersSQLWithPropsAndPK(filters, propByKey, "", jsonbCol, startArgIdx)
+}
+
+func compileFiltersSQLWithPropsAndPK(
+	filters []FilterClause,
+	propByKey map[string]extsdk.PropertyDef,
+	primaryKey string,
 	jsonbCol string,
 	startArgIdx int,
 ) (sqlOut string, argsOut []any, pushed []FilterClause, remaining []FilterClause, alwaysFalse bool, err error) {
@@ -680,8 +838,10 @@ func compileFiltersSQLWithProps(
 		startArgIdx = 1
 	}
 
+	pk := strings.TrimSpace(primaryKey)
 	c := &sqlCompiler{
 		allowedProps: propByKey,
+		primaryKey:   pk,
 		jsonbCol:     jsonbCol,
 		nextArg:      startArgIdx,
 		refProps:     make(map[string]struct{}),
@@ -707,6 +867,8 @@ func compileFiltersSQLWithProps(
 		if prop == "source_pk" && jsonbCol == "payload_jsonb" {
 			target.isDirectColumn = true
 			target.directColumn = "p.source_pk"
+		} else if pk != "" && prop == pk && (jsonbCol == "data" || jsonbCol == "payload_jsonb") {
+			target.isPrimaryKey = true
 		}
 
 		op := strings.ToLower(strings.TrimSpace(f.Op))

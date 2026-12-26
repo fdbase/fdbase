@@ -10,7 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
 const (
@@ -143,50 +144,31 @@ func (w *CalcWorker) Run(ctx context.Context) {
 func (w *CalcWorker) listenWakeupLoop(ctx context.Context) {
 	defer w.listening.Store(false)
 	directPool := w.store.directPool(nil)
-	if directPool == nil {
+	mux := db.SharedNotificationMux(directPool)
+	if mux == nil {
 		<-ctx.Done()
 		return
 	}
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		err := w.listenOnce(ctx, directPool)
-		w.listening.Store(false)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
-	}
-}
-
-func (w *CalcWorker) listenOnce(ctx context.Context, directPool *pgxpool.Pool) error {
-	conn, err := directPool.Acquire(ctx)
+	unsub, err := mux.Subscribe(ctx, db.NotificationSubscriptionConfig{
+		Channel: CalcWakeupNotifyChannel,
+		OnConnect: func() {
+			w.listening.Store(true)
+			// Signal workers once on (re)connect in case a job arrived while reconnecting.
+			w.NotifyWakeup()
+		},
+		OnDisconnect: func() {
+			w.listening.Store(false)
+		},
+		OnNotify: func(_, _ string) {
+			w.NotifyWakeup()
+		},
+	})
 	if err != nil {
-		return err
+		<-ctx.Done()
+		return
 	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `LISTEN `+CalcWakeupNotifyChannel); err != nil {
-		return err
-	}
-	w.listening.Store(true)
-	// Signal workers once on (re)connect in case a job arrived while reconnecting.
-	w.NotifyWakeup()
-
-	for {
-		_, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return err
-		}
-		w.NotifyWakeup()
-	}
+	defer unsub()
+	<-ctx.Done()
 }
 
 func (w *CalcWorker) workerLoop(ctx context.Context) {

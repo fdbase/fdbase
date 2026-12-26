@@ -392,6 +392,7 @@ func buildExtensionsHandler(
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 		BlobStore: blobStore, BlobDataDir: blobDataDir, TrustedESMDir: rt.Cfg.EffectiveTrustedESMDir(),
 	}
+	extHandler.SetCASReferenceChecker(buildCASReferenceChecker(rt))
 	if builtinCtrl, ok := extruntime.LookupOne(rt.CordisContainer, extruntime.CapBuiltinModuleController); ok && builtinCtrl != nil {
 		extHandler.BuiltinToggler = builtinPresetTogglerAdapter{ctrl: builtinCtrl}
 	}

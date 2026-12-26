@@ -2,6 +2,7 @@ package ontology
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -96,8 +97,8 @@ func (s *Service) QueryObjects(
 	pspPlan := compilePSPPlan(cot, principal)
 
 	// Fast-path 1: single-query SQL pushdown of Filter + Sort + Limit + Offset when no aggregations
-	// or unpushable formula/default filters/sorts require full materialization.
-	if len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) {
+	// or unpushable formula/default filters/sorts/OSP require full materialization.
+	if !compiledOSP.DegradedInMemory && len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) {
 		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset, false); pErr != nil {
 			return nil, pErr
 		} else if handled {
@@ -106,7 +107,7 @@ func (s *Service) QueryObjects(
 	}
 
 	// Fast-path 2: single-RTT SQL AggregateRows + indexed page fetch (eliminates 250-RTT OFFSET & 50k cap).
-	if len(in.Aggregates) > 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) && canPushdownAggregatesCompiled(cot, compiledOSP, in.Aggregates) {
+	if !compiledOSP.DegradedInMemory && len(in.Aggregates) > 0 && len(remainingFilters) == 0 && canPushdownSortSpecsCompiled(cot, in.Sort) && canPushdownAggregatesCompiled(cot, compiledOSP, in.Aggregates) {
 		if res, handled, aErr := s.tryAggregateSQLPushdown(ctx, spaceID, spaceSlug, in.Namespace, cot, ospPred, &pspPlan, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, in.Aggregates, limit, offset); aErr != nil {
 			return nil, aErr
 		} else if handled {
@@ -641,6 +642,25 @@ func compileQueryPushdownCompiled(
 	storageInfo *TableStorageInfo,
 ) (compiledOSP CompiledOSPSQL, filterSQL string, filterArgs []any, pushedFilters []FilterClause, remainingFilters []FilterClause, alwaysEmpty bool, err error) {
 	objDef := cot.Def
+	isSQLBacking := objDef.Backing.Kind == extsdk.BackingKindNativeTable || objDef.Backing.Kind == extsdk.BackingKindExternalProjection
+	if !isSQLBacking {
+		// Non-SQL backings (vfs_asset, wire_provider) never execute SQL WHERE clauses;
+		// validate OSP AST fail-closed and evaluate OSP + filters safely in memory.
+		if cot.HasOSP && cot.RowFilterErr != nil {
+			return CompiledOSPSQL{}, "", nil, nil, nil, false, cot.RowFilterErr
+		}
+		if cot.HasOSP {
+			compiledOSP = CompiledOSPSQL{DegradedInMemory: true}
+		}
+		if len(filters) > 0 && objDef.Backing.Kind == extsdk.BackingKindWireProvider {
+			pushedFilters = append([]FilterClause(nil), filters...)
+			remainingFilters = filters
+		} else {
+			remainingFilters = filters
+		}
+		return compiledOSP, "", nil, pushedFilters, remainingFilters, false, nil
+	}
+
 	isPhysical := objDef.Backing.Kind == extsdk.BackingKindNativeTable &&
 		storageInfo != nil && strings.EqualFold(strings.TrimSpace(storageInfo.StorageTier), "physical")
 	if isPhysical {
@@ -654,20 +674,46 @@ func compileQueryPushdownCompiled(
 			}
 		}
 		if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-			res, pErr := policy.CompileOSPWithOptions(objDef.Policies.RowFilter, policy.CompileOptions{
-				Dialect:    policy.DialectPhysical,
-				FieldTypes: fieldTypes,
-				ColumnMap:  storageInfo.ColumnMap,
-			}, principal)
-			if pErr != nil {
-				return CompiledOSPSQL{}, "", nil, nil, nil, false, fmt.Errorf("%w: %v", ErrPolicyViolation, pErr)
+			if cot.RowFilterErr != nil {
+				return CompiledOSPSQL{}, "", nil, nil, nil, false, cot.RowFilterErr
 			}
-			compiledOSP = CompiledOSPSQL{
-				SQL: res.SQL, Args: res.Args, AlwaysTrue: res.AlwaysTrue,
-				AlwaysFalse: res.AlwaysFalse, ReferencedProps: res.ReferencedProps,
+			// If OSP references PrimaryKey and PrimaryKey is not backed by a physical data column,
+			// degrade safely to in-memory OSP evaluation so synthesized record IDs are never dropped.
+			pkUnmapped := false
+			if objDef.PrimaryKey != "" && cot.RowFilterAST != nil {
+				for _, ref := range collectPolicyObjectProps(cot.RowFilterAST) {
+					if ref == objDef.PrimaryKey {
+						mapped, hasMap := storageInfo.ColumnMap[ref]
+						if !hasMap || mapped == "" || mapped == "_extra" {
+							pkUnmapped = true
+						}
+					}
+				}
 			}
-			if compiledOSP.AlwaysFalse {
-				return compiledOSP, "", nil, nil, nil, true, nil
+			if pkUnmapped {
+				compiledOSP = CompiledOSPSQL{DegradedInMemory: true}
+			} else {
+				res, pErr := policy.CompileOSPWithOptions(objDef.Policies.RowFilter, policy.CompileOptions{
+					Dialect:    policy.DialectPhysical,
+					FieldTypes: fieldTypes,
+					ColumnMap:  storageInfo.ColumnMap,
+				}, principal)
+				if pErr != nil {
+					// Distinguish invalid policy / unknown property (fail-closed) from unpushable construct (in-memory fallback).
+					if ospPred := compileOSPForRequest(cot, principal); ospPred.err == nil && allPolicyObjectPropsKnown(cot.RowFilterAST, cot.PropsByKey) {
+						compiledOSP = CompiledOSPSQL{DegradedInMemory: true}
+					} else {
+						return CompiledOSPSQL{}, "", nil, nil, nil, false, fmt.Errorf("%w: %v", ErrPolicyViolation, pErr)
+					}
+				} else {
+					compiledOSP = CompiledOSPSQL{
+						SQL: res.SQL, Args: res.Args, AlwaysTrue: res.AlwaysTrue,
+						AlwaysFalse: res.AlwaysFalse, ReferencedProps: res.ReferencedProps,
+					}
+					if compiledOSP.AlwaysFalse {
+						return compiledOSP, "", nil, nil, nil, true, nil
+					}
+				}
 			}
 		}
 		if len(filters) > 0 {
@@ -690,32 +736,42 @@ func compileQueryPushdownCompiled(
 		if cot.RowFilterErr != nil {
 			return CompiledOSPSQL{}, "", nil, nil, nil, false, cot.RowFilterErr
 		}
-		compiledOSP, err = compileOSPSQLFromAST(cot.RowFilterAST, principal, cot.PropsByKey, col, 1)
+		compiledOSP, err = compileOSPSQLFromASTWithPK(cot.RowFilterAST, principal, cot.PropsByKey, objDef.PrimaryKey, col, 1)
 		if err != nil {
-			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
+			if errors.Is(err, ErrUnsupportedOSPSQL) {
+				compiledOSP = CompiledOSPSQL{DegradedInMemory: true}
+				err = nil
+			} else {
+				return CompiledOSPSQL{}, "", nil, nil, nil, false, err
+			}
 		}
 		if compiledOSP.AlwaysFalse {
 			return compiledOSP, "", nil, nil, nil, true, nil
 		}
 	}
-	if len(filters) > 0 && (objDef.Backing.Kind == extsdk.BackingKindNativeTable || objDef.Backing.Kind == extsdk.BackingKindExternalProjection) {
+	if len(filters) > 0 {
 		var filterAlwaysFalse bool
-		filterSQL, filterArgs, pushedFilters, remainingFilters, filterAlwaysFalse, err = compileFiltersSQLWithProps(filters, cot.PropsByKey, col, 1)
+		filterSQL, filterArgs, pushedFilters, remainingFilters, filterAlwaysFalse, err = compileFiltersSQLWithPropsAndPK(filters, cot.PropsByKey, objDef.PrimaryKey, col, 1)
 		if err != nil {
 			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
 		}
 		if filterAlwaysFalse {
 			return compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, true, nil
 		}
-	} else if len(filters) > 0 && objDef.Backing.Kind == extsdk.BackingKindWireProvider {
-		// Push structured filter predicates down to the external wire_provider plugin as hints,
-		// AND keep remainingFilters populated so host ALWAYS re-evaluates OSP/filters in memory.
-		pushedFilters = append([]FilterClause(nil), filters...)
-		remainingFilters = filters
-	} else {
-		remainingFilters = filters
 	}
 	return compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, false, nil
+}
+
+func allPolicyObjectPropsKnown(node polNode, allowed map[string]extsdk.PropertyDef) bool {
+	if len(allowed) == 0 || node == nil {
+		return true
+	}
+	for _, prop := range collectPolicyObjectProps(node) {
+		if _, ok := allowed[prop]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func compilePhysicalFiltersSQL(
@@ -735,6 +791,14 @@ func compilePhysicalFiltersSQL(
 		if !ok || pd.Type == extsdk.PropTypeFormula || pd.Default != nil || prop == "_record_id" || !extsdk.IsValidOntologyIdent(prop) {
 			remaining = append(remaining, f)
 			continue
+		}
+		if objDef.PrimaryKey != "" && prop == objDef.PrimaryKey {
+			mapped, exists := columnMap[prop]
+			if !exists || mapped == "" || mapped == "_extra" {
+				// PrimaryKey may live only in physical `id` column; leave in remaining unless exact eq/in UUID match.
+				remaining = append(remaining, f)
+				continue
+			}
 		}
 		colName := prop
 		if mapped, exists := columnMap[prop]; exists {
@@ -794,6 +858,10 @@ func canPushdownSortSpecsCompiled(cot *CompiledObjectType, sorts []SortSpec) boo
 			return false
 		}
 		if sp.Property == "_record_id" {
+			return false
+		}
+		if cot.Def.PrimaryKey != "" && sp.Property == cot.Def.PrimaryKey &&
+			!(sp.Property == "source_pk" && cot.Def.Backing.Kind == extsdk.BackingKindExternalProjection) {
 			return false
 		}
 	}

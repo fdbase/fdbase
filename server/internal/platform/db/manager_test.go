@@ -163,7 +163,7 @@ func TestNewManagerDualPoolSizingAndOverrides(t *testing.T) {
 	pooledDSN := "postgres://fdbase:secret@127.0.0.1:6432/fdbase?sslmode=disable"
 	directDSN := "postgres://fdbase:secret@127.0.0.1:5432/fdbase?sslmode=disable"
 
-	// 1. Default split dual-pool sizing: pooled=12, direct=4 (16 total instead of 40).
+	// 1. Default split dual-pool sizing: pooled=12, direct=8 (20 total instead of 40).
 	mSplit, err := NewManager(ctx, Config{PooledURL: pooledDSN, DirectURL: directDSN})
 	if err != nil {
 		t.Fatalf("NewManager split default: %v", err)

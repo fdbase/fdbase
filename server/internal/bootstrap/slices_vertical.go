@@ -27,6 +27,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -96,6 +97,16 @@ func sliceWorkflows() BuiltinSlice {
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
+				return nil
+			})
+			extruntime.Inject(s, CapKBSearch, func(child *extruntime.Scope, kbSearch *kb.SearchService) error {
+				if kbSearch == nil {
+					return nil
+				}
+				svc.SetKBHitACLFilter(func(fCtx context.Context, spaceID string, allowedPrincipals []string, hits []contracts.ChunkSearchHit) ([]contracts.ChunkSearchHit, error) {
+					return kbSearch.FilterChunkHitsForPrincipals(fCtx, []string{spaceID}, allowedPrincipals, hits)
+				})
+				child.Defer(func(context.Context) error { svc.SetKBHitACLFilter(nil); return nil })
 				return nil
 			})
 			RegisterDashboardCollectorInScope(s, st.DualLedgerSvc, st.ApprovalSvc, svc)
@@ -289,6 +300,7 @@ func sliceKBConnectors() BuiltinSlice {
 			svc := mod.Service()
 			extruntime.Provide(s, CapKBConnectorsService, svc)
 			extruntime.Provide(s, CapConnectorDocReader, contracts.ConnectorDocReader(svc))
+			extruntime.Provide(s, kb.CapExternalBlobRefChecker, kb.ExternalBlobRefChecker(svc.FilterReferencedBlobKeys))
 			RegisterSpaceInUseGuardInScope(s, st.Store, "kbconnectors", svc.HasSpaceBindings)
 			s.RegisterSearchProvider(&kbconnectors.MirrorSearchProvider{Service: svc}, extruntime.WithSearchKinds("doc"), extruntime.WithSearchPriority(70))
 			s.RegisterResolver(nil, &kbconnectors.MirrorResourceResolver{Service: svc})

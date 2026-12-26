@@ -22,6 +22,8 @@ type RecordStorageDriver interface {
 	Tier() string
 	GetRecord(ctx context.Context, schema TableWithSchema, recordID string) (Record, error)
 	QueryRecords(ctx context.Context, schema TableWithSchema, in QueryRecordsInput) (QueryRecordsResult, error)
+	AggregateRows(ctx context.Context, schema TableWithSchema, in AggregateRowsInput) (AggregateRowsResult, error)
+	QueryRecordsByKeys(ctx context.Context, schema TableWithSchema, in QueryRecordsByKeysInput) ([]Record, error)
 	UpsertRecordTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, actor Actor, in UpsertRecordInput) (Record, error)
 	SoftDeleteRecordTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, recordID string, actor Actor) (Record, error)
 	LoadRecordForUpdateTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, recordID string, includeDeleted bool) (Record, error)
@@ -782,47 +784,57 @@ func (d *jsonbStorageDriver) QueryRecords(ctx context.Context, schema TableWithS
 		LIMIT $%d OFFSET $%d
 	`, whereSQL, orderSQL, len(whereArgs)+1, len(whereArgs)+2)
 
-	rows, err := d.store.pooled.Query(ctx, querySQL, dataArgs...)
-	if err != nil {
-		return QueryRecordsResult{}, mapPGError(err)
-	}
-	defer rows.Close()
-
-	items := make([]Record, 0, limit)
-	for rows.Next() {
-		rec, err := scanRecord(rows)
-		if err != nil {
-			return QueryRecordsResult{}, err
+	var (
+		items   []Record
+		hasMore bool
+		total   int64
+	)
+	if err := d.store.WithRLSTx(ctx, schema.Table.SpaceID, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, querySQL, dataArgs...)
+		if qErr != nil {
+			return mapPGError(qErr)
 		}
-		items = append(items, rec)
-	}
-	if err := rows.Err(); err != nil {
+		items = make([]Record, 0, limit)
+		for rows.Next() {
+			rec, sErr := scanRecord(rows)
+			if sErr != nil {
+				rows.Close()
+				return sErr
+			}
+			items = append(items, rec)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			rows.Close()
+			return rErr
+		}
+		rows.Close()
+
+		hasMore = len(items) > limit
+		if hasMore {
+			items = items[:limit]
+		}
+
+		if hErr := hydrateCellProvenance(ctx, tx, schema.Table.ID, items); hErr != nil {
+			return hErr
+		}
+
+		if !hasMore && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
+			total = int64(len(items))
+		} else if in.SkipTotal {
+			total = -1
+		} else {
+			countWhereB, cErr := buildRecordWhereSQLMode(schema.Table.ID, schema.Fields, queryIn, false)
+			if cErr != nil {
+				return cErr
+			}
+			countWhereSQL, countWhereArgs := countWhereB.Build()
+			if cErr := tx.QueryRow(ctx, `SELECT COUNT(*) FROM table_records `+countWhereSQL, countWhereArgs...).Scan(&total); cErr != nil {
+				return mapPGError(cErr)
+			}
+		}
+		return nil
+	}); err != nil {
 		return QueryRecordsResult{}, err
-	}
-
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-
-	if err := hydrateCellProvenance(ctx, d.store.pooled, schema.Table.ID, items); err != nil {
-		return QueryRecordsResult{}, err
-	}
-
-	var total int64
-	if !hasMore && offset == 0 && strings.TrimSpace(in.Cursor) == "" {
-		total = int64(len(items))
-	} else if in.SkipTotal {
-		total = -1
-	} else {
-		countWhereB, err := buildRecordWhereSQLMode(schema.Table.ID, schema.Fields, queryIn, false)
-		if err != nil {
-			return QueryRecordsResult{}, err
-		}
-		countWhereSQL, countWhereArgs := countWhereB.Build()
-		if err := d.store.pooled.QueryRow(ctx, `SELECT COUNT(*) FROM table_records `+countWhereSQL, countWhereArgs...).Scan(&total); err != nil {
-			return QueryRecordsResult{}, mapPGError(err)
-		}
 	}
 
 	items = StripSensitive(schema.Fields, items, in.CanViewSensitive)

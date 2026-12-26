@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sync"
@@ -20,6 +21,8 @@ type writebackConnectorGroup struct {
 type writebackOutcome struct {
 	itemIdx     int
 	src         *ConnectorSource
+	resp        *extsdk.WritebackResponse
+	originTag   string
 	status      string // succeeded | pending (retry) | dead_letter
 	externalRef string
 	result      map[string]any
@@ -28,6 +31,45 @@ type writebackOutcome struct {
 	nextRetryAt pgtype.Timestamptz
 	completedAt pgtype.Timestamptz
 	cause       error
+}
+
+// sanitizePGJSONBBytes strips PostgreSQL-illegal NUL bytes (\x00 and JSON \u0000 escapes)
+// so a single external response containing NUL never aborts a set-based UNNEST JSONB UPDATE.
+func sanitizePGJSONBBytes(raw []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage(`{}`)
+	}
+	cleaned := bytes.ReplaceAll(trimmed, []byte{0}, nil)
+	cleaned = stripJSONUnicodeNullEscapes(cleaned)
+	if !json.Valid(cleaned) {
+		return json.RawMessage(`{}`)
+	}
+	return json.RawMessage(cleaned)
+}
+
+func stripJSONUnicodeNullEscapes(b []byte) []byte {
+	if !bytes.Contains(b, []byte(`0000`)) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		if i+6 <= len(b) && b[i] == '\\' && (b[i+1] == 'u' || b[i+1] == 'U') &&
+			b[i+2] == '0' && b[i+3] == '0' && b[i+4] == '0' && b[i+5] == '0' {
+			// Count preceding backslashes to distinguish `\u0000` (odd count) from `\\u0000` (even count).
+			bs := 0
+			for j := i - 1; j >= 0 && b[j] == '\\'; j-- {
+				bs++
+			}
+			if bs%2 == 0 {
+				i += 6
+				continue
+			}
+		}
+		out = append(out, b[i])
+		i++
+	}
+	return out
 }
 
 // executeWritebackBatch groups claimed outbox rows by connector_id so each connector performs
@@ -87,19 +129,19 @@ func (s *Service) executeWritebackConnectorGroup(
 	outcomes []writebackOutcome,
 	maxWorkers int,
 ) {
-	failAll := func(src *ConnectorSource, cause error) {
+	failAll := func(src *ConnectorSource, cause error, secrets map[string]string) {
 		for _, idx := range grp.itemIndices {
 			if src != nil {
 				claimed[idx].ConnectorSlug = src.Slug
 			}
-			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, &claimed[idx], cause)
+			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, &claimed[idx], cause, secrets)
 		}
 	}
 
 	s.wbGetSourceCalls.Add(1)
 	src, err := s.GetSource(ctx, grp.orgID, grp.connectorID)
 	if err != nil {
-		failAll(nil, &DriverError{Retryable: false, Err: err})
+		failAll(nil, &DriverError{Retryable: false, Err: err}, nil)
 		return
 	}
 	for _, idx := range grp.itemIndices {
@@ -108,23 +150,24 @@ func (s *Service) executeWritebackConnectorGroup(
 
 	driver, err := s.getDriverForSource(src)
 	if err != nil {
-		failAll(src, &DriverError{Retryable: false, Err: err})
+		failAll(src, &DriverError{Retryable: false, Err: err}, nil)
 		return
 	}
 
 	s.wbDecryptCalls.Add(1)
 	secrets, err := s.decryptSecrets(ctx, src.OrgID, src.ID)
 	if err != nil {
-		failAll(src, &DriverError{Retryable: false, Err: err})
+		failAll(src, &DriverError{Retryable: false, Err: err}, nil)
 		return
 	}
+	defer extsdk.ClearSecrets(secrets)
 
 	var wbSession WritebackSession
 	if sd, ok := driver.(WritebackSessionDriver); ok {
 		s.wbSessionOpenCalls.Add(1)
 		sess, openErr := sd.OpenWritebackSession(ctx, src, secrets)
 		if openErr != nil {
-			failAll(src, openErr)
+			failAll(src, openErr, secrets)
 			return
 		}
 		wbSession = sess
@@ -138,6 +181,14 @@ func (s *Service) executeWritebackConnectorGroup(
 	spaceSlug := "space-" + src.SpaceID[:8]
 	dispatchOne := func(idx int) {
 		item := &claimed[idx]
+		// Re-verify if_match_etag right before dispatch (TOCTOU protection against stale writes).
+		if etagErr := s.checkWritebackETagPrecondition(ctx, src, item.Payload); etagErr != nil {
+			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, item, &DriverError{Retryable: false, Err: etagErr}, secrets)
+			return
+		}
+
+		ifMatchETag := extractIfMatchETag(item.Payload)
+		originTag := generateOriginTag(item.ID)
 		wbReq := extsdk.WritebackRequest{
 			RequestID:   item.IdempotencyKey,
 			ConnectorID: src.ID,
@@ -146,6 +197,8 @@ func (s *Service) executeWritebackConnectorGroup(
 			ApprovalID:  item.ApprovalID,
 			ActionID:    item.ActionID,
 			ActorID:     item.ActorID,
+			IfMatchETag: ifMatchETag,
+			OriginTag:   originTag,
 			Payload:     item.Payload,
 		}
 		principal := extsdk.Principal{
@@ -163,27 +216,27 @@ func (s *Service) executeWritebackConnectorGroup(
 			resp, wbErr = driver.Writeback(ctx, src, secrets, principal, wbReq)
 		}
 		if wbErr != nil {
-			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, item, wbErr)
+			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, item, wbErr, secrets)
 			return
 		}
 		if resp == nil || resp.Status != extsdk.WritebackStatusSucceeded {
 			retryable := resp == nil || resp.Retryable
 			msg := "writeback did not succeed"
 			if resp != nil && resp.Message != "" {
-				msg = resp.Message
+				msg = scrubSecrets(resp.Message, secrets)
 			}
-			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, item, &DriverError{Retryable: retryable, Message: msg})
+			outcomes[idx] = s.buildWritebackFailureOutcome(idx, src, item, &DriverError{Retryable: retryable, Message: msg}, secrets)
 			return
 		}
 
-		now := time.Now().UTC()
+		now := s.now()
 		resJSON, _ := json.Marshal(resp.Result)
-		if len(resJSON) == 0 || string(resJSON) == "null" {
-			resJSON = []byte(`{}`)
-		}
+		resJSON = sanitizePGJSONBBytes(resJSON)
 		outcomes[idx] = writebackOutcome{
 			itemIdx:     idx,
 			src:         src,
+			resp:        resp,
+			originTag:   originTag,
 			status:      OutboxStatusSucceeded,
 			externalRef: resp.ExternalRef,
 			result:      resp.Result,
@@ -229,8 +282,9 @@ func (s *Service) buildWritebackFailureOutcome(
 	src *ConnectorSource,
 	item *extsdk.WritebackOutboxItem,
 	cause error,
+	secrets map[string]string,
 ) writebackOutcome {
-	errMsg := cause.Error()
+	errMsg := scrubSecrets(cause.Error(), secrets)
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
 	}
@@ -282,11 +336,7 @@ func (s *Service) commitWritebackOutcomes(
 		ids[i] = claimed[o.itemIdx].ID
 		statuses[i] = o.status
 		externalRefs[i] = o.externalRef
-		if len(o.resultJSON) > 0 {
-			resultJSONs[i] = o.resultJSON
-		} else {
-			resultJSONs[i] = []byte(`{}`)
-		}
+		resultJSONs[i] = sanitizePGJSONBBytes(o.resultJSON)
 		lastErrors[i] = o.lastError
 		nextRetries[i] = o.nextRetryAt
 		completedAts[i] = o.completedAt
@@ -329,7 +379,26 @@ func (s *Service) commitWritebackOutcomes(
 	if _, err := s.pool.Exec(commitCtx, updateBatchSQL,
 		ids, statuses, externalRefs, resultJSONs, lastErrors, nextRetries, completedAts,
 	); err != nil {
-		return err
+		// Isolate per-item commit fallback so one unexpected row error never strands already-executed
+		// external ERP side effects in 'dispatched'.
+		var firstErr error
+		for i := range outcomes {
+			if _, rowErr := s.pool.Exec(commitCtx, updateBatchSQL,
+				ids[i:i+1], statuses[i:i+1], externalRefs[i:i+1], resultJSONs[i:i+1],
+				lastErrors[i:i+1], nextRetries[i:i+1], completedAts[i:i+1],
+			); rowErr != nil {
+				// Last-resort status commit with empty result_jsonb so the row cannot stall in 'dispatched'.
+				if _, safeErr := s.pool.Exec(commitCtx, updateBatchSQL,
+					ids[i:i+1], statuses[i:i+1], externalRefs[i:i+1], []json.RawMessage{json.RawMessage(`{}`)},
+					lastErrors[i:i+1], nextRetries[i:i+1], completedAts[i:i+1],
+				); safeErr != nil && firstErr == nil {
+					firstErr = rowErr
+				}
+			}
+		}
+		if firstErr != nil {
+			return firstErr
+		}
 	}
 	s.wbBatchCommitCalls.Add(1)
 
@@ -370,6 +439,29 @@ func (s *Service) finalizeWritebackSideEffects(
 
 		switch o.status {
 		case OutboxStatusSucceeded:
+			if o.src != nil && o.resp != nil {
+				sourcePK := firstNonEmpty(
+					extractPayloadString(item.Payload, "source_pk"),
+					extractPayloadString(o.resp.Result, "source_pk"),
+				)
+				sourceTable := firstNonEmpty(extractPayloadString(item.Payload, "source_table"), o.src.SourceTable)
+				newETag := firstNonEmpty(
+					o.resp.NewETag,
+					extractPayloadString(o.resp.Result, "new_etag"),
+					extractPayloadString(o.resp.Result, "source_etag"),
+				)
+				effectiveOrigin := firstNonEmpty(o.resp.OriginTag, o.originTag, generateOriginTag(item.ID))
+				if sourcePK != "" {
+					patch := extractWritebackProjectionPatch(item.Payload, o.resp)
+					var expectedChecksum string
+					if len(patch) > 0 || newETag != "" {
+						if csum, pfErr := s.pushForwardProjection(ctx, o.src, sourceTable, sourcePK, newETag, patch); pfErr == nil {
+							expectedChecksum = csum
+						}
+					}
+					_ = s.recordWritebackEcho(ctx, o.src, sourceTable, sourcePK, effectiveOrigin, newETag, expectedChecksum, item.ID)
+				}
+			}
 			s.recordWritebackAudit(ctx, item, "connectors.writeback.succeeded", map[string]any{
 				"connector_slug": slug,
 				"operation":      item.Operation,

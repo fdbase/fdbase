@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 	"github.com/fdbase/fdbase/server/pkg/extsdk/policy"
 )
 
@@ -623,56 +624,36 @@ func (h *RealtimeHub) StartListener(ctx context.Context, directPool *pgxpool.Poo
 		<-sweepDone
 	}()
 
-	if directPool == nil {
+	mux := db.SharedNotificationMux(directPool)
+	if mux == nil {
 		<-ctx.Done()
 		return
 	}
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		err := h.listenOnce(ctx, directPool)
-		h.listening.Store(false)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			select {
-			case <-ctx.Done():
+	unsub, err := mux.Subscribe(ctx, db.NotificationSubscriptionConfig{
+		Channel: RealtimeNotifyChannel,
+		OnConnect: func() {
+			h.listening.Store(true)
+		},
+		OnDisconnect: func() {
+			h.listening.Store(false)
+		},
+		OnNotify: func(_, payload string) {
+			if payload == "" {
 				return
-			case <-time.After(500 * time.Millisecond):
 			}
-		}
-	}
-}
-
-func (h *RealtimeHub) listenOnce(ctx context.Context, directPool *pgxpool.Pool) error {
-	conn, err := directPool.Acquire(ctx)
+			var env RealtimeEnvelope
+			if json.Unmarshal([]byte(payload), &env) != nil {
+				return
+			}
+			h.Publish(env)
+		},
+	})
 	if err != nil {
-		return err
+		<-ctx.Done()
+		return
 	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `LISTEN `+RealtimeNotifyChannel); err != nil {
-		return err
-	}
-	h.listening.Store(true)
-
-	for {
-		notif, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return err
-		}
-		if notif == nil || notif.Payload == "" {
-			continue
-		}
-		var env RealtimeEnvelope
-		if json.Unmarshal([]byte(notif.Payload), &env) != nil {
-			continue
-		}
-		h.Publish(env)
-	}
+	defer unsub()
+	<-ctx.Done()
 }
 
 // notifyTableChangeTx atomically issues `pg_notify('fdb_tbl_chg', envelope)` within the active PG17

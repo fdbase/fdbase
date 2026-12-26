@@ -104,7 +104,7 @@ func NewGatewayEmbedder(cfg GatewayEmbedderConfig) *GatewayEmbedder {
 		bestEffort = *cfg.BestEffort
 	}
 	initDim := cfg.Dimensions
-	if initDim <= 0 || initDim > db.MaxHalfvecDim {
+	if initDim <= 0 || initDim > db.MaxEmbeddingDim {
 		initDim = defaultEmbedDimPlaceholder
 	}
 	logger := cfg.Logger

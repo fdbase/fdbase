@@ -49,42 +49,11 @@ func TestManagerAndSQLKitCoverage(t *testing.T) {
 	if _, err := QuoteIdentifier("1bad-ident"); !errors.Is(err, ErrInvalidIdentifier) {
 		t.Fatalf("QuoteIdentifier invalid expected ErrInvalidIdentifier, got %v", err)
 	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "bad!", TableName: "t", EmbeddingModel: "m", EmbeddingDim: 1536}); !errors.Is(err, ErrInvalidIdentifier) {
-		t.Fatalf("BuildHNSWIndexDDL bad index name: %v", err)
+	if err := ValidateEmbeddingDim(0); !errors.Is(err, ErrInvalidEmbeddingDim) {
+		t.Fatalf("ValidateEmbeddingDim(0): %v", err)
 	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "idx_ok", TableName: "bad!", EmbeddingModel: "m", EmbeddingDim: 1536}); !errors.Is(err, ErrInvalidIdentifier) {
-		t.Fatalf("BuildHNSWIndexDDL bad table name: %v", err)
-	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "idx_ok", TableName: "t", EmbeddingModel: "bad--model", EmbeddingDim: 1536}); !errors.Is(err, ErrInvalidEmbeddingModel) {
-		t.Fatalf("BuildHNSWIndexDDL bad model: %v", err)
-	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "idx_ok", TableName: "t", EmbeddingModel: "text-embedding-3-small", EmbeddingDim: 0}); !errors.Is(err, ErrInvalidEmbeddingDim) {
-		t.Fatalf("BuildHNSWIndexDDL bad dim: %v", err)
-	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "idx_ok", TableName: "t", EmbeddingModel: "text-embedding-3-small", EmbeddingDim: 1536, M: 1}); !errors.Is(err, ErrInvalidHNSWParam) {
-		t.Fatalf("BuildHNSWIndexDDL bad M: %v", err)
-	}
-	if _, err := BuildHNSWIndexDDL(HNSWIndexSpec{IndexName: "idx_ok", TableName: "t", EmbeddingModel: "text-embedding-3-small", EmbeddingDim: 1536, EfConstruction: 2}); !errors.Is(err, ErrInvalidHNSWParam) {
-		t.Fatalf("BuildHNSWIndexDDL bad EfConstruction: %v", err)
-	}
-
-	if pre := HybridSearchPreamble(0); len(pre) != 5 || !strings.Contains(pre[4], "64") {
-		t.Fatalf("HybridSearchPreamble(0) unexpected: %v", pre)
-	}
-	if _, err := BuildHybridSearchSQL(HybridSearchSpec{TableName: "bad!", EmbeddingModel: "m", EmbeddingDim: 1536}); !errors.Is(err, ErrInvalidIdentifier) {
-		t.Fatalf("BuildHybridSearchSQL bad table: %v", err)
-	}
-	if _, err := BuildHybridSearchSQL(HybridSearchSpec{TableName: "chunks", EmbeddingModel: "bad/*", EmbeddingDim: 1536}); !errors.Is(err, ErrInvalidEmbeddingModel) {
-		t.Fatalf("BuildHybridSearchSQL bad model: %v", err)
-	}
-	if _, err := BuildHybridSearchSQL(HybridSearchSpec{TableName: "chunks", EmbeddingModel: "m", EmbeddingDim: 5000}); !errors.Is(err, ErrInvalidEmbeddingDim) {
-		t.Fatalf("BuildHybridSearchSQL bad dim: %v", err)
-	}
-	if _, err := BuildHybridSearchSQL(HybridSearchSpec{TableName: "chunks", EmbeddingModel: "m", EmbeddingDim: 1536, CandidateLimit: 999}); !errors.Is(err, ErrInvalidSearchSpec) {
-		t.Fatalf("BuildHybridSearchSQL bad CandidateLimit: %v", err)
-	}
-	if _, err := BuildHybridSearchSQL(HybridSearchSpec{TableName: "chunks", EmbeddingModel: "m", EmbeddingDim: 1536, RRFK: 9999}); !errors.Is(err, ErrInvalidSearchSpec) {
-		t.Fatalf("BuildHybridSearchSQL bad RRFK: %v", err)
+	if err := ValidateEmbeddingDim(5000); !errors.Is(err, ErrInvalidEmbeddingDim) {
+		t.Fatalf("ValidateEmbeddingDim(5000): %v", err)
 	}
 
 	qb := NewBuilder()

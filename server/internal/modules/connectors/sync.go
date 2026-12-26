@@ -91,18 +91,34 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 	}
 	defer unlockSync()
 
-	// Acquire DB-level status CAS lock to prevent cross-replica concurrent syncs overwriting cursor_state.
+	// Acquire DB-level status CAS lock to prevent cross-replica concurrent syncs overwriting cursor_state,
+	// while allowing crash recovery takeover of stale 'syncing' leases past staleSyncLeaseTTL.
 	prevStatus := src.Status
+	staleMS := s.staleSyncLeaseTTL().Milliseconds()
+	if staleMS <= 0 {
+		staleMS = defaultStaleSyncLeaseTTL.Milliseconds()
+	}
 	casTag, casErr := s.pool.Exec(ctx, `
 		UPDATE connector_sources
 		SET status = $1, updated_at = now()
-		WHERE id = $2::uuid AND org_id = $3::uuid AND status <> $1
-	`, SourceStatusSyncing, src.ID, src.OrgID)
+		WHERE id = $2::uuid AND org_id = $3::uuid
+		  AND (status <> $1 OR updated_at <= now() - ($4::bigint * interval '1 millisecond'))
+	`, SourceStatusSyncing, src.ID, src.OrgID, staleMS)
 	if casErr != nil {
 		return nil, casErr
 	}
 	if casTag.RowsAffected() == 0 {
 		return nil, fmt.Errorf("%w: connector %q is already syncing", ErrConflict, src.Slug)
+	}
+	if prevStatus == SourceStatusSyncing {
+		// Reap orphaned 'running' sync_runs left behind by the crashed previous owner.
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE connector_sync_runs
+			SET status = 'failed',
+			    error = COALESCE(NULLIF(error, ''), 'aborted: stale sync lease expired (worker crashed)'),
+			    finished_at = COALESCE(finished_at, now())
+			WHERE connector_id = $1::uuid AND status = 'running'
+		`, src.ID)
 	}
 
 	// Re-read source after acquiring both locks so cursor_state reflects the latest committed watermark.
@@ -172,6 +188,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		coldThreshold = configInt(src.Config, "cold_backfill_threshold", s.coldBackfillThreshold)
 	}
 	coldBackfill := in.ColdBackfill || configBool(src.Config, "cold_backfill")
+	pruneMissing := in.PruneMissing || configBool(src.Config, "prune_missing")
 
 	pipeRes, pipeErr := s.runSyncPipeline(ctx, syncPipelineConfig{
 		src:                   src,
@@ -190,6 +207,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		pipelineBuffer:        in.PipelineBufferSize,
 		coldBackfill:          coldBackfill,
 		coldBackfillThreshold: coldThreshold,
+		forcePruneMissing:     pruneMissing,
 	})
 	if pipeErr != nil {
 		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, pipeRes.rowsFetched, pipeRes.rowsUpserted, pipeRes.rowsDeleted, pipeErr, secrets)
@@ -513,17 +531,24 @@ func (s *Service) SyncDueSources(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 10
 	}
+	staleMS := s.staleSyncLeaseTTL().Milliseconds()
+	if staleMS <= 0 {
+		staleMS = defaultStaleSyncLeaseTTL.Milliseconds()
+	}
 	const q = `
 		SELECT id::text, org_id::text, space_id::text
 		FROM connector_sources
-		WHERE status IN ('ready', 'pending', 'error')
+		WHERE (
+		          status IN ('ready', 'pending', 'error')
+		          OR (status = 'syncing' AND updated_at <= now() - ($2::bigint * interval '1 millisecond'))
+		      )
 		  AND sync_paused = FALSE
 		  AND sync_interval_sec > 0
 		  AND (last_synced_at IS NULL OR last_synced_at + make_interval(secs => sync_interval_sec) <= now())
 		ORDER BY COALESCE(last_synced_at, to_timestamp(0)) ASC
 		LIMIT $1
 	`
-	rows, err := s.pool.Query(ctx, q, limit)
+	rows, err := s.pool.Query(ctx, q, limit, staleMS)
 	if err != nil {
 		return 0, err
 	}

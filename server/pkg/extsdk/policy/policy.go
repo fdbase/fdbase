@@ -59,6 +59,10 @@ type CompileOptions struct {
 	// ColumnMap optionally maps logical field keys to validated physical column names under
 	// DialectPhysical (e.g. "fld_amount" -> "fld_amount_v2" during zero-lock column migrations).
 	ColumnMap map[string]string
+	// IndexAlignedJSONB emits PG17 index-aligned predicates on Tier-1 `data` JSONB
+	// (`data @> $N::jsonb` for positive typed text/single_select/boolean equality & small IN lists,
+	// and `fdbase_jsonb_num` / `fdbase_jsonb_text` / `fdbase_jsonb_iso_utc` for partial B-Tree indexes).
+	IndexAlignedJSONB bool
 	// ArgOffset is the 0-based count of already-bound positional SQL arguments.
 	// ArgOffset=0 emits $1, $2, ...; ArgOffset=2 emits $3, $4, ... (negative values clamp to 0).
 	ArgOffset int
