@@ -76,23 +76,39 @@
 
 ---
 
-## 三、官方现成样板
+## 三、官方现成样板（67+ 扩展目录）
 
-官方现有的 16 个扩展都已经按这套结构整理好，开发自己的扩展时可以直接照着抄：
+官方扩展已按统一目录协议和 `extsdk v0.12` 规范整理完毕，开发自己的扩展时可以直接参考：
 
-- **10 个插件**（7 个聊天通道 + 3 个文档连接器）：[`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)
-- **3 套业务模板 + 3 套界面主题**：[`github.com/fdbase/templates`](https://github.com/fdbase/templates)
-- **商店目录索引**：[`github.com/fdbase/registry`](https://github.com/fdbase/registry)
+- **52+ 款官方代码插件**（10 个 IM/邮件通道 + 11 个知识库/云盘/PM 连接器 + 6 个 Office 预览与工具边车 + 13 个 L2 业务应用 + 4 个协同文档/白板插件 + Tier 1.5 `plugin-tables-pro` + Tier D 运行时）：[`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)（48+ 款）与 [`github.com/fdbase/workspace-suite`](https://github.com/fdbase/workspace-suite)（4 款办公套件）
+- **12 套行业业务模板 + 3 套界面主题**：[`github.com/fdbase/templates`](https://github.com/fdbase/templates)
+- **商店目录索引与预制组合（Preset）**：[`github.com/fdbase/registry`](https://github.com/fdbase/registry)
 
-底层通信协议和打包细节如果你开发代码插件时会用到，可以看 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 和 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)。
+底层通信协议和打包细节可参见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 和 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)。
 
 ---
 
-## 四、怎么发布并上架到官网商店
+## 四、v0.12 现代插件开发底座（百倍提效与零信任隔离）
 
-1. **建好目录**：按上面的结构放好配置文件、`icon.svg`、`README.md`（以及可选的 `README.zh-CN.md`）和代码/模板文件。
-2. **本地跑一遍检查**：
-   - 插件：跑 `python3 scripts/validate_manifests.py`（官方仓）或 `fdbase-conformance manifest <slug>/fdbase-extension.json`。
-   - 模板 / 主题：跑 `python3 scripts/validate_templates.py --check`。
-3. **打包发 Release**：打成 `.fdbpkg` 安装包传到你的 GitHub Release，记下文件的 `sha256` 和文件大小（字节数）。
-4. **给 `fdbase/registry` 提一个 PR**：在 `entries/<类型>/<slug>.json` 里加上你的扩展信息。检查通过合入后，商店列表 `https://fdbase.com/registry/index.json` 会自动更新，官网和客户端应用商店就会直接展示你的图标、简介和完整说明。
+1. **纯 Apache-2.0 `extsdk v0.12` 工具箱（零 `pgx`、零内部包耦合）**：
+   - `extsdk/wireclient`：默认断线指数退避重连、透传 `Frame.Attachments` 与 W3C `traceparent`、内置全部强类型 Host-RPC（`event.emit`、`host.kv.*`、`host.vault.*`、`host.file.*`、`host.llm.invoke`、`host.credential.refresh`、`host.db.*`、`host.ontology.*`、`host.cas.put_stream`）与 `CASClient`。
+   - `extsdk/netsec`：支持 `CONNECT` 代理隧道豁免且严格防私网/IMDS/DNS-Rebinding 的 `SafeDialContext`，以及绑定 `FDBaseInternalURL` 源、禁用跨域重定向的 `VFSStreamClient`。
+   - `extsdk/connkit`：`singleflight` OAuth2 令牌缓存、自适应租户 QPS 限流与 `Retry-After`、固定快照升序 Keyset 游标引擎（带回看窗口）、TTL + 可写字段 SHA-256 `AntiLoopGuard`（替代永久正文标签）、HITL `ApprovalID` 幂等守卫与流式 CAS 附件上传器。
+   - `extsdk/appkit`：面向 L2 业务应用的零 `pgx` 托管数据面——经 Wire v2 `host.db.{query,exec,tx_batch}` 复用宿主 `AppPlanePool`（内核强制 `SET LOCAL ROLE role_app_<slug>` + `ENABLE/FORCE ROW LEVEL SECURITY`），内置声明式 `ontology.yaml` 加载器与 SQL 迁移 RLS 静态门禁。
+   - `extsdk/channelkit`：统一 IM 通道 Wire v2 运行时封装（内置 `<=32B` 回调令牌校验与 `netsec` 出网防护）。
+2. **Tone IR v2（`tone.blocks/v2`）**：在 14 种原生组件与 9 种图表基础上新增声明式 `data_query`（绑定 `ontology://` 或同源插件路由）与 `action_submit`（绑定 `action://` 或同源插件路由），让业务应用一份 JSON 在 Web、Desktop、iOS、Android 四端原生 60fps 渲染。
+3. **Tier 1.8 进程外 Wasm 沙盒（`fdbase-wasm-worker`）**：面向无状态 Webhook 归一化器与轻量适配器，运行于独立降权进程（UID `10002`，绝不进入 UID `10001` 主进程），基于 `wazero`（`CGO_ENABLED=0`）提供 AOT 编译缓存、`<=16 MiB` 线性内存硬顶、`WithCloseOnContextDone` CPU 超时熔断、零环境文件/网络权限，仅通过宿主注入的 `fdbase_netsec.http_request` 严格按 `egressDomains` 出网。
+4. **TUF-Lite 离线分级 Ed25519 信任链**：`.fdbpkg` 采用确定性 PAX 归档，强制包含 `package.json`（`{os, arch, entrypoint}`）、扁平 `checksums.json` 与 `signature.ed25519`，支持离线 `root.json`（分离 `tier15-first-party` / `tier2-official` / `vendor` 角色）与 `revocations.json` 秒级吊销，100% 适配内网气隙环境。
+
+---
+
+## 五、一体化 `fdbase ext` 开发者工作流与上架
+
+1. **初始化脚手架**：`fdbase ext init <slug> --kind connector|channel|app|wasm` 一键生成含 `fdbase-extension.json`、`icon.svg`、双语 `README` 与 `main.go`（以及 `app` 类型的 RLS 合规 SQL 迁移）的 Gold 达标目录。
+2. **毫秒级本地联调（零 PG / 零 Docker）**：`fdbase ext dev <dir> --cmd "./<bin>"` 启动内存态 Wire v2 UDS/WS Mock 宿主（内置 `host.kv`、临时目录 CAS、RBAC 角色实时切换、模拟 `netsec` 出网白名单、Tone IR 实时预览、`/apps/<slug>` 代理与 `<300ms` 文件热重载）。
+3. **统一合规门禁**：`fdbase ext conformance <dir|fdbase-extension.json|file.fdbpkg>` 或 `fdbase-conformance manifest <slug>/fdbase-extension.json`（底层共用单一 Go 引擎 `server/pkg/extconformance`，强制全量插件 `egressDomains` SSRF/IMDS 检查、递归 `x-secret` 硬失败、`icon.svg` XSS/16KiB 检查与 `.fdbpkg` 校验）。
+4. **确定性打包、签名与离线验签**：
+   - 生成密钥与 TUF-Lite 信任根：`fdbase ext keygen --out-priv signing.key --out-pub signing.pub --tuf-root root.json --revocations revocations.json`
+   - 打包并签名：`fdbase ext pack <dir> --out <slug>.fdbpkg --os linux --arch amd64 --entrypoint bin/<slug> --sign-key signing.key --require-signature`（或对既有包补签：`fdbase ext sign <slug>.fdbpkg --sign-key signing.key`）
+   - 离线验签：`fdbase ext verify <slug>.fdbpkg --tuf-root root.json --cold-root-pub signing.pub --revocations revocations.json --require-signature`
+5. **生成商店注册条目并提 PR**：运行 `fdbase ext registry-sync <dir> --pkg <slug>.fdbpkg --oci <ref> --out entries/plugins/<slug>.json`，向 `fdbase/registry` 提交 PR 合入后，商店列表 `https://fdbase.com/registry/index.json` 与应用商店即自动同步展示。

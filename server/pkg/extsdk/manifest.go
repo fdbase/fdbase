@@ -112,6 +112,54 @@ type Permissions struct {
 	EgressDomains []string `json:"egressDomains,omitempty" yaml:"egressDomains,omitempty"`
 }
 
+// ResourceQuotaSpec declares cgroup/sandbox resource limits for out-of-process Tier 1.8 / Tier 2 / Tier D runtimes.
+type ResourceQuotaSpec struct {
+	CPUMillis      int `json:"cpuMillis,omitempty" yaml:"cpuMillis,omitempty"`
+	MemoryMiB      int `json:"memoryMiB,omitempty" yaml:"memoryMiB,omitempty"`
+	MaxPIDs        int `json:"maxPids,omitempty" yaml:"maxPids,omitempty"`
+	IdleTimeoutSec int `json:"idleTimeoutSec,omitempty" yaml:"idleTimeoutSec,omitempty"`
+}
+
+func validateResourceQuotaSpec(r *ResourceQuotaSpec) error {
+	if r == nil {
+		return nil
+	}
+	if r.CPUMillis < 0 || r.CPUMillis > 64000 {
+		return fmt.Errorf("resources.cpuMillis %d must be between 0 and 64000", r.CPUMillis)
+	}
+	if r.MemoryMiB < 0 || r.MemoryMiB > 65536 {
+		return fmt.Errorf("resources.memoryMiB %d must be between 0 and 65536", r.MemoryMiB)
+	}
+	if r.MaxPIDs < 0 || r.MaxPIDs > 4096 {
+		return fmt.Errorf("resources.maxPids %d must be between 0 and 4096", r.MaxPIDs)
+	}
+	if r.IdleTimeoutSec < 0 || r.IdleTimeoutSec > 86400 {
+		return fmt.Errorf("resources.idleTimeoutSec %d must be between 0 and 86400", r.IdleTimeoutSec)
+	}
+	return nil
+}
+
+func validatePublicRoutes(routes []string) error {
+	if len(routes) > 32 {
+		return fmt.Errorf("publicRoutes count %d exceeds limit 32", len(routes))
+	}
+	seen := make(map[string]struct{}, len(routes))
+	for i, raw := range routes {
+		p := strings.TrimSpace(raw)
+		if p == "" || len(p) > 256 || p[0] != '/' {
+			return fmt.Errorf("publicRoutes[%d] %q must be a non-empty relative path starting with '/'", i, raw)
+		}
+		if strings.HasPrefix(p, "//") || strings.Contains(p, "//") || strings.Contains(p, "..") || strings.ContainsAny(p, " \t\r\n\\?#\x00") {
+			return fmt.Errorf("publicRoutes[%d] %q contains forbidden characters or traversal", i, raw)
+		}
+		if _, dup := seen[p]; dup {
+			return fmt.Errorf("publicRoutes[%d] duplicates route %q", i, p)
+		}
+		seen[p] = struct{}{}
+	}
+	return nil
+}
+
 // --- Zero-Allocation ASCII Validators (exact parity with canonical regexes) ---
 
 func isBlank(s string) bool {

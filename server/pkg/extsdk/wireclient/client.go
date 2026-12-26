@@ -59,7 +59,11 @@ type Config struct {
 	OutboundQueueSize     int
 
 	// Reconnect enables automatic reconnect with exponential backoff when a session drops.
+	// Use DefaultConfig(...) or Client.RunWithReconnect(ctx) for reconnect-by-default while
+	// preserving zero-value Config{} single-session compatibility for legacy callers/tests.
+	// Setting DisableReconnect to true always forces single-session execution even on RunWithReconnect.
 	Reconnect             bool
+	DisableReconnect      bool
 	ReconnectInitialDelay time.Duration
 	ReconnectMaxDelay     time.Duration
 
@@ -114,16 +118,40 @@ type Client struct {
 	actionExecuteHandler      ActionExecuteHandler
 	ontologyQueryHandler      OntologyQueryHandler
 	ontologyGetHandler        OntologyGetHandler
-	ontologyMutateHandler     OntologyMutateHandler
-	approvalDecidedHandler    ApprovalDecidedHandler
-	spaceLifecycleHandler     SpaceLifecycleHandler
-	rawHandlers               map[string]RawHandler
+	ontologyMutateHandler         OntologyMutateHandler
+	approvalDecidedHandler        ApprovalDecidedHandler
+	spaceLifecycleHandler         SpaceLifecycleHandler
+	connectorDiscoverSchemaHandler ConnectorDiscoverSchemaHandler
+	triggerEnableHandler          TriggerLifecycleHandler
+	triggerDisableHandler         TriggerLifecycleHandler
+	triggerPollHandler            TriggerPollHandler
+	toolOptionsHandler            ToolOptionsHandler
+	rawHandlers                   map[string]RawHandler
 
 	sessMu sync.RWMutex
 	sess   *activeSession
 
 	readyOnce sync.Once
 	readyCh   chan struct{}
+}
+
+// DefaultConfig returns a recommended extsdk v0.12 wireclient.Config with automatic
+// exponential-backoff reconnect enabled by default.
+func DefaultConfig(slug, version string) Config {
+	return Config{
+		Slug:                  strings.TrimSpace(slug),
+		Version:               strings.TrimSpace(version),
+		Reconnect:             true,
+		HeartbeatInterval:     DefaultHeartbeatInterval,
+		HandshakeTimeout:      DefaultHandshakeTimeout,
+		WriteTimeout:          DefaultWriteTimeout,
+		ReadTimeout:           DefaultReadTimeout,
+		MaxFrameBytes:         DefaultMaxFrameBytes,
+		MaxConcurrentRequests: DefaultMaxConcurrentRequests,
+		OutboundQueueSize:     DefaultOutboundQueueSize,
+		ReconnectInitialDelay: DefaultReconnectInitial,
+		ReconnectMaxDelay:     DefaultReconnectMax,
+	}
 }
 
 // New constructs a configured wire v2 Client with sane defaults.
@@ -346,9 +374,10 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 		rawParams = b
 	}
 	return s.enqueue(ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		Method:  method,
-		Params:  rawParams,
+		JSONRPC:     JSONRPCVersion,
+		Method:      method,
+		Params:      rawParams,
+		Traceparent: TraceparentFromContext(ctx),
 	})
 }
 
@@ -366,12 +395,27 @@ func (c *Client) Close() error {
 
 // Run connects to the FDBase host, completes `plugin.register`, serves incoming wire v2 RPCs,
 // emits periodic `plugin.health` heartbeats, and shuts down gracefully when ctx is canceled.
-// When Config.Reconnect is true, Run retries with exponential backoff until ctx is canceled.
+// When Config.Reconnect is true (and Config.DisableReconnect is false), Run automatically
+// reconnects with exponential backoff on disconnect or transient errors, while failing fast
+// on static configuration errors and permanent plugin.register rejections.
 func (c *Client) Run(ctx context.Context) error {
+	return c.runLoop(ctx, c.cfg.Reconnect && !c.cfg.DisableReconnect)
+}
+
+// RunWithReconnect connects to the FDBase host with automatic exponential-backoff reconnect
+// enabled by default unless Config.DisableReconnect is explicitly set to true.
+func (c *Client) RunWithReconnect(ctx context.Context) error {
+	return c.runLoop(ctx, !c.cfg.DisableReconnect)
+}
+
+func (c *Client) runLoop(ctx context.Context, shouldReconnect bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !c.cfg.Reconnect {
+	if err := c.validateDialConfig(); err != nil {
+		return err
+	}
+	if !shouldReconnect {
 		return c.runOnce(ctx)
 	}
 
@@ -381,6 +425,9 @@ func (c *Client) Run(ctx context.Context) error {
 		err := c.runOnce(ctx)
 		if ctx.Err() != nil {
 			return nil
+		}
+		if isFatalRegisterError(err) {
+			return err
 		}
 		if c.cfg.OnDisconnect != nil {
 			c.cfg.OnDisconnect(err)
@@ -402,6 +449,42 @@ func (c *Client) Run(ctx context.Context) error {
 			backoff = c.cfg.ReconnectMaxDelay
 		}
 	}
+}
+
+func (c *Client) validateDialConfig() error {
+	if c.cfg.Dialer != nil {
+		return nil
+	}
+	switch c.cfg.Transport {
+	case string(extsdk.TransportUnixSocket):
+		if strings.TrimSpace(c.cfg.SocketPath) == "" {
+			return errors.New("wireclient: unix socket path is required")
+		}
+		return nil
+	case string(extsdk.TransportStreamableHTTP):
+		if strings.TrimSpace(c.cfg.Endpoint) == "" {
+			return errors.New("wireclient: http stream endpoint is required")
+		}
+		return nil
+	case string(extsdk.TransportReverseWS), "":
+		if strings.TrimSpace(c.cfg.Endpoint) == "" {
+			return errors.New("wireclient: websocket endpoint is required")
+		}
+		return nil
+	default:
+		return fmt.Errorf("wireclient: unsupported transport %q", c.cfg.Transport)
+	}
+}
+
+func isFatalRegisterError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && strings.Contains(err.Error(), "wireclient plugin.register:") {
+		return rpcErr.Code == CodeInvalidParams || rpcErr.Code == CodeInvalidRequest
+	}
+	return false
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
@@ -656,6 +739,11 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 	hasOntMutate := c.ontologyMutateHandler != nil
 	hasApprovalDecided := c.approvalDecidedHandler != nil
 	hasSpaceLifecycle := c.spaceLifecycleHandler != nil
+	hasDiscoverSchema := c.connectorDiscoverSchemaHandler != nil
+	hasTriggerEnable := c.triggerEnableHandler != nil
+	hasTriggerDisable := c.triggerDisableHandler != nil
+	hasTriggerPoll := c.triggerPollHandler != nil
+	hasToolOptions := c.toolOptionsHandler != nil
 	searchProv := c.searchProvider
 	resProvs := append([]string(nil), c.resourceProvs...)
 	c.mu.RUnlock()
@@ -699,6 +787,21 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 		}
 		if hasSpaceLifecycle {
 			capSet[MethodSpaceLifecycle] = true
+		}
+		if hasDiscoverSchema {
+			capSet[MethodConnectorDiscoverSchema] = true
+		}
+		if hasTriggerEnable {
+			capSet[MethodTriggerEnable] = true
+		}
+		if hasTriggerDisable {
+			capSet[MethodTriggerDisable] = true
+		}
+		if hasTriggerPoll {
+			capSet[MethodTriggerPoll] = true
+		}
+		if hasToolOptions {
+			capSet[MethodToolOptions] = true
 		}
 		for k := range capSet {
 			caps = append(caps, k)
@@ -758,367 +861,17 @@ func (c *Client) handleSessionRequest(s *activeSession, reqCtx context.Context, 
 		defer reqCancel()
 	}
 
-	res, rpcErr := c.Dispatch(reqCtx, frame.Method, frame.Params)
+	res, rpcErr := c.DispatchFrame(reqCtx, frame)
 	if frame.ID == 0 {
 		return
 	}
 	_ = s.enqueue(s.ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		ID:      frame.ID,
-		Result:  res,
-		Error:   rpcErr,
+		JSONRPC:     JSONRPCVersion,
+		ID:          frame.ID,
+		Result:      res,
+		Error:       rpcErr,
+		Traceparent: frame.Traceparent,
 	})
-}
-
-// Dispatch executes a single wire v2 RPC method against the client's registered handlers.
-// It is safe for concurrent use and can also be called directly in unit tests.
-func (c *Client) Dispatch(ctx context.Context, method string, params json.RawMessage) (res json.RawMessage, rpcErr *RPCError) {
-	defer func() {
-		if r := recover(); r != nil {
-			res = nil
-			rpcErr = &RPCError{Code: CodeInternalError, Message: fmt.Sprintf("handler panic: %v", r)}
-		}
-	}()
-
-	switch method {
-	case MethodPluginHealth:
-		b, _ := json.Marshal(c.currentHealth(ctx))
-		return b, nil
-
-	case MethodToolList:
-		b, _ := json.Marshal(c.Tools())
-		return b, nil
-
-	case MethodToolInvoke:
-		var inv extsdk.ToolInvocation
-		if err := json.Unmarshal(params, &inv); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid tool invocation: " + err.Error()}
-		}
-		c.mu.RLock()
-		fn := c.toolHandlers[inv.ToolName]
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("unknown tool %q", inv.ToolName)}
-		}
-		out, err := fn(ctx, inv)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodHTTPInvoke:
-		c.mu.RLock()
-		fn := c.httpHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req HTTPInvokeParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid http.invoke params: " + err.Error()}
-		}
-		out, err := fn(ctx, req)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodSearchQuery:
-		c.mu.RLock()
-		fn := c.searchHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var sq SearchQueryParams
-		if err := json.Unmarshal(params, &sq); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid search.query params: " + err.Error()}
-		}
-		out, err := fn(ctx, sq.Principal, sq.Query)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodResourceResolve:
-		c.mu.RLock()
-		fn := c.resourceHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var rr ResourceResolveParams
-		if err := json.Unmarshal(params, &rr); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid resource.resolve params: " + err.Error()}
-		}
-		out, err := fn(ctx, rr.Principal, rr.URI)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodConnectorSyncBatch:
-		c.mu.RLock()
-		fn := c.connectorSyncBatchHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req ConnectorSyncBatchParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid connector.sync_batch params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Principal, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodConnectorWriteback:
-		c.mu.RLock()
-		fn := c.connectorWritebackHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req ConnectorWritebackParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid connector.writeback params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Principal, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodActionExecute:
-		c.mu.RLock()
-		fn := c.actionExecuteHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req ActionExecuteParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid action.execute params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodCommandInvoke:
-		var req CommandInvokeParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid command.invoke params: " + err.Error()}
-		}
-		c.mu.RLock()
-		fn := c.commandHandlers[strings.TrimSpace(req.Command)]
-		if fn == nil {
-			fn = c.defaultCommand
-		}
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("unknown command %q", req.Command)}
-		}
-		out, err := fn(ctx, req)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodEventDeliver:
-		c.mu.RLock()
-		fn := c.eventHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var ed EventDeliverParams
-		if err := json.Unmarshal(params, &ed); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid event.deliver params: " + err.Error()}
-		}
-		if err := fn(ctx, ed.Event); err != nil {
-			return nil, toRPCError(err)
-		}
-		return json.RawMessage(`{"ok":true}`), nil
-
-	case MethodOntologyQuery:
-		c.mu.RLock()
-		fn := c.ontologyQueryHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req OntologyQueryParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.query params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodOntologyGet:
-		c.mu.RLock()
-		fn := c.ontologyGetHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req OntologyGetParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.get params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodOntologyMutate:
-		c.mu.RLock()
-		fn := c.ontologyMutateHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req OntologyMutateParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.mutate params: " + err.Error()}
-		}
-		if err := req.Request.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		out, err := fn(ctx, req.Request)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
-		}
-		return b, nil
-
-	case MethodApprovalDecided:
-		c.mu.RLock()
-		fn := c.approvalDecidedHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req ApprovalDecidedParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid approval.decided params: " + err.Error()}
-		}
-		if err := fn(ctx, req.Notification); err != nil {
-			return nil, toRPCError(err)
-		}
-		return json.RawMessage(`{"ok":true}`), nil
-
-	case MethodSpaceLifecycle:
-		c.mu.RLock()
-		fn := c.spaceLifecycleHandler
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
-		}
-		var req SpaceLifecycleParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid space.lifecycle params: " + err.Error()}
-		}
-		if err := req.Event.Validate(); err != nil {
-			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
-		}
-		if err := fn(ctx, req.Event); err != nil {
-			return nil, toRPCError(err)
-		}
-		return json.RawMessage(`{"ok":true}`), nil
-
-	default:
-		c.mu.RLock()
-		fn := c.rawHandlers[method]
-		c.mu.RUnlock()
-		if fn == nil {
-			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("unsupported method %q", method)}
-		}
-		out, err := fn(ctx, params)
-		if err != nil {
-			return nil, toRPCError(err)
-		}
-		return out, nil
-	}
-}
-
-func toRPCError(err error) *RPCError {
-	if err == nil {
-		return nil
-	}
-	var typed *RPCError
-	if errors.As(err, &typed) {
-		return typed
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return &RPCError{Code: CodeCanceled, Message: err.Error()}
-	}
-	return &RPCError{Code: CodeInternalError, Message: err.Error()}
 }
 
 func (s *activeSession) encodeFrame(f Frame) (outboundFrame, error) {
@@ -1201,10 +954,11 @@ func (s *activeSession) call(ctx context.Context, method string, params any) (js
 	s.pendingMu.Unlock()
 
 	if err := s.enqueue(ctx, Frame{
-		JSONRPC: JSONRPCVersion,
-		ID:      id,
-		Method:  method,
-		Params:  rawParams,
+		JSONRPC:     JSONRPCVersion,
+		ID:          id,
+		Method:      method,
+		Params:      rawParams,
+		Traceparent: TraceparentFromContext(ctx),
 	}); err != nil {
 		s.deletePending(id)
 		return nil, err

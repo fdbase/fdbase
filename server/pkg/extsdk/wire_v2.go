@@ -23,10 +23,39 @@ const (
 	WireMethodHostLLMInvoke         = "host.llm.invoke"
 	WireMethodHostCredentialRefresh = "host.credential.refresh"
 
+	// Wire v2 v0.12 Data-Plane Host-RPC & connector discovery methods.
+	WireMethodConnectorDiscoverSchema = "connector.discover_schema"
+	WireMethodHostVaultPut            = "host.vault.put"
+	WireMethodHostVaultGet            = "host.vault.get"
+	WireMethodHostVaultDelete         = "host.vault.delete"
+	WireMethodHostDBQuery             = "host.db.query"
+	WireMethodHostDBExec              = "host.db.exec"
+	WireMethodHostDBTxBatch           = "host.db.tx_batch"
+	WireMethodHostOntologyQuery       = "host.ontology.query"
+	WireMethodHostOntologyGet         = "host.ontology.get"
+	WireMethodHostOntologyMutate      = "host.ontology.mutate"
+	WireMethodHostCASPutStream        = "host.cas.put_stream"
+
 	WireMaxInlineFileBytes = 4 << 20 // 4 MiB hard cap (keeps Base64 well below 16 MiB frame limit)
 	WireMaxKVValueBytes    = 1 << 20 // 1 MiB single KV entry ceiling
 	WireMaxEventDepth      = 3       // Anti-storm recursion depth ceiling
 )
+
+// WireV2DataPlaneMethods returns the v0.12 data-plane Plugin->Host RPC method names.
+func WireV2DataPlaneMethods() []string {
+	return []string{
+		WireMethodHostVaultPut,
+		WireMethodHostVaultGet,
+		WireMethodHostVaultDelete,
+		WireMethodHostDBQuery,
+		WireMethodHostDBExec,
+		WireMethodHostDBTxBatch,
+		WireMethodHostOntologyQuery,
+		WireMethodHostOntologyGet,
+		WireMethodHostOntologyMutate,
+		WireMethodHostCASPutStream,
+	}
+}
 
 // WireV2EcosystemMethods returns the 13 Wire v2 ecosystem & Host-RPC method names.
 func WireV2EcosystemMethods() []string {
@@ -337,4 +366,111 @@ func ValidateWireMimeType(mimeType string) error {
 		return fmt.Errorf("invalid mime_type %q", mimeType)
 	}
 	return nil
+}
+
+// --- Wire v2 v0.12 Data-Plane Host-RPC Payloads (Vault, AppPlane DB, CAS Stream) ---
+
+// WireHostVaultParams carries plugin -> host `host.vault.{put,get,delete}` requests.
+// Values are encrypted at rest by the host microkernel (UID 10001) scoped strictly to (org_id, space_id, plugin_slug).
+type WireHostVaultParams struct {
+	RunToken string `json:"run_token,omitempty"`
+	OrgID    string `json:"org_id,omitempty"`
+	SpaceID  string `json:"space_id,omitempty"`
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+}
+
+// WireHostVaultResult is returned by `host.vault.{put,get,delete}`.
+type WireHostVaultResult struct {
+	Found     bool       `json:"found,omitempty"`
+	Deleted   bool       `json:"deleted,omitempty"`
+	Key       string     `json:"key,omitempty"`
+	Value     string     `json:"value,omitempty"`
+	Version   int        `json:"version,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// WireHostDBQueryParams carries plugin -> host `host.db.query` requests routed to the host AppPlanePool.
+// The host unconditionally enforces `SET LOCAL ROLE role_app_<slug>`, `SET LOCAL search_path = app_<slug>`,
+// and `set_config('fdbase.org_id'/'fdbase.space_id', ..., true)` with FORCE ROW LEVEL SECURITY.
+type WireHostDBQueryParams struct {
+	RunToken string `json:"run_token,omitempty"`
+	OrgID    string `json:"org_id"`
+	SpaceID  string `json:"space_id,omitempty"`
+	SQL      string `json:"sql"`
+	Args     []any  `json:"args,omitempty"`
+	MaxRows  int    `json:"max_rows,omitempty"`
+}
+
+// WireHostDBQueryResult is returned by `host.db.query`.
+type WireHostDBQueryResult struct {
+	Columns   []string         `json:"columns"`
+	Rows      []map[string]any `json:"rows"`
+	Truncated bool             `json:"truncated,omitempty"`
+}
+
+// WireHostDBExecParams carries plugin -> host `host.db.exec` requests routed to the host AppPlanePool.
+type WireHostDBExecParams struct {
+	RunToken string `json:"run_token,omitempty"`
+	OrgID    string `json:"org_id"`
+	SpaceID  string `json:"space_id,omitempty"`
+	SQL      string `json:"sql"`
+	Args     []any  `json:"args,omitempty"`
+}
+
+// WireHostDBExecResult is returned by `host.db.exec`.
+type WireHostDBExecResult struct {
+	RowsAffected int64 `json:"rows_affected"`
+}
+
+// WireHostDBTxStatement is a single SQL statement inside a `host.db.tx_batch` atomic transaction.
+type WireHostDBTxStatement struct {
+	SQL       string `json:"sql"`
+	Args      []any  `json:"args,omitempty"`
+	ReturnRow bool   `json:"return_row,omitempty"`
+}
+
+// WireHostDBTxBatchParams executes multiple SQL statements in one kernel-isolated PG transaction.
+type WireHostDBTxBatchParams struct {
+	RunToken   string                  `json:"run_token,omitempty"`
+	OrgID      string                  `json:"org_id"`
+	SpaceID    string                  `json:"space_id,omitempty"`
+	Statements []WireHostDBTxStatement `json:"statements"`
+}
+
+// WireHostDBTxBatchItem captures the outcome of a single statement in `host.db.tx_batch`.
+type WireHostDBTxBatchItem struct {
+	RowsAffected int64            `json:"rows_affected"`
+	Columns      []string         `json:"columns,omitempty"`
+	Rows         []map[string]any `json:"rows,omitempty"`
+}
+
+// WireHostDBTxBatchResult is returned by `host.db.tx_batch`.
+type WireHostDBTxBatchResult struct {
+	Results []WireHostDBTxBatchItem `json:"results"`
+}
+
+// WireHostCASPutStreamParams requests a short-lived presigned or internal CAS stream target
+// (`host.cas.put_stream`) so connectors upload attachments directly with their own upstream credentials
+// without buffering through fdbased memory or exposing OAuth2 tokens.
+type WireHostCASPutStreamParams struct {
+	RunToken  string `json:"run_token,omitempty"`
+	OrgID     string `json:"org_id,omitempty"`
+	SpaceID   string `json:"space_id,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	MimeType  string `json:"mime_type"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	TTLSec    int64  `json:"ttl_sec,omitempty"`
+}
+
+// WireHostCASPutStreamResult is returned by `host.cas.put_stream`.
+type WireHostCASPutStreamResult struct {
+	AlreadyExists bool              `json:"already_exists,omitempty"`
+	URI           string            `json:"uri,omitempty"`
+	UploadURL     string            `json:"upload_url,omitempty"`
+	Method        string            `json:"method,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	SHA256        string            `json:"sha256"`
+	ExpiresAt     time.Time         `json:"expires_at,omitempty"`
 }

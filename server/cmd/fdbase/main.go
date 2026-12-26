@@ -357,7 +357,7 @@ Core Commands (M2/M3):
   approve|approval decide --decision <d> <approval_id>    Approve or reject a pending request
 
 Platform, Extension & Module Commands (M4-M8):
-  ext list                                                List registered FDBase extensions and health
+  ext <list|init|dev|conformance|keygen|pack|sign|verify|registry-sync>  Unified extension lifecycle, mock dev host & signing CLI
   fitout <init|keygen|pack|verify|list|plan|install|releases|rollback|uninstall>  Layer 4 Fit-Out toolchain & lifecycle
   ontology <validate|plan|apply|codegen>                  Open Enterprise Ontology validation, diff, apply & OSDK codegen
   eval run <suite.yaml|dir> [--ontology <file>]           Sandboxed AI Ontology evaluation runner (fdbase.eval/v1)

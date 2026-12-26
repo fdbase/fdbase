@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/fdbase/fdbase/server/pkg/extconformance"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -39,7 +41,35 @@ func runManifestFileSuite(path string) *Report {
 		rep.finalizeManifest(started)
 		return rep
 	}
-	return runManifestBytesSuite(path, data)
+	rep := runManifestBytesSuite(path, data)
+	// If sibling icon.svg exists beside fdbase-extension.json, enforce XSS & <=16 KiB hygiene via extconformance.
+	iconPath := filepath.Join(filepath.Dir(path), "icon.svg")
+	if iconBytes, rErr := os.ReadFile(iconPath); rErr == nil {
+		start := time.Now()
+		if vErr := extconformance.ValidateIconSVG(iconBytes); vErr != nil {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.icon_svg",
+				Category:   "security",
+				Name:       "Static icon.svg Safety (XSS & <=16 KiB)",
+				Status:     StatusFail,
+				Required:   true,
+				Detail:     vErr.Error(),
+				DurationMS: time.Since(start).Milliseconds(),
+			})
+			rep.finalizeManifest(start)
+		} else {
+			rep.addCheck(CheckResult{
+				ID:         "manifest.icon_svg",
+				Category:   "security",
+				Name:       "Static icon.svg Safety (XSS & <=16 KiB)",
+				Status:     StatusPass,
+				Required:   true,
+				Detail:     fmt.Sprintf("icon.svg verified clean (%d bytes)", len(iconBytes)),
+				DurationMS: time.Since(start).Milliseconds(),
+			})
+		}
+	}
+	return rep
 }
 
 func runManifestBytesSuite(target string, data []byte) *Report {
@@ -150,8 +180,11 @@ func runManifestBytesSuite(target string, data []byte) *Report {
 	rep.Metadata["license"] = m.License
 	rep.Metadata["slots"] = slotNames
 
-	// 4. V2 capability & 12-slot UI contract.
+	// 4. V2 capability & 12-slot UI contract (delegated to pkg/extconformance).
 	rep.addCheck(checkManifestV2Slots(m))
+
+	// 4b. Universal egressDomains SSRF / wildcard / IP / localhost / IMDS check for ALL plugins.
+	rep.addCheck(checkManifestEgressDomains(m))
 
 	// 5. URI Pattern security check (uiSlots uriPattern and local fdb:// traversal baseline).
 	rep.addCheck(checkManifestURIPatterns(m))
@@ -198,27 +231,19 @@ func checkManifestV2Slots(m *extsdk.ManifestV2) CheckResult {
 		Name:     "ManifestV2 Capabilities & 12-Slot UI Contract",
 		Required: true,
 	}
-	if len(m.Provides) == 0 && len(m.UISlots) == 0 {
+	if errs := extconformance.ValidateV2CapabilitiesAndStorage(m); len(errs) > 0 {
 		res.Status = StatusFail
-		res.Detail = "ManifestV2 must declare at least one capability in provides or at least one uiSlots contribution"
+		res.Detail = strings.Join(errs, "; ")
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
-	seenIDs := make(map[string]bool, len(m.UISlots))
+	if errs := extconformance.ValidateUISlotsAndAppsNavKey(m); len(errs) > 0 {
+		res.Status = StatusFail
+		res.Detail = strings.Join(errs, "; ")
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
 	for i, sl := range m.UISlots {
-		if !extsdk.IsStandardUISlot(sl.Slot) {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("uiSlots[%d] (%s): non-standard UI slot %q", i, sl.ID, sl.Slot)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-		if seenIDs[sl.ID] {
-			res.Status = StatusFail
-			res.Detail = fmt.Sprintf("uiSlots[%d]: duplicate ui slot identifier %q", i, sl.ID)
-			res.DurationMS = time.Since(start).Milliseconds()
-			return res
-		}
-		seenIDs[sl.ID] = true
 		if strings.TrimSpace(sl.Entry) != "" && !isSafeFitoutEntryURL(sl.Entry) {
 			res.Status = StatusFail
 			res.Detail = fmt.Sprintf("uiSlots[%d] (%s): unsafe entry %q", i, sl.ID, sl.Entry)
@@ -228,6 +253,26 @@ func checkManifestV2Slots(m *extsdk.ManifestV2) CheckResult {
 	}
 	res.Status = StatusPass
 	res.Detail = fmt.Sprintf("provides=%d capability token(s), uiSlots=%d within 12-slot contract", len(m.Provides), len(m.UISlots))
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
+func checkManifestEgressDomains(m *extsdk.ManifestV2) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "manifest.egress_domains",
+		Category: "security",
+		Name:     "Universal egressDomains SSRF & Wildcard Guard",
+		Required: true,
+	}
+	if errs := extconformance.ValidateEgressDomains(m.Permissions.EgressDomains); len(errs) > 0 {
+		res.Status = StatusFail
+		res.Detail = strings.Join(errs, "; ")
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("%d egressDomain(s) verified safe via pkg/extconformance", len(m.Permissions.EgressDomains))
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
 }
@@ -464,9 +509,9 @@ func checkGoldConfigSchemaSecrets(m *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "gold.config_schema_secrets",
-		Category: "certification",
-		Name:     "ConfigSchema Secret Annotation Hygiene (x-secret)",
-		Required: false,
+		Category: "security",
+		Name:     "Recursive ConfigSchema Secret Annotation (x-secret)",
+		Required: true,
 	}
 
 	if len(m.ConfigSchema) == 0 {
@@ -476,39 +521,24 @@ func checkGoldConfigSchemaSecrets(m *extsdk.ManifestV2) CheckResult {
 		return res
 	}
 
+	if errs := extconformance.ValidateConfigSchemaSecrets(m.ConfigSchema); len(errs) > 0 {
+		res.Status = StatusFail
+		res.Detail = strings.Join(errs, "; ")
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
 	propsRaw, ok := m.ConfigSchema["properties"].(map[string]any)
 	if !ok {
+		res.Required = false
 		res.Status = StatusWarn
 		res.Detail = "configSchema should define a JSON Schema 'properties' object for zero-frontend form generation"
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
 
-	var unannotated []string
-	for fieldName, defRaw := range propsRaw {
-		if !looksLikeSecretField(fieldName) {
-			continue
-		}
-		def, ok := defRaw.(map[string]any)
-		if !ok {
-			unannotated = append(unannotated, fieldName)
-			continue
-		}
-		isSecret, _ := def["x-secret"].(bool)
-		if !isSecret {
-			unannotated = append(unannotated, fieldName)
-		}
-	}
-
-	if len(unannotated) > 0 {
-		res.Status = StatusWarn
-		res.Detail = fmt.Sprintf("secret-like configSchema field(s) missing \"x-secret\": true: %s", strings.Join(unannotated, ", "))
-		res.DurationMS = time.Since(start).Milliseconds()
-		return res
-	}
-
 	res.Status = StatusPass
-	res.Detail = fmt.Sprintf("configSchema (%d properties) properly annotates sensitive fields with x-secret", len(propsRaw))
+	res.Detail = fmt.Sprintf("configSchema (%d top-level properties) recursively verified x-secret compliance", len(propsRaw))
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
 }

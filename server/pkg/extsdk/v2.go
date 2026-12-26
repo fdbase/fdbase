@@ -527,6 +527,8 @@ type ManifestV2 struct {
 	PGCapabilities   []string             `json:"pgCapabilities,omitempty" yaml:"pgCapabilities,omitempty"`
 	Events           *EventHooks          `json:"events,omitempty" yaml:"events,omitempty"`
 	Permissions      Permissions          `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	PublicRoutes     []string             `json:"publicRoutes,omitempty" yaml:"publicRoutes,omitempty"`
+	Resources        *ResourceQuotaSpec   `json:"resources,omitempty" yaml:"resources,omitempty"`
 	UISlots          []UISlotContribution `json:"uiSlots,omitempty" yaml:"uiSlots,omitempty"`
 }
 
@@ -579,6 +581,12 @@ func (m *ManifestV2) Validate() error {
 		return err
 	}
 	if err := validatePermissionsSpec(&m.Permissions); err != nil {
+		return err
+	}
+	if err := validatePublicRoutes(m.PublicRoutes); err != nil {
+		return err
+	}
+	if err := validateResourceQuotaSpec(m.Resources); err != nil {
 		return err
 	}
 	if m.HostSDKRange != "" {
@@ -1011,6 +1019,41 @@ func (m *ManifestV2) RequiresPGCapability(capName string) bool {
 		}
 	}
 	return false
+}
+
+// EffectiveScopes returns the deduplicated union of Permissions.Scopes and DeclaredScopes,
+// preserving declaration order so callers never silently drop v2 DeclaredScopes.
+func (m *ManifestV2) EffectiveScopes() []string {
+	if m == nil {
+		return nil
+	}
+	total := len(m.Permissions.Scopes) + len(m.DeclaredScopes)
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	seen := make(map[string]struct{}, total)
+	for _, s := range m.Permissions.Scopes {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range m.DeclaredScopes {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // --- First-Class v2 Capability Interfaces ---
