@@ -65,6 +65,9 @@ type BackupConfig struct {
 	// or CloudNativePG PITR). When true, RequireFullDump requests may succeed in external_pitr mode
 	// without a local pg_dump binary.
 	ExternalDBBackup bool
+	// VaultKeyID records the active Vault PrimaryKeyID() fingerprint (master_key_kid) in backup manifests
+	// and enforces key-fingerprint parity during VerifyBackup, DryRunRestore, and RestoreBackup.
+	VaultKeyID string
 	// Now optionally overrides time.Now for deterministic testing.
 	Now func() time.Time
 }
@@ -94,6 +97,7 @@ type BackupRecord struct {
 	PGVersion      string    `json:"pg_version,omitempty"`
 	PGMajorVersion int       `json:"pg_major_version,omitempty"`
 	DatabaseName   string    `json:"database_name,omitempty"`
+	MasterKeyKID   string    `json:"master_key_kid,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -105,13 +109,15 @@ func (r BackupRecord) IsFullBackup() bool {
 
 // BackupVerifyResult reports on-disk SHA-256 and archive integrity verification for a backup.
 type BackupVerifyResult struct {
-	ID          string    `json:"id"`
-	Valid       bool      `json:"valid"`
-	SHA256Match bool      `json:"sha256_match"`
-	SizeBytes   int64     `json:"size_bytes"`
-	TableCount  int       `json:"table_count"`
-	CheckedAt   time.Time `json:"checked_at"`
-	Error       string    `json:"error,omitempty"`
+	ID             string    `json:"id"`
+	Valid          bool      `json:"valid"`
+	SHA256Match    bool      `json:"sha256_match"`
+	MasterKeyKID   string    `json:"master_key_kid,omitempty"`
+	MasterKeyMatch *bool     `json:"master_key_match,omitempty"`
+	SizeBytes      int64     `json:"size_bytes"`
+	TableCount     int       `json:"table_count"`
+	CheckedAt      time.Time `json:"checked_at"`
+	Error          string    `json:"error,omitempty"`
 }
 
 // BackupDryRunReport describes a non-destructive restore preflight analysis.
@@ -120,6 +126,7 @@ type BackupDryRunReport struct {
 	Compatible      bool      `json:"compatible"`
 	Format          string    `json:"format"`
 	Mode            string    `json:"mode"`
+	MasterKeyKID    string    `json:"master_key_kid,omitempty"`
 	BackupPGMajor   int       `json:"backup_pg_major"`
 	TargetPGMajor   int       `json:"target_pg_major"`
 	TableCount      int       `json:"table_count"`
@@ -167,8 +174,11 @@ type backupArchiveManifest struct {
 	PGVersion            string                `json:"pg_version"`
 	PGMajorVersion       int                   `json:"pg_major_version"`
 	DatabaseName         string                `json:"database_name"`
+	MasterKeyKID         string                `json:"master_key_kid,omitempty"`
 	MasterKeyExcluded    bool                  `json:"master_key_excluded"`
 	EncryptedColsKeptRaw bool                  `json:"encrypted_columns_preserved_as_ciphertext"`
+	DataDirFileCount     int                   `json:"datadir_file_count,omitempty"`
+	CASBlobCount         int                   `json:"cas_blob_count,omitempty"`
 	SchemaMigrations     []string              `json:"schema_migrations"`
 	Tables               []backupTableSnapshot `json:"tables"`
 }
@@ -184,6 +194,7 @@ type BackupManager struct {
 	pgDumpBin        string
 	keepLastN        int
 	externalDBBackup bool
+	vaultKeyID       string
 	now              func() time.Time
 
 	mu sync.Mutex
@@ -225,6 +236,7 @@ func NewBackupManager(cfg BackupConfig) (*BackupManager, error) {
 		pgDumpBin:        pgDumpBin,
 		keepLastN:        keepN,
 		externalDBBackup: cfg.ExternalDBBackup,
+		vaultKeyID:       strings.TrimSpace(cfg.VaultKeyID),
 		now:              nowFn,
 	}, nil
 }
@@ -291,6 +303,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 		Mode:                 backupModeLogical,
 		Label:                label,
 		CreatedAt:            now,
+		MasterKeyKID:         m.vaultKeyID,
 		MasterKeyExcluded:    true,
 		EncryptedColsKeptRaw: true,
 		SchemaMigrations:     make([]string, 0),
@@ -360,6 +373,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 		PGVersion:      manifest.PGVersion,
 		PGMajorVersion: manifest.PGMajorVersion,
 		DatabaseName:   manifest.DatabaseName,
+		MasterKeyKID:   manifest.MasterKeyKID,
 		CreatedAt:      now,
 	}
 
@@ -518,6 +532,16 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (Back
 		return res, nil
 	}
 
+	res.MasterKeyKID = manifest.MasterKeyKID
+	if m.vaultKeyID != "" && manifest.MasterKeyKID != "" {
+		matched := m.vaultKeyID == manifest.MasterKeyKID
+		res.MasterKeyMatch = &matched
+		if !matched {
+			res.Error = fmt.Sprintf("%s: backup requires key %q, active vault has %q", ErrMasterKeyMismatch.Error(), manifest.MasterKeyKID, m.vaultKeyID)
+			return res, nil
+		}
+	}
+
 	res.TableCount = len(manifest.Tables)
 	res.Valid = true
 	return res, nil
@@ -578,6 +602,7 @@ func (m *BackupManager) DryRunRestore(ctx context.Context, backupID string) (Bac
 
 	report.Format = manifest.Format
 	report.Mode = manifest.Mode
+	report.MasterKeyKID = manifest.MasterKeyKID
 	report.BackupPGMajor = manifest.PGMajorVersion
 	report.TableCount = len(manifest.Tables)
 
@@ -615,15 +640,16 @@ func (m *BackupManager) DryRunRestore(ctx context.Context, backupID string) (Bac
 
 		existingSet := make(map[string]struct{})
 		rows, qErr := m.pool.Query(ctx, `
-			SELECT table_name
+			SELECT table_schema, table_name
 			FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+			WHERE (table_schema = 'public' OR table_schema LIKE 'app\_%' ESCAPE '\')
+			  AND table_type = 'BASE TABLE'
 		`)
 		if qErr == nil {
 			for rows.Next() {
-				var name string
-				if err := rows.Scan(&name); err == nil {
-					existingSet[name] = struct{}{}
+				var schema, name string
+				if err := rows.Scan(&schema, &name); err == nil {
+					existingSet[canonicalBackupTableName(schema, name)] = struct{}{}
 				}
 			}
 			rows.Close()
@@ -671,50 +697,55 @@ func (m *BackupManager) populateLogicalSnapshot(ctx context.Context, manifest *b
 		migRows.Close()
 	}
 
+	type schemaTableRef struct {
+		schema string
+		table  string
+	}
 	tblRows, err := m.pool.Query(ctx, `
-		SELECT table_name
+		SELECT table_schema, table_name
 		FROM information_schema.tables
-		WHERE table_schema = 'public'
+		WHERE (table_schema = 'public' OR table_schema LIKE 'app\_%' ESCAPE '\')
 		  AND table_type = 'BASE TABLE'
-		ORDER BY table_name ASC
+		ORDER BY (table_schema = 'public') DESC, table_schema ASC, table_name ASC
 	`)
 	if err != nil {
 		return fmt.Errorf("ops/backup: list tables: %w", err)
 	}
-	var tableNames []string
+	var tableRefs []schemaTableRef
 	for tblRows.Next() {
-		var name string
-		if err := tblRows.Scan(&name); err != nil {
+		var ref schemaTableRef
+		if err := tblRows.Scan(&ref.schema, &ref.table); err != nil {
 			tblRows.Close()
 			return fmt.Errorf("ops/backup: scan table name: %w", err)
 		}
-		tableNames = append(tableNames, name)
+		tableRefs = append(tableRefs, ref)
 	}
 	tblRows.Close()
 	if err := tblRows.Err(); err != nil {
 		return fmt.Errorf("ops/backup: iterate tables: %w", err)
 	}
 
-	// Fetch columns in one query.
-	colsByTable := make(map[string][]backupColumnMeta, len(tableNames))
+	// Fetch columns in one query across public + app_% schemas.
+	colsByTable := make(map[string][]backupColumnMeta, len(tableRefs))
 	colRows, err := m.pool.Query(ctx, `
-		SELECT table_name, column_name, data_type, is_nullable, COALESCE(column_default, '')
+		SELECT table_schema, table_name, column_name, data_type, is_nullable, COALESCE(column_default, '')
 		FROM information_schema.columns
-		WHERE table_schema = 'public'
-		ORDER BY table_name ASC, ordinal_position ASC
+		WHERE table_schema = 'public' OR table_schema LIKE 'app\_%' ESCAPE '\'
+		ORDER BY table_schema ASC, table_name ASC, ordinal_position ASC
 	`)
 	if err != nil {
 		return fmt.Errorf("ops/backup: query columns: %w", err)
 	}
 	for colRows.Next() {
-		var tbl, col, dtype, nullable, defVal string
-		if err := colRows.Scan(&tbl, &col, &dtype, &nullable, &defVal); err != nil {
+		var schema, tbl, col, dtype, nullable, defVal string
+		if err := colRows.Scan(&schema, &tbl, &col, &dtype, &nullable, &defVal); err != nil {
 			colRows.Close()
 			return fmt.Errorf("ops/backup: scan column: %w", err)
 		}
+		key := schema + "." + tbl
 		enc := isEncryptedColumnName(col)
 		sens := enc || isSensitiveColumnName(col)
-		colsByTable[tbl] = append(colsByTable[tbl], backupColumnMeta{
+		colsByTable[key] = append(colsByTable[key], backupColumnMeta{
 			Name:                col,
 			DataType:            dtype,
 			Nullable:            strings.EqualFold(nullable, "YES"),
@@ -725,50 +756,53 @@ func (m *BackupManager) populateLogicalSnapshot(ctx context.Context, manifest *b
 	}
 	colRows.Close()
 
-	// Fetch indexes in one query.
-	idxByTable := make(map[string][]string, len(tableNames))
+	// Fetch indexes in one query across public + app_% schemas.
+	idxByTable := make(map[string][]string, len(tableRefs))
 	idxRows, idxErr := m.pool.Query(ctx, `
-		SELECT tablename, indexname
+		SELECT schemaname, tablename, indexname
 		FROM pg_indexes
-		WHERE schemaname = 'public'
-		ORDER BY tablename ASC, indexname ASC
+		WHERE schemaname = 'public' OR schemaname LIKE 'app\_%' ESCAPE '\'
+		ORDER BY schemaname ASC, tablename ASC, indexname ASC
 	`)
 	if idxErr == nil {
 		for idxRows.Next() {
-			var tbl, idx string
-			if err := idxRows.Scan(&tbl, &idx); err == nil {
-				idxByTable[tbl] = append(idxByTable[tbl], idx)
+			var schema, tbl, idx string
+			if err := idxRows.Scan(&schema, &tbl, &idx); err == nil {
+				key := schema + "." + tbl
+				idxByTable[key] = append(idxByTable[key], idx)
 			}
 		}
 		idxRows.Close()
 	}
 
-	// Fetch constraint counts in one query.
-	conCounts := make(map[string]int, len(tableNames))
+	// Fetch constraint counts in one query across public + app_% schemas.
+	conCounts := make(map[string]int, len(tableRefs))
 	conRows, conErr := m.pool.Query(ctx, `
-		SELECT table_name, count(*)::int
+		SELECT table_schema, table_name, count(*)::int
 		FROM information_schema.table_constraints
-		WHERE table_schema = 'public'
-		GROUP BY table_name
+		WHERE table_schema = 'public' OR table_schema LIKE 'app\_%' ESCAPE '\'
+		GROUP BY table_schema, table_name
 	`)
 	if conErr == nil {
 		for conRows.Next() {
-			var tbl string
+			var schema, tbl string
 			var cnt int
-			if err := conRows.Scan(&tbl, &cnt); err == nil {
-				conCounts[tbl] = cnt
+			if err := conRows.Scan(&schema, &tbl, &cnt); err == nil {
+				conCounts[schema+"."+tbl] = cnt
 			}
 		}
 		conRows.Close()
 	}
 
-	for _, tbl := range tableNames {
+	for _, ref := range tableRefs {
+		key := ref.schema + "." + ref.table
+		displayName := canonicalBackupTableName(ref.schema, ref.table)
 		var rowCount int64
-		countSQL := fmt.Sprintf(`SELECT count(*) FROM "public".%s`, quotePGIdent(tbl))
+		countSQL := fmt.Sprintf(`SELECT count(*) FROM %s.%s`, quotePGIdent(ref.schema), quotePGIdent(ref.table))
 		if err := m.pool.QueryRow(ctx, countSQL).Scan(&rowCount); err != nil {
-			return fmt.Errorf("ops/backup: count rows in %s: %w", tbl, err)
+			return fmt.Errorf("ops/backup: count rows in %s: %w", displayName, err)
 		}
-		cols := colsByTable[tbl]
+		cols := colsByTable[key]
 		if cols == nil {
 			cols = make([]backupColumnMeta, 0)
 		}
@@ -779,18 +813,18 @@ func (m *BackupManager) populateLogicalSnapshot(ctx context.Context, manifest *b
 				break
 			}
 		}
-		idxs := idxByTable[tbl]
+		idxs := idxByTable[key]
 		if idxs == nil {
 			idxs = make([]string, 0)
 		}
 		manifest.Tables = append(manifest.Tables, backupTableSnapshot{
-			Schema:         "public",
-			Name:           tbl,
+			Schema:         ref.schema,
+			Name:           displayName,
 			RowCount:       rowCount,
 			HasEncrypted:   hasEnc,
 			Columns:        cols,
 			IndexNames:     idxs,
-			ConstraintRows: conCounts[tbl],
+			ConstraintRows: conCounts[key],
 		})
 	}
 	return nil
@@ -1049,6 +1083,11 @@ func (m *BackupManager) writeArchiveAtomic(destPath string, manifest backupArchi
 	}
 	tw := tar.NewWriter(gzw)
 
+	casManifest, casErr := collectLocalCASManifest(m.dataDir, manifest.CreatedAt)
+	if casErr == nil {
+		manifest.CASBlobCount = casManifest.TotalBlobs
+	}
+
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		cleanup()
@@ -1059,6 +1098,22 @@ func (m *BackupManager) writeArchiveAtomic(destPath string, manifest backupArchi
 	if err := writeTarBytes(tw, "manifest.json", manifestBytes, manifest.CreatedAt); err != nil {
 		cleanup()
 		return "", 0, fmt.Errorf("ops/backup: write manifest.json: %w", err)
+	}
+
+	// Write BlobStore CAS inventory entry (always present for disaster-recovery verification).
+	casBytes, err := json.MarshalIndent(casManifest, "", "  ")
+	if err == nil {
+		casBytes = append(casBytes, '\n')
+		if wErr := writeTarBytes(tw, backupCASManifestEntry, casBytes, manifest.CreatedAt); wErr != nil {
+			cleanup()
+			return "", 0, fmt.Errorf("ops/backup: write %s: %w", backupCASManifestEntry, wErr)
+		}
+	}
+
+	// Archive non-secret <DataDir> state subdirectories (strictly excluding .master.key & backups/).
+	if _, dErr := archiveDataDirState(tw, m.dataDir, manifest.CreatedAt); dErr != nil {
+		cleanup()
+		return "", 0, fmt.Errorf("ops/backup: archive datadir state: %w", dErr)
 	}
 
 	// Write logical schema snapshot entry (always present for deterministic inspection).

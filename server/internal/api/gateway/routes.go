@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type Handler struct {
 	SetupToken      string
 	ListenPort      string
 	AllowPrivateLAN bool
+	draftLimiter    *auth.LoginRateLimiter
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -273,7 +275,41 @@ func (h *Handler) networkPolicy() coregateway.NetworkPolicyConfig {
 	}
 }
 
+func (h *Handler) checkUninitializedDraftSafety(ctx context.Context, setupTokenHeader string, isLocal bool) error {
+	if err := h.requireAdminOrUninitialized(ctx, setupTokenHeader); err != nil {
+		return err
+	}
+	if h.Auth == nil {
+		return nil
+	}
+	if _, ok := auth.PrincipalFromContext(ctx); ok {
+		return nil
+	}
+	meta := httpx.MetaFromContext(ctx)
+	if h.draftLimiter != nil {
+		if allowed, _ := h.draftLimiter.AllowIP(meta.ClientIP); !allowed {
+			return httpx.NewCodedError(http.StatusTooManyRequests, "RATE_LIMITED", "too many unauthenticated provider probe attempts; please retry later")
+		}
+	}
+	// When no SetupToken is configured, disallow remote (non-loopback) unauthenticated probing of local/LAN endpoints.
+	if strings.TrimSpace(h.SetupToken) == "" && isLocal {
+		clientIP := strings.TrimSpace(meta.ClientIP)
+		if clientIP != "" {
+			if addr, err := netip.ParseAddr(clientIP); err != nil || !addr.IsLoopback() {
+				return httpx.NewCodedError(http.StatusForbidden, "SSRF_BLOCKED", "unauthenticated remote probing of local/LAN providers requires X-FDBase-Setup-Token or admin login")
+			}
+		}
+	}
+	return nil
+}
+
 func (h *Handler) RegisterHuma(api huma.API) {
+	if h.draftLimiter == nil {
+		h.draftLimiter = auth.NewLoginRateLimiter(auth.RateLimitConfig{
+			IPMaxAttempts: 20,
+			IPWindow:      5 * time.Minute,
+		})
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "list-gateway-presets",
 		Method:      http.MethodGet,
@@ -347,7 +383,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Execute a minimal real inference probe against an unsaved draft provider (rejects stored provider_id)",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *ProbeGatewayDraftInput) (*ProbeGatewayModelOutput, error) {
-		if err := h.requireAdminOrUninitialized(ctx, in.SetupTokenHeader); err != nil {
+		if err := h.checkUninitializedDraftSafety(ctx, in.SetupTokenHeader, in.Body.IsLocal); err != nil {
 			return nil, err
 		}
 		res, err := coregateway.ProbeDraft(ctx, in.Body, h.networkPolicy())
@@ -389,7 +425,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Discover upstream models for an unsaved draft provider (rejects stored provider_id)",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *DiscoverGatewayDraftInput) (*DiscoverGatewayModelsOutput, error) {
-		if err := h.requireAdminOrUninitialized(ctx, in.SetupTokenHeader); err != nil {
+		if err := h.checkUninitializedDraftSafety(ctx, in.SetupTokenHeader, in.Body.IsLocal); err != nil {
 			return nil, err
 		}
 		res, err := coregateway.DiscoverDraft(ctx, in.Body, h.networkPolicy())

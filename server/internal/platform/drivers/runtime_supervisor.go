@@ -53,7 +53,8 @@ type SupervisorRuntime struct {
 	socketPath      string
 	defaultAgentUID int
 	defaultAgentGID int
-	currentEUID     func() int // Optional hook for tests; defaults to os.Geteuid.
+	currentEUID     func() int               // Optional hook for tests; defaults to os.Geteuid.
+	peerUIDFn       func(net.Conn) (int, error) // Optional hook for tests; defaults to getUnixPeerUID.
 }
 
 var _ RuntimeDriver = (*SupervisorRuntime)(nil)
@@ -92,17 +93,18 @@ func (r *SupervisorRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (Proce
 	if cfg.ChildOOMScoreAdj == 0 {
 		cfg.ChildOOMScoreAdj = DefaultChildOOMScoreAdj
 	}
+	getEUID := os.Geteuid
+	if r.currentEUID != nil {
+		getEUID = r.currentEUID
+	}
+	callerUID := getEUID()
 	// Dual-UID separation requires distinct non-root control-plane and agent UIDs.
 	// Validate caller-side non-root + distinct-UID invariants before dialing the remote supervisor.
 	if cfg.RequireDualUID {
 		if cfg.AgentUID <= 0 || cfg.AgentGID <= 0 {
 			return nil, fmt.Errorf("%w: RequireDualUID demands non-root AgentUID>0 and AgentGID>0", ErrDualUIDViolation)
 		}
-		getEUID := os.Geteuid
-		if r.currentEUID != nil {
-			getEUID = r.currentEUID
-		}
-		if callerUID := getEUID(); callerUID == cfg.AgentUID {
+		if callerUID == cfg.AgentUID {
 			return nil, fmt.Errorf("%w: control plane EUID %d must differ from AgentUID %d when RequireDualUID is enabled", ErrDualUIDViolation, callerUID, cfg.AgentUID)
 		}
 	}
@@ -116,6 +118,27 @@ func (r *SupervisorRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (Proce
 	conn, err := dialer.DialContext(ctx, "unix", r.socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("runtime(supervisor): dial %s: %w", r.socketPath, err)
+	}
+
+	// Reverse-authenticate the supervisor socket server's kernel-verified UID via
+	// SO_PEERCRED / LOCAL_PEERCRED BEFORE transmitting any ProcessConfig or environment payload.
+	peerUIDLookup := getUnixPeerUID
+	if r.peerUIDFn != nil {
+		peerUIDLookup = r.peerUIDFn
+	}
+	serverUID, credErr := peerUIDLookup(conn)
+	if credErr != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: inspect supervisor socket server uid: %v", ErrPeerUIDMismatch, credErr)
+	}
+	if cfg.RequireDualUID {
+		if serverUID != cfg.AgentUID {
+			_ = conn.Close()
+			return nil, fmt.Errorf("%w: supervisor server uid %d != expected AgentUID %d", ErrPeerUIDMismatch, serverUID, cfg.AgentUID)
+		}
+	} else if serverUID != callerUID && (cfg.AgentUID <= 0 || serverUID != cfg.AgentUID) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: supervisor server uid %d matches neither caller uid %d nor AgentUID %d", ErrPeerUIDMismatch, serverUID, callerUID, cfg.AgentUID)
 	}
 
 	reqRaw, err := json.Marshal(cfg)
@@ -323,7 +346,7 @@ func NewAgentSupervisorServer(cfg AgentSupervisorConfig) (*AgentSupervisorServer
 		return nil, fmt.Errorf("%w: agent supervisor expected UID %d, running as %d", ErrDualUIDViolation, cfg.ExpectedUID, os.Geteuid())
 	}
 	dir := filepath.Dir(sockPath)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, os.ModeSticky|0o750); err != nil {
 		return nil, fmt.Errorf("runtime(supervisor): create socket dir: %w", err)
 	}
 	if err := removeStaleSocket(sockPath); err != nil {

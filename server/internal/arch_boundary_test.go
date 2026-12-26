@@ -25,10 +25,7 @@ func TestArchitectureBoundaryScan(t *testing.T) {
 	scanRoots := []string{
 		filepath.Join(serverRoot, "internal"),
 		filepath.Join(serverRoot, "pkg"),
-		filepath.Join(serverRoot, "cmd", "fdbase"),
-		filepath.Join(serverRoot, "cmd", "fdbased"),
-		filepath.Join(serverRoot, "cmd", "fdbase-conformance"),
-		filepath.Join(serverRoot, "cmd", "fdbase-updater"),
+		filepath.Join(serverRoot, "cmd"),
 	}
 
 	fset := token.NewFileSet()
@@ -96,10 +93,64 @@ func checkImportViolation(srcPkg, importPath string) string {
 	relImport := strings.TrimPrefix(importPath, modulePrefix)
 	isInternalModuleImport := strings.HasPrefix(importPath, modulePrefix)
 
+	// Rule 0: No production non-test package outside internal/testkernel may ever import internal/testkernel.
+	if srcPkg != "internal/testkernel" && !strings.HasPrefix(srcPkg, "internal/testkernel/") {
+		if isInternalModuleImport && (relImport == "internal/testkernel" || strings.HasPrefix(relImport, "internal/testkernel/")) {
+			return "Rule 0: production packages must never import internal/testkernel"
+		}
+	}
+	if srcPkg == "internal/testkernel" || strings.HasPrefix(srcPkg, "internal/testkernel/") {
+		if isInternalModuleImport {
+			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/bootstrap"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("Rule 0: Layer 1/2 testkernel must not depend on %s/*", forbidden)
+				}
+			}
+		}
+	}
+
+	// Rule 0b: Unclassified top-level internal/<dir>, internal/runtime/<dir>, or cmd/<bin> packages fail closed.
+	if strings.HasPrefix(srcPkg, "internal/") {
+		topDir := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/"))
+		if topDir != "" && !knownInternalTopDirs[topDir] {
+			return fmt.Sprintf("Rule 0b: unclassified top-level package internal/%s must be registered in knownInternalTopDirs with explicit layer rules", topDir)
+		}
+		if strings.HasPrefix(srcPkg, "internal/runtime/") {
+			rtSub := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/runtime/"))
+			if rtSub != "" && !knownRuntimeSubDirs[rtSub] {
+				return fmt.Sprintf("Rule 10b: unclassified runtime package internal/runtime/%s must be registered in knownRuntimeSubDirs with explicit isolation rules", rtSub)
+			}
+		}
+	}
+	if strings.HasPrefix(srcPkg, "cmd/") {
+		cmdName := firstPathSegment(strings.TrimPrefix(srcPkg, "cmd/"))
+		if cmdName != "" && !knownCmdBinaries[cmdName] {
+			return fmt.Sprintf("Rule 7d: unclassified binary cmd/%s must be registered in knownCmdBinaries with explicit dependency rules", cmdName)
+		}
+	}
+
 	// Rule 1: pkg/extsdk must NEVER import any internal/* package.
 	if srcPkg == "pkg/extsdk" || strings.HasPrefix(srcPkg, "pkg/extsdk/") {
 		if isInternalModuleImport && (relImport == "internal" || strings.HasPrefix(relImport, "internal/")) {
 			return "pkg/extsdk must never import internal/* packages"
+		}
+	}
+
+	// Rule 1b: internal/config, internal/evalkit, and internal/osdkgen (imported by pure-stdlib/CLI binaries
+	// such as cmd/fdbase-conformance, cmd/fdbase-updater, and cmd/fdbase) must remain pure stdlib + pkg/extsdk
+	// and NEVER import other internal/* packages, pgx/database drivers, or HTTP routing frameworks.
+	for _, pureStdlibPkg := range []string{"internal/config", "internal/evalkit", "internal/osdkgen"} {
+		if srcPkg == pureStdlibPkg || strings.HasPrefix(srcPkg, pureStdlibPkg+"/") {
+			if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+				return fmt.Sprintf("Rule 1b: %s must not import pgx/database drivers", pureStdlibPkg)
+			}
+			if isInternalModuleImport && (relImport == "internal" || strings.HasPrefix(relImport, "internal/")) &&
+				relImport != pureStdlibPkg && !strings.HasPrefix(relImport, pureStdlibPkg+"/") {
+				return fmt.Sprintf("Rule 1b: %s must remain pure (stdlib + pkg/extsdk only), got %s", pureStdlibPkg, relImport)
+			}
+			if isHTTPFrameworkImport(importPath) {
+				return fmt.Sprintf("Rule 1b: %s must not depend on huma/chi HTTP routing frameworks", pureStdlibPkg)
+			}
 		}
 	}
 
@@ -237,6 +288,21 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
+	// Rule 7e: cmd/fdbase-wasm-worker (out-of-process Tier 1.8 Wasm worker running under UID 10002)
+	// must NEVER import pgx, any internal/* package, or huma/chi HTTP routing frameworks
+	// (stdlib, pkg/extsdk/*, and wazero only).
+	if srcPkg == "cmd/fdbase-wasm-worker" || strings.HasPrefix(srcPkg, "cmd/fdbase-wasm-worker/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 7e: cmd/fdbase-wasm-worker must not import pgx/database drivers"
+		}
+		if isInternalModuleImport && (relImport == "internal" || strings.HasPrefix(relImport, "internal/")) {
+			return fmt.Sprintf("Rule 7e: cmd/fdbase-wasm-worker must never import internal/* packages, got %s", relImport)
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "Rule 7e: cmd/fdbase-wasm-worker must not depend on huma/chi HTTP routing frameworks"
+		}
+	}
+
 	// Rule 8: Presentation & composition boundary:
 	// - internal/server/*, internal/compose/*, and internal/api/* must NEVER import pgx/pgxpool to execute direct SQL.
 	// - internal/server/* must NEVER import internal/modules/* (keeps router shell decoupled & < 2.5k LOC).
@@ -279,23 +345,18 @@ func checkImportViolation(srcPkg, importPath string) string {
 			return "Rule 8: internal/api/* must not depend on internal/bootstrap/*"
 		}
 	}
-	// Layer 1/2 core API packages must NEVER import Layer 3 internal/modules/* or internal/compose/*.
-	for _, coreAPIPkg := range []string{
-		"internal/api/agent",
-		"internal/api/httpx",
-		"internal/api/auth",
-		"internal/api/approvals",
-		"internal/api/ops",
-		"internal/api/spaces",
-		"internal/api/gateway",
-		"internal/api/extensions",
-		"internal/api/fabric",
-	} {
-		if srcPkg == coreAPIPkg || strings.HasPrefix(srcPkg, coreAPIPkg+"/") {
+	// Layer 1/2 core API packages (and any unclassified internal/api/<pkg> by fail-closed default)
+	// must NEVER import Layer 3 internal/modules/* or internal/compose/*.
+	if strings.HasPrefix(srcPkg, "internal/api/") {
+		apiSub := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/api/"))
+		if apiSub != "" && (knownCoreAPIPkgs[apiSub] || !knownL3APIPkgs[apiSub]) {
 			if isInternalModuleImport {
 				for _, forbidden := range []string{"internal/modules", "internal/compose"} {
 					if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
-						return fmt.Sprintf("Rule 8: Layer 1/2 %s must not import %s/*", coreAPIPkg, forbidden)
+						if !knownCoreAPIPkgs[apiSub] {
+							return fmt.Sprintf("Rule 8b: unclassified internal/api/%s defaults to Layer 1/2 isolation and must not import %s/*", apiSub, forbidden)
+						}
+						return fmt.Sprintf("Rule 8: Layer 1/2 internal/api/%s must not import %s/*", apiSub, forbidden)
 					}
 				}
 			}
@@ -368,6 +429,95 @@ var coreSubpackageAllowlist = map[string]bool{
 	"brand":     true,
 	"gateway":   true,
 	"ops":       true,
+}
+
+var knownCmdBinaries = map[string]bool{
+	"fdbase":             true,
+	"fdbased":            true,
+	"fdbase-conformance": true,
+	"fdbase-updater":     true,
+	"fdbase-wasm-worker": true,
+}
+
+var knownInternalTopDirs = map[string]bool{
+	"api":        true,
+	"bootstrap":  true,
+	"compose":    true,
+	"config":     true,
+	"core":       true,
+	"evalkit":    true,
+	"ext":        true,
+	"modules":    true,
+	"osdkgen":    true,
+	"platform":   true,
+	"runtime":    true,
+	"server":     true,
+	"storage":    true,
+	"testkernel": true,
+}
+
+var knownRuntimeSubDirs = map[string]bool{
+	"agent": true,
+}
+
+var knownCoreAPIPkgs = map[string]bool{
+	"agent":      true,
+	"approvals":  true,
+	"auth":       true,
+	"extensions": true,
+	"fabric":     true,
+	"gateway":    true,
+	"httpx":      true,
+	"ops":        true,
+	"spaces":     true,
+}
+
+var knownL3APIPkgs = map[string]bool{
+	"channels":     true,
+	"collab":       true,
+	"connectors":   true,
+	"devstudio":    true,
+	"gitkb":        true,
+	"kb":           true,
+	"kbconnectors": true,
+	"mcp":          true,
+	"ontology":     true,
+	"refinery":     true,
+	"search":       true,
+	"tables":       true,
+	"workflows":    true,
+}
+
+// TestTopLevelInternalAndCmdDirectoryAllowlist enforces fail-closed registration for all
+// cmd/<bin>, internal/<topDir>, internal/runtime/<subDir>, and internal/api/<subDir> packages
+// so newly introduced directories can never silently bypass AST architecture boundary rules.
+func TestTopLevelInternalAndCmdDirectoryAllowlist(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	checkDir := func(relDir string, allowed func(string) bool) {
+		entries, err := os.ReadDir(filepath.Join(serverRoot, filepath.FromSlash(relDir)))
+		if err != nil {
+			t.Fatalf("read %s: %v", relDir, err)
+		}
+		var unexpected []string
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata" {
+				continue
+			}
+			if !allowed(entry.Name()) {
+				unexpected = append(unexpected, entry.Name())
+			}
+		}
+		if len(unexpected) > 0 {
+			t.Fatalf("unclassified directories under %s/ (register explicit architecture rules first): %v", relDir, unexpected)
+		}
+	}
+	checkDir("cmd", func(name string) bool { return knownCmdBinaries[name] })
+	checkDir("internal", func(name string) bool { return knownInternalTopDirs[name] })
+	checkDir("internal/runtime", func(name string) bool { return knownRuntimeSubDirs[name] })
+	checkDir("internal/api", func(name string) bool { return knownCoreAPIPkgs[name] || knownL3APIPkgs[name] })
 }
 
 // TestCoreSubpackageAllowlist enforces that server/internal/core/ can only shrink
@@ -646,6 +796,8 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 7c: fdbase-updater imports core", "cmd/fdbase-updater", modulePrefix + "internal/core/auth"},
 		{"Rule 7c: fdbase-updater imports modules", "cmd/fdbase-updater", modulePrefix + "internal/modules/devstudio"},
 		{"Rule 7c: fdbase-updater imports bootstrap", "cmd/fdbase-updater", modulePrefix + "internal/bootstrap"},
+		{"Rule 7e: fdbase-wasm-worker imports pgx", "cmd/fdbase-wasm-worker", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 7e: fdbase-wasm-worker imports internal", "cmd/fdbase-wasm-worker", modulePrefix + "internal/core/auth"},
 		{"Rule 8: server imports pgxpool", "internal/server", "github.com/jackc/pgx/v5/pgxpool"},
 		{"Rule 8: server imports modules", "internal/server", modulePrefix + "internal/modules/devstudio"},
 		{"Rule 8: compose imports pgxpool", "internal/compose", "github.com/jackc/pgx/v5/pgxpool"},
@@ -712,6 +864,19 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 10: runtime/agent imports bootstrap", "internal/runtime/agent", modulePrefix + "internal/bootstrap"},
 		{"Rule 10: runtime/agent imports huma", "internal/runtime/agent", "github.com/danielgtaylor/huma/v2"},
 		{"Rule 10: runtime/agent imports chi", "internal/runtime/agent", "github.com/go-chi/chi/v5"},
+		{"Rule 1b: config imports core", "internal/config", modulePrefix + "internal/core/auth"},
+		{"Rule 1b: config imports platform/db", "internal/config", modulePrefix + "internal/platform/db"},
+		{"Rule 1b: config imports pgx", "internal/config", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 1b: config imports chi", "internal/config", "github.com/go-chi/chi/v5"},
+		{"Rule 1b: evalkit imports modules", "internal/evalkit", modulePrefix + "internal/modules/kb"},
+		{"Rule 1b: osdkgen imports pgx", "internal/osdkgen", "github.com/jackc/pgx/v5"},
+		{"Rule 0: production imports testkernel", "internal/core/ops", modulePrefix + "internal/testkernel"},
+		{"Rule 0: testkernel imports modules", "internal/testkernel", modulePrefix + "internal/modules/kb"},
+		{"Rule 0b: unclassified internal top-level dir", "internal/shadowpkg", "context"},
+		{"Rule 10b: unclassified internal/runtime subdir", "internal/runtime/shadowrunner", modulePrefix + "internal/modules/kb"},
+		{"Rule 7d: unclassified cmd binary", "cmd/fdbase-shadow", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 8b: unclassified internal/api pkg imports compose", "internal/api/compute", modulePrefix + "internal/compose"},
+		{"Rule 8b: unclassified internal/api pkg imports modules", "internal/api/compute", modulePrefix + "internal/modules/tables"},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -746,6 +911,7 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"fdbased imports config", "cmd/fdbased", modulePrefix + "internal/config"},
 		{"fdbase-updater imports platform/updater", "cmd/fdbase-updater", modulePrefix + "internal/platform/updater"},
 		{"fdbase-updater imports config", "cmd/fdbase-updater", modulePrefix + "internal/config"},
+		{"fdbase-wasm-worker imports extsdk", "cmd/fdbase-wasm-worker", modulePrefix + "pkg/extsdk"},
 		{"ext/runtime imports extsdk", "internal/ext/runtime", modulePrefix + "pkg/extsdk"},
 		{"ext/runtime imports platform", "internal/ext/runtime", modulePrefix + "internal/platform/jobs"},
 		{"ext/wire imports extsdk", "internal/ext/wire", modulePrefix + "pkg/extsdk"},

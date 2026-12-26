@@ -73,7 +73,7 @@ write_files:
           <type>_fdbase._tcp</type>
           <port>8080</port>
           <txt-record>ecosystem=FDBase</txt-record>
-          <txt-record>version=0.3.0</txt-record>
+          <txt-record>version=0.10.0</txt-record>
           <txt-record>setup=/setup</txt-record>
         </service>
       </service-group>

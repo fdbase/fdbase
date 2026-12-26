@@ -440,8 +440,8 @@ func TestRateLimiter_AllowIPResetGCAndTrustedProxyEdgeCases(t *testing.T) {
 	nonIPXFFReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	nonIPXFFReq.RemoteAddr = "10.0.0.5:4000"
 	nonIPXFFReq.Header.Set("X-Forwarded-For", "garbage-host")
-	if got := TrustedClientIP(nonIPXFFReq, []string{"10.0.0.5"}); got != "garbage-host" {
-		t.Fatalf("TrustedClientIP non-IP XFF = %q, want garbage-host", got)
+	if got := TrustedClientIP(nonIPXFFReq, []string{"10.0.0.5"}); got != "10.0.0.5" {
+		t.Fatalf("TrustedClientIP non-IP XFF = %q, want 10.0.0.5 (non-IP tokens must be skipped)", got)
 	}
 }
 
@@ -535,8 +535,11 @@ func TestMiddleware_ScopesOptionalAuthAndMustChangePassword(t *testing.T) {
 	if !checkScope(mcpOnlyPAT, http.MethodPost, "/api/v1/mcp/tools") || checkScope(readOnlyPAT, http.MethodPost, "/api/v1/mcp") {
 		t.Fatalf("unexpected MCP scope check behavior")
 	}
-	if !checkScope(customReadPAT, http.MethodGet, "/api/v1/spaces") || checkScope(mcpOnlyPAT, http.MethodGet, "/api/v1/spaces") {
+	if !checkScope(customReadPAT, http.MethodGet, "/api/v1/spaces") || checkScope(customReadPAT, http.MethodGet, "/api/v1/ops/audit-logs") || checkScope(mcpOnlyPAT, http.MethodGet, "/api/v1/spaces") {
 		t.Fatalf("unexpected read-only scope check behavior")
+	}
+	if checkScope(Principal{AuthMethod: AuthMethodBearer, TokenPrefix: "fdb_abc", Scopes: nil}, http.MethodGet, "/api/v1/spaces") {
+		t.Fatalf("unscoped bearer PAT must fail closed")
 	}
 	if !checkScope(writePAT, http.MethodPost, "/api/v1/spaces") || checkScope(readOnlyPAT, http.MethodPost, "/api/v1/spaces") {
 		t.Fatalf("unexpected write scope check behavior")

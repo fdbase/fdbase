@@ -639,6 +639,33 @@ func TestHA_ClusterStatusAndControlBroadcasts_PG17(t *testing.T) {
 	}
 	defer sub.Unsubscribe()
 
+	// Create a second admin user to satisfy Separation-of-Duties (SoD) on high-risk KindToolL3 approval.
+	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/users", cl.ownerCookie, map[string]any{
+		"username":     "coadmin",
+		"email":        "coadmin@ha.test",
+		"display_name": "Co-Admin",
+		"role":         "admin",
+		"password":     "CoAdminPass123!",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create coadmin expected 201, got %d: %s", resp.StatusCode, string(raw))
+	}
+	coLoginResp, err := http.Post(cl.nodeA.srv.URL+"/api/v1/auth/login", "application/json",
+		strings.NewReader(`{"username":"coadmin","password":"CoAdminPass123!"}`))
+	if err != nil {
+		t.Fatalf("coadmin login: %v", err)
+	}
+	var coAdminCookie string
+	for _, c := range coLoginResp.Cookies() {
+		if c.Name == auth.SessionCookieName {
+			coAdminCookie = c.Name + "=" + c.Value
+		}
+	}
+	_ = coLoginResp.Body.Close()
+	if coAdminCookie == "" {
+		t.Fatalf("coadmin login did not set session cookie")
+	}
+
 	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/approvals", cl.ownerCookie, map[string]any{
 		"space_slug":      "org-all",
 		"kind":            approvals.KindToolL3,
@@ -652,7 +679,7 @@ func TestHA_ClusterStatusAndControlBroadcasts_PG17(t *testing.T) {
 	}
 	_ = json.Unmarshal(raw, &createdApp)
 
-	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/approvals/"+createdApp.ApprovalID+"/decide", cl.ownerCookie, map[string]any{
+	resp, raw = doJSONRequest(t, http.MethodPost, cl.nodeA.srv.URL+"/api/v1/approvals/"+createdApp.ApprovalID+"/decide", coAdminCookie, map[string]any{
 		"decision": "approve",
 		"note":     "looks good",
 	})

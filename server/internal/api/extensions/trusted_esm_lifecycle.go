@@ -101,7 +101,7 @@ func (h *Handler) listTrustedESMDescriptors() []httpx.UIManifestTrustedESMPlugin
 			Slots:          slots,
 			SDKVersion:     rec.SDKVersion,
 			MobileFallback: rec.MobileFallback,
-			OfficialSigned: rec.OfficialSigned,
+			OfficialSigned: rec.OfficialSigned || rec.EnterpriseSigned,
 			RenderMode:     rec.RenderMode,
 		})
 	}
@@ -196,10 +196,11 @@ func (h *Handler) installParsedTrustedESM(ctx context.Context, bundle *parsedTru
 	}
 
 	opts := extmanifest.TrustedESMAdmissionOptions{
-		HostSDKVersion:   extmanifest.DefaultHostSDKVersion,
-		OfficialRootKeys: rootKeys,
-		SignedPayload:    bundle.signedPayload,
-		Signature:        bundle.signature,
+		HostSDKVersion:     extmanifest.DefaultHostSDKVersion,
+		OfficialRootKeys:   rootKeys,
+		EnterpriseRootKeys: h.TrustedESMEnterpriseKeys,
+		SignedPayload:      bundle.signedPayload,
+		Signature:          bundle.signature,
 	}
 	m, err := extmanifest.ValidateManifestV2Bytes(bundle.manifestRaw, opts)
 	if err != nil {
@@ -212,7 +213,7 @@ func (h *Handler) installParsedTrustedESM(ctx context.Context, bundle *parsedTru
 		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_PLUGIN_ID", fmt.Sprintf("invalid plugin_id %q", m.Slug))
 	}
 
-	signerKeyID, err := extmanifest.VerifyOfficialTrustedESMSignature(bundle.signedPayload, bundle.signature, rootKeys)
+	signerKeyID, trustTier, err := extmanifest.VerifyTrustedESMSignatureWithOptions(opts)
 	if err != nil {
 		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
 	}
@@ -243,29 +244,32 @@ func (h *Handler) installParsedTrustedESM(ctx context.Context, bundle *parsedTru
 	}
 
 	rec := TrustedESMPluginRecord{
-		PluginID:       m.Slug,
-		Version:        m.Version,
-		SHA256:         bundleSHA,
-		Entry:          entry,
-		EntryURL:       TrustedESMEntryURL(m.Slug, bundleSHA, entry),
-		Slots:          extractTrustedESMSlots(m),
-		SDKVersion:     m.EffectiveHostSDKRange(),
-		MobileFallback: extractTrustedESMMobileFallback(m),
-		OfficialSigned: true,
-		RenderMode:     string(extsdk.RenderModeTrustedESM),
-		SignerKeyID:    signerKeyID,
-		InstalledAt:    time.Now().UTC().Format(time.RFC3339),
+		PluginID:         m.Slug,
+		Version:          m.Version,
+		SHA256:           bundleSHA,
+		Entry:            entry,
+		EntryURL:         TrustedESMEntryURL(m.Slug, bundleSHA, entry),
+		Slots:            extractTrustedESMSlots(m),
+		SDKVersion:       m.EffectiveHostSDKRange(),
+		MobileFallback:   extractTrustedESMMobileFallback(m),
+		OfficialSigned:   trustTier == extmanifest.SignerTrustOfficial,
+		EnterpriseSigned: trustTier == extmanifest.SignerTrustEnterpriseFDE,
+		RenderMode:       string(extsdk.RenderModeTrustedESM),
+		SignerKeyID:      signerKeyID,
+		InstalledAt:      time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := store.RegisterInstalled(rec); err != nil {
 		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
 	}
 
+	h.emitUIManifestChanged(ctx, "trusted_esm_install", []string{rec.PluginID})
 	h.recordTrustedESMAudit(ctx, "trusted_esm.install", rec.PluginID, map[string]any{
 		"version":       rec.Version,
 		"sha256":        rec.SHA256,
 		"entry":         rec.Entry,
 		"slots":         rec.Slots,
 		"signer_key_id": rec.SignerKeyID,
+		"trust_tier":    trustTier,
 		"asset_count":   len(bundle.assets),
 	})
 	return rec, len(bundle.assets), nil
@@ -298,6 +302,7 @@ func (h *Handler) registerTrustedESMUninstallRoute(api huma.API) {
 		if !deleted {
 			return nil, httpx.NewCodedError(http.StatusNotFound, "TRUSTED_ESM_NOT_FOUND", fmt.Sprintf("trusted esm plugin %q is not installed", pluginID))
 		}
+		h.emitUIManifestChanged(ctx, "trusted_esm_uninstall", []string{pluginID})
 		h.recordTrustedESMAudit(ctx, "trusted_esm.uninstall", pluginID, map[string]any{
 			"deleted": true,
 		})

@@ -5,6 +5,10 @@ export type ToneBlockDatasetResolver = (
   source: string,
 ) => ReadonlyArray<Record<string, unknown>> | undefined;
 
+export type ToneBlockAggregateResolver = (
+  source: string,
+) => Readonly<Record<string, unknown>> | undefined;
+
 export interface ToneBlockPageFieldFilter {
   readonly value: string;
   readonly exact?: boolean;
@@ -26,6 +30,7 @@ export interface ToneBlockRuntime {
   spaceSlug?: string;
   datasets?: Record<string, ReadonlyArray<Record<string, unknown>>>;
   resolveDataset?: ToneBlockDatasetResolver;
+  resolveAggregates?: ToneBlockAggregateResolver;
   pageFilter?: ToneBlockPageFilterState;
   onSetPageFilterQuery?: (query: string) => void;
   onSetPageFieldFilter?: (fieldKey: string, value: string, exact?: boolean) => void;
@@ -273,4 +278,62 @@ export function humanizeToneBlockError(err: unknown, isZh: boolean): string {
         ? "操作未能完成，请稍后重试。"
         : "Action could not be completed. Please try again.";
   }
+}
+
+export function computeDatasetAggregate(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  fieldKey: string,
+  aggregate: string,
+): string | null {
+  const agg = aggregate.trim().toLowerCase();
+  if (agg === "count") return String(rows.length);
+  let count = 0;
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const row of rows) {
+    const val = asFiniteNumber(row[fieldKey]);
+    if (val === null) continue;
+    count += 1;
+    sum += val;
+    if (val < min) min = val;
+    if (val > max) max = val;
+  }
+  if (count === 0) return null;
+  if (agg === "sum") return Number.isInteger(sum) ? String(sum) : sum.toFixed(2);
+  if (agg === "avg" || agg === "mean") return (sum / count).toFixed(1);
+  if (agg === "min") return String(min);
+  if (agg === "max") return String(max);
+  return null;
+}
+
+function formatAggregateNumber(agg: string, val: number): string {
+  if (agg === "avg" || agg === "mean") return val.toFixed(1);
+  if (agg === "sum") return Number.isInteger(val) ? String(val) : val.toFixed(2);
+  return String(val);
+}
+
+export function resolveServerAggregate(
+  serverAggs: Readonly<Record<string, unknown>> | undefined,
+  fieldKey: string,
+  aggregate: string,
+): string | null {
+  if (!serverAggs) return null;
+  const rawAgg = aggregate.trim().toLowerCase();
+  const canonicalOp = rawAgg === "mean" ? "avg" : rawAgg;
+  const candidates =
+    canonicalOp === "count"
+      ? [...(fieldKey ? [`count:${fieldKey}`] : []), "count", "__total"]
+      : fieldKey
+        ? [`${canonicalOp}:${fieldKey}`, `${rawAgg}:${fieldKey}`, fieldKey]
+        : [];
+  for (const key of candidates) {
+    if (!(key in serverAggs)) continue;
+    const raw = serverAggs[key];
+    const num = asFiniteNumber(raw);
+    if (num !== null) return formatAggregateNumber(rawAgg, num);
+    const text = asText(raw);
+    if (text) return text;
+  }
+  return null;
 }

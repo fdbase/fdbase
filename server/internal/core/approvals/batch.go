@@ -103,22 +103,29 @@ func ClassifyRiskWith(req ApprovalRequest, classifiers ...RiskClassifier) string
 			}
 		}
 	}
+	resolved := ctxRisk
 	if classifierRisk != "" {
-		return maxRiskTier(ctxRisk, classifierRisk)
+		resolved = maxRiskTier(resolved, classifierRisk)
 	}
-	if ctxRisk != "" {
-		return ctxRisk
+	if resolved == "" {
+		switch req.Kind {
+		case KindGitWrite, KindDevWorkPublish, KindToolL3:
+			resolved = RiskHigh
+		case KindWorkflowGate:
+			resolved = RiskMedium
+		case KindExtractImport:
+			resolved = RiskLow
+		default:
+			// Fail closed on unknown external / plugin approval kinds lacking explicit risk classification.
+			resolved = RiskHigh
+		}
 	}
-	switch req.Kind {
-	case KindGitWrite, KindDevWorkPublish:
-		return RiskHigh
-	case KindToolL3, KindWorkflowGate:
-		return RiskMedium
-	case KindExtractImport:
-		return RiskLow
-	default:
-		return RiskMedium
+	// KindToolL3 carries a hard minimum floor of RiskHigh and can never be downgraded by
+	// untrusted context_summary risk tags.
+	if req.Kind == KindToolL3 {
+		resolved = maxRiskTier(resolved, RiskHigh)
 	}
+	return resolved
 }
 
 // BatchDecideInput configures batch approval triage (safe-guarded against high-risk approvals).
@@ -153,6 +160,9 @@ type BatchDecideResult struct {
 // High-risk and critical approvals are ALWAYS rejected from batch execution
 // (in.AllowHighRisk is ignored) and require individual human review.
 func (s *Service) BatchDecide(ctx context.Context, in BatchDecideInput) (BatchDecideResult, error) {
+	if s == nil {
+		return BatchDecideResult{}, fmt.Errorf("%w: approvals service is nil", ErrInvalidInput)
+	}
 	decision := strings.ToLower(strings.TrimSpace(in.Decision))
 	switch decision {
 	case "approve":

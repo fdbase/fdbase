@@ -129,7 +129,11 @@ func (s *Service) executeSingleDAGNode(
 		case StepTypeNotify:
 			out, err = s.executeNotifyStep(ctx, sc, nodeCfg)
 		case StepTypeHTTPWebhook:
-			out, err = s.executor.HTTPWebhook(ctx, sc, nodeCfg)
+			if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+				err = pauseErr
+			} else {
+				out, err = s.executor.HTTPWebhook(ctx, sc, nodeCfg)
+			}
 		case StepTypeTableUpsert:
 			out, err = s.executor.TableUpsert(ctx, sc, nodeCfg)
 		case StepTypeAgentPrompt:
@@ -708,6 +712,11 @@ func (s *Service) executeHTTPRequestV2Node(
 	nodeCfg json.RawMessage,
 	dryRun bool,
 ) (nodeExecOutcome, error) {
+	if !dryRun {
+		if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+			return nodeExecOutcome{}, pauseErr
+		}
+	}
 	var raw struct {
 		HTTPRequestV2Input
 		TimeoutMS int `json:"timeout_ms"`

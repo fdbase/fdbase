@@ -29,6 +29,7 @@ func main() {
 	initDirs := flag.Bool("init-dirs", false, "Initialize standard data directories and permissions, then exit")
 	migrateCheck := flag.Bool("migrate-check", false, "Run read-only PostgreSQL 17 migration preflight checks, print JSON report, and exit")
 	migrateOnly := flag.Bool("migrate-only", false, "Run core, auth/jobs, and all 8 module migrations under global advisory lock, then exit")
+	reconcileAppSchemas := flag.Bool("reconcile-app-schemas", false, "Reconcile app_% PostgreSQL schemas and role_app_<slug> grants after backup restore, then exit")
 	agentSupervisor := flag.Bool("agent-supervisor", false, "Run dedicated UID 10002 agent process supervisor over Unix domain socket")
 	supervisorSocket := flag.String("supervisor-socket", "", "Unix domain socket path for --agent-supervisor (defaults to FDBASE_AGENT_SUPERVISOR_SOCKET)")
 	dataDirFlag := flag.String("data-dir", "", "Override FDBASE_DATA_DIR")
@@ -53,9 +54,9 @@ func main() {
 			sockPath = filepath.Join(cfg.DataDir, "runtime", "supervisor", "agent-supervisor.sock")
 		}
 		var allowedPeerUID *int
-		if os.Geteuid() == config.DefaultAgentUID {
-			// Production Dual-UID topology: UID 10002 agent supervisor only accepts commands from UID 10001 fdbased.
-			controlPlaneUID := 10001
+		if cfg.AgentUID > 0 && os.Geteuid() == cfg.AgentUID && cfg.ControlPlaneUID > 0 && cfg.ControlPlaneUID != cfg.AgentUID {
+			// Production Dual-UID topology: agent supervisor only accepts commands from configured ControlPlaneUID.
+			controlPlaneUID := cfg.ControlPlaneUID
 			allowedPeerUID = &controlPlaneUID
 		}
 		srv, err := drivers.NewAgentSupervisorServer(drivers.AgentSupervisorConfig{
@@ -82,6 +83,9 @@ func main() {
 	}
 	if *migrateOnly {
 		os.Exit(bootstrap.RunMigrateOnlyCLI(context.Background(), cfg, os.Stdout, os.Stderr))
+	}
+	if *reconcileAppSchemas {
+		os.Exit(runAdminReconcileAppSchemasWithConfig(context.Background(), cfg, os.Stdout, os.Stderr))
 	}
 
 	if *initDirs {

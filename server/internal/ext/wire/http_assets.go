@@ -51,6 +51,7 @@ var allowedTransparentMIMEs = map[string]bool{
 	"text/calendar":                     true,
 	"text/csv":                          true,
 	"text/markdown":                     true,
+	"text/event-stream":                 true,
 	"image/svg+xml":                     true,
 	"image/png":                         true,
 	"image/jpeg":                        true,
@@ -270,6 +271,11 @@ func writePeerHTTPInvokeResponseWithCSP(w http.ResponseWriter, res *HTTPInvokeRe
 		w.Header().Set("Content-Security-Policy", csp)
 	case "image/svg+xml":
 		w.Header().Set("Content-Security-Policy", PluginSVGSandboxCSP)
+	case "text/event-stream":
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
 	}
 	if normalizedCT != "" {
 		w.Header().Set("Content-Type", normalizedCT)
@@ -277,6 +283,11 @@ func writePeerHTTPInvokeResponseWithCSP(w http.ResponseWriter, res *HTTPInvokeRe
 	w.WriteHeader(res.StatusCode)
 	if len(body) > 0 {
 		_, _ = w.Write(body)
+	}
+	if mediaType == "text/event-stream" {
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 	}
 }
 

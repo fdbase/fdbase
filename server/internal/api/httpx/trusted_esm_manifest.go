@@ -73,7 +73,7 @@ func LoadVerifiedTrustedESMDescriptors(baseDir string) []UIManifestTrustedESMPlu
 			_ = pluginRoot.Close()
 			continue
 		}
-		if desc.PluginID != pluginID || !desc.OfficialSigned {
+		if desc.PluginID != pluginID || (!desc.OfficialSigned && !desc.EnterpriseSigned) {
 			_ = pluginRoot.Close()
 			continue
 		}

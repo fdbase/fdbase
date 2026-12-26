@@ -38,6 +38,7 @@ type e2eHarness struct {
 	ownerCookie        *http.Cookie
 	conformancePAT     string
 	cliPAT             string
+	approverPAT        string
 	httpClient         *http.Client
 	fdbasedStdout      *lockedBuffer
 	fdbasedStderr      *lockedBuffer
@@ -305,7 +306,7 @@ func bootMinimalE2EHarness(t *testing.T, ctx context.Context) *e2eHarness {
 		t.Fatalf("bootstrap did not set fdbase_session cookie")
 	}
 
-	mintPAT := func(name string) string {
+	mintPATWithCookie := func(cookie *http.Cookie, name string) string {
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/tokens",
 			strings.NewReader(fmt.Sprintf(`{"name":%q,"scopes":["*"],"expires_in_days":1}`, name)))
 		if rErr != nil {
@@ -313,7 +314,7 @@ func bootMinimalE2EHarness(t *testing.T, ctx context.Context) *e2eHarness {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", baseURL)
-		req.AddCookie(ownerCookie)
+		req.AddCookie(cookie)
 		resp, dErr := httpClient.Do(req)
 		if dErr != nil {
 			t.Fatalf("mint PAT %s: %v", name, dErr)
@@ -332,6 +333,50 @@ func bootMinimalE2EHarness(t *testing.T, ctx context.Context) *e2eHarness {
 		return out.RawToken
 	}
 
+	// Create an independent admin approver account + PAT to satisfy Separation-of-Duties on high-risk L3 HITL approvals.
+	createApproverReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/users",
+		strings.NewReader(`{"username":"e2eapprover","email":"e2eapprover@test.local","display_name":"E2E Approver","role":"admin","password":"L2SealE2EPass#2026!"}`))
+	if err != nil {
+		t.Fatalf("new create approver req: %v", err)
+	}
+	createApproverReq.Header.Set("Content-Type", "application/json")
+	createApproverReq.Header.Set("Origin", baseURL)
+	createApproverReq.AddCookie(ownerCookie)
+	createApproverResp, err := httpClient.Do(createApproverReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/users (e2eapprover): %v", err)
+	}
+	createApproverBytes, _ := io.ReadAll(createApproverResp.Body)
+	_ = createApproverResp.Body.Close()
+	if createApproverResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create e2eapprover status=%d body=%s", createApproverResp.StatusCode, string(createApproverBytes))
+	}
+
+	loginApproverReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/login",
+		strings.NewReader(`{"username":"e2eapprover","password":"L2SealE2EPass#2026!"}`))
+	if err != nil {
+		t.Fatalf("new login approver req: %v", err)
+	}
+	loginApproverReq.Header.Set("Content-Type", "application/json")
+	loginApproverReq.Header.Set("Origin", baseURL)
+	loginApproverResp, err := httpClient.Do(loginApproverReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/auth/login (e2eapprover): %v", err)
+	}
+	_, _ = io.Copy(io.Discard, loginApproverResp.Body)
+	approverCookies := loginApproverResp.Cookies()
+	_ = loginApproverResp.Body.Close()
+	var approverCookie *http.Cookie
+	for _, c := range approverCookies {
+		if c.Name == "fdbase_session" {
+			approverCookie = c
+			break
+		}
+	}
+	if approverCookie == nil {
+		t.Fatalf("e2eapprover login did not set fdbase_session cookie")
+	}
+
 	return &e2eHarness{
 		repoRoot:       repoRoot,
 		serverDir:      serverDir,
@@ -343,8 +388,9 @@ func bootMinimalE2EHarness(t *testing.T, ctx context.Context) *e2eHarness {
 		wsBaseURL:      wsBaseURL,
 		tempDSN:        tempDSN,
 		ownerCookie:    ownerCookie,
-		cliPAT:         mintPAT("e2e-cli-pat"),
-		conformancePAT: mintPAT("e2e-conformance-pat"),
+		cliPAT:         mintPATWithCookie(ownerCookie, "e2e-cli-pat"),
+		approverPAT:    mintPATWithCookie(approverCookie, "e2e-approver-pat"),
+		conformancePAT: mintPATWithCookie(ownerCookie, "e2e-conformance-pat"),
 		httpClient:     httpClient,
 		fdbasedStdout:  stdoutBuf,
 		fdbasedStderr:  stderrBuf,
@@ -441,13 +487,13 @@ func TestCrossProcess_Layer2Seal_FullStackE2E(t *testing.T) {
 			t.Fatalf("unexpected approve request payload: %v (%s)", uErr, stdout)
 		}
 
-		// 7. approve status + approve decide
+		// 7. approve status + approve decide (using independent admin approver PAT to satisfy SoD)
 		code, stdout, stderr, err = runBinary(ctx, h.fdbaseBin, []string{"approve", "status", apvResp.ApprovalID}, cliEnv, nil)
 		if err != nil || code != 0 || !strings.Contains(stdout, `"pending"`) {
 			t.Fatalf("fdbase approve status failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
 		}
 		code, stdout, stderr, err = runBinary(ctx, h.fdbaseBin, []string{
-			"approve", "decide", "--decision", "approved", "--note", "Approved by E2E", apvResp.ApprovalID,
+			"approve", "decide", "--token", h.approverPAT, "--decision", "approved", "--note", "Approved by E2E", apvResp.ApprovalID,
 		}, cliEnv, nil)
 		if err != nil || code != 0 || !strings.Contains(stdout, `"approved"`) {
 			t.Fatalf("fdbase approve decide failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)

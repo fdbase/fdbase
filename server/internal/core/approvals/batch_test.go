@@ -43,8 +43,13 @@ func TestClassifyRisk_CoreDefaultsAndPluggableHooks(t *testing.T) {
 			want: RiskLow,
 		},
 		{
-			name: "tool l3 defaults to medium",
+			name: "tool l3 defaults to high fail-closed",
 			req:  ApprovalRequest{Kind: KindToolL3},
+			want: RiskHigh,
+		},
+		{
+			name: "workflow gate defaults to medium",
+			req:  ApprovalRequest{Kind: KindWorkflowGate},
 			want: RiskMedium,
 		},
 		{
@@ -53,14 +58,14 @@ func TestClassifyRisk_CoreDefaultsAndPluggableHooks(t *testing.T) {
 			want: RiskHigh,
 		},
 		{
-			name: "custom namespaced kind defaults to medium",
+			name: "custom namespaced kind defaults to high fail-closed",
 			req:  ApprovalRequest{Kind: "billing.refund"},
-			want: RiskMedium,
+			want: RiskHigh,
 		},
 		{
-			name: "vertical finance fields do not trigger hardcoded core heuristics",
+			name: "vertical finance fields on workflow gate do not trigger hardcoded core heuristics",
 			req: ApprovalRequest{
-				Kind:           KindToolL3,
+				Kind:           KindWorkflowGate,
 				ContextSummary: json.RawMessage(`{"impact_amount_usd": 75000, "current_margin_pct": 11.4}`),
 			},
 			want: RiskMedium,
@@ -95,7 +100,7 @@ func TestClassifyRisk_CoreDefaultsAndPluggableHooks(t *testing.T) {
 		return "", false
 	})
 	req := ApprovalRequest{
-		Kind:           KindToolL3,
+		Kind:           KindWorkflowGate,
 		ContextSummary: json.RawMessage(`{"impact_amount_usd": 75000}`),
 	}
 	if got := svc.ClassifyRisk(req); got != RiskHigh {

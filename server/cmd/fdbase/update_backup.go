@@ -259,7 +259,7 @@ func renderUpdatePlanTable(body []byte) ([]byte, bool) {
 
 func cmdBackup(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	if len(args) == 0 {
-		writeErrJSON(env.stderr, "usage: fdbase backup <create|list|verify> ...")
+		writeErrJSON(env.stderr, "usage: fdbase backup <create|list|verify|restore|drill|resume-outbound|restore-fence> ...")
 		return ExitBadArgs
 	}
 	switch args[0] {
@@ -318,6 +318,84 @@ func cmdBackup(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 		}
 		id := url.PathEscape(strings.TrimSpace(pos[0]))
 		return doGatewayJSON(ctx, env, opts, http.MethodPost, fmt.Sprintf("%s/api/v1/ops/backups/%s/verify", opts.gatewayURL, id), []byte(`{}`))
+
+	case "drill":
+		fs := flag.NewFlagSet("backup drill", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		pos, err := parseInterspersedFlags(fs, args[1:])
+		if err != nil {
+			return ExitBadArgs
+		}
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		if len(pos) < 1 {
+			writeErrJSON(env.stderr, "usage: fdbase backup drill <backup_id>")
+			return ExitBadArgs
+		}
+		id := url.PathEscape(strings.TrimSpace(pos[0]))
+		return doGatewayJSON(ctx, env, opts, http.MethodPost, fmt.Sprintf("%s/api/v1/ops/backups/%s/drill", opts.gatewayURL, id), []byte(`{}`))
+
+	case "restore":
+		fs := flag.NewFlagSet("backup restore", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		pauseOutbound := fs.Bool("pause-outbound-on-restore", false, "Engage persistent outbound safety fence before and after restore")
+		reconcileAppSchemas := fs.Bool("reconcile-app-schemas", false, "Reconcile app_% PostgreSQL schemas and role_app_<slug> privileges after restore")
+		restoreDataDir := fs.Bool("restore-datadir-state", true, "Restore archived non-secret <DataDir> state alongside database SQL")
+		pos, err := parseInterspersedFlags(fs, args[1:])
+		if err != nil {
+			return ExitBadArgs
+		}
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		if len(pos) < 1 {
+			writeErrJSON(env.stderr, "usage: fdbase backup restore <backup_id> [--pause-outbound-on-restore] [--reconcile-app-schemas]")
+			return ExitBadArgs
+		}
+		id := url.PathEscape(strings.TrimSpace(pos[0]))
+		payload, _ := json.Marshal(map[string]any{
+			"pause_outbound_on_restore": *pauseOutbound,
+			"reconcile_app_schemas":     *reconcileAppSchemas,
+			"restore_datadir_state":     *restoreDataDir,
+		})
+		return doGatewayJSON(ctx, env, opts, http.MethodPost, fmt.Sprintf("%s/api/v1/ops/backups/%s/restore", opts.gatewayURL, id), payload)
+
+	case "resume-outbound":
+		fs := flag.NewFlagSet("backup resume-outbound", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		if _, err := parseInterspersedFlags(fs, args[1:]); err != nil {
+			return ExitBadArgs
+		}
+		var err error
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		return doGatewayJSON(ctx, env, opts, http.MethodPost, opts.gatewayURL+"/api/v1/ops/restore-fence/resume", []byte(`{}`))
+
+	case "restore-fence":
+		fs := flag.NewFlagSet("backup restore-fence", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		resume := fs.Bool("resume", false, "Clear the persistent post-restore outbound safety fence")
+		if _, err := parseInterspersedFlags(fs, args[1:]); err != nil {
+			return ExitBadArgs
+		}
+		var err error
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		if *resume {
+			return doGatewayJSON(ctx, env, opts, http.MethodPost, opts.gatewayURL+"/api/v1/ops/restore-fence/resume", []byte(`{}`))
+		}
+		return doGatewayJSON(ctx, env, opts, http.MethodGet, opts.gatewayURL+"/api/v1/ops/restore-fence", nil)
 
 	default:
 		writeErrJSON(env.stderr, fmt.Sprintf("unknown backup subcommand: %s", args[0]))

@@ -26,12 +26,19 @@ var (
 	reDocumentChunksSQL = regexp.MustCompile(`(?i)(?:^document_chunks$|\b(?:from|into|update|join|table|truncate|alter|reindex|on)\s+(?:[a-z0-9_]+\.)?document_chunks\b)`)
 
 	// Matches SQL statements containing DML/DDL keywords regardless of trailing whitespace (\n, \t, space).
-	reSQLKeyword = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|REFERENCES|COPY)\b`)
+	reSQLKeyword = regexp.MustCompile(`(?i)\b(?:SELECT|INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|REFERENCES|COPY|MERGE|LOCK)\b`)
 
 	// Matches SQL DML/DDL table references in Go string literals (including double-quoted identifiers).
 	// Captures optional schema prefix (group 1) and table name (group 2) so system schemas
 	// (`information_schema`, `pg_catalog`) are never misclassified as application tables.
 	reSQLTableRef = regexp.MustCompile(`(?i)\b(?:from|into|update|join|table|truncate|references|copy|alter\s+table(?:\s+if\s+exists)?|create\s+table(?:\s+if\s+not\s+exists)?|drop\s+table(?:\s+if\s+exists)?)\s+(?:only\s+)?(?:(?:"?([a-z][a-z0-9_]*)"?)\.)?"?([a-z][a-z0-9_]+)"?\b`)
+
+	// Matches mutating DML/DDL table targets (`INSERT INTO`, `UPDATE`, `DELETE FROM`, `TRUNCATE`, `MERGE INTO`, `COPY ... FROM`, `ALTER/DROP/CREATE TABLE`).
+	reSQLWriteTableRef = regexp.MustCompile(`(?i)\b(?:insert\s+into|merge\s+into|update|delete\s+from|truncate(?:\s+table)?|alter\s+table(?:\s+if\s+exists)?|drop\s+table(?:\s+if\s+exists)?|create\s+table(?:\s+if\s+not\s+exists)?)\s+(?:only\s+)?(?:(?:"?([a-z][a-z0-9_]*)"?)\.)?"?([a-z][a-z0-9_]+)"?\b`)
+
+	reSQLFromKeyword      = regexp.MustCompile(`(?i)\bFROM\s+`)
+	reSQLCommaRelIdent    = regexp.MustCompile(`^\s*(?:(?i:only|lateral)\s+)?(?:(?:"?([a-zA-Z][a-zA-Z0-9_]*)"?)\.)?"?([a-zA-Z][a-zA-Z0-9_]+)"?`)
+	reSQLClauseStopWord   = regexp.MustCompile(`^(?i:where|group|order|having|limit|offset|union|intersect|except|window|for|returning|join|left|right|inner|outer|cross|full|natural|on|set|values|into)\b`)
 )
 
 func isDesignatedRAGOwner(relFile string) bool {
@@ -47,9 +54,10 @@ func fileContainsDocumentChunksSQL(fset *token.FileSet, filePath string, src any
 	if err != nil {
 		return nil, err
 	}
+	consts := fileStringConsts(f)
 	var hits []string
 	checkVal := func(pos token.Pos, val string) {
-		trimmed := strings.TrimSpace(val)
+		trimmed := strings.TrimSpace(stripSQLCommentsAndStrings(val))
 		if !strings.Contains(strings.ToLower(trimmed), "document_chunks") {
 			return
 		}
@@ -59,7 +67,7 @@ func fileContainsDocumentChunksSQL(fset *token.FileSet, filePath string, src any
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if bin, ok := n.(*ast.BinaryExpr); ok {
-			if val, ok := collectStringExpr(bin); ok {
+			if val, ok := collectStringExpr(bin, consts); ok {
 				checkVal(bin.Pos(), val)
 				return false
 			}
@@ -112,8 +120,9 @@ var knownDomainTables = map[string]string{
 	"dev_works":              "internal/modules/devstudio",
 	"external_db_connectors": "internal/modules/devstudio",
 
-	// Platform: compute, jobs, webhooks (Layer 0/1 infrastructure)
+	// Platform: compute, ha, jobs, webhooks (Layer 0/1 infrastructure)
 	"compute_nodes":      "internal/platform/compute",
+	"cluster_nodes":      "internal/platform/ha",
 	"fdbase_jobs":        "internal/platform/jobs",
 	"webhook_endpoints":  "internal/platform/webhooks",
 	"webhook_deliveries": "internal/platform/webhooks",
@@ -157,10 +166,13 @@ var knownDomainTables = map[string]string{
 	"auth_challenges":       "internal/core/auth",
 	"auth_sessions":         "internal/core/auth",
 	"api_tokens":            "internal/core/auth",
+	"fitout_business_roles": "internal/core/auth",
+	"user_business_roles":   "internal/core/auth",
 	"approval_requests":     "internal/core/approvals",
 	"audit_logs":            "internal/core/approvals",
 	"audit_log_chain_heads": "internal/core/ops",
 	"audit_merkle_epochs":   "internal/core/ops",
+	"system_restore_fence":  "internal/core/ops",
 
 	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay, Layer 4 Lifecycle Engine, & Runtime Toggle States
 	"fitout_bundles":            "internal/ext/overlay",
@@ -265,31 +277,105 @@ func packageOwnershipKey(relFile string) string {
 	return slashed
 }
 
-func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (map[string][]int, error) {
+func extractSQLTableRefsFromCleaned(cleaned string) [][2]string {
+	var out [][2]string
+	for _, m := range reSQLTableRef.FindAllStringSubmatch(cleaned, -1) {
+		out = append(out, [2]string{strings.ToLower(m[1]), strings.ToLower(m[2])})
+	}
+	// Detect comma-separated FROM relations (`SELECT * FROM spaces s, public.space_files f WHERE ...`).
+	for _, loc := range reSQLFromKeyword.FindAllStringIndex(cleaned, -1) {
+		rest := cleaned[loc[1]:]
+		depth := 0
+		for i := 0; i < len(rest); i++ {
+			ch := rest[i]
+			switch ch {
+			case '(':
+				depth++
+			case ')':
+				if depth == 0 {
+					i = len(rest)
+				} else {
+					depth--
+				}
+			case ';':
+				if depth == 0 {
+					i = len(rest)
+				}
+			case ',':
+				if depth == 0 {
+					if m := reSQLCommaRelIdent.FindStringSubmatch(rest[i+1:]); len(m) == 3 {
+						out = append(out, [2]string{strings.ToLower(m[1]), strings.ToLower(m[2])})
+					}
+				}
+			default:
+				if depth == 0 && (i == 0 || !isSQLIdentByte(rest[i-1])) && isSQLIdentStart(ch) {
+					if reSQLClauseStopWord.MatchString(rest[i:]) {
+						i = len(rest)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func isSQLIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isSQLIdentByte(b byte) bool {
+	return isSQLIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+type sqlFileAnalysis struct {
+	domainRefs         map[string][]int
+	sharedKernelWrites map[string][]int
+	partitionRefs      map[string][]int
+}
+
+func analyzeSQLFile(fset *token.FileSet, filePath string, src any) (sqlFileAnalysis, error) {
 	f, err := parser.ParseFile(fset, filePath, src, 0)
 	if err != nil {
-		return nil, err
+		return sqlFileAnalysis{}, err
 	}
-	refs := make(map[string][]int)
+	consts := fileStringConsts(f)
+	res := sqlFileAnalysis{
+		domainRefs:         make(map[string][]int),
+		sharedKernelWrites: make(map[string][]int),
+		partitionRefs:      make(map[string][]int),
+	}
 	checkVal := func(pos token.Pos, val string) {
-		if !reSQLKeyword.MatchString(val) {
+		cleaned := stripSQLCommentsAndStrings(val)
+		if !reSQLKeyword.MatchString(cleaned) {
 			return
 		}
 		line := fset.Position(pos).Line
-		for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
+		for _, pair := range extractSQLTableRefsFromCleaned(cleaned) {
+			schema, tbl := pair[0], pair[1]
+			if schema == "information_schema" || schema == "pg_catalog" {
+				continue
+			}
+			if _, tracked := knownDomainTables[tbl]; tracked {
+				res.domainRefs[tbl] = append(res.domainRefs[tbl], line)
+			}
+			if strings.HasPrefix(tbl, "audit_logs_") || strings.HasPrefix(tbl, "llm_usage_logs_") {
+				res.partitionRefs[tbl] = append(res.partitionRefs[tbl], line)
+			}
+		}
+		for _, m := range reSQLWriteTableRef.FindAllStringSubmatch(cleaned, -1) {
 			schema := strings.ToLower(m[1])
 			if schema == "information_schema" || schema == "pg_catalog" {
 				continue
 			}
 			tbl := strings.ToLower(m[2])
-			if _, tracked := knownDomainTables[tbl]; tracked {
-				refs[tbl] = append(refs[tbl], line)
+			if sharedKernelCoreTables[tbl] {
+				res.sharedKernelWrites[tbl] = append(res.sharedKernelWrites[tbl], line)
 			}
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if bin, ok := n.(*ast.BinaryExpr); ok {
-			if val, ok := collectStringExpr(bin); ok {
+			if val, ok := collectStringExpr(bin, consts); ok {
 				checkVal(bin.Pos(), val)
 				return false
 			}
@@ -301,7 +387,28 @@ func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (
 		}
 		return true
 	})
-	return refs, nil
+	return res, nil
+}
+
+func isAllowedPartitionSQLPackage(pkgKey, partTable string) bool {
+	if pkgKey == "internal/storage" || pkgKey == "internal/testkernel" || pkgKey == "internal/core/ops" {
+		return true
+	}
+	if strings.HasPrefix(partTable, "audit_logs_") && pkgKey == "internal/core/approvals" {
+		return true
+	}
+	if strings.HasPrefix(partTable, "llm_usage_logs_") && pkgKey == "internal/core/gateway" {
+		return true
+	}
+	return false
+}
+
+func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (map[string][]int, error) {
+	analysis, err := analyzeSQLFile(fset, filePath, src)
+	if err != nil {
+		return nil, err
+	}
+	return analysis.domainRefs, nil
 }
 
 // TestDocumentChunksSQLOwnershipRatchet enforces the permanent SQL table-ownership ratchet:
@@ -403,6 +510,7 @@ func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
 
 	scanRoots := []string{
 		filepath.Join(serverRoot, "internal"),
+		filepath.Join(serverRoot, "pkg"),
 		filepath.Join(serverRoot, "cmd"),
 	}
 
@@ -436,12 +544,12 @@ func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
 			filesScanned++
 
 			pkgKey := packageOwnershipKey(relFile)
-			refs, err := extractSQLReferencedTables(fset, path, nil)
+			analysis, err := analyzeSQLFile(fset, path, nil)
 			if err != nil {
 				return fmt.Errorf("parse %s: %w", relFile, err)
 			}
 
-			for tbl, lines := range refs {
+			for tbl, lines := range analysis.domainRefs {
 				if perFileForbiddenTables[relFile][tbl] {
 					violations = append(violations, fmt.Sprintf("%s (line %d): explicitly forbidden table %q", relFile, lines[0], tbl))
 					continue
@@ -454,6 +562,16 @@ func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
 					continue
 				}
 				violations = append(violations, fmt.Sprintf("%s (line %d): cross-owner SQL penetration into %q (owned by %s)", relFile, lines[0], tbl, owner))
+			}
+			if strings.HasPrefix(pkgKey, "internal/modules/") {
+				for tbl, lines := range analysis.sharedKernelWrites {
+					violations = append(violations, fmt.Sprintf("%s (line %d): Layer 3 module %s must never mutate shared L1 kernel table %q", relFile, lines[0], pkgKey, tbl))
+				}
+			}
+			for partTbl, lines := range analysis.partitionRefs {
+				if !isAllowedPartitionSQLPackage(pkgKey, partTbl) {
+					violations = append(violations, fmt.Sprintf("%s (line %d): forbidden direct partition SQL against %q in %s", relFile, lines[0], partTbl, pkgKey))
+				}
 			}
 			return nil
 		})
@@ -569,6 +687,36 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 			src:       "package devstudio\nconst q = (\"DELETE \" + \"FROM \") + \"webhook_endpoints WHERE id = $1\"",
 			wantTable: "webhook_endpoints",
 		},
+		{
+			name:      "const identifier concatenation evasion",
+			relFile:   "internal/modules/kb/const_concat.go",
+			src:       "package kb\nconst targetTbl = \"workflow_runs\"\nconst q = \"SELECT * FROM \" + targetTbl",
+			wantTable: "workflow_runs",
+		},
+		{
+			name:      "inline SQL block comment evasion",
+			relFile:   "internal/modules/tables/comment_evasion.go",
+			src:       "package tables\nconst q = `DELETE /* bypass */ FROM /* c2 */ \"public\".\"space_files\" WHERE id = $1`",
+			wantTable: "space_files",
+		},
+		{
+			name:      "comma-join FROM evasion",
+			relFile:   "internal/modules/collab/comma_join.go",
+			src:       "package collab\nconst q = `SELECT s.id FROM spaces s, public.workflows w WHERE w.space_id = s.id`",
+			wantTable: "workflows",
+		},
+		{
+			name:      "LOCK TABLE cross-owner evasion",
+			relFile:   "internal/modules/gitkb/lock_table.go",
+			src:       "package gitkb\nconst q = `LOCK TABLE ONLY approval_requests IN EXCLUSIVE MODE`",
+			wantTable: "approval_requests",
+		},
+		{
+			name:      "MERGE INTO cross-owner evasion",
+			relFile:   "internal/modules/workflows/merge_into.go",
+			src:       "package workflows\nconst q = `MERGE INTO api_tokens t USING (SELECT 1) s ON true WHEN MATCHED THEN DO NOTHING`",
+			wantTable: "api_tokens",
+		},
 	}
 
 	for _, tc := range cases {
@@ -587,6 +735,21 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 			}
 		})
 	}
+
+	// Self-test: Layer 3 modules mutating sharedKernelCoreTables or bypassing audit_logs_* / llm_usage_logs_* partitions must be caught.
+	t.Run("shared kernel write and partition bypass detection", func(t *testing.T) {
+		a1, err := analyzeSQLFile(fset, "internal/modules/kb/bad_kernel_write.go", "package kb\nconst q = `UPDATE users SET role = 'owner' WHERE id = $1`")
+		if err != nil || len(a1.sharedKernelWrites["users"]) == 0 {
+			t.Fatalf("expected shared kernel write on users to be detected, got %+v (err=%v)", a1, err)
+		}
+		a2, err := analyzeSQLFile(fset, "internal/modules/tables/bad_partition.go", "package tables\nconst q = `DELETE FROM audit_logs_default WHERE id = 1`")
+		if err != nil || len(a2.partitionRefs["audit_logs_default"]) == 0 {
+			t.Fatalf("expected direct partition reference on audit_logs_default to be detected, got %+v (err=%v)", a2, err)
+		}
+		if isAllowedPartitionSQLPackage("internal/modules/tables", "audit_logs_default") {
+			t.Fatalf("internal/modules/tables must never be allowed to touch audit_logs_* partitions")
+		}
+	})
 }
 
 var reSQLFKReference = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:(?:"?[a-z_][a-z0-9_]*"?)\.)?"?([a-z_][a-z0-9_]*)"?\s*\(`)
@@ -911,23 +1074,100 @@ func stripSQLCommentsAndStrings(src string) string {
 	return b.String()
 }
 
-// collectStringExpr flattens constant string concatenation expressions (`"SELECT " + "FROM users"`).
-func collectStringExpr(expr ast.Expr) (string, bool) {
+// fileStringConsts collects file-scoped string constants (including multi-part string constant concatenations)
+// so AST SQL linters resolve `"SELECT * FROM " + targetTblConst` expressions deterministically.
+func fileStringConsts(f *ast.File) map[string]string {
+	rawExprs := make(map[string]ast.Expr)
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if name != nil && name.Name != "_" && i < len(vs.Values) {
+					rawExprs[name.Name] = vs.Values[i]
+				}
+			}
+		}
+	}
+	resolved := make(map[string]string, len(rawExprs))
+	visiting := make(map[string]bool, len(rawExprs))
+	var resolve func(name string) (string, bool)
+	var eval func(expr ast.Expr) (string, bool)
+	eval = func(expr ast.Expr) (string, bool) {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			return eval(e.X)
+		case *ast.BasicLit:
+			if e.Kind != token.STRING {
+				return "", false
+			}
+			v, err := strconv.Unquote(e.Value)
+			return v, err == nil
+		case *ast.Ident:
+			return resolve(e.Name)
+		case *ast.BinaryExpr:
+			if e.Op != token.ADD {
+				return "", false
+			}
+			l, lok := eval(e.X)
+			r, rok := eval(e.Y)
+			if lok && rok {
+				return l + r, true
+			}
+		}
+		return "", false
+	}
+	resolve = func(name string) (string, bool) {
+		if v, ok := resolved[name]; ok {
+			return v, true
+		}
+		expr, ok := rawExprs[name]
+		if !ok || visiting[name] {
+			return "", false
+		}
+		visiting[name] = true
+		v, ok := eval(expr)
+		delete(visiting, name)
+		if ok {
+			resolved[name] = v
+		}
+		return v, ok
+	}
+	for name := range rawExprs {
+		_, _ = resolve(name)
+	}
+	return resolved
+}
+
+// collectStringExpr flattens constant string concatenation expressions (`"SELECT " + tblConst`).
+func collectStringExpr(expr ast.Expr, consts map[string]string) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.ParenExpr:
-		return collectStringExpr(e.X)
+		return collectStringExpr(e.X, consts)
 	case *ast.BasicLit:
 		if e.Kind != token.STRING {
 			return "", false
 		}
 		v, err := strconv.Unquote(e.Value)
 		return v, err == nil
+	case *ast.Ident:
+		if consts != nil {
+			if v, ok := consts[e.Name]; ok {
+				return v, true
+			}
+		}
 	case *ast.BinaryExpr:
 		if e.Op != token.ADD {
 			return "", false
 		}
-		l, lok := collectStringExpr(e.X)
-		r, rok := collectStringExpr(e.Y)
+		l, lok := collectStringExpr(e.X, consts)
+		r, rok := collectStringExpr(e.Y, consts)
 		if lok && rok {
 			return l + r, true
 		}
@@ -944,14 +1184,6 @@ func TestBootstrapZeroDirectDomainSQL(t *testing.T) {
 		t.Fatalf("resolve server root: %v", err)
 	}
 	bootstrapDir := filepath.Join(serverRoot, "internal", "bootstrap")
-
-	coreTables := map[string]bool{
-		"users":         true,
-		"organizations": true,
-		"spaces":        true,
-		"api_tokens":    true,
-		"sessions":      true,
-	}
 
 	fset := token.NewFileSet()
 	var violations []string
@@ -980,25 +1212,27 @@ func TestBootstrapZeroDirectDomainSQL(t *testing.T) {
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", relFile, err)
 		}
+		consts := fileStringConsts(f)
 		checkVal := func(pos token.Pos, val string) {
-			if !reSQLKeyword.MatchString(val) {
+			cleaned := stripSQLCommentsAndStrings(val)
+			if !reSQLKeyword.MatchString(cleaned) {
 				return
 			}
 			line := fset.Position(pos).Line
-			for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
-				schema := strings.ToLower(m[1])
+			for _, pair := range extractSQLTableRefsFromCleaned(cleaned) {
+				schema, tbl := pair[0], pair[1]
 				if schema == "information_schema" || schema == "pg_catalog" {
 					continue
 				}
-				tbl := strings.ToLower(m[2])
-				if _, isDomain := knownDomainTables[tbl]; isDomain || coreTables[tbl] {
+				_, isDomain := knownDomainTables[tbl]
+				if isDomain || sharedKernelCoreTables[tbl] || strings.HasPrefix(tbl, "audit_logs_") || strings.HasPrefix(tbl, "llm_usage_logs_") {
 					violations = append(violations, fmt.Sprintf("%s:%d executes direct SQL against table %q", relFile, line, tbl))
 				}
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			if bin, ok := n.(*ast.BinaryExpr); ok {
-				if val, ok := collectStringExpr(bin); ok {
+				if val, ok := collectStringExpr(bin, consts); ok {
 					checkVal(bin.Pos(), val)
 					return false
 				}
@@ -1031,15 +1265,16 @@ func fileContainsModTablesSchemaRef(fset *token.FileSet, filePath string, src an
 	if err != nil {
 		return nil, err
 	}
+	consts := fileStringConsts(f)
 	var hits []string
 	checkVal := func(pos token.Pos, val string) {
-		if m := reModTablesSchemaRef.FindStringSubmatch(val); len(m) > 1 {
+		if m := reModTablesSchemaRef.FindStringSubmatch(stripSQLCommentsAndStrings(val)); len(m) > 1 {
 			hits = append(hits, fmt.Sprintf("line %d (%s)", fset.Position(pos).Line, strings.ToLower(m[1])))
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if bin, ok := n.(*ast.BinaryExpr); ok {
-			if val, ok := collectStringExpr(bin); ok {
+			if val, ok := collectStringExpr(bin, consts); ok {
 				checkVal(bin.Pos(), val)
 				return false
 			}

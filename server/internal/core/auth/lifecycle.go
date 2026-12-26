@@ -206,6 +206,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentSessionID, 
 		return ChangePasswordResult{}, fmt.Errorf("auth: commit change password tx: %w", err)
 	}
 	s.InvalidateUser(userID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  orgID,
+		UserID: userID,
+	})
 
 	if revokeTokensAndNodes && s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -337,10 +342,25 @@ func (s *Service) AdminResetPassword(ctx context.Context, actor User, targetUser
 	}
 	revokedSessions := int(tag.RowsAffected())
 
+	tokTag, err := tx.Exec(ctx, `
+		UPDATE api_tokens
+		SET revoked_at = $2
+		WHERE user_id = $1 AND revoked_at IS NULL
+	`, targetUserID, now)
+	if err != nil {
+		return AdminResetPasswordResult{}, fmt.Errorf("auth: revoke target user api tokens: %w", err)
+	}
+	revokedTokens := int(tokTag.RowsAffected())
+
 	if err := tx.Commit(ctx); err != nil {
 		return AdminResetPasswordResult{}, fmt.Errorf("auth: commit admin reset password tx: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  targetOrgID,
+		UserID: targetUserID,
+	})
 
 	if s.bus != nil {
 		payload, _ := json.Marshal(AuthRevokedPayload{
@@ -365,6 +385,7 @@ func (s *Service) AdminResetPassword(ctx context.Context, actor User, targetUser
 		TemporaryPassword:  tempPass,
 		MustChangePassword: updated.MustChangePassword,
 		RevokedSessions:    revokedSessions,
+		RevokedTokens:      revokedTokens,
 	}, nil
 }
 
@@ -420,6 +441,11 @@ func (s *Service) EnableUser(ctx context.Context, actor User, targetUserID strin
 		return User{}, fmt.Errorf("auth: commit enable user tx: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  targetOrgID,
+		UserID: targetUserID,
+	})
 	return updated, nil
 }
 
@@ -479,6 +505,11 @@ func (s *Service) UpdateUserProfile(ctx context.Context, userID string, in Updat
 		return User{}, mapPGError("update user profile", err)
 	}
 	s.InvalidateUser(userID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  updated.OrgID,
+		UserID: userID,
+	})
 	return updated, nil
 }
 
@@ -554,6 +585,12 @@ func (s *Service) RevokeSession(ctx context.Context, actor User, sessionID strin
 	if s.cache != nil {
 		s.cache.InvalidateSessionID(sessionID)
 	}
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:      "session",
+		OrgID:     orgID,
+		UserID:    ownerID,
+		SessionID: sessionID,
+	})
 	return ownerID, nil
 }
 
@@ -584,6 +621,10 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentSessio
 		return 0, fmt.Errorf("auth: revoke other sessions: %w", err)
 	}
 	s.InvalidateUser(userID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		UserID: userID,
+	})
 	return int(tag.RowsAffected()), nil
 }
 
@@ -697,6 +738,11 @@ func (s *Service) AdminRevokeAllUserSessions(ctx context.Context, actor User, ta
 		return 0, fmt.Errorf("auth: revoke all user sessions: %w", err)
 	}
 	s.InvalidateUser(targetUserID)
+	s.broadcastCacheInvalidation(authCacheInvalidationPayload{
+		Kind:   "user",
+		OrgID:  targetOrgID,
+		UserID: targetUserID,
+	})
 	return int(tag.RowsAffected()), nil
 }
 
@@ -707,8 +753,9 @@ func (s *Service) CreateSessionForUser(ctx context.Context, userID, ip, userAgen
 	}
 
 	var (
-		user User
-		org  Organization
+		user    User
+		org     Organization
+		rawABAC []byte
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT
@@ -722,7 +769,7 @@ func (s *Service) CreateSessionForUser(ctx context.Context, userID, ip, userAgen
 	`, userID).Scan(
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
-		&user.MustChangePassword, &user.HasPassword, &user.Preferences,
+		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
 		&user.MonthlyBudgetCents, &user.CreatedAt, &user.UpdatedAt,
 		&org.ID, &org.Slug, &org.Name, &org.Mode, &org.BaseCurrency, &org.DefaultLocale, &org.DefaultTimezone,
 		&org.Settings, &org.CreatedAt, &org.UpdatedAt,
@@ -733,6 +780,7 @@ func (s *Service) CreateSessionForUser(ctx context.Context, userID, ip, userAgen
 		}
 		return LoginResult{}, fmt.Errorf("auth: lookup user for session: %w", err)
 	}
+	applyUserABACBytes(&user, rawABAC)
 	if user.Status != StatusActive {
 		return LoginResult{}, ErrUserDisabled
 	}

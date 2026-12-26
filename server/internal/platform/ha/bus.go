@@ -2,6 +2,11 @@ package ha
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +39,8 @@ const (
 	EventApprovalDecided = "approval_decided"
 	EventBrandReloaded   = "brand_reloaded"
 	EventKillSwitch      = "kill_switch"
+	EventPeerHeartbeat   = "peer_heartbeat"
+	EventPeerOffline     = "peer_offline"
 )
 
 var (
@@ -41,6 +48,7 @@ var (
 	ErrInvalidChannel        = errors.New("ha: invalid PG LISTEN/NOTIFY channel name")
 	ErrBusClosed             = errors.New("ha: control bus is closed")
 	ErrInvalidSignal         = errors.New("ha: invalid control signal")
+	ErrInvalidSignature      = errors.New("ha: invalid or replayed control signal signature")
 	ErrPayloadTooLarge       = errors.New("ha: control signal payload exceeds 7500-byte PG NOTIFY limit")
 	ErrHighFreqStreamBlocked = errors.New("ha: high-frequency SSE token stream events are forbidden on PG LISTEN/NOTIFY")
 )
@@ -61,6 +69,8 @@ type ControlSignal struct {
 	Reason     string          `json:"reason,omitempty"`
 	Data       json.RawMessage `json:"data,omitempty"`
 	SentAt     time.Time       `json:"sent_at"`
+	Nonce      string          `json:"nonce,omitempty"`
+	Signature  string          `json:"sig,omitempty"`
 }
 
 // SignalHandler processes an incoming remote ControlSignal.
@@ -103,6 +113,9 @@ type ControlBus struct {
 	connected atomic.Bool
 	readyOnce sync.Once
 	readyCh   chan struct{}
+
+	signalReplay *clusterReplayCache
+	nowFn        func() time.Time
 }
 
 // NewControlBus constructs a ControlBus bound to a Direct-DSN PostgreSQL pool.
@@ -135,6 +148,8 @@ func NewControlBus(cfg BusConfig) (*ControlBus, error) {
 		logger:        logger,
 		subs:          make(map[uint64]signalSubscription),
 		readyCh:       make(chan struct{}),
+		signalReplay:  &clusterReplayCache{entries: make(map[string]time.Time)},
+		nowFn:         func() time.Time { return time.Now().UTC() },
 	}, nil
 }
 
@@ -189,6 +204,13 @@ func (b *ControlBus) Connected() bool {
 // ValidateAndEncode normalizes sig, rejects forbidden high-frequency token stream events,
 // and enforces the <= 7500-byte PG NOTIFY payload ceiling.
 func ValidateAndEncode(sig ControlSignal) ([]byte, error) {
+	return ValidateAndEncodeSigned(sig, "")
+}
+
+// ValidateAndEncodeSigned normalizes sig, attaches an HMAC-SHA256 + anti-replay nonce when
+// secret is non-empty, rejects forbidden high-frequency token stream events, and enforces
+// the <= 7500-byte PG NOTIFY payload ceiling.
+func ValidateAndEncodeSigned(sig ControlSignal, secret string) ([]byte, error) {
 	sig.Type = strings.TrimSpace(sig.Type)
 	if sig.Type == "" {
 		return nil, fmt.Errorf("%w: type is required", ErrInvalidSignal)
@@ -207,6 +229,17 @@ func ValidateAndEncode(sig ControlSignal) ([]byte, error) {
 	if len(sig.Data) > 0 && !json.Valid(sig.Data) {
 		return nil, fmt.Errorf("%w: data must be valid JSON", ErrInvalidSignal)
 	}
+	secret = strings.TrimSpace(secret)
+	if secret != "" {
+		if strings.TrimSpace(sig.Nonce) == "" {
+			var nonceBuf [16]byte
+			if _, err := rand.Read(nonceBuf[:]); err != nil {
+				return nil, fmt.Errorf("ha: generate signal nonce: %w", err)
+			}
+			sig.Nonce = hex.EncodeToString(nonceBuf[:])
+		}
+		sig.Signature = computeControlSignalHMAC(sig, secret)
+	}
 
 	raw, err := json.Marshal(sig)
 	if err != nil {
@@ -216,6 +249,96 @@ func ValidateAndEncode(sig ControlSignal) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes > %d bytes", ErrPayloadTooLarge, len(raw), MaxPayloadBytes)
 	}
 	return raw, nil
+}
+
+// VerifyControlSignal validates the HMAC-SHA256 signature, clock skew window, and single-use
+// replay nonce of an incoming ControlSignal when secret is non-empty.
+func VerifyControlSignal(sig ControlSignal, secret string, now time.Time, maxSkew time.Duration) error {
+	return verifyControlSignalWithCache(sig, secret, now, maxSkew, defaultReplayCache)
+}
+
+func verifyControlSignalWithCache(sig ControlSignal, secret string, now time.Time, maxSkew time.Duration, cache *clusterReplayCache) error {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return nil
+	}
+	nonce := strings.TrimSpace(sig.Nonce)
+	gotSig := strings.TrimSpace(sig.Signature)
+	if len(nonce) < 16 || len(nonce) > 128 || len(gotSig) != sha256.Size*2 || sig.SentAt.IsZero() {
+		return fmt.Errorf("%w: missing or malformed nonce/signature", ErrInvalidSignature)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if maxSkew <= 0 {
+		maxSkew = DefaultSignatureMaxSkew
+	}
+	sentUTC := sig.SentAt.UTC()
+	delta := now.Sub(sentUTC)
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > maxSkew {
+		return fmt.Errorf("%w: timestamp outside allowed skew window", ErrInvalidSignature)
+	}
+	expected := computeControlSignalHMAC(sig, secret)
+	if subtle.ConstantTimeCompare([]byte(gotSig), []byte(expected)) != 1 {
+		return fmt.Errorf("%w: hmac verification failed", ErrInvalidSignature)
+	}
+	if cache != nil {
+		replayTTL := sentUTC.Add(maxSkew).Sub(now) + time.Second
+		if replayTTL < maxSkew {
+			replayTTL = maxSkew
+		}
+		replayKey := "sig\x00" + sig.Origin + "\x00" + sig.ID + "\x00" + nonce
+		if !cache.checkAndRecord(replayKey, now, replayTTL) {
+			return fmt.Errorf("%w: duplicate control signal nonce", ErrInvalidSignature)
+		}
+	}
+	return nil
+}
+
+func computeControlSignalHMAC(sig ControlSignal, secret string) string {
+	var canonicalData []byte
+	if len(sig.Data) > 0 {
+		var buf strings.Builder
+		var v any
+		if json.Unmarshal(sig.Data, &v) == nil {
+			if norm, err := json.Marshal(v); err == nil {
+				canonicalData = norm
+			}
+		}
+		_ = buf
+		if canonicalData == nil {
+			canonicalData = []byte(strings.TrimSpace(string(sig.Data)))
+		}
+	}
+	dataHash := sha256Hex(canonicalData)
+	mac := hmac.New(sha256.New, []byte(secret))
+	for _, part := range []string{
+		"fdbase-ctrl-v1",
+		sig.ID,
+		sig.Type,
+		sig.Origin,
+		sig.OrgID,
+		sig.UserID,
+		sig.ConvID,
+		sig.RunID,
+		sig.TargetNode,
+		sig.NodeSlug,
+		sig.ApprovalID,
+		sig.Decision,
+		sig.Reason,
+		sig.SentAt.UTC().Format(time.RFC3339Nano),
+		strings.TrimSpace(sig.Nonce),
+		dataHash,
+	} {
+		_, _ = mac.Write([]byte(part))
+		_, _ = mac.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Publish validates and broadcasts a low-frequency ControlSignal over PG NOTIFY.
@@ -234,7 +357,7 @@ func (b *ControlBus) Publish(ctx context.Context, sig ControlSignal) error {
 		sig.Origin = b.nodeID
 	}
 
-	raw, err := ValidateAndEncode(sig)
+	raw, err := ValidateAndEncodeSigned(sig, b.clusterSecret)
 	if err != nil {
 		if errors.Is(err, ErrPayloadTooLarge) || errors.Is(err, ErrHighFreqStreamBlocked) {
 			b.logger.Warn("ha control signal rejected before PG NOTIFY",
@@ -443,6 +566,22 @@ func (b *ControlBus) handleNotification(ctx context.Context, notif *pgconn.Notif
 	// Suppress self-originated loopback notifications.
 	if sig.Origin != "" && sig.Origin == b.nodeID {
 		return
+	}
+	if b.clusterSecret != "" {
+		now := time.Now().UTC()
+		if b.nowFn != nil {
+			now = b.nowFn()
+		}
+		if err := verifyControlSignalWithCache(sig, b.clusterSecret, now, DefaultSignatureMaxSkew, b.signalReplay); err != nil {
+			b.logger.Warn("ha control bus dropped unauthenticated or replayed notification",
+				"node_id", b.nodeID,
+				"channel", b.channel,
+				"origin", sig.Origin,
+				"signal_type", sig.Type,
+				"error", err,
+			)
+			return
+		}
 	}
 
 	b.dispatch(ctx, sig)

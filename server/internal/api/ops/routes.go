@@ -130,10 +130,38 @@ type ListBackupsOutput struct {
 
 type CreateBackupBodyInput struct {
 	Body struct {
-		Label            string `json:"label,omitempty"`
-		KeepLastN        int    `json:"keep_last_n,omitempty"`
-		RequireFullDump  bool   `json:"require_full_dump,omitempty"`
-		ExternalDBBackup bool   `json:"external_db_backup,omitempty"`
+		Label           string `json:"label,omitempty"`
+		KeepLastN       int    `json:"keep_last_n,omitempty"`
+		RequireFullDump bool   `json:"require_full_dump,omitempty"`
+	}
+}
+
+type RestoreBackupBodyInput struct {
+	ID   string `path:"id"`
+	Body *struct {
+		PauseOutboundOnRestore bool  `json:"pause_outbound_on_restore,omitempty"`
+		ReconcileAppSchemas    bool  `json:"reconcile_app_schemas,omitempty"`
+		RestoreDataDirState    *bool `json:"restore_datadir_state,omitempty"`
+	}
+}
+
+type BackupRestoreOutput struct {
+	Body coreops.BackupRestoreResult
+}
+
+type RestoreFenceOutput struct {
+	Body coreops.RestoreOutboundFenceState
+}
+
+type BackupDrillOutput struct {
+	Body coreops.BackupDrillResult
+}
+
+type VerifyAuditChainOutput struct {
+	Body struct {
+		Chain        coreops.AuditChainVerification       `json:"chain"`
+		MerkleEpochs coreops.AuditMerkleEpochVerification `json:"merkle_epochs"`
+		Valid        bool                                 `json:"valid"`
 	}
 }
 
@@ -593,10 +621,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.ErrDatabaseRequired("backup manager")
 		}
 		rec, err := h.Backups.CreateBackup(ctx, coreops.BackupOptions{
-			Label:            in.Body.Label,
-			KeepLastN:        in.Body.KeepLastN,
-			RequireFullDump:  in.Body.RequireFullDump,
-			ExternalDBBackup: in.Body.ExternalDBBackup,
+			Label:           in.Body.Label,
+			KeepLastN:       in.Body.KeepLastN,
+			RequireFullDump: in.Body.RequireFullDump,
 		})
 		if err != nil {
 			if errors.Is(err, coreops.ErrFullDumpRequired) {
@@ -694,6 +721,166 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		return &BackupDryRunOutput{Body: toBackupDryRunView(rep)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "drill-ops-backup",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ops/backups/{id}/drill",
+		Summary:     "Run a non-destructive end-to-end disaster-recovery verification drill over a backup archive (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, in *httpx.IDPathInput) (*BackupDrillOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if h.Backups == nil {
+			return nil, httpx.ErrDatabaseRequired("backup manager")
+		}
+		res, err := h.Backups.DrillBackup(ctx, in.ID)
+		if err != nil {
+			if errors.Is(err, coreops.ErrMasterKeyMismatch) {
+				return nil, httpx.NewCodedError(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+			}
+			return nil, httpx.MapErr(err)
+		}
+		return &BackupDrillOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "restore-ops-backup",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ops/backups/{id}/restore",
+		Summary:     "Verify SHA-256 and master_key_kid, replay full-schema pg_dump backup, and optionally engage outbound safety fence & app_% schema reconciliation (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, in *RestoreBackupBodyInput) (*BackupRestoreOutput, error) {
+		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+		if err != nil {
+			return nil, err
+		}
+		if h.Backups == nil {
+			return nil, httpx.ErrDatabaseRequired("backup manager")
+		}
+		var opts coreops.RestoreOptions
+		opts.Actor = p.User.ID
+		opts.RestoreDataDirState = true
+		if in.Body != nil {
+			opts.PauseOutboundOnRestore = in.Body.PauseOutboundOnRestore
+			opts.ReconcileAppSchemas = in.Body.ReconcileAppSchemas
+			if in.Body.RestoreDataDirState != nil {
+				opts.RestoreDataDirState = *in.Body.RestoreDataDirState
+			}
+		}
+		res, err := h.Backups.RestoreBackup(ctx, in.ID, opts)
+		if err != nil {
+			if errors.Is(err, coreops.ErrMasterKeyMismatch) || errors.Is(err, coreops.ErrFullDumpRequired) {
+				return nil, httpx.NewCodedError(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+			}
+			return nil, httpx.MapErr(err)
+		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      httpx.CurrentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "ops.backup_restored",
+			TargetType: "backup",
+			TargetID:   in.ID,
+			IPAddr:     httpx.MetaFromContext(ctx).ClientIP,
+			Detail: map[string]any{
+				"mode":                   res.Mode,
+				"outbound_paused":        res.OutboundPaused,
+				"app_schemas_reconciled": res.AppSchemasReconciled,
+				"datadir_files_restored": res.DataDirFilesRestored,
+			},
+		})
+		return &BackupRestoreOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-ops-restore-fence",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ops/restore-fence",
+		Summary:     "Inspect the current post-restore outbound safety fence status (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, _ *struct{}) (*RestoreFenceOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if h.Backups != nil {
+			return &RestoreFenceOutput{Body: h.Backups.RestoreOutboundFenceStatus(ctx)}, nil
+		}
+		paused, st := coreops.IsOutboundPausedOnRestore(ctx, nil, h.DataDir)
+		if !paused {
+			st = coreops.RestoreOutboundFenceState{OutboundPaused: false}
+		}
+		return &RestoreFenceOutput{Body: st}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "resume-ops-restore-fence",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ops/restore-fence/resume",
+		Summary:     "Clear the persistent post-restore outbound safety fence and resume external deliveries (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, _ *struct{}) (*RestoreFenceOutput, error) {
+		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+		if err != nil {
+			return nil, err
+		}
+		actor := p.User.ID
+		if strings.TrimSpace(actor) == "" {
+			actor = "admin"
+		}
+		var st coreops.RestoreOutboundFenceState
+		if h.Backups != nil {
+			st, err = h.Backups.ResumeOutboundAfterRestore(ctx, actor)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+		} else {
+			if err := coreops.SetRestoreOutboundFence(ctx, nil, h.DataDir, false, "", actor); err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			st = coreops.RestoreOutboundFenceState{OutboundPaused: false, UpdatedBy: actor, UpdatedAt: time.Now().UTC()}
+		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      httpx.CurrentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    actor,
+			Action:     "ops.restore_fence_resumed",
+			TargetType: "restore_fence",
+			TargetID:   "singleton",
+			IPAddr:     httpx.MetaFromContext(ctx).ClientIP,
+		})
+		return &RestoreFenceOutput{Body: st}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "verify-ops-audit-logs",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ops/audit-logs/verify",
+		Summary:     "Verify all 16 deterministic audit hash-chain shards and persisted cross-shard Merkle epochs for the current organization (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, _ *struct{}) (*VerifyAuditChainOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if h.Audit == nil {
+			return nil, httpx.ErrDatabaseRequired("audit service")
+		}
+		orgID := httpx.CurrentOrgID(ctx)
+		chainRes, err := h.Audit.VerifyChain(ctx, orgID)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		merkleRes, err := h.Audit.VerifyMerkleEpochs(ctx, orgID)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		out := &VerifyAuditChainOutput{}
+		out.Body.Chain = chainRes
+		out.Body.MerkleEpochs = merkleRes
+		out.Body.Valid = chainRes.Valid && merkleRes.Valid
+		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{

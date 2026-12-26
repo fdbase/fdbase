@@ -367,7 +367,7 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 	sbSvc := coreops.NewSupportBundleService(coreops.SupportBundleConfig{
 		Pool:      pool,
 		DataDir:   dataDir,
-		Version:   "0.3.0-minimal-test",
+		Version:   "0.10.0-minimal-test",
 		StartedAt: time.Now().Add(-time.Minute),
 	})
 	var zipBuf bytes.Buffer
@@ -544,7 +544,7 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	sbSvc := coreops.NewSupportBundleService(coreops.SupportBundleConfig{
 		Pool:      pool,
 		DataDir:   t.TempDir(),
-		Version:   "0.3.0-full-test",
+		Version:   "0.10.0-full-test",
 		StartedAt: time.Now().Add(-time.Minute),
 	})
 	unsubSB := sbSvc.RegisterSectionProvider("channels_sanitized.json", channels.NewSupportBundleSectionProvider(pool))
@@ -581,7 +581,7 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	}
 
 	// Verify bare storage.MigrateCheck still runs cleanly.
-	if rep, err := storage.MigrateCheck(ctx, pool, storage.MigrateCheckOptions{CurrentVersion: "0.3.0"}); err != nil || !rep.OK {
+	if rep, err := storage.MigrateCheck(ctx, pool, storage.MigrateCheckOptions{CurrentVersion: config.Version}); err != nil || !rep.OK {
 		t.Fatalf("storage.MigrateCheck(full): ok=%v err=%v", rep.OK, err)
 	}
 }

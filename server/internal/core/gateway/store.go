@@ -255,6 +255,7 @@ type UsageRecord struct {
 	PricingOverrides           map[string]any
 	CostMicros                 *int64
 	EstimatedCostCents         *int64
+	PreReservedMicros          int64
 	IsEstimated                bool
 	LatencyMS                  int
 	CreatedAt                  time.Time

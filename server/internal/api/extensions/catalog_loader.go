@@ -39,7 +39,7 @@ const (
 	defaultCatalogBackoffBase = 15 * time.Second
 	defaultCatalogBackoffMax  = 5 * time.Minute
 	maxRegistryIndexBodySize  = 4 << 20 // 4 MiB hard ceiling
-	maxRegistrySigBodySize    = 4096    // 4 KiB hard ceiling for detached .sig
+	maxRegistrySigBodySize    = 16384   // 16 KiB hard ceiling for detached .sig / two-tier SignatureEnvelope
 )
 
 var (
@@ -88,6 +88,9 @@ type RegistryEntryMeta struct {
 	Status          string
 	Scope           string
 	RequiresPlugins []string
+	Yanked          bool
+	YankReason      string
+	RenderMode      string
 }
 
 // ExtensionCatalogSidecarItem describes a non-channel Tier C sidecar/connector plugin discovered from plugins/ or registry.
@@ -104,11 +107,14 @@ type ExtensionCatalogThemeItem struct {
 }
 
 type discoveredPluginCatalog struct {
-	channels []ExtensionCatalogChannelItem
-	packs    []ExtensionCatalogPackItem
-	sidecars []ExtensionCatalogSidecarItem
-	themes   []ExtensionCatalogThemeItem
-	presets  []RegistryPreset
+	channels              []ExtensionCatalogChannelItem
+	packs                 []ExtensionCatalogPackItem
+	sidecars              []ExtensionCatalogSidecarItem
+	themes                []ExtensionCatalogThemeItem
+	presets               []RegistryPreset
+	seq                   uint64
+	revokedKeyIDs         []string
+	revokedPackageSHA256s []string
 }
 
 type catalogEnvFingerprint struct {
@@ -168,6 +174,7 @@ var (
 // ResetCatalogCacheForTest clears the in-memory extension catalog cache (intended for tests).
 func ResetCatalogCacheForTest() {
 	catalogSnap.Store(nil)
+	resetRegistrySupplyChainStateForTest()
 	catalogHTTPClientMu.Lock()
 	catalogHTTPClient = nil
 	catalogHTTPClientMu.Unlock()
@@ -382,7 +389,7 @@ func loadDiscoveredPluginCatalogSnapshot() *discoveredPluginCatalog {
 		// Stale-while-error fallback: keep serving previously verified remote catalog during transient outages,
 		// EXCEPT if signature verification actively failed on a newly fetched response, fail-closed on new data
 		// while preserving the last verified snapshot only for transient transport/HTTP errors.
-		if prevHasRemote && !errors.Is(err, ErrRegistryInvalidSignature) && !errors.Is(err, ErrRegistrySignatureMissing) {
+		if prevHasRemote && !isRegistrySecurityFailure(err) {
 			merged := mergeDiscoveredCatalogs(localCat, prevRemote)
 			next := &catalogSnapshot{
 				env:        env,
@@ -573,21 +580,17 @@ func decodeEd25519Signature(raw []byte) ([]byte, error) {
 	return nil, fmt.Errorf("%w: invalid Ed25519 signature encoding or length", ErrRegistryInvalidSignature)
 }
 
-// VerifyRegistryIndexSignature verifies raw index.json bytes against detached .sig bytes using pure Ed25519.
+// VerifyRegistryIndexSignature verifies raw index.json bytes against detached .sig bytes using
+// either a two-tier Root -> ReleaseKeyCert envelope or pure single-tier Ed25519.
 func VerifyRegistryIndexSignature(indexPayload, sigRaw []byte, trustedKeys []ed25519.PublicKey) error {
-	if len(trustedKeys) == 0 {
-		return fmt.Errorf("%w: no trusted public keys", ErrRegistryInvalidPublicKey)
+	catalogCacheMu.RLock()
+	nowFn := catalogNowFn
+	catalogCacheMu.RUnlock()
+	now := time.Now().UTC()
+	if nowFn != nil {
+		now = nowFn()
 	}
-	sig, err := decodeEd25519Signature(sigRaw)
-	if err != nil {
-		return err
-	}
-	for _, pub := range trustedKeys {
-		if len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, indexPayload, sig) {
-			return nil
-		}
-	}
-	return ErrRegistryInvalidSignature
+	return verifyRegistryIndexSignatureWithTwoTierSupport(indexPayload, sigRaw, trustedKeys, now)
 }
 
 func deriveRegistrySignatureURL(indexURL *url.URL) string {
@@ -738,13 +741,20 @@ func parseRegistryArtifacts(raw *rawRegistryArtifacts) *RegistryArtifacts {
 }
 
 type registryIndexPayload struct {
-	SchemaVersion  string               `json:"schemaVersion"`
-	Registry       string               `json:"registry"`
-	Repository     string               `json:"repository"`
-	SourceRevision string               `json:"sourceRevision"`
-	GeneratedAt    string               `json:"generatedAt"`
-	ContentSHA256  string               `json:"contentSha256"`
-	Counts         map[string]int       `json:"counts"`
+	SchemaVersion            string               `json:"schemaVersion"`
+	Seq                      uint64               `json:"seq"`
+	Registry                 string               `json:"registry"`
+	Repository               string               `json:"repository"`
+	SourceRevision           string               `json:"sourceRevision"`
+	GeneratedAt              string               `json:"generatedAt"`
+	ExpiresAt                string               `json:"expiresAt"`
+	ExpiresAtAlt             string               `json:"expires_at"`
+	ContentSHA256            string               `json:"contentSha256"`
+	RevokedKeyIDs            []string             `json:"revokedKeyIds"`
+	RevokedKeyIDsAlt         []string             `json:"revoked_key_ids"`
+	RevokedPackageSHA256s    []string             `json:"revokedPackageSha256s"`
+	RevokedPackageSHA256sAlt []string             `json:"revoked_package_sha256s"`
+	Counts                   map[string]int       `json:"counts"`
 	// Official fdbase.registry.index/v1 top-level arrays:
 	Plugins   []registryIndexEntry `json:"plugins"`
 	Templates []registryIndexEntry `json:"templates"`
@@ -786,6 +796,11 @@ type registryIndexEntry struct {
 	Scope              string   `json:"scope"`
 	RequiresPlugins    []string `json:"requiresPlugins"`
 	RequiresPluginsAlt []string `json:"requires_plugins"`
+	Yanked             bool     `json:"yanked"`
+	YankReason         string   `json:"yankReason"`
+	YankReasonAlt      string   `json:"yank_reason"`
+	RenderMode         string   `json:"renderMode"`
+	RenderModeAlt      string   `json:"render_mode"`
 }
 
 func fetchRegistryCatalog(rawURL string, policy netsec.Policy) (discoveredPluginCatalog, error) {
@@ -860,7 +875,7 @@ func fetchRegistryCatalogConditional(
 		}
 	}
 
-	cat, err := parseRegistryIndexBytes(body)
+	cat, err := parseRegistryIndexBytesWithFreshness(rawURL, body)
 	if err != nil {
 		return discoveredPluginCatalog{}, "", false, err
 	}
@@ -884,6 +899,14 @@ func extractRegistryMeta(e registryIndexEntry, defaultSpecies, effectiveCategory
 	if len(reqPlugins) == 0 {
 		reqPlugins = e.RequiresPluginsAlt
 	}
+	yankReason := strings.TrimSpace(e.YankReason)
+	if yankReason == "" {
+		yankReason = strings.TrimSpace(e.YankReasonAlt)
+	}
+	renderMode := strings.TrimSpace(e.RenderMode)
+	if renderMode == "" {
+		renderMode = strings.TrimSpace(e.RenderModeAlt)
+	}
 	return RegistryEntryMeta{
 		Species:         species,
 		Category:        effectiveCategory,
@@ -897,6 +920,9 @@ func extractRegistryMeta(e registryIndexEntry, defaultSpecies, effectiveCategory
 		Status:          strings.ToLower(strings.TrimSpace(e.Status)),
 		Scope:           strings.ToLower(strings.TrimSpace(e.Scope)),
 		RequiresPlugins: cloneNonEmptyStrings(reqPlugins),
+		Yanked:          e.Yanked || strings.EqualFold(strings.TrimSpace(e.Status), "yanked"),
+		YankReason:      yankReason,
+		RenderMode:      renderMode,
 	}
 }
 
@@ -935,11 +961,28 @@ func defaultOfficialChannelCardTierAndBadge(provider string) (string, string) {
 }
 
 func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
+	return parseRegistryIndexBytesWithFreshness("", raw)
+}
+
+func parseRegistryIndexBytesWithFreshness(regURL string, raw []byte) (discoveredPluginCatalog, error) {
 	var payload registryIndexPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return discoveredPluginCatalog{}, err
 	}
+	catalogCacheMu.RLock()
+	nowFn := catalogNowFn
+	catalogCacheMu.RUnlock()
+	now := time.Now().UTC()
+	if nowFn != nil {
+		now = nowFn()
+	}
+	if err := validateAndAdvanceRegistryFreshness(regURL, payload, now, isRegistryOfflineEnv(currentCatalogEnvFingerprint())); err != nil {
+		return discoveredPluginCatalog{}, err
+	}
 	var cat discoveredPluginCatalog
+	cat.seq = payload.Seq
+	cat.revokedKeyIDs = cloneNonEmptyStrings(append(append([]string(nil), payload.RevokedKeyIDs...), payload.RevokedKeyIDsAlt...))
+	cat.revokedPackageSHA256s = cloneNonEmptyStrings(append(append([]string(nil), payload.RevokedPackageSHA256s...), payload.RevokedPackageSHA256sAlt...))
 	appendEntries := func(entries []registryIndexEntry, defaultSpecies, forcedCategory string) {
 		for _, e := range entries {
 			m := registryEntryToManifest(e, defaultSpecies, forcedCategory)
@@ -1146,11 +1189,14 @@ func registryEntryToManifest(e registryIndexEntry, defaultSpecies, forcedCategor
 
 func mergeDiscoveredCatalogs(base, extra discoveredPluginCatalog) discoveredPluginCatalog {
 	out := discoveredPluginCatalog{
-		channels: append([]ExtensionCatalogChannelItem(nil), base.channels...),
-		packs:    append([]ExtensionCatalogPackItem(nil), base.packs...),
-		sidecars: append([]ExtensionCatalogSidecarItem(nil), base.sidecars...),
-		themes:   append([]ExtensionCatalogThemeItem(nil), base.themes...),
-		presets:  cloneRegistryPresets(base.presets),
+		channels:              append([]ExtensionCatalogChannelItem(nil), base.channels...),
+		packs:                 append([]ExtensionCatalogPackItem(nil), base.packs...),
+		sidecars:              append([]ExtensionCatalogSidecarItem(nil), base.sidecars...),
+		themes:                append([]ExtensionCatalogThemeItem(nil), base.themes...),
+		presets:               cloneRegistryPresets(base.presets),
+		seq:                   extra.seq,
+		revokedKeyIDs:         cloneNonEmptyStrings(append(append([]string(nil), base.revokedKeyIDs...), extra.revokedKeyIDs...)),
+		revokedPackageSHA256s: cloneNonEmptyStrings(append(append([]string(nil), base.revokedPackageSHA256s...), extra.revokedPackageSHA256s...)),
 	}
 	seenCh := make(map[string]bool, len(out.channels))
 	for _, c := range out.channels {

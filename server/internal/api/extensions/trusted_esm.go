@@ -414,6 +414,10 @@ func TrustedESMHandler(store *TrustedESMStore) http.HandlerFunc {
 			httpx.WriteJSONStatusError(w, http.StatusNotFound, "trusted esm asset not found")
 			return
 		}
+		if ok, activeErr := store.IsDigestActiveOrUnregistered(pluginID, digest); activeErr != nil || !ok {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "trusted esm asset not found")
+			return
+		}
 
 		res, err := store.ReadVerifiedAsset(pluginID, digest, asset)
 		if err != nil {
@@ -452,18 +456,19 @@ func TrustedESMHandler(store *TrustedESMStore) http.HandlerFunc {
 
 // TrustedESMPluginRecord captures verified installation metadata for an official Tier 1.5 ESM plugin.
 type TrustedESMPluginRecord struct {
-	PluginID       string   `json:"plugin_id"`
-	Version        string   `json:"version"`
-	SHA256         string   `json:"sha256"`
-	Entry          string   `json:"entry"`
-	EntryURL       string   `json:"entry_url"`
-	Slots          []string `json:"slots"`
-	SDKVersion     string   `json:"sdk_version"`
-	MobileFallback string   `json:"mobile_fallback,omitempty"`
-	OfficialSigned bool     `json:"official_signed"`
-	RenderMode     string   `json:"render_mode"`
-	SignerKeyID    string   `json:"signer_key_id,omitempty"`
-	InstalledAt    string   `json:"installed_at,omitempty"`
+	PluginID         string   `json:"plugin_id"`
+	Version          string   `json:"version"`
+	SHA256           string   `json:"sha256"`
+	Entry            string   `json:"entry"`
+	EntryURL         string   `json:"entry_url"`
+	Slots            []string `json:"slots"`
+	SDKVersion       string   `json:"sdk_version"`
+	MobileFallback   string   `json:"mobile_fallback,omitempty"`
+	OfficialSigned   bool     `json:"official_signed"`
+	EnterpriseSigned bool     `json:"enterprise_signed,omitempty"`
+	RenderMode       string   `json:"render_mode"`
+	SignerKeyID      string   `json:"signer_key_id,omitempty"`
+	InstalledAt      string   `json:"installed_at,omitempty"`
 }
 
 // TrustedESMEntryURL constructs the canonical immutable same-origin URL for a verified Trusted ESM asset.
@@ -479,8 +484,8 @@ func (s *TrustedESMStore) RegisterInstalled(rec TrustedESMPluginRecord) error {
 	if !ValidateTrustedESMPluginID(rec.PluginID) || !ValidateTrustedESMSHA256(rec.SHA256) || !ValidateTrustedESMAssetName(rec.Entry) {
 		return ErrTrustedESMInvalidParam
 	}
-	if !rec.OfficialSigned {
-		return fmt.Errorf("%w: plugin %q is not marked officially signed", ErrTrustedESMIntegrityError, rec.PluginID)
+	if !rec.OfficialSigned && !rec.EnterpriseSigned {
+		return fmt.Errorf("%w: plugin %q is neither officially nor enterprise signed", ErrTrustedESMIntegrityError, rec.PluginID)
 	}
 	if strings.TrimSpace(rec.EntryURL) == "" {
 		rec.EntryURL = TrustedESMEntryURL(rec.PluginID, rec.SHA256, rec.Entry)
@@ -526,7 +531,75 @@ func (s *TrustedESMStore) RegisterInstalled(rec TrustedESMPluginRecord) error {
 		_ = pluginRoot.Remove(tmpName)
 		return err
 	}
+	s.pruneSupersededBundles(rec.PluginID, rec.SHA256)
 	return nil
+}
+
+// IsDigestActiveOrUnregistered enforces that once a plugin has a registered metadata.json, ONLY its
+// currently active SHA-256 bundle digest may be served (superseded digests fail closed with 404).
+// Unregistered direct StoreAsset/StoreBundle fixtures (without metadata.json) remain readable in unit tests.
+func (s *TrustedESMStore) IsDigestActiveOrUnregistered(pluginID, digest string) (bool, error) {
+	if s == nil || s.baseDir == "" {
+		return false, ErrTrustedESMNotFound
+	}
+	if !ValidateTrustedESMPluginID(pluginID) || !ValidateTrustedESMSHA256(digest) {
+		return false, ErrTrustedESMInvalidParam
+	}
+	root, err := os.OpenRoot(s.baseDir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	if err := verifyNonSymlinkDir(root, pluginID); err != nil {
+		return false, err
+	}
+	pluginRoot, err := root.OpenRoot(pluginID)
+	if err != nil {
+		return false, err
+	}
+	defer pluginRoot.Close()
+
+	raw, readErr := readRegularFileInRoot(pluginRoot, TrustedESMMetadataFile, 1<<20)
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return true, nil
+		}
+		return false, readErr
+	}
+	var rec TrustedESMPluginRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return false, err
+	}
+	return rec.PluginID == pluginID && rec.SHA256 == digest && (rec.OfficialSigned || rec.EnterpriseSigned), nil
+}
+
+func (s *TrustedESMStore) pruneSupersededBundles(pluginID, activeSHA256 string) {
+	if s == nil || s.baseDir == "" || !ValidateTrustedESMPluginID(pluginID) || !ValidateTrustedESMSHA256(activeSHA256) {
+		return
+	}
+	pluginDir := filepath.Join(s.baseDir, pluginID)
+	absBase, err := filepath.Abs(s.baseDir)
+	if err != nil {
+		return
+	}
+	absPluginDir, err := filepath.Abs(pluginDir)
+	if err != nil || !strings.HasPrefix(absPluginDir, absBase+string(filepath.Separator)) {
+		return
+	}
+	entries, err := os.ReadDir(absPluginDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || name == activeSHA256 || !ValidateTrustedESMSHA256(name) {
+			continue
+		}
+		oldDir := filepath.Join(absPluginDir, name)
+		if absOld, aErr := filepath.Abs(oldDir); aErr == nil && strings.HasPrefix(absOld, absPluginDir+string(filepath.Separator)) {
+			_ = os.RemoveAll(absOld)
+		}
+	}
 }
 
 // ListInstalled returns all installed official Tier 1.5 Trusted ESM plugins whose metadata and
@@ -574,7 +647,7 @@ func (s *TrustedESMStore) ListInstalled() ([]TrustedESMPluginRecord, error) {
 		if err := json.Unmarshal(raw, &rec); err != nil {
 			continue
 		}
-		if rec.PluginID != pluginID || !rec.OfficialSigned {
+		if rec.PluginID != pluginID || (!rec.OfficialSigned && !rec.EnterpriseSigned) {
 			continue
 		}
 		if !ValidateTrustedESMSHA256(rec.SHA256) || !ValidateTrustedESMAssetName(rec.Entry) {

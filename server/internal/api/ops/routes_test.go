@@ -397,7 +397,7 @@ func TestOpsHandler_PG17_FullEndpointsRBACAndLifecycle(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("member list backups expected 403, got %d", rec.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ops/backups", strings.NewReader(`{"label":"test-bkp","external_db_backup":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ops/backups", strings.NewReader(`{"label":"test-bkp"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	ownerBearerRouter.ServeHTTP(rec, req)
@@ -405,7 +405,7 @@ func TestOpsHandler_PG17_FullEndpointsRBACAndLifecycle(t *testing.T) {
 		t.Fatalf("bearer create backup expected 403, got %d", rec.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/ops/backups", strings.NewReader(`{"label":"test-bkp","external_db_backup":true}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ops/backups", strings.NewReader(`{"label":"test-bkp"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	ownerRouter.ServeHTTP(rec, req)

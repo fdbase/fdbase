@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 //	-X github.com/fdbase/fdbase/server/internal/config.BuildTime=<rfc3339>
 //	-X github.com/fdbase/fdbase/server/internal/config.ImageVariant=<native|slim|full>
 var (
-	Version      = "0.3.0-dev"
+	Version      = "0.10.0"
 	Commit       = "unknown"
 	BuildTime    = ""
 	ImageVariant = "native"
@@ -166,11 +167,18 @@ func NormalizeStorageBackend(raw string) string {
 }
 
 const (
+	// DefaultControlPlaneUID is the dedicated non-root UID for the fdbased control plane.
+	DefaultControlPlaneUID = 10001
 	// DefaultAgentUID is the dedicated unprivileged UID for agent subprocesses (fdbase-agent).
 	DefaultAgentUID = 10002
 	// DefaultAgentGID is the dedicated unprivileged GID for agent subprocesses (fdbase-agent).
 	DefaultAgentGID = 10002
 )
+
+// ErrAppSchemaRequiresPluginSupervisor is returned when a Tier 2 plugin requires app_schema
+// database connectivity, FDBASE_PLUGIN_SUPERVISOR_SOCKET is unconfigured, and only the
+// network-isolated FDBASE_AGENT_SUPERVISOR_SOCKET is present.
+var ErrAppSchemaRequiresPluginSupervisor = errors.New("config: plugin requiring app_schema cannot fall back to DB-isolated FDBASE_AGENT_SUPERVISOR_SOCKET; configure dedicated FDBASE_PLUGIN_SUPERVISOR_SOCKET")
 
 // StandardDataDirs lists the persistent and runtime subdirectories initialized under DataDir
 // per ARCHITECTURE.md §7.
@@ -216,6 +224,7 @@ type Config struct {
 	MasterKey              string
 	MasterKeyPrev          string
 	HostMemoryLimitMB      int
+	ControlPlaneUID        int
 	AgentUID               int
 	AgentGID               int
 	AgentSupervisorSocket  string
@@ -323,6 +332,7 @@ func Load() Config {
 		MasterKey:               envFirstNonEmpty("FDBASE_MASTER_KEY"),
 		MasterKeyPrev:           envFirstNonEmpty("FDBASE_MASTER_KEY_PREV"),
 		HostMemoryLimitMB:       envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB"),
+		ControlPlaneUID:         envIntOrDefaultFirst(DefaultControlPlaneUID, 0, "FDBASE_CONTROL_PLANE_UID"),
 		AgentUID:                envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
 		AgentGID:                envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
 		AgentSupervisorSocket:   envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
@@ -471,13 +481,28 @@ func (c Config) EffectivePluginsDir() string {
 	return filepath.Join(c.DataDir, "runtime", "plugins")
 }
 
-// EffectivePluginSupervisorSocket returns PluginSupervisorSocket when explicitly configured,
-// otherwise falls back to AgentSupervisorSocket for backwards compatibility.
-func (c Config) EffectivePluginSupervisorSocket() string {
+// ResolvePluginSupervisorSocket resolves the Unix Domain Socket for Tier 2 managed plugins.
+// Plugins requiring app_schema database access are strictly forbidden from silently falling
+// back to FDBASE_AGENT_SUPERVISOR_SOCKET (which runs in a zero-DB network sandbox).
+func (c Config) ResolvePluginSupervisorSocket(hasAppSchema bool) (string, error) {
 	if v := strings.TrimSpace(c.PluginSupervisorSocket); v != "" {
-		return v
+		return v, nil
 	}
-	return strings.TrimSpace(c.AgentSupervisorSocket)
+	agentSock := strings.TrimSpace(c.AgentSupervisorSocket)
+	if agentSock == "" {
+		return "", nil
+	}
+	if hasAppSchema {
+		return "", ErrAppSchemaRequiresPluginSupervisor
+	}
+	return agentSock, nil
+}
+
+// EffectivePluginSupervisorSocket returns PluginSupervisorSocket when explicitly configured,
+// otherwise falls back to AgentSupervisorSocket for stateless non-DB plugins.
+func (c Config) EffectivePluginSupervisorSocket() string {
+	sock, _ := c.ResolvePluginSupervisorSocket(false)
+	return sock
 }
 
 // StandardDataDirMode returns the canonical least-privilege POSIX permission mode for a
@@ -487,8 +512,12 @@ func StandardDataDirMode(sub string) os.FileMode {
 	case "blobs", "backups", "agents", "refinery", "refinery/.cache", "cache/assets", "cache/blobs":
 		// Control-plane exclusive: zero group/world access for UID 10002.
 		return 0o700
-	case "spaces", "sessions", "runtime/sessions", "runtime/supervisor":
-		// Shared with fdbase-agent group (GID 10002) for workspace/session/supervisor-socket read-write; zero world access.
+	case "runtime/supervisor":
+		// Sticky 01750: owned by control plane (or supervisor) with group traverse/read only
+		// and sticky unlink protection so unprivileged peers cannot replace or unlink sockets.
+		return os.ModeSticky | 0o750
+	case "spaces", "sessions", "runtime/sessions":
+		// Shared with fdbase-agent group (GID 10002) for workspace/session read-write; zero world access.
 		return 0o770
 	default:
 		// Group-scoped read/traverse (git, cache, cache/updates, runtime, runtime/tokens, runtime/git,
@@ -563,6 +592,9 @@ func (c Config) EnsureDataDirs() error {
 		if err := os.MkdirAll(target, perm); err != nil {
 			return err
 		}
+		if StandardDataDirGroupShared(sub) && c.AgentGID > 0 {
+			_ = os.Chown(target, -1, c.AgentGID)
+		}
 		if err := os.Chmod(target, perm); err != nil {
 			// If a pre-existing agent-shared directory is owned by AgentUID (e.g. concurrent
 			// sidecar startup), allow it only if it is a directory with zero world permissions.
@@ -572,9 +604,6 @@ func (c Config) EnsureDataDirs() error {
 				}
 			}
 			return err
-		}
-		if StandardDataDirGroupShared(sub) && c.AgentGID > 0 {
-			_ = os.Chown(target, -1, c.AgentGID)
 		}
 	}
 	if err := os.MkdirAll(c.EffectiveAppsDir(), 0o750); err != nil {

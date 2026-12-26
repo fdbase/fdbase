@@ -462,12 +462,38 @@ func (h *ProxyHandler) serveProtocolChecked(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// 6. Space / user monthly & alias daily budget enforcement (fail closed on DB errors).
-	if checker, ok := h.backend.(BudgetChecker); ok {
-		modelForBudget := primary.UpstreamModel
-		if modelForBudget == "" {
-			modelForBudget = primary.Alias
+	// 6. Space / user monthly & alias daily budget enforcement with atomic pre-auth streaming reservation
+	//    (fail closed on DB errors and prevent N concurrent streams from breaching quota ceilings).
+	var budgetRes *BudgetReservation
+	defer func() {
+		if budgetRes != nil {
+			_ = budgetRes.Release(r.Context())
 		}
+	}()
+	modelForBudget := primary.UpstreamModel
+	if modelForBudget == "" {
+		modelForBudget = primary.Alias
+	}
+	if reserver, ok := h.backend.(BudgetReserver); ok {
+		estMicros := reserver.EstimateReservationMicros(r.Context(), claims.OrgID, primary, body)
+		res, bErr := reserver.ReserveBudget(r.Context(), BudgetReservationInput{
+			OrgID:             claims.OrgID,
+			SpaceID:           claims.SpaceID,
+			UserID:            claims.UserID,
+			Model:             modelForBudget,
+			DailyBudgetMicros: primary.DailyBudgetMicros,
+			ReserveMicros:     estMicros,
+		})
+		if bErr != nil {
+			if ge, ok := AsGatewayError(bErr); ok && ge.Code == ErrCodeQuotaExceeded {
+				writeProxyError(w, http.StatusPaymentRequired, "quota_error", ErrCodeQuotaExceeded, ge.Message)
+				return
+			}
+			writeProxyError(w, http.StatusInternalServerError, "server_error", "budget_check_failed", "failed to verify budget limit")
+			return
+		}
+		budgetRes = res
+	} else if checker, ok := h.backend.(BudgetChecker); ok {
 		if bErr := checker.CheckBudgetLimit(r.Context(), claims.OrgID, claims.SpaceID, claims.UserID, modelForBudget, primary.DailyBudgetMicros); bErr != nil {
 			if ge, ok := AsGatewayError(bErr); ok && ge.Code == ErrCodeQuotaExceeded {
 				writeProxyError(w, http.StatusPaymentRequired, "quota_error", ErrCodeQuotaExceeded, ge.Message)
@@ -561,7 +587,7 @@ func (h *ProxyHandler) serveProtocolChecked(w http.ResponseWriter, r *http.Reque
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				h.failover.ReportProviderSuccess(cand.Provider.ID, float64(time.Since(attemptStart).Milliseconds()))
 			}
-			h.streamCommittedResponse(w, r, resp, claims, cand, reqBodyLen, prep.transMode, restoreMap, start)
+			h.streamCommittedResponse(w, r, resp, claims, cand, reqBodyLen, prep.transMode, restoreMap, start, budgetRes)
 			return
 		}
 
@@ -647,7 +673,7 @@ func (h *ProxyHandler) serveProtocolChecked(w http.ResponseWriter, r *http.Reque
 				h.failover.ReportProviderSuccess(cand.Provider.ID, float64(time.Since(attemptStart).Milliseconds()))
 			}
 
-			h.streamCommittedResponse(w, r, resp, claims, cand, len(outboundBody), prep.transMode, restoreMap, start)
+			h.streamCommittedResponse(w, r, resp, claims, cand, len(outboundBody), prep.transMode, restoreMap, start, budgetRes)
 			return
 		}
 	}
@@ -717,6 +743,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 	transMode translationMode,
 	restoreMap map[string]string,
 	start time.Time,
+	budgetRes *BudgetReservation,
 ) {
 	defer resp.Body.Close()
 
@@ -774,7 +801,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 				metrics = tracker.Metrics()
 			}
 			aborted := r.Context().Err() != nil || (sErr != nil && !errors.Is(sErr, io.EOF))
-			h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, aborted, start, false)
+			h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, aborted, start, false, budgetRes)
 			return
 		}
 
@@ -809,7 +836,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(translated)
-		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, false, start, false)
+		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, false, start, false, budgetRes)
 		return
 	}
 
@@ -838,7 +865,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 			_, writeErr := w.Write(restored)
 			aborted := readErr != nil || writeErr != nil || r.Context().Err() != nil
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic)
+				h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic, budgetRes)
 			}
 			return
 		}
@@ -916,7 +943,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 	tracker.Finish()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic)
+		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic, budgetRes)
 	}
 }
 
@@ -988,7 +1015,15 @@ func (h *ProxyHandler) persistUsageMetrics(
 	aborted bool,
 	start time.Time,
 	promptIncludesCacheCompat bool,
+	budgetRes *BudgetReservation,
 ) {
+	var (
+		preReserved int64
+		reservedAt  time.Time
+	)
+	if budgetRes != nil {
+		preReserved, reservedAt = budgetRes.Claim()
+	}
 	rec := buildUsageRecord(usageLedgerInput{
 		OrgID:                     claims.OrgID,
 		UserID:                    claims.UserID,
@@ -1002,6 +1037,8 @@ func (h *ProxyHandler) persistUsageMetrics(
 		Aborted:                   aborted,
 		Latency:                   time.Since(start),
 		PromptIncludesCacheCompat: promptIncludesCacheCompat,
+		PreReservedMicros:         preReserved,
+		ReservedAt:                reservedAt,
 	})
 
 	if h.syncUsage {

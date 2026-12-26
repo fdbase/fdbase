@@ -48,6 +48,9 @@ var (
 	ErrMissingKeySource  = errors.New("crypto: either MasterKey or DataDir must be provided")
 
 	hkdfSalt = []byte("fdbase:hkdf:v1")
+
+	activeMasterKeyFPMu sync.RWMutex
+	activeMasterKeyFPs  = make(map[[sha256.Size]byte]struct{})
 )
 
 type keyEntry struct {
@@ -169,11 +172,13 @@ func NewVault(cfg VaultConfig) (*Vault, error) {
 		cache: make(map[derivedCacheKey]*derivedCacheEntry, 8),
 	}
 
+	registerMasterKeyFingerprint(primaryRaw)
 	if prevStr != "" {
 		prevRaw, err := ParseMasterKey([]byte(prevStr))
 		if err != nil {
 			return nil, fmt.Errorf("previous key: %w", err)
 		}
+		registerMasterKeyFingerprint(prevRaw)
 		prev := makeKeyEntry(prevRaw)
 		if prev.id != primary.id {
 			v.prev = &prev
@@ -181,7 +186,178 @@ func NewVault(cfg VaultConfig) (*Vault, error) {
 		}
 	}
 
+	if !cfg.DisableEnv {
+		ScrubMasterKeyEnv()
+	}
+
 	return v, nil
+}
+
+// ScrubMasterKeyEnv removes FDBASE_MASTER_KEY* environment variables from the current process
+// environment block after Vault/Config initialization so ambient subprocess or diagnostic dumps
+// can never read raw root key material from os.Environ().
+func ScrubMasterKeyEnv() {
+	_ = os.Unsetenv("FDBASE_MASTER_KEY")
+	_ = os.Unsetenv("FDBASE_MASTER_KEY_PREV")
+	for _, kv := range os.Environ() {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := kv[:eq]
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(k)), "FDBASE_MASTER_KEY") {
+			_ = os.Unsetenv(k)
+		}
+	}
+}
+
+func masterKeyFingerprint(raw []byte) [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte("fdbase:mk-fp:v1:"))
+	_, _ = h.Write(raw)
+	var out [sha256.Size]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func registerMasterKeyFingerprint(raw []byte) {
+	if len(raw) != MasterKeySize {
+		return
+	}
+	fp := masterKeyFingerprint(raw)
+	activeMasterKeyFPMu.Lock()
+	activeMasterKeyFPs[fp] = struct{}{}
+	activeMasterKeyFPMu.Unlock()
+}
+
+// RegisterMasterKeyMaterial records one-way SHA-256 fingerprints for any valid 32-byte master
+// key material so child-process environment scrubbers detect leaks across all encodings.
+func RegisterMasterKeyMaterial(keyOrEncoded string) {
+	trimmed := strings.TrimSpace(keyOrEncoded)
+	if trimmed == "" {
+		return
+	}
+	if raw, err := ParseMasterKey([]byte(trimmed)); err == nil {
+		registerMasterKeyFingerprint(raw)
+	}
+}
+
+// ContainsMasterKeyMaterial reports whether candidate leaks either an explicitly supplied
+// master-key string (in any raw/hex/base64/base64url encoding) or any master key loaded by
+// Vault during this process lifetime (including file-backed <DataDir>/.master.key startups).
+func ContainsMasterKeyMaterial(candidate string, extraKeys ...string) bool {
+	if candidate == "" {
+		return false
+	}
+	extraFPs := make(map[[sha256.Size]byte]struct{}, len(extraKeys))
+	for _, ek := range extraKeys {
+		ekTrim := strings.TrimSpace(ek)
+		if ekTrim == "" {
+			continue
+		}
+		if strings.Contains(candidate, ekTrim) {
+			return true
+		}
+		if raw, err := ParseMasterKey([]byte(ekTrim)); err == nil {
+			extraFPs[masterKeyFingerprint(raw)] = struct{}{}
+			for _, encVariant := range masterKeyEncodingVariants(raw) {
+				if encVariant != "" && strings.Contains(candidate, encVariant) {
+					return true
+				}
+			}
+		}
+	}
+
+	activeMasterKeyFPMu.RLock()
+	hasActive := len(activeMasterKeyFPs) > 0
+	activeMasterKeyFPMu.RUnlock()
+	if !hasActive && len(extraFPs) == 0 {
+		return false
+	}
+
+	matchesFP := func(raw []byte) bool {
+		if len(raw) != MasterKeySize {
+			return false
+		}
+		fp := masterKeyFingerprint(raw)
+		if _, ok := extraFPs[fp]; ok {
+			return true
+		}
+		activeMasterKeyFPMu.RLock()
+		_, ok := activeMasterKeyFPs[fp]
+		activeMasterKeyFPMu.RUnlock()
+		return ok
+	}
+
+	// 1. Direct check on trimmed candidate and raw 32-byte sliding window.
+	if raw, err := ParseMasterKey([]byte(candidate)); err == nil && matchesFP(raw) {
+		return true
+	}
+	if len(candidate) >= MasterKeySize {
+		rawBytes := []byte(candidate)
+		for i := 0; i+MasterKeySize <= len(rawBytes); i++ {
+			if matchesFP(rawBytes[i : i+MasterKeySize]) {
+				return true
+			}
+		}
+	}
+	// 2. Scan 64-char hex windows and 43/44-char base64/base64url windows inside candidate
+	//    (catches keys embedded inside URLs, JSON payloads, or flags like "--key=<hex>").
+	if len(candidate) >= 64 {
+		for i := 0; i+64 <= len(candidate); i++ {
+			sub := candidate[i : i+64]
+			if isHexWindow(sub) {
+				if raw, err := hex.DecodeString(sub); err == nil && matchesFP(raw) {
+					return true
+				}
+			}
+		}
+	}
+	for _, winLen := range []int{44, 43} {
+		if len(candidate) < winLen {
+			continue
+		}
+		for i := 0; i+winLen <= len(candidate); i++ {
+			sub := candidate[i : i+winLen]
+			for _, enc := range []*base64.Encoding{
+				base64.RawURLEncoding,
+				base64.URLEncoding,
+				base64.RawStdEncoding,
+				base64.StdEncoding,
+			} {
+				if raw, err := enc.DecodeString(sub); err == nil && matchesFP(raw) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func masterKeyEncodingVariants(raw []byte) []string {
+	if len(raw) != MasterKeySize {
+		return nil
+	}
+	hexLower := hex.EncodeToString(raw)
+	return []string{
+		string(raw),
+		hexLower,
+		strings.ToUpper(hexLower),
+		base64.StdEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+	}
+}
+
+func isHexWindow(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // PrimaryKeyID returns the deterministic short key identifier for the active master key.

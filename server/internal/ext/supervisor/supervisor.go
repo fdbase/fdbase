@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type persistedInstallMeta struct {
@@ -167,12 +168,27 @@ func (s *PluginProcessSupervisor) InstallFromStream(ctx context.Context, r io.Re
 	}
 	requireSig := s.cfg.RequireSignature || opts.RequireSignature || len(trustedKeys) > 0
 
+	revokedIDs := append([]string(nil), s.cfg.RevokedKeyIDs...)
+	revokedIDs = append(revokedIDs, opts.RevokedKeyIDs...)
+
 	pkg, err := VerifyAndStagePackage(r, PackageVerifyOptions{
 		InstallRoot:       s.cfg.PluginsDir,
 		TrustedPublicKeys: trustedKeys,
+		RevokedKeyIDs:     revokedIDs,
 		RequireSignature:  requireSig,
 		TargetGOOS:        s.cfg.TargetGOOS,
 		TargetGOARCH:      s.cfg.TargetGOARCH,
+		CheckBeforeStage: func(m *extsdk.ManifestV2) error {
+			if m == nil || opts.AllowDowngrade {
+				return nil
+			}
+			if prev, exists := s.Get(m.Slug); exists {
+				if cmp, ok := ComparePluginSemver(m.Version, prev.Version); ok && cmp < 0 {
+					return fmt.Errorf("%w: installed version %s is newer than candidate %s for %q", ErrVersionDowngrade, prev.Version, m.Version, m.Slug)
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -579,6 +595,9 @@ func (s *PluginProcessSupervisor) startInternal(ctx context.Context, slug string
 	if pluginDir != "" {
 		_ = writeInstallMetaAtomic(pluginDir, persisted)
 	}
+	if marker, ok := s.cfg.WirePeers.(KnownWirePeerMarker); ok {
+		marker.MarkKnownPlugin(slug, 30*time.Second)
+	}
 
 	go s.superviseLoop(runCtx, mp, spec, proc, loopDone)
 	return &snap, nil
@@ -813,6 +832,11 @@ func (s *PluginProcessSupervisor) stopInternal(ctx context.Context, slug string,
 
 	// Drain in-flight RPCs cleanly before closing the wire peer so Cordis Scope disposes safely.
 	if s.cfg.WirePeers != nil {
+		if persistDesiredStopped {
+			if marker, ok := s.cfg.WirePeers.(KnownWirePeerMarker); ok {
+				marker.UnmarkKnownPlugin(slug)
+			}
+		}
 		if drainer, ok := s.cfg.WirePeers.(WirePeerDrainer); ok {
 			drainer.DrainAndDisconnectPeer(ctx, slug, s.cfg.GracefulStopTimeout)
 		} else {
@@ -899,6 +923,10 @@ func (s *PluginProcessSupervisor) Uninstall(ctx context.Context, slug string) er
 	s.mu.Unlock()
 	if s.uidAlloc != nil {
 		s.uidAlloc.Release(slug)
+	}
+
+	if cleaner, ok := s.cfg.WirePeers.(WireApprovalOwnerCleaner); ok {
+		_ = cleaner.ClearPluginApprovalOwners(ctx, slug)
 	}
 
 	if strings.TrimSpace(s.cfg.PluginsDir) != "" {

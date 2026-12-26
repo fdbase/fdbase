@@ -34,7 +34,7 @@ ACTION="install"
 DRY_RUN=false
 SKIP_BACKUP=false
 ENABLE_UPDATER=false
-VERSION="${FDBASE_VERSION:-0.3.0}"
+VERSION="${FDBASE_VERSION:-0.10.0}"
 RELEASE_BASE_URL="${FDBASE_RELEASE_BASE_URL:-https://github.com/fdbase/fdbase/releases/download}"
 ROOT_KEY_OVERRIDE="${FDBASE_ROOT_KEY:-}"
 VERIFY_FILE=""
@@ -75,7 +75,7 @@ Subcommands:
 
 Options:
   --dry-run                Print all actions without modifying the system
-  --version <ver>          Release version to install (default: 0.3.0)
+  --version <ver>          Release version to install (default: 0.10.0)
   --from-local <dir>       Install prebuilt binaries from local directory
   --web-dist <dir>         Copy Web OS static dist directory into release web/dist
   --seed-plugins-dir <dir> Pre-stage workspace-*.fdbpkg seed bundles into <release-root>/seed-plugins

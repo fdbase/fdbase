@@ -770,6 +770,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if len(in.Body.Scopes) == 0 {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "at least one api token scope is required")
+		}
 		var exp *time.Time
 		if in.Body.ExpiresInDays > 0 {
 			t := time.Now().UTC().AddDate(0, 0, in.Body.ExpiresInDays)
@@ -1135,6 +1138,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	h.registerLifecycleRoutes(api)
+	h.registerABACRoutes(api)
 	h.registerOIDCRoutes(api)
 }
 
@@ -1350,7 +1354,14 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta := httpx.MetaFromContext(r.Context())
+	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	if orgID == "" {
+		if p, ok := coreauth.PrincipalFromContext(r.Context()); ok {
+			orgID = p.Org.ID
+		}
+	}
 	res, err := h.OIDC.StartLoginWithOptions(r.Context(), slug, redirectURI, coreauth.OIDCStartOptions{
+		OrgID:         orgID,
 		Client:        clientMode,
 		CodeChallenge: codeChallenge,
 		LoopbackPort:  loopbackPort,

@@ -65,6 +65,7 @@ func resolveWebhookService(st *BuiltinBootstrapState) *platformwebhooks.Service 
 		Vault:                st.Vault,
 		AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
 		BlockedPorts:         blockedPorts,
+		OutboundPauseChecker: st.OutboundPauseChecker,
 	}
 	if st.DBMgr != nil {
 		cfg.Pool = st.DBMgr.Pooled()
@@ -91,6 +92,7 @@ func sliceWorkflows() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.SetVault(st.Vault)
+			svc.SetOutboundPauseChecker(st.OutboundPauseChecker)
 			wfExecutor.BindService(svc)
 			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)

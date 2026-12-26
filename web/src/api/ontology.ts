@@ -233,8 +233,35 @@ export interface OntologyQueryRequest {
 export interface OntologyQueryResponse {
   items: OntologyObjectRecord[];
   total: number;
+  aggregates?: Record<string, unknown>;
   masked_fields?: string[];
   osp_applied?: boolean;
+}
+
+export interface OntologyBatchQueryItem {
+  key?: string;
+  space_slug?: string;
+  namespace: string;
+  object_type: string;
+  filters?: OntologyFilterClause[];
+  where?: Record<string, unknown>;
+  sort?: OntologySortClause[];
+  aggregates?: OntologyAggregateSpec[];
+  limit?: number;
+  offset?: number;
+}
+
+export interface OntologyBatchQueryResultItem {
+  key?: string;
+  space_slug?: string;
+  namespace?: string;
+  object_type?: string;
+  result?: OntologyQueryResponse;
+  error?: string;
+}
+
+export interface OntologyBatchQueryResponse {
+  results: OntologyBatchQueryResultItem[];
 }
 
 export interface OntologyActionExecuteRequest {
@@ -851,6 +878,7 @@ export const ontologyApi = {
       items?: WireObjectInstance[] | null;
       objects?: WireObjectInstance[] | null;
       total?: number;
+      aggregates?: Record<string, unknown>;
       masked_fields?: string[];
       osp_applied?: boolean;
     }>(url, {
@@ -873,8 +901,97 @@ export const ontologyApi = {
     return {
       items,
       total: typeof data?.total === "number" ? data.total : items.length,
+      aggregates: isPlainRecord(data?.aggregates) ? data.aggregates : undefined,
       masked_fields: Array.isArray(data?.masked_fields) ? data.masked_fields : undefined,
       osp_applied: Boolean(data?.osp_applied),
+    };
+  },
+
+  async batchQueryObjects(
+    req: { space_slug?: string; queries: OntologyBatchQueryItem[] },
+    options?: ApiRequestOptions,
+  ): Promise<OntologyBatchQueryResponse> {
+    if (!Array.isArray(req.queries) || req.queries.length === 0) {
+      return { results: [] };
+    }
+    const payloadQueries = req.queries.map((q) => {
+      const filters = buildCanonicalFilters({
+        space_slug: q.space_slug ?? req.space_slug ?? "",
+        namespace: q.namespace,
+        object_type: q.object_type,
+        filters: q.filters,
+        where: q.where,
+      });
+      return {
+        ...(q.key ? { key: q.key } : {}),
+        ...(q.space_slug?.trim() ? { space_slug: q.space_slug.trim() } : {}),
+        namespace: q.namespace,
+        object_type: q.object_type,
+        ...(filters ? { filters } : {}),
+        ...(q.sort && q.sort.length > 0 ? { sort: q.sort } : {}),
+        ...(q.aggregates && q.aggregates.length > 0 ? { aggregates: q.aggregates } : {}),
+        limit: q.limit ?? 25,
+        offset: q.offset ?? 0,
+      };
+    });
+    const data = await requestJSON<{
+      results?: Array<{
+        key?: string;
+        space_slug?: string;
+        namespace?: string;
+        object_type?: string;
+        result?: {
+          items?: WireObjectInstance[] | null;
+          objects?: WireObjectInstance[] | null;
+          total?: number;
+          aggregates?: Record<string, unknown>;
+          masked_fields?: string[];
+          osp_applied?: boolean;
+        };
+        error?: string;
+      }> | null;
+    }>("/api/v1/ontology/batch-query", {
+      method: "POST",
+      body: JSON.stringify({
+        ...(req.space_slug?.trim() ? { space_slug: req.space_slug.trim() } : {}),
+        queries: payloadQueries,
+      }),
+      ...signalInit(options),
+    });
+    const rawResults = Array.isArray(data?.results) ? data.results : [];
+    return {
+      results: rawResults.map((entry) => {
+        const r = entry?.result;
+        if (!r) {
+          return {
+            key: entry?.key,
+            space_slug: entry?.space_slug,
+            namespace: entry?.namespace,
+            object_type: entry?.object_type,
+            error: entry?.error,
+          };
+        }
+        const rawItems = Array.isArray(r.items)
+          ? r.items
+          : Array.isArray(r.objects)
+            ? r.objects
+            : [];
+        const items = rawItems.map(normalizeObjectRecord);
+        return {
+          key: entry.key,
+          space_slug: entry.space_slug,
+          namespace: entry.namespace,
+          object_type: entry.object_type,
+          error: entry.error,
+          result: {
+            items,
+            total: typeof r.total === "number" ? r.total : items.length,
+            aggregates: isPlainRecord(r.aggregates) ? r.aggregates : undefined,
+            masked_fields: Array.isArray(r.masked_fields) ? r.masked_fields : undefined,
+            osp_applied: Boolean(r.osp_applied),
+          },
+        };
+      }),
     };
   },
 

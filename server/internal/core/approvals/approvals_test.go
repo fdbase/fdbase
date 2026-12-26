@@ -276,9 +276,25 @@ func TestService_PG_Create_Get_List_Validation(t *testing.T) {
 	}
 }
 
+func seedSecondApproverPG(t *testing.T, fx testPGFixture) string {
+	t.Helper()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	username := "apv_coadmin_" + suffix
+	var approverID string
+	if err := fx.pool.QueryRow(context.Background(), `
+		INSERT INTO users (org_id, username, email, display_name, role, status)
+		VALUES ($1::uuid, $2, $3, 'Approvals Co-Admin', 'admin', 'active')
+		RETURNING id::text
+	`, fx.orgID, username, username+"@test.local").Scan(&approverID); err != nil {
+		t.Fatalf("seed second approver: %v", err)
+	}
+	return approverID
+}
+
 func TestService_PG_ConcurrentDecide_10Goroutines(t *testing.T) {
 	fx := openIsolatedTestPG(t)
 	ctx := context.Background()
+	approverID := seedSecondApproverPG(t, fx)
 
 	bus := drivers.NewMemoryEventBus()
 	defer func() { _ = bus.Close() }()
@@ -323,7 +339,7 @@ func TestService_PG_ConcurrentDecide_10Goroutines(t *testing.T) {
 			if idx%2 == 1 {
 				decision = DecisionRejected
 			}
-			res, err := svc.Decide(ctx, req.ID, fx.userID, decision, fmt.Sprintf("worker-%d", idx))
+			res, err := svc.Decide(ctx, req.ID, approverID, decision, fmt.Sprintf("worker-%d", idx))
 			if err == nil {
 				successCount.Add(1)
 				errMu.Lock()
@@ -362,7 +378,7 @@ func TestService_PG_ConcurrentDecide_10Goroutines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get after concurrent Decide failed: %v", err)
 	}
-	if persisted.Status != winner.Status || persisted.DecisionNote != winner.DecisionNote || persisted.DecidedBy != fx.userID || persisted.DecidedAt == nil {
+	if persisted.Status != winner.Status || persisted.DecisionNote != winner.DecisionNote || persisted.DecidedBy != approverID || persisted.DecidedAt == nil {
 		t.Fatalf("persisted row %+v does not match winner %+v", persisted, winner)
 	}
 }
@@ -439,6 +455,7 @@ func TestService_PG_RecordAudit_And_ImpactSummary(t *testing.T) {
 	fx := openIsolatedTestPG(t)
 	ctx := context.Background()
 	svc := NewService(fx.pool, nil)
+	approverID := seedSecondApproverPG(t, fx)
 
 	// Record document extraction + AI draft Impact metrics directly.
 	if err := svc.RecordAudit(ctx, AuditEntry{
@@ -473,10 +490,10 @@ func TestService_PG_RecordAudit_And_ImpactSummary(t *testing.T) {
 		t.Fatalf("Create apvPending failed: %v", err)
 	}
 
-	if _, err := svc.Decide(ctx, apvApprove.ID, fx.userID, DecisionApproved, "LGTM"); err != nil {
+	if _, err := svc.Decide(ctx, apvApprove.ID, approverID, DecisionApproved, "LGTM"); err != nil {
 		t.Fatalf("Decide approve failed: %v", err)
 	}
-	if _, err := svc.Decide(ctx, apvReject.ID, fx.userID, DecisionRejected, "Margin too low"); err != nil {
+	if _, err := svc.Decide(ctx, apvReject.ID, approverID, DecisionRejected, "Margin too low"); err != nil {
 		t.Fatalf("Decide reject failed: %v", err)
 	}
 

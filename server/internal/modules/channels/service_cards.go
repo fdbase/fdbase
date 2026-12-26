@@ -31,6 +31,9 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	if err := card.Validate(); err != nil {
 		return nil, err
 	}
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return nil, pauseErr
+	}
 
 	s.mu.Lock()
 	s.sweepSeenNoticesLocked(s.now(), s.maxSeenNotices)
@@ -193,6 +196,9 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 	slug := strings.ToLower(strings.TrimSpace(channelSlug))
 	if slug == "" {
 		return BroadcastResult{}, fmt.Errorf("%w: channel slug is required", ErrInvalidInput)
+	}
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return BroadcastResult{Slug: slug, OK: false, Error: pauseErr.Error()}, pauseErr
 	}
 	threadKey = strings.TrimSpace(threadKey)
 	shortID := extractShortIDFromCard(card)
@@ -397,6 +403,9 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 }
 
 func (s *Service) sendSingleCardUpdate(ctx context.Context, ref CardDeliveryRef, card *extsdk.AbstractCardIR) {
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return
+	}
 	if !s.hub.IsConnected(ref.Slug) {
 		return
 	}

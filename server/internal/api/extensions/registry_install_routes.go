@@ -187,16 +187,13 @@ type catalogEntryRecord struct {
 	UsesTrustedESM  bool
 	Version         string
 	Status          string
+	MinHostVersion  string
+	Yanked          bool
+	YankReason      string
+	RenderMode      string
 	RequiresPlugins []string
 	Artifacts       *RegistryArtifacts
-}
-
-func (r catalogEntryRecord) isTier15() bool {
-	if r.UsesTrustedESM {
-		return true
-	}
-	t := strings.ToLower(strings.TrimSpace(r.Tier))
-	return t == "tier1.5" || t == "trusted_esm" || t == string(extsdk.RenderModeTrustedESM)
+	Manifest        *extsdk.ManifestV2
 }
 
 func (r catalogEntryRecord) isTier1() bool {
@@ -207,75 +204,6 @@ func (r catalogEntryRecord) isTier1() bool {
 	return r.Species == "template" || r.Species == "theme" || t == "tier1" || t == string(extsdk.TierDeclarative)
 }
 
-func buildCatalogEntryIndex(snap *discoveredPluginCatalog) map[string]catalogEntryRecord {
-	idx := make(map[string]catalogEntryRecord)
-	if snap == nil {
-		return idx
-	}
-	for _, ch := range snap.channels {
-		if ch.Manifest == nil || strings.TrimSpace(ch.Manifest.Slug) == "" {
-			continue
-		}
-		slug := strings.TrimSpace(ch.Manifest.Slug)
-		idx[slug] = catalogEntryRecord{
-			Slug:            slug,
-			Species:         firstNonEmptyExtString(ch.Meta.Species, "plugin"),
-			Tier:            firstNonEmptyExtString(string(ch.Manifest.Runtime.Tier), "tier2"),
-			Version:         ch.Manifest.Version,
-			Status:          ch.Meta.Status,
-			RequiresPlugins: cloneNonEmptyStrings(ch.Meta.RequiresPlugins),
-			Artifacts:       ch.Meta.Artifacts,
-		}
-	}
-	for _, sc := range snap.sidecars {
-		if sc.Manifest == nil || strings.TrimSpace(sc.Manifest.Slug) == "" {
-			continue
-		}
-		slug := strings.TrimSpace(sc.Manifest.Slug)
-		idx[slug] = catalogEntryRecord{
-			Slug:            slug,
-			Species:         firstNonEmptyExtString(sc.Meta.Species, "plugin"),
-			Tier:            firstNonEmptyExtString(string(sc.Manifest.Runtime.Tier), "tier2"),
-			UsesTrustedESM:  sc.Manifest.UsesTrustedESM(),
-			Version:         sc.Manifest.Version,
-			Status:          sc.Meta.Status,
-			RequiresPlugins: cloneNonEmptyStrings(sc.Meta.RequiresPlugins),
-			Artifacts:       sc.Meta.Artifacts,
-		}
-	}
-	for _, pk := range snap.packs {
-		if pk.Manifest == nil || strings.TrimSpace(pk.Manifest.Slug) == "" {
-			continue
-		}
-		slug := strings.TrimSpace(pk.Manifest.Slug)
-		idx[slug] = catalogEntryRecord{
-			Slug:            slug,
-			Species:         firstNonEmptyExtString(pk.Meta.Species, "template"),
-			Tier:            firstNonEmptyExtString(string(pk.Manifest.Runtime.Tier), "tier1"),
-			UsesTrustedESM:  pk.Manifest.UsesTrustedESM(),
-			Version:         pk.Manifest.Version,
-			Status:          pk.Meta.Status,
-			RequiresPlugins: cloneNonEmptyStrings(pk.Meta.RequiresPlugins),
-			Artifacts:       pk.Meta.Artifacts,
-		}
-	}
-	for _, th := range snap.themes {
-		if th.Manifest == nil || strings.TrimSpace(th.Manifest.Slug) == "" {
-			continue
-		}
-		slug := strings.TrimSpace(th.Manifest.Slug)
-		idx[slug] = catalogEntryRecord{
-			Slug:            slug,
-			Species:         firstNonEmptyExtString(th.Meta.Species, "theme"),
-			Tier:            firstNonEmptyExtString(string(th.Manifest.Runtime.Tier), "tier1"),
-			Version:         th.Manifest.Version,
-			Status:          th.Meta.Status,
-			RequiresPlugins: cloneNonEmptyStrings(th.Meta.RequiresPlugins),
-			Artifacts:       th.Meta.Artifacts,
-		}
-	}
-	return idx
-}
 
 // resolveRegistryInstallOrder computes a deterministic Kahn topological installation order
 // (dependencies first, dependents after) across targetSlugs and their transitive requires_plugins.
@@ -597,16 +525,7 @@ func (h *Handler) isBuiltinModuleActive(ctx context.Context, slug string) bool {
 			}
 		}
 	}
-	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
-		if recs, err := esmStore.ListInstalled(); err == nil {
-			for _, rec := range recs {
-				if strings.EqualFold(rec.PluginID, s) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return h.isTrustedESMInstalled(s)
 }
 
 func (h *Handler) isPluginInstalled(slug string) bool {
@@ -634,16 +553,7 @@ func (h *Handler) isPluginInstalled(slug string) bool {
 			}
 		}
 	}
-	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
-		if recs, err := esmStore.ListInstalled(); err == nil {
-			for _, rec := range recs {
-				if strings.EqualFold(rec.PluginID, s) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return h.isTrustedESMInstalled(s)
 }
 
 func (h *Handler) isFitoutInstalled(ctx context.Context, slug string) bool {
@@ -692,11 +602,11 @@ func (h *Handler) collectInstalledSlugs(ctx context.Context) map[string]bool {
 			}
 		}
 	}
-	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
-		if recs, err := esmStore.ListInstalled(); err == nil {
-			for _, rec := range recs {
-				if rec.PluginID != "" {
-					out[rec.PluginID] = true
+	if store := h.effectiveTrustedESMStore(); store != nil && store.BaseDir() != "" {
+		if recs, err := store.ListInstalled(); err == nil {
+			for _, r := range recs {
+				if r.PluginID != "" {
+					out[r.PluginID] = true
 				}
 			}
 		}
@@ -751,6 +661,7 @@ func (h *Handler) recordRegistryAudit(ctx context.Context, action, targetType, t
 	})
 }
 
+
 func (h *Handler) installSingleCatalogEntry(
 	ctx context.Context,
 	rec catalogEntryRecord,
@@ -760,7 +671,11 @@ func (h *Handler) installSingleCatalogEntry(
 	usingServerTrustRoot bool,
 	policy netsec.Policy,
 	activePlugins map[string]bool,
+	snap *discoveredPluginCatalog,
 ) (RegistryInstalledStep, error) {
+	if err := h.validateCatalogEntryInstallable(rec, snap); err != nil {
+		return RegistryInstalledStep{}, err
+	}
 	artifact, maxBytes, err := resolveEntryDownloadArtifact(rec, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return RegistryInstalledStep{}, err
@@ -769,11 +684,19 @@ func (h *Handler) installSingleCatalogEntry(
 	if err != nil {
 		return RegistryInstalledStep{}, err
 	}
-
-	if rec.isTier15() {
-		return h.installTier15CatalogEntry(ctx, rec, payload, actualSHA, activePlugins)
+	var revokedKeyIDs []string
+	if snap != nil {
+		revokedKeyIDs = snap.revokedKeyIDs
+		for _, revSHA := range snap.revokedPackageSHA256s {
+			if strings.EqualFold(strings.TrimSpace(revSHA), actualSHA) {
+				return RegistryInstalledStep{}, fmt.Errorf("%w: downloaded sha256 %s is revoked", ErrRegistryEntryYankedOrRevoked, actualSHA)
+			}
+		}
 	}
 
+	if rec.isTier15() {
+		return h.installTier15CatalogEntry(ctx, rec, payload, actualSHA, revokedKeyIDs, activePlugins)
+	}
 	if rec.isTier1() {
 		store, err := h.requireFitoutLifecycle()
 		if err != nil {
@@ -843,6 +766,7 @@ func (h *Handler) installSingleCatalogEntry(
 	}
 	st, err := sup.InstallFromStream(ctx, bytes.NewReader(payload), supervisor.InstallOptions{
 		TrustedPublicKeys: trustedKeys,
+		RevokedKeyIDs:     revokedKeyIDs,
 		RequireSignature:  requireSig,
 		AutoStart:         autoStart,
 	})
@@ -977,6 +901,18 @@ func (h *Handler) buildPresetApplyPlan(ctx context.Context, preset RegistryPrese
 		}
 		rec, ok := catalog[slug]
 		if ok {
+			if valErr := h.validateCatalogEntryInstallable(rec, nil); valErr != nil {
+				kind := "plugin"
+				if (rec.isTier1() && !rec.isTier15()) || templateSet[slug] {
+					kind = "template"
+				}
+				plan.SkippedItems = append(plan.SkippedItems, PresetSkippedItem{
+					Kind:   kind,
+					Slug:   slug,
+					Reason: valErr.Error(),
+				})
+				continue
+			}
 			if strings.EqualFold(strings.TrimSpace(rec.Status), "upcoming") {
 				kind := "plugin"
 				if rec.isTier1() || templateSet[slug] {
@@ -1003,7 +939,7 @@ func (h *Handler) buildPresetApplyPlan(ctx context.Context, preset RegistryPrese
 			}
 		}
 		filteredOrder = append(filteredOrder, slug)
-		if ok && rec.isTier1() {
+		if ok && rec.isTier1() && !rec.isTier15() {
 			plan.InstallTemplates = append(plan.InstallTemplates, slug)
 		} else if templateSet[slug] {
 			plan.InstallTemplates = append(plan.InstallTemplates, slug)
@@ -1171,7 +1107,7 @@ func (h *Handler) registerRegistryInstallAndPresetRoutes(api huma.API) {
 				})
 				continue
 			}
-			step, instErr := h.installSingleCatalogEntry(ctx, rec, autoStart, trustedKeys, requireSig, usingServerTrustRoot, policy, installedBefore)
+			step, instErr := h.installSingleCatalogEntry(ctx, rec, autoStart, trustedKeys, requireSig, usingServerTrustRoot, policy, installedBefore, catSnap)
 			if instErr != nil {
 				return nil, mapRegistryInstallErr(instErr)
 			}
@@ -1237,7 +1173,18 @@ func (h *Handler) registerRegistryInstallAndPresetRoutes(api huma.API) {
 			}
 		}
 
-		if !uninstalledSupervisor && !uninstalledFitout {
+		uninstalledTrustedESM := false
+		if store := h.effectiveTrustedESMStore(); store != nil && store.BaseDir() != "" {
+			deleted, err := store.DeletePlugin(slug)
+			if err != nil {
+				return nil, mapTrustedESMInstallErr(err)
+			}
+			if deleted {
+				uninstalledTrustedESM = true
+			}
+		}
+
+		if !uninstalledSupervisor && !uninstalledFitout && !uninstalledTrustedESM {
 			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("installed extension %q not found", slug))
 		}
 
@@ -1247,6 +1194,8 @@ func (h *Handler) registerRegistryInstallAndPresetRoutes(api huma.API) {
 			kind = "both"
 		case uninstalledFitout:
 			kind = "fitout"
+		case uninstalledTrustedESM && !uninstalledSupervisor:
+			kind = "trusted_esm"
 		}
 
 		h.emitUIManifestChanged(ctx, "registry_uninstall", []string{slug})
@@ -1393,7 +1342,7 @@ func (h *Handler) registerRegistryInstallAndPresetRoutes(api huma.API) {
 			if err := ensureTrustConfig(); err != nil {
 				return nil, err
 			}
-			step, instErr := h.installSingleCatalogEntry(ctx, rec, autoStart, trustedKeys, requireSig, usingServerTrustRoot, policy, installedSlugs)
+			step, instErr := h.installSingleCatalogEntry(ctx, rec, autoStart, trustedKeys, requireSig, usingServerTrustRoot, policy, installedSlugs, catSnap)
 			if instErr != nil {
 				return nil, mapRegistryInstallErr(instErr)
 			}
@@ -1416,7 +1365,7 @@ func (h *Handler) registerRegistryInstallAndPresetRoutes(api huma.API) {
 					if err := ensureTrustConfig(); err != nil {
 						return nil, err
 					}
-					step, instErr := h.installSingleCatalogEntry(ctx, rec, false, trustedKeys, requireSig, usingServerTrustRoot, policy, installedSlugs)
+					step, instErr := h.installSingleCatalogEntry(ctx, rec, false, trustedKeys, requireSig, usingServerTrustRoot, policy, installedSlugs, catSnap)
 					if instErr != nil {
 						return nil, mapRegistryInstallErr(instErr)
 					}

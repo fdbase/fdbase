@@ -83,6 +83,12 @@ var (
 	ErrExpired = errors.New("approvals: request has expired")
 	// ErrSelfApprovalForbidden is returned when the requester attempts to self-approve a high/critical-risk request (HTTP 403).
 	ErrSelfApprovalForbidden = errors.New("approvals: requester cannot self-approve high-risk request")
+	// ErrUnauthorizedApprover is returned when the actor lacks the required declarative approverRoles (HTTP 403).
+	ErrUnauthorizedApprover error = &codedStatusError{
+		msg:    "approvals: actor does not hold required approver role for this request",
+		status: http.StatusForbidden,
+		code:   "APPROVAL_ROLE_FORBIDDEN",
+	}
 	// ErrSelfApprovalConfirmationRequired is returned when the sole owner in personal (opc) mode
 	// attempts to self-approve a high/critical-risk request without explicit self_confirm_ack=true (HTTP 400).
 	ErrSelfApprovalConfirmationRequired error = &codedStatusError{

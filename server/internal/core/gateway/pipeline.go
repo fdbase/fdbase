@@ -145,6 +145,8 @@ type usageLedgerInput struct {
 	Aborted                   bool
 	Latency                   time.Duration
 	PromptIncludesCacheCompat bool
+	PreReservedMicros         int64
+	ReservedAt                time.Time
 }
 
 func buildUsageRecord(in usageLedgerInput) UsageRecord {
@@ -194,9 +196,15 @@ func buildUsageRecord(in usageLedgerInput) UsageRecord {
 		OutputPricePer1MCents:      in.Resolved.OutputPricePer1MCents,
 		CachedInputPricePer1MCents: in.Resolved.CachedInputPricePer1MCents,
 		PricingOverrides:           in.Resolved.PricingOverrides,
+		PreReservedMicros:          in.PreReservedMicros,
 		IsEstimated:                isEstimated,
 		LatencyMS:                  int(in.Latency.Milliseconds()),
-		CreatedAt:                  time.Now().UTC(),
+		CreatedAt: func() time.Time {
+			if !in.ReservedAt.IsZero() {
+				return in.ReservedAt.UTC()
+			}
+			return time.Now().UTC()
+		}(),
 	}
 }
 

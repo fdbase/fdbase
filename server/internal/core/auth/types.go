@@ -354,6 +354,7 @@ type AdminResetPasswordResult struct {
 	TemporaryPassword  string `json:"temporary_password,omitempty"`
 	MustChangePassword bool   `json:"must_change_password"`
 	RevokedSessions    int    `json:"revoked_sessions"`
+	RevokedTokens      int    `json:"revoked_tokens"`
 }
 
 // PairCodePreview contains non-consuming preview metadata for fdb://pair human confirmation.
@@ -367,23 +368,25 @@ type PairCodePreview struct {
 
 // User models a row in the users table (never exposing password_hash).
 type User struct {
-	ID                 string    `json:"id"`
-	OrgID              string    `json:"org_id"`
-	DepartmentID       *string   `json:"department_id,omitempty"`
-	Username           string    `json:"username"`
-	Email              string    `json:"email"`
-	DisplayName        string    `json:"display_name"`
-	Role               string    `json:"role"`
-	Locale             string    `json:"locale"`
-	Timezone           string    `json:"timezone"`
-	Status             string    `json:"status"`
-	AuthVersion        int       `json:"auth_version"`
-	MustChangePassword bool      `json:"must_change_password"`
-	HasPassword        bool      `json:"has_password"`
-	Preferences        string    `json:"preferences"`
-	MonthlyBudgetCents *int64    `json:"monthly_budget_cents,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                 string         `json:"id"`
+	OrgID              string         `json:"org_id"`
+	DepartmentID       *string        `json:"department_id,omitempty"`
+	Username           string         `json:"username"`
+	Email              string         `json:"email"`
+	DisplayName        string         `json:"display_name"`
+	Role               string         `json:"role"`
+	Locale             string         `json:"locale"`
+	Timezone           string         `json:"timezone"`
+	Status             string         `json:"status"`
+	AuthVersion        int            `json:"auth_version"`
+	MustChangePassword bool           `json:"must_change_password"`
+	HasPassword        bool           `json:"has_password"`
+	Preferences        string         `json:"preferences"`
+	ABACAttrs          map[string]any `json:"abac_attrs,omitempty"`
+	BusinessRoles      []string       `json:"business_roles,omitempty"`
+	MonthlyBudgetCents *int64         `json:"monthly_budget_cents,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 // DefaultDesktopTokenScopes returns the canonical scope set granted to Desktop Bearer Tokens.

@@ -267,7 +267,7 @@ describe("sse-leader.ts cross-tab leader election, fallback & auth revocation", 
     assert.equal(room1LeaderEs.closed, true);
     assert.equal(FakeEventSource.instances.length, 3);
     const promotedEs = FakeEventSource.instances[2];
-    assert.equal(promotedEs.url, "/api/v1/conversations/room-1/stream");
+    assert.equal(promotedEs.url, "/api/v1/conversations/room-1/stream?after_seq=1");
 
     promotedEs.emit("message", '{"seq":2}');
     assert.equal(tab1Events.length, 1);
