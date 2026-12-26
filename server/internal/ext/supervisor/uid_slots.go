@@ -87,6 +87,18 @@ func (a *DynamicUIDAllocator) Lookup(slug string) (int, int, bool) {
 	return id, id, true
 }
 
+// ContainsUID reports whether uid is currently assigned to an active plugin slot.
+func (a *DynamicUIDAllocator) ContainsUID(uid int) bool {
+	if a == nil || uid < a.base || uid >= a.base+a.maxSlots {
+		return false
+	}
+	slot := uid - a.base
+	a.mu.Lock()
+	_, ok := a.slotOwner[slot]
+	a.mu.Unlock()
+	return ok
+}
+
 // Release frees the slot assigned to slug (called on Uninstall).
 func (a *DynamicUIDAllocator) Release(slug string) {
 	if a == nil {

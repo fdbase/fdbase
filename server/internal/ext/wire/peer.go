@@ -108,6 +108,7 @@ type PeerOptions struct {
 	MaxConcurrentRequests int
 	AllowedPeerUID        *int
 	AllowedPeerUIDs       []int
+	AllowPeerUID          func(uid int) bool
 	SocketGID             int
 	Handler               HandlerFunc
 	OnClose               func(*Peer)

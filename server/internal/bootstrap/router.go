@@ -365,6 +365,7 @@ func buildExtensionsHandler(
 	}
 	pluginSup := supervisor.NewFromHost(supOpts)
 	if rt.CordisContainer != nil {
+		extruntime.Provide(rt.CordisContainer.RootScope(), capPluginSupervisor, pluginSup)
 		rt.CordisContainer.RootScope().Defer(pluginSup.Close)
 	}
 	if !rt.IncludeAllForOpenAPI && pluginSup.LocalExecEnabled() && strings.TrimSpace(rt.Cfg.DataDir) != "" {

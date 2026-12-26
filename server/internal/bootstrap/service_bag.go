@@ -9,12 +9,16 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/ext/netsecproxy"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/supervisor"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // capProxyTokenStore publishes the netsec HTTP CONNECT proxy token registry into Cordis RootScope.
 var capProxyTokenStore = extruntime.NewToken[*netsecproxy.MemoryTokenStore]("core.svc.netsec_proxy_tokens", "v2")
+
+// capPluginSupervisor publishes the live PluginProcessSupervisor into Cordis RootScope for UDS dynamic UID checks.
+var capPluginSupervisor = extruntime.NewToken[*supervisor.PluginProcessSupervisor]("core.svc.plugin_supervisor", "v2")
 
 // ServiceBag stores optional pre-constructed module instances keyed by typed Cordis tokens
 // prior to plugin Scope activation. Publishing into Cordis Container happens exclusively

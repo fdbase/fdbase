@@ -221,6 +221,41 @@ func pluginManifestHasScope(regMeta RegisterParams, required string) bool {
 	return checkList(regMeta.Capabilities)
 }
 
+func isValidTenantIdentifier(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	if strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == '/' || c == '\\' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// verifiedHostOntologyPrincipal constructs a strictly host-verified Principal from authenticated
+// RunToken or daemon claims, ignoring any untrusted principal fields supplied in plugin JSON.
+func verifiedHostOntologyPrincipal(slug string, claims HostRunTokenClaims, isDaemon bool) extsdk.Principal {
+	role := "member"
+	if isDaemon {
+		role = "service"
+	}
+	userID := strings.TrimSpace(claims.UserID)
+	if userID == "" {
+		userID = "plugin:" + slug
+	}
+	return extsdk.Principal{
+		OrgID:  claims.OrgID,
+		UserID: userID,
+		Role:   role,
+		Scopes: append([]string(nil), claims.Scopes...),
+	}
+}
+
 // verifyTokenOrDaemonScope authorizes a plugin -> host RPC either via a workflow short-lived RunToken
 // OR (when RunToken is empty) via manifest-declared daemon plugin scope authorization.
 func (g *HostRPCGateway) verifyTokenOrDaemonScope(
@@ -234,7 +269,16 @@ func (g *HostRPCGateway) verifyTokenOrDaemonScope(
 ) (HostRunTokenClaims, string, bool, *RPCError) {
 	if strings.TrimSpace(runToken) != "" {
 		claims, spaceID, rpcErr := g.verifyTokenAndScope(runToken, requestedSpaceID, requiredScope)
-		return claims, spaceID, false, rpcErr
+		if rpcErr != nil {
+			return claims, spaceID, false, rpcErr
+		}
+		if !isValidTenantIdentifier(claims.OrgID) {
+			return HostRunTokenClaims{}, "", false, &RPCError{Code: CodeInvalidParams, Message: "invalid org_id in run_token"}
+		}
+		if spaceID != "" && !isValidTenantIdentifier(spaceID) {
+			return HostRunTokenClaims{}, "", false, &RPCError{Code: CodeInvalidParams, Message: "invalid space_id"}
+		}
+		return claims, spaceID, false, nil
 	}
 	if !pluginManifestHasScope(regMeta, requiredScope) {
 		return HostRunTokenClaims{}, "", false, &RPCError{
@@ -249,14 +293,21 @@ func (g *HostRPCGateway) verifyTokenOrDaemonScope(
 	if orgID == "" {
 		return HostRunTokenClaims{}, "", false, &RPCError{Code: CodeInvalidParams, Message: "org_id is required for daemon host rpc"}
 	}
+	if !isValidTenantIdentifier(orgID) {
+		return HostRunTokenClaims{}, "", false, &RPCError{Code: CodeInvalidParams, Message: "invalid org_id"}
+	}
+	spaceID := strings.TrimSpace(requestedSpaceID)
+	if spaceID != "" && !isValidTenantIdentifier(spaceID) {
+		return HostRunTokenClaims{}, "", false, &RPCError{Code: CodeInvalidParams, Message: "invalid space_id"}
+	}
 	claims := HostRunTokenClaims{
 		OrgID:   orgID,
-		SpaceID: strings.TrimSpace(requestedSpaceID),
+		SpaceID: spaceID,
 		UserID:  "plugin:" + slug,
 		RunID:   "daemon:" + slug,
 		Scopes:  []string{requiredScope},
 	}
-	return claims, strings.TrimSpace(requestedSpaceID), true, nil
+	return claims, spaceID, true, nil
 }
 
 func (g *HostRPCGateway) handleDBQuery(ctx context.Context, slug string, regMeta RegisterParams, rawParams json.RawMessage) (*HostDBQueryResult, error) {
@@ -393,42 +444,45 @@ func (g *HostRPCGateway) handleOntologyRPC(ctx context.Context, slug string, reg
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.ontology.query params"}
 		}
-		claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:read")
+		claims, spaceID, isDaemon, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:read")
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
 		p.OrgID = claims.OrgID
-		if p.SpaceID == "" {
+		if spaceID != "" {
 			p.SpaceID = spaceID
 		}
+		p.Principal = verifiedHostOntologyPrincipal(slug, claims, isDaemon)
 		return g.cfg.Ontology.Query(ctx, slug, p)
 	case MethodHostOntologyGet:
 		var p HostOntologyGetParams
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.ontology.get params"}
 		}
-		claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:read")
+		claims, spaceID, isDaemon, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:read")
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
 		p.OrgID = claims.OrgID
-		if p.SpaceID == "" {
+		if spaceID != "" {
 			p.SpaceID = spaceID
 		}
+		p.Principal = verifiedHostOntologyPrincipal(slug, claims, isDaemon)
 		return g.cfg.Ontology.Get(ctx, slug, p)
 	case MethodHostOntologyMutate:
 		var p HostOntologyMutateParams
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.ontology.mutate params"}
 		}
-		claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:write")
+		claims, spaceID, isDaemon, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, p.OrgID, p.SpaceID, "ontology:write")
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
 		p.OrgID = claims.OrgID
-		if p.SpaceID == "" {
+		if spaceID != "" {
 			p.SpaceID = spaceID
 		}
+		p.Principal = verifiedHostOntologyPrincipal(slug, claims, isDaemon)
 		return g.cfg.Ontology.Mutate(ctx, slug, p)
 	default:
 		return nil, &RPCError{Code: CodeMethodNotFound, Message: method}
@@ -550,10 +604,15 @@ func (g *HostRPCGateway) handleCASOpenFD(ctx context.Context, slug string, regMe
 		return nil, &RPCError{Code: CodeInvalidParams, Message: "sha256 must be 64 lowercase hex chars"}
 	}
 	key := pluginCASBlobKey(claims.OrgID, slug, digest)
-	if strings.TrimSpace(g.cfg.LocalBlobDir) == "" {
+	localRoot := filepath.Clean(strings.TrimSpace(g.cfg.LocalBlobDir))
+	if localRoot == "" || localRoot == "." {
 		return nil, &RPCError{Code: CodeInvalidRequest, Message: "local zero-copy CAS unavailable (use host.cas.presign)"}
 	}
-	absPath := filepath.Join(strings.TrimSpace(g.cfg.LocalBlobDir), filepath.FromSlash(key))
+	absPath := filepath.Clean(filepath.Join(localRoot, filepath.FromSlash(key)))
+	rel, relErr := filepath.Rel(localRoot, absPath)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, &RPCError{Code: CodeInvalidParams, Message: "cas path escapes local blob root"}
+	}
 	f, fi, err := OpenReadOnlyCASFile(absPath)
 	if err != nil {
 		return nil, &RPCError{Code: CodeInvalidRequest, Message: fmt.Sprintf("cas blob unavailable: %v", err)}

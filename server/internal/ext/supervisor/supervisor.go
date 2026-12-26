@@ -911,6 +911,15 @@ func (s *PluginProcessSupervisor) Uninstall(ctx context.Context, slug string) er
 
 // Diagnostics returns secret-scrubbed bounded 64 KiB stdout/stderr ring-buffer tails
 // and process isolation metadata for a supervised plugin.
+// HasAllocatedDynamicUID reports whether uid is currently allocated to a managed plugin
+// by this supervisor's DynamicUIDAllocator (used by ext/wire UDS SO_PEERCRED verification).
+func (s *PluginProcessSupervisor) HasAllocatedDynamicUID(uid int) bool {
+	if s == nil || s.uidAlloc == nil {
+		return false
+	}
+	return s.uidAlloc.ContainsUID(uid)
+}
+
 func (s *PluginProcessSupervisor) Diagnostics(slug string) (*PluginDiagnostics, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, slug)

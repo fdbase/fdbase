@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type recordedExec struct {
@@ -91,9 +94,20 @@ func TestAppPlanePool_RejectsForbiddenEscapeSQLAndRollsBackBatch(t *testing.T) {
 
 	forbidden := []string{
 		"RESET ROLE",
+		"RESET ALL",
+		"RESET fdbase.org_id",
 		"SET LOCAL ROLE postgres",
+		"SET/*x*/LOCAL ROLE postgres",
+		"SET -- comment\n LOCAL fdbase.org_id = 'other'",
+		"SET LOCAL fdbase.org_id = 'other'",
+		"SET fdbase.space_id = 'other'",
 		"SET search_path = public",
 		"SELECT set_config('fdbase.org_id', 'evil', true)",
+		"SELECT set_config($1, $2, true)",
+		"SELECT set_config('fdbase' || '.org_id', 'victim', true)",
+		"SELECT pg_catalog.set_config($1, $2, true)",
+		"SELECT $$SELECT set_config('fdbase.org_id','victim',true)$$",
+		"SELECT $tag$body$tag$",
 		"SELECT * FROM public.api_tokens",
 		"SELECT 1; DROP TABLE users",
 		"COPY t FROM PROGRAM 'id'",
@@ -105,6 +119,14 @@ func TestAppPlanePool_RejectsForbiddenEscapeSQLAndRollsBackBatch(t *testing.T) {
 		}
 	}
 
+	// Legitimate UPDATE ... SET and positional parameters ($1, $2) must still succeed.
+	if _, err := pool.Exec(context.Background(), "ext-crm", "org-1", "sp-1", Statement{
+		SQL:  "UPDATE items SET name = $1 WHERE id = $2",
+		Args: []any{"ok", 42},
+	}); err != nil {
+		t.Fatalf("expected legitimate UPDATE ... SET to pass, got %v", err)
+	}
+
 	// Atomicity check on TxBatch failure.
 	fb.failOnSQL = "BOOM"
 	_, err := pool.TxBatch(context.Background(), "ext-crm", "org-1", "sp-1", []Statement{
@@ -114,4 +136,88 @@ func TestAppPlanePool_RejectsForbiddenEscapeSQLAndRollsBackBatch(t *testing.T) {
 	if err == nil || !fb.lastTx.rolledBack || fb.lastTx.committed {
 		t.Fatalf("expected rollback on batch failure, err=%v rolledBack=%v committed=%v", err, fb.lastTx.rolledBack, fb.lastTx.committed)
 	}
+}
+
+type blockingBeginner struct {
+	mu          sync.Mutex
+	active      atomic.Int32
+	peak        atomic.Int32
+	sawDeadline atomic.Bool
+	blockCh     chan struct{}
+}
+
+func (b *blockingBeginner) BeginTx(ctx context.Context) (TxHandle, error) {
+	cur := b.active.Add(1)
+	for {
+		old := b.peak.Load()
+		if cur <= old || b.peak.CompareAndSwap(old, cur) {
+			break
+		}
+	}
+	return &blockingTx{b: b}, nil
+}
+func (b *blockingBeginner) Close() {}
+
+type blockingTx struct{ b *blockingBeginner }
+
+func (t *blockingTx) ExecSQL(ctx context.Context, sql string, _ ...any) (int64, string, error) {
+	if _, ok := ctx.Deadline(); ok {
+		t.b.sawDeadline.Store(true)
+	}
+	return 1, "OK", nil
+}
+func (t *blockingTx) QuerySQL(ctx context.Context, _ string, _ int, _ ...any) (*QueryResult, error) {
+	if _, ok := ctx.Deadline(); ok {
+		t.b.sawDeadline.Store(true)
+	}
+	if t.b.blockCh != nil {
+		select {
+		case <-t.b.blockCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &QueryResult{Columns: []string{"ok"}, RowCount: 1}, nil
+}
+func (t *blockingTx) Commit(_ context.Context) error {
+	t.b.active.Add(-1)
+	return nil
+}
+func (t *blockingTx) Rollback(_ context.Context) error {
+	t.b.active.Add(-1)
+	return nil
+}
+
+func TestAppPlanePool_EnforcesQueryTimeoutAndMaxConnsSemaphore(t *testing.T) {
+	// 1. Verify queryTimeout deadline propagates to QuerySQL even when caller passes nil ctx.
+	bb := &blockingBeginner{blockCh: make(chan struct{})}
+	pool := NewWithBeginner(bb, Config{MaxConns: 2, QueryTimeout: 60 * time.Millisecond})
+	//nolint:staticcheck // intentionally passing nil ctx to verify defensive timeout enforcement
+	_, err := pool.Query(nil, "ext-crm", "org-1", "sp-1", Statement{SQL: "SELECT 1"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded from enforced queryTimeout, got %v", err)
+	}
+	if !bb.sawDeadline.Load() {
+		t.Fatalf("expected txCtx deadline to propagate into QuerySQL")
+	}
+
+	// 2. Verify MaxConns semaphore caps concurrent transactions at 2 even when 6 goroutines run at once.
+	bb2 := &blockingBeginner{blockCh: make(chan struct{})}
+	pool2 := NewWithBeginner(bb2, Config{MaxConns: 2, QueryTimeout: 2 * time.Second})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = pool2.Query(context.Background(), "ext-crm", "org-1", "sp-1", Statement{SQL: "SELECT 1"})
+		}()
+	}
+	time.Sleep(40 * time.Millisecond)
+	if peak := bb2.peak.Load(); peak > 2 {
+		close(bb2.blockCh)
+		wg.Wait()
+		t.Fatalf("expected maxConns semaphore to cap concurrent txs at 2, observed peak=%d", peak)
+	}
+	close(bb2.blockCh)
+	wg.Wait()
 }

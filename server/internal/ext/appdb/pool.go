@@ -178,6 +178,7 @@ type Config struct {
 type AppPlanePool struct {
 	beginner        TxBeginner
 	maxConns        int32
+	sem             chan struct{}
 	queryTimeout    time.Duration
 	maxResultRows   int
 	maxTxStatements int
@@ -246,6 +247,7 @@ func newWithBeginner(beginner TxBeginner, maxConns int32, cfg Config) *AppPlaneP
 	return &AppPlanePool{
 		beginner:        beginner,
 		maxConns:        maxConns,
+		sem:             make(chan struct{}, maxConns),
 		queryTimeout:    timeout,
 		maxResultRows:   maxRows,
 		maxTxStatements: maxStmts,
@@ -282,16 +284,20 @@ func BuildKernelPreamble(pluginSlug string) (schemaName, roleName, setRoleSQL, s
 }
 
 var forbiddenSQLPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(?:SET|RESET)\s+(?:LOCAL\s+|SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)\b`),
-	regexp.MustCompile(`(?i)\bSET\s+(?:LOCAL\s+|SESSION\s+)?SEARCH_PATH\b`),
-	regexp.MustCompile(`(?i)\bSET_CONFIG\s*\(\s*'fdbase\.`),
+	// Block all top-level SET and RESET statements (prevents SET LOCAL fdbase.org_id, RESET ALL, SET ROLE, etc.)
+	regexp.MustCompile(`(?i)^\s*(?:SET|RESET)\b`),
+	// Block role/session/search_path/reset escapes even inside CTEs or subqueries
+	regexp.MustCompile(`(?i)\b(?:SET|RESET)\s+(?:LOCAL\s+|SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION|SEARCH_PATH|ALL)\b`),
+	regexp.MustCompile(`(?i)\bRESET\s+ALL\b`),
+	// Unconditionally block ALL set_config(...) calls regardless of arguments or schema qualification
+	regexp.MustCompile(`(?i)\bSET_CONFIG\b`),
 	regexp.MustCompile(`(?i)\b(?:CREATE|ALTER|DROP)\s+(?:ROLE|USER|DATABASE|EXTENSION|TABLESPACE)\b`),
 	regexp.MustCompile(`(?i)\bCOPY\b.*\bPROGRAM\b`),
 	regexp.MustCompile(`(?i)\b(?:public|pg_catalog\.pg_authid|pg_shadow)\b`),
 }
 
-// ValidatePluginSQL applies defense-in-depth static checks rejecting role-escape,
-// search_path tampering, tenant GUC spoofing, and multi-statement smuggling.
+// ValidatePluginSQL applies defense-in-depth static checks rejecting comments-smuggled escapes,
+// dollar-quoting, any set_config/SET/RESET tenant GUC tampering, role escapes, and multi-statement smuggling.
 func ValidatePluginSQL(sql string) error {
 	trimmed := strings.TrimSpace(sql)
 	if trimmed == "" {
@@ -300,9 +306,14 @@ func ValidatePluginSQL(sql string) error {
 	if strings.ContainsRune(trimmed, '\x00') {
 		return fmt.Errorf("%w: NUL byte in SQL", ErrForbiddenSQL)
 	}
-	// Strip a single trailing semicolon, then reject embedded semicolons outside string literals
-	// to prevent multi-statement smuggling into a single host.db.query/exec call.
-	noTrail := strings.TrimRight(trimmed, " \t\r\n;")
+	normalized, err := stripSQLCommentsAndCheckTokens(trimmed)
+	if err != nil {
+		return err
+	}
+	noTrail := strings.TrimRight(normalized, " \t\r\n;")
+	if noTrail == "" {
+		return fmt.Errorf("%w: empty SQL statement", ErrForbiddenSQL)
+	}
 	if hasUnquotedSemicolon(noTrail) {
 		return fmt.Errorf("%w: multi-statement SQL is forbidden; use host.db.tx_batch", ErrForbiddenSQL)
 	}
@@ -312,6 +323,118 @@ func ValidatePluginSQL(sql string) error {
 		}
 	}
 	return nil
+}
+
+// stripSQLCommentsAndCheckTokens strips SQL `--` and nested `/* ... */` comments outside quoted literals
+// (replacing each comment with a single space so tokens cannot be spliced) and rejects dollar-quoted
+// strings (`$$` / `$tag$`) and unterminated quotes/comments.
+func stripSQLCommentsAndCheckTokens(s string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+	inSingle := false
+	inDouble := false
+	n := len(s)
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if inSingle {
+			b.WriteByte(c)
+			if c == '\'' {
+				if i+1 < n && s[i+1] == '\'' {
+					i++
+					b.WriteByte(s[i])
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		if inDouble {
+			b.WriteByte(c)
+			if c == '"' {
+				if i+1 < n && s[i+1] == '"' {
+					i++
+					b.WriteByte(s[i])
+				} else {
+					inDouble = false
+				}
+			}
+			continue
+		}
+		if c == '\'' {
+			inSingle = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '"' {
+			inDouble = true
+			b.WriteByte(c)
+			continue
+		}
+		// Reject PostgreSQL dollar-quoting ($$ or $tag$) outside quotes.
+		if c == '$' && isDollarQuoteStart(s, i) {
+			return "", fmt.Errorf("%w: dollar-quoted SQL literals are forbidden", ErrForbiddenSQL)
+		}
+		// Strip single-line comment `-- ...`
+		if c == '-' && i+1 < n && s[i+1] == '-' {
+			b.WriteByte(' ')
+			i += 2
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Strip nested block comment `/* ... */`
+		if c == '/' && i+1 < n && s[i+1] == '*' {
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if s[i] == '/' && i+1 < n && s[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if s[i] == '*' && i+1 < n && s[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			if depth != 0 {
+				return "", fmt.Errorf("%w: unterminated SQL block comment", ErrForbiddenSQL)
+			}
+			b.WriteByte(' ')
+			i-- // loop increments i
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if inSingle || inDouble {
+		return "", fmt.Errorf("%w: unterminated SQL quoted literal", ErrForbiddenSQL)
+	}
+	return b.String(), nil
+}
+
+func isDollarQuoteStart(s string, pos int) bool {
+	if pos >= len(s) || s[pos] != '$' {
+		return false
+	}
+	if pos+1 < len(s) && s[pos+1] == '$' {
+		return true
+	}
+	// Positional parameters like $1, $2 are allowed; $tag$ starts with [A-Za-z_] and ends with $.
+	if pos+1 < len(s) && ((s[pos+1] >= 'a' && s[pos+1] <= 'z') || (s[pos+1] >= 'A' && s[pos+1] <= 'Z') || s[pos+1] == '_') {
+		for j := pos + 2; j < len(s); j++ {
+			ch := s[j]
+			if ch == '$' {
+				return true
+			}
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func hasUnquotedSemicolon(s string) bool {
@@ -334,28 +457,45 @@ func hasUnquotedSemicolon(s string) bool {
 	return false
 }
 
-func (p *AppPlanePool) beginIsolatedTx(ctx context.Context, pluginSlug, orgID, spaceID string) (TxHandle, context.CancelFunc, error) {
+func (p *AppPlanePool) beginIsolatedTx(ctx context.Context, pluginSlug, orgID, spaceID string) (context.Context, TxHandle, func(), error) {
 	if p == nil || p.beginner == nil {
-		return nil, nil, ErrPoolUnavailable
+		return nil, nil, nil, ErrPoolUnavailable
 	}
 	orgID = strings.TrimSpace(orgID)
 	spaceID = strings.TrimSpace(spaceID)
 	if strings.TrimSpace(pluginSlug) == "" || orgID == "" {
-		return nil, nil, ErrInvalidScope
+		return nil, nil, nil, ErrInvalidScope
 	}
 	_, _, setRoleSQL, setSearchPathSQL, setConfigSQL, err := BuildKernelPreamble(pluginSlug)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	txCtx, cancel := context.WithTimeout(ctx, p.queryTimeout)
+
+	// Bound concurrent AppPlanePool transactions to p.maxConns even when sharing a parent pool.
+	if p.sem != nil {
+		select {
+		case p.sem <- struct{}{}:
+		case <-txCtx.Done():
+			cancel()
+			return nil, nil, nil, fmt.Errorf("appdb: acquire pool slot: %w", txCtx.Err())
+		}
+	}
+	release := func() {
+		cancel()
+		if p.sem != nil {
+			<-p.sem
+		}
+	}
+
 	tx, err := p.beginner.BeginTx(txCtx)
 	if err != nil {
-		cancel()
-		return nil, nil, fmt.Errorf("appdb: begin tx: %w", err)
+		release()
+		return nil, nil, nil, fmt.Errorf("appdb: begin tx: %w", err)
 	}
 	for _, stmt := range []struct {
 		sql  string
@@ -366,12 +506,20 @@ func (p *AppPlanePool) beginIsolatedTx(ctx context.Context, pluginSlug, orgID, s
 		{sql: setConfigSQL, args: []any{orgID, spaceID}},
 	} {
 		if _, _, err := tx.ExecSQL(txCtx, stmt.sql, stmt.args...); err != nil {
-			_ = tx.Rollback(txCtx)
-			cancel()
-			return nil, nil, fmt.Errorf("appdb: kernel preamble failed: %w", err)
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = tx.Rollback(rbCtx)
+			rbCancel()
+			release()
+			return nil, nil, nil, fmt.Errorf("appdb: kernel preamble failed: %w", err)
 		}
 	}
-	return tx, cancel, nil
+	return txCtx, tx, release, nil
+}
+
+func rollbackTxSafely(tx TxHandle) {
+	rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer rbCancel()
+	_ = tx.Rollback(rbCtx)
 }
 
 // Query executes a single read/returning SQL query inside an isolated transaction.
@@ -379,18 +527,18 @@ func (p *AppPlanePool) Query(ctx context.Context, pluginSlug, orgID, spaceID str
 	if err := ValidatePluginSQL(stmt.SQL); err != nil {
 		return nil, err
 	}
-	tx, cancel, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
+	txCtx, tx, release, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	defer cancel()
+	defer release()
 
-	res, err := tx.QuerySQL(ctx, stmt.SQL, p.maxResultRows, stmt.Args...)
+	res, err := tx.QuerySQL(txCtx, stmt.SQL, p.maxResultRows, stmt.Args...)
 	if err != nil {
-		_ = tx.Rollback(ctx)
+		rollbackTxSafely(tx)
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(txCtx); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -401,18 +549,18 @@ func (p *AppPlanePool) Exec(ctx context.Context, pluginSlug, orgID, spaceID stri
 	if err := ValidatePluginSQL(stmt.SQL); err != nil {
 		return nil, err
 	}
-	tx, cancel, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
+	txCtx, tx, release, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	defer cancel()
+	defer release()
 
-	affected, tag, err := tx.ExecSQL(ctx, stmt.SQL, stmt.Args...)
+	affected, tag, err := tx.ExecSQL(txCtx, stmt.SQL, stmt.Args...)
 	if err != nil {
-		_ = tx.Rollback(ctx)
+		rollbackTxSafely(tx)
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(txCtx); err != nil {
 		return nil, err
 	}
 	return &ExecResult{RowsAffected: affected, CommandTag: tag}, nil
@@ -431,22 +579,22 @@ func (p *AppPlanePool) TxBatch(ctx context.Context, pluginSlug, orgID, spaceID s
 			return nil, fmt.Errorf("statements[%d]: %w", i, err)
 		}
 	}
-	tx, cancel, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
+	txCtx, tx, release, err := p.beginIsolatedTx(ctx, pluginSlug, orgID, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	defer cancel()
+	defer release()
 
 	out := make([]ExecResult, 0, len(stmts))
 	for _, s := range stmts {
-		affected, tag, err := tx.ExecSQL(ctx, s.SQL, s.Args...)
+		affected, tag, err := tx.ExecSQL(txCtx, s.SQL, s.Args...)
 		if err != nil {
-			_ = tx.Rollback(ctx)
+			rollbackTxSafely(tx)
 			return nil, err
 		}
 		out = append(out, ExecResult{RowsAffected: affected, CommandTag: tag})
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(txCtx); err != nil {
 		return nil, err
 	}
 	return &TxBatchResult{Results: out}, nil

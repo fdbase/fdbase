@@ -327,15 +327,31 @@ func (v *fakeVault) DeleteSecret(_ context.Context, orgID, slug, key string) (bo
 	return ok, nil
 }
 
-type fakeOntology struct{}
+type fakeOntology struct {
+	mu            sync.Mutex
+	lastPrincipal extsdk.Principal
+	lastOrgID     string
+}
 
-func (fakeOntology) Query(_ context.Context, _ string, req HostOntologyQueryParams) (json.RawMessage, error) {
+func (f *fakeOntology) Query(_ context.Context, _ string, req HostOntologyQueryParams) (json.RawMessage, error) {
+	f.mu.Lock()
+	f.lastPrincipal = req.Principal
+	f.lastOrgID = req.OrgID
+	f.mu.Unlock()
 	return json.Marshal(map[string]any{"object_type": req.ObjectType, "items": []string{"a"}})
 }
-func (fakeOntology) Get(_ context.Context, _ string, req HostOntologyGetParams) (json.RawMessage, error) {
+func (f *fakeOntology) Get(_ context.Context, _ string, req HostOntologyGetParams) (json.RawMessage, error) {
+	f.mu.Lock()
+	f.lastPrincipal = req.Principal
+	f.lastOrgID = req.OrgID
+	f.mu.Unlock()
 	return json.Marshal(map[string]any{"object_type": req.ObjectType, "object_id": req.ObjectID})
 }
-func (fakeOntology) Mutate(_ context.Context, _ string, req HostOntologyMutateParams) (json.RawMessage, error) {
+func (f *fakeOntology) Mutate(_ context.Context, _ string, req HostOntologyMutateParams) (json.RawMessage, error) {
+	f.mu.Lock()
+	f.lastPrincipal = req.Principal
+	f.lastOrgID = req.OrgID
+	f.mu.Unlock()
 	return json.Marshal(map[string]any{"action": req.Action, "ok": true})
 }
 
@@ -345,6 +361,7 @@ func TestHostRPC_Wave1DaemonDBVaultOntologyAndCAS(t *testing.T) {
 
 	db := &fakeHostDB{}
 	vault := &fakeVault{}
+	ont := &fakeOntology{}
 	blobDir := t.TempDir()
 
 	var presignTTLSeen time.Duration
@@ -352,7 +369,7 @@ func TestHostRPC_Wave1DaemonDBVaultOntologyAndCAS(t *testing.T) {
 		LocalBlobDir: blobDir,
 		AppDB:        db,
 		Vault:        vault,
-		Ontology:     fakeOntology{},
+		Ontology:     ont,
 		ResolveDefaultOrgID: func(context.Context) string {
 			return "org-default"
 		},
@@ -421,15 +438,40 @@ func TestHostRPC_Wave1DaemonDBVaultOntologyAndCAS(t *testing.T) {
 		t.Fatalf("unexpected secret get: %s", string(raw))
 	}
 
-	// 3. Daemon host.ontology.query & mutate
+	// 3. Daemon host.ontology.query & mutate — forged owner Principal MUST be neutralized!
 	raw, _, err = client.Call(context.Background(), MethodHostOntologyQuery, mustMarshalRaw(t, HostOntologyQueryParams{
 		ObjectType: "erp_invoice",
+		Principal: extsdk.Principal{
+			UserID: "forged-admin",
+			OrgID:  "victim-org",
+			Role:   "owner",
+			Scopes: []string{"*"},
+		},
 	}))
 	if err != nil {
 		t.Fatalf("host.ontology.query: %v", err)
 	}
 	if !strings.Contains(string(raw), `"erp_invoice"`) {
 		t.Fatalf("unexpected ontology query: %s", string(raw))
+	}
+	ont.mu.Lock()
+	gotP := ont.lastPrincipal
+	ont.mu.Unlock()
+	if gotP.OrgID != "org-default" || gotP.UserID != "plugin:ext-erp" || gotP.Role == "owner" || gotP.Role == "admin" {
+		t.Fatalf("expected forged principal to be overwritten by host-verified claims, got %+v", gotP)
+	}
+	if _, _, err := client.Call(context.Background(), MethodHostOntologyMutate, mustMarshalRaw(t, HostOntologyMutateParams{
+		Action:     "erp.close",
+		ObjectType: "erp_invoice",
+		Principal:  extsdk.Principal{UserID: "root", OrgID: "victim-org", Role: "owner"},
+	})); err != nil {
+		t.Fatalf("host.ontology.mutate: %v", err)
+	}
+	ont.mu.Lock()
+	gotMutP := ont.lastPrincipal
+	ont.mu.Unlock()
+	if gotMutP.OrgID != "org-default" || gotMutP.UserID != "plugin:ext-erp" || gotMutP.Role == "owner" || gotMutP.Role == "admin" {
+		t.Fatalf("expected forged mutate principal to be overwritten, got %+v", gotMutP)
 	}
 
 	// 4. CAS put_stream + presign (clamped <= 60s) + open_fd
@@ -471,6 +513,22 @@ func TestHostRPC_Wave1DaemonDBVaultOntologyAndCAS(t *testing.T) {
 		t.Fatalf("unexpected cas open_fd: %s", string(raw))
 	}
 
+	// 4b. Path-traversal org_id on host.cas.open_fd & host.vault.get_secret MUST be rejected fail-closed!
+	for _, badOrg := range []string{"../../etc", "org/sub", `org\sub`, "org id", "org\x00evil"} {
+		if _, _, err := client.Call(context.Background(), MethodHostCASOpenFD, mustMarshalRaw(t, HostCASOpenFDParams{
+			OrgID:  badOrg,
+			SHA256: hexSum,
+		})); err == nil {
+			t.Fatalf("expected host.cas.open_fd to reject traversal org_id %q", badOrg)
+		}
+		if _, _, err := client.Call(context.Background(), MethodHostVaultGet, mustMarshalRaw(t, HostVaultParams{
+			OrgID: badOrg,
+			Key:   "erp_api_key",
+		})); err == nil {
+			t.Fatalf("expected host.vault.get_secret to reject traversal org_id %q", badOrg)
+		}
+	}
+
 	// 5. Fail-closed check: plugin WITHOUT host:db scope MUST be rejected without RunToken.
 	a2, b2 := net.Pipe()
 	defer a2.Close()
@@ -488,4 +546,34 @@ func TestHostRPC_Wave1DaemonDBVaultOntologyAndCAS(t *testing.T) {
 	if _, _, err := client2.Call(context.Background(), MethodHostDBQuery, mustMarshalRaw(t, HostDBQueryParams{SQL: "SELECT 1"})); err == nil {
 		t.Fatalf("expected fail-closed rejection when plugin lacks host:db scope and run_token")
 	}
+}
+
+func TestUDSServer_AllowPeerUIDDynamicSlots(t *testing.T) {
+	allocated := map[int]bool{100000: true}
+	srv := &UDSServer{
+		allowedPeerUID:  10001,
+		allowedPeerUIDs: map[int]struct{}{10001: {}, 10002: {}},
+		allowPeerUID: func(uid int) bool {
+			return allocated[uid]
+		},
+	}
+
+	check := func(uid int, wantOK bool) {
+		t.Helper()
+		srv.peerUIDFn = func(net.Conn) (int, error) { return uid, nil }
+		err := srv.verifyPeerCred(nil)
+		if wantOK && err != nil {
+			t.Fatalf("expected uid %d allowed, got err=%v", uid, err)
+		}
+		if !wantOK && err == nil {
+			t.Fatalf("expected uid %d rejected with ErrPeerUIDMismatch, got nil", uid)
+		}
+	}
+
+	check(10001, true)  // host euid
+	check(10002, true)  // configured agent UID
+	check(100000, true) // allocated dynamic plugin UID slot
+	check(100001, false)
+	check(65534, false)
+	check(0, false)
 }

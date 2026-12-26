@@ -266,6 +266,7 @@ type UDSServer struct {
 	opts            PeerOptions
 	allowedPeerUID  int
 	allowedPeerUIDs map[int]struct{}
+	allowPeerUID    func(int) bool
 	peerUIDFn       func(net.Conn) (int, error)
 	closeOnce       sync.Once
 	wg              sync.WaitGroup
@@ -325,6 +326,7 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 		opts:            opts,
 		allowedPeerUID:  allowedPeerUID,
 		allowedPeerUIDs: allowedSet,
+		allowPeerUID:    opts.AllowPeerUID,
 	}
 	srv.wg.Add(1)
 	go srv.acceptLoop()
@@ -344,15 +346,16 @@ func (s *UDSServer) verifyPeerCred(conn net.Conn) error {
 		return fmt.Errorf("%w: %v", ErrPeerUIDMismatch, err)
 	}
 	if len(s.allowedPeerUIDs) > 0 {
-		if _, ok := s.allowedPeerUIDs[uid]; !ok {
-			return fmt.Errorf("%w: peer uid %d not in allowed uids", ErrPeerUIDMismatch, uid)
+		if _, ok := s.allowedPeerUIDs[uid]; ok {
+			return nil
 		}
+	} else if uid == s.allowedPeerUID {
 		return nil
 	}
-	if uid != s.allowedPeerUID {
-		return fmt.Errorf("%w: peer uid %d != allowed uid %d", ErrPeerUIDMismatch, uid, s.allowedPeerUID)
+	if s.allowPeerUID != nil && s.allowPeerUID(uid) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: peer uid %d not in allowed uids", ErrPeerUIDMismatch, uid)
 }
 
 func (s *UDSServer) acceptLoop() {

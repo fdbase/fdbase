@@ -328,7 +328,13 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		}
 		udsLn, udsErr := extwire.ListenUDS(udsPath, wireHub, extwire.PeerOptions{
 			AllowedPeerUIDs: allowedUIDs,
-			SocketGID:       cfg.AgentGID,
+			AllowPeerUID: func(uid int) bool {
+				if sup, ok := extruntime.LookupOne(cordisContainer, capPluginSupervisor); ok && sup != nil {
+					return sup.HasAllocatedDynamicUID(uid)
+				}
+				return false
+			},
+			SocketGID: cfg.AgentGID,
 		})
 		if udsErr != nil {
 			slog.Warn("ext/wire UDS listener failed to bind; falling back to WS/HTTP-stream transport", "socket_path", udsPath, "error", udsErr)
