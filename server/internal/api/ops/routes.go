@@ -139,14 +139,18 @@ type CreateBackupBodyInput struct {
 type RestoreBackupBodyInput struct {
 	ID   string `path:"id"`
 	Body *struct {
-		PauseOutboundOnRestore bool `json:"pause_outbound_on_restore,omitempty"`
-		ReconcileAppSchemas    bool `json:"reconcile_app_schemas,omitempty"`
-		RestoreDataDirState    bool `json:"restore_datadir_state,omitempty"`
+		PauseOutboundOnRestore bool  `json:"pause_outbound_on_restore,omitempty"`
+		ReconcileAppSchemas    bool  `json:"reconcile_app_schemas,omitempty"`
+		RestoreDataDirState    *bool `json:"restore_datadir_state,omitempty"`
 	}
 }
 
 type BackupRestoreOutput struct {
 	Body coreops.BackupRestoreResult
+}
+
+type RestoreFenceOutput struct {
+	Body coreops.RestoreOutboundFenceState
 }
 
 type BackupDrillOutput struct {
@@ -734,6 +738,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		res, err := h.Backups.DrillBackup(ctx, in.ID)
 		if err != nil {
+			if errors.Is(err, coreops.ErrMasterKeyMismatch) {
+				return nil, httpx.NewCodedError(http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+			}
 			return nil, httpx.MapErr(err)
 		}
 		return &BackupDrillOutput{Body: res}, nil
@@ -759,8 +766,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if in.Body != nil {
 			opts.PauseOutboundOnRestore = in.Body.PauseOutboundOnRestore
 			opts.ReconcileAppSchemas = in.Body.ReconcileAppSchemas
-			if in.Body.RestoreDataDirState {
-				opts.RestoreDataDirState = true
+			if in.Body.RestoreDataDirState != nil {
+				opts.RestoreDataDirState = *in.Body.RestoreDataDirState
 			}
 		}
 		res, err := h.Backups.RestoreBackup(ctx, in.ID, opts)
@@ -786,6 +793,65 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			},
 		})
 		return &BackupRestoreOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-ops-restore-fence",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ops/restore-fence",
+		Summary:     "Inspect the current post-restore outbound safety fence status (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, _ *struct{}) (*RestoreFenceOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		if h.Backups != nil {
+			return &RestoreFenceOutput{Body: h.Backups.RestoreOutboundFenceStatus(ctx)}, nil
+		}
+		paused, st := coreops.IsOutboundPausedOnRestore(ctx, nil, h.DataDir)
+		if !paused {
+			st = coreops.RestoreOutboundFenceState{OutboundPaused: false}
+		}
+		return &RestoreFenceOutput{Body: st}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "resume-ops-restore-fence",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ops/restore-fence/resume",
+		Summary:     "Clear the persistent post-restore outbound safety fence and resume external deliveries (owner/admin only)",
+		Tags:        []string{"Ops"},
+	}, func(ctx context.Context, _ *struct{}) (*RestoreFenceOutput, error) {
+		p, err := httpx.RequireAdminOrOwner(ctx, h.Auth)
+		if err != nil {
+			return nil, err
+		}
+		actor := p.User.ID
+		if strings.TrimSpace(actor) == "" {
+			actor = "admin"
+		}
+		var st coreops.RestoreOutboundFenceState
+		if h.Backups != nil {
+			st, err = h.Backups.ResumeOutboundAfterRestore(ctx, actor)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+		} else {
+			if err := coreops.SetRestoreOutboundFence(ctx, nil, h.DataDir, false, "", actor); err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			st = coreops.RestoreOutboundFenceState{OutboundPaused: false, UpdatedBy: actor, UpdatedAt: time.Now().UTC()}
+		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      httpx.CurrentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    actor,
+			Action:     "ops.restore_fence_resumed",
+			TargetType: "restore_fence",
+			TargetID:   "singleton",
+			IPAddr:     httpx.MetaFromContext(ctx).ClientIP,
+		})
+		return &RestoreFenceOutput{Body: st}, nil
 	})
 
 	huma.Register(api, huma.Operation{

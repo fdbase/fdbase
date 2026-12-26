@@ -259,7 +259,7 @@ func renderUpdatePlanTable(body []byte) ([]byte, bool) {
 
 func cmdBackup(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	if len(args) == 0 {
-		writeErrJSON(env.stderr, "usage: fdbase backup <create|list|verify|restore|drill> ...")
+		writeErrJSON(env.stderr, "usage: fdbase backup <create|list|verify|restore|drill|resume-outbound|restore-fence> ...")
 		return ExitBadArgs
 	}
 	switch args[0] {
@@ -364,6 +364,38 @@ func cmdBackup(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 			"restore_datadir_state":     *restoreDataDir,
 		})
 		return doGatewayJSON(ctx, env, opts, http.MethodPost, fmt.Sprintf("%s/api/v1/ops/backups/%s/restore", opts.gatewayURL, id), payload)
+
+	case "resume-outbound":
+		fs := flag.NewFlagSet("backup resume-outbound", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		if _, err := parseInterspersedFlags(fs, args[1:]); err != nil {
+			return ExitBadArgs
+		}
+		var err error
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		return doGatewayJSON(ctx, env, opts, http.MethodPost, opts.gatewayURL+"/api/v1/ops/restore-fence/resume", []byte(`{}`))
+
+	case "restore-fence":
+		fs := flag.NewFlagSet("backup restore-fence", flag.ContinueOnError)
+		fs.SetOutput(env.stderr)
+		cf := bindCommonFlags(fs, true)
+		resume := fs.Bool("resume", false, "Clear the persistent post-restore outbound safety fence")
+		if _, err := parseInterspersedFlags(fs, args[1:]); err != nil {
+			return ExitBadArgs
+		}
+		var err error
+		if opts, err = cf.apply(opts, env.getenv); err != nil {
+			writeErrJSON(env.stderr, err.Error())
+			return ExitBadArgs
+		}
+		if *resume {
+			return doGatewayJSON(ctx, env, opts, http.MethodPost, opts.gatewayURL+"/api/v1/ops/restore-fence/resume", []byte(`{}`))
+		}
+		return doGatewayJSON(ctx, env, opts, http.MethodGet, opts.gatewayURL+"/api/v1/ops/restore-fence", nil)
 
 	default:
 		writeErrJSON(env.stderr, fmt.Sprintf("unknown backup subcommand: %s", args[0]))

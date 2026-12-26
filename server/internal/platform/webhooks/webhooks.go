@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,7 +45,11 @@ var (
 	ErrDatabaseRequired = errors.New("webhooks: postgresql pool is required")
 	ErrVaultRequired    = errors.New("webhooks: crypto vault is required for encrypted secrets")
 	ErrSSRFBlocked      = errors.New("webhooks: ssrf blocked")
+	ErrOutboundPaused   = errors.New("webhooks: outbound paused by restore fence")
 )
+
+// OutboundPauseChecker reports whether outbound deliveries are currently paused by a restore safety fence.
+type OutboundPauseChecker func(ctx context.Context) (paused bool, reason string)
 
 // Config configures the platform outbound webhook Service.
 type Config struct {
@@ -55,6 +61,7 @@ type Config struct {
 	Timeout              time.Duration
 	Policy               *netsec.Policy
 	HTTPClient           *http.Client
+	OutboundPauseChecker OutboundPauseChecker
 }
 
 // Service manages outbound webhook endpoints, SSRF-hardened signed deliveries,
@@ -65,6 +72,9 @@ type Service struct {
 	policy     netsec.Policy
 	timeout    time.Duration
 	httpClient *http.Client
+
+	pauseMu              sync.RWMutex
+	outboundPauseChecker OutboundPauseChecker
 }
 
 // NewService constructs a platform webhooks.Service with SSRF-hardened HTTP delivery by default.
@@ -95,12 +105,44 @@ func NewService(cfg Config) *Service {
 	}
 
 	return &Service{
-		pool:       cfg.Pool,
-		vault:      cfg.Vault,
-		policy:     policy,
-		timeout:    timeout,
-		httpClient: httpClient,
+		pool:                 cfg.Pool,
+		vault:                cfg.Vault,
+		policy:               policy,
+		timeout:              timeout,
+		httpClient:           httpClient,
+		outboundPauseChecker: cfg.OutboundPauseChecker,
 	}
+}
+
+// SetOutboundPauseChecker installs (or clears when nil) a post-restore outbound safety fence checker.
+func (s *Service) SetOutboundPauseChecker(fn OutboundPauseChecker) {
+	if s == nil {
+		return
+	}
+	s.pauseMu.Lock()
+	s.outboundPauseChecker = fn
+	s.pauseMu.Unlock()
+}
+
+func (s *Service) checkOutboundPaused(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.pauseMu.RLock()
+	fn := s.outboundPauseChecker
+	s.pauseMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	if paused, reason := fn(ctx); paused {
+		reason = strings.TrimSpace(reason)
+		slog.Warn("outbound webhook blocked by restore fence", "reason", reason)
+		if reason != "" {
+			return fmt.Errorf("%w: %s", ErrOutboundPaused, reason)
+		}
+		return ErrOutboundPaused
+	}
+	return nil
 }
 
 // Policy returns the active SSRF netsec.Policy enforced by this service.
@@ -597,6 +639,17 @@ func (s *Service) DeliverToEndpoint(
 
 func (s *Service) dispatchAndRecord(ctx context.Context, rec RecordDeliveryInput, payload []byte) (*WebhookDelivery, error) {
 	start := time.Now()
+
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		rec.DurationMS = int(time.Since(start).Milliseconds())
+		rec.Status = "failed"
+		rec.Error = pauseErr.Error()
+		if s.pool != nil {
+			del, _ := s.RecordDelivery(ctx, rec)
+			return del, pauseErr
+		}
+		return nil, pauseErr
+	}
 
 	if _, err := s.ValidateURL(rec.TargetURL); err != nil {
 		rec.DurationMS = int(time.Since(start).Milliseconds())

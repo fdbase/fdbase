@@ -537,7 +537,11 @@ func (s *Service) executeStandardStep(
 	case StepTypeNotify:
 		stepOut, execErr = s.executeNotifyStep(stepCtx, sc, stepCfg)
 	case StepTypeHTTPWebhook:
-		stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
+		if pauseErr := s.checkOutboundPaused(stepCtx); pauseErr != nil {
+			execErr = pauseErr
+		} else {
+			stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
+		}
 	case StepTypeTableUpsert:
 		stepOut, execErr = s.executor.TableUpsert(stepCtx, sc, stepCfg)
 	case StepTypeAgentPrompt:
@@ -785,5 +789,8 @@ func (s *Service) executeNotifyStep(ctx context.Context, sc StepContext, config 
 		return out, nil
 	}
 
+	if pauseErr := s.checkOutboundPaused(ctx); pauseErr != nil {
+		return nil, pauseErr
+	}
 	return s.executor.Notify(ctx, sc, config)
 }

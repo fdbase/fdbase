@@ -1472,8 +1472,9 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 		WHERE ui.provider = 'oidc'
 		  AND ui.tenant_key = $1
 		  AND ui.external_uid = $2
+		  AND u.org_id = $3::uuid
 		LIMIT 1
-	`, provider.Slug, claims.Subject).Scan(
+	`, provider.Slug, claims.Subject, provider.OrgID).Scan(
 		&user.ID, &user.OrgID, &user.DepartmentID, &user.Username, &user.Email, &user.DisplayName,
 		&user.Role, &user.Locale, &user.Timezone, &user.Status, &user.AuthVersion,
 		&user.MustChangePassword, &user.HasPassword, &user.Preferences, &rawABAC,
@@ -1493,8 +1494,8 @@ func (s *OIDCService) resolveUserAndMaybeIssueSession(ctx context.Context, provi
 		if _, err := tx.Exec(ctx, `
 			UPDATE user_identities
 			SET profile = $3, updated_at = $4
-			WHERE provider = 'oidc' AND tenant_key = $1 AND external_uid = $2
-		`, provider.Slug, claims.Subject, profileJSON, now); err != nil {
+			WHERE provider = 'oidc' AND tenant_key = $1 AND external_uid = $2 AND user_id = $5::uuid
+		`, provider.Slug, claims.Subject, profileJSON, now, user.ID); err != nil {
 			return LoginResult{}, false, fmt.Errorf("auth/oidc: update user identity profile: %w", err)
 		}
 	case errors.Is(err, pgx.ErrNoRows):

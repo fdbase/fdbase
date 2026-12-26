@@ -242,9 +242,10 @@ type BuiltinBootstrapState struct {
 	MemAdmission     *platformmem.Admission
 	AIDeps           *aiwiring.Deps
 	ToolRegistry     *compose.CompositeToolRegistry
-	Services         *ServiceBag
-	RAGEnabled       bool
-	RefineryActive   bool
+	Services             *ServiceBag
+	OutboundPauseChecker func(context.Context) (bool, string)
+	RAGEnabled           bool
+	RefineryActive       bool
 }
 
 // ActivateCoreCapabilities binds ONLY Layer 1 microkernel capabilities (Approvals search/resolver,

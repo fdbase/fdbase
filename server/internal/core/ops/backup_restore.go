@@ -298,6 +298,9 @@ func (m *BackupManager) DrillBackup(ctx context.Context, backupID string) (Backu
 	res.MasterKeyKID = vRes.MasterKeyKID
 	if !vRes.Valid {
 		res.Error = vRes.Error
+		if (vRes.MasterKeyMatch != nil && !*vRes.MasterKeyMatch) || strings.Contains(vRes.Error, ErrMasterKeyMismatch.Error()) {
+			return res, fmt.Errorf("%w: %s", ErrMasterKeyMismatch, vRes.Error)
+		}
 		return res, nil
 	}
 
@@ -368,7 +371,7 @@ func (m *BackupManager) DrillBackup(ctx context.Context, backupID string) (Backu
 	res.MasterKeyKID = manifest.MasterKeyKID
 	if err := m.verifyMasterKeyKID(manifest.MasterKeyKID); err != nil {
 		res.Error = err.Error()
-		return res, nil
+		return res, err
 	}
 	res.MasterKeyVerified = strings.TrimSpace(m.vaultKeyID) == "" || strings.TrimSpace(manifest.MasterKeyKID) == "" || manifest.MasterKeyKID == m.vaultKeyID
 
@@ -421,7 +424,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		return BackupRestoreResult{}, err
 	}
 	if !vRes.Valid {
-		if strings.Contains(vRes.Error, ErrMasterKeyMismatch.Error()) {
+		if (vRes.MasterKeyMatch != nil && !*vRes.MasterKeyMatch) || strings.Contains(vRes.Error, ErrMasterKeyMismatch.Error()) {
 			return BackupRestoreResult{}, fmt.Errorf("%w: %s", ErrMasterKeyMismatch, vRes.Error)
 		}
 		return BackupRestoreResult{}, fmt.Errorf("%w: backup verification failed: %s", ErrInvalidInput, vRes.Error)
@@ -718,6 +721,38 @@ func IsOutboundPausedOnRestore(ctx context.Context, pool *pgxpool.Pool, dataDir 
 		}
 	}
 	return false, RestoreOutboundFenceState{}
+}
+
+// RestoreOutboundFenceStatus reports the current post-restore outbound fence state for this BackupManager.
+func (m *BackupManager) RestoreOutboundFenceStatus(ctx context.Context) RestoreOutboundFenceState {
+	if m == nil {
+		return RestoreOutboundFenceState{}
+	}
+	paused, st := IsOutboundPausedOnRestore(ctx, m.pool, m.dataDir)
+	if !paused {
+		return RestoreOutboundFenceState{OutboundPaused: false}
+	}
+	return st
+}
+
+// ResumeOutboundAfterRestore clears the persistent post-restore outbound safety fence
+// in both <DataDir>/runtime/restore-outbound-paused.json and PostgreSQL system_restore_fence.
+func (m *BackupManager) ResumeOutboundAfterRestore(ctx context.Context, actor string) (RestoreOutboundFenceState, error) {
+	if m == nil {
+		return RestoreOutboundFenceState{}, fmt.Errorf("%w: backup manager is nil", ErrInvalidInput)
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "admin"
+	}
+	if err := SetRestoreOutboundFence(ctx, m.pool, m.dataDir, false, "", actor); err != nil {
+		return RestoreOutboundFenceState{}, err
+	}
+	return RestoreOutboundFenceState{
+		OutboundPaused: false,
+		UpdatedBy:      actor,
+		UpdatedAt:      m.now().UTC(),
+	}, nil
 }
 
 // ReconcileAppSchemasPG scans all PostgreSQL app_% plugin schemas and re-applies least-privilege

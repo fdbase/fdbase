@@ -77,13 +77,7 @@ func (h *Handler) registerABACRoutes(api huma.API) {
 		return buildUserABACOutput(u), nil
 	})
 
-	huma.Register(api, huma.Operation{
-		OperationID: "update-user-abac",
-		Method:      http.MethodPatch,
-		Path:        "/api/v1/users/{id}/abac",
-		Summary:     "Update controlled ABAC attributes and Fit-Out business role bindings for an organization user (owner/admin cookie-only)",
-		Tags:        []string{"Users"},
-	}, func(ctx context.Context, in *UpdateUserABACBodyInput) (*UserABACOutput, error) {
+	handleUpdateUserABAC := func(ctx context.Context, in *UpdateUserABACBodyInput) (*UserABACOutput, error) {
 		if h.Auth == nil {
 			return nil, httpx.ErrServiceUnavailable("auth service")
 		}
@@ -115,7 +109,23 @@ func (h *Handler) registerABACRoutes(api huma.API) {
 			},
 		})
 		return buildUserABACOutput(updated), nil
-	})
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-user-abac",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/users/{id}/abac",
+		Summary:     "Update controlled ABAC attributes and Fit-Out business role bindings for an organization user (owner/admin cookie-only)",
+		Tags:        []string{"Users"},
+	}, handleUpdateUserABAC)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "put-user-abac",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/users/{id}/abac",
+		Summary:     "Update controlled ABAC attributes and Fit-Out business role bindings for an organization user via PUT (owner/admin cookie-only)",
+		Tags:        []string{"Users"},
+	}, handleUpdateUserABAC)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "list-business-roles",

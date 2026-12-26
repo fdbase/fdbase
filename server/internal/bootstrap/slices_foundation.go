@@ -204,11 +204,15 @@ func sliceChannels() BuiltinSlice {
 					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
 						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
 					},
-					ApprovalDecider: &ChannelApprovalAdapter{Approvals: st.ApprovalSvc, PublicURL: st.Cfg.PublicURL},
-					PublicBaseURL:   st.Cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
+					ApprovalDecider:      &ChannelApprovalAdapter{Approvals: st.ApprovalSvc, Auth: st.AuthSvc, PublicURL: st.Cfg.PublicURL},
+					PublicBaseURL:        st.Cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
+					OutboundPauseChecker: st.OutboundPauseChecker,
 				})
 			}
 			if chSvc != nil {
+				if st.OutboundPauseChecker != nil {
+					chSvc.SetOutboundPauseChecker(st.OutboundPauseChecker)
+				}
 				extruntime.Provide(s, CapChannelsService, chSvc)
 				extruntime.Provide(s, extruntime.CapIMChannelCardPoster, channels.NewCardPosterAdapter(chSvc))
 				channels.BindCloudEventSubscriptions(s, st.EventBus, chSvc)

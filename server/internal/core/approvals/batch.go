@@ -103,23 +103,29 @@ func ClassifyRiskWith(req ApprovalRequest, classifiers ...RiskClassifier) string
 			}
 		}
 	}
+	resolved := ctxRisk
 	if classifierRisk != "" {
-		return maxRiskTier(ctxRisk, classifierRisk)
+		resolved = maxRiskTier(resolved, classifierRisk)
 	}
-	if ctxRisk != "" {
-		return ctxRisk
+	if resolved == "" {
+		switch req.Kind {
+		case KindGitWrite, KindDevWorkPublish, KindToolL3:
+			resolved = RiskHigh
+		case KindWorkflowGate:
+			resolved = RiskMedium
+		case KindExtractImport:
+			resolved = RiskLow
+		default:
+			// Fail closed on unknown external / plugin approval kinds lacking explicit risk classification.
+			resolved = RiskHigh
+		}
 	}
-	switch req.Kind {
-	case KindGitWrite, KindDevWorkPublish, KindToolL3:
-		return RiskHigh
-	case KindWorkflowGate:
-		return RiskMedium
-	case KindExtractImport:
-		return RiskLow
-	default:
-		// Fail closed on unknown external / plugin approval kinds lacking explicit risk classification.
-		return RiskHigh
+	// KindToolL3 carries a hard minimum floor of RiskHigh and can never be downgraded by
+	// untrusted context_summary risk tags.
+	if req.Kind == KindToolL3 {
+		resolved = maxRiskTier(resolved, RiskHigh)
 	}
+	return resolved
 }
 
 // BatchDecideInput configures batch approval triage (safe-guarded against high-risk approvals).

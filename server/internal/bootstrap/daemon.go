@@ -448,7 +448,21 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	subscribeApprovalCardRequests(eventBus, cordisContainer, approvalSvc, cfg.PublicURL)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
-	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts})
+	backupDataDir := cfg.DataDir
+	if bDir := strings.TrimSpace(cfg.BackupsDir); bDir != "" && filepath.Base(filepath.Clean(bDir)) == "backups" {
+		backupDataDir = filepath.Dir(filepath.Clean(bDir))
+	}
+	outboundPauseChecker := func(checkCtx context.Context) (bool, string) {
+		paused, st := coreops.IsOutboundPausedOnRestore(checkCtx, dbMgr.Pooled(), backupDataDir)
+		if !paused {
+			return false, ""
+		}
+		if reason := strings.TrimSpace(st.Reason); reason != "" {
+			return true, reason
+		}
+		return true, "pause_outbound_on_restore"
+	}
+	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts, OutboundPauseChecker: outboundPauseChecker})
 	if _, whErr := webhookSvc.SubscribeSystemUpdateEvents(eventBus); whErr != nil {
 		slog.Warn("failed to subscribe outbound webhooks to system update events", "error", whErr)
 	}
@@ -458,7 +472,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Container: cordisContainer, AuthSvc: authSvc, GWStore: gwStore, ComputeSvc: computeSvc, ApprovalSvc: approvalSvc,
 		DualLedgerSvc: dualLedgerSvc, GDPRSvc: gdprSvc, SupportBundleSvc: supportBundleSvc, AuditSvc: auditSvc,
 		HABus: haBus, JobPool: jobPool, MemAdmission: memAdmission, AIDeps: aiDeps, ToolRegistry: toolReg,
-		Services: bag, RAGEnabled: ragEnabled, RefineryActive: refineryActive,
+		Services: bag, OutboundPauseChecker: outboundPauseChecker, RAGEnabled: ragEnabled, RefineryActive: refineryActive,
 	}
 	if err := ActivateRAGPluginIfEnabled(ctx, bs); err != nil {
 		return nil, fmt.Errorf("activate optional rag-pgvector plugin: %w", err)
@@ -489,10 +503,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}, wireHub)
 	if err := jobPool.Start(bgCtx); err != nil {
 		return nil, fmt.Errorf("start pg17 jobs worker pool: %w", err)
-	}
-	backupDataDir := cfg.DataDir
-	if bDir := strings.TrimSpace(cfg.BackupsDir); bDir != "" && filepath.Base(filepath.Clean(bDir)) == "backups" {
-		backupDataDir = filepath.Dir(filepath.Clean(bDir))
 	}
 	backupMgr, err := coreops.NewBackupManager(coreops.BackupConfig{
 		DataDir: backupDataDir, Pool: dbMgr.Pooled(), DirectDSN: cfg.EffectiveDirectDatabaseURL(),
