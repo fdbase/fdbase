@@ -1,7 +1,7 @@
 # ==============================================================================
 # FDBase Official Workspace Suite — Production 4-Sidecar Compose Stack
 # ==============================================================================
-# Runs the 4 out-of-process workspace-suite sidecars (github.com/fdbase/workspace-suite)
+# Runs the 4 out-of-process workspace-* sidecars (github.com/fdbase/plugins)
 # alongside an existing FDBase control plane (`deploy/compose/docker-compose.prod.yml`):
 #   - workspace-calendar  (app_workspace_calendar  / role_app_workspace_calendar)
 #   - workspace-meetings  (app_workspace_meetings  / role_app_workspace_meetings, 12 tables)

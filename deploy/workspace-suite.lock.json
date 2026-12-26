@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite": "fdbase/workspace-suite",
+  "suite": "fdbase/plugins",
   "version": "0.9.0",
   "wire_protocol": "ext/wire/v2",
   "bootstrap_env": "FDBASE_SIDECAR_BOOTSTRAP_SECRET",
