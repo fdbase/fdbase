@@ -38,7 +38,8 @@ var requiredCoreOpenAPIPaths = []string{
 	"/api/v1/ext/wire/stream",
 }
 
-// Flagship OpenAPI 3.1 paths required for an FDBase Compatible flagship host distribution.
+// Flagship OpenAPI 3.1 paths required for an FDBase Compatible flagship host distribution
+// (aligned with default FDBASE_PROFILE=fde per DECISIONS #29/#40 as well as base/workspace/enterprise).
 var requiredOpenAPIPaths = []string{
 	"/api/v1/brand",
 	"/api/v1/setup/status",
@@ -51,7 +52,7 @@ var requiredOpenAPIPaths = []string{
 	"/api/v1/ext/wire/ws",
 	"/api/v1/ext/wire/stream",
 	"/api/v1/resources/resolve",
-	"/api/v1/channels",
+	"/api/v1/tables",
 }
 
 func normalizeHostProfile(raw string) (string, error) {
