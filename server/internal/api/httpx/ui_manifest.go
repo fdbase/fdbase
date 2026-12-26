@@ -80,16 +80,17 @@ type UIManifestExtension struct {
 // UIManifestTrustedESMPlugin describes an installed, official Ed25519-signed Tier 1.5 Trusted ESM
 // plugin served from the host's immutable content-addressed store.
 type UIManifestTrustedESMPlugin struct {
-	PluginID       string   `json:"plugin_id"`
-	Version        string   `json:"version"`
-	SHA256         string   `json:"sha256"`
-	Entry          string   `json:"entry"`
-	EntryURL       string   `json:"entry_url"`
-	Slots          []string `json:"slots"`
-	SDKVersion     string   `json:"sdk_version"`
-	MobileFallback string   `json:"mobile_fallback,omitempty"`
-	OfficialSigned bool     `json:"official_signed"`
-	RenderMode     string   `json:"render_mode"`
+	PluginID         string   `json:"plugin_id"`
+	Version          string   `json:"version"`
+	SHA256           string   `json:"sha256"`
+	Entry            string   `json:"entry"`
+	EntryURL         string   `json:"entry_url"`
+	Slots            []string `json:"slots"`
+	SDKVersion       string   `json:"sdk_version"`
+	MobileFallback   string   `json:"mobile_fallback,omitempty"`
+	OfficialSigned   bool     `json:"official_signed"`
+	EnterpriseSigned bool     `json:"enterprise_signed,omitempty"`
+	RenderMode       string   `json:"render_mode"`
 }
 
 // UIManifestPayload is returned by GET /api/v1/extensions/ui-manifest and embedded in /api/v1/shell/bootstrap.
@@ -614,6 +615,11 @@ func computeUIManifestETag(
 			writeETagString(buf, p.MobileFallback)
 			writeETagString(buf, p.RenderMode)
 			if p.OfficialSigned {
+				buf.WriteByte(1)
+			} else {
+				buf.WriteByte(0)
+			}
+			if p.EnterpriseSigned {
 				buf.WriteByte(1)
 			} else {
 				buf.WriteByte(0)

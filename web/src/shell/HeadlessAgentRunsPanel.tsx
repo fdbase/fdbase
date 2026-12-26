@@ -87,10 +87,30 @@ export function HeadlessAgentRunsPanel({
   );
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
     const controller = new AbortController();
-    void loadRuns(controller.signal);
-    return () => controller.abort();
-  }, [loadRuns]);
+    let active = true;
+    void (async () => {
+      try {
+        const items = await shellApi.listAgentRuns(
+          { space_slug: spaceSlug || undefined, limit: 20 },
+          { signal: controller.signal },
+        );
+        if (active && !controller.signal.aborted) {
+          setRuns(items);
+          setErrorMsg(null);
+        }
+      } catch (err) {
+        if (!active || controller.signal.aborted) return;
+        const desc = classifyHumanError(err);
+        setErrorMsg(desc.technicalDetail || copy.loadFailed);
+      }
+    })();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [copy.loadFailed, spaceSlug]);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -100,9 +120,9 @@ export function HeadlessAgentRunsPanel({
     setErrorMsg(null);
     try {
       const created = await shellApi.createAgentRun({
-        space_slug: spaceSlug || "default",
+        space_slug: spaceSlug || "org-all",
         prompt: trimmed,
-        async: true,
+        wait: false,
       });
       setPrompt("");
       setRuns((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
@@ -175,7 +195,8 @@ export function HeadlessAgentRunsPanel({
       ) : (
         <ul className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
           {runs.map((run) => {
-            const isActive = ACTIVE_STATUSES.has(run.status.toLowerCase());
+            const statusText = run.status ?? "queued";
+            const isActive = ACTIVE_STATUSES.has(statusText.toLowerCase());
             return (
               <li
                 key={run.id}
@@ -192,7 +213,7 @@ export function HeadlessAgentRunsPanel({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2 py-0.5 text-xs text-[var(--tone-ink-secondary)]">
-                    {run.status}
+                    {statusText}
                   </span>
                   {isActive ? (
                     <button

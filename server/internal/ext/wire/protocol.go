@@ -140,6 +140,9 @@ func CanonicalPrimitives() []string {
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
 		MethodRPCCancel,
+		MethodChannelInbound,
+		MethodChannelOutbound,
+		MethodChannelPing,
 		MethodHostKVGet,
 		MethodHostKVSet,
 		MethodHostKVDelete,
@@ -233,6 +236,9 @@ func IsSupportedMethod(method string) bool {
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
 		MethodRPCCancel,
+		MethodChannelInbound,
+		MethodChannelOutbound,
+		MethodChannelPing,
 		MethodHostKVGet,
 		MethodHostKVSet,
 		MethodHostKVDelete,
@@ -593,6 +599,12 @@ func internWireString(b []byte) string {
 		return MethodSpaceLifecycle
 	case MethodRPCCancel:
 		return MethodRPCCancel
+	case MethodChannelInbound:
+		return MethodChannelInbound
+	case MethodChannelOutbound:
+		return MethodChannelOutbound
+	case MethodChannelPing:
+		return MethodChannelPing
 	case MethodToolOptions:
 		return MethodToolOptions
 	case MethodEventEmit:

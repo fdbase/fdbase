@@ -74,16 +74,19 @@ func (m *mockTransport) Close() error {
 
 func TestProtocolHelpersAndTokenExtraction(t *testing.T) {
 	prims := CanonicalPrimitives()
-	if len(prims) != 50 {
-		t.Fatalf("expected 50 canonical primitives, got %d: %v", len(prims), prims)
+	if len(prims) != 53 {
+		t.Fatalf("expected 53 canonical primitives, got %d: %v", len(prims), prims)
 	}
 	for _, m := range prims {
 		if !IsSupportedMethod(m) {
 			t.Fatalf("expected primitive %q to be supported", m)
 		}
 	}
-	if IsSupportedMethod("channel.inbound") || IsSupportedMethod("node.exec") || IsSupportedMethod("tool.call") {
-		t.Fatal("expected removed legacy channel.*/node.*/tool.call aliases to be rejected")
+	if !IsSupportedMethod(MethodChannelInbound) || !IsSupportedMethod(MethodChannelOutbound) || !IsSupportedMethod(MethodChannelPing) {
+		t.Fatal("expected channel.inbound / channel.outbound / channel.ping to be supported")
+	}
+	if IsSupportedMethod("channel.legacy") || IsSupportedMethod("node.exec") || IsSupportedMethod("tool.call") {
+		t.Fatal("expected removed legacy node.*/tool.call and unknown channel.* aliases to be rejected")
 	}
 	if IsSupportedMethod("channel.") || IsSupportedMethod("node.") || IsSupportedMethod("evil.exec") {
 		t.Fatal("expected bare prefixes and unknown methods to be rejected")

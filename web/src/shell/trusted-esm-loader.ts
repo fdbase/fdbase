@@ -24,8 +24,9 @@ export interface TrustedEsmPluginDescriptor {
   readonly renderMode: PluginRenderMode;
   readonly entryUrl: string;
   readonly hostSdkRange: string;
-  /** Must be true as attested by the server control plane after Ed25519 root verification. */
+  /** Must be true (or enterpriseSigned) as attested by the server control plane after Ed25519 verification. */
   readonly officialSigned: boolean;
+  readonly enterpriseSigned?: boolean;
   readonly fallbackViewId?: string;
 }
 
@@ -326,13 +327,13 @@ export async function loadTrustedEsmPlugin<
     };
   }
 
-  if (!descriptor.officialSigned) {
+  if (!descriptor.officialSigned && !descriptor.enterpriseSigned) {
     return {
       status: "fallback",
       pluginId: descriptor.pluginId,
       fallbackViewId,
       reason: "unsigned_or_third_party",
-      detail: "trusted_esm is restricted to official Ed25519-signed first-party plugins",
+      detail: "trusted_esm is restricted to official or enterprise Ed25519-signed plugins",
     };
   }
 
@@ -427,7 +428,7 @@ export function evictTrustedEsmPlugin(
   const prefix = `${pluginId.trim()}@`;
   if (prefix === "@") return 0;
   let removed = 0;
-  for (const key of [...cache.keys()]) {
+  for (const key of Array.from(cache.keys())) {
     if (key.startsWith(prefix)) {
       cache.delete(key);
       removed += 1;
@@ -454,7 +455,7 @@ export function pruneTrustedEsmCacheForManifest<
     }
   }
   let removed = 0;
-  for (const key of [...cache.keys()]) {
+  for (const key of Array.from(cache.keys())) {
     if (!activeCacheKeys.has(key)) {
       cache.delete(key);
       removed += 1;
@@ -486,6 +487,7 @@ export function toTrustedEsmPluginDescriptor(
     entryUrl: (item.entry_url ?? "").trim(),
     hostSdkRange: (item.host_sdk_range ?? item.sdk_version ?? "").trim(),
     officialSigned: item.official_signed === true,
+    enterpriseSigned: item.enterprise_signed === true,
     fallbackViewId: item.fallback_view_id?.trim() || item.mobile_fallback?.trim() || undefined,
   };
 }

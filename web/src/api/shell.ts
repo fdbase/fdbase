@@ -88,6 +88,7 @@ export interface UIManifestTrustedEsmDescriptor {
   host_sdk_range?: string;
   mobile_fallback?: string;
   official_signed?: boolean;
+  enterprise_signed?: boolean;
   render_mode?: string;
   fallback_view_id?: string;
 }
@@ -278,15 +279,22 @@ export const shellApi = {
     return [];
   },
 
-  createAgentRun(
-    input: { space_slug?: string; prompt: string; async?: boolean },
+  async createAgentRun(
+    input: { space_slug?: string; prompt: string; wait?: boolean },
     options?: ApiRequestOptions,
   ): Promise<HeadlessAgentRunItem> {
-    return requestJSON<HeadlessAgentRunItem>("/api/v1/agent/runs", {
-      method: "POST",
-      body: JSON.stringify(input),
-      ...signalInit(options),
-    });
+    const res = await requestJSON<{ run?: HeadlessAgentRunItem } | HeadlessAgentRunItem>(
+      "/api/v1/agent/runs",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...signalInit(options),
+      },
+    );
+    if (res && typeof res === "object" && "run" in res && res.run) {
+      return res.run;
+    }
+    return res as HeadlessAgentRunItem;
   },
 
   cancelAgentRun(runId: string, options?: ApiRequestOptions): Promise<void> {

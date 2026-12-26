@@ -308,6 +308,7 @@ type remoteProxyMount struct {
 	updatedAt   time.Time
 	params      RegisterParams
 	scope       *extruntime.Scope
+	onUnmount   func(slug string)
 }
 
 // ClusterBridge (aliased as WireClusterBridge) synchronizes active Wire v2 sidecar ownership
@@ -617,21 +618,26 @@ func (cb *ClusterBridge) Reconcile(ctx context.Context) error {
 		return nil
 	}
 	// 1. Unmount stale or locally-taken-over remote scopes.
-	var toDispose []*extruntime.Scope
+	var toDispose []*remoteProxyMount
 	for slug, rm := range cb.remoteMounts {
 		rec, keep := desired[slug]
 		peerURL, okURL := cb.resolveOwnerURL(&rec)
 		if !keep || !okURL || rm.ownerNodeID != rec.OwnerNodeID || rm.peerURL != peerURL {
-			if rm != nil && rm.scope != nil {
-				toDispose = append(toDispose, rm.scope)
+			if rm != nil {
+				toDispose = append(toDispose, rm)
 			}
 			delete(cb.remoteMounts, slug)
 		}
 	}
 	cb.mu.Unlock()
 
-	for _, sc := range toDispose {
-		_ = sc.Dispose(context.Background())
+	for _, rm := range toDispose {
+		if rm.scope != nil {
+			_ = rm.scope.Dispose(context.Background())
+		}
+		if _, isLocal := cb.hub.GetPeer(rm.slug); !isLocal && rm.onUnmount != nil {
+			rm.onUnmount(rm.slug)
+		}
 	}
 
 	// 2. Mount newly discovered remote sidecars.
@@ -657,7 +663,12 @@ func (cb *ClusterBridge) Reconcile(ctx context.Context) error {
 		cb.mu.Lock()
 		if cb.closed {
 			cb.mu.Unlock()
-			_ = rm.scope.Dispose(context.Background())
+			if rm.scope != nil {
+				_ = rm.scope.Dispose(context.Background())
+			}
+			if rm.onUnmount != nil {
+				rm.onUnmount(rm.slug)
+			}
 			return nil
 		}
 		if prev, exists := cb.remoteMounts[slug]; exists && prev != nil && prev.scope != nil {
@@ -795,6 +806,11 @@ func (cb *ClusterBridge) mountRemoteProxyScope(slug string, rec WireLeaseRecord,
 		}
 	}
 
+	if binding.onMount != nil {
+		paramsCopy := params
+		binding.onMount(slug, pluginScope, &paramsCopy)
+	}
+
 	return &remoteProxyMount{
 		slug:        slug,
 		ownerNodeID: rec.OwnerNodeID,
@@ -802,6 +818,7 @@ func (cb *ClusterBridge) mountRemoteProxyScope(slug string, rec WireLeaseRecord,
 		updatedAt:   rec.UpdatedAt,
 		params:      params,
 		scope:       hostScope,
+		onUnmount:   binding.onUnmount,
 	}, nil
 }
 
@@ -851,7 +868,14 @@ func (cb *ClusterBridge) newRemoteHTTPReverseProxy(slug string) http.Handler {
 			Transport:     cb.transport,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
-				pr.Out.Host = target.Host
+				if origHost := strings.TrimSpace(pr.In.Host); origHost != "" {
+					pr.Out.Host = origHost
+					if pr.Out.Header.Get("X-Forwarded-Host") == "" {
+						pr.Out.Header.Set("X-Forwarded-Host", origHost)
+					}
+				} else {
+					pr.Out.Host = target.Host
+				}
 				for _, hdr := range []string{"Authorization", "Cookie", "Last-Event-ID", "Accept", "Content-Type", "X-Idempotency-Key", "Idempotency-Key"} {
 					if v := pr.In.Header.Get(hdr); v != "" {
 						pr.Out.Header.Set(hdr, v)
@@ -1018,10 +1042,10 @@ func (cb *ClusterBridge) Close() error {
 	}
 	unsubUpd := cb.unsubUpd
 	unsubRem := cb.unsubRem
-	var scopes []*extruntime.Scope
+	var mounts []*remoteProxyMount
 	for slug, rm := range cb.remoteMounts {
-		if rm != nil && rm.scope != nil {
-			scopes = append(scopes, rm.scope)
+		if rm != nil {
+			mounts = append(mounts, rm)
 		}
 		delete(cb.remoteMounts, slug)
 	}
@@ -1035,9 +1059,14 @@ func (cb *ClusterBridge) Close() error {
 	}
 	cb.wg.Wait()
 	var errs []error
-	for _, sc := range scopes {
-		if err := sc.Dispose(context.Background()); err != nil {
-			errs = append(errs, err)
+	for _, rm := range mounts {
+		if rm.scope != nil {
+			if err := rm.scope.Dispose(context.Background()); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if rm.onUnmount != nil {
+			rm.onUnmount(rm.slug)
 		}
 	}
 	return errors.Join(errs...)

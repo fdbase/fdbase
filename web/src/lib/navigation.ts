@@ -10,6 +10,7 @@ export type NavKey =
   | "approvals"
   | "workflows"
   | "dev_studio"
+  | "agent-runs"
   | "settings"
   | (string & {});
 
@@ -100,6 +101,7 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
   dashboard: "dashboard",
   "dev-studio": "dev_studio",
   dev_studio: "dev_studio",
+  "agent-runs": "agent-runs",
   settings: "settings",
 };
 

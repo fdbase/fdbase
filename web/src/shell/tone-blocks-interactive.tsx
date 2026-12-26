@@ -905,8 +905,9 @@ export const ToneMetricStrip = memo(function ToneMetricStrip({
       return declared.map((item) => {
         const fieldKey = asText(item.field_key ?? item.fieldKey);
         const aggregate = asText(item.aggregate);
-        const fromServer =
-          aggregate ? resolveServerAggregate(serverAggs, fieldKey, aggregate) : null;
+        const fromServer = aggregate
+          ? resolveServerAggregate(serverAggs, fieldKey, aggregate)
+          : null;
         const computed =
           fromServer ??
           (liveRows && fieldKey && aggregate

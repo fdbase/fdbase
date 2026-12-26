@@ -72,6 +72,7 @@ import {
   validateIframeEntryUrl,
 } from "../shell/iframe-security.ts";
 import { ShellPluginRegistry, type ShellViewRenderContext } from "../shell/plugin-registry.ts";
+import { loadTrustedEsmPlugin, toTrustedEsmPluginDescriptor } from "../shell/trusted-esm-loader.ts";
 import type { SpaceSummary, SystemUpdateStatus } from "../types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1729,10 +1730,14 @@ describe("Web Layer 1 ShellViewHost & ShellWorkspace SSR rendering and zero-bric
     assert.match(html, /headless-agent-runs-panel/);
     assert.match(html, /无头 Agent 运行面板/);
 
-    const calls: Array<{ url: string; method: string }> = [];
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
-      calls.push({ url, method: init?.method ?? "GET" });
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
       if (url.startsWith("/api/v1/agent/runs?") && (init?.method ?? "GET") === "GET") {
         return new Response(
           JSON.stringify({ items: [{ id: "run-1", prompt: "audit", status: "running" }] }),
@@ -1741,7 +1746,7 @@ describe("Web Layer 1 ShellViewHost & ShellWorkspace SSR rendering and zero-bric
       }
       if (url === "/api/v1/agent/runs" && init?.method === "POST") {
         return new Response(
-          JSON.stringify({ id: "run-2", prompt: "sync", status: "queued" }),
+          JSON.stringify({ run: { id: "run-2", prompt: "sync", status: "queued" } }),
           { status: 200 },
         );
       }
@@ -1751,9 +1756,67 @@ describe("Web Layer 1 ShellViewHost & ShellWorkspace SSR rendering and zero-bric
     const runs = await shellApi.listAgentRuns({ space_slug: "sales", limit: 10 });
     assert.equal(runs.length, 1);
     assert.equal(runs[0]?.id, "run-1");
-    const created = await shellApi.createAgentRun({ space_slug: "sales", prompt: "sync", async: true });
+    const created = await shellApi.createAgentRun({
+      space_slug: "sales",
+      prompt: "sync",
+      wait: false,
+    });
     assert.equal(created.id, "run-2");
+    assert.equal(created.status, "queued");
+    const createCall = calls.find((c) => c.url === "/api/v1/agent/runs" && c.method === "POST");
+    assert.ok(createCall?.body);
+    const parsedBody = JSON.parse(createCall.body) as Record<string, unknown>;
+    assert.equal(parsedBody.wait, false);
+    assert.equal("async" in parsedBody, false);
+    assert.equal(parseHashRoute("#/agent-runs").nav, "agent-runs");
     await shellApi.cancelAgentRun("run-1");
-    assert.ok(calls.some((c) => c.url === "/api/v1/agent/runs/run-1/cancel" && c.method === "POST"));
+    assert.ok(
+      calls.some((c) => c.url === "/api/v1/agent/runs/run-1/cancel" && c.method === "POST"),
+    );
+  });
+
+  it("accepts Tier 1.5 enterprise_signed descriptors in trusted-esm-loader and rejects unsigned ones", async () => {
+    const digest = "a".repeat(64);
+    const cache = new Map();
+    const enterpriseDesc = toTrustedEsmPluginDescriptor({
+      plugin_id: "ext-enterprise-ui",
+      version: "1.0.0",
+      sha256: digest,
+      entry: "entry.js",
+      entry_url: `/api/v1/ext/trusted-esm/ext-enterprise-ui/${digest}/entry.js`,
+      host_sdk_range: ">=0.1.0",
+      official_signed: false,
+      enterprise_signed: true,
+    });
+    assert.equal(enterpriseDesc.enterpriseSigned, true);
+    assert.equal(enterpriseDesc.officialSigned, false);
+
+    const loaded = await loadTrustedEsmPlugin(enterpriseDesc, {
+      cache,
+      importer: async () => ({
+        mount: () => {},
+      }),
+    });
+    assert.equal(loaded.status, "loaded");
+    assert.equal(loaded.pluginId, "ext-enterprise-ui");
+
+    const unsignedDesc = toTrustedEsmPluginDescriptor({
+      plugin_id: "ext-unsigned-ui",
+      version: "1.0.0",
+      sha256: digest,
+      entry: "entry.js",
+      entry_url: `/api/v1/ext/trusted-esm/ext-unsigned-ui/${digest}/entry.js`,
+      host_sdk_range: ">=0.1.0",
+      official_signed: false,
+      enterprise_signed: false,
+    });
+    const fallback = await loadTrustedEsmPlugin(unsignedDesc, {
+      cache,
+      importer: async () => ({
+        mount: () => {},
+      }),
+    });
+    assert.equal(fallback.status, "fallback");
+    assert.equal(fallback.reason, "unsigned_or_third_party");
   });
 });

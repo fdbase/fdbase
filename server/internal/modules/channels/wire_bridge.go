@@ -95,8 +95,16 @@ func MountWireChannelDriver(hub *extwire.Hub, slug string, scope *extruntime.Sco
 	if !isChannel {
 		return
 	}
+	targetScope := scope
+	if scope.PluginSlug() != "" && scope.Container() != nil {
+		capScope := scope.Container().RootScope().Fork("wire-channel-driver:"+slug, extsdk.ScopeLevelHost)
+		scope.Defer(func(ctx context.Context) error {
+			return capScope.Dispose(ctx)
+		})
+		targetScope = capScope
+	}
 	drv := &wireHubChannelDriver{hub: hub, slug: slug}
-	_, _ = extruntime.ProvideE(scope, extruntime.CapChannelDriver, extsdk.ChannelDriver(drv))
+	_, _ = extruntime.ProvideE(targetScope, extruntime.CapChannelDriver, extsdk.ChannelDriver(drv))
 }
 
 func convertWireChannelInboundToPluginEvent(slug string, params bridge.ChannelInboundParams) PluginEvent {

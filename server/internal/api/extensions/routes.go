@@ -409,6 +409,63 @@ func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
 			"403": {Description: "Token lacks ext:manage scope or slug binding"},
 		},
 	})
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "bootstrap-ext-wire-sidecar",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ext/wire/bootstrap",
+		Summary:     "Zero-secret sidecar bootstrap authenticated via HMAC-SHA256 headers to provision plugin token and scoped app_schema DSN",
+		Tags:        []string{"Extensions"},
+		Parameters: []*huma.Param{
+			{Name: "X-FDBase-Bootstrap-Timestamp", In: "header", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "X-FDBase-Bootstrap-Nonce", In: "header", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "X-FDBase-Bootstrap-Signature", In: "header", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+		},
+		RequestBody: &huma.RequestBody{
+			Required: true,
+			Content: map[string]*huma.MediaType{
+				"application/json": {
+					Schema: &huma.Schema{
+						Type:     huma.TypeObject,
+						Required: []string{"slug", "manifest"},
+						Properties: map[string]*huma.Schema{
+							"slug":     {Type: huma.TypeString, Description: "Allowlisted external sidecar plugin slug"},
+							"manifest": {Type: huma.TypeObject, Description: "Validated fdbase.ext/v2 plugin manifest"},
+						},
+					},
+				},
+			},
+		},
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "Provisioned plugin token, wire endpoints, and optional scoped database credentials",
+				Content: map[string]*huma.MediaType{
+					"application/json": {
+						Schema: &huma.Schema{
+							Type:     huma.TypeObject,
+							Required: []string{"slug", "plugin_token", "token_expires_at", "wire_ws_endpoint", "wire_http_endpoint"},
+							Properties: map[string]*huma.Schema{
+								"slug":                {Type: huma.TypeString},
+								"plugin_token":        {Type: huma.TypeString},
+								"token_expires_at":    {Type: huma.TypeString, Format: "date-time"},
+								"wire_ws_endpoint":    {Type: huma.TypeString},
+								"wire_http_endpoint":  {Type: huma.TypeString},
+								"schema_name":         {Type: huma.TypeString},
+								"role_name":           {Type: huma.TypeString},
+								"scoped_database_url": {Type: huma.TypeString},
+							},
+						},
+					},
+				},
+			},
+			"400": {Description: "Invalid JSON payload or missing slug/manifest"},
+			"401": {Description: "Missing, invalid, expired, or replayed bootstrap HMAC signature"},
+			"403": {Description: "Sidecar bootstrap disabled or plugin slug not allowlisted"},
+			"413": {Description: "Bootstrap payload exceeds 512 KiB limit"},
+			"422": {Description: "Manifest validation failed, slug mismatch, reserved event, or invalid schema ownership"},
+			"500": {Description: "Failed to provision schema or issue plugin token"},
+			"503": {Description: "Host auth or database schema provisioner unavailable"},
+		},
+	})
 	h.registerCASRawOpenAPI(api)
 	h.registerSupervisorRawOpenAPI(api)
 }

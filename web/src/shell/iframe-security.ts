@@ -2046,7 +2046,11 @@ function handleIframeRpcPayload(
       return rpcReject("invalid_params");
     }
     const targetPath = validateVfsStreamTicketTarget(
-      params.ticketUrl ?? params.ticket_url ?? params.streamUrl ?? params.stream_url ?? params.ticket,
+      params.ticketUrl ??
+        params.ticket_url ??
+        params.streamUrl ??
+        params.stream_url ??
+        params.ticket,
     );
     if (!targetPath) {
       reply(
@@ -2093,12 +2097,7 @@ function handleIframeRpcPayload(
       return rpcReject("invalid_body");
     }
     if (byteLength > VFS_STREAM_MAX_UPLOAD_BYTES) {
-      reply(
-        false,
-        undefined,
-        "PAYLOAD_TOO_LARGE",
-        "VFS stream upload exceeds 64 MiB limit",
-      );
+      reply(false, undefined, "PAYLOAD_TOO_LARGE", "VFS stream upload exceeds 64 MiB limit");
       return rpcReject("payload_too_large");
     }
 
@@ -2110,10 +2109,18 @@ function handleIframeRpcPayload(
     }
 
     const headers: Record<string, string> = {};
-    if (typeof params.contentType === "string" && params.contentType.trim() && !/[\r\n\0]/.test(params.contentType)) {
+    if (
+      typeof params.contentType === "string" &&
+      params.contentType.trim() &&
+      !/[\r\n\0]/.test(params.contentType)
+    ) {
       headers["Content-Type"] = params.contentType.trim();
     }
-    if (typeof params.ifMatch === "string" && params.ifMatch.trim() && !/[\r\n\0]/.test(params.ifMatch)) {
+    if (
+      typeof params.ifMatch === "string" &&
+      params.ifMatch.trim() &&
+      !/[\r\n\0]/.test(params.ifMatch)
+    ) {
       headers["If-Match"] = params.ifMatch.trim();
     }
     if (
@@ -2193,7 +2200,11 @@ function handleIframeRpcPayload(
       return rpcReject("invalid_params");
     }
     const targetPath = validateVfsStreamTicketTarget(
-      params.ticketUrl ?? params.ticket_url ?? params.streamUrl ?? params.stream_url ?? params.ticket,
+      params.ticketUrl ??
+        params.ticket_url ??
+        params.streamUrl ??
+        params.stream_url ??
+        params.ticket,
     );
     if (!targetPath) {
       reply(

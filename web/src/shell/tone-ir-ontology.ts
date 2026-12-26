@@ -379,7 +379,10 @@ function extractNodeAggregateSpecs(node: ToneIRNode): OntologyAggregateSpec[] {
 export function collectToneIROntologyQuerySpecs(
   nodes: ReadonlyArray<ToneIRNode>,
 ): ReadonlyArray<ToneIROntologyQuerySpec> {
-  const seen = new Map<string, { parsed: ParsedOntologyUri; aggs: Map<string, OntologyAggregateSpec> }>();
+  const seen = new Map<
+    string,
+    { parsed: ParsedOntologyUri; aggs: Map<string, OntologyAggregateSpec> }
+  >();
   const walk = (list: ReadonlyArray<ToneIRNode>, depth: number) => {
     if (depth > 16) return;
     for (const node of list) {
@@ -760,7 +763,9 @@ export function useToneIROntologyRuntime(
       });
     }
 
-    const runIndividualQueries = (items: ReadonlyArray<{ spec: ToneIROntologyQuerySpec; cacheKey: string }>) => {
+    const runIndividualQueries = (
+      items: ReadonlyArray<{ spec: ToneIROntologyQuerySpec; cacheKey: string }>,
+    ) => {
       for (const { spec, cacheKey } of items) {
         const u = spec.parsed;
         void fetchOntologyBindingDeduplicated(
