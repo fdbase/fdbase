@@ -29,12 +29,16 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/brand"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/appdb"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/netsecproxy"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -259,7 +263,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if blobStore != nil {
 		addCleanup(func(context.Context) { _ = blobStore.Close() })
 	}
-	metricsCfg := coreops.MetricsConfig{Pool: dbMgr.Pooled(), Admission: memAdmission, DataDir: cfg.DataDir, StartedAt: startedAt}
+	metricsCfg := coreops.MetricsConfig{
+		Pool: dbMgr.Pooled(), Admission: memAdmission, DataDir: cfg.DataDir, StartedAt: startedAt,
+		ExtraExposers: []func() string{extwire.DefaultMetrics.FormatPrometheus},
+	}
 	supportBundleSvc := coreops.NewSupportBundleService(coreops.SupportBundleConfig{
 		Pool: dbMgr.Pooled(), Admission: memAdmission, DataDir: cfg.DataDir, Version: config.Version, StartedAt: startedAt,
 	})
@@ -294,14 +301,57 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
 	BindCordisWireApprovals(wireHub, approvalSvc, authSvc, store)
-	if gw := providers.AttachWireHostRPC(wireHub, providers.WireHostRPCDeps{DataDir: cfg.DataDir, EventBus: eventBus, BlobStore: blobStore, RunTokens: runTokens, GWClient: gwClient, Workflows: func() *workflows.Service { wf, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService); return wf }}); gw != nil {
+	resolveSpaceSlug := func(rCtx context.Context, spaceID string) string {
+		return storage.LookupSpaceSlugByID(rCtx, dbMgr.Pooled(), spaceID)
+	}
+	appDBPool := appdb.NewFromPool(dbMgr.Pooled(), appdb.Config{MaxConns: appdb.DefaultMaxConns})
+	if gw := providers.AttachWireHostRPC(wireHub, providers.WireHostRPCDeps{
+		DataDir:             cfg.DataDir,
+		EventBus:            eventBus,
+		BlobStore:           blobStore,
+		RunTokens:           runTokens,
+		GWClient:            gwClient,
+		Workflows:           func() *workflows.Service { wf, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService); return wf },
+		Ontology:            func() *ontology.Service { ont, _ := extruntime.LookupOne(cordisContainer, CapOntologyService); return ont },
+		AppDB:               appDBPool,
+		Vault:               vault,
+		ResolveDefaultOrgID: resolveDefaultOrgID,
+		ResolveSpaceSlug:    resolveSpaceSlug,
+	}); gw != nil {
 		addCleanup(func(context.Context) { _ = gw.Close() })
+	}
+	// Enable production ext/wire v2 Unix Domain Socket listener when configured.
+	if udsPath := cfg.EffectiveWireSocketPath(); udsPath != "" {
+		allowedUIDs := []int{os.Geteuid()}
+		if cfg.AgentUID > 0 && cfg.AgentUID != os.Geteuid() {
+			allowedUIDs = append(allowedUIDs, cfg.AgentUID)
+		}
+		udsLn, udsErr := extwire.ListenUDS(udsPath, wireHub, extwire.PeerOptions{
+			AllowedPeerUIDs: allowedUIDs,
+			SocketGID:       cfg.AgentGID,
+		})
+		if udsErr != nil {
+			slog.Warn("ext/wire UDS listener failed to bind; falling back to WS/HTTP-stream transport", "socket_path", udsPath, "error", udsErr)
+		} else {
+			addCleanup(func(context.Context) { _ = udsLn.Close() })
+			slog.Info("ext/wire v2 UDS listener active", "socket_path", udsPath)
+		}
+	}
+	// Start real HTTP CONNECT netsec egress proxy when configured.
+	proxyTokenStore := netsecproxy.NewMemoryTokenStore()
+	extruntime.Provide(cordisContainer.RootScope(), capProxyTokenStore, proxyTokenStore)
+	if proxyAddr := cfg.EffectiveNetsecProxyAddr(); proxyAddr != "" {
+		proxySrv, proxyErr := startDaemonNetsecProxy(proxyAddr, proxyTokenStore, authSvc, extRegistry, wireHub, blockedGatewayPorts, cfg.GatewayAllowPrivateLAN)
+		if proxyErr != nil {
+			slog.Warn("netsec egress proxy failed to listen; plugin egress proxy disabled on this instance", "addr", proxyAddr, "error", proxyErr)
+		} else {
+			addCleanup(func(sCtx context.Context) { _ = proxySrv.Close(sCtx) })
+			slog.Info("netsec HTTP CONNECT egress proxy active", "addr", proxySrv.Addr())
+		}
 	}
 	aiDeps := &aiwiring.Deps{
 		ResolveDefaultOrgID: resolveDefaultOrgID,
-		ResolveSpaceSlug: func(rCtx context.Context, spaceID string) string {
-			return storage.LookupSpaceSlugByID(rCtx, dbMgr.Pooled(), spaceID)
-		},
+		ResolveSpaceSlug:    resolveSpaceSlug,
 		DataDir: cfg.DataDir, GatewayStore: gwStore, GatewayClient: gwClient,
 		ExtRegistry: extRegistry, Container: cordisContainer, ToolRegistry: cordisContainer.Tools(), ApprovalsSvc: approvalSvc, EventBus: eventBus,
 	}
@@ -406,10 +456,14 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	opsProbe.SetMigrating(false)
 	registerEmbeddedNodeHeartbeat(ctx, dbMgr, computeSvc, computeRuntimeLabel, cfg.PublicURL)
 	_ = extRegistry.CheckAllHealth(ctx)
-	RegisterCoreHITLJobHandler(jobPool, approvalSvc, eventBus, func() *workflows.Service {
+	unsubWireApprovalHA := BindCordisWireApprovalHA(wireHub, haBus, jobPool)
+	if unsubWireApprovalHA != nil {
+		addCleanup(func(context.Context) { unsubWireApprovalHA() })
+	}
+	RegisterCoreHITLJobHandlerWithWire(jobPool, approvalSvc, eventBus, func() *workflows.Service {
 		wf, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService)
 		return wf
-	})
+	}, wireHub)
 	if err := jobPool.Start(bgCtx); err != nil {
 		return nil, fmt.Errorf("start pg17 jobs worker pool: %w", err)
 	}

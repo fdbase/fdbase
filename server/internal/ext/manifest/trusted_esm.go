@@ -51,6 +51,9 @@ type TrustedESMAdmissionOptions struct {
 	SignedPayload []byte
 	// Signature carries raw 64-byte Ed25519 signature, base64/hex string, or OfficialSignatureDocument JSON.
 	Signature []byte
+	// TUFVerifier optionally enables offline TUF-Lite delegated key & revocation verification
+	// anchored on OfficialRootPublicKeys(). When nil, direct OfficialRootKeys verification is used.
+	TUFVerifier *TUFLiteVerifier
 }
 
 // OfficialRootPublicKeys returns a fresh copy of the compiled-in official FDBase Ed25519 root keys.
@@ -130,7 +133,11 @@ func ValidateManifestV2(m *extsdk.ManifestV2, opts TrustedESMAdmissionOptions) e
 	}
 
 	if m.UsesTrustedESM() {
-		if _, err := VerifyOfficialTrustedESMSignature(opts.SignedPayload, opts.Signature, opts.OfficialRootKeys); err != nil {
+		if opts.TUFVerifier != nil {
+			if _, err := opts.TUFVerifier.Verify(TUFRoleTier15FirstParty, m.Slug, m.Version, "", opts.SignedPayload, opts.Signature); err != nil {
+				return err
+			}
+		} else if _, err := VerifyOfficialTrustedESMSignature(opts.SignedPayload, opts.Signature, opts.OfficialRootKeys); err != nil {
 			return err
 		}
 		sdkRange := m.EffectiveHostSDKRange()

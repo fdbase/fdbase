@@ -17,6 +17,8 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { IFRAME_SANDBOX_ATTR, validateIframeEntryUrl } from "@/shell/iframe-security";
+import { shellPluginRegistry } from "@/shell/plugin-registry";
+import { TrustedEsmMountBoundary } from "@/shell/TrustedEsmMountBoundary";
 import type { TableField, TableRecord, TableSummary } from "@/types";
 
 import {
@@ -296,6 +298,32 @@ function renderSingleContribution(
         records: context.records ?? [],
         onOpenRecordDetail: context.onOpenRecordDetail,
       }) as ReactNode;
+    }
+    if (viewContrib.renderMode === "trusted_esm") {
+      const esmResult = shellPluginRegistry
+        .getTrustedEsmLoadResults()
+        .get(viewContrib.pluginId);
+      if (esmResult?.status === "loaded") {
+        return (
+          <TrustedEsmMountBoundary
+            pluginId={viewContrib.pluginId}
+            loadResult={esmResult}
+            mountProps={{
+              slotId: viewContrib.id,
+              slotKind: "table.view",
+              spaceSlug: context.spaceSlug ?? "",
+              context: {
+                tableId: context.tableId ?? "",
+                tableDetail: context.tableDetail ?? null,
+                fields: context.fields ?? [],
+                records: context.records ?? [],
+                onOpenRecordDetail: context.onOpenRecordDetail,
+                onRefreshTable: context.onRefreshTable,
+              },
+            }}
+          />
+        );
+      }
     }
     if (viewContrib.renderMode === "sandboxed_iframe") {
       const safeUrl = validateIframeEntryUrl(

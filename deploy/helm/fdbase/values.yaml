@@ -204,9 +204,9 @@ extDify:
   pluginTokenKey: "FDBASE_PLUGIN_TOKEN"
   maxWarmPlugins: 8
   idleTTL: "10m"
-  httpProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
-  httpsProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
-  noProxy: ""
+  httpProxy: "http://127.0.0.1:8081"
+  httpsProxy: "http://127.0.0.1:8081"
+  noProxy: "127.0.0.1,localhost"
   resources:
     requests:
       cpu: 100m
@@ -236,9 +236,9 @@ extJs:
   existingSecret: ""
   pluginTokenKey: "FDBASE_PLUGIN_TOKEN"
   httpListen: "0.0.0.0:8092"
-  httpProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
-  httpsProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
-  noProxy: ""
+  httpProxy: "http://127.0.0.1:8081"
+  httpsProxy: "http://127.0.0.1:8081"
+  noProxy: "127.0.0.1,localhost"
   resources:
     requests:
       cpu: 100m

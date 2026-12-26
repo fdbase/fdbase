@@ -183,14 +183,26 @@ type ApplyPresetOutput struct {
 type catalogEntryRecord struct {
 	Slug            string
 	Species         string // plugin | template | theme
-	Tier            string // tier1 | tier2 | tier3 | declarative | sidecar
+	Tier            string // tier1 | tier1.5 | tier2 | tier3 | declarative | sidecar | trusted_esm
+	UsesTrustedESM  bool
 	Version         string
 	Status          string
 	RequiresPlugins []string
 	Artifacts       *RegistryArtifacts
 }
 
+func (r catalogEntryRecord) isTier15() bool {
+	if r.UsesTrustedESM {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(r.Tier))
+	return t == "tier1.5" || t == "trusted_esm" || t == string(extsdk.RenderModeTrustedESM)
+}
+
 func (r catalogEntryRecord) isTier1() bool {
+	if r.isTier15() {
+		return false
+	}
 	t := strings.ToLower(strings.TrimSpace(r.Tier))
 	return r.Species == "template" || r.Species == "theme" || t == "tier1" || t == string(extsdk.TierDeclarative)
 }
@@ -224,6 +236,7 @@ func buildCatalogEntryIndex(snap *discoveredPluginCatalog) map[string]catalogEnt
 			Slug:            slug,
 			Species:         firstNonEmptyExtString(sc.Meta.Species, "plugin"),
 			Tier:            firstNonEmptyExtString(string(sc.Manifest.Runtime.Tier), "tier2"),
+			UsesTrustedESM:  sc.Manifest.UsesTrustedESM(),
 			Version:         sc.Manifest.Version,
 			Status:          sc.Meta.Status,
 			RequiresPlugins: cloneNonEmptyStrings(sc.Meta.RequiresPlugins),
@@ -239,6 +252,7 @@ func buildCatalogEntryIndex(snap *discoveredPluginCatalog) map[string]catalogEnt
 			Slug:            slug,
 			Species:         firstNonEmptyExtString(pk.Meta.Species, "template"),
 			Tier:            firstNonEmptyExtString(string(pk.Manifest.Runtime.Tier), "tier1"),
+			UsesTrustedESM:  pk.Manifest.UsesTrustedESM(),
 			Version:         pk.Manifest.Version,
 			Status:          pk.Meta.Status,
 			RequiresPlugins: cloneNonEmptyStrings(pk.Meta.RequiresPlugins),
@@ -410,6 +424,16 @@ func resolveEntryDownloadArtifact(rec catalogEntryRecord, targetOS, targetArch s
 	if rec.Artifacts == nil {
 		return nil, 0, fmt.Errorf("%w: %q declares no downloadable artifacts", ErrRegistryArtifactUnavailable, rec.Slug)
 	}
+	if rec.isTier15() {
+		if rec.Artifacts.Fdbpkg != nil && strings.TrimSpace(rec.Artifacts.Fdbpkg.URL) != "" {
+			capBytes := int64(maxTrustedESMArchiveBytes)
+			if rec.Artifacts.Fdbpkg.MaxSizeBytes > 0 && rec.Artifacts.Fdbpkg.MaxSizeBytes < capBytes {
+				capBytes = rec.Artifacts.Fdbpkg.MaxSizeBytes
+			}
+			return rec.Artifacts.Fdbpkg, capBytes, nil
+		}
+		return nil, 0, fmt.Errorf("%w: tier1.5 %q has no fdbpkg artifact", ErrRegistryArtifactUnavailable, rec.Slug)
+	}
 	if rec.isTier1() {
 		if rec.Artifacts.Fdbpkg != nil && strings.TrimSpace(rec.Artifacts.Fdbpkg.URL) != "" {
 			capBytes := maxTier1ArtifactDownloadBytes
@@ -573,6 +597,15 @@ func (h *Handler) isBuiltinModuleActive(ctx context.Context, slug string) bool {
 			}
 		}
 	}
+	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
+		if recs, err := esmStore.ListInstalled(); err == nil {
+			for _, rec := range recs {
+				if strings.EqualFold(rec.PluginID, s) {
+					return true
+				}
+			}
+		}
+	}
 	return false
 }
 
@@ -598,6 +631,15 @@ func (h *Handler) isPluginInstalled(slug string) bool {
 		for _, item := range h.ExtRegistry.List() {
 			if strings.EqualFold(item.Slug, s) {
 				return true
+			}
+		}
+	}
+	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
+		if recs, err := esmStore.ListInstalled(); err == nil {
+			for _, rec := range recs {
+				if strings.EqualFold(rec.PluginID, s) {
+					return true
+				}
 			}
 		}
 	}
@@ -646,6 +688,15 @@ func (h *Handler) collectInstalledSlugs(ctx context.Context) map[string]bool {
 			for _, b := range bundles {
 				if b.Slug != "" {
 					out[b.Slug] = true
+				}
+			}
+		}
+	}
+	if esmStore := h.effectiveTrustedESMStore(); esmStore != nil {
+		if recs, err := esmStore.ListInstalled(); err == nil {
+			for _, rec := range recs {
+				if rec.PluginID != "" {
+					out[rec.PluginID] = true
 				}
 			}
 		}
@@ -700,60 +751,6 @@ func (h *Handler) recordRegistryAudit(ctx context.Context, action, targetType, t
 	})
 }
 
-func mapRegistryInstallErr(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, ErrCyclicRegistryDependency):
-		return httpx.NewCodedError(http.StatusBadRequest, "CYCLIC_DEPENDENCY", err.Error())
-	case errors.Is(err, ErrMissingRegistryDependency):
-		return httpx.NewCodedError(http.StatusUnprocessableEntity, "DEPENDENCY_MISSING", err.Error())
-	case errors.Is(err, ErrRegistryChecksumMismatch):
-		return httpx.NewCodedError(http.StatusBadRequest, "CHECKSUM_MISMATCH", err.Error())
-	case errors.Is(err, ErrRegistryArtifactUnavailable):
-		return httpx.NewCodedError(http.StatusUnprocessableEntity, "ARTIFACT_UNAVAILABLE", err.Error())
-	case errors.Is(err, netsec.ErrSSRFBlocked),
-		errors.Is(err, netsec.ErrCrossOriginRedirect),
-		errors.Is(err, netsec.ErrTooManyRedirects),
-		errors.Is(err, netsec.ErrInvalidURL):
-		return httpx.NewCodedError(http.StatusBadRequest, "SSRF_BLOCKED", err.Error())
-	case errors.Is(err, netsec.ErrBodyTooLarge),
-		errors.Is(err, supervisor.ErrPackageTooLarge),
-		errors.Is(err, fitout.ErrArchiveTooLarge):
-		return httpx.NewCodedError(http.StatusRequestEntityTooLarge, "PACKAGE_TOO_LARGE", err.Error())
-	case errors.Is(err, supervisor.ErrLocalExecDisabled),
-		errors.Is(err, supervisor.ErrDualUIDViolation),
-		errors.Is(err, supervisor.ErrPluginNotFound),
-		errors.Is(err, supervisor.ErrPluginAlreadyRunning),
-		errors.Is(err, supervisor.ErrInvalidPackage),
-		errors.Is(err, supervisor.ErrUnsafePath),
-		errors.Is(err, supervisor.ErrMultiArchFatPackage),
-		errors.Is(err, supervisor.ErrArchMismatch),
-		errors.Is(err, supervisor.ErrSignatureRequired),
-		errors.Is(err, supervisor.ErrInvalidSignature),
-		errors.Is(err, supervisor.ErrUntrustedKey),
-		errors.Is(err, supervisor.ErrChecksumMismatch),
-		errors.Is(err, supervisor.ErrInvalidManifest):
-		return mapSupervisorErr(err)
-	case errors.Is(err, fitout.ErrIncompatibleBundle),
-		errors.Is(err, fitout.ErrInvalidArchive),
-		errors.Is(err, fitout.ErrUnsafePath),
-		errors.Is(err, fitout.ErrChecksumMismatch),
-		errors.Is(err, fitout.ErrSignatureRequired),
-		errors.Is(err, fitout.ErrInvalidSignature),
-		errors.Is(err, fitout.ErrUntrustedKey),
-		errors.Is(err, fitout.ErrInvalidSpec),
-		errors.Is(err, fitout.ErrInvalidInput):
-		return mapFitoutErr(err)
-	default:
-		var se huma.StatusError
-		if errors.As(err, &se) {
-			return err
-		}
-		return httpx.MapErr(err)
-	}
-}
-
 func (h *Handler) installSingleCatalogEntry(
 	ctx context.Context,
 	rec catalogEntryRecord,
@@ -771,6 +768,10 @@ func (h *Handler) installSingleCatalogEntry(
 	payload, actualSHA, err := downloadVerifiedRegistryArtifact(ctx, artifact, maxBytes, policy)
 	if err != nil {
 		return RegistryInstalledStep{}, err
+	}
+
+	if rec.isTier15() {
+		return h.installTier15CatalogEntry(ctx, rec, payload, actualSHA, activePlugins)
 	}
 
 	if rec.isTier1() {

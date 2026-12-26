@@ -77,6 +77,22 @@ func applyChildOOMScoreAdj(pid int, score int) {
 	_ = os.WriteFile(path, []byte(strconv.Itoa(score)), 0o644)
 }
 
+func terminateProcessTree(proc *os.Process, setpgid bool) error {
+	if proc == nil {
+		return nil
+	}
+	if setpgid {
+		if err := syscall.Kill(-proc.Pid, syscall.SIGTERM); err == nil || err == syscall.ESRCH {
+			return nil
+		}
+	}
+	err := proc.Signal(syscall.SIGTERM)
+	if err == os.ErrProcessDone {
+		return nil
+	}
+	return err
+}
+
 func killProcessTree(proc *os.Process, setpgid bool) error {
 	if setpgid {
 		if err := syscall.Kill(-proc.Pid, syscall.SIGKILL); err == nil || err == syscall.ESRCH {

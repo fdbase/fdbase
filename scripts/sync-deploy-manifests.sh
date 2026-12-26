@@ -329,16 +329,15 @@ for rel in compose_targets:
             if isinstance(nets, dict):
                 nets = list(nets.keys())
             if svc_name == "fdbase-plugin-supervisor":
-                # Tier 2 .fdbpkg plugin supervisor joins ONLY fdbase-internal (for scoped role_app_<slug>
-                # PG17 access & fdbase:8080 ext/wire v2 / netsec), never fdbase-edge or fdbase-agent*.
-                if nets != ["fdbase-internal"]:
+                # Tier 2 .fdbpkg plugin supervisor joins ONLY fdbase-sandbox-net (internal: true) so
+                # outbound internet egress is forced through the real HTTP CONNECT netsec proxy on fdbase:8081.
+                if nets != ["fdbase-sandbox-net"]:
                     errors.append(
-                        f"{rel}: {svc_name} must ONLY join ['fdbase-internal'], found {nets!r}"
+                        f"{rel}: {svc_name} must ONLY join ['fdbase-sandbox-net'], found {nets!r}"
                     )
-                if rel == "deploy/compose/docker-compose.prod.yml":
-                    net_def = top_nets.get("fdbase-internal") if isinstance(top_nets, dict) else None
-                    if not isinstance(net_def, dict) or net_def.get("internal") is not True:
-                        errors.append(f"{rel}: fdbase-internal network must set internal: true")
+                net_def = top_nets.get("fdbase-sandbox-net") if isinstance(top_nets, dict) else None
+                if not isinstance(net_def, dict) or net_def.get("internal") is not True:
+                    errors.append(f"{rel}: fdbase-sandbox-net network must set internal: true")
             else:
                 if not nets:
                     errors.append(f"{rel}: {svc_name} must join an isolated fdbase-agent network")

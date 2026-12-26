@@ -107,8 +107,32 @@ type PeerOptions struct {
 	StaleTimeout          time.Duration
 	MaxConcurrentRequests int
 	AllowedPeerUID        *int
+	AllowedPeerUIDs       []int
+	SocketGID             int
 	Handler               HandlerFunc
 	OnClose               func(*Peer)
+}
+
+type traceparentContextKey struct{}
+
+// WithTraceparent attaches a W3C traceparent header value onto ctx for propagation across wire.Frame.
+func WithTraceparent(ctx context.Context, traceparent string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if traceparent == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, traceparentContextKey{}, traceparent)
+}
+
+// TraceparentFromContext returns the W3C traceparent value carried on ctx, if any.
+func TraceparentFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(traceparentContextKey{}).(string)
+	return v
 }
 
 type inFlightEntry struct {
@@ -153,7 +177,8 @@ type Peer struct {
 	inFlightSeq uint64
 
 	reqSem      chan struct{}
-	sendCh      chan outboundFrame
+	sendCh      chan outboundFrame // Control Fast-Lane (<= 16 KiB, cancels, heartbeats, control RPCs)
+	dataSendCh  chan outboundFrame // Chunked Data-Lane (> 16 KiB, http.stream_chunk, bulk batches)
 	closed      chan struct{}
 	closeOnce   sync.Once
 	onCloseOnce sync.Once
@@ -220,6 +245,7 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		inFlight:       make(map[uint64]inFlightEntry),
 		reqSem:         make(chan struct{}, maxConc),
 		sendCh:         make(chan outboundFrame, qSize),
+		dataSendCh:     make(chan outboundFrame, qSize),
 		closed:         make(chan struct{}),
 		ctx:            ctx,
 		cancel:         cancel,
@@ -366,6 +392,48 @@ func (p *Peer) IsClosed() bool {
 	}
 }
 
+// ActiveRPCs returns the current number of pending outbound and in-flight inbound RPCs.
+func (p *Peer) ActiveRPCs() int {
+	if p == nil {
+		return 0
+	}
+	p.pendingMu.Lock()
+	nPending := len(p.pending)
+	p.pendingMu.Unlock()
+	p.inFlightMu.Lock()
+	nInFlight := len(p.inFlight)
+	p.inFlightMu.Unlock()
+	return nPending + nInFlight
+}
+
+// Drain waits until all in-flight inbound and pending outbound RPCs complete, the peer closes,
+// or ctx expires. Callers typically follow Drain with Close during upgrades or graceful hibernation.
+func (p *Peer) Drain(ctx context.Context) error {
+	if p == nil || p.IsClosed() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.ActiveRPCs() == 0 {
+		return nil
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.closed:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if p.ActiveRPCs() == 0 {
+				return nil
+			}
+		}
+	}
+}
+
 var rpcOutcomeChanPool = sync.Pool{
 	New: func() any {
 		return make(chan rpcOutcome, 1)
@@ -408,13 +476,14 @@ func (p *Peer) Call(ctx context.Context, method string, params json.RawMessage, 
 		Method:      method,
 		Params:      params,
 		Attachments: attachments,
+		Traceparent: TraceparentFromContext(ctx),
 	})
 	if err != nil {
 		p.deletePending(id)
 		return nil, nil, fmt.Errorf("wire: marshal request %q: %w", method, err)
 	}
 
-	if err := p.enqueue(ctx, item); err != nil {
+	if err := p.enqueueLane(ctx, item, isControlLaneFrame(method, len(item.data))); err != nil {
 		releaseFrameBuf(item)
 		p.deletePending(id)
 		return nil, nil, err
@@ -453,15 +522,50 @@ func (p *Peer) Notify(ctx context.Context, method string, params json.RawMessage
 		Method:      method,
 		Params:      params,
 		Attachments: attachments,
+		Traceparent: TraceparentFromContext(ctx),
 	})
 	if err != nil {
 		return fmt.Errorf("wire: marshal notification %q: %w", method, err)
 	}
-	if err := p.enqueue(ctx, item); err != nil {
+	if err := p.enqueueLane(ctx, item, isControlLaneFrame(method, len(item.data))); err != nil {
 		releaseFrameBuf(item)
 		return err
 	}
 	return nil
+}
+
+func isControlLaneFrame(method string, payloadBytes int) bool {
+	if method == MethodHTTPStreamChunk {
+		return false
+	}
+	if method == MethodRPCCancel || method == MethodPluginHealth {
+		return true
+	}
+	return payloadBytes <= ControlLaneMaxBytes
+}
+
+func (p *Peer) enqueueLane(ctx context.Context, payload outboundFrame, controlLane bool) error {
+	select {
+	case <-p.closed:
+		return ErrPeerClosed
+	default:
+	}
+
+	ch := p.dataSendCh
+	if controlLane {
+		ch = p.sendCh
+		DefaultMetrics.ControlLaneFramesTotal.Add(1)
+	} else {
+		DefaultMetrics.DataLaneFramesTotal.Add(1)
+	}
+	select {
+	case ch <- payload:
+		return nil
+	case <-p.closed:
+		return ErrPeerClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (p *Peer) encodeFrame(f Frame) (outboundFrame, error) {
@@ -475,23 +579,9 @@ func (p *Peer) encodeFrame(f Frame) (outboundFrame, error) {
 	return outboundFrame{data: raw, poolIdx: -1}, nil
 }
 
-// enqueue pushes a serialized frame onto sendCh with ctx-aware blocking backpressure,
-// guaranteeing frames are never silently dropped when the queue is full.
+// enqueue pushes a serialized frame onto the appropriate priority lane based on payload size.
 func (p *Peer) enqueue(ctx context.Context, payload outboundFrame) error {
-	select {
-	case <-p.closed:
-		return ErrPeerClosed
-	default:
-	}
-
-	select {
-	case p.sendCh <- payload:
-		return nil
-	case <-p.closed:
-		return ErrPeerClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return p.enqueueLane(ctx, payload, len(payload.data) <= ControlLaneMaxBytes)
 }
 
 // tryEnqueue attempts a non-blocking send onto sendCh (used inside readerLoop to avoid deadlock).
@@ -562,32 +652,55 @@ func (p *Peer) closeAsync() {
 func (p *Peer) writerLoop() {
 	defer p.wg.Done()
 	dw, hasDW := p.transport.(deadlineWriter)
+	writeItem := func(item outboundFrame) bool {
+		var err error
+		if hasDW {
+			var dl time.Time
+			if p.writeTimeout > 0 {
+				dl = time.Now().Add(p.writeTimeout)
+			}
+			err = dw.WriteFrameDeadline(dl, item.data)
+		} else {
+			writeCtx := p.ctx
+			var cancel context.CancelFunc
+			if p.writeTimeout > 0 {
+				writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
+			}
+			err = p.transport.WriteFrame(writeCtx, item.data)
+			if cancel != nil {
+				cancel()
+			}
+		}
+		releaseFrameBuf(item)
+		if err != nil {
+			p.closeAsync()
+			return false
+		}
+		DefaultMetrics.FramesSentTotal.Add(1)
+		return true
+	}
+
 	for {
+		// Strict priority: always drain Control Fast-Lane before scheduling Data-Lane frames.
 		select {
 		case <-p.closed:
 			return
 		case item := <-p.sendCh:
-			var err error
-			if hasDW {
-				var dl time.Time
-				if p.writeTimeout > 0 {
-					dl = time.Now().Add(p.writeTimeout)
-				}
-				err = dw.WriteFrameDeadline(dl, item.data)
-			} else {
-				writeCtx := p.ctx
-				var cancel context.CancelFunc
-				if p.writeTimeout > 0 {
-					writeCtx, cancel = context.WithTimeout(p.ctx, p.writeTimeout)
-				}
-				err = p.transport.WriteFrame(writeCtx, item.data)
-				if cancel != nil {
-					cancel()
-				}
+			if !writeItem(item) {
+				return
 			}
-			releaseFrameBuf(item)
-			if err != nil {
-				p.closeAsync()
+			continue
+		default:
+		}
+		select {
+		case <-p.closed:
+			return
+		case item := <-p.sendCh:
+			if !writeItem(item) {
+				return
+			}
+		case item := <-p.dataSendCh:
+			if !writeItem(item) {
 				return
 			}
 		}
@@ -603,6 +716,7 @@ func (p *Peer) readerLoop() {
 			return
 		}
 		p.touchApp()
+		DefaultMetrics.FramesRecvTotal.Add(1)
 
 		var frame Frame
 		if err := unmarshalFrame(raw, &frame); err != nil {
@@ -664,6 +778,9 @@ func (p *Peer) readerLoop() {
 				reqCtx, reqCancel = context.WithTimeout(p.ctx, p.inboundTimeout)
 			} else {
 				reqCtx, reqCancel = context.WithCancel(p.ctx)
+			}
+			if frame.Traceparent != "" {
+				reqCtx = WithTraceparent(reqCtx, frame.Traceparent)
 			}
 			var entry inFlightEntry
 			if frame.ID != 0 {
@@ -793,6 +910,10 @@ func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel cont
 		Result:      res,
 		Error:       rpcErr,
 		Attachments: attach,
+		Traceparent: frame.Traceparent,
+	}
+	if rpcErr != nil {
+		DefaultMetrics.RPCErrorsTotal.Add(1)
 	}
 	item, err := p.encodeFrame(resp)
 	if err != nil {

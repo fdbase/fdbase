@@ -336,6 +336,28 @@ func (h *Hub) ApprovalOwner(approvalID string) (string, bool) {
 	return slug, ok
 }
 
+// SetApprovalOwnerResolver installs a persistent fallback resolver (e.g. querying PG
+// approval_requests.context_summary->>'plugin_slug') for approval.decided routing after restarts or HA failover.
+func (h *Hub) SetApprovalOwnerResolver(fn func(ctx context.Context, approvalID string) (pluginSlug string, orgID string, ok bool)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.approvalOwnerResolver = fn
+	h.mu.Unlock()
+}
+
+// SetApprovalDecidedEnqueuer installs a durable retry/HA outbox handler invoked when the target
+// plugin peer is offline during approval.decided dispatch.
+func (h *Hub) SetApprovalDecidedEnqueuer(fn func(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.approvalDecidedEnqueuer = fn
+	h.mu.Unlock()
+}
+
 // HandlesApprovalKind implements extsdk.ApprovalHook for targeted wire approval callbacks.
 // Only non-reserved plugin-scoped approval kinds are candidates; exact ownership by approvalID
 // is strictly enforced inside OnApprovalDecided / DispatchApprovalDecided.
@@ -348,9 +370,9 @@ func (h *Hub) HandlesApprovalKind(kind string) bool {
 		return false
 	}
 	h.mu.RLock()
-	hasTracked := len(h.approvalOwners) > 0
+	canRoute := len(h.approvalOwners) > 0 || h.approvalOwnerResolver != nil
 	h.mu.RUnlock()
-	return hasTracked
+	return canRoute
 }
 
 // OnApprovalDecided implements extsdk.ApprovalHook by routing terminal L1 approval decisions
@@ -360,8 +382,10 @@ func (h *Hub) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEvent) e
 }
 
 // DispatchApprovalDecided pushes an `approval.decided` RPC ONLY to the plugin that originated
-// evt.ApprovalID via `approval.create`. Unknown approvals are silently ignored so unrelated
-// plugins can never observe other plugins' or core approvals.
+// evt.ApprovalID via `approval.create`. When the in-memory ownership cache misses (after host
+// restart or cross-replica HA failover), falls back to ApprovalOwnerResolver (PG context_summary).
+// When the target peer is offline, queues locally for immediate reconnect flush and delegates to
+// ApprovalDecidedEnqueuer (PG outbox / ha.ControlBus) for durable HA delivery.
 func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEvent) error {
 	if h == nil {
 		return nil
@@ -374,13 +398,21 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 	h.mu.RLock()
 	ownerSlug, ok := h.approvalOwners[approvalID]
 	orgID := h.approvalOrgs[approvalID]
-	peer := h.peers[ownerSlug]
+	resolver := h.approvalOwnerResolver
+	enqueuer := h.approvalDecidedEnqueuer
 	h.mu.RUnlock()
+
+	if (!ok || ownerSlug == "") && resolver != nil {
+		if resolvedSlug, resolvedOrg, found := resolver(ctx, approvalID); found && strings.TrimSpace(resolvedSlug) != "" {
+			ownerSlug = strings.TrimSpace(resolvedSlug)
+			if orgID == "" {
+				orgID = strings.TrimSpace(resolvedOrg)
+			}
+			ok = true
+		}
+	}
 	if !ok || ownerSlug == "" {
 		return nil
-	}
-	if peer == nil {
-		return fmt.Errorf("%w: %s", ErrPluginOffline, ownerSlug)
 	}
 
 	decidedAt := evt.DecidedAt
@@ -397,6 +429,42 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 		DecidedBy:  strings.TrimSpace(evt.ActorID),
 		DecidedAt:  decidedAt,
 	}
+
+	err := h.DeliverApprovalNotification(ctx, ownerSlug, note)
+	if err == nil {
+		h.mu.Lock()
+		delete(h.approvalOwners, approvalID)
+		delete(h.approvalOrgs, approvalID)
+		h.mu.Unlock()
+		return nil
+	}
+	if errors.Is(err, ErrPluginOffline) || errors.Is(err, ErrPeerClosed) {
+		h.enqueuePendingApproval(ownerSlug, note)
+		if enqueuer != nil {
+			if enqErr := enqueuer(ctx, ownerSlug, note); enqErr == nil {
+				return nil
+			}
+		}
+	}
+	return err
+}
+
+// DeliverApprovalNotification delivers a pre-resolved approval.decided notification directly
+// to pluginSlug if connected on this node, returning ErrPluginOffline if not connected locally.
+func (h *Hub) DeliverApprovalNotification(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error {
+	if h == nil {
+		return nil
+	}
+	slug := strings.TrimSpace(pluginSlug)
+	if slug == "" || strings.TrimSpace(note.ApprovalID) == "" {
+		return nil
+	}
+	h.mu.RLock()
+	peer := h.peers[slug]
+	h.mu.RUnlock()
+	if peer == nil || peer.IsClosed() {
+		return fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	}
 	payload, err := json.Marshal(ApprovalDecidedParams{Notification: note})
 	if err != nil {
 		return fmt.Errorf("wire: marshal approval.decided: %w", err)
@@ -404,12 +472,87 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 	if _, _, err := peer.Call(ctx, MethodApprovalDecided, payload); err != nil {
 		return err
 	}
-
-	h.mu.Lock()
-	delete(h.approvalOwners, approvalID)
-	delete(h.approvalOrgs, approvalID)
-	h.mu.Unlock()
+	h.removePendingApproval(slug, note.ApprovalID)
 	return nil
+}
+
+const maxPendingApprovalsPerPlugin = 256
+
+func (h *Hub) enqueuePendingApproval(slug string, note extsdk.ApprovalDecidedNotification) {
+	if h == nil || slug == "" || note.ApprovalID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pendingApprovals == nil {
+		h.pendingApprovals = make(map[string][]extsdk.ApprovalDecidedNotification)
+	}
+	list := h.pendingApprovals[slug]
+	for _, existing := range list {
+		if existing.ApprovalID == note.ApprovalID {
+			return
+		}
+	}
+	if len(list) >= maxPendingApprovalsPerPlugin {
+		list = append([]extsdk.ApprovalDecidedNotification(nil), list[1:]...)
+	}
+	h.pendingApprovals[slug] = append(list, note)
+}
+
+func (h *Hub) removePendingApproval(slug, approvalID string) {
+	if h == nil || slug == "" || approvalID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list := h.pendingApprovals[slug]
+	if len(list) == 0 {
+		return
+	}
+	kept := list[:0]
+	for _, n := range list {
+		if n.ApprovalID != approvalID {
+			kept = append(kept, n)
+		}
+	}
+	if len(kept) == 0 {
+		delete(h.pendingApprovals, slug)
+	} else {
+		h.pendingApprovals[slug] = kept
+	}
+}
+
+func (h *Hub) flushPendingApprovals(slug string, peer *Peer) {
+	if h == nil || peer == nil || slug == "" {
+		return
+	}
+	h.mu.RLock()
+	raw := h.pendingApprovals[slug]
+	if len(raw) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	notes := make([]extsdk.ApprovalDecidedNotification, len(raw))
+	copy(notes, raw)
+	h.mu.RUnlock()
+
+	for _, note := range notes {
+		if peer.IsClosed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		payload, err := json.Marshal(ApprovalDecidedParams{Notification: note})
+		if err == nil {
+			if _, _, callErr := peer.Call(ctx, MethodApprovalDecided, payload); callErr == nil {
+				h.removePendingApproval(slug, note.ApprovalID)
+				h.mu.Lock()
+				delete(h.approvalOwners, note.ApprovalID)
+				delete(h.approvalOrgs, note.ApprovalID)
+				h.mu.Unlock()
+			}
+		}
+		cancel()
+	}
 }
 
 // --- 3. Host -> Plugin Targeted `space.lifecycle` Cleanup Notifications ---

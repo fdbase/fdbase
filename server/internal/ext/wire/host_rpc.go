@@ -97,10 +97,15 @@ type HostRPCConfig struct {
 	BlobStore             drivers.BlobStore
 	LocalBlobDir          string
 	VerifyRunToken        HostRunTokenVerifier
-	KV                    HostKVStore
-	LLM                   HostLLMInvoker
-	Credentials           HostCredentialRefresher
-	MaxDepth              int
+	KV                  HostKVStore
+	LLM                 HostLLMInvoker
+	Credentials         HostCredentialRefresher
+	AppDB               HostDBExecutor
+	Vault               HostVaultStore
+	Ontology            HostOntologyBridge
+	ResolveDefaultOrgID func(ctx context.Context) string
+	PresignCASURL       func(ctx context.Context, method, blobKey, sha256Hex, mimeType string, ttl time.Duration) (string, error)
+	MaxDepth            int
 	MaxInlineFileBytes    int
 	MaxPresignFileBytes   int64
 	MaxEventRatePerMinute int
@@ -210,13 +215,13 @@ func (g *HostRPCGateway) HandlePeerRPC(
 		res, err := g.handleEventEmit(ctx, slug, regMeta, rawParams)
 		return marshalHostRPCResult(res, err)
 	case MethodHostKVGet:
-		res, err := g.handleKVGet(ctx, slug, rawParams)
+		res, err := g.handleKVGet(ctx, slug, regMeta, rawParams)
 		return marshalHostRPCResult(res, err)
 	case MethodHostKVSet:
-		res, err := g.handleKVSet(ctx, slug, rawParams)
+		res, err := g.handleKVSet(ctx, slug, regMeta, rawParams)
 		return marshalHostRPCResult(res, err)
 	case MethodHostKVDelete:
-		res, err := g.handleKVDelete(ctx, slug, rawParams)
+		res, err := g.handleKVDelete(ctx, slug, regMeta, rawParams)
 		return marshalHostRPCResult(res, err)
 	case MethodHostFileUploadInline:
 		res, err := g.handleFileUploadInline(ctx, slug, rawParams)
@@ -232,6 +237,33 @@ func (g *HostRPCGateway) HandlePeerRPC(
 		return marshalHostRPCResult(res, err)
 	case MethodHostCredentialRefresh:
 		res, err := g.handleCredentialRefresh(ctx, slug, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostDBQuery:
+		res, err := g.handleDBQuery(ctx, slug, regMeta, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostDBExec:
+		res, err := g.handleDBExec(ctx, slug, regMeta, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostDBTxBatch:
+		res, err := g.handleDBTxBatch(ctx, slug, regMeta, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostSecretGet, MethodHostVaultPut, MethodHostVaultGet, MethodHostVaultDelete:
+		res, err := g.handleVaultRPC(ctx, slug, regMeta, method, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostOntologyQuery, MethodHostOntologyGet, MethodHostOntologyMutate:
+		raw, err := g.handleOntologyRPC(ctx, slug, regMeta, method, rawParams)
+		if err != nil {
+			return nil, nil, err
+		}
+		return raw, nil, nil
+	case MethodHostCASPutStream:
+		res, err := g.handleCASPutStream(ctx, slug, regMeta, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostCASPresign:
+		res, err := g.handleCASPresign(ctx, slug, regMeta, rawParams)
+		return marshalHostRPCResult(res, err)
+	case MethodHostCASOpenFD:
+		res, err := g.handleCASOpenFD(ctx, slug, regMeta, rawParams)
 		return marshalHostRPCResult(res, err)
 	default:
 		return nil, nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("unhandled host rpc method %q", method)}
@@ -461,12 +493,12 @@ func buildScopedKVKey(scopeKey, key string) (string, *RPCError) {
 	return scopeKey + ":" + key, nil
 }
 
-func (g *HostRPCGateway) handleKVGet(ctx context.Context, slug string, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
+func (g *HostRPCGateway) handleKVGet(ctx context.Context, slug string, regMeta RegisterParams, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
 	var p extsdk.WireHostKVParams
 	if err := json.Unmarshal(rawParams, &p); err != nil {
 		return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.kv.get params"}
 	}
-	claims, spaceID, rpcErr := g.verifyTokenAndScope(p.RunToken, p.SpaceID, "host:kv")
+	claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, "", p.SpaceID, "host:kv")
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -495,12 +527,12 @@ func (g *HostRPCGateway) handleKVGet(ctx context.Context, slug string, rawParams
 	}, nil
 }
 
-func (g *HostRPCGateway) handleKVSet(ctx context.Context, slug string, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
+func (g *HostRPCGateway) handleKVSet(ctx context.Context, slug string, regMeta RegisterParams, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
 	var p extsdk.WireHostKVParams
 	if err := json.Unmarshal(rawParams, &p); err != nil {
 		return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.kv.set params"}
 	}
-	claims, spaceID, rpcErr := g.verifyTokenAndScope(p.RunToken, p.SpaceID, "host:kv")
+	claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, "", p.SpaceID, "host:kv")
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -538,12 +570,12 @@ func (g *HostRPCGateway) handleKVSet(ctx context.Context, slug string, rawParams
 	}, nil
 }
 
-func (g *HostRPCGateway) handleKVDelete(ctx context.Context, slug string, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
+func (g *HostRPCGateway) handleKVDelete(ctx context.Context, slug string, regMeta RegisterParams, rawParams json.RawMessage) (*extsdk.WireHostKVResult, error) {
 	var p extsdk.WireHostKVParams
 	if err := json.Unmarshal(rawParams, &p); err != nil {
 		return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid host.kv.delete params"}
 	}
-	claims, spaceID, rpcErr := g.verifyTokenAndScope(p.RunToken, p.SpaceID, "host:kv")
+	claims, spaceID, _, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, "", p.SpaceID, "host:kv")
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -866,9 +898,12 @@ func (g *HostRPCGateway) handleLLMInvoke(
 	if !pluginHasLLMPermission(regMeta) {
 		return nil, &RPCError{Code: CodeInvalidRequest, Message: "plugin lacks model:llm / permission.model.llm declaration"}
 	}
-	claims, spaceID, rpcErr := g.verifyTokenAndScope(p.RunToken, "", "host:llm")
+	claims, spaceID, isDaemon, rpcErr := g.verifyTokenOrDaemonScope(ctx, slug, regMeta, p.RunToken, "", "", "host:llm")
 	if rpcErr != nil {
 		return nil, rpcErr
+	}
+	if isDaemon && (p.MaxTokens <= 0 || p.MaxTokens > DefaultDaemonLLMMaxTokens) {
+		p.MaxTokens = DefaultDaemonLLMMaxTokens
 	}
 	if p.Depth < 0 {
 		return nil, &RPCError{Code: CodeInvalidParams, Message: "depth must be >= 0"}

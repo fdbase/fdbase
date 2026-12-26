@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -221,6 +223,10 @@ func writeProxyError(w http.ResponseWriter, status int, msg string) {
 //   - mandatory X-Content-Type-Options: nosniff
 //   - stripping of dangerous response headers (Set-Cookie, CSP, ACAO, X-Frame-Options, etc.)
 func writePeerHTTPInvokeResponse(w http.ResponseWriter, res *HTTPInvokeResult) {
+	writePeerHTTPInvokeResponseWithCSP(w, res, PluginStaticAssetsCSP)
+}
+
+func writePeerHTTPInvokeResponseWithCSP(w http.ResponseWriter, res *HTTPInvokeResult, htmlCSP string) {
 	body, isTransparent, err := decodeHTTPInvokeResponseBody(res)
 	if err != nil {
 		writeProxyError(w, http.StatusBadGateway, err.Error())
@@ -257,7 +263,11 @@ func writePeerHTTPInvokeResponse(w http.ResponseWriter, res *HTTPInvokeResult) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	switch mediaType {
 	case "text/html":
-		w.Header().Set("Content-Security-Policy", PluginStaticAssetsCSP)
+		csp := htmlCSP
+		if csp == "" {
+			csp = PluginStaticAssetsCSP
+		}
+		w.Header().Set("Content-Security-Policy", csp)
 	case "image/svg+xml":
 		w.Header().Set("Content-Security-Policy", PluginSVGSandboxCSP)
 	}
@@ -528,6 +538,170 @@ func writeStaticAssetError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+const (
+	// PluginPublicRouteCSP is a scoped CSP for delegated guest routes (/public/ext/<slug>/*):
+	// allows same-origin fetch/form submission (`connect-src 'self'`, `form-action 'self'`) for
+	// guest portals such as ext-external-portal while blocking framing and third-party exfiltration.
+	PluginPublicRouteCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+	maxPublicRouteRequestBodyBytes int64 = 4 << 20
+)
+
+func collectDeclaredPublicRoutes(params *RegisterParams) []string {
+	if params == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n?#\\") || strings.Contains(p, "..") {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	for _, r := range params.PublicRoutes {
+		add(r)
+	}
+	if params.Metadata != nil {
+		if csv := strings.TrimSpace(params.Metadata["public_routes"]); csv != "" {
+			for _, item := range strings.Split(csv, ",") {
+				add(item)
+			}
+		}
+	}
+	if params.Manifest != nil {
+		for _, capTag := range params.Manifest.Provides {
+			const prefix = "public.route:"
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(capTag)), prefix) {
+				add(strings.TrimSpace(capTag)[len(prefix):])
+			}
+		}
+	}
+	return out
+}
+
+func matchesDeclaredPublicRoute(subPath string, allowedPrefixes []string) bool {
+	if subPath == "" || subPath[0] != '/' {
+		return false
+	}
+	for _, raw := range allowedPrefixes {
+		prefix := strings.TrimSuffix(strings.TrimSpace(raw), "/")
+		if prefix == "" {
+			continue
+		}
+		if subPath == prefix || strings.HasPrefix(subPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func mountPeerPublicRoutes(hostScope *extruntime.Scope, slug string, peer *Peer, params *RegisterParams) error {
+	if hostScope == nil || !isValidWireSlug(slug) {
+		return nil
+	}
+	allowed := collectDeclaredPublicRoutes(params)
+	if len(allowed) == 0 {
+		return nil
+	}
+	routePrefix := "/public/ext/" + slug
+	if _, err := hostScope.MountRouteE(routePrefix, NewPeerPublicRouteHandler(slug, peer, allowed)); err != nil {
+		return fmt.Errorf("wire: mount public guest route %q: %w", routePrefix, err)
+	}
+	return nil
+}
+
+// NewPeerPublicRouteHandler exposes strictly allowlisted delegated-token guest routes under
+// `/public/ext/<slug>/*` without weakening `auth.RequireAuth` on `/api/v1/ext/routes/*`.
+// Host session cookies and Authorization headers are stripped before forwarding; plugins must
+// verify their own delegated guest token (e.g. X-Portal-Token / query token).
+func NewPeerPublicRouteHandler(slug string, peer *Peer, allowedPrefixes []string) http.Handler {
+	prefix := "/public/ext/" + slug
+	prefixes := append([]string(nil), allowedPrefixes...)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if peer == nil || peer.IsClosed() {
+			writeProxyError(w, http.StatusBadGateway, "plugin peer is offline")
+			return
+		}
+		if HasPathTraversal(r.URL.Path, r.URL.EscapedPath()) {
+			writeProxyError(w, http.StatusBadRequest, "invalid path")
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			writeProxyError(w, http.StatusNotFound, "public route not found")
+			return
+		}
+		subPath := strings.TrimPrefix(r.URL.Path, prefix)
+		if subPath == "" {
+			subPath = "/"
+		}
+		if !matchesDeclaredPublicRoute(subPath, prefixes) {
+			writeProxyError(w, http.StatusNotFound, "public route not declared by plugin")
+			return
+		}
+
+		// Read bounded body for guest POST/PUT/PATCH submissions (e.g. portal dispute / signoff).
+		var body []byte
+		if r.Body != nil {
+			limited := io.LimitReader(r.Body, maxPublicRouteRequestBodyBytes+1)
+			raw, err := io.ReadAll(limited)
+			if err != nil {
+				writeProxyError(w, http.StatusBadRequest, "failed to read request body")
+				return
+			}
+			if int64(len(raw)) > maxPublicRouteRequestBodyBytes {
+				writeProxyError(w, http.StatusRequestEntityTooLarge, "request body too large")
+				return
+			}
+			body = raw
+		}
+
+		// Forward safe headers only — NEVER forward host session cookies or host Authorization headers.
+		hdrs := make(map[string]string)
+		for k, vals := range r.Header {
+			if len(vals) == 0 {
+				continue
+			}
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "cookie" || lk == "authorization" || lk == "x-fdbase-plugin-token" {
+				continue
+			}
+			if hopByHopHeaders[lk] {
+				continue
+			}
+			hdrs[k] = vals[0]
+		}
+		hdrs["X-FDBase-Public-Route"] = "true"
+
+		res, err := invokePeerHTTP(r.Context(), peer, HTTPInvokeParams{
+			Method:  r.Method,
+			Path:    subPath,
+			Query:   r.URL.RawQuery,
+			Headers: hdrs,
+			Body:    body,
+			// Explicitly unauthenticated guest principal (zero host user/org privilege).
+			Principal: extsdk.Principal{Role: "guest"},
+		})
+		if err != nil {
+			if errors.Is(err, ErrPeerClosed) || errors.Is(err, ErrPluginOffline) {
+				writeProxyError(w, http.StatusBadGateway, "plugin peer disconnected")
+				return
+			}
+			writeProxyError(w, http.StatusBadGateway, "plugin public route invocation failed")
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		writePeerHTTPInvokeResponseWithCSP(w, res, PluginPublicRouteCSP)
+	})
 }
 
 func inferStaticAssetMIMEFromPath(assetPath string) string {

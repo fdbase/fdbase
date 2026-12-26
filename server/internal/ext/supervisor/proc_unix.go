@@ -47,8 +47,16 @@ func spawnLocalProcess(spec spawnSpec) (managedProcess, error) {
 	}
 	// Strictly isolated environment slice (never inherits os.Environ()).
 	cmd.Env = append([]string(nil), spec.EnvSlice...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	if spec.Stdout != nil {
+		cmd.Stdout = spec.Stdout
+	} else {
+		cmd.Stdout = io.Discard
+	}
+	if spec.Stderr != nil {
+		cmd.Stderr = spec.Stderr
+	} else {
+		cmd.Stderr = io.Discard
+	}
 
 	attr := &syscall.SysProcAttr{
 		Setpgid: true,

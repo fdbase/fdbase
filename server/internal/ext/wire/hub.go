@@ -43,6 +43,11 @@ type HubOptions struct {
 	EventPublisher func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
 	// ApprovalCreator creates persistent L1 `core/approvals` requests for plugin -> host `approval.create`.
 	ApprovalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
+	// ApprovalOwnerResolver resolves originating (pluginSlug, orgID) from persistent storage (PG approval_requests.context_summary)
+	// when the in-memory approvalOwners cache misses after host restart or cross-replica HA failover.
+	ApprovalOwnerResolver func(ctx context.Context, approvalID string) (pluginSlug string, orgID string, ok bool)
+	// ApprovalDecidedEnqueuer enqueues durable delivery (PG outbox / ha.ControlBus) when a plugin peer is offline.
+	ApprovalDecidedEnqueuer func(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error
 }
 
 // Hub is the single unified out-of-process plugin hub supporting both Reverse WS
@@ -59,13 +64,17 @@ type Hub struct {
 	allPeers        map[*Peer]struct{}
 	peerMeta        map[*Peer]*RegisterParams
 	lastHealth      map[string]extsdk.HealthStatus
-	approvalOwners  map[string]string // approvalID -> originating pluginSlug
-	approvalOrgs    map[string]string // approvalID -> originating orgID (optional)
-	eventPublisher  func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
-	approvalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
-	binding         *runtimeBinding
-	hostRPC         *HostRPCGateway
-	closed          bool
+	approvalOwners          map[string]string // approvalID -> originating pluginSlug
+	approvalOrgs            map[string]string // approvalID -> originating orgID (optional)
+	pendingApprovals        map[string][]extsdk.ApprovalDecidedNotification
+	eventPublisher          func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
+	approvalCreator         func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
+	approvalOwnerResolver   func(ctx context.Context, approvalID string) (string, string, bool)
+	approvalDecidedEnqueuer func(ctx context.Context, pluginSlug string, note extsdk.ApprovalDecidedNotification) error
+	binding                 *runtimeBinding
+	hostRPC                 *HostRPCGateway
+	activator               *DemandActivator
+	closed                  bool
 }
 
 // NewHub creates a unified wire v2 Hub.
@@ -80,11 +89,43 @@ func NewHub(opts HubOptions) *Hub {
 		allPeers:        make(map[*Peer]struct{}),
 		peerMeta:        make(map[*Peer]*RegisterParams),
 		lastHealth:      make(map[string]extsdk.HealthStatus),
-		approvalOwners:  make(map[string]string),
-		approvalOrgs:    make(map[string]string),
-		eventPublisher:  opts.EventPublisher,
-		approvalCreator: opts.ApprovalCreator,
+		approvalOwners:          make(map[string]string),
+		approvalOrgs:            make(map[string]string),
+		pendingApprovals:        make(map[string][]extsdk.ApprovalDecidedNotification),
+		eventPublisher:          opts.EventPublisher,
+		approvalCreator:         opts.ApprovalCreator,
+		approvalOwnerResolver:   opts.ApprovalOwnerResolver,
+		approvalDecidedEnqueuer: opts.ApprovalDecidedEnqueuer,
 	}
+}
+
+// SetDemandActivator attaches a Scale-to-Zero DemandActivator to Hub so hibernated plugins
+// wake automatically on first RPC and notify activation upon plugin.register.
+func (h *Hub) SetDemandActivator(a *DemandActivator) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.activator = a
+	h.mu.Unlock()
+}
+
+// ResolvePeer returns an active *Peer for slug, transparently waking a Scale-to-Zero
+// hibernated plugin if a DemandActivator is attached.
+func (h *Hub) ResolvePeer(ctx context.Context, slug string) (*Peer, error) {
+	if h == nil {
+		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	}
+	if p, ok := h.GetPeer(slug); ok && p != nil && !p.IsClosed() {
+		return p, nil
+	}
+	h.mu.RLock()
+	act := h.activator
+	h.mu.RUnlock()
+	if act != nil {
+		return act.EnsureAwake(ctx, slug)
+	}
+	return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
 }
 
 // SetHostRPC attaches (or replaces) the security-gated HostRPCGateway for incoming event.emit and host.* RPCs.
@@ -297,7 +338,13 @@ func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.Raw
 	}
 	h.peers[slug] = peer
 	h.peerMeta[peer] = &paramsCopy
+	act := h.activator
+	DefaultMetrics.ActivePeers.Store(int64(len(h.peers)))
 	h.mu.Unlock()
+
+	if act != nil {
+		act.NotifyConnected(slug)
+	}
 
 	if prev != nil {
 		go func(old *Peer) { _ = old.Close() }(prev)
@@ -306,6 +353,7 @@ func (h *Hub) handleRegister(ctx context.Context, peer *Peer, rawParams json.Raw
 	if h.onConnect != nil {
 		h.onConnect(slug, peer, &params)
 	}
+	go h.flushPendingApprovals(slug, peer)
 
 	res, err := json.Marshal(RegisterResult{
 		Accepted:        true,

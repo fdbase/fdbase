@@ -750,22 +750,37 @@ func stageVerifiedFiles(installRoot, slug, entryRel string, files map[string][]b
 	}
 
 	currentDir := filepath.Join(slugDir, "current")
-	prevDir := filepath.Join(slugDir, ".prev-"+hex.EncodeToString(rnd[:]))
-	hadPrev := false
+	prevSlotDir := filepath.Join(slugDir, "prev")
+	prevOldDir := filepath.Join(slugDir, ".prev-old-"+hex.EncodeToString(rnd[:]))
+	hadCurrent := false
+	hadOldPrev := false
 	if _, statErr := os.Stat(currentDir); statErr == nil {
-		if err := os.Rename(currentDir, prevDir); err != nil {
+		// Preserve 1 previous binary revision under <slugDir>/prev for atomic rollback.
+		if _, prevErr := os.Stat(prevSlotDir); prevErr == nil {
+			if err := os.Rename(prevSlotDir, prevOldDir); err != nil {
+				return "", "", fmt.Errorf("supervisor: rotate older previous plugin revision: %w", err)
+			}
+			hadOldPrev = true
+		}
+		if err := os.Rename(currentDir, prevSlotDir); err != nil {
+			if hadOldPrev {
+				_ = os.Rename(prevOldDir, prevSlotDir)
+			}
 			return "", "", fmt.Errorf("supervisor: rotate previous plugin version: %w", err)
 		}
-		hadPrev = true
+		hadCurrent = true
 	}
 	if err := os.Rename(stageDir, currentDir); err != nil {
-		if hadPrev {
-			_ = os.Rename(prevDir, currentDir)
+		if hadCurrent {
+			_ = os.Rename(prevSlotDir, currentDir)
+		}
+		if hadOldPrev {
+			_ = os.Rename(prevOldDir, prevSlotDir)
 		}
 		return "", "", fmt.Errorf("supervisor: activate staged plugin version: %w", err)
 	}
-	if hadPrev {
-		_ = os.RemoveAll(prevDir)
+	if hadOldPrev {
+		_ = os.RemoveAll(prevOldDir)
 	}
 	success = true
 

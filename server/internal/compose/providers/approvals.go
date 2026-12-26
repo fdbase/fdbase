@@ -395,6 +395,33 @@ func mapWireRiskLevel(level extsdk.RiskLevel) string {
 	}
 }
 
+// NewWireApprovalOwnerResolver queries persistent L1 PG `approval_requests.context_summary->>'plugin_slug'`
+// so `approval.decided` callbacks survive host restarts and cross-replica HA failovers.
+func NewWireApprovalOwnerResolver(approvalSvc *approvals.Service) func(ctx context.Context, approvalID string) (string, string, bool) {
+	return func(ctx context.Context, approvalID string) (string, string, bool) {
+		if approvalSvc == nil || strings.TrimSpace(approvalID) == "" {
+			return "", "", false
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		req, err := approvalSvc.Get(ctx, strings.TrimSpace(approvalID))
+		if err != nil || len(bytes.TrimSpace(req.ContextSummary)) == 0 {
+			return "", "", false
+		}
+		var summary map[string]any
+		if uErr := json.Unmarshal(req.ContextSummary, &summary); uErr != nil || summary == nil {
+			return "", "", false
+		}
+		slug, _ := summary["plugin_slug"].(string)
+		slug = strings.TrimSpace(slug)
+		if slug == "" {
+			return "", "", false
+		}
+		return slug, strings.TrimSpace(req.OrgID), true
+	}
+}
+
 // BindApprovalHooksBridge subscribes the Cordis ApprovalHookRegistry to Layer 1
 // approval.decided CloudEvents on bus, with async/safe dispatch and LIFO cleanup bound to scope.
 func BindApprovalHooksBridge(

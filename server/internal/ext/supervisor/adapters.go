@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -314,6 +315,7 @@ type WireHubPeerController struct {
 }
 
 var _ WirePeerController = (*WireHubPeerController)(nil)
+var _ WirePeerDrainer = (*WireHubPeerController)(nil)
 
 // NewWireHubPeerController creates a WirePeerController wrapping hub.
 func NewWireHubPeerController(hub *extwire.Hub) *WireHubPeerController {
@@ -339,6 +341,28 @@ func (w *WireHubPeerController) DisconnectPeer(slug string) {
 	if peer, ok := w.Hub.GetPeer(slug); ok && peer != nil {
 		_ = peer.Close()
 	}
+}
+
+// DrainAndDisconnectPeer waits for in-flight RPCs on slug's peer to finish (up to grace)
+// before closing the wire transport cleanly.
+func (w *WireHubPeerController) DrainAndDisconnectPeer(ctx context.Context, slug string, grace time.Duration) {
+	if w == nil || w.Hub == nil {
+		return
+	}
+	peer, ok := w.Hub.GetPeer(slug)
+	if !ok || peer == nil {
+		return
+	}
+	if grace <= 0 {
+		grace = DefaultGracefulStopTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	drainCtx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
+	_ = peer.Drain(drainCtx)
+	_ = peer.Close()
 }
 
 // ParseTrustedPublicKeysCSV parses a comma-separated list of base64 Ed25519 public keys,
@@ -368,8 +392,10 @@ type HostOptions struct {
 	WireHub           *extwire.Hub
 	OverlayStore      *overlay.Store
 	DirectPool        *pgxpool.Pool
-	TrustedPublicKeys []ed25519.PublicKey
-	AllowUnsigned     bool
+	TrustedPublicKeys   []ed25519.PublicKey
+	AllowUnsigned       bool
+	OnProxyTokenIssued  func(slug, rawToken string)
+	OnProxyTokenRevoked func(slug string)
 }
 
 // NewFromHost constructs a production-wired PluginProcessSupervisor from host control-plane config.
@@ -405,8 +431,12 @@ func NewFromHost(opts HostOptions) *PluginProcessSupervisor {
 		AgentGID:               opts.Cfg.AgentGID,
 		PluginSupervisorSocket: opts.Cfg.PluginSupervisorSocket,
 		AgentSupervisorSocket:  opts.Cfg.AgentSupervisorSocket,
-		RequireDualUID:         opts.Cfg.EffectiveRequireDualUID(),
+		RequireDualUID:         opts.Cfg.EffectivePluginRequireDualUID(),
 		WireURL:                buildLocalWireWSURL(opts.Cfg),
+		WireSocketPath:         opts.Cfg.EffectiveWireSocketPath(),
+		NetsecProxyURL:         opts.Cfg.EffectiveNetsecProxyURL(),
+		OnProxyTokenIssued:     opts.OnProxyTokenIssued,
+		OnProxyTokenRevoked:    opts.OnProxyTokenRevoked,
 		HostDatabaseURL:        directDSN,
 		HostMasterKey:          opts.Cfg.MasterKey,
 		TrustedPublicKeys:      opts.TrustedPublicKeys,

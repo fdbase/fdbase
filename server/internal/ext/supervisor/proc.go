@@ -22,6 +22,8 @@ type spawnSpec struct {
 	AgentSupervisorSocket string
 	RequireDualUID        bool
 	EnforceNoNewPrivs     bool
+	Stdout                io.Writer
+	Stderr                io.Writer
 }
 
 type managedProcess interface {
@@ -63,11 +65,19 @@ func spawnViaAgentSupervisor(ctx context.Context, sockPath string, spec spawnSpe
 		handle: handle,
 		doneCh: make(chan struct{}),
 	}
+	stdoutDst := spec.Stdout
+	if stdoutDst == nil {
+		stdoutDst = io.Discard
+	}
+	stderrDst := spec.Stderr
+	if stderrDst == nil {
+		stderrDst = io.Discard
+	}
 	go func() {
-		_, _ = io.Copy(io.Discard, handle.Stdout())
+		_, _ = io.Copy(stdoutDst, handle.Stdout())
 	}()
 	go func() {
-		_, _ = io.Copy(io.Discard, handle.Stderr())
+		_, _ = io.Copy(stderrDst, handle.Stderr())
 	}()
 	go func() {
 		defer close(p.doneCh)
@@ -95,14 +105,25 @@ func (p *delegatedProcess) WaitErr() error {
 }
 
 func (p *delegatedProcess) TerminateGroup(grace time.Duration) error {
-	_ = p.handle.KillTree()
 	if grace <= 0 {
 		grace = DefaultGracefulStopTimeout
 	}
+	// Step 1: Send SIGTERM to the remote process group when supported, allowing clean drain.
+	type gracefulTerminator interface {
+		TerminateTree() error
+	}
+	if gt, ok := p.handle.(gracefulTerminator); ok {
+		_ = gt.TerminateTree()
+	} else {
+		_ = p.handle.KillTree()
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
 	select {
 	case <-p.doneCh:
 		return nil
-	case <-time.After(grace):
+	case <-timer.C:
+		// Step 2: Grace period expired -> escalate to SIGKILL.
 		_ = p.handle.KillTree()
 		<-p.doneCh
 		return nil
