@@ -209,12 +209,15 @@ type Handler struct {
 	StrictSlots         bool
 	BlobStore           drivers.BlobStore
 	BlobDataDir         string
-	PluginCASMaxBytes   int64
-	PluginTokenVerifier func(ctx context.Context, rawToken string) (coreauth.Principal, error)
+	PluginCASMaxBytes         int64
+	PluginTokenVerifier       func(ctx context.Context, rawToken string) (coreauth.Principal, error)
+	EdgeWebhookResolver       EdgeWebhookBindingResolver
+	EdgeWebhookEnqueueOffline EdgeWebhookOfflineEnqueuer
 
-	casMu         sync.Mutex
-	lazyBlobStore drivers.BlobStore
-	casLimiter    *casRateLimiter
+	casMu            sync.Mutex
+	lazyBlobStore    drivers.BlobStore
+	casLimiter       *casRateLimiter
+	edgeWebhookDedup *edgeWebhookDedupCache
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -225,6 +228,7 @@ func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounte
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	h.registerCASRawRoutes(r)
+	h.registerEdgeWebhookRawRoutes(r)
 	h.registerSupervisorRawRoutes(r, mountStreaming)
 }
 

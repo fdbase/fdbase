@@ -110,6 +110,7 @@ END
 	stmts := []string{
 		roleBlock,
 		fmt.Sprintf("CREATE SCHEMA IF NOT EXISTS %s AUTHORIZATION %s;", schemaName, roleName),
+		"REVOKE USAGE ON SCHEMA public FROM PUBLIC;",
 		fmt.Sprintf("REVOKE ALL ON SCHEMA public FROM %s;", roleName),
 		fmt.Sprintf("REVOKE CREATE ON SCHEMA public FROM %s;", roleName),
 		fmt.Sprintf("GRANT USAGE, CREATE ON SCHEMA %s TO %s;", schemaName, roleName),

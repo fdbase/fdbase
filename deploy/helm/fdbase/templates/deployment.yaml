@@ -366,11 +366,11 @@ spec:
             - name: FDBASE_DIFY_IDLE_TTL
               value: {{ .Values.extDify.idleTTL | default "10m" | quote }}
             - name: FDBASE_DIFY_HTTP_PROXY
-              value: {{ .Values.extDify.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+              value: {{ .Values.extDify.httpProxy | default "http://127.0.0.1:8081" | quote }}
             - name: FDBASE_DIFY_HTTPS_PROXY
-              value: {{ .Values.extDify.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+              value: {{ .Values.extDify.httpsProxy | default "http://127.0.0.1:8081" | quote }}
             - name: FDBASE_DIFY_NO_PROXY
-              value: {{ .Values.extDify.noProxy | default "" | quote }}
+              value: {{ .Values.extDify.noProxy | default "127.0.0.1,localhost" | quote }}
             {{- if .Values.extDify.existingSecret }}
             - name: FDBASE_PLUGIN_TOKEN
               valueFrom:
@@ -404,11 +404,11 @@ spec:
             - name: FDBASE_JS_HTTP_LISTEN
               value: {{ .Values.extJs.httpListen | default "0.0.0.0:8092" | quote }}
             - name: HTTP_PROXY
-              value: {{ .Values.extJs.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+              value: {{ .Values.extJs.httpProxy | default "http://127.0.0.1:8081" | quote }}
             - name: HTTPS_PROXY
-              value: {{ .Values.extJs.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+              value: {{ .Values.extJs.httpsProxy | default "http://127.0.0.1:8081" | quote }}
             - name: NO_PROXY
-              value: {{ .Values.extJs.noProxy | default "" | quote }}
+              value: {{ .Values.extJs.noProxy | default "127.0.0.1,localhost" | quote }}
             {{- if .Values.extJs.existingSecret }}
             - name: FDBASE_PLUGIN_TOKEN
               valueFrom:

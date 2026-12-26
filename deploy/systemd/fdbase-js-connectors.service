@@ -15,9 +15,9 @@ Environment=FDBASE_WIRE_TRANSPORT=reverse_ws
 Environment=FDBASE_WIRE_ENDPOINT=ws://127.0.0.1:8080/api/v1/ext/wire/ws
 Environment=FDBASE_JS_DATA_DIR=/var/lib/fdbase-js-connectors
 Environment=FDBASE_JS_HTTP_LISTEN=127.0.0.1:8092
-Environment=HTTP_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
-Environment=HTTPS_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
-Environment=NO_PROXY=
+Environment=HTTP_PROXY=http://127.0.0.1:8081
+Environment=HTTPS_PROXY=http://127.0.0.1:8081
+Environment=NO_PROXY=127.0.0.1,localhost
 ExecStart=/usr/local/bin/fdbase-js-connectors
 Restart=on-failure
 RestartSec=3s
@@ -40,6 +40,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
 
 [Install]
 WantedBy=multi-user.target

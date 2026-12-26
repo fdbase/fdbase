@@ -27,6 +27,7 @@ func TestBuildAppProvisionPlanValidAndSecure(t *testing.T) {
 		"ALTER ROLE role_app_omni_crm WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 15",
 		"PASSWORD 'Sup3r$ecret!Pass''2026'",
 		"CREATE SCHEMA IF NOT EXISTS app_omni_crm AUTHORIZATION role_app_omni_crm;",
+		"REVOKE USAGE ON SCHEMA public FROM PUBLIC;",
 		"REVOKE ALL ON SCHEMA public FROM role_app_omni_crm;",
 		"ALTER ROLE role_app_omni_crm SET search_path = app_omni_crm;",
 		"ALTER ROLE role_app_omni_crm SET statement_timeout = '30s';",

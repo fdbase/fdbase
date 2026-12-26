@@ -17675,6 +17675,10 @@
             "readOnly": true,
             "type": "string"
           },
+          "gid": {
+            "format": "int64",
+            "type": "integer"
+          },
           "healthy": {
             "type": "boolean"
           },
@@ -17705,9 +17709,15 @@
           "platform_os": {
             "type": "string"
           },
+          "previous_version": {
+            "type": "string"
+          },
           "restart_count": {
             "format": "int64",
             "type": "integer"
+          },
+          "rollback_available": {
+            "type": "boolean"
           },
           "schema_name": {
             "type": "string"
@@ -17734,6 +17744,10 @@
           "stopped_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "uid": {
+            "format": "int64",
+            "type": "integer"
           },
           "version": {
             "type": "string"

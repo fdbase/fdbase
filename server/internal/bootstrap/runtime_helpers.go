@@ -19,6 +19,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -317,10 +318,23 @@ func RegisterJobHandlers(
 
 // RegisterCoreHITLJobHandler registers the Layer 1 HITL resume queue handler.
 func RegisterCoreHITLJobHandler(jobPool *platformjobs.WorkerPool, approvalSvc *approvals.Service, eventBus drivers.EventBus, getWorkflows func() *workflows.Service) {
+	RegisterCoreHITLJobHandlerWithWire(jobPool, approvalSvc, eventBus, getWorkflows, nil)
+}
+
+// RegisterCoreHITLJobHandlerWithWire registers the Layer 1 HITL resume queue handler,
+// including durable retry delivery for plugin `approval.decided` outbox jobs.
+func RegisterCoreHITLJobHandlerWithWire(jobPool *platformjobs.WorkerPool, approvalSvc *approvals.Service, eventBus drivers.EventBus, getWorkflows func() *workflows.Service, wireHub *extwire.Hub) {
 	if jobPool == nil {
 		return
 	}
 	jobPool.RegisterQueue(platformjobs.QueueHITLResume, func(jCtx context.Context, job *platformjobs.Job) error {
+		var wireOutbox wireApprovalOutboxPayload
+		if err := json.Unmarshal(job.Payload, &wireOutbox); err == nil && wireOutbox.WireApprovalDecided && wireOutbox.PluginSlug != "" {
+			if wireHub == nil {
+				return fmt.Errorf("hitl_resume: wire hub unavailable for plugin %q", wireOutbox.PluginSlug)
+			}
+			return wireHub.DeliverApprovalNotification(jCtx, wireOutbox.PluginSlug, wireOutbox.Notification)
+		}
 		var p struct {
 			ApprovalID   string `json:"approval_id"`
 			OrgID        string `json:"org_id"`

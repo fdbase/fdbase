@@ -26,6 +26,10 @@ func configureSysProcAttr(_ *exec.Cmd, cfg ProcessConfig) error {
 
 func applyChildOOMScoreAdj(_ int, _ int) {}
 
+func terminateProcessTree(proc *os.Process, setpgid bool) error {
+	return killProcessTree(proc, setpgid)
+}
+
 func killProcessTree(proc *os.Process, _ bool) error {
 	err := proc.Kill()
 	if err == os.ErrProcessDone {

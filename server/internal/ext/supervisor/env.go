@@ -53,6 +53,8 @@ type PluginEnvInput struct {
 	WireToken         string // Scoped `ext:manage:<slug>` token; memory-only.
 	WireURL           string
 	WireSocketPath    string
+	NetsecProxyURL    string // Real HTTP/HTTPS CONNECT egress proxy URL (e.g. http://127.0.0.1:8081 or http://fdbase:8081).
+	NoProxy           string // Optional comma-separated NO_PROXY override; defaults to loopback + internal control-plane host.
 	ScopedDatabaseURL string // Scoped `role_app_<slug>` DSN; memory-only, only when app_schema is enabled.
 	ExtraEnv          map[string]string
 
@@ -94,6 +96,15 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 	if dsn := strings.TrimSpace(in.ScopedDatabaseURL); dsn != "" {
 		env[PluginDatabaseURLEnvKey] = dsn
 	}
+	if proxyURL := buildAuthenticatedProxyURL(in.NetsecProxyURL, in.Slug, in.WireToken); proxyURL != "" {
+		env["HTTP_PROXY"] = proxyURL
+		env["HTTPS_PROXY"] = proxyURL
+		env["http_proxy"] = proxyURL
+		env["https_proxy"] = proxyURL
+		noProxy := buildEffectiveNoProxy(in.NoProxy, in.WireURL)
+		env["NO_PROXY"] = noProxy
+		env["no_proxy"] = noProxy
+	}
 
 	// Merge optional caller-supplied extra variables after strict key hygiene checks.
 	for rawKey, val := range in.ExtraEnv {
@@ -114,6 +125,10 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 			PluginWireTransportEnvKey,
 			PluginWireSocketEnvKey:
 			return nil, nil, fmt.Errorf("%w: reserved supervisor env key %q cannot be overridden", ErrForbiddenEnvLeak, key)
+		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+			if strings.TrimSpace(in.NetsecProxyURL) != "" {
+				return nil, nil, fmt.Errorf("%w: netsec proxy env key %q cannot be overridden when netsec proxy is active", ErrForbiddenEnvLeak, key)
+			}
 		}
 		env[key] = val
 	}
@@ -156,6 +171,39 @@ func isWebSocketWireURL(raw string) bool {
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	return (scheme == "ws" || scheme == "wss") && strings.TrimSpace(u.Host) != ""
+}
+
+func buildAuthenticatedProxyURL(rawProxyURL, slug, wireToken string) string {
+	raw := strings.TrimSpace(rawProxyURL)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return ""
+	}
+	normSlug := strings.TrimSpace(slug)
+	tok := strings.TrimSpace(wireToken)
+	if normSlug != "" && tok != "" && u.User == nil {
+		u.User = url.UserPassword(normSlug, tok)
+	}
+	return u.String()
+}
+
+func buildEffectiveNoProxy(explicitNoProxy, wireURL string) string {
+	if v := strings.TrimSpace(explicitNoProxy); v != "" {
+		return v
+	}
+	entries := []string{"127.0.0.1", "localhost", "::1"}
+	if u, err := url.Parse(strings.TrimSpace(wireURL)); err == nil {
+		if h := strings.TrimSpace(u.Hostname()); h != "" && h != "127.0.0.1" && h != "localhost" && h != "::1" {
+			entries = append(entries, h)
+		}
+	}
+	return strings.Join(entries, ",")
 }
 
 // IsForbiddenPluginEnvKey reports whether key is strictly prohibited in managed plugin environments.

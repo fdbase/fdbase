@@ -260,14 +260,16 @@ func (t *udsTransport) Close() error {
 // UDSServer accepts co-located sidecar plugin connections over a Unix Domain Socket
 // and binds each connection to the unified wire v2 Hub.
 type UDSServer struct {
-	socketPath     string
-	listener       net.Listener
-	hub            *Hub
-	opts           PeerOptions
-	allowedPeerUID int
-	peerUIDFn      func(net.Conn) (int, error)
-	closeOnce      sync.Once
-	wg             sync.WaitGroup
+	socketPath      string
+	listener        net.Listener
+	hub             *Hub
+	opts            PeerOptions
+	allowedPeerUID  int
+	allowedPeerUIDs map[int]struct{}
+	allowPeerUID    func(int) bool
+	peerUIDFn       func(net.Conn) (int, error)
+	closeOnce       sync.Once
+	wg              sync.WaitGroup
 }
 
 // ListenUDS starts a UDS wire v2 server at socketPath. Any stale socket file is removed first.
@@ -292,23 +294,39 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 	if err != nil {
 		return nil, fmt.Errorf("wire/uds: listen %q: %w", socketPath, err)
 	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
+	sockPerm := os.FileMode(0o600)
+	if opts.SocketGID > 0 {
+		sockPerm = 0o660
+	}
+	if err := os.Chmod(socketPath, sockPerm); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(socketPath)
 		return nil, fmt.Errorf("wire/uds: chmod %q: %w", socketPath, err)
+	}
+	if opts.SocketGID > 0 {
+		_ = os.Chown(socketPath, -1, opts.SocketGID)
 	}
 
 	allowedPeerUID := os.Geteuid()
 	if opts.AllowedPeerUID != nil {
 		allowedPeerUID = *opts.AllowedPeerUID
 	}
+	allowedSet := make(map[int]struct{}, len(opts.AllowedPeerUIDs)+1)
+	allowedSet[allowedPeerUID] = struct{}{}
+	for _, u := range opts.AllowedPeerUIDs {
+		if u >= 0 {
+			allowedSet[u] = struct{}{}
+		}
+	}
 
 	srv := &UDSServer{
-		socketPath:     socketPath,
-		listener:       ln,
-		hub:            hub,
-		opts:           opts,
-		allowedPeerUID: allowedPeerUID,
+		socketPath:      socketPath,
+		listener:        ln,
+		hub:             hub,
+		opts:            opts,
+		allowedPeerUID:  allowedPeerUID,
+		allowedPeerUIDs: allowedSet,
+		allowPeerUID:    opts.AllowPeerUID,
 	}
 	srv.wg.Add(1)
 	go srv.acceptLoop()
@@ -327,10 +345,17 @@ func (s *UDSServer) verifyPeerCred(conn net.Conn) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPeerUIDMismatch, err)
 	}
-	if uid != s.allowedPeerUID {
-		return fmt.Errorf("%w: peer uid %d != allowed uid %d", ErrPeerUIDMismatch, uid, s.allowedPeerUID)
+	if len(s.allowedPeerUIDs) > 0 {
+		if _, ok := s.allowedPeerUIDs[uid]; ok {
+			return nil
+		}
+	} else if uid == s.allowedPeerUID {
+		return nil
 	}
-	return nil
+	if s.allowPeerUID != nil && s.allowPeerUID(uid) {
+		return nil
+	}
+	return fmt.Errorf("%w: peer uid %d not in allowed uids", ErrPeerUIDMismatch, uid)
 }
 
 func (s *UDSServer) acceptLoop() {

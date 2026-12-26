@@ -162,97 +162,116 @@ func (h *Handler) registerTrustedESMLifecycleRoutes(api huma.API) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
 		}
-		store := h.effectiveTrustedESMStore()
-		if store == nil || store.BaseDir() == "" {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "TRUSTED_ESM_STORE_UNAVAILABLE", "trusted esm store is not configured")
-		}
-
 		bundle, err := parseTrustedESMInstallPayload(in)
 		if err != nil {
 			return nil, mapTrustedESMInstallErr(err)
 		}
-
-		rootKeys := h.effectiveTrustedESMRootKeys()
-		opts := extmanifest.TrustedESMAdmissionOptions{
-			HostSDKVersion:   extmanifest.DefaultHostSDKVersion,
-			OfficialRootKeys: rootKeys,
-			SignedPayload:    bundle.signedPayload,
-			Signature:        bundle.signature,
-		}
-		m, err := extmanifest.ValidateManifestV2Bytes(bundle.manifestRaw, opts)
+		rec, assetCount, err := h.installParsedTrustedESM(ctx, bundle, h.effectiveTrustedESMRootKeys())
 		if err != nil {
-			return nil, mapTrustedESMInstallErr(err)
+			return nil, err
 		}
-		if !m.UsesTrustedESM() {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_MANIFEST", "manifest must declare renderMode=\"trusted_esm\"")
-		}
-		if !ValidateTrustedESMPluginID(m.Slug) {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_PLUGIN_ID", fmt.Sprintf("invalid plugin_id %q", m.Slug))
-		}
-
-		// Re-obtain verified signer key_id for audit & metadata transparency.
-		signerKeyID, err := extmanifest.VerifyOfficialTrustedESMSignature(bundle.signedPayload, bundle.signature, rootKeys)
-		if err != nil {
-			return nil, mapTrustedESMInstallErr(err)
-		}
-
-		if len(bundle.assets) == 0 {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_BUNDLE", "bundle must include at least one ESM asset")
-		}
-		for name, content := range bundle.assets {
-			if !ValidateTrustedESMAssetName(name) {
-				return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ASSET", fmt.Sprintf("unsafe or disallowed asset filename %q", name))
-			}
-			if int64(len(content)) > MaxTrustedESMAssetBytes {
-				return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "TRUSTED_ESM_TOO_LARGE", fmt.Sprintf("asset %q exceeds max size", name))
-			}
-		}
-
-		entry := extractTrustedESMEntry(m)
-		if !ValidateTrustedESMAssetName(entry) {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ENTRY", fmt.Sprintf("manifest entry %q must be a single-segment allowlisted ESM asset", entry))
-		}
-		if _, ok := bundle.assets[entry]; !ok {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ENTRY", fmt.Sprintf("declared entry asset %q not found in bundle assets", entry))
-		}
-
-		bundleSHA, err := store.StoreBundle(m.Slug, bundle.assets)
-		if err != nil {
-			return nil, mapTrustedESMInstallErr(err)
-		}
-
-		rec := TrustedESMPluginRecord{
-			PluginID:       m.Slug,
-			Version:        m.Version,
-			SHA256:         bundleSHA,
-			Entry:          entry,
-			EntryURL:       TrustedESMEntryURL(m.Slug, bundleSHA, entry),
-			Slots:          extractTrustedESMSlots(m),
-			SDKVersion:     m.EffectiveHostSDKRange(),
-			MobileFallback: extractTrustedESMMobileFallback(m),
-			OfficialSigned: true,
-			RenderMode:     string(extsdk.RenderModeTrustedESM),
-			SignerKeyID:    signerKeyID,
-			InstalledAt:    time.Now().UTC().Format(time.RFC3339),
-		}
-		if err := store.RegisterInstalled(rec); err != nil {
-			return nil, mapTrustedESMInstallErr(err)
-		}
-
-		h.recordTrustedESMAudit(ctx, "trusted_esm.install", rec.PluginID, map[string]any{
-			"version":       rec.Version,
-			"sha256":        rec.SHA256,
-			"entry":         rec.Entry,
-			"slots":         rec.Slots,
-			"signer_key_id": rec.SignerKeyID,
-			"asset_count":   len(bundle.assets),
-		})
-
 		out := &InstallTrustedESMOutput{}
 		out.Body.Plugin = rec
-		out.Body.AssetCount = len(bundle.assets)
+		out.Body.AssetCount = assetCount
 		return out, nil
 	})
+	h.registerTrustedESMUninstallRoute(api)
+}
+
+func (h *Handler) installTrustedESMArchiveBytes(ctx context.Context, rawArchive []byte, rootKeys []ed25519.PublicKey) (TrustedESMPluginRecord, int, error) {
+	bundle, err := extractTrustedESMArchive(rawArchive, "")
+	if err != nil {
+		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
+	}
+	if len(rootKeys) == 0 {
+		rootKeys = h.effectiveTrustedESMRootKeys()
+	}
+	return h.installParsedTrustedESM(ctx, bundle, rootKeys)
+}
+
+func (h *Handler) installParsedTrustedESM(ctx context.Context, bundle *parsedTrustedESMInstall, rootKeys []ed25519.PublicKey) (TrustedESMPluginRecord, int, error) {
+	store := h.effectiveTrustedESMStore()
+	if store == nil || store.BaseDir() == "" {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusServiceUnavailable, "TRUSTED_ESM_STORE_UNAVAILABLE", "trusted esm store is not configured")
+	}
+
+	opts := extmanifest.TrustedESMAdmissionOptions{
+		HostSDKVersion:   extmanifest.DefaultHostSDKVersion,
+		OfficialRootKeys: rootKeys,
+		SignedPayload:    bundle.signedPayload,
+		Signature:        bundle.signature,
+	}
+	m, err := extmanifest.ValidateManifestV2Bytes(bundle.manifestRaw, opts)
+	if err != nil {
+		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
+	}
+	if !m.UsesTrustedESM() {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_MANIFEST", "manifest must declare renderMode=\"trusted_esm\"")
+	}
+	if !ValidateTrustedESMPluginID(m.Slug) {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_PLUGIN_ID", fmt.Sprintf("invalid plugin_id %q", m.Slug))
+	}
+
+	signerKeyID, err := extmanifest.VerifyOfficialTrustedESMSignature(bundle.signedPayload, bundle.signature, rootKeys)
+	if err != nil {
+		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
+	}
+
+	if len(bundle.assets) == 0 {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_BUNDLE", "bundle must include at least one ESM asset")
+	}
+	for name, content := range bundle.assets {
+		if !ValidateTrustedESMAssetName(name) {
+			return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ASSET", fmt.Sprintf("unsafe or disallowed asset filename %q", name))
+		}
+		if int64(len(content)) > MaxTrustedESMAssetBytes {
+			return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "TRUSTED_ESM_TOO_LARGE", fmt.Sprintf("asset %q exceeds max size", name))
+		}
+	}
+
+	entry := extractTrustedESMEntry(m)
+	if !ValidateTrustedESMAssetName(entry) {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ENTRY", fmt.Sprintf("manifest entry %q must be a single-segment allowlisted ESM asset", entry))
+	}
+	if _, ok := bundle.assets[entry]; !ok {
+		return TrustedESMPluginRecord{}, 0, httpx.NewCodedError(http.StatusBadRequest, "INVALID_TRUSTED_ESM_ENTRY", fmt.Sprintf("declared entry asset %q not found in bundle assets", entry))
+	}
+
+	bundleSHA, err := store.StoreBundle(m.Slug, bundle.assets)
+	if err != nil {
+		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
+	}
+
+	rec := TrustedESMPluginRecord{
+		PluginID:       m.Slug,
+		Version:        m.Version,
+		SHA256:         bundleSHA,
+		Entry:          entry,
+		EntryURL:       TrustedESMEntryURL(m.Slug, bundleSHA, entry),
+		Slots:          extractTrustedESMSlots(m),
+		SDKVersion:     m.EffectiveHostSDKRange(),
+		MobileFallback: extractTrustedESMMobileFallback(m),
+		OfficialSigned: true,
+		RenderMode:     string(extsdk.RenderModeTrustedESM),
+		SignerKeyID:    signerKeyID,
+		InstalledAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := store.RegisterInstalled(rec); err != nil {
+		return TrustedESMPluginRecord{}, 0, mapTrustedESMInstallErr(err)
+	}
+
+	h.recordTrustedESMAudit(ctx, "trusted_esm.install", rec.PluginID, map[string]any{
+		"version":       rec.Version,
+		"sha256":        rec.SHA256,
+		"entry":         rec.Entry,
+		"slots":         rec.Slots,
+		"signer_key_id": rec.SignerKeyID,
+		"asset_count":   len(bundle.assets),
+	})
+	return rec, len(bundle.assets), nil
+}
+
+func (h *Handler) registerTrustedESMUninstallRoute(api huma.API) {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "uninstall-trusted-esm-plugin",

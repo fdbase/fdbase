@@ -44,6 +44,8 @@ const (
 	DefaultRestartMaxBackoff = 60 * time.Second
 	// DefaultStableUptimeReset resets exponential backoff after running stably for this duration.
 	DefaultStableUptimeReset = 30 * time.Second
+	// DefaultMaxRestartAttempts caps consecutive crash restarts by default to prevent tight crash loops.
+	DefaultMaxRestartAttempts = 10
 
 	// Scoped in-memory environment variables injected into managed Tier 2 plugin subprocesses.
 	PluginSlugEnvKey          = "FDBASE_PLUGIN_SLUG"
@@ -86,6 +88,7 @@ var (
 	ErrDualUIDViolation           = errors.New("supervisor: dual-UID isolation policy violated")
 	ErrSchemaProvisionUnavailable = errors.New("supervisor: app_schema isolation requested but schema isolator is unavailable")
 	ErrTokenIssuerUnavailable     = errors.New("supervisor: wire token issuer is unavailable")
+	ErrNoPreviousRevision         = errors.New("supervisor: no previous plugin revision available for rollback")
 )
 
 // IssuedToken represents a single-plugin bound wire API token (`ext:manage:<slug>`).
@@ -123,6 +126,12 @@ type WirePeerController interface {
 	DisconnectPeer(slug string)
 }
 
+// WirePeerDrainer is optionally implemented by WirePeerController to drain in-flight RPCs
+// cleanly before closing the wire transport on stop/upgrade/rollback.
+type WirePeerDrainer interface {
+	DrainAndDisconnectPeer(ctx context.Context, slug string, grace time.Duration)
+}
+
 // Config configures a PluginProcessSupervisor instance.
 // Zero value is fail-closed (LocalExecEnabled=false).
 type Config struct {
@@ -149,6 +158,16 @@ type Config struct {
 	WireURL string
 	// WireSocketPath is an optional local ext/wire v2 UDS path injected as FDBASE_WIRE_SOCKET.
 	WireSocketPath string
+	// NetsecProxyURL is the real HTTP/HTTPS CONNECT egress proxy URL injected as HTTP_PROXY/HTTPS_PROXY.
+	NetsecProxyURL string
+	// DynamicUIDEnabled enables per-plugin dynamic UID allocation (`DynamicUIDBase + slot`, `0700` dirs).
+	DynamicUIDEnabled bool
+	// DynamicUIDBase is the starting UID for dynamic per-plugin UID slots (defaults to 100000).
+	DynamicUIDBase int
+	// OnProxyTokenIssued / OnProxyTokenRevoked optionally register/revoke each managed plugin's
+	// active wire token with the host netsecproxy authenticator.
+	OnProxyTokenIssued  func(slug, rawToken string)
+	OnProxyTokenRevoked func(slug string)
 	// HostDatabaseURL is used ONLY for leak-detection assertions so the host DSN can never enter child env.
 	HostDatabaseURL string
 	// HostMasterKey is used ONLY for leak-detection assertions so the host master key can never enter child env.
@@ -175,8 +194,10 @@ type Config struct {
 	RestartInitialBackoff time.Duration
 	RestartMaxBackoff     time.Duration
 	StableUptimeReset     time.Duration
-	// MaxRestartAttempts caps consecutive restarts (0 = unlimited with exponential backoff).
+	// MaxRestartAttempts caps consecutive restarts (0 defaults to DefaultMaxRestartAttempts=10; <0 disables cap).
 	MaxRestartAttempts int
+	// LogRingBytes caps per-plugin stdout/stderr ring buffer size (defaults to DefaultLogRingBytes = 64 KiB).
+	LogRingBytes int
 }
 
 // InstallOptions controls a single .fdbpkg streaming install call.
@@ -240,8 +261,12 @@ type ManagedPluginStatus struct {
 	Version           string     `json:"version"`
 	State             string     `json:"state"`
 	PID               int        `json:"pid,omitempty"`
+	UID               int        `json:"uid,omitempty"`
+	GID               int        `json:"gid,omitempty"`
 	RestartCount      int        `json:"restart_count"`
 	LastError         string     `json:"last_error,omitempty"`
+	PreviousVersion   string     `json:"previous_version,omitempty"`
+	RollbackAvailable bool       `json:"rollback_available,omitempty"`
 	PlatformOS        string     `json:"platform_os"`
 	PlatformArch      string     `json:"platform_arch"`
 	PackageSHA256     string     `json:"package_sha256"`

@@ -343,10 +343,21 @@ func (h *Handler) pluginCASScopeAllowed(tokenScopes []string, slug, requiredScop
 		return false
 	}
 
-	// 1. If the plugin is registered in ExtRegistry with declared permissions.scopes, enforce manifest scopes.
+	// 1. If the plugin is registered in ExtRegistry with declared scopes (ManifestV2.DeclaredScopes
+	//    or Permissions.Scopes), enforce the union of manifest scopes. Note: out-of-process Wire v2
+	//    plugins are registered via UpsertManifest so ext is nil and the manifest lives on snap.Manifest.
 	if h.ExtRegistry != nil {
-		if _, ext, ok := h.ExtRegistry.Get(slug); ok && ext != nil {
-			if m := ext.Manifest(); m != nil && len(m.Permissions.Scopes) > 0 {
+		if snap, ext, ok := h.ExtRegistry.Get(slug); ok {
+			m := snap.Manifest
+			if m == nil && ext != nil {
+				m = ext.Manifest()
+			}
+			if m != nil && (len(m.DeclaredScopes) > 0 || len(m.Permissions.Scopes) > 0) {
+				for _, raw := range m.DeclaredScopes {
+					if casScopeSatisfies(strings.TrimSpace(raw), requiredScope) {
+						return true
+					}
+				}
 				for _, raw := range m.Permissions.Scopes {
 					if casScopeSatisfies(strings.TrimSpace(raw), requiredScope) {
 						return true

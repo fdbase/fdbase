@@ -355,11 +355,17 @@ func buildExtensionsHandler(
 	allowUnsigned := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")), "true") || strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")) == "1"
 	trustedKeys := resolveDefaultTrustedPublicKeys(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS"), allowUnsigned)
 	auditSvc := coreops.NewAuditService(rt.Pool)
-	pluginSup := supervisor.NewFromHost(supervisor.HostOptions{
+	supOpts := supervisor.HostOptions{
 		Cfg: rt.Cfg, Auth: rt.AuthSvc, Audit: auditSvc, WireHub: rt.WireHub, OverlayStore: ovStore, DirectPool: fitoutPool,
 		TrustedPublicKeys: trustedKeys, AllowUnsigned: allowUnsigned,
-	})
+	}
+	if proxyStore, ok := extruntime.LookupOne(rt.CordisContainer, capProxyTokenStore); ok && proxyStore != nil {
+		supOpts.OnProxyTokenIssued = proxyStore.Register
+		supOpts.OnProxyTokenRevoked = proxyStore.Revoke
+	}
+	pluginSup := supervisor.NewFromHost(supOpts)
 	if rt.CordisContainer != nil {
+		extruntime.Provide(rt.CordisContainer.RootScope(), capPluginSupervisor, pluginSup)
 		rt.CordisContainer.RootScope().Defer(pluginSup.Close)
 	}
 	if !rt.IncludeAllForOpenAPI && pluginSup.LocalExecEnabled() && strings.TrimSpace(rt.Cfg.DataDir) != "" {

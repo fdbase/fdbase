@@ -28,6 +28,13 @@ const (
 	// Large binary payloads should use AttachmentRef URIs / stream URLs instead.
 	DefaultMaxFrameBytes = 16 << 20
 
+	// ControlLaneMaxBytes is the frame-size threshold (16 KiB) separating the high-priority
+	// Control Fast-Lane from the chunked Data-Lane in dual-lane Peer outbound scheduling.
+	ControlLaneMaxBytes = 16 << 10
+
+	// DataLaneChunkBytes is the canonical 64 KiB chunk size for http.stream_chunk & CAS streaming.
+	DataLaneChunkBytes = 64 << 10
+
 	// MaxInlineFileBytes caps `host.file.upload_inline` decoded payloads at 4 MiB
 	// so Base64-encoded JSON-RPC frames remain safely under DefaultMaxFrameBytes (16 MiB).
 	MaxInlineFileBytes = extsdk.WireMaxInlineFileBytes
@@ -48,6 +55,7 @@ const (
 	MethodTriggerDisable          = extsdk.WireMethodTriggerDisable
 	MethodTriggerPoll             = extsdk.WireMethodTriggerPoll
 	MethodHTTPInvoke              = "http.invoke"
+	MethodHTTPStreamChunk         = "http.stream_chunk"
 	MethodConnectorDiscoverSchema = extsdk.MethodConnectorDiscoverSchema
 	MethodConnectorSyncBatch      = "connector.sync_batch"
 	MethodConnectorWriteback      = "connector.writeback"
@@ -70,6 +78,19 @@ const (
 	MethodHostFileCommit        = extsdk.WireMethodHostFileCommit
 	MethodHostLLMInvoke         = extsdk.WireMethodHostLLMInvoke
 	MethodHostCredentialRefresh = extsdk.WireMethodHostCredentialRefresh
+	MethodHostDBQuery           = "host.db.query"
+	MethodHostDBExec            = "host.db.exec"
+	MethodHostDBTxBatch         = "host.db.tx_batch"
+	MethodHostSecretGet         = "host.secret.get"
+	MethodHostVaultPut          = "host.vault.put_secret"
+	MethodHostVaultGet          = "host.vault.get_secret"
+	MethodHostVaultDelete       = "host.vault.delete_secret"
+	MethodHostOntologyQuery     = "host.ontology.query"
+	MethodHostOntologyGet       = "host.ontology.get"
+	MethodHostOntologyMutate    = "host.ontology.mutate"
+	MethodHostCASPutStream      = "host.cas.put_stream"
+	MethodHostCASPresign        = "host.cas.presign"
+	MethodHostCASOpenFD         = "host.cas.open_fd"
 )
 
 // Standard JSON-RPC 2.0 error codes plus cancellation code.
@@ -98,6 +119,7 @@ func CanonicalPrimitives() []string {
 		MethodTriggerDisable,
 		MethodTriggerPoll,
 		MethodHTTPInvoke,
+		MethodHTTPStreamChunk,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
@@ -119,6 +141,19 @@ func CanonicalPrimitives() []string {
 		MethodHostFileCommit,
 		MethodHostLLMInvoke,
 		MethodHostCredentialRefresh,
+		MethodHostDBQuery,
+		MethodHostDBExec,
+		MethodHostDBTxBatch,
+		MethodHostSecretGet,
+		MethodHostVaultPut,
+		MethodHostVaultGet,
+		MethodHostVaultDelete,
+		MethodHostOntologyQuery,
+		MethodHostOntologyGet,
+		MethodHostOntologyMutate,
+		MethodHostCASPutStream,
+		MethodHostCASPresign,
+		MethodHostCASOpenFD,
 	}
 }
 
@@ -139,7 +174,20 @@ func IsHostRPCMethod(method string) bool {
 		MethodHostFilePresignUpload,
 		MethodHostFileCommit,
 		MethodHostLLMInvoke,
-		MethodHostCredentialRefresh:
+		MethodHostCredentialRefresh,
+		MethodHostDBQuery,
+		MethodHostDBExec,
+		MethodHostDBTxBatch,
+		MethodHostSecretGet,
+		MethodHostVaultPut,
+		MethodHostVaultGet,
+		MethodHostVaultDelete,
+		MethodHostOntologyQuery,
+		MethodHostOntologyGet,
+		MethodHostOntologyMutate,
+		MethodHostCASPutStream,
+		MethodHostCASPresign,
+		MethodHostCASOpenFD:
 		return true
 	default:
 		return false
@@ -162,6 +210,7 @@ func IsSupportedMethod(method string) bool {
 		MethodTriggerDisable,
 		MethodTriggerPoll,
 		MethodHTTPInvoke,
+		MethodHTTPStreamChunk,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
@@ -182,7 +231,20 @@ func IsSupportedMethod(method string) bool {
 		MethodHostFilePresignUpload,
 		MethodHostFileCommit,
 		MethodHostLLMInvoke,
-		MethodHostCredentialRefresh:
+		MethodHostCredentialRefresh,
+		MethodHostDBQuery,
+		MethodHostDBExec,
+		MethodHostDBTxBatch,
+		MethodHostSecretGet,
+		MethodHostVaultPut,
+		MethodHostVaultGet,
+		MethodHostVaultDelete,
+		MethodHostOntologyQuery,
+		MethodHostOntologyGet,
+		MethodHostOntologyMutate,
+		MethodHostCASPutStream,
+		MethodHostCASPresign,
+		MethodHostCASOpenFD:
 		return true
 	}
 	return false
@@ -262,6 +324,19 @@ type Frame struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 	Error       *RPCError       `json:"error,omitempty"`
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
+	Traceparent string          `json:"traceparent,omitempty"`
+}
+
+// HTTPStreamChunkParams carries a 64 KiB chunked streaming frame (`http.stream_chunk`)
+// over the Data-Lane for SSE or large asset streaming without 8 MiB heap buffering.
+type HTTPStreamChunkParams struct {
+	StreamID    string            `json:"stream_id"`
+	Seq         uint64            `json:"seq"`
+	StatusCode  int               `json:"status_code,omitempty"`
+	ContentType string            `json:"content_type,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	ChunkB64    string            `json:"chunk_b64,omitempty"`
+	EOF         bool              `json:"eof,omitempty"`
 }
 
 const (
@@ -362,7 +437,7 @@ func appendFrameFast(buf []byte, f Frame) []byte {
 }
 
 func canMarshalFrameFast(f Frame) bool {
-	if f.Error != nil || len(f.Attachments) > 0 || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) {
+	if f.Error != nil || len(f.Attachments) > 0 || f.Traceparent != "" || f.JSONRPC != JSONRPCVersion || !isSimpleASCIIJSONString(f.Method) {
 		return false
 	}
 	if len(f.Params) > 0 && !validateJSONFast(f.Params) {
@@ -955,6 +1030,7 @@ type RegisterParams struct {
 	Tools               []extsdk.ToolSpec   `json:"tools,omitempty"`
 	SearchProvider      string              `json:"search_provider,omitempty"`
 	ResourceProviders   []string            `json:"resource_providers,omitempty"`
+	PublicRoutes        []string            `json:"public_routes,omitempty"`
 	Manifest            *extsdk.ManifestV2  `json:"manifest,omitempty"`
 	Metadata            map[string]string   `json:"metadata,omitempty"`
 }

@@ -57,6 +57,7 @@ type MetricsConfig struct {
 	Buckets       []float64
 	RoutePattern  func(*http.Request) string
 	UpdateMetrics UpdateMetricsProvider
+	ExtraExposers []func() string
 }
 
 type httpReqKey struct {
@@ -74,6 +75,7 @@ type MetricsCollector struct {
 	startedAt     time.Time
 	routePattern  func(*http.Request) string
 	updateMetrics UpdateMetricsProvider
+	extraExposers []func() string
 
 	httpMu     sync.RWMutex
 	httpCounts map[httpReqKey]*atomic.Int64
@@ -112,6 +114,7 @@ func NewMetricsCollector(cfg MetricsConfig) *MetricsCollector {
 		startedAt:     started,
 		routePattern:  cfg.RoutePattern,
 		updateMetrics: cfg.UpdateMetrics,
+		extraExposers: append([]func() string(nil), cfg.ExtraExposers...),
 		httpCounts:    make(map[httpReqKey]*atomic.Int64),
 		buckets:      buckets,
 		bucketCounts: make([]atomic.Int64, len(buckets)),
@@ -466,6 +469,20 @@ func (c *MetricsCollector) Render(ctx context.Context) string {
 		snap = c.updateMetrics.MetricsSnapshot()
 	}
 	writeUpdatePrometheusMetrics(&b, snap)
+	for _, expose := range c.extraExposers {
+		if expose == nil {
+			continue
+		}
+		if extra := expose(); extra != "" {
+			if !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString(extra)
+			if !strings.HasSuffix(extra, "\n") {
+				b.WriteByte('\n')
+			}
+		}
+	}
 
 	return b.String()
 }

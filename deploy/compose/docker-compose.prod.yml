@@ -78,6 +78,9 @@ x-fdbase-env: &fdbase-env
   FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
   FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
   FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+  FDBASE_WIRE_SOCKET_PATH: /data/runtime/supervisor/wire.sock
+  FDBASE_NETSEC_PROXY_ADDR: ${FDBASE_NETSEC_PROXY_ADDR:-0.0.0.0:8081}
+  FDBASE_NETSEC_PROXY_URL: ${FDBASE_NETSEC_PROXY_URL:-http://fdbase:8081}
   FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
   FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
   FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
@@ -123,6 +126,7 @@ services:
       - fdbase_pgdata:/var/lib/postgresql/data
     networks:
       - fdbase-internal
+      - fdbase-sandbox-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
       interval: 5s
@@ -192,6 +196,7 @@ services:
       - fdbase-internal
       - fdbase-edge
       - fdbase-agent
+      - fdbase-sandbox-net
 
   fdbase-agent-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -250,13 +255,13 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    pids_limit: 256
+    pids_limit: 1024
     tmpfs:
       - /tmp:size=256M,noexec,nosuid,nodev
     # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
     # Dedicated UID 10002 supervisor for Tier 2 .fdbpkg code plugins:
-    # - Joins `fdbase-internal` (internal: true) so scoped `role_app_<slug>` credentials can
-    #   connect to PG17 and plugins reach fdbase:8080 (ext/wire v2 WS & netsec outbound policy).
+    # - Joins `fdbase-sandbox-net` (internal: true) so outbound internet egress is forced through
+    #   the real HTTP CONNECT netsec proxy on fdbase:8081 and refinery/gotenberg/rustfs stay unreachable.
     # - Never receives /data/.master.key (0600 UID 10001), host DATABASE_URL, or LLM secrets.
     # - Keeps `fdbase-agent-supervisor` strictly isolated on `fdbase-agent` (internal: true, zero DB).
     depends_on:
@@ -276,7 +281,7 @@ services:
     volumes:
       - fdbase_data:/data
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
     logging:
       driver: json-file
       options:
@@ -449,11 +454,11 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_DIFY_RUNTIME_PLUGIN_TOKEN:-}
       FDBASE_DIFY_MAX_WARM: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
       FDBASE_DIFY_IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
-      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
+      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-127.0.0.1,localhost,fdbase}
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
     logging:
       driver: json-file
       options:
@@ -492,11 +497,11 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_JS_CONNECTORS_PLUGIN_TOKEN:-}
       FDBASE_JS_DATA_DIR: ${FDBASE_JS_DATA_DIR:-/var/lib/fdbase-js-connectors}
       FDBASE_JS_HTTP_LISTEN: ${FDBASE_JS_HTTP_LISTEN:-0.0.0.0:8092}
-      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-}
+      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8081}
+      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8081}
+      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-127.0.0.1,localhost,fdbase}
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
     logging:
       driver: json-file
       options:
@@ -570,6 +575,7 @@ services:
       - fdbase-internal
       - fdbase-edge
       - fdbase-agent-a
+      - fdbase-sandbox-net
 
   fdbase-a-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -638,6 +644,7 @@ services:
       - fdbase-internal
       - fdbase-edge
       - fdbase-agent-b
+      - fdbase-sandbox-net
 
   fdbase-b-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -715,6 +722,9 @@ networks:
   fdbase-edge:
     driver: bridge
   fdbase-agent:
+    driver: bridge
+    internal: true
+  fdbase-sandbox-net:
     driver: bridge
     internal: true
   fdbase-agent-a:

@@ -20,6 +20,7 @@ import {
   shellPluginRegistry,
 } from "@/shell/plugin-registry";
 import { SandboxedSlotIframe } from "@/shell/SandboxedSlotIframe";
+import { TrustedEsmMountBoundary } from "@/shell/TrustedEsmMountBoundary";
 import {
   ShellCompatContextBridge,
   buildCompatViewRenderContext,
@@ -135,6 +136,15 @@ function ShellViewHostInner() {
   const remoteMeta = remoteView.meta;
   const isRemoteL1BlockView = remoteView.isRemoteL1Block;
   const isRemoteIframeView = remoteView.isRemoteIframe;
+  const trustedEsmPluginId =
+    exactActiveRoute?.renderTier === "trusted_esm" ||
+    (exactActiveRoute?.meta &&
+      (exactActiveRoute.meta as Record<string, unknown>).render_mode === "trusted_esm")
+      ? (exactActiveRoute.extensionSlug ?? exactActiveRoute.pluginId ?? "")
+      : "";
+  const trustedEsmLoadResult = trustedEsmPluginId
+    ? shellPluginRegistry.getTrustedEsmLoadResults().get(trustedEsmPluginId)
+    : undefined;
 
   const validatedL1Doc = useMemo(
     () => (isRemoteL1BlockView ? validateToneIRProps(remoteMeta) : null),
@@ -204,6 +214,40 @@ function ShellViewHostInner() {
       syncHash,
     ],
   );
+
+  if (trustedEsmLoadResult?.status === "loaded" && trustedEsmPluginId) {
+    return (
+      <TrustedEsmMountBoundary
+        pluginId={trustedEsmPluginId}
+        loadResult={trustedEsmLoadResult}
+        mountProps={{
+          slotId: exactActiveRoute?.id,
+          slotKind: "view.route",
+          spaceSlug: selectedSpaceSlug,
+          locale,
+          context: {
+            activeNav,
+            routeTargetId,
+            routeSubTarget,
+            routeQuery,
+          },
+        }}
+        fallback={
+          validatedL1Doc?.ok && validatedL1Doc.doc ? (
+            <Suspense fallback={<ShellViewSkeleton />}>
+              <LazyL1ToneBlockView
+                doc={validatedL1Doc.doc}
+                title={exactActiveRoute?.title ?? activeNav}
+                locale={locale}
+                spaceSlug={selectedSpaceSlug}
+                onNavigateUri={onNavigateUri}
+              />
+            </Suspense>
+          ) : null
+        }
+      />
+    );
+  }
 
   if (isRemoteL1BlockView) {
     if (!validatedL1Doc?.ok || !validatedL1Doc.doc) {

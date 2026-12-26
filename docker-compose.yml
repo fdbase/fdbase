@@ -40,6 +40,7 @@ services:
       retries: 10
     networks:
       - fdbase-internal
+      - fdbase-sandbox-net
 
   # Default S3-Compatible Object Storage: Apache-2.0 RustFS (ADR-0001)
   # Replace with any AWS S3 / Cloudflare R2 / OSS / COS endpoint via FDBASE_S3_* or set FDBASE_STORAGE_BACKEND=local.
@@ -118,6 +119,9 @@ services:
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
       FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
+      FDBASE_WIRE_SOCKET_PATH: /data/runtime/supervisor/wire.sock
+      FDBASE_NETSEC_PROXY_ADDR: ${FDBASE_NETSEC_PROXY_ADDR:-0.0.0.0:8081}
+      FDBASE_NETSEC_PROXY_URL: ${FDBASE_NETSEC_PROXY_URL:-http://fdbase:8081}
       FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
@@ -156,6 +160,7 @@ services:
       - fdbase-internal
       - fdbase-edge
       - fdbase-agent
+      - fdbase-sandbox-net
 
   fdbase-agent-supervisor:
     build:
@@ -214,13 +219,13 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    pids_limit: 256
+    pids_limit: 1024
     tmpfs:
       - /tmp:size=256M,noexec,nosuid,nodev
     init: true
     # Dedicated UID 10002 supervisor for Tier 2 .fdbpkg code plugins:
-    # - Joins `fdbase-internal` so scoped `role_app_<slug>` credentials can connect to PG17
-    #   and plugins can connect back to fdbase:8080 (ext/wire v2 WS & netsec outbound policy).
+    # - Joins `fdbase-sandbox-net` (internal: true — zero internet NAT, zero refinery/gotenberg/prometheus/rustfs).
+    # - Outbound internet egress is forced through the real HTTP CONNECT netsec proxy on fdbase:8081.
     # - Never receives .master.key (0600 UID 10001), host DATABASE_URL, or LLM secrets.
     # - Keeps `fdbase-agent-supervisor` strictly isolated on `fdbase-agent` (internal: true, zero DB).
     depends_on:
@@ -240,7 +245,7 @@ services:
     volumes:
       - ./data/fdbase:/data
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
     healthcheck:
       test: ["CMD-SHELL", "test -S /data/runtime/supervisor/plugin-supervisor.sock"]
       interval: 15s
@@ -533,9 +538,9 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_DIFY_RUNTIME_PLUGIN_TOKEN:-}
       FDBASE_DIFY_MAX_WARM: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
       FDBASE_DIFY_IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
-      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
+      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-127.0.0.1,localhost,fdbase}
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
       interval: 30s
@@ -543,7 +548,7 @@ services:
       retries: 3
       start_period: 15s
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
 
   # Optional Profile: --profile ext-js
   # Hardened Node 22 JS Connectors sidecar (Activepieces MIT + n8n community MIT clean-room shim,
@@ -568,9 +573,9 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_JS_CONNECTORS_PLUGIN_TOKEN:-}
       FDBASE_JS_DATA_DIR: ${FDBASE_JS_DATA_DIR:-/var/lib/fdbase-js-connectors}
       FDBASE_JS_HTTP_LISTEN: ${FDBASE_JS_HTTP_LISTEN:-0.0.0.0:8092}
-      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-}
+      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8081}
+      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8081}
+      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-127.0.0.1,localhost,fdbase}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -578,7 +583,7 @@ services:
       retries: 3
       start_period: 15s
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -603,5 +608,8 @@ networks:
   fdbase-edge:
     driver: bridge
   fdbase-agent:
+    driver: bridge
+    internal: true
+  fdbase-sandbox-net:
     driver: bridge
     internal: true

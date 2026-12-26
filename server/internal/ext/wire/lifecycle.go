@@ -294,6 +294,9 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 	if err := mountPeerStaticAssets(hostScope, slug, peer, params); err != nil {
 		return rollback(err)
 	}
+	if err := mountPeerPublicRoutes(hostScope, slug, peer, params); err != nil {
+		return rollback(err)
+	}
 
 	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
 		return rollback(ErrPeerClosed)
@@ -360,57 +363,56 @@ func (b *runtimeBinding) closeAll() error {
 
 // --- Typed Wire v2 Hub RPC Helpers ---
 
-// ListTools queries `tool.list` on the connected plugin identified by slug.
+// ListTools queries `tool.list` on the connected (or Scale-to-Zero waking) plugin identified by slug.
 func (h *Hub) ListTools(ctx context.Context, slug string) ([]extsdk.ToolSpec, error) {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return listPeerTools(ctx, p)
 }
 
-// InvokeTool invokes a tool on slug via `tool.invoke` (falling back to `tool.call` if the peer
-// only implements the legacy alias).
+// InvokeTool invokes a tool on slug via `tool.invoke` (waking a hibernated plugin on demand).
 func (h *Hub) InvokeTool(ctx context.Context, slug string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return invokePeerTool(ctx, p, req)
 }
 
-// Search executes `search.query` against the connected plugin identified by slug.
+// Search executes `search.query` against the plugin identified by slug (waking if hibernated).
 func (h *Hub) Search(ctx context.Context, slug string, principal extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return searchPeer(ctx, p, principal, q)
 }
 
-// ResolveResource executes `resource.resolve` against the connected plugin identified by slug.
+// ResolveResource executes `resource.resolve` against slug (waking if hibernated).
 func (h *Hub) ResolveResource(ctx context.Context, slug string, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return resolvePeerResource(ctx, p, principal, uri)
 }
 
-// DeliverEvent pushes a CloudEvents v1.0 DomainEvent to slug via `event.deliver`.
+// DeliverEvent pushes a CloudEvents v1.0 DomainEvent to slug via `event.deliver` (waking if hibernated).
 func (h *Hub) DeliverEvent(ctx context.Context, slug string, evt *extsdk.DomainEvent) error {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return err
 	}
 	return deliverPeerEvent(ctx, p, evt)
 }
 
-// InvokeHTTP invokes a plugin-exposed HTTP route on slug via `http.invoke`.
+// InvokeHTTP invokes a plugin-exposed HTTP route on slug via `http.invoke` (waking if hibernated).
 func (h *Hub) InvokeHTTP(ctx context.Context, slug string, params HTTPInvokeParams) (*HTTPInvokeResult, error) {
-	p, ok := h.GetPeer(slug)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	p, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return invokePeerHTTP(ctx, p, params)
 }
@@ -708,7 +710,29 @@ func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
 
 func resolveManifestV2(slug string, peer *Peer, params *RegisterParams) *extsdk.ManifestV2 {
 	if params != nil && params.Manifest != nil {
-		return params.Manifest
+		cp := *params.Manifest
+		if len(cp.DeclaredScopes) > 0 {
+			seen := make(map[string]struct{}, len(cp.Permissions.Scopes)+len(cp.DeclaredScopes))
+			merged := make([]string, 0, len(cp.Permissions.Scopes)+len(cp.DeclaredScopes))
+			for _, sc := range cp.Permissions.Scopes {
+				if s := strings.TrimSpace(sc); s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						merged = append(merged, s)
+					}
+				}
+			}
+			for _, sc := range cp.DeclaredScopes {
+				if s := strings.TrimSpace(sc); s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						merged = append(merged, s)
+					}
+				}
+			}
+			cp.Permissions.Scopes = merged
+		}
+		return &cp
 	}
 	version := "0.1.0"
 	if params != nil && strings.TrimSpace(params.Version) != "" {

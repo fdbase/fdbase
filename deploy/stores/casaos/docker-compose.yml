@@ -125,6 +125,9 @@ services:
       FDBASE_AGENT_UID: "10002"
       FDBASE_AGENT_GID: "10002"
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_WIRE_SOCKET_PATH: /data/runtime/supervisor/wire.sock
+      FDBASE_NETSEC_PROXY_ADDR: ${FDBASE_NETSEC_PROXY_ADDR:-0.0.0.0:8081}
+      FDBASE_NETSEC_PROXY_URL: ${FDBASE_NETSEC_PROXY_URL:-http://fdbase:8081}
       FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
@@ -158,6 +161,7 @@ services:
     networks:
       - fdbase-internal
       - fdbase-agent
+      - fdbase-sandbox-net
     x-casaos:
       envs:
         - container: FDBASE_PUBLIC_URL
@@ -261,9 +265,9 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_DIFY_RUNTIME_PLUGIN_TOKEN:-}
       FDBASE_DIFY_MAX_WARM: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
       FDBASE_DIFY_IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
-      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
+      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8081}
+      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-127.0.0.1,localhost,fdbase}
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
       interval: 30s
@@ -271,7 +275,7 @@ services:
       retries: 3
       start_period: 15s
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
 
   # Optional Profile: --profile ext-js (UID 10002 Node 22 Activepieces MIT + n8n MIT shim sidecar)
   fdbase-js-connectors:
@@ -294,9 +298,9 @@ services:
       FDBASE_PLUGIN_TOKEN: ${FDBASE_JS_CONNECTORS_PLUGIN_TOKEN:-}
       FDBASE_JS_DATA_DIR: ${FDBASE_JS_DATA_DIR:-/var/lib/fdbase-js-connectors}
       FDBASE_JS_HTTP_LISTEN: ${FDBASE_JS_HTTP_LISTEN:-0.0.0.0:8092}
-      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-}
+      HTTP_PROXY: ${FDBASE_JS_CONNECTORS_HTTP_PROXY:-http://fdbase:8081}
+      HTTPS_PROXY: ${FDBASE_JS_CONNECTORS_HTTPS_PROXY:-http://fdbase:8081}
+      NO_PROXY: ${FDBASE_JS_CONNECTORS_NO_PROXY:-127.0.0.1,localhost,fdbase}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -304,12 +308,15 @@ services:
       retries: 3
       start_period: 15s
     networks:
-      - fdbase-internal
+      - fdbase-sandbox-net
 
 networks:
   fdbase-internal:
     driver: bridge
   fdbase-agent:
+    driver: bridge
+    internal: true
+  fdbase-sandbox-net:
     driver: bridge
     internal: true
 

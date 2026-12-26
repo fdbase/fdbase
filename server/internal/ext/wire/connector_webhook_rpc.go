@@ -29,9 +29,9 @@ func (h *Hub) IngestConnectorWebhook(
 	if err := req.Validate(); err != nil {
 		return nil, fmt.Errorf("wire: invalid connector.ingest_webhook request: %s", extsdk.ScrubSecrets(err.Error(), req.Secrets))
 	}
-	peer, ok := h.GetPeer(slug)
-	if !ok || peer == nil {
-		return nil, fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	peer, err := h.ResolvePeer(ctx, slug)
+	if err != nil {
+		return nil, err
 	}
 	return ingestConnectorWebhookPeer(ctx, peer, principal, req)
 }

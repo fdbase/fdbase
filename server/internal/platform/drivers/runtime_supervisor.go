@@ -22,6 +22,7 @@ const (
 	supervisorFrameStdin     byte = 2
 	supervisorFrameStdinEOF  byte = 3
 	supervisorFrameKill      byte = 4
+	supervisorFrameTerminate byte = 5
 	supervisorFrameSpawnResp byte = 10
 	supervisorFrameStdout    byte = 11
 	supervisorFrameStderr    byte = 12
@@ -203,6 +204,10 @@ func (h *supervisorProcessHandle) writeFrame(frameType byte, payload []byte) err
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
 	return writeSupervisorFrame(h.conn, frameType, payload)
+}
+
+func (h *supervisorProcessHandle) TerminateTree() error {
+	return h.writeFrame(supervisorFrameTerminate, nil)
 }
 
 func (h *supervisorProcessHandle) KillTree() error {
@@ -540,6 +545,8 @@ func (s *AgentSupervisorServer) handleConn(ctx context.Context, conn net.Conn) {
 				}
 			case supervisorFrameStdinEOF:
 				_ = stdin.Close()
+			case supervisorFrameTerminate:
+				_ = terminateProcessTree(cmd.Process, procCfg.Setpgid)
 			case supervisorFrameKill:
 				_ = killProcessTree(cmd.Process, procCfg.Setpgid)
 				cancelChild()

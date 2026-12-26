@@ -221,7 +221,14 @@ type Config struct {
 	AgentSupervisorSocket  string
 	PluginSupervisorSocket string
 	RequireDualUID         *bool // nil = auto (true in production deploy modes, false in local binary dev)
+	InsecureDevSingleUID   bool  // FDBASE_INSECURE_DEV_SINGLE_UID: explicit opt-in to allow single-UID local plugin execution
 	PluginLocalExecEnabled *bool // nil = auto (false in kubernetes/helm pure-container modes, true otherwise)
+	// WireSocketPath is the co-located ext/wire v2 Unix Domain Socket path (default <DataDir>/runtime/supervisor/wire.sock).
+	WireSocketPath string
+	// NetsecProxyAddr is the listen address for the HTTP/HTTPS CONNECT egress proxy (e.g. 127.0.0.1:8081 or 0.0.0.0:8081; "off" disables).
+	NetsecProxyAddr string
+	// NetsecProxyURL overrides the proxy URL injected into supervised plugins (defaults to http://127.0.0.1:<port> from NetsecProxyAddr).
+	NetsecProxyURL string
 
 	// Model gateway outbound SSRF policy: allows non-local providers to reach RFC1918/ULA/Tailnet
 	// private LAN gateways when explicitly enabled (FDBASE_GATEWAY_ALLOW_PRIVATE_LAN, default false).
@@ -321,7 +328,11 @@ func Load() Config {
 		AgentSupervisorSocket:   envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
 		PluginSupervisorSocket:  envFirstNonEmpty("FDBASE_PLUGIN_SUPERVISOR_SOCKET"),
 		RequireDualUID:          envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
+		InsecureDevSingleUID:    envBoolOrDefaultFirst(false, "FDBASE_INSECURE_DEV_SINGLE_UID"),
 		PluginLocalExecEnabled:  envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
+		WireSocketPath:          envFirstNonEmpty("FDBASE_WIRE_SOCKET_PATH", "FDBASE_WIRE_SOCKET"),
+		NetsecProxyAddr:         envFirstOrDefault("127.0.0.1:8081", "FDBASE_NETSEC_PROXY_ADDR"),
+		NetsecProxyURL:          envFirstNonEmpty("FDBASE_NETSEC_PROXY_URL"),
 		GatewayAllowPrivateLAN:  envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
 		ConnectorsEnableMockERP: envBoolOrDefaultFirst(false, "FDBASE_CONNECTORS_ENABLE_MOCK_ERP"),
 		ACPAllowedBins:          envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
@@ -390,6 +401,69 @@ func (c Config) EffectivePluginLocalExecEnabled() bool {
 	}
 	mode := strings.ToLower(strings.TrimSpace(c.DeployMode))
 	return mode != DeployModeKubernetes && mode != DeployModeHelm
+}
+
+// EffectivePluginRequireDualUID reports whether Tier 2 managed plugins require Dual-UID separation.
+// Fail-closed by default unless explicitly opted out via FDBASE_INSECURE_DEV_SINGLE_UID=true
+// or explicit FDBASE_REQUIRE_DUAL_UID=false.
+func (c Config) EffectivePluginRequireDualUID() bool {
+	if c.InsecureDevSingleUID {
+		return false
+	}
+	if c.RequireDualUID != nil {
+		return *c.RequireDualUID
+	}
+	return true
+}
+
+// EffectiveWireSocketPath returns the Unix Domain Socket path for co-located ext/wire v2 plugins.
+// Returns empty when DataDir is empty and no explicit path is configured, or when set to "off"/"disabled".
+func (c Config) EffectiveWireSocketPath() string {
+	v := strings.TrimSpace(c.WireSocketPath)
+	if strings.EqualFold(v, "off") || strings.EqualFold(v, "disabled") || strings.EqualFold(v, "none") {
+		return ""
+	}
+	if v != "" {
+		return v
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return ""
+	}
+	return filepath.Join(c.DataDir, "runtime", "supervisor", "wire.sock")
+}
+
+// EffectiveNetsecProxyAddr returns the listen address for the netsec HTTP CONNECT egress proxy,
+// or empty when disabled ("off"/"disabled"/"none" or unset).
+func (c Config) EffectiveNetsecProxyAddr() string {
+	v := strings.TrimSpace(c.NetsecProxyAddr)
+	if v == "" || strings.EqualFold(v, "off") || strings.EqualFold(v, "disabled") || strings.EqualFold(v, "none") {
+		return ""
+	}
+	return v
+}
+
+// EffectiveNetsecProxyURL returns the proxy URL injected into supervised Tier 2 plugins.
+func (c Config) EffectiveNetsecProxyURL() string {
+	if u := strings.TrimSpace(c.NetsecProxyURL); u != "" {
+		return u
+	}
+	addr := c.EffectiveNetsecProxyAddr()
+	if addr == "" {
+		return ""
+	}
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
+	}
+	if strings.HasPrefix(addr, "[::]:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "[::]:")
+	}
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return addr
+	}
+	return "http://" + addr
 }
 
 // EffectivePluginsDir returns the persistent directory for Tier 2 managed plugin packages (<DataDir>/runtime/plugins).

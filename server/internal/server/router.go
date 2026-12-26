@@ -342,6 +342,15 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)(extHandler)
 		}
 		r.Handle("/api/v1/ext/routes/*", extHandler)
+		// Delegated guest routes for plugins explicitly declaring publicRoutes (e.g. ext-external-portal).
+		// Strip host Cookie/Authorization at the router edge so guest endpoints never receive host credentials.
+		r.Handle("/public/ext/*", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			sanitized := req.Clone(req.Context())
+			sanitized.Header = req.Header.Clone()
+			sanitized.Header.Del("Cookie")
+			sanitized.Header.Del("Authorization")
+			cfg.Container.Router().ServeHTTP(w, sanitized)
+		}))
 	}
 
 	mountProviderIcons(r, cfg.Config.WebDistDir)
