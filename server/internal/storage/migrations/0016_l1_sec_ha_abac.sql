@@ -116,6 +116,17 @@ BEGIN
 
     IF NOT EXISTS (
         SELECT 1 FROM pg_trigger
+        WHERE tgname = 'trg_audit_merkle_epochs_immutable_stmt'
+          AND tgrelid = 'audit_merkle_epochs'::regclass
+    ) THEN
+        CREATE TRIGGER trg_audit_merkle_epochs_immutable_stmt
+            BEFORE UPDATE OR DELETE ON audit_merkle_epochs
+            FOR EACH STATEMENT
+            EXECUTE FUNCTION fdbase_audit_logs_immutable();
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
         WHERE tgname = 'trg_audit_merkle_epochs_no_truncate'
           AND tgrelid = 'audit_merkle_epochs'::regclass
     ) THEN

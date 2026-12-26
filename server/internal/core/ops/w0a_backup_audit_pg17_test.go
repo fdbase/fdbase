@@ -35,12 +35,26 @@ func TestW0A_AuditPartitionNoTruncateAndMerkleEpochImmutability_PG17(t *testing.
 
 	orgID := seedTestOrg(t, pool, "USD")
 	auditSvc := NewAuditService(pool)
+	if err := auditSvc.RecordStrict(ctx, AuditWriteInput{
+		OrgID:     orgID,
+		ActorType: "system",
+		ActorID:   "w0a-immutability-test",
+		Action:    "security.merkle_epoch_seed",
+	}); err != nil {
+		t.Fatalf("RecordStrict seed: %v", err)
+	}
 	epoch, err := auditSvc.AnchorMerkleEpoch(ctx, orgID)
 	if err != nil {
 		t.Fatalf("AnchorMerkleEpoch: %v", err)
 	}
+	if epoch.EpochSeq != 1 {
+		t.Fatalf("expected persisted epoch_seq=1, got %d", epoch.EpochSeq)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE audit_merkle_epochs SET merkle_root = 'tampered' WHERE org_id = $1::uuid AND epoch_seq = $2`, orgID, epoch.EpochSeq); err == nil {
 		t.Fatalf("expected UPDATE on audit_merkle_epochs to be blocked by trg_audit_merkle_epochs_immutable")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE audit_merkle_epochs SET merkle_root = 'tampered' WHERE org_id = $1::uuid AND epoch_seq = 999`, orgID); err == nil {
+		t.Fatalf("expected 0-row UPDATE on audit_merkle_epochs to be blocked by trg_audit_merkle_epochs_immutable_stmt")
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM audit_merkle_epochs WHERE org_id = $1::uuid`, orgID); err == nil {
 		t.Fatalf("expected DELETE on audit_merkle_epochs to be blocked by trg_audit_merkle_epochs_immutable")

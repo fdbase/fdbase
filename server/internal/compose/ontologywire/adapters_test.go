@@ -225,8 +225,9 @@ func TestOntologyConnectorsBridge_ExternalProjectionAndWriteback_PG17(t *testing
 		t.Fatalf("expected pending_approval with approval_id, got %+v", execRes)
 	}
 
-	// Approve L1 request and invoke Ontology ApprovalHook.
-	decided, err := tk.Approvals.Decide(ctx, execRes.ApprovalID, tk.Owner.User.ID, approvals.StatusApproved, "approved for writeback bridge test")
+	// Approve L1 request using an independent admin approver (SoD enforcement) and invoke Ontology ApprovalHook.
+	coApprover := tk.CreateUser(t, "erp-coadmin", "erp-coadmin@example.com", "StrongPass!123", "admin")
+	decided, err := tk.Approvals.Decide(ctx, execRes.ApprovalID, coApprover.User.ID, approvals.StatusApproved, "approved for writeback bridge test")
 	if err != nil {
 		t.Fatalf("Approvals.Decide: %v", err)
 	}
@@ -234,7 +235,7 @@ func TestOntologyConnectorsBridge_ExternalProjectionAndWriteback_PG17(t *testing
 		ApprovalID: decided.ID,
 		Kind:       decided.Kind,
 		Status:     decided.Status,
-		ActorID:    tk.Owner.User.ID,
+		ActorID:    coApprover.User.ID,
 	}); err != nil {
 		t.Fatalf("OnApprovalDecided: %v", err)
 	}
