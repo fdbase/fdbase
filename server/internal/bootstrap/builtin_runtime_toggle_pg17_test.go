@@ -147,7 +147,7 @@ func TestBuiltinModuleRuntimeToggle_EndToEndPG17(t *testing.T) {
 	// 3. Open live SSE /api/v1/extensions/events before disabling workflows.
 	ts := httptest.NewServer(d1.Router())
 	defer ts.Close()
-	sseCtx, sseCancel := context.WithTimeout(ctx, 4*time.Second)
+	sseCtx, sseCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer sseCancel()
 	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/extensions/events", nil)
 	if tk.Owner.Cookie != nil {

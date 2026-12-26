@@ -133,6 +133,58 @@ func TestOpenAPIContract_RealRepoDocsOpenAPI(t *testing.T) {
 	}
 }
 
+func TestOpenAPIContract_DefaultFDEProfilePassesFlagshipWithoutChannels(t *testing.T) {
+	// Default FDBASE_PROFILE=fde (DECISIONS #29/#40) mounts ext-tables (/api/v1/tables)
+	// and does not mount ext-channels (/api/v1/channels). Flagship OpenAPI conformance
+	// MUST accept an FDE-profile spec lacking /api/v1/channels while still rejecting
+	// a bare core spec lacking L3 routes such as /api/v1/tables.
+	fdePaths := map[string]any{
+		"/api/v1/brand":                   map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/setup/status":            map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/auth/me":                 map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/system/info":             map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/spaces":                  map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/approvals":               map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/extensions":              map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/extensions/ui-manifest":  map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/shell/bootstrap":         map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/ext/wire/ws":             map[string]any{"get": map[string]any{"responses": map[string]any{"101": map[string]any{"description": "upgrade"}}}},
+		"/api/v1/ext/wire/stream":         map[string]any{"post": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/resources/resolve":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+		"/api/v1/tables":                  map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]any{"description": "ok"}}}},
+	}
+	spec := map[string]any{
+		"openapi": "3.1.0",
+		"info":    map[string]any{"title": "FDBase FDE", "version": "0.3.0"},
+		"components": map[string]any{
+			"securitySchemes": map[string]any{
+				"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"},
+			},
+		},
+		"paths": fdePaths,
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal FDE spec: %v", err)
+	}
+	if _, err := validateOpenAPISpecBytes(raw, HostProfileFlagship); err != nil {
+		t.Fatalf("expected FDE-profile OpenAPI spec (without /api/v1/channels) to pass flagship validation: %v", err)
+	}
+
+	// Removing /api/v1/tables MUST cause flagship validation to fail while core still passes.
+	delete(fdePaths, "/api/v1/tables")
+	rawNoTables, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal spec without tables: %v", err)
+	}
+	if _, err := validateOpenAPISpecBytes(rawNoTables, HostProfileFlagship); err == nil {
+		t.Fatalf("expected flagship validation to FAIL when /api/v1/tables is absent")
+	}
+	if _, err := validateOpenAPISpecBytes(rawNoTables, HostProfileCore); err != nil {
+		t.Fatalf("expected core validation to PASS when /api/v1/tables is absent: %v", err)
+	}
+}
+
 func TestFitoutManifestV2GoldSilverAndFailures(t *testing.T) {
 	// 1. Gold ManifestV2 bundle with all 12 standard slots, clean SKILL.md, clean Tone IR
 	dir := t.TempDir()
