@@ -689,7 +689,6 @@ func (p *Peer) readerLoop() {
 			}
 			p.wg.Add(1)
 			go func(f Frame, rCtx context.Context, rCancel context.CancelFunc, e inFlightEntry) {
-				defer func() { <-p.reqSem }()
 				p.handleRequest(f, rCtx, rCancel, e)
 			}(frame, reqCtx, reqCancel, entry)
 		default:
@@ -729,18 +728,23 @@ func (p *Peer) dispatchResponse(frame Frame) {
 func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel context.CancelFunc, entry inFlightEntry) {
 	defer p.wg.Done()
 
-	if frame.ID != 0 {
-		defer func() {
+	var cleanedUp bool
+	cleanup := func() {
+		if cleanedUp {
+			return
+		}
+		cleanedUp = true
+		if frame.ID != 0 {
 			p.inFlightMu.Lock()
 			if cur, ok := p.inFlight[frame.ID]; ok && cur.seq == entry.seq {
 				delete(p.inFlight, frame.ID)
 			}
 			p.inFlightMu.Unlock()
-			reqCancel()
-		}()
-	} else {
-		defer reqCancel()
+		}
+		reqCancel()
+		<-p.reqSem
 	}
+	defer cleanup()
 
 	var (
 		res    json.RawMessage
@@ -802,6 +806,10 @@ func (p *Peer) handleRequest(frame Frame, reqCtx context.Context, reqCancel cont
 		}
 		item = outboundFrame{data: raw, poolIdx: -1}
 	}
+	// Release inFlight tracking and reqSem slot BEFORE enqueueing the response frame
+	// so a peer that immediately sends a follow-up request upon receiving the response
+	// cannot race ahead of cleanup and hit spurious overload or duplicate-ID errors.
+	cleanup()
 	if err := p.enqueue(p.ctx, item); err != nil {
 		releaseFrameBuf(item)
 	}

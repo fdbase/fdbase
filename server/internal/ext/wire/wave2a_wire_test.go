@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -98,6 +99,87 @@ func TestPeerInboundRequestTimeout_ReleasesSemaphoreSlot(t *testing.T) {
 		res, _, err := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"fast":true}`))
 		if err != nil || string(res) != `{"ok":true}` {
 			t.Fatalf("expected fresh request %d to succeed after timeout release, got res=%s err=%v", i, res, err)
+		}
+	}
+}
+
+func TestPeerSequentialRequests_MaxConcurrentOne_NeverHitsOverload(t *testing.T) {
+	// 1. Deterministic happens-before invariant: reqSem slot and inFlight entry MUST
+	//    be released BEFORE the response frame is written to the transport, so a peer
+	//    that immediately pipelines the next request upon receiving a response can never
+	//    observe a spurious "-32603: too many concurrent requests" or duplicate-ID error.
+	mt := newMockTransport("mock")
+	var peer atomic.Pointer[Peer]
+	writeChecked := make(chan error, 1)
+	mt.writeFn = func(_ context.Context, payload []byte) error {
+		p := peer.Load()
+		semUsed := len(p.reqSem)
+		var f Frame
+		if err := json.Unmarshal(payload, &f); err != nil {
+			writeChecked <- err
+			return nil
+		}
+		if f.ID >= 1 {
+			p.inFlightMu.Lock()
+			_, stillInFlight := p.inFlight[f.ID]
+			p.inFlightMu.Unlock()
+			if semUsed != 0 || stillInFlight {
+				writeChecked <- fmt.Errorf("id=%d response written before cleanup: reqSem=%d stillInFlight=%v", f.ID, semUsed, stillInFlight)
+			} else {
+				writeChecked <- nil
+			}
+		}
+		return nil
+	}
+	p := NewPeer(mt, PeerOptions{
+		MaxConcurrentRequests: 1,
+		Handler: func(_ context.Context, _ string, _ json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			return json.RawMessage(`{"ok":true}`), nil, nil
+		},
+	})
+	peer.Store(p)
+	defer func() { _ = p.Close() }()
+
+	for id := uint64(1); id <= 50; id++ {
+		reqRaw, _ := json.Marshal(Frame{JSONRPC: JSONRPCVersion, ID: id, Method: MethodToolInvoke, Params: json.RawMessage(`{}`)})
+		mt.readCh <- reqRaw
+		select {
+		case err := <-writeChecked:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for mock response write id=%d", id)
+		}
+	}
+
+	// 2. End-to-end UDS sequential calls with MaxConcurrentRequests=1.
+	ctx := context.Background()
+	sock := shortWave2AUDSSock(t)
+
+	hub := NewHub(HubOptions{
+		Handler: func(_ context.Context, _ string, _ json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			return json.RawMessage(`{"ok":true}`), nil, nil
+		},
+	})
+	defer func() { _ = hub.Close() }()
+
+	srv, err := ListenUDS(sock, hub, PeerOptions{MaxConcurrentRequests: 1})
+	if err != nil {
+		t.Fatalf("ListenUDS: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	client, err := DialUDS(ctx, sock, PeerOptions{})
+	if err != nil {
+		t.Fatalf("DialUDS: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	for i := 0; i < 200; i++ {
+		res, _, callErr := client.Call(ctx, MethodToolInvoke, json.RawMessage(`{"fast":true}`))
+		if callErr != nil || string(res) != `{"ok":true}` {
+			t.Fatalf("sequential request %d failed: res=%s err=%v", i, res, callErr)
 		}
 	}
 }
