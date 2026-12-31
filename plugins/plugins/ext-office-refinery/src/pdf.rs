@@ -8,6 +8,8 @@ use crate::docir::{
 };
 
 const DEFAULT_MEDIA_BOX: [f32; 4] = [0.0, 0.0, 612.0, 792.0];
+const MAX_PDF_OBJECTS: usize = 50_000;
+const MAX_PDF_TOKENS: usize = 500_000;
 
 #[derive(Debug, Clone)]
 struct PdfObject {
@@ -120,8 +122,10 @@ pub fn parse_pdf(bytes: &[u8]) -> OfficeResult<DocIr> {
         headings,
         tables: Vec::new(),
         chunks,
+        markdown_summary: String::new(),
         sha256,
-    })
+    }
+    .finalize())
 }
 
 /// Verifies that `bytes` starts with a genuine `%PDF-X.Y` magic header.
@@ -181,6 +185,8 @@ fn emit_page_chunks(
         chunks.push(DocIrChunk {
             chunk_index,
             page_no,
+            block_index: 0,
+            locator: String::new(),
             heading_path: current_heading.clone(),
             bbox: [x0, y0, x1, y1],
             text: trimmed.to_string(),
@@ -193,7 +199,7 @@ fn extract_indirect_objects(bytes: &[u8]) -> Vec<PdfObject> {
     let len = bytes.len();
     let mut pos = 0;
 
-    while pos < len {
+    while pos < len && objects.len() < MAX_PDF_OBJECTS {
         // Look for `<num> <gen> obj` starting on a token boundary.
         if bytes[pos].is_ascii_digit()
             && (pos == 0 || is_pdf_whitespace(bytes[pos - 1]))
@@ -558,7 +564,7 @@ fn tokenize_content_stream(stream: &[u8]) -> Vec<StreamToken> {
     let len = stream.len();
     let mut i = 0;
 
-    while i < len {
+    while i < len && tokens.len() < MAX_PDF_TOKENS {
         let b = stream[i];
         if is_pdf_whitespace(b) {
             i += 1;
@@ -914,10 +920,18 @@ pub(crate) mod tests {
         assert_eq!(ir.chunks[1].page_no, 1);
         assert_eq!(ir.chunks[1].text, "Pure Rust Refinery");
         assert_eq!(ir.chunks[1].heading_path, vec!["Executive Brief (2026)"]);
+        assert_eq!(ir.chunks[0].locator, "page:1#block:0");
+        assert_eq!(ir.chunks[1].locator, "page:1#block:1");
         assert_eq!(ir.chunks[2].page_no, 2);
+        assert_eq!(ir.chunks[2].locator, "page:2#block:0");
         assert_eq!(ir.chunks[2].text, "Appendix");
         assert_eq!(ir.chunks[3].page_no, 2);
+        assert_eq!(ir.chunks[3].locator, "page:2#block:1");
         assert_eq!(ir.chunks[3].text, "Verified offline.");
+        assert!(ir.markdown_summary.contains("# FDBase Technical Brief"));
+        assert!(ir.markdown_summary.contains("## Page 1"));
+        assert!(ir.markdown_summary.contains("## Page 2"));
+        assert!(ir.markdown_summary.contains("Pure Rust Refinery"));
 
         for chunk in &ir.chunks {
             assert!(chunk.bbox[0] >= 0.0 && chunk.bbox[0] < chunk.bbox[2] && chunk.bbox[2] <= 1.0);

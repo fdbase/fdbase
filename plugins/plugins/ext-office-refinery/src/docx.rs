@@ -9,7 +9,8 @@ use zip::write::SimpleFileOptions;
 
 use crate::docir::{
     DocFormat, DocIr, DocIrChunk, DocIrTable, OfficeError, OfficeResult, SafeZipArchive,
-    extract_ooxml_core_title, normalized_flow_bbox, sha256_hex,
+    extract_ooxml_core_title, normalized_flow_bbox, sanitize_xml_text, sha256_hex,
+    validate_xml_safety,
 };
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -35,6 +36,7 @@ pub fn parse_docx(bytes: &[u8]) -> OfficeResult<DocIr> {
     let document_xml = archive.get_utf8("word/document.xml")?.ok_or_else(|| {
         OfficeError::InvalidFormat("DOCX archive missing required 'word/document.xml'".to_string())
     })?;
+    validate_xml_safety(&document_xml, "word/document.xml")?;
     let core_title = extract_ooxml_core_title(&archive)?;
 
     let (items, max_page) = parse_document_xml(&document_xml)?;
@@ -94,6 +96,7 @@ pub fn parse_docx(bytes: &[u8]) -> OfficeResult<DocIr> {
                 tables.push(DocIrTable {
                     table_index,
                     page_no,
+                    locator: String::new(),
                     name: None,
                     headers,
                     rows: data_rows,
@@ -118,8 +121,10 @@ pub fn parse_docx(bytes: &[u8]) -> OfficeResult<DocIr> {
         headings,
         tables,
         chunks,
+        markdown_summary: String::new(),
         sha256,
-    })
+    }
+    .finalize())
 }
 
 fn parse_document_xml(xml: &str) -> OfficeResult<(Vec<BodyItem>, u32)> {
@@ -341,6 +346,8 @@ fn finalize_chunks(raw_chunks: Vec<(u32, Vec<String>, String)>) -> Vec<DocIrChun
             DocIrChunk {
                 chunk_index,
                 page_no,
+                block_index: 0,
+                locator: String::new(),
                 heading_path,
                 bbox: normalized_flow_bbox(slot, total),
                 text,
@@ -426,11 +433,12 @@ fn build_core_xml(title: &str) -> OfficeResult<String> {
         .write_event(Event::Start(root))
         .map_err(xml_write_err)?;
 
+    let clean_title = sanitize_xml_text(title);
     writer
         .write_event(Event::Start(BytesStart::new("dc:title")))
         .map_err(xml_write_err)?;
     writer
-        .write_event(Event::Text(BytesText::new(title)))
+        .write_event(Event::Text(BytesText::new(&clean_title)))
         .map_err(xml_write_err)?;
     writer
         .write_event(Event::End(BytesEnd::new("dc:title")))
@@ -527,6 +535,9 @@ fn build_document_xml(
     }
 
     for table in tables {
+        if let Some(name) = table.name.as_deref().filter(|n| !n.trim().is_empty()) {
+            write_paragraph(&mut writer, name, Some("Heading2"))?;
+        }
         write_table(&mut writer, table)?;
     }
 
@@ -549,6 +560,7 @@ fn write_paragraph<W: Write>(
     text: &str,
     style: Option<&str>,
 ) -> OfficeResult<()> {
+    let clean = sanitize_xml_text(text);
     writer
         .write_event(Event::Start(BytesStart::new("w:p")))
         .map_err(xml_write_err)?;
@@ -570,15 +582,23 @@ fn write_paragraph<W: Write>(
     writer
         .write_event(Event::Start(BytesStart::new("w:r")))
         .map_err(xml_write_err)?;
-    let mut t = BytesStart::new("w:t");
-    t.push_attribute(("xml:space", "preserve"));
-    writer.write_event(Event::Start(t)).map_err(xml_write_err)?;
-    writer
-        .write_event(Event::Text(BytesText::new(text)))
-        .map_err(xml_write_err)?;
-    writer
-        .write_event(Event::End(BytesEnd::new("w:t")))
-        .map_err(xml_write_err)?;
+    let lines: Vec<&str> = clean.split('\n').collect();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            writer
+                .write_event(Event::Empty(BytesStart::new("w:br")))
+                .map_err(xml_write_err)?;
+        }
+        let mut t = BytesStart::new("w:t");
+        t.push_attribute(("xml:space", "preserve"));
+        writer.write_event(Event::Start(t)).map_err(xml_write_err)?;
+        writer
+            .write_event(Event::Text(BytesText::new(line)))
+            .map_err(xml_write_err)?;
+        writer
+            .write_event(Event::End(BytesEnd::new("w:t")))
+            .map_err(xml_write_err)?;
+    }
     writer
         .write_event(Event::End(BytesEnd::new("w:r")))
         .map_err(xml_write_err)?;
@@ -645,6 +665,7 @@ mod tests {
         let tables = vec![DocIrTable {
             table_index: 0,
             page_no: 1,
+            locator: String::new(),
             name: None,
             headers: vec!["Quarter".to_string(), "Revenue (USD)".to_string()],
             rows: vec![
@@ -720,6 +741,88 @@ mod tests {
             .find(|c| c.text == "Body text on page 2.")
             .ok_or_else(|| OfficeError::InvalidFormat("missing page 2 chunk".to_string()))?;
         assert_eq!(body_p2.page_no, 2);
+        assert_eq!(body_p2.locator, "page:2#block:0");
+        assert!(ir.markdown_summary.contains("## Page 1"));
+        assert!(ir.markdown_summary.contains("## Page 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn docx_roundtrip_handles_cjk_xml_special_chars_headings_and_empty_tables() -> OfficeResult<()>
+    {
+        let tables = vec![
+            DocIrTable {
+                table_index: 0,
+                page_no: 1,
+                locator: String::new(),
+                name: Some("核心报价明细 & 条款".to_string()),
+                headers: vec![
+                    "品名".to_string(),
+                    "规格 <参数>".to_string(),
+                    "单价 (USD)".to_string(),
+                ],
+                rows: vec![vec![
+                    "精密传感器 \"Pro\" & 'V2'".to_string(),
+                    "A < B && C > D".to_string(),
+                    "1,250.50".to_string(),
+                ]],
+            },
+            DocIrTable {
+                table_index: 1,
+                page_no: 1,
+                locator: String::new(),
+                name: None,
+                headers: Vec::new(),
+                rows: Vec::new(),
+            },
+        ];
+        let paragraphs = vec![
+            "甲方：深圳智造科技有限公司 & 研发中心".to_string(),
+            "备注：支持 <UTF-8> 中文、\"双引号\" 与 '单引号'。\n第二行说明。".to_string(),
+        ];
+
+        let bytes = generate_docx_bytes("2026年度采购合同 <终版>", &paragraphs, &tables)?;
+        let ir = parse_docx(&bytes)?;
+
+        assert_eq!(ir.title, "2026年度采购合同 <终版>");
+        assert_eq!(
+            ir.headings,
+            vec!["2026年度采购合同 <终版>", "核心报价明细 & 条款"]
+        );
+        assert_eq!(ir.tables.len(), 1);
+        assert_eq!(ir.tables[0].locator, "page:1#table:0");
+        assert_eq!(ir.tables[0].rows[0][0], "精密传感器 \"Pro\" & 'V2'");
+        assert_eq!(ir.tables[0].rows[0][1], "A < B && C > D");
+        assert_eq!(ir.chunks[0].locator, "page:1#block:0");
+        assert_eq!(ir.chunks[0].block_index, 0);
+        assert_eq!(ir.chunks[1].locator, "page:1#block:1");
+        assert_eq!(ir.chunks[1].block_index, 1);
+        assert!(ir.markdown_summary.contains("# 2026年度采购合同 <终版>"));
+        assert!(
+            ir.markdown_summary
+                .contains("| 品名 | 规格 <参数> | 单价 (USD) |")
+        );
+        assert!(ir.markdown_summary.contains("精密传感器 \"Pro\" & 'V2'"));
+        Ok(())
+    }
+
+    #[test]
+    fn docx_rejects_truncated_xml_cleanly() -> OfficeResult<()> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer
+                .start_file("word/document.xml", options)
+                .map_err(|err| OfficeError::Zip(err.to_string()))?;
+            writer.write_all(b"<w:document><w:body><w:p><w:r><w:t>truncated")?;
+            writer
+                .finish()
+                .map_err(|err| OfficeError::Zip(err.to_string()))?;
+        }
+        let res = parse_docx(&cursor.into_inner());
+        assert!(matches!(res, Err(OfficeError::Xml(_))));
         Ok(())
     }
 }

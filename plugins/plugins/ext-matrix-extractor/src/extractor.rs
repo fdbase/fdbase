@@ -154,6 +154,9 @@ pub struct SourceProvenance {
     pub char_offset: usize,
     /// Verbatim source excerpt containing the matched label and value.
     pub raw_snippet: String,
+    /// Canonical alias of `raw_snippet` for FDBase File Dual-Side Card provenance.
+    #[serde(default)]
+    pub snippet: String,
     /// Confidence score in `[0.0, 1.0]`.
     pub confidence: f64,
 }
@@ -194,13 +197,15 @@ pub enum ExtractedValue {
     },
 }
 
-/// Single extracted matrix cell with typed value and exact provenance.
+/// Single extracted matrix cell with typed value, deterministic confidence, and exact provenance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedCell {
     pub field_key: String,
     pub field_label: String,
     pub field_type: MatrixFieldType,
     pub value: ExtractedValue,
+    #[serde(default)]
+    pub confidence: f64,
     pub matched_by: String,
     pub match_kind: MatchKind,
     pub provenance: SourceProvenance,
@@ -1328,12 +1333,14 @@ fn record_candidate(
     let confidence = (confidence * 1000.0).round() / 1000.0;
     let score_rank = (confidence * 1000.0) as u32;
 
+    let snippet = truncate_chars(line.text.trim(), max_snippet_chars);
     let provenance = SourceProvenance {
         source_uri: source_uri.to_string(),
         page_no,
         line_no: line.line_no,
         char_offset: value_char_offset + parsed.rel_char_offset,
-        raw_snippet: truncate_chars(line.text.trim(), max_snippet_chars),
+        raw_snippet: snippet.clone(),
+        snippet,
         confidence,
     };
 
@@ -1342,6 +1349,7 @@ fn record_candidate(
         field_label: field.spec.label.clone(),
         field_type: field.spec.field_type,
         value: parsed.value,
+        confidence,
         matched_by: term.display.clone(),
         match_kind,
         provenance,
@@ -1665,7 +1673,7 @@ fn detect_currency_code(text: &str) -> Option<&'static str> {
 
 fn detect_currency_prefix_with_start(before: &str) -> Option<(&'static str, usize)> {
     let upper = before.to_uppercase();
-    let mut best: Option<(&'static str, usize)> = None;
+    let mut best: Option<(&'static str, usize, usize)> = None;
     for &(pat, code) in CURRENCY_PATTERNS {
         let pat_upper = pat.to_uppercase();
         if let Some(pos) = upper.rfind(&pat_upper) {
@@ -1682,14 +1690,19 @@ fn detect_currency_prefix_with_start(before: &str) -> Option<(&'static str, usiz
                     continue;
                 }
             }
-            // Prefer the token closest to the numeric span (largest byte offset, or longest at same end).
+            if !before.is_char_boundary(pos) {
+                continue;
+            }
+            // Prefer token ending closest to the number; break ties by longest match (smallest start).
             let end_pos = pos + pat.len();
-            if best.is_none_or(|(_, b_pos)| end_pos > b_pos || (pos < b_pos && end_pos >= b_pos)) {
-                best = Some((code, pos));
+            if best.is_none_or(|(_, b_start, b_end)| {
+                end_pos > b_end || (end_pos == b_end && pos < b_start)
+            }) {
+                best = Some((code, pos, end_pos));
             }
         }
     }
-    best
+    best.map(|(code, start, _)| (code, start))
 }
 
 fn find_currency_suffix_end(after: &str) -> Option<usize> {
@@ -1697,7 +1710,10 @@ fn find_currency_suffix_end(after: &str) -> Option<usize> {
     for &(pat, _) in CURRENCY_PATTERNS {
         let pat_upper = pat.to_uppercase();
         if let Some(pos) = upper.find(&pat_upper) {
-            return Some(pos + pat.len());
+            let end = pos + pat.len();
+            if after.is_char_boundary(end) {
+                return Some(end);
+            }
         }
     }
     None
@@ -2822,5 +2838,173 @@ Total Amount: 9,450.25
 
         let err = extract_batch(dup_req).await;
         assert!(matches!(err, Err(ExtractorError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn normalizes_comma_numbers_all_currencies_slash_and_cjk_dates_with_cell_confidence_and_snippet()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let docs = vec![
+            DocumentInput {
+                doc_id: "norm-usd".to_string(),
+                source_uri: "fdb://space-1/file/inv-usd.pdf".to_string(),
+                title: Some("USD Invoice".to_string()),
+                content: Some(
+                    "Invoice No.: INV-USD-1\nBuyer: Acme Corp\nTotal Amount: $1,250,000.50\nInvoice Date: 2026/05/08\nQuantity: 1,250,000.50\n"
+                        .to_string(),
+                ),
+                pages: Vec::new(),
+            },
+            DocumentInput {
+                doc_id: "norm-rmb".to_string(),
+                source_uri: "fdb://space-1/file/pi-rmb.pdf".to_string(),
+                title: Some("RMB PI".to_string()),
+                content: Some(
+                    "PI No.: PI-RMB-2\n买方：星辰贸易有限公司\n合同总金额：RMB 1,250,000.50\n签订日期：2026年5月8日\n"
+                        .to_string(),
+                ),
+                pages: Vec::new(),
+            },
+            DocumentInput {
+                doc_id: "norm-hkd-jpy".to_string(),
+                source_uri: "fdb://space-1/file/quote-hk.pdf".to_string(),
+                title: Some("HKD Quote".to_string()),
+                content: Some(
+                    "Invoice No.: QT-HK-3\nBuyer: Harbour Tech Ltd\nTotal Amount: HK$ 88,500.00\nInvoice Date: 2026/11/3\n"
+                        .to_string(),
+                ),
+                pages: Vec::new(),
+            },
+            DocumentInput {
+                doc_id: "norm-yen".to_string(),
+                source_uri: "fdb://space-1/file/quote-cny.pdf".to_string(),
+                title: Some("CNY Quote".to_string()),
+                content: Some(
+                    "发票编号：FP-2026-4\n买方：华南精密制造\n含税总金额：¥640,200.25\n开票日期：2026年12月01日\n"
+                        .to_string(),
+                ),
+                pages: Vec::new(),
+            },
+        ];
+
+        let res = extract_batch(BatchExtractRequest {
+            schema: trade_invoice_schema(),
+            documents: docs,
+            options: BatchExtractOptions::default(),
+        })
+        .await?;
+
+        assert_eq!(res.stats.complete_documents, 4);
+        for row in &res.rows {
+            assert!(row.complete);
+            for cell in row.cells.values() {
+                assert!((0.0..=1.0).contains(&cell.confidence));
+                assert!((cell.confidence - cell.provenance.confidence).abs() < f64::EPSILON);
+                assert_eq!(cell.provenance.source_uri, row.source_uri);
+                assert!(cell.provenance.page_no >= 1);
+                assert!(!cell.provenance.snippet.is_empty());
+                assert_eq!(cell.provenance.snippet, cell.provenance.raw_snippet);
+            }
+        }
+
+        let usd_amt = res.rows[0]
+            .cells
+            .get("total_amount")
+            .ok_or("missing usd total_amount")?;
+        assert_eq!(
+            usd_amt.value,
+            ExtractedValue::Currency {
+                amount: 1_250_000.5,
+                minor_units: 125_000_050,
+                currency: "USD".to_string(),
+                raw: "$1,250,000.50".to_string(),
+            }
+        );
+        let usd_qty = res.rows[0]
+            .cells
+            .get("quantity")
+            .ok_or("missing usd quantity")?;
+        assert_eq!(
+            usd_qty.value,
+            ExtractedValue::Number {
+                value: 1_250_000.5,
+                raw: "1,250,000.50".to_string(),
+            }
+        );
+        let usd_date = res.rows[0]
+            .cells
+            .get("doc_date")
+            .ok_or("missing usd doc_date")?;
+        assert_eq!(
+            usd_date.value,
+            ExtractedValue::Date {
+                iso_date: "2026-05-08".to_string(),
+                raw: "2026/05/08".to_string(),
+            }
+        );
+
+        let rmb_amt = res.rows[1]
+            .cells
+            .get("total_amount")
+            .ok_or("missing rmb total_amount")?;
+        assert_eq!(
+            rmb_amt.value,
+            ExtractedValue::Currency {
+                amount: 1_250_000.5,
+                minor_units: 125_000_050,
+                currency: "CNY".to_string(),
+                raw: "RMB 1,250,000.50".to_string(),
+            }
+        );
+        let rmb_date = res.rows[1]
+            .cells
+            .get("doc_date")
+            .ok_or("missing rmb doc_date")?;
+        assert_eq!(
+            rmb_date.value,
+            ExtractedValue::Date {
+                iso_date: "2026-05-08".to_string(),
+                raw: "2026年5月8日".to_string(),
+            }
+        );
+
+        let hk_amt = res.rows[2]
+            .cells
+            .get("total_amount")
+            .ok_or("missing hk total_amount")?;
+        assert_eq!(
+            hk_amt.value,
+            ExtractedValue::Currency {
+                amount: 88_500.0,
+                minor_units: 8_850_000,
+                currency: "HKD".to_string(),
+                raw: "HK$ 88,500.00".to_string(),
+            }
+        );
+        let hk_date = res.rows[2]
+            .cells
+            .get("doc_date")
+            .ok_or("missing hk doc_date")?;
+        assert_eq!(
+            hk_date.value,
+            ExtractedValue::Date {
+                iso_date: "2026-11-03".to_string(),
+                raw: "2026/11/3".to_string(),
+            }
+        );
+
+        let cny_amt = res.rows[3]
+            .cells
+            .get("total_amount")
+            .ok_or("missing cny total_amount")?;
+        assert_eq!(
+            cny_amt.value,
+            ExtractedValue::Currency {
+                amount: 640_200.25,
+                minor_units: 64_020_025,
+                currency: "CNY".to_string(),
+                raw: "¥640,200.25".to_string(),
+            }
+        );
+        Ok(())
     }
 }

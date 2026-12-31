@@ -5,7 +5,7 @@ use quick_xml::events::Event;
 
 use crate::docir::{
     DocFormat, DocIr, DocIrChunk, DocIrTable, OfficeError, OfficeResult, SafeZipArchive,
-    extract_ooxml_core_title, normalized_flow_bbox, sha256_hex,
+    extract_ooxml_core_title, normalized_flow_bbox, sha256_hex, validate_xml_safety,
 };
 
 const DEFAULT_SLIDE_CX: f32 = 9_144_000.0;
@@ -48,7 +48,10 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
 
     let core_title = extract_ooxml_core_title(&archive)?;
     let (slide_cx, slide_cy) = match archive.get_utf8("ppt/presentation.xml")? {
-        Some(xml) => parse_slide_size(&xml).unwrap_or((DEFAULT_SLIDE_CX, DEFAULT_SLIDE_CY)),
+        Some(xml) => {
+            validate_xml_safety(&xml, "ppt/presentation.xml")?;
+            parse_slide_size(&xml).unwrap_or((DEFAULT_SLIDE_CX, DEFAULT_SLIDE_CY))
+        }
         None => (DEFAULT_SLIDE_CX, DEFAULT_SLIDE_CY),
     };
 
@@ -66,6 +69,7 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
         let Some(slide_xml) = archive.get_utf8(path)? else {
             continue;
         };
+        validate_xml_safety(&slide_xml, path)?;
         let parsed = parse_slide_xml(&slide_xml, slide_cx, slide_cy)?;
 
         let slide_title = parsed
@@ -109,6 +113,8 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
             chunks.push(DocIrChunk {
                 chunk_index,
                 page_no,
+                block_index: 0,
+                locator: String::new(),
                 heading_path: heading_path.clone(),
                 bbox,
                 text,
@@ -136,6 +142,7 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
             tables.push(DocIrTable {
                 table_index,
                 page_no,
+                locator: String::new(),
                 name: slide_title.clone(),
                 headers,
                 rows: data_rows,
@@ -146,6 +153,8 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
                 chunks.push(DocIrChunk {
                     chunk_index,
                     page_no,
+                    block_index: 0,
+                    locator: String::new(),
                     heading_path: heading_path.clone(),
                     bbox: normalized_flow_bbox(
                         non_empty_shapes.len() + t_offset,
@@ -167,8 +176,10 @@ pub fn parse_pptx(bytes: &[u8]) -> OfficeResult<DocIr> {
         headings,
         tables,
         chunks,
+        markdown_summary: String::new(),
         sha256,
-    })
+    }
+    .finalize())
 }
 
 fn parse_slide_size(xml: &str) -> Option<(f32, f32)> {
@@ -513,10 +524,18 @@ mod tests {
         // x=457200/9144000=0.05, y=342900/6858000=0.05, x1=0.95, y1=0.20
         let title_chunk = &ir.chunks[0];
         assert_eq!(title_chunk.page_no, 1);
+        assert_eq!(title_chunk.block_index, 0);
+        assert_eq!(title_chunk.locator, "slide:1#block:0");
+        assert_eq!(ir.chunks[1].locator, "slide:1#block:1");
+        assert_eq!(ir.tables[0].locator, "slide:2#table:0");
         assert!((title_chunk.bbox[0] - 0.05).abs() < 0.01);
         assert!((title_chunk.bbox[1] - 0.05).abs() < 0.01);
         assert!((title_chunk.bbox[2] - 0.95).abs() < 0.01);
         assert!((title_chunk.bbox[3] - 0.20).abs() < 0.01);
+        assert!(ir.markdown_summary.contains("# Q3 Architecture Review"));
+        assert!(ir.markdown_summary.contains("## Slide 1"));
+        assert!(ir.markdown_summary.contains("## Slide 2"));
+        assert!(ir.markdown_summary.contains("| Format | Latency |"));
         assert_eq!(ir.sha256, sha256_hex(&bytes));
         Ok(())
     }

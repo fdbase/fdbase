@@ -59,11 +59,14 @@ struct GenerateDocxRequest {
 
 #[derive(Debug, Deserialize)]
 struct GenerateXlsxRequest {
-    sheet_name: String,
+    #[serde(default)]
+    sheet_name: Option<String>,
     #[serde(default)]
     headers: Vec<String>,
     #[serde(default)]
     rows: Vec<Vec<String>>,
+    #[serde(default)]
+    sheets: Vec<xlsx::XlsxSheetInput>,
 }
 
 fn load_manifest() -> Result<ManifestV2, SdkError> {
@@ -134,16 +137,27 @@ fn build_tool_descriptors(module_id: &str) -> Vec<ToolDescriptor> {
         ToolDescriptor {
             name: "office_generate_xlsx".to_string(),
             module_id: module_id.to_string(),
-            description: "Generate a valid OOXML .xlsx workbook from sheet_name, headers, and rows.".to_string(),
+            description: "Generate a valid single- or multi-sheet OOXML .xlsx workbook from sheet_name/headers/rows or sheets[].".to_string(),
             risk_level: ToolRiskLevel::ReadOnly,
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
                     "sheet_name": { "type": "string" },
                     "headers": { "type": "array", "items": { "type": "string" } },
-                    "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
-                },
-                "required": ["sheet_name", "headers", "rows"]
+                    "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+                    "sheets": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "headers": { "type": "array", "items": { "type": "string" } },
+                                "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
+                            },
+                            "required": ["name"]
+                        }
+                    }
+                }
             }),
         },
     ]
@@ -241,6 +255,7 @@ fn handle_generate_docx(arguments: Value) -> Result<WireToolResultParams, SdkErr
         .map(|(idx, t)| DocIrTable {
             table_index: idx,
             page_no: 1,
+            locator: String::new(),
             name: t.name,
             headers: t.headers,
             rows: t.rows,
@@ -275,8 +290,21 @@ fn handle_generate_xlsx(arguments: Value) -> Result<WireToolResultParams, SdkErr
     let req: GenerateXlsxRequest = serde_json::from_value(arguments)
         .map_err(|err| SdkError::Protocol(format!("invalid office_generate_xlsx params: {err}")))?;
 
-    let bytes = xlsx::generate_xlsx_bytes(&req.sheet_name, &req.headers, &req.rows)
-        .map_err(|err| SdkError::Protocol(err.to_string()))?;
+    let (bytes, label, sheet_count, total_rows) = if !req.sheets.is_empty() {
+        let total_rows: usize = req.sheets.iter().map(|s| s.rows.len()).sum();
+        let label = req
+            .sheets
+            .first()
+            .map_or_else(|| "Workbook".to_string(), |s| s.name.clone());
+        let bytes = xlsx::generate_xlsx_workbook_bytes(&req.sheets)
+            .map_err(|err| SdkError::Protocol(err.to_string()))?;
+        (bytes, label, req.sheets.len(), total_rows)
+    } else {
+        let sheet_name = req.sheet_name.unwrap_or_else(|| "Sheet1".to_string());
+        let bytes = xlsx::generate_xlsx_bytes(&sheet_name, &req.headers, &req.rows)
+            .map_err(|err| SdkError::Protocol(err.to_string()))?;
+        (bytes, sheet_name, 1, req.rows.len())
+    };
     let digest = sha256_hex(&bytes);
     let encoded = BASE64_STANDARD.encode(&bytes);
 
@@ -284,15 +312,17 @@ fn handle_generate_xlsx(arguments: Value) -> Result<WireToolResultParams, SdkErr
         tool_name: Some("office_generate_xlsx".to_string()),
         ok: true,
         summary: format!(
-            "generated XLSX '{}' ({} bytes, {} rows)",
-            req.sheet_name,
+            "generated XLSX '{}' ({} bytes, {} sheet(s), {} rows)",
+            label,
             bytes.len(),
-            req.rows.len()
+            sheet_count,
+            total_rows
         ),
         result_json: json!({
             "format": "xlsx",
             "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "size_bytes": bytes.len(),
+            "sheet_count": sheet_count,
             "sha256": digest,
             "content_base64": encoded,
         }),
@@ -694,6 +724,49 @@ mod tests {
         });
         assert_eq!(http_res.status, 400);
         assert!(http_res.body.contains("exceeds maximum"));
+        Ok(())
+    }
+
+    #[test]
+    fn tool_generate_multisheet_xlsx_and_parse_docir_markdown_summary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gen_res = dispatch_tool(WireToolInvokeParams {
+            tool_name: "office_generate_xlsx".to_string(),
+            space_id: "sp-1".to_string(),
+            arguments: json!({
+                "sheets": [
+                    {
+                        "name": "报价单",
+                        "headers": ["产品", "金额"],
+                        "rows": [["主机 & 配件", "12500.5"]]
+                    },
+                    {
+                        "name": "条款",
+                        "headers": ["条目", "说明"],
+                        "rows": [["交期", "30天"]]
+                    }
+                ]
+            }),
+        })?;
+        assert!(gen_res.ok);
+        assert_eq!(gen_res.result_json["sheet_count"], json!(2));
+        let b64 = gen_res.result_json["content_base64"]
+            .as_str()
+            .ok_or("missing content_base64")?;
+
+        let parse_res = dispatch_tool(WireToolInvokeParams {
+            tool_name: "office_parse_docir".to_string(),
+            space_id: "sp-1".to_string(),
+            arguments: json!({ "content_base64": b64 }),
+        })?;
+        assert!(parse_res.ok);
+        let docir: DocIr = serde_json::from_value(parse_res.result_json)?;
+        assert_eq!(docir.page_count, 2);
+        assert_eq!(docir.tables.len(), 2);
+        assert_eq!(docir.tables[0].locator, "sheet:1#table:0");
+        assert_eq!(docir.tables[1].locator, "sheet:2#table:1");
+        assert!(docir.markdown_summary.contains("## Sheet 1: 报价单"));
+        assert!(docir.markdown_summary.contains("## Sheet 2: 条款"));
         Ok(())
     }
 }

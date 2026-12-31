@@ -129,27 +129,42 @@
     {
       "name": "office_generate_xlsx",
       "module_id": "ext-office-refinery",
-      "description": "Generate a valid OOXML .xlsx workbook with a single worksheet from sheet_name, headers, and rows, returning base64-encoded bytes.",
+      "description": "Generate a valid single- or multi-sheet OOXML .xlsx workbook from sheet_name/headers/rows or sheets[], returning base64-encoded bytes.",
       "risk_level": "read_only",
       "parameters_schema": {
         "type": "object",
         "properties": {
           "sheet_name": {
             "type": "string",
-            "description": "Worksheet name (sanitized to Excel rules, max 31 chars)."
+            "description": "Worksheet name for single-sheet mode (sanitized to Excel rules, max 31 chars)."
           },
           "headers": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Column headers for row 1."
+            "description": "Column headers for row 1 in single-sheet mode."
           },
           "rows": {
             "type": "array",
             "items": { "type": "array", "items": { "type": "string" } },
-            "description": "Data rows starting at row 2."
+            "description": "Data rows starting at row 2 in single-sheet mode."
+          },
+          "sheets": {
+            "type": "array",
+            "description": "Optional multi-sheet workbook definitions (overrides single-sheet fields when non-empty).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "headers": { "type": "array", "items": { "type": "string" } },
+                "rows": {
+                  "type": "array",
+                  "items": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "required": ["name"]
+            }
           }
-        },
-        "required": ["sheet_name", "headers", "rows"]
+        }
       }
     }
   ]

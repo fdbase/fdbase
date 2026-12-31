@@ -21,6 +21,12 @@ pub const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum number of entries permitted in a single ZIP archive.
 pub const MAX_ENTRIES: usize = 500;
 
+/// Maximum XML element nesting depth permitted in OOXML payloads.
+pub const MAX_XML_DEPTH: usize = 128;
+
+/// Maximum XML parser events permitted per OOXML part to prevent algorithmic DoS.
+pub const MAX_XML_EVENTS: usize = 1_000_000;
+
 /// Supported Office / document formats handled by `ext-office-refinery`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,17 +77,23 @@ impl FromStr for DocFormat {
 pub struct DocIrTable {
     pub table_index: usize,
     pub page_no: u32,
+    #[serde(default)]
+    pub locator: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
 
-/// Normalized text chunk with page, heading hierarchy, and bounding box in `[0.0, 1.0]`.
+/// Normalized text chunk with page, heading hierarchy, provenance locator, and bounding box in `[0.0, 1.0]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocIrChunk {
     pub chunk_index: usize,
     pub page_no: u32,
+    #[serde(default)]
+    pub block_index: usize,
+    #[serde(default)]
+    pub locator: String,
     pub heading_path: Vec<String>,
     pub bbox: [f32; 4],
     pub text: String,
@@ -96,7 +108,32 @@ pub struct DocIr {
     pub headings: Vec<String>,
     pub tables: Vec<DocIrTable>,
     pub chunks: Vec<DocIrChunk>,
+    #[serde(default)]
+    pub markdown_summary: String,
     pub sha256: String,
+}
+
+impl DocIr {
+    /// Populates deterministic per-block/per-table provenance locators and
+    /// renders the canonical `markdown_summary` for FDBase File Dual-Side Cards.
+    #[must_use]
+    pub fn finalize(mut self) -> Self {
+        let container = locator_prefix(self.format);
+        let mut page_block_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        for chunk in &mut self.chunks {
+            let block_idx = *page_block_counts.get(&chunk.page_no).unwrap_or(&0);
+            page_block_counts.insert(chunk.page_no, block_idx + 1);
+            chunk.block_index = block_idx;
+            chunk.locator = format!("{container}:{}#block:{block_idx}", chunk.page_no);
+        }
+
+        for table in &mut self.tables {
+            table.locator = format!("{container}:{}#table:{}", table.page_no, table.table_index);
+        }
+
+        self.markdown_summary = render_markdown_summary(&self);
+        self
+    }
 }
 
 /// Unified error type for Office/PDF parsing, generation, and archive security guards.
@@ -326,11 +363,272 @@ pub fn has_zip_magic(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
 }
 
+/// Validates an XML payload against entity-expansion bombs, excessive nesting,
+/// event-count DoS, and truncated/unclosed elements.
+pub fn validate_xml_safety(xml: &str, part_name: &str) -> OfficeResult<()> {
+    if xml.trim().is_empty() {
+        return Err(OfficeError::Xml(format!(
+            "{part_name} is empty or whitespace-only"
+        )));
+    }
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = true;
+    let mut depth: usize = 0;
+    let mut events: usize = 0;
+    let mut saw_root = false;
+
+    loop {
+        events += 1;
+        if events > MAX_XML_EVENTS {
+            return Err(OfficeError::Xml(format!(
+                "{part_name} exceeds maximum XML event budget ({MAX_XML_EVENTS})"
+            )));
+        }
+        match reader.read_event() {
+            Ok(Event::DocType(dt)) => {
+                let raw = String::from_utf8_lossy(dt.as_ref()).to_ascii_uppercase();
+                if raw.contains("<!ENTITY") || raw.contains("ENTITY") {
+                    return Err(OfficeError::Xml(format!(
+                        "{part_name} contains forbidden XML DOCTYPE entity declaration"
+                    )));
+                }
+            }
+            Ok(Event::Start(_)) => {
+                saw_root = true;
+                depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    return Err(OfficeError::Xml(format!(
+                        "{part_name} exceeds maximum XML nesting depth ({MAX_XML_DEPTH})"
+                    )));
+                }
+            }
+            Ok(Event::Empty(_)) => {
+                saw_root = true;
+            }
+            Ok(Event::End(_)) => {
+                if depth == 0 {
+                    return Err(OfficeError::Xml(format!(
+                        "{part_name} has unexpected closing XML tag"
+                    )));
+                }
+                depth -= 1;
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(OfficeError::Xml(format!(
+                    "malformed XML in {part_name}: {err}"
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_root {
+        return Err(OfficeError::Xml(format!(
+            "{part_name} contains no XML elements"
+        )));
+    }
+    if depth != 0 {
+        return Err(OfficeError::Xml(format!(
+            "{part_name} is truncated ({depth} unclosed XML element(s))"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Strips XML 1.0 illegal control characters while preserving tab, LF, CR, and all UTF-8/CJK text.
+#[must_use]
+pub fn sanitize_xml_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|&ch| matches!(ch, '\t' | '\n' | '\r') || !ch.is_control())
+        .collect()
+}
+
+const fn locator_prefix(format: DocFormat) -> &'static str {
+    match format {
+        DocFormat::Docx | DocFormat::Pdf => "page",
+        DocFormat::Xlsx => "sheet",
+        DocFormat::Pptx => "slide",
+    }
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    raw.replace('|', "\\|")
+        .replace("\r\n", " ")
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .to_string()
+}
+
+fn render_markdown_table(table: &DocIrTable) -> String {
+    let col_count = table
+        .headers
+        .len()
+        .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
+    if col_count == 0 {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let header_cells: Vec<String> = (0..col_count)
+        .map(|i| {
+            table
+                .headers
+                .get(i)
+                .map(|s| escape_md_cell(s))
+                .unwrap_or_default()
+        })
+        .collect();
+    out.push_str("| ");
+    out.push_str(&header_cells.join(" | "));
+    out.push_str(" |\n");
+
+    out.push_str("| ");
+    let seps: Vec<&str> = vec!["---"; col_count];
+    out.push_str(&seps.join(" | "));
+    out.push_str(" |\n");
+
+    for row in &table.rows {
+        let cells: Vec<String> = (0..col_count)
+            .map(|i| row.get(i).map(|s| escape_md_cell(s)).unwrap_or_default())
+            .collect();
+        out.push_str("| ");
+        out.push_str(&cells.join(" | "));
+        out.push_str(" |\n");
+    }
+    out.trim_end().to_string()
+}
+
+fn table_plain_text(table: &DocIrTable) -> String {
+    let mut lines = Vec::new();
+    if !table.headers.is_empty() {
+        lines.push(table.headers.join(" | "));
+    }
+    for row in &table.rows {
+        lines.push(row.join(" | "));
+    }
+    lines.join("\n")
+}
+
+/// Renders a clean, deterministic Markdown summary from a [`DocIr`].
+#[must_use]
+pub fn render_markdown_summary(ir: &DocIr) -> String {
+    let mut sections: Vec<String> = Vec::new();
+
+    let title_trimmed = ir.title.trim();
+    if !title_trimmed.is_empty() {
+        sections.push(format!("# {title_trimmed}"));
+    }
+
+    if ir.format == DocFormat::Xlsx {
+        if ir.tables.is_empty() {
+            for (idx, heading) in ir.headings.iter().enumerate() {
+                sections.push(format!(
+                    "## Sheet {}: {heading}\n\n*(Empty sheet)*",
+                    idx + 1
+                ));
+            }
+        } else {
+            for table in &ir.tables {
+                let sheet_label = table
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or("Sheet");
+                let md_table = render_markdown_table(table);
+                if md_table.is_empty() {
+                    sections.push(format!(
+                        "## Sheet {}: {sheet_label}\n\n*(Empty sheet)*",
+                        table.page_no
+                    ));
+                } else {
+                    sections.push(format!(
+                        "## Sheet {}: {sheet_label}\n\n{md_table}",
+                        table.page_no
+                    ));
+                }
+            }
+        }
+        return sections.join("\n\n");
+    }
+
+    // Group chunks and tables by 1-based page/slide number in deterministic order.
+    let mut pages_set: BTreeMap<u32, (Vec<&DocIrChunk>, Vec<&DocIrTable>)> = BTreeMap::new();
+    for chunk in &ir.chunks {
+        pages_set.entry(chunk.page_no).or_default().0.push(chunk);
+    }
+    for table in &ir.tables {
+        pages_set.entry(table.page_no).or_default().1.push(table);
+    }
+
+    let show_page_headers =
+        ir.format == DocFormat::Pptx || ir.page_count > 1 || ir.format == DocFormat::Pdf;
+
+    for (page_no, (page_chunks, page_tables)) in pages_set {
+        let mut page_parts: Vec<String> = Vec::new();
+        let table_texts: Vec<String> = page_tables.iter().map(|t| table_plain_text(t)).collect();
+
+        if show_page_headers {
+            let label = match ir.format {
+                DocFormat::Pptx => "Slide",
+                _ => "Page",
+            };
+            page_parts.push(format!("## {label} {page_no}"));
+        }
+
+        for chunk in page_chunks {
+            let text = chunk.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if table_texts.iter().any(|tt| tt == text) {
+                continue;
+            }
+            let is_heading = chunk.heading_path.last().is_some_and(|h| h.trim() == text);
+            if is_heading {
+                if text == title_trimmed && chunk.chunk_index == 0 {
+                    continue;
+                }
+                let level = if show_page_headers {
+                    (chunk.heading_path.len() + 2).clamp(3, 6)
+                } else {
+                    (chunk.heading_path.len() + 1).clamp(2, 6)
+                };
+                let hashes = "#".repeat(level);
+                page_parts.push(format!("{hashes} {text}"));
+            } else {
+                page_parts.push(text.to_string());
+            }
+        }
+
+        for table in page_tables {
+            let md_table = render_markdown_table(table);
+            if md_table.is_empty() {
+                continue;
+            }
+            if let Some(name) = table.name.as_deref().filter(|n| !n.trim().is_empty()) {
+                page_parts.push(format!("### {name}\n\n{md_table}"));
+            } else {
+                page_parts.push(md_table);
+            }
+        }
+
+        if !page_parts.is_empty() {
+            sections.push(page_parts.join("\n\n"));
+        }
+    }
+
+    sections.join("\n\n")
+}
+
 /// Extracts `<dc:title>` from OOXML `docProps/core.xml` if present and non-empty.
 pub fn extract_ooxml_core_title(archive: &SafeZipArchive) -> OfficeResult<Option<String>> {
     let Some(xml) = archive.get_utf8("docProps/core.xml")? else {
         return Ok(None);
     };
+    validate_xml_safety(&xml, "docProps/core.xml")?;
 
     let mut reader = Reader::from_str(&xml);
     reader.config_mut().trim_text(false);
@@ -572,5 +870,43 @@ mod tests {
             parse_document(fake_png, Some("docx"), None),
             Err(OfficeError::InvalidMagic(_))
         ));
+    }
+
+    #[test]
+    fn rejects_xml_entity_bomb_deep_nesting_and_truncated_xml() {
+        let xxe = r#"<?xml version="1.0"?>
+<!DOCTYPE lolz [ <!ENTITY lol "lol"> ]>
+<root>&lol;</root>"#;
+        assert!(matches!(
+            validate_xml_safety(xxe, "word/document.xml"),
+            Err(OfficeError::Xml(_))
+        ));
+
+        let truncated = r#"<?xml version="1.0"?><w:document><w:body><w:p><w:r><w:t>Hello"#;
+        assert!(matches!(
+            validate_xml_safety(truncated, "word/document.xml"),
+            Err(OfficeError::Xml(_))
+        ));
+
+        let mut deep = String::new();
+        for _ in 0..=MAX_XML_DEPTH {
+            deep.push_str("<a>");
+        }
+        for _ in 0..=MAX_XML_DEPTH {
+            deep.push_str("</a>");
+        }
+        assert!(matches!(
+            validate_xml_safety(&deep, "word/document.xml"),
+            Err(OfficeError::Xml(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_zip_archive_without_panicking() -> OfficeResult<()> {
+        let valid = build_zip(&[("word/document.xml", b"<w:document/>")])?;
+        let truncated = &valid[..valid.len() / 2];
+        let res = SafeZipArchive::from_bytes(truncated);
+        assert!(matches!(res, Err(OfficeError::Zip(_))));
+        Ok(())
     }
 }

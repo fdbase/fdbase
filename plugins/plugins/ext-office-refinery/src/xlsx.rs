@@ -1,21 +1,33 @@
 //! Pure-Rust OOXML `.xlsx` parser and generator built on `zip` + `quick-xml`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
+use serde::{Deserialize, Serialize};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use crate::docir::{
     DocFormat, DocIr, DocIrChunk, DocIrTable, OfficeError, OfficeResult, SafeZipArchive,
-    extract_ooxml_core_title, normalized_flow_bbox, sha256_hex,
+    extract_ooxml_core_title, normalized_flow_bbox, sanitize_xml_text, sha256_hex,
+    validate_xml_safety,
 };
 
 const SPREADSHEET_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const OFFICE_REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG_REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+/// Input specification for a single worksheet when generating a multi-sheet `.xlsx` workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XlsxSheetInput {
+    pub name: String,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
 
 #[derive(Debug, Clone)]
 struct SheetMeta {
@@ -32,13 +44,20 @@ pub fn parse_xlsx(bytes: &[u8]) -> OfficeResult<DocIr> {
     let workbook_xml = archive.get_utf8("xl/workbook.xml")?.ok_or_else(|| {
         OfficeError::InvalidFormat("XLSX archive missing required 'xl/workbook.xml'".to_string())
     })?;
+    validate_xml_safety(&workbook_xml, "xl/workbook.xml")?;
     let core_title = extract_ooxml_core_title(&archive)?;
     let shared_strings = match archive.get_utf8("xl/sharedStrings.xml")? {
-        Some(xml) => parse_shared_strings(&xml)?,
+        Some(xml) => {
+            validate_xml_safety(&xml, "xl/sharedStrings.xml")?;
+            parse_shared_strings(&xml)?
+        }
         None => Vec::new(),
     };
     let rels = match archive.get_utf8("xl/_rels/workbook.xml.rels")? {
-        Some(xml) => parse_workbook_rels(&xml)?,
+        Some(xml) => {
+            validate_xml_safety(&xml, "xl/_rels/workbook.xml.rels")?;
+            parse_workbook_rels(&xml)?
+        }
         None => HashMap::new(),
     };
     let sheets = parse_workbook_sheets(&workbook_xml)?;
@@ -60,6 +79,7 @@ pub fn parse_xlsx(bytes: &[u8]) -> OfficeResult<DocIr> {
         let Some(sheet_xml) = archive.get_utf8(path)? else {
             continue;
         };
+        validate_xml_safety(&sheet_xml, path)?;
         let rows = parse_worksheet_rows(&sheet_xml, &shared_strings)?;
         if rows.is_empty() {
             continue;
@@ -81,6 +101,7 @@ pub fn parse_xlsx(bytes: &[u8]) -> OfficeResult<DocIr> {
         tables.push(DocIrTable {
             table_index,
             page_no,
+            locator: String::new(),
             name: Some(sheet_name.clone()),
             headers,
             rows: data_rows,
@@ -90,6 +111,8 @@ pub fn parse_xlsx(bytes: &[u8]) -> OfficeResult<DocIr> {
         chunks.push(DocIrChunk {
             chunk_index,
             page_no,
+            block_index: 0,
+            locator: String::new(),
             heading_path: vec![sheet_name.clone()],
             bbox: normalized_flow_bbox(0, 1),
             text: chunk_lines.join("\n"),
@@ -106,8 +129,10 @@ pub fn parse_xlsx(bytes: &[u8]) -> OfficeResult<DocIr> {
         headings,
         tables,
         chunks,
+        markdown_summary: String::new(),
         sha256,
-    })
+    }
+    .finalize())
 }
 
 fn resolve_sheet_targets(
@@ -441,8 +466,9 @@ fn col_index_to_letters(mut index: usize) -> String {
 }
 
 fn sanitize_sheet_name(raw: &str) -> String {
-    let cleaned: String = raw
+    let cleaned: String = sanitize_xml_text(raw)
         .trim()
+        .trim_matches('\'')
         .chars()
         .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
         .take(31)
@@ -454,13 +480,60 @@ fn sanitize_sheet_name(raw: &str) -> String {
     }
 }
 
-/// Generates a standards-compliant OOXML `.xlsx` archive in memory.
+fn deduplicate_sheet_names(sheets: &[XlsxSheetInput]) -> Vec<String> {
+    let mut used: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(sheets.len());
+
+    for (idx, sheet) in sheets.iter().enumerate() {
+        let base = if sheet.name.trim().is_empty() {
+            format!("Sheet{}", idx + 1)
+        } else {
+            sanitize_sheet_name(&sheet.name)
+        };
+        if used.insert(base.to_lowercase()) {
+            out.push(base);
+            continue;
+        }
+        let mut suffix_num = 2usize;
+        loop {
+            let suffix = format!(" ({suffix_num})");
+            let max_base_chars = 31usize.saturating_sub(suffix.chars().count());
+            let truncated: String = base.chars().take(max_base_chars).collect();
+            let candidate = format!("{truncated}{suffix}");
+            if used.insert(candidate.to_lowercase()) {
+                out.push(candidate);
+                break;
+            }
+            suffix_num = suffix_num.saturating_add(1);
+        }
+    }
+
+    out
+}
+
+/// Generates a single-sheet standards-compliant OOXML `.xlsx` archive in memory.
 pub fn generate_xlsx_bytes(
     sheet_name: &str,
     headers: &[String],
     rows: &[Vec<String>],
 ) -> OfficeResult<Vec<u8>> {
-    let safe_sheet_name = sanitize_sheet_name(sheet_name);
+    let sheet = XlsxSheetInput {
+        name: sheet_name.to_string(),
+        headers: headers.to_vec(),
+        rows: rows.to_vec(),
+    };
+    generate_xlsx_workbook_bytes(&[sheet])
+}
+
+/// Generates a multi-sheet standards-compliant OOXML `.xlsx` archive in memory.
+pub fn generate_xlsx_workbook_bytes(sheets: &[XlsxSheetInput]) -> OfficeResult<Vec<u8>> {
+    if sheets.is_empty() {
+        return Err(OfficeError::InvalidFormat(
+            "XLSX workbook generation requires at least one worksheet".to_string(),
+        ));
+    }
+
+    let safe_sheet_names = deduplicate_sheet_names(sheets);
 
     let mut shared_strings: Vec<String> = Vec::new();
     let mut shared_index: HashMap<String, usize> = HashMap::new();
@@ -474,29 +547,47 @@ pub fn generate_xlsx_bytes(
         idx
     };
 
-    let mut all_rows: Vec<&[String]> = Vec::new();
-    if !headers.is_empty() {
-        all_rows.push(headers);
-    }
-    for row in rows {
-        all_rows.push(row.as_slice());
+    let mut sheet_xmls: Vec<(String, String)> = Vec::with_capacity(sheets.len());
+    for (idx, sheet) in sheets.iter().enumerate() {
+        let mut all_rows: Vec<&[String]> = Vec::new();
+        if !sheet.headers.is_empty() {
+            all_rows.push(sheet.headers.as_slice());
+        }
+        for row in &sheet.rows {
+            all_rows.push(row.as_slice());
+        }
+        let sheet_xml = build_sheet_xml(&all_rows, &mut intern)?;
+        sheet_xmls.push((format!("xl/worksheets/sheet{}.xml", idx + 1), sheet_xml));
     }
 
-    let sheet_xml = build_sheet_xml(&all_rows, &mut intern)?;
     let shared_strings_xml = build_shared_strings_xml(&shared_strings)?;
-    let workbook_xml = build_workbook_xml(&safe_sheet_name)?;
-    let core_xml = build_core_xml(&safe_sheet_name)?;
+    let workbook_xml = build_workbook_xml(&safe_sheet_names)?;
+    let core_title = safe_sheet_names
+        .first()
+        .map(String::as_str)
+        .unwrap_or("Workbook");
+    let core_xml = build_core_xml(core_title)?;
 
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
-</Types>"#;
+    let mut sheet_overrides = String::new();
+    for idx in 0..sheets.len() {
+        let part_no = idx + 1;
+        sheet_overrides.push_str(&format!(
+            "  <Override PartName=\"/xl/worksheets/sheet{part_no}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n"
+        ));
+    }
+
+    let content_types = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
+  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
+  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n\
+  <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\n\
+{sheet_overrides}\
+  <Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>\n\
+  <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\n\
+  <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n\
+</Types>"
+    );
 
     let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -504,13 +595,22 @@ pub fn generate_xlsx_bytes(
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
 </Relationships>"#;
 
+    let mut sheet_rels = String::new();
+    for idx in 0..sheets.len() {
+        let n = idx + 1;
+        sheet_rels.push_str(&format!(
+            "  <Relationship Id=\"rId{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>\n"
+        ));
+    }
+    let shared_rid = sheets.len() + 1;
+    let styles_rid = sheets.len() + 2;
     let wb_rels = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="{PKG_REL_NS}">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"#
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<Relationships xmlns=\"{PKG_REL_NS}\">\n\
+{sheet_rels}\
+  <Relationship Id=\"rId{shared_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>\n\
+  <Relationship Id=\"rId{styles_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n\
+</Relationships>"
     );
 
     let styles_xml = format!(
@@ -537,12 +637,18 @@ pub fn generate_xlsx_bytes(
             ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
             ("xl/styles.xml", styles_xml.as_bytes()),
             ("xl/sharedStrings.xml", shared_strings_xml.as_bytes()),
-            ("xl/worksheets/sheet1.xml", sheet_xml.as_bytes()),
         ] {
             writer
                 .start_file(path, options)
                 .map_err(|err| OfficeError::Zip(format!("write xlsx entry '{path}': {err}")))?;
             writer.write_all(body)?;
+        }
+
+        for (path, xml) in &sheet_xmls {
+            writer
+                .start_file(path.as_str(), options)
+                .map_err(|err| OfficeError::Zip(format!("write xlsx entry '{path}': {err}")))?;
+            writer.write_all(xml.as_bytes())?;
         }
 
         writer
@@ -597,11 +703,12 @@ where
             .map_err(xml_write_err)?;
 
         for (col_idx, cell) in row.iter().enumerate() {
+            let clean_cell = sanitize_xml_text(cell);
             let cell_ref = format!("{}{}", col_index_to_letters(col_idx), row_idx + 1);
             let mut c_el = BytesStart::new("c");
             c_el.push_attribute(("r", cell_ref.as_str()));
 
-            if row_idx > 0 && is_plain_numeric_cell(cell) {
+            if row_idx > 0 && is_plain_numeric_cell(&clean_cell) {
                 writer
                     .write_event(Event::Start(c_el))
                     .map_err(xml_write_err)?;
@@ -609,13 +716,13 @@ where
                     .write_event(Event::Start(BytesStart::new("v")))
                     .map_err(xml_write_err)?;
                 writer
-                    .write_event(Event::Text(BytesText::new(cell)))
+                    .write_event(Event::Text(BytesText::new(&clean_cell)))
                     .map_err(xml_write_err)?;
                 writer
                     .write_event(Event::End(BytesEnd::new("v")))
                     .map_err(xml_write_err)?;
             } else {
-                let s_idx = intern(cell).to_string();
+                let s_idx = intern(&clean_cell).to_string();
                 c_el.push_attribute(("t", "s"));
                 writer
                     .write_event(Event::Start(c_el))
@@ -697,7 +804,7 @@ fn build_shared_strings_xml(strings: &[String]) -> OfficeResult<String> {
         .map_err(|err| OfficeError::Utf8(err.to_string()))
 }
 
-fn build_workbook_xml(sheet_name: &str) -> OfficeResult<String> {
+fn build_workbook_xml(sheet_names: &[String]) -> OfficeResult<String> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer
         .write_event(Event::Decl(BytesDecl::new(
@@ -717,13 +824,17 @@ fn build_workbook_xml(sheet_name: &str) -> OfficeResult<String> {
         .write_event(Event::Start(BytesStart::new("sheets")))
         .map_err(xml_write_err)?;
 
-    let mut sheet = BytesStart::new("sheet");
-    sheet.push_attribute(("name", sheet_name));
-    sheet.push_attribute(("sheetId", "1"));
-    sheet.push_attribute(("r:id", "rId1"));
-    writer
-        .write_event(Event::Empty(sheet))
-        .map_err(xml_write_err)?;
+    for (idx, sheet_name) in sheet_names.iter().enumerate() {
+        let sheet_id = (idx + 1).to_string();
+        let rel_id = format!("rId{}", idx + 1);
+        let mut sheet = BytesStart::new("sheet");
+        sheet.push_attribute(("name", sheet_name.as_str()));
+        sheet.push_attribute(("sheetId", sheet_id.as_str()));
+        sheet.push_attribute(("r:id", rel_id.as_str()));
+        writer
+            .write_event(Event::Empty(sheet))
+            .map_err(xml_write_err)?;
+    }
 
     writer
         .write_event(Event::End(BytesEnd::new("sheets")))
@@ -877,6 +988,56 @@ mod tests {
         assert_eq!(ir.tables.len(), 1);
         assert_eq!(ir.tables[0].headers, vec!["Item", "", "Active"]);
         assert_eq!(ir.tables[0].rows, vec![vec!["Alpha", "", "TRUE"]]);
+        Ok(())
+    }
+
+    #[test]
+    fn xlsx_multisheet_cjk_special_chars_and_empty_sheet_roundtrip() -> OfficeResult<()> {
+        let sheets = vec![
+            XlsxSheetInput {
+                name: "财务报表:2026/Q1".to_string(),
+                headers: vec!["科目".to_string(), "说明".to_string(), "金额".to_string()],
+                rows: vec![
+                    vec![
+                        "研发 & 测试".to_string(),
+                        "含 <标签> 与 \"引号\" 和 '单引号'".to_string(),
+                        "12345.67".to_string(),
+                    ],
+                    vec!["编号".to_string(), "00987".to_string(), "0".to_string()],
+                ],
+            },
+            XlsxSheetInput {
+                name: "财务报表:2026/Q1".to_string(),
+                headers: vec!["指标".to_string(), "数值".to_string()],
+                rows: vec![vec!["毛利率".to_string(), "42.5%".to_string()]],
+            },
+            XlsxSheetInput {
+                name: "空白页".to_string(),
+                headers: Vec::new(),
+                rows: Vec::new(),
+            },
+        ];
+
+        let bytes = generate_xlsx_workbook_bytes(&sheets)?;
+        let ir = parse_xlsx(&bytes)?;
+
+        assert_eq!(ir.format, DocFormat::Xlsx);
+        assert_eq!(ir.page_count, 3);
+        assert_eq!(ir.headings.len(), 3);
+        assert_eq!(ir.headings[0], "财务报表2026Q1");
+        assert_eq!(ir.headings[1], "财务报表2026Q1 (2)");
+        assert_eq!(ir.headings[2], "空白页");
+        assert_eq!(ir.tables.len(), 2);
+        assert_eq!(ir.tables[0].locator, "sheet:1#table:0");
+        assert_eq!(ir.tables[1].locator, "sheet:2#table:1");
+        assert_eq!(ir.tables[0].rows[0][0], "研发 & 测试");
+        assert_eq!(ir.tables[0].rows[0][1], "含 <标签> 与 \"引号\" 和 '单引号'");
+        assert_eq!(ir.tables[0].rows[1][1], "00987");
+        assert_eq!(ir.chunks.len(), 2);
+        assert_eq!(ir.chunks[0].locator, "sheet:1#block:0");
+        assert_eq!(ir.chunks[1].locator, "sheet:2#block:0");
+        assert!(ir.markdown_summary.contains("财务报表2026Q1"));
+        assert!(ir.markdown_summary.contains("研发 & 测试"));
         Ok(())
     }
 }

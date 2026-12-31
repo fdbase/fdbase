@@ -3,7 +3,7 @@
 mod extractor;
 mod schema;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::sync::Arc;
 
@@ -88,6 +88,17 @@ impl MatrixState {
             return Err("rows must not be empty".to_string());
         }
 
+        let mut seen_doc_ids: HashSet<&str> = HashSet::with_capacity(req.rows.len());
+        for (idx, row) in req.rows.iter().enumerate() {
+            let doc_id = row.doc_id.trim();
+            if doc_id.is_empty() {
+                return Err(format!("rows[{idx}].doc_id must not be empty"));
+            }
+            if !seen_doc_ids.insert(doc_id) {
+                return Err(format!("duplicate doc_id '{doc_id}' in commit batch"));
+            }
+        }
+
         let incomplete_docs: Vec<String> = req
             .rows
             .iter()
@@ -112,13 +123,20 @@ impl MatrixState {
 
         let commit_id = req
             .commit_id
-            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("commit-{}", Uuid::new_v4()));
 
         let mut spaces = self.committed_by_space.write().await;
         let entries = spaces.entry(space_id.to_string()).or_default();
 
         if let Some(existing) = entries.iter().find(|rec| rec.commit_id == commit_id) {
+            if existing.table_name != req.table_name {
+                return Err(format!(
+                    "commit_id '{commit_id}' was already committed to table '{}' and cannot be reused for table '{}'",
+                    existing.table_name, req.table_name
+                ));
+            }
             return Ok(CommitRowsReceipt {
                 commit_id: existing.commit_id.clone(),
                 space_id: existing.space_id.clone(),
@@ -794,6 +812,94 @@ mod tests {
         )
         .await?;
         assert_eq!(method_not_allowed.status, 405);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_rows_enforces_idempotency_table_consistency_and_duplicate_doc_gating()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let complete_row = json!({
+            "doc_id": "inv-100",
+            "source_uri": "fdb://space-1/file/inv-100.pdf",
+            "cells": {},
+            "missing_required_fields": [],
+            "complete": true
+        });
+        let state = Arc::new(MatrixState::default());
+
+        // Duplicate doc_id in one commit batch must be rejected.
+        let dup_res = handle_commit_rows_tool(
+            Arc::clone(&state),
+            WireToolInvokeParams {
+                tool_name: TOOL_COMMIT_ROWS.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "table_name": "invoices",
+                    "commit_id": "idem-1",
+                    "allow_incomplete": false,
+                    "rows": [complete_row.clone(), complete_row.clone()]
+                }),
+            },
+        )
+        .await?;
+        assert!(!dup_res.ok);
+        assert!(dup_res.summary.contains("duplicate doc_id"));
+
+        // Initial commit succeeds.
+        let first = handle_commit_rows_tool(
+            Arc::clone(&state),
+            WireToolInvokeParams {
+                tool_name: TOOL_COMMIT_ROWS.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "table_name": "invoices",
+                    "commit_id": "  idem-1  ",
+                    "allow_incomplete": false,
+                    "rows": [complete_row.clone()]
+                }),
+            },
+        )
+        .await?;
+        assert!(first.ok);
+        assert_eq!(first.result_json["commit_id"], json!("idem-1"));
+        assert_eq!(first.result_json["idempotent_replay"], json!(false));
+
+        // Replaying same trimmed commit_id on same table is idempotent.
+        let replay = handle_commit_rows_tool(
+            Arc::clone(&state),
+            WireToolInvokeParams {
+                tool_name: TOOL_COMMIT_ROWS.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "table_name": "invoices",
+                    "commit_id": "idem-1",
+                    "allow_incomplete": false,
+                    "rows": [complete_row.clone()]
+                }),
+            },
+        )
+        .await?;
+        assert!(replay.ok);
+        assert_eq!(replay.result_json["idempotent_replay"], json!(true));
+
+        // Reusing same commit_id for a different table must fail.
+        let conflict = handle_commit_rows_tool(
+            state,
+            WireToolInvokeParams {
+                tool_name: TOOL_COMMIT_ROWS.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "table_name": "other_table",
+                    "commit_id": "idem-1",
+                    "allow_incomplete": false,
+                    "rows": [complete_row]
+                }),
+            },
+        )
+        .await?;
+        assert!(!conflict.ok);
+        assert!(conflict.summary.contains("cannot be reused for table"));
 
         Ok(())
     }
