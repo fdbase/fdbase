@@ -1,23 +1,14 @@
-import { Maximize2 } from "lucide-react";
+import { CheckCircle2, ShieldCheck } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { ScreenshotAsset, StageTab } from "../content";
-import { ToneButton, ToneSegmentedControl, ToneTransitionPanel } from "../tone";
+import { ToneSegmentedControl, ToneTransitionPanel } from "../tone";
 
 interface HeroStageProps {
   tabs: StageTab[];
   screenshots: Record<string, ScreenshotAsset>;
-  dark: boolean;
-  inspectLabel: string;
-  onInspect: (screenshotId: string, initialDark: boolean) => void;
 }
 
-export function HeroStage({
-  tabs,
-  screenshots,
-  dark,
-  inspectLabel,
-  onInspect,
-}: HeroStageProps) {
+export function HeroStage({ tabs, screenshots }: HeroStageProps) {
   const [activeId, setActiveId] = useState<string>(tabs[0]?.id ?? "hub-ai");
   const [direction, setDirection] = useState<number>(1);
 
@@ -27,8 +18,6 @@ export function HeroStage({
   );
   const activeTab = tabs[activeIndex] ?? tabs[0];
   const asset = screenshots[activeTab.screenshotId];
-  const hasDarkVariant = Boolean(asset?.darkSrc);
-  const currentSrc = dark && asset?.darkSrc ? asset.darkSrc : asset?.lightSrc ?? "";
 
   const options = useMemo(
     () => tabs.map((tab) => ({ value: tab.id, label: tab.label })),
@@ -64,39 +53,68 @@ export function HeroStage({
         aria-labelledby={`hero-stage-tab-${activeTab.id}`}
         className="mt-4"
       >
-        <div className="tone-stage-frame group relative overflow-hidden">
-          <ToneButton
-            variant="ghost"
-            onClick={() => onInspect(activeTab.screenshotId, dark && hasDarkVariant)}
-            aria-label={`${inspectLabel}: ${asset.title}`}
-            className="block aspect-[16/10] h-auto w-full cursor-zoom-in overflow-hidden rounded-none border-0 bg-[var(--tone-bg-stage)] p-0 text-left hover:bg-[var(--tone-bg-stage)] active:scale-100 [&>.tone-btn-label]:block [&>.tone-btn-label]:h-full"
-          >
-            <ToneTransitionPanel
-              activeKey={activeTab.id}
-              direction={direction}
-              className="h-full w-full"
-            >
-              <img
-                src={currentSrc}
-                alt={asset.title}
-                width={1440}
-                height={900}
-                loading={activeTab.id === tabs[0]?.id ? "eager" : "lazy"}
-                fetchPriority={activeTab.id === tabs[0]?.id ? "high" : undefined}
-                decoding="async"
-                className={`block aspect-[16/10] w-full object-cover object-top ${
-                  !hasDarkVariant ? "dark:brightness-[0.94] dark:contrast-[1.02]" : ""
-                }`}
-              />
-            </ToneTransitionPanel>
+        <div className="tone-stage-frame overflow-hidden bg-[var(--tone-bg-surface)]">
+          <ToneTransitionPanel activeKey={activeTab.id} direction={direction}>
+            <div className="border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-5 py-3.5 sm:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span className="tone-tabular rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2 py-0.5 font-mono text-[12px] font-medium text-[var(--tone-ink)]">
+                    0{activeIndex + 1} / 0{tabs.length}
+                  </span>
+                  <span className="text-[13px] font-medium text-[var(--tone-ink-secondary)]">
+                    {asset.badge}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-[var(--tone-ink-muted)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-success)]" strokeWidth={1.8} />
+                  <span>{asset.surfaceTag}</span>
+                </span>
+              </div>
+            </div>
 
-            <span
-              aria-hidden="true"
-              className="tone-glass-media tone-hover-reveal pointer-events-none absolute right-3.5 bottom-3.5 z-10 inline-flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-pill)]"
-            >
-              <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-            </span>
-          </ToneButton>
+            <div className="grid grid-cols-1 gap-6 bg-[var(--tone-bg-stage)] p-5 sm:p-7 lg:grid-cols-[1fr_260px]">
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-[19px] leading-[1.32] font-semibold text-[var(--tone-ink)] sm:text-[21px]">
+                    {asset.title}
+                  </h2>
+                  <p className="mt-2 text-[14.5px] leading-[1.7] text-[var(--tone-ink-secondary)]">
+                    {asset.caption}
+                  </p>
+                </div>
+
+                <ul className="space-y-2.5 border-t border-[var(--tone-border-subtle)] pt-4">
+                  {asset.highlights.map((item) => (
+                    <li
+                      key={item}
+                      className="flex items-start gap-2.5 text-[13.5px] leading-[1.6] text-[var(--tone-ink-secondary)]"
+                    >
+                      <CheckCircle2
+                        aria-hidden="true"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-success)]"
+                        strokeWidth={1.8}
+                      />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <dl className="flex flex-col justify-between gap-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+                {asset.metrics.map((m) => (
+                  <div
+                    key={m.label}
+                    className="border-b border-[var(--tone-border-subtle)] pb-3 last:border-b-0 last:pb-0"
+                  >
+                    <dt className="text-[12px] text-[var(--tone-ink-muted)]">{m.label}</dt>
+                    <dd className="tone-tabular mt-1 font-mono text-[14.5px] font-semibold text-[var(--tone-ink)]">
+                      {m.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          </ToneTransitionPanel>
         </div>
       </div>
     </div>

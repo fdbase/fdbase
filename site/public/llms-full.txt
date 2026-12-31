@@ -19,7 +19,7 @@
 - **Registry Snapshot Synced At**: `2026-12-31T00:00:00Z`
 - **Dual Onboarding Modes**: **Personal (`opc`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (`enterprise`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
 - **Data Sovereignty Guarantee**: All 15 Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs `DROP TABLE` or `DROP SCHEMA`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (`fdbase/fdbase`, `desktop`, `ios`, `android`): Apache-2.0 / FDBase Open Source License; SDKs & Ecosystem (`fdbase-plugin-sdk`, `fdbase/fdbase-plugins` incl. 7 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed `registry/`): Apache-2.0.
+- **Licensing**: Core & Clients (`server/`, `apps/web/`, `apps/desktop/`, `apps/ios/`, `apps/android/`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (`plugins/`, `fdbase-plugin-sdk`, 7 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed `registry/`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
@@ -85,16 +85,17 @@
 - **Sidecar Plugins**: ext-office-refinery, ext-matrix-extractor, ext-webhook-ingest, channel-email
 - **Templates**: crm-pipeline, finance-approval
 
-## 5. Open-Source Repository Matrix
+## 5. Unified 6-in-1 Pure-Rust Monorepo (`https://github.com/fdbase/fdbase`)
 
-| Repository | URL | Role |
+| Directory | License | Role |
 | :--- | :--- | :--- |
-| `fdbase/fdbase` | https://github.com/fdbase/fdbase | Pure-Rust microkernel (`fdbased`), 15 Obsidian-style Core Plugins, L1/L2 open protocols, Web Studio, `fdbase-cli`, `fdbase-conformance` |
-| `fdbase/desktop` | https://github.com/fdbase/desktop | Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (`~9.1 MiB`, zero embedded PG17/Docker) |
-| `fdbase/ios` | https://github.com/fdbase/ios | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
-| `fdbase/android` | https://github.com/fdbase/android | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore, SPKI pinning) client with native 14+9 L1 Tone IR |
-| `fdbase/fdbase-plugins` | https://github.com/fdbase/fdbase-plugins | Pure-Rust Apache-2.0 official ecosystem (`fdbase-plugin-sdk`, 7 pure-Rust sidecars, 4 declarative templates, 3 OKLCH themes, Ed25519-signed `registry/index.json`) |
-| `fdbase/site` | https://github.com/fdbase/site | Official website (`https://fdbase.com`, All Rights Reserved) & Cloudflare R2 edge gateway (`/releases/*`, `/registry/*`) |
+| `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`), 15 Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
+| `apps/web/` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
+| `apps/desktop/` | FDBase Open Source License | Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (`~9.1 MiB`) |
+| `apps/ios/` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
+| `apps/android/` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
+| `plugins/` | Pure Apache License 2.0 | `fdbase-plugin-sdk`, 7 pure-Rust sidecars, 4 declarative templates, 3 OKLCH themes, Ed25519-signed `registry/index.json` |
+| `site/` | All Rights Reserved | Official website (`https://fdbase.com`) & Cloudflare R2 edge gateway (`/releases/*`, `/registry/*`) |
 
 ## 6. Official Signed Registry Catalog (14 Curated Entries)
 
@@ -105,7 +106,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 1. `channel-feishu` — Feishu / Lark Channel / 飞书 / Lark 交互通道
 - **ID**: `channel-feishu` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `channel` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/channel-feishu
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install channel-feishu`
 - **Description**: Pure-Rust Feishu and Lark IM channel sidecar supporting AES-256-CBC encrypted webhooks, X-Lark-Signature verification, DM & group @mention routing, and Interactive Card 2.0 HITL approvals.
 - **Egress Allowlist**: open.feishu.cn, open.larksuite.com
@@ -114,7 +115,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 2. `channel-wecom` — WeCom Channel / 企业微信通道
 - **ID**: `channel-wecom` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `channel` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/channel-wecom
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install channel-wecom`
 - **Description**: Pure-Rust WeCom (Enterprise WeChat) encrypted XML callback channel and HITL approval card sidecar.
 - **Egress Allowlist**: qyapi.weixin.qq.com
@@ -123,7 +124,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 3. `channel-email` — Email Channel & Archive / 邮件通道与归档
 - **ID**: `channel-email` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `channel` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/channel-email
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install channel-email`
 - **Description**: Pure-Rust IMAP/SMTP threaded email channel sidecar with RFC 5322 thread merging and zero-Base64 SHA-256 CAS attachment archival.
 - **Egress Allowlist**: none (zero external network egress)
@@ -132,7 +133,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 4. `ext-office-refinery` — Office Refinery / Office 文档解析与生成引擎
 - **ID**: `ext-office-refinery` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `office` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/ext-office-refinery
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install ext-office-refinery`
 - **Description**: Pure-Rust zero-egress sidecar for structured DOCX/XLSX/PPTX/PDF parsing into DocIr and offline OOXML DOCX/XLSX generation.
 - **Egress Allowlist**: none (zero external network egress)
@@ -141,7 +142,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 5. `ext-conn-feishu` — Feishu Workspace Connector / 飞书协同连接器
 - **ID**: `ext-conn-feishu` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `connector` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/ext-conn-feishu
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install ext-conn-feishu`
 - **Description**: Unified Feishu Docs, Drive, Bitable, and Project connector with incremental cursor sync, ACL mirroring, antiloop echo suppression, and HITL-gated record writeback.
 - **Egress Allowlist**: open.feishu.cn, open.larksuite.com, project.feishu.cn
@@ -150,7 +151,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 6. `ext-matrix-extractor` — Batch Document Matrix Extractor / 批量合同与单据结构化矩阵提取器
 - **ID**: `ext-matrix-extractor` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `extraction` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/ext-matrix-extractor
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install ext-matrix-extractor`
 - **Description**: High-throughput concurrent Rust sidecar extracting typed fields from bilingual EN/ZH contracts, invoices, PI/B/L, and quotations with exact source provenance and missing required field diagnostics.
 - **Egress Allowlist**: none (zero external network egress)
@@ -159,7 +160,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 7. `ext-webhook-ingest` — Webhook Ingest / 通用签名 Webhook 接入
 - **ID**: `ext-webhook-ingest` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `automation` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/ext-webhook-ingest
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install ext-webhook-ingest`
 - **Description**: High-throughput pure-Rust signed webhook ingestion, declarative dotted-path field transformation, and workflow trigger sidecar with constant-time HMAC-SHA256 verification and replay protection.
 - **Egress Allowlist**: none (zero external network egress)
@@ -170,7 +171,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 1. `crm-pipeline` — CRM Sales Pipeline / CRM 销售商机管道
 - **ID**: `fdbase.template.crm-pipeline` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/crm-pipeline
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install crm-pipeline`
 - **Description**: End-to-end B2B lead capture, deal stage pipeline, revenue forecasting, and HITL discount approval.
 - **Requires Plugins**: ext-webhook-ingest, channel-email
@@ -179,7 +180,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 2. `project-sprint` — Project Sprint & Delivery / 研发迭代与交付管理
 - **ID**: `fdbase.template.project-sprint` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/project-sprint
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install project-sprint`
 - **Description**: Agile sprint planning, issue triage, milestone tracking, CI webhook ingestion, and release gate approvals.
 - **Requires Plugins**: ext-webhook-ingest, channel-feishu
@@ -188,7 +189,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 3. `kb-wiki-ops` — Living Knowledge Base & Wiki Ops / 活水知识库与文档运营
 - **ID**: `fdbase.template.kb-wiki-ops` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/kb-wiki-ops
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install kb-wiki-ops`
 - **Description**: Structured enterprise knowledge governance with Office document refinery, Feishu doc sync, freshness audits, and terminology glossary.
 - **Requires Plugins**: ext-office-refinery, ext-conn-feishu
@@ -197,7 +198,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 4. `finance-approval` — Finance & Procurement Approval / 财务采购与分层审批
 - **ID**: `fdbase.template.finance-approval` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/finance-approval
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install finance-approval`
 - **Description**: Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.
 - **Requires Plugins**: ext-matrix-extractor, channel-wecom
@@ -208,7 +209,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 1. `tone-paper-light` — Tone Paper Light / Tone 纸白浅色
 - **ID**: `fdbase.theme.tone-paper-light` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `theme` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/tone-paper-light
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install tone-paper-light`
 - **Description**: Pure-JSON OKLCH Tone UI v1.3 light theme built on warm paper surfaces, high-contrast ink hierarchy, and zero CSS/JS injection.
 - **SHA-256**: `a0e13d80796903a32b61836cfc2e571350230d958c4fc8063bdc63b9784b58cc`
@@ -216,7 +217,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 2. `tone-obsidian-dark` — Tone Obsidian Dark / Tone 黑曜深色
 - **ID**: `fdbase.theme.tone-obsidian-dark` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `theme` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/tone-obsidian-dark
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install tone-obsidian-dark`
 - **Description**: Pure-JSON OKLCH Tone UI v1.3 dark theme with monotonic obsidian surface elevation, crisp AA contrast, and zero neon glare.
 - **SHA-256**: `c10fb73e103288abb6333b5528288a658208f9c5a9366a13ff2f47ed06972753`
@@ -224,7 +225,7 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 #### 3. `tone-slate-pro` — Tone Slate Pro / Tone 专业石板
 - **ID**: `fdbase.theme.tone-slate-pro` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `theme` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/tone-slate-pro
-- **Repository**: https://github.com/fdbase/fdbase-plugins
+- **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install tone-slate-pro`
 - **Description**: Pure-JSON OKLCH Tone UI v1.3 enterprise slate theme tuned for high-density operational tables, approvals, and executive cockpits.
 - **SHA-256**: `7c3c3c284f615aab75c3d75e38021a6f8172929f073e910f4bc2629ea5d0fafa`

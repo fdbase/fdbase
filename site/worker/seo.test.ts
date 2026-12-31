@@ -200,7 +200,7 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
   const cases = [
     {
       path: "/",
-      expectedTitle: /<title>FDBase — 开源、可自由拼装的个人与企业 AI 数字化底座<\/title>/,
+      expectedTitle: /<title>FDBase — All-in-One 可插拔开源 AI 基座，能力自由组装。<\/title>/,
       expectedCanonical: "https://fdbase.com/",
       expectedJsonLdName: "FDBase",
     },
@@ -264,7 +264,7 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
   assert.ok(feishuEntry, "Expected ext-conn-feishu in REGISTRY_SNAPSHOT");
   assert.equal(feishuJsonLd.identifier, "ext-conn-feishu");
   assert.equal(feishuJsonLd.softwareVersion, feishuEntry.version);
-  assert.equal(feishuJsonLd.codeRepository, "https://github.com/fdbase/fdbase-plugins");
+  assert.equal(feishuJsonLd.codeRepository, "https://github.com/fdbase/fdbase");
 
   // Verify the 14 curated entries (7 pure-Rust sidecar plugins + 4 templates + 3 OKLCH themes) + 15 Core Plugins
   assert.equal(CORE_PLUGINS.length, 15, "Expected 15 Obsidian-style Core Plugins");
@@ -309,7 +309,7 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
     assert.ok(entry, `Expected ${item.slug} in REGISTRY_SNAPSHOT`);
     assert.equal(entry.tier, "sidecar");
     assert.equal(entry.status, "published");
-    assert.equal(entry.repository, "https://github.com/fdbase/fdbase-plugins");
+    assert.equal(entry.repository, "https://github.com/fdbase/fdbase");
     const res = await worker.fetch(new Request(`https://fdbase.com/extensions/${item.slug}`), env);
     assert.equal(res.status, 200);
     const html = await res.text();
@@ -648,7 +648,7 @@ test("strips conditional headers on ASSETS fetch, removes stale ETag, adds secur
 
   const html = await res.text();
   assert.ok(
-    html.includes(`content="${SITE_ORIGIN}/screenshots/fitouts/foreign-trade/06-trade-ceo-cockpit.webp"`),
+    html.includes(`content="${SITE_ORIGIN}/fdbase-icon-512.png"`),
     "expected trade fitout og:image",
   );
 

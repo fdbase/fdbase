@@ -181,8 +181,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     failureCase: {
-      zh: "实机防线验证：德国买家 Hans GmbH 发来询盘要求降价 14% 且走 90 天 OA 账期。欧美业务员陈明在列表与 AI 对话中物理看不到工厂含税底价与中东/东南亚订单；申请 14% 折扣时系统确定性挂起，老板端显示含退税真实净利 16.2% 后一键批准，三单核验同步标红箱单 120 kg 净重差与提单 HS Code 错位。",
-      en: "Live guardrail proof: when Hans GmbH requests a 14% discount and 90-day OA, EU rep Chen Ming cannot view factory base costs or ME/SEA orders in UI or AI chat; the 14% request pauses for boss sign-off showing 16.2% true net margin while matrix audit flags a 120 kg packing-list weight gap and B/L HS Code typo.",
+      zh: "示范数据防线验证：欧洲示范买家 Nordic Demo GmbH 发来询盘要求降价 14% 且走 90 天 OA 账期。欧区业务员 A 在列表与 AI 对话中物理看不到工厂含税底价与中东/东南亚订单；申请 14% 折扣时系统确定性挂起，管理端显示含退税真实净利 16.2% 后一键批准，三单核验同步标红箱单 120 kg 净重差与提单 HS Code 错位。",
+      en: "Demo Data guardrail proof: when sample buyer Nordic Demo GmbH requests a 14% discount and 90-day OA, EU Rep A cannot view factory base costs or ME/SEA orders in UI or AI chat; the 14% request pauses for executive sign-off showing 16.2% true net margin while matrix audit flags a 120 kg packing-list weight gap and B/L HS Code typo.",
     },
     ontologySummary: {
       zh: "以 7 张不可变 fld_* 多维表 + 2 类 VFS 单证原件构建外贸业务本体，6 款旗舰官方插件按需协同，所有高危写操作必须经 4 个受控 Kinetic Action 放行。",
@@ -327,8 +327,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     failureCase: {
-      zh: "实机防线验证：诉讼部律师周毅在列表、主键直访与 AI 对话中彻底看不到并购绝密案 CORP-2026-019 及合伙人分成；新案相对方命中常法客户“东海精密科技”全资子公司时系统硬拦截挂起；并购尽调三件套 10 秒标红无限连带回购、控制权变更 15 日解约与核心专利 45 天到期。",
-      en: "Live guardrail proof: litigation counsel Zhou Yi is physically blocked from listing or fetching M&A deal CORP-2026-019 and partner splits; an inquiry opposing a retainer client's subsidiary halts for risk-partner clearance; batch DD flags unlimited buyback, 15-day lease termination, and 45-day IP expiry with page anchors.",
+      zh: "示范数据防线验证：诉讼组律师 B 在列表、主键直访与 AI 对话中彻底看不到并购绝密案 CORP-2026-019 及合伙人分成；新案相对方命中常法示范客户「启明精密示范科技」全资子公司时系统硬拦截挂起；并购尽调三件套 10 秒标红无限连带回购、控制权变更 15 日解约与核心专利 45 天到期。",
+      en: "Demo Data guardrail proof: Litigation Counsel B is physically blocked from listing or fetching M&A deal CORP-2026-019 and partner splits; an inquiry opposing a sample retainer client's subsidiary halts for risk-partner clearance; batch DD flags unlimited buyback, 15-day lease termination, and 45-day IP expiry with page anchors.",
     },
     ontologySummary: {
       zh: "围绕 6 张不可变 fld_* 律所核心表与 VFS 电子卷宗构建零信任本体，配合 6 款官方插件与 4 个受控执业动作，所有查询与写回受底层安全微核强制校验。",
@@ -473,8 +473,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     failureCase: {
-      zh: "实机防线验证：城西翡翠城业主口头提出拆飘窗加无主灯增项 ¥26,800（CO-2026-018）。城西设计师赵凯在列表与 AI 中彻底看不到主材工厂底价、工地真实净利及滨江/工装工地；增项 ≥ ¥20,000 自动挂起经周总核价批复，推免登录页给业主陈女士签字落盘 SHA-256 指纹，图纸核验同步揪出漏算 26 个强弱电点位与 8.5 ㎡ 定制柜。",
-      en: "Live guardrail proof: when a Feicuicheng homeowner requests a CNY 26,800 change order (CO-2026-018), West designer Zhao Kai sees zero factory base costs or other-region sites; the >=CNY 20K request pauses for CEO margin sign-off before issuing a passwordless owner e-sign portal with SHA-256 proof, while BOQ audit catches 26 missing electrical points and 8.5 sqm millwork.",
+      zh: "示范数据防线验证：北区云景示范社区业主口头提出拆飘窗加无主灯增项 ¥26,800（CO-2026-018）。北区设计师 C 在列表与 AI 中彻底看不到主材工厂底价、工地真实净利及南区/工装工地；增项 ≥ ¥20,000 自动挂起经工程负责人核价批复，推免登录页给示范业主签字落盘 SHA-256 指纹，图纸核验同步揪出漏算 26 个强弱电点位与 8.5 ㎡ 定制柜。",
+      en: "Demo Data guardrail proof: when a North Demo Residence homeowner requests a CNY 26,800 change order (CO-2026-018), North Designer C sees zero factory base costs or other-region sites; the >=CNY 20K request pauses for project director margin sign-off before issuing a passwordless owner e-sign portal with SHA-256 proof, while BOQ audit catches 26 missing electrical points and 8.5 sqm millwork.",
     },
     ontologySummary: {
       zh: "以 6 张不可变 fld_* 装企核心表 + 2 类 VFS 施工图纸与套打确认书构建装企多工地本体，深度融合 ext-pm 施工甘特与 6 款官方旗舰插件，4 个高危动作全经安全微核受控放行。",
@@ -484,7 +484,7 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       {
         name: { zh: "量房线索与片区工地", en: "Leads & Regional Sites" },
         detail: {
-          zh: "WEST / BINJIANG / COMM 三区 OSP · 客户电话与工地净利剥敏",
+          zh: "NORTH_RES / SOUTH_RES / COMM_ZONE 三区 OSP · 客户电话与工地净利剥敏",
           en: "3-region OSP · Masked client phones & site net margins",
         },
       },
@@ -518,7 +518,7 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
           en: "Designer queries factory base cost, site margin, or other regions",
         },
         policy: {
-          zh: "OSP 按 WEST_RES / BINJIANG_RES / COMM 三大片区行级隔离工地与图纸原件，PSP 物理剥离工厂主材底价、单工地真实成本/净毛利及非己方客户电话。",
+          zh: "OSP 按 NORTH_RES / SOUTH_RES / COMM_ZONE 三大片区行级隔离工地与图纸原件，PSP 物理剥离工厂主材底价、单工地真实成本/净毛利及非己方客户电话。",
           en: "OSP isolates sites and VFS blueprints by region while PSP physically strips factory supplier costs, true site margins, and colleagues' client phones.",
         },
       },
@@ -619,8 +619,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     failureCase: {
-      zh: "实机防线验证：压铸部孙工登录仅见 DIE_CAST 6 条工单，物理看不到 CNC/总装图纸、原料采购底价与产线净利；图纸 Rev.C vs 核价单 10 秒揪出旧材质 ADC12-F、漏 2 道工序与铝锭低估 14.5%；宏达铝业免登录提交 SRFQ-2026-042 报价超内部目标价 12.6%（¥449,000）自动挂起，待陈厂长 L1 批复并落盘审计。",
-      en: "Live guardrail proof: die-casting engineer Sun Gong sees strictly 6 DIE_CAST orders with zero access to CNC/Assembly drawings or base costs; matrix audit catches stale ADC12-F specs and 2 omitted ops in 10s; Hongda Aluminum's +12.6% over-target quote (CNY 449,000) pauses deterministically for Plant Director Chen's sign-off.",
+      zh: "示范数据防线验证：压铸部工艺员 D 登录仅见 DIE_CAST 6 条工单，物理看不到 CNC/总装图纸、原料采购底价与产线净利；图纸 Rev.C vs 核价单 10 秒揪出旧材质 ADC12-F、漏 2 道工序与铝锭低估 14.5%；示范外协铝材商免登录提交 SRFQ-2026-042 报价超内部目标价 12.6%（¥449,000）自动挂起，待示范工厂厂长 L1 批复并落盘审计。",
+      en: "Demo Data guardrail proof: Die-Casting Engineer D sees strictly 6 DIE_CAST orders with zero access to CNC/Assembly drawings or base costs; matrix audit catches stale ADC12-F specs and 2 omitted ops in 10s; Sample Alloy Supplier's +12.6% over-target quote (CNY 449,000) pauses deterministically for Demo Plant Director sign-off.",
     },
     ontologySummary: {
       zh: "以 6 张不可变 fld_* 工厂多维表 + 2 类 VFS CAD 图纸与定点范本构建离散制造本体，融合 ext-pm 多产线甘特与 6 款官方旗舰插件，4 个高危动作全受安全微核强制校验。",
@@ -1277,8 +1277,8 @@ export function SolutionsPage({
           {activeSolution
             ? pick(activeSolution.subtitle)
             : isZh
-              ? "FDBase 核心底座与基础插件开源免费自托管；面向高频复杂垂直行业，FDBase提供闭源商业精装样板房（签名 .fdbpkg），先看 1440×900 真实运行界面，再预约 1 对 1 演示与 1–2 周机房落地。"
-              : "FDBase core and base plugins are open-source and free to self-host. For demanding vertical workflows, we deliver signed commercial Fit-Out bundles (.fdbpkg)—inspect real 1440×900 live screens first, then book a 1-on-1 demo."}
+              ? "FDBase 核心底座与基础插件开源免费自托管；面向高频复杂垂直行业，FDBase 提供商业精装样板房（签名 .fdbpkg），按示范数据演练 6 大核心业务防线，支持预约 1 对 1 演示与 1–2 周机房落地。"
+              : "FDBase core and base plugins are open-source and free to self-host. For demanding vertical workflows, we deliver signed commercial Fit-Out bundles (.fdbpkg)—explore 6 interactive guardrail scenes with demo data first, then book a 1-on-1 demo."}
         </p>
         {activeSolution && (
           <p className="mt-2.5 text-[13px] text-[var(--tone-ink-muted)]">
@@ -1341,8 +1341,8 @@ export function SolutionsPage({
                   className="text-[20px] leading-[1.3] font-semibold text-[var(--tone-ink)]"
                 >
                   {isZh
-                    ? "商业行业精装样板房（实机截图可验 · 签名 .fdbpkg 交付）"
-                    : "Commercial Industry Fit-Out Showrooms (Live Verified · Signed .fdbpkg)"}
+                    ? "商业行业精装样板房（示范数据可验 · 签名 .fdbpkg 交付）"
+                    : "Commercial Industry Fit-Out Showrooms (Demo Data · Signed .fdbpkg)"}
                 </h2>
                 <p className="mt-1.5 text-[14px] text-[var(--tone-ink-secondary)]">
                   {isZh
@@ -1364,7 +1364,7 @@ export function SolutionsPage({
             </div>
 
             <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-              {commercialSolutions.map((sol, index) => {
+              {commercialSolutions.map((sol) => {
                 const showroom = COMMERCIAL_SHOWROOMS[sol.slug as CommercialShowroomSlug];
                 const path = `/solutions/${sol.slug}`;
                 return (
@@ -1375,30 +1375,34 @@ export function SolutionsPage({
                     <a
                       href={path}
                       onClick={(e) => handleInternalLinkClick(e, path, onNavigate)}
-                      className="tone-focus group block aspect-[16/10] w-full overflow-hidden border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-stage)]"
+                      className="tone-focus group block w-full border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-5 py-4 transition-colors duration-200 hover:bg-[var(--tone-bg-stage)]"
                     >
-                      <img
-                        src={showroom.heroCoverSrc}
-                        alt={pick(sol.title)}
-                        width={1440}
-                        height={900}
-                        loading={index < 2 ? "eager" : "lazy"}
-                        decoding="async"
-                        className="h-full w-full object-cover object-top transition-transform duration-200 group-hover:scale-[1.01]"
-                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2 py-0.5 font-mono text-[12px] font-medium text-[var(--tone-ink)]">
+                          <Lock className="h-3 w-3" strokeWidth={1.8} />
+                          <span>{pick(showroom.badge)}</span>
+                        </span>
+                        <span className="tone-tabular font-mono text-[12px] text-[var(--tone-ink-muted)]">
+                          {isZh ? "6 大核心防线 · 示范数据" : "6 Core Guardrails · Demo Data"}
+                        </span>
+                      </div>
+                      <p className="mt-2.5 text-[12.5px] font-medium text-[var(--tone-ink-secondary)]">
+                        {pick(showroom.demoCompany)}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {showroom.screenshots.slice(0, 3).map((slide, slideIndex) => (
+                          <span
+                            key={slide.id}
+                            className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--tone-ink-muted)]"
+                          >
+                            {`0${slideIndex + 1}`} · {pick(slide.shortLabel)}
+                          </span>
+                        ))}
+                      </div>
                     </a>
 
                     <div className="flex flex-1 flex-col justify-between p-5">
                       <div>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] font-medium text-[var(--tone-ink)]">
-                            <Lock className="h-3 w-3" strokeWidth={1.8} />
-                            <span>{pick(showroom.badge)}</span>
-                          </span>
-                          <span className="tone-tabular font-mono text-[12px] text-[var(--tone-ink-muted)]">
-                            {isZh ? "6 张实机" : "6 screens"}
-                          </span>
-                        </div>
 
                         <h3 className="mt-3 text-[17px] leading-[1.34] font-semibold text-[var(--tone-ink)]">
                           <a
@@ -1444,7 +1448,7 @@ export function SolutionsPage({
                             />
                           }
                         >
-                          <span>{isZh ? "查看实机方案" : "Inspect 6 Screens"}</span>
+                          <span>{isZh ? "查看精装方案" : "Inspect Fit-Out"}</span>
                           <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.7} />
                         </ToneButton>
                       </div>
@@ -1713,7 +1717,7 @@ function SolutionDetailView({
                 id="gallery-heading"
                 className="text-[20px] leading-[1.3] font-semibold text-[var(--tone-ink)]"
               >
-                {isZh ? "6 张 1440×900 真实实机运行界面（点击放大细节）" : "6 Live 1440×900 Product Screens (Click to Zoom)"}
+                {isZh ? "6 大核心业务防线场景（示范数据演示）" : "6 Core Workflow Guardrail Scenes (Demo Data)"}
               </h2>
             </div>
             <span className="text-[12.5px] text-[var(--tone-ink-muted)]">

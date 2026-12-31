@@ -308,7 +308,7 @@ const SOLUTIONS_OVERVIEW_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/solutions",
   title: "行业样板与解决方案 — FDBase",
   description:
-    "FDBase 四大商业行业精装样板房（1 号外贸中后端防飞单、2 号零信任律所办案、3 号全案装修与工装、4 号离散制造与定制 OEM 工厂，24 张 1440×900 实机界面可验）与开源起步蓝图。",
+    "FDBase 四大商业行业精装样板房（1 号外贸中后端防飞单、2 号零信任律所办案、3 号全案装修与工装、4 号离散制造与定制 OEM 工厂，24 项示范数据防线场景可验）与开源起步蓝图。",
   twitterTitle: "FDBase Industry Solutions — Commercial Fit-Out Showrooms & Starters",
   twitterDescription:
     "Inspect 4 live commercial Fit-Out showrooms for B2B Foreign Trade, Zero-Trust Law Firms, Interior Design & Build, and Discrete OEM Manufacturing (signed .fdbpkg).",
@@ -356,11 +356,11 @@ const TRADE_SOLUTION_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/solutions/trade",
   title: "B2B 外贸中后端经营与防飞单商业精装 — FDBase 行业样板房",
   description:
-    "与前端获客解耦的 B2B 外贸商业精装样板房（签名 .fdbpkg 交付）：6 张 1440×900 实机画面展示底价物理剥敏、超 10% 折扣 L1 审批、三单一致性审单、买家免登录对账、离职一键交接与老板真实毛利驾驶舱。",
+    "与前端获客解耦的 B2B 外贸商业精装样板房（签名 .fdbpkg 交付）：6 大示范数据防线场景展示底价物理剥敏、超 10% 折扣 L1 审批、三单一致性审单、买家免登录对账、离职一键交接与老板真实毛利驾驶舱。",
   twitterTitle: "B2B Foreign Trade Operations & Anti-Leakage Fit-Out — FDBase",
   twitterDescription:
     "Commercial B2B export Fit-Out (.fdbpkg): factory cost masking, >10% discount HITL, 3-doc matrix audit, passwordless buyer portal, atomic handover, and executive margin cockpit.",
-  ogImage: `${SITE_ORIGIN}/screenshots/fitouts/foreign-trade/06-trade-ceo-cockpit.webp`,
+  ogImage: `${SITE_ORIGIN}/fdbase-icon-512.png`,
   jsonLd: {
     "@type": "SoftwareApplication",
     name: "FDBase B2B Foreign Trade Commercial Fit-Out",
@@ -376,11 +376,11 @@ const LAW_FIRM_SOLUTION_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/solutions/law-firm",
   title: "律所零信任智能办案与防串权商业精装 — FDBase 行业样板房",
   description:
-    "部署在律所自有服务器机房的零信任商业精装样板房（签名 .fdbpkg 交付）：6 张 1440×900 实机画面展示 LIT/CORP/IP 案件组物理防串权、直接利冲硬拦截、批量合同尽调逐页溯源、P0 审限红灯、委托人免登录门户与律师离职零漏庭交接。",
+    "部署在律所自有服务器机房的零信任商业精装样板房（签名 .fdbpkg 交付）：6 大示范数据防线场景展示 LIT/CORP/IP 案件组物理防串权、直接利冲硬拦截、批量合同尽调逐页溯源、P0 审限红灯、委托人免登录门户与律师离职零漏庭交接。",
   twitterTitle: "Zero-Trust Law Firm Legal Operations Fit-Out — FDBase",
   twitterDescription:
     "On-premise commercial Law Firm Fit-Out (.fdbpkg): Chinese-wall matter isolation, conflict hard blocks, page-cited M&A DD matrix, P0 deadlines, client portal, and zero-miss handovers.",
-  ogImage: `${SITE_ORIGIN}/screenshots/fitouts/law-firm/06-law-ceo-cockpit.webp`,
+  ogImage: `${SITE_ORIGIN}/fdbase-icon-512.png`,
   jsonLd: {
     "@type": "SoftwareApplication",
     name: "FDBase Zero-Trust Law Firm Commercial Fit-Out",
@@ -396,11 +396,11 @@ const INTERIOR_RENOVATION_SOLUTION_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/solutions/interior-renovation",
   title: "全案装修与工装多工地管控商业精装 — FDBase 行业样板房",
   description:
-    "面向 20–300 人全案家装与商业工装企业的私有化商业精装样板房（签名 .fdbpkg 交付）：6 张 1440×900 实机画面展示多工地施工甘特、片区隔离与主材底价物理剥敏、≥¥2 万增项 L1 审批、图纸 vs 预算防漏项、业主免登录签认与单工地动态真实毛利驾驶舱。",
+    "面向 20–300 人全案家装与商业工装企业的私有化商业精装样板房（签名 .fdbpkg 交付）：6 大示范数据防线场景展示多工地施工甘特、片区隔离与主材底价物理剥敏、≥¥2 万增项 L1 审批、图纸 vs 预算防漏项、业主免登录签认与单工地动态真实毛利驾驶舱。",
   twitterTitle: "Interior Design & Build Multi-Site Operations Fit-Out — FDBase",
   twitterDescription:
     "Commercial Interior Renovation & Commercial Fit-Out (.fdbpkg): multi-site Gantt, supplier floor-cost masking, >=CNY 20K change-order HITL, BOQ omission checks, passwordless owner sign-off, and per-site net profit cockpit.",
-  ogImage: `${SITE_ORIGIN}/screenshots/fitouts/interior-renovation/06-reno-ceo-cockpit.webp`,
+  ogImage: `${SITE_ORIGIN}/fdbase-icon-512.png`,
   jsonLd: {
     "@type": "SoftwareApplication",
     name: "FDBase Interior Design & Build Commercial Fit-Out",
@@ -416,11 +416,11 @@ const OEM_MANUFACTURING_SOLUTION_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/solutions/oem-manufacturing",
   title: "离散制造与定制 OEM 工厂商业精装 — FDBase 行业样板房",
   description:
-    "512MB 起步部署在工厂纯内网的离散制造与定制 OEM 商业精装样板房（签名 .fdbpkg 交付）：6 张 1440×900 实机画面展示多产线排产甘特、事业部与原料底价物理剥敏、超目标价采购 L1 审批、图纸 BOM 防漏算、供应商免登录比价与单产线毛利呆滞料驾驶舱。",
+    "512MB 起步部署在工厂纯内网的离散制造与定制 OEM 商业精装样板房（签名 .fdbpkg 交付）：6 大示范数据防线场景展示多产线排产甘特、事业部与原料底价物理剥敏、超目标价采购 L1 审批、图纸 BOM 防漏算、供应商免登录比价与单产线毛利呆滞料驾驶舱。",
   twitterTitle: "Discrete Manufacturing & OEM Factory Operations Fit-Out — FDBase",
   twitterDescription:
     "Plant-intranet OEM Manufacturing Fit-Out (.fdbpkg): CAD BOM revision audit, raw-material cost masking, anti-kickback supplier portal, multi-line Gantt, and per-line net profit & stagnant stock cockpit.",
-  ogImage: `${SITE_ORIGIN}/screenshots/fitouts/oem-manufacturing/06-mfg-ceo-cockpit.webp`,
+  ogImage: `${SITE_ORIGIN}/fdbase-icon-512.png`,
   jsonLd: {
     "@type": "SoftwareApplication",
     name: "FDBase Discrete Manufacturing & OEM Factory Commercial Fit-Out",
@@ -457,7 +457,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         operatingSystem: "Linux, macOS, Windows, Android, iOS, Web",
         softwareVersion: BUILD_SOFTWARE_VERSION,
         license: LICENSE_URL,
-        codeRepository: "https://github.com/fdbase/fdbase-plugins",
+        codeRepository: "https://github.com/fdbase/fdbase",
         description:
           "Omnichannel B2B sales pipeline combining crm-pipeline with pure-Rust Feishu, WeCom, Email, and Webhook Ingest sidecar plugins.",
         offers: {
@@ -485,7 +485,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         operatingSystem: "Linux, macOS, Windows, Android, iOS, Web",
         softwareVersion: BUILD_SOFTWARE_VERSION,
         license: LICENSE_URL,
-        codeRepository: "https://github.com/fdbase/fdbase-plugins",
+        codeRepository: "https://github.com/fdbase/fdbase",
         description:
           "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, pure-Rust Feishu Workspace Connector, and Office Refinery with public-channel RAG isolation.",
         offers: {
@@ -655,7 +655,7 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         "追踪 FDBase 开源矩阵、核心微核、Open Enterprise Ontology、ADR-0005 扩展生态、桌面端与原生移动端各版本的工程里程碑与签名发布动态。",
       twitterTitle: "FDBase Engineering Changelog & Releases",
       twitterDescription:
-        "Chronological release milestones across the 7-repository FDBase Apache-2.0 matrix, signed registry, and live stable manifest feed.",
+        "Chronological release milestones across the unified 6-in-1 pure-Rust FDBase monorepo, signed registry, and live stable manifest feed.",
       jsonLd: {
         "@type": "WebPage",
         name: "FDBase Engineering Changelog",
@@ -713,7 +713,7 @@ const NOT_FOUND_SEO: StaticRouteSeoConfig = {
   canonicalPath: "/",
   title: "页面未找到 — FDBase",
   description:
-    "请求的页面不存在。返回 FDBase 首页浏览开源、可自由拼装的个人与企业 AI 数字化底座。",
+    "请求的页面不存在。返回 FDBase 首页浏览 All-in-One 可插拔开源 AI 基座。",
   twitterTitle: "Page Not Found — FDBase",
   twitterDescription:
     "The requested page does not exist. Return to FDBase to explore the open-source modular AI digital base.",
@@ -763,10 +763,10 @@ export function resolveRouteSeo(
   }
 
   if (pathname === "/") {
-    const title = "FDBase — 开源、可自由拼装的个人与企业 AI 数字化底座";
+    const title = "FDBase — All-in-One 可插拔开源 AI 基座，能力自由组装。";
     const description =
       `1 个 512MB 不可变 Rust 安全微核（Rust + PG17 + S3），内置 ${CORE_PLUGINS.length} 项 Obsidian 式核心插件与纯 Rust 扩展生态，开箱自选个人或企业模式，卸载绝不删数据。`;
-    const twitterTitle = "FDBase — Open-Source Modular AI Base for Personal & Enterprise";
+    const twitterTitle = "FDBase — The all-in-one, pluggable open-source AI base — compose capabilities freely.";
     const twitterDescription =
       `One 512 MB immutable Rust security microkernel (Rust + PG17 + S3) with ${CORE_PLUGINS.length} Obsidian-style Core Plugins and modular presets—uninstalling never deletes your data.`;
     return {
@@ -830,7 +830,7 @@ export function resolveRouteSeo(
         softwareVersion,
         license: LICENSE_URL,
         url: `${SITE_ORIGIN}/extensions`,
-        codeRepository: "https://github.com/fdbase/fdbase-plugins",
+        codeRepository: "https://github.com/fdbase/fdbase",
         description: twitterDescription,
         featureList: [
           `${coreCount} Obsidian-style built-in Core Plugins`,
@@ -890,7 +890,7 @@ export function resolveRouteSeo(
         softwareVersion,
         license: LICENSE_URL,
         url: `${SITE_ORIGIN}/extensions`,
-        codeRepository: "https://github.com/fdbase/fdbase-plugins",
+        codeRepository: "https://github.com/fdbase/fdbase",
         description: fallbackTwitterDescription,
         offers: {
           "@type": "Offer",
@@ -927,8 +927,8 @@ export function resolveRouteSeo(
         softwareVersion,
         license: LICENSE_URL,
         url: `${SITE_ORIGIN}/download`,
-        downloadUrl: "https://github.com/fdbase/desktop/releases/latest",
-        codeRepository: "https://github.com/fdbase/desktop",
+        downloadUrl: "https://github.com/fdbase/fdbase/releases/latest",
+        codeRepository: "https://github.com/fdbase/fdbase",
         description: twitterDescription,
         offers: {
           "@type": "Offer",

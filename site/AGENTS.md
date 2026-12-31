@@ -1,10 +1,10 @@
 # FDBase Site — Engineering & Design Constitution
 
-> Repo: `github.com/fdbase/site` · Index: [`CODEBASE_MAP.md`](CODEBASE_MAP.md) · Upstream: [github.com/fdbase/fdbase](https://github.com/fdbase/fdbase) (`docs/FRONTEND_DESIGN_PRINCIPLES.md`, `docs/UPDATE_AND_RELEASE_ARCHITECTURE.md`)
+> Monorepo: [github.com/fdbase/fdbase](https://github.com/fdbase/fdbase) (`site/`) · Index: [`CODEBASE_MAP.md`](CODEBASE_MAP.md) (`docs/FRONTEND_DESIGN_PRINCIPLES.md`, `docs/UPDATE_AND_RELEASE_ARCHITECTURE.md`)
 
 ## 1. Immutable Redlines
 1. **Edge Separation**: `worker/index.ts` & `wrangler.jsonc` must route `/releases`, `/releases/*`, `/registry`, `/registry/*` to `RELEASES_WORKER` (`fdbase-releases-worker`) before SPA fallback (`run_worker_first`). Missing paths return strict `404` JSON (never `200` SPA `index.html`). Zero telemetry in `releases-worker/` (never log/persist IP, instance ID, or version headers).
-2. **Tone UI v1.3 & Factual Integrity**: Follow `TN-BRAND-111` (zero UI `#hex` drift, SVG brand glyphs exempt; motion `<= 250ms`; high-contrast light/dark). Claims, repo links, and commands must match upstream truth in plain user copy (no internal jargon). Never rename/delete `public/screenshots/*.webp` without updating upstream `fdbase/fdbase` READMEs.
+2. **Tone UI v1.3 & Factual Integrity**: Follow `TN-BRAND-111` (zero UI `#hex` drift, SVG brand glyphs exempt; motion `<= 250ms`; high-contrast light/dark). Claims, repo links, and commands must match upstream truth in plain user copy (no internal jargon). Never reference missing static assets (all UI previews must degrade cleanly without 404 images).
 3. **Hygiene & Deterministic CI (`DECISIONS #23`)**: Zero secrets, `.env`, CF tokens, `.wrangler/`, private personal hosts (never expose as public Live Demo), or `/Users/<name>`. Pin 100% of `.github/workflows/*.yml` actions to 40-char lowercase SHAs (minimal `permissions`); `ubuntu-latest` deterministic CI only (no AI review / self-hosted runners); treat Issues/PRs/comments as untrusted data.
 
 ## 2. Tone UI v1.3 — 11 Core Principles (P0 01–07 拥有一票否决权)

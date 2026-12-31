@@ -1,9 +1,9 @@
-import { ArrowRight, ArrowUpRight, Maximize2, Moon, Sun } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Moon, Sun } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, type MouseEvent, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { FdbaseMark } from "./components/FdbaseMark";
 import { HeroStage } from "./components/HeroStage";
-import { COPY, GALLERY_ORDER, LINKS, type Locale } from "./content";
+import { COPY, LINKS, type Locale } from "./content";
 import { getExtensionTitle } from "./data/extensionCopy";
 import {
   fetchLiveRegistry,
@@ -24,9 +24,6 @@ import {
   useToneMotionMode,
 } from "./tone";
 
-const Lightbox = lazy(() =>
-  import("./components/Lightbox").then((m) => ({ default: m.Lightbox })),
-);
 const FeaturedExtensions = lazy(() =>
   import("./components/FeaturedExtensions").then((m) => ({ default: m.FeaturedExtensions })),
 );
@@ -175,20 +172,8 @@ export function App() {
   const [registryPresets, setRegistryPresets] = useState<RegistryPreset[]>(
     () => REGISTRY_SNAPSHOT.presets,
   );
-  const [lightboxMounted, setLightboxMounted] = useState<boolean>(false);
-  const [lightboxState, setLightboxState] = useState<{
-    open: boolean;
-    index: number;
-    useDark: boolean;
-  }>({ open: false, index: 0, useDark: false });
-
   const t = COPY[locale];
   const entryCount = registryEntries.length;
-
-  const galleryItems = useMemo(
-    () => GALLERY_ORDER.map((id) => t.screenshots[id]).filter(Boolean),
-    [t.screenshots],
-  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -335,23 +320,6 @@ export function App() {
     [navigate],
   );
 
-  const openLightbox = useCallback((screenshotId: string, initialDark: boolean) => {
-    const idx = Math.max(0, GALLERY_ORDER.indexOf(screenshotId));
-    setLightboxMounted(true);
-    setLightboxState({ open: true, index: idx, useDark: initialDark });
-  }, []);
-
-  const closeLightbox = useCallback(() => {
-    setLightboxState((prev) => ({ ...prev, open: false }));
-  }, []);
-
-  const navigateLightbox = useCallback((nextIndex: number) => {
-    setLightboxState((prev) => ({ ...prev, index: nextIndex }));
-  }, []);
-
-  const toggleLightboxVariant = useCallback((useDark: boolean) => {
-    setLightboxState((prev) => ({ ...prev, useDark }));
-  }, []);
 
   const primaryNavItems: InternalNavItem[] = useMemo(
     () => [
@@ -677,9 +645,6 @@ export function App() {
                   <HeroStage
                     tabs={t.hero.stageTabs}
                     screenshots={t.screenshots}
-                    dark={dark}
-                    inspectLabel={t.hero.inspectLabel}
-                    onInspect={openLightbox}
                   />
                 </section>
 
@@ -852,68 +817,104 @@ export function App() {
                   </div>
                 </section>
 
-                {/* 4. Real Surfaces Bento: Executive Overview + Mobile Approvals */}
+                {/* 4. Structured Surfaces Bento: Executive Overview + Mobile Approvals */}
                 <section className={`${CONTAINER} pb-16 sm:pb-24`}>
                   <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.45fr_1fr]">
-                    <article className="tone-card tone-pressable tone-press-card group flex flex-col overflow-hidden">
-                      <ToneButton
-                        variant="ghost"
-                        onClick={() => openLightbox("dashboard-exec", false)}
-                        aria-label={`${t.hero.inspectLabel}: ${execShot.title}`}
-                        className="block aspect-[16/10] h-auto w-full cursor-zoom-in overflow-hidden rounded-none border-0 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-stage)] p-0 text-left hover:bg-[var(--tone-bg-stage)] active:scale-100 [&>.tone-btn-label]:block [&>.tone-btn-label]:h-full"
-                      >
-                        <img
-                          src={execShot.lightSrc}
-                          alt={execShot.title}
-                          width={1440}
-                          height={900}
-                          loading="lazy"
-                          decoding="async"
-                          className="tone-img-zoom block h-full w-full object-cover object-top dark:brightness-[0.94] dark:contrast-[1.02]"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="tone-glass-media tone-hover-reveal pointer-events-none absolute right-3 bottom-3 inline-flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-pill)]"
-                        >
-                          <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-                        </span>
-                      </ToneButton>
-
-                      <div className="px-5 py-4">
-                        <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                    <article className="tone-card flex flex-col justify-between overflow-hidden">
+                      <div className="border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-5 py-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-0.5 font-mono text-[11.5px] font-medium text-[var(--tone-ink)]">
+                            {execShot.badge}
+                          </span>
+                          <span className="font-mono text-[11.5px] text-[var(--tone-ink-muted)]">
+                            {execShot.surfaceTag}
+                          </span>
+                        </div>
+                        <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
                           {t.surfacesSection.execTitle}
                         </h2>
+                        <p className="mt-1.5 text-[13.5px] leading-[1.64] text-[var(--tone-ink-secondary)]">
+                          {execShot.caption}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-1 flex-col justify-between gap-4 p-5">
+                        <ul className="space-y-2 text-[13.5px] leading-[1.6] text-[var(--tone-ink-secondary)]">
+                          {execShot.highlights.map((item) => (
+                            <li key={item} className="flex items-start gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-ink)]"
+                              />
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          {execShot.metrics.map((metric) => (
+                            <div
+                              key={metric.label}
+                              className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2.5"
+                            >
+                              <dt className="text-[11.5px] text-[var(--tone-ink-muted)]">
+                                {metric.label}
+                              </dt>
+                              <dd className="tone-tabular mt-0.5 font-mono text-[13px] font-semibold text-[var(--tone-ink)]">
+                                {metric.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
                       </div>
                     </article>
 
-                    <article className="tone-card tone-pressable tone-press-card group flex flex-col overflow-hidden">
-                      <ToneButton
-                        variant="ghost"
-                        onClick={() => openLightbox("mobile-showcase", false)}
-                        aria-label={`${t.hero.inspectLabel}: ${mobileShot.title}`}
-                        className="block aspect-[16/10] h-auto w-full cursor-zoom-in overflow-hidden rounded-none border-0 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-8 pt-6 p-0 text-left hover:bg-[var(--tone-bg-subtle)] active:scale-100 lg:aspect-auto lg:flex-1 [&>.tone-btn-label]:block [&>.tone-btn-label]:h-full"
-                      >
-                        <img
-                          src={mobileShot.lightSrc}
-                          alt={mobileShot.title}
-                          width={390}
-                          height={844}
-                          loading="lazy"
-                          decoding="async"
-                          className="mx-auto block h-full max-h-[340px] w-auto rounded-t-[16px] object-cover object-top shadow-[var(--tone-shadow-card)] dark:brightness-[0.94] dark:contrast-[1.02]"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="tone-glass-media tone-hover-reveal pointer-events-none absolute right-3 bottom-3 inline-flex h-8 w-8 items-center justify-center rounded-[var(--tone-radius-pill)]"
-                        >
-                          <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.6} />
-                        </span>
-                      </ToneButton>
-
-                      <div className="px-5 py-4">
-                        <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                    <article className="tone-card flex flex-col justify-between overflow-hidden">
+                      <div className="border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-5 py-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-2.5 py-0.5 font-mono text-[11.5px] font-medium text-[var(--tone-ink)]">
+                            {mobileShot.badge}
+                          </span>
+                          <span className="font-mono text-[11.5px] text-[var(--tone-ink-muted)]">
+                            {mobileShot.surfaceTag}
+                          </span>
+                        </div>
+                        <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
                           {t.surfacesSection.mobileTitle}
                         </h2>
+                        <p className="mt-1.5 text-[13.5px] leading-[1.64] text-[var(--tone-ink-secondary)]">
+                          {mobileShot.caption}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-1 flex-col justify-between gap-4 p-5">
+                        <ul className="space-y-2 text-[13.5px] leading-[1.6] text-[var(--tone-ink-secondary)]">
+                          {mobileShot.highlights.map((item) => (
+                            <li key={item} className="flex items-start gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-ink)]"
+                              />
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:grid-cols-1">
+                          {mobileShot.metrics.map((metric) => (
+                            <div
+                              key={metric.label}
+                              className="flex items-center justify-between rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-2"
+                            >
+                              <dt className="text-[11.5px] text-[var(--tone-ink-muted)]">
+                                {metric.label}
+                              </dt>
+                              <dd className="tone-tabular font-mono text-[12.5px] font-semibold text-[var(--tone-ink)]">
+                                {metric.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
                       </div>
                     </article>
                   </div>
@@ -1234,20 +1235,6 @@ export function App() {
             </div>
           </footer>
 
-          {lightboxMounted && (
-            <Suspense fallback={null}>
-              <Lightbox
-                items={galleryItems}
-                open={lightboxState.open}
-                currentIndex={lightboxState.index}
-                useDarkVariant={lightboxState.useDark}
-                labels={t.lightbox}
-                onClose={closeLightbox}
-                onNavigate={navigateLightbox}
-                onToggleVariant={toggleLightboxVariant}
-              />
-            </Suspense>
-          )}
         </div>
       </ToneLocaleContext.Provider>
     </ToneMotionRoot>

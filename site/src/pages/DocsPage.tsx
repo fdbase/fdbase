@@ -266,7 +266,7 @@ openssl s_client -servername fdbase.your-company.com \\
         navTitle: "开发与签名 .fdbpkg",
         title: "基于纯 Rust fdbase-plugin-sdk 构建并签名 .fdbpkg",
         summary:
-          "使用官方纯 Rust Wire v2 SDK（fdbase-plugin-sdk）开发边车插件或声明式行业模板，跑通 Rust fdbase-conformance 与 Ed25519 签名，通过 PR 提交至 fdbase/fdbase-plugins。",
+          "使用官方纯 Rust Wire v2 SDK（fdbase-plugin-sdk）开发边车插件或声明式行业模板，跑通 Rust fdbase-conformance 与 Ed25519 签名，通过 PR 提交至 fdbase/fdbase（plugins/ 目录）。",
         steps: [
           {
             title: "引入 fdbase-plugin-sdk 并打包确定性归档",
@@ -279,12 +279,12 @@ fdbase pkg build --manifest ./fdbase-extension.json --out ./dist/my-ext-0.1.0.fd
           },
           {
             title: "运行合规测试、Ed25519 签名并提 PR",
-            body: "通过 Rust fdbase-conformance 门禁与本地 Ed25519 签名后，将条目与校验和提交至 github.com/fdbase/fdbase-plugins。",
+            body: "通过 Rust fdbase-conformance 门禁与本地 Ed25519 签名后，将条目与校验和提交至 github.com/fdbase/fdbase（plugins/ 目录）。",
             codeBlock: {
               title: "shell · Conformance & Ed25519 Sign",
               code: `fdbase-conformance verify ./dist/my-ext-0.1.0.fdbpkg --strict-egress
 fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
-# Open a Pull Request to https://github.com/fdbase/fdbase-plugins`,
+# Open a Pull Request to https://github.com/fdbase/fdbase (plugins/registry/)`,
             },
           },
         ],
@@ -500,7 +500,7 @@ openssl s_client -servername fdbase.your-company.com \\
         navTitle: "Build & Sign .fdbpkg",
         title: "Build, verify, and sign your own .fdbpkg (Rust Wire v2)",
         summary:
-          "Build pure-Rust sidecar plugins with fdbase-plugin-sdk or declarative templates, validate via Rust fdbase-conformance, sign with Ed25519, and submit a PR to fdbase/fdbase-plugins.",
+          "Build pure-Rust sidecar plugins with fdbase-plugin-sdk or declarative templates, validate via Rust fdbase-conformance, sign with Ed25519, and submit a PR to fdbase/fdbase (plugins/).",
         steps: [
           {
             title: "Add fdbase-plugin-sdk and build a deterministic archive",
@@ -513,12 +513,12 @@ fdbase pkg build --manifest ./fdbase-extension.json --out ./dist/my-ext-0.1.0.fd
           },
           {
             title: "Run fdbase-conformance, sign, and open a registry PR",
-            body: "Verify conformance gates, sign with your Ed25519 key, and submit your entry PR to github.com/fdbase/fdbase-plugins.",
+            body: "Verify conformance gates, sign with your Ed25519 key, and submit your entry PR to github.com/fdbase/fdbase (plugins/).",
             codeBlock: {
               title: "shell · Conformance & Ed25519 Sign",
               code: `fdbase-conformance verify ./dist/my-ext-0.1.0.fdbpkg --strict-egress
 fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
-# Open a Pull Request to https://github.com/fdbase/fdbase-plugins`,
+# Open a Pull Request to https://github.com/fdbase/fdbase (plugins/registry/)`,
             },
           },
         ],

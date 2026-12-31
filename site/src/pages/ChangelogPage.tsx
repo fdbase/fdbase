@@ -130,7 +130,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
               `单二进制 Rust 安全微核落地，内置 ${CORE_PLUGIN_COUNT} 项 Obsidian 式核心插件（core.chat 至 core.devstudio），原生支持 POST SSE 流式对话与 ?since=<rev> 事件同步。`,
           },
           {
-            scope: "fdbase/fdbase-plugins",
+            scope: "fdbase/fdbase (plugins/)",
             detail:
               `发布 ${TOTAL_PACKAGES} 款 Ed25519 签名精选包：${PLUGIN_COUNT} 款纯 Rust Wire v2 边车（飞书/企微/邮件通道、飞书连接器、Office 解析、矩阵提取、Webhook 接入）+ ${TEMPLATE_COUNT} 套模板 + ${THEME_COUNT} 套 OKLCH 主题。`,
           },
@@ -150,32 +150,32 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         version: "v0.8.0",
         date: "2026-12-25",
         tag: "Milestone",
-        title: `七仓开源矩阵、${TOTAL_PACKAGES}/${TOTAL_PACKAGES} 签名生态与新一代官网`,
+        title: `六合一纯 Rust 单仓架构、${TOTAL_PACKAGES}/${TOTAL_PACKAGES} 签名生态与新一代官网`,
         summary:
-          `完成官网仓库独立拆分、${TOTAL_PACKAGES} 个官方签名包全量上线，并交付纯原生 Android M1 与瘦壳 Electron + Rust 桌面端。`,
+          `完成六合一纯 Rust Monorepo（github.com/fdbase/fdbase）统一收敛、${TOTAL_PACKAGES} 个官方签名包全量上线，并交付纯原生 Android / iOS 与瘦壳 Electron + Rust 桌面端。`,
         highlights: [
           {
-            scope: "fdbase/site",
+            scope: "site/",
             detail:
-              "官网独立分仓落地，接入 Cloudflare Edge SEO 注入与 R2 发布网关，完整保留 /releases/* 与 /registry/* 路由不变式。",
+              "新一代官网接入 Cloudflare Edge SEO 注入与 R2 发布网关，完整保留 /releases/* 与 /registry/* 路由不变式。",
           },
           {
-            scope: "fdbase/registry",
+            scope: "plugins/registry/",
             detail:
-              `${TOTAL_PACKAGES} 个签名条目全量上线（${PLUGIN_COUNT} 个插件 + ${TEMPLATE_COUNT} 套模板 + ${THEME_COUNT} 套官方主题），每包均附 SHA-256 与出网白名单。`,
+              `${TOTAL_PACKAGES} 个签名条目全量上线（${PLUGIN_COUNT} 个纯 Rust 插件 + ${TEMPLATE_COUNT} 套模板 + ${THEME_COUNT} 套官方主题），每包均附 SHA-256 与出网白名单。`,
           },
           {
-            scope: "fdbase/plugins & templates",
+            scope: "plugins/",
             detail:
-              "同步发布 v0.8.0 确定性 .fdbpkg 归档与 OCI 镜像摘要，覆盖飞书文档、Notion、Confluence、钉钉、Slack、Teams 等 10 个连接器与通道。",
+              "发布纯 Apache-2.0 官方插件生态与确定性 .fdbpkg 归档，基于 Wire v2 JSON-RPC 2.0 协议与低权限沙箱运行。",
           },
           {
-            scope: "fdbase/mobile",
+            scope: "apps/ios & apps/android",
             detail:
-              "交付纯原生 Android M1（Kotlin 2 + Jetpack Compose，API 36，14 模块 DAG 架构）与 iOS Swift 6 原生底座。",
+              "交付纯原生 Android（Kotlin 2 + Jetpack Compose，API 36）与 iOS（Swift 6 + SwiftUI）客户端，原生渲染 14+9 L1 Tone IR。",
           },
           {
-            scope: "fdbase/desktop",
+            scope: "apps/desktop",
             detail:
               "极简 Electron 壳（< 3,000 LOC）配合 Rust edge/ 边端引擎（9.10 MiB），实现跨平台轻量部署。",
           },
@@ -323,7 +323,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
               `Shipped the single-binary Rust security microkernel with ${CORE_PLUGIN_COUNT} Obsidian-style Core Plugins (core.chat through core.devstudio), native POST SSE streaming, and ?since=<rev> event streams.`,
           },
           {
-            scope: "fdbase/fdbase-plugins",
+            scope: "fdbase/fdbase (plugins/)",
             detail:
               `Published ${TOTAL_PACKAGES} curated Ed25519-signed entries (${PLUGIN_COUNT} pure-Rust Wire v2 sidecars, ${TEMPLATE_COUNT} zero-code templates, ${THEME_COUNT} OKLCH themes).`,
           },
@@ -343,32 +343,32 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         version: "v0.8.0",
         date: "2026-12-25",
         tag: "Milestone",
-        title: `7-Repository Open-Source Matrix, ${TOTAL_PACKAGES}/${TOTAL_PACKAGES} Signed Ecosystem & 100x Website`,
+        title: `Unified 6-in-1 Pure-Rust Monorepo, ${TOTAL_PACKAGES}/${TOTAL_PACKAGES} Signed Ecosystem & Website`,
         summary:
-          `Completed the standalone site split, shipped all ${TOTAL_PACKAGES} signed registry packages, and delivered pure-native Android M1 alongside the thin Electron + Rust desktop shell.`,
+          `Converged all core, clients, plugins, and site into the unified 6-in-1 pure-Rust monorepo (github.com/fdbase/fdbase), shipped all ${TOTAL_PACKAGES} signed registry packages, and delivered native iOS/Android plus the thin Electron + Rust desktop client.`,
         highlights: [
           {
-            scope: "fdbase/site",
+            scope: "site/",
             detail:
-              "Split out the standalone website repository with Cloudflare Edge SEO injection and the R2 release gateway, preserving /releases/* and /registry/* routing invariants.",
+              "Shipped the official website with Cloudflare Edge SEO injection and the R2 release gateway, preserving /releases/* and /registry/* routing invariants.",
           },
           {
-            scope: "fdbase/registry",
+            scope: "plugins/registry/",
             detail:
-              `${TOTAL_PACKAGES} signed entries live (${PLUGIN_COUNT} plugins + ${TEMPLATE_COUNT} templates + ${THEME_COUNT} themes), each with SHA-256 checksums and explicit egress allowlists.`,
+              `${TOTAL_PACKAGES} signed entries live (${PLUGIN_COUNT} pure-Rust plugins + ${TEMPLATE_COUNT} templates + ${THEME_COUNT} themes), each with SHA-256 checksums and explicit egress allowlists.`,
           },
           {
-            scope: "fdbase/plugins & templates",
+            scope: "plugins/",
             detail:
-              "Published v0.8.0 deterministic .fdbpkg bundles and OCI digests across 10 connectors and channels including Feishu Docs, Notion, Confluence, DingTalk, Slack, and Teams.",
+              "Published pure Apache-2.0 official sidecar plugins and deterministic .fdbpkg bundles over Wire v2 JSON-RPC 2.0.",
           },
           {
-            scope: "fdbase/mobile",
+            scope: "apps/ios & apps/android",
             detail:
-              "Shipped pure-native Android M1 (Kotlin 2 / Jetpack Compose, API 36, 14-module DAG) plus the iOS Swift 6 native foundation.",
+              "Shipped pure-native Android (Kotlin 2 / Jetpack Compose, API 36) and iOS (Swift 6 / SwiftUI) clients with native 14+9 L1 Tone IR.",
           },
           {
-            scope: "fdbase/desktop",
+            scope: "apps/desktop",
             detail:
               "Thin Electron shell (< 3,000 LOC) paired with the 9.10 MiB Rust edge/ runtime for fast cross-platform delivery.",
           },

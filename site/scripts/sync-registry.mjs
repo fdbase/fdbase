@@ -65,7 +65,7 @@ const llmsTxtPath = path.resolve(siteRoot, "public", "llms.txt");
 const llmsFullTxtPath = path.resolve(siteRoot, "public", "llms-full.txt");
 const sitemapPath = path.resolve(siteRoot, "public", "sitemap.xml");
 
-const REPOSITORY_URL = "https://github.com/fdbase/fdbase-plugins";
+const REPOSITORY_URL = "https://github.com/fdbase/fdbase";
 const MIN_HOST_VERSION = "1.0.0";
 
 const THEME_METADATA = {
@@ -1174,7 +1174,7 @@ function generateLlmsTxt(snapshot) {
 
   return `# FDBase
 
-> Open-source, modular AI-Native digital base for individuals and enterprises. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 15 Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and ${plugins.length} pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
+> The all-in-one, pluggable open-source AI base — compose capabilities freely. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 15 Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and ${plugins.length} pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
 
 FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Data Ontology, Kinetic HITL writeback actions, and Dynamic AI agent guardrails on standard PostgreSQL 17 without Neo4j, Spark, or Kafka. Extensions communicate over Wire v2 JSON-RPC 2.0 WebSocket (\`fdbase.ext/v2\`) and distribute through an Ed25519-signed registry (\`fdbase.registry.index/v1\`).
 
@@ -1202,10 +1202,10 @@ ${presetLines}
 ## Industry Solutions
 
 - [Solutions Overview](https://fdbase.com/solutions): Commercial vertical Fit-Out showrooms (signed proprietary \`.fdbpkg\` packages built on the open-source FDBase Rust core) and open-source starter blueprints.
-- [B2B Foreign Trade Mid/Back-Office & Anti-Leakage Commercial Fit-Out](https://fdbase.com/solutions/trade): Commercial \`.fdbpkg\` Fit-Out with 6 live product screens covering regional OSP isolation, physical factory-cost PSP masking, >10% discount HITL, 3-doc matrix auditing, passwordless buyer reconciliation, atomic handover, and CEO true-margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
-- [Zero-Trust Law Firm Legal Operations Commercial Fit-Out](https://fdbase.com/solutions/law-firm): On-premise commercial \`.fdbpkg\` Fit-Out with 6 live product screens covering mutual \`LIT\`/\`CORP\`/\`IP_INTL\` Chinese-wall isolation, conflict-of-interest HITL blocks, page-cited M&A DD matrix auditing, P0 statutory deadline calendars, passwordless client portals, and zero-miss lawyer departure handovers (1-on-1 demo & licensing: \`business@fdbase.com\`).
-- [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial \`.fdbpkg\` Fit-Out with 6 live product screens covering multi-site Gantt scheduling, \`WEST_RES\`/\`BINJIANG_RES\`/\`COMM\` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
-- [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial \`.fdbpkg\` Fit-Out (512 MB RAM baseline) with 6 live product screens covering multi-line production Gantt & kitting alerts, \`DIE_CAST\`/\`CNC_MACH\`/\`ASSEMBLY\` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
+- [B2B Foreign Trade Mid/Back-Office & Anti-Leakage Commercial Fit-Out](https://fdbase.com/solutions/trade): Commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering regional OSP isolation, physical factory-cost PSP masking, >10% discount HITL, 3-doc matrix auditing, passwordless buyer reconciliation, atomic handover, and CEO true-margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
+- [Zero-Trust Law Firm Legal Operations Commercial Fit-Out](https://fdbase.com/solutions/law-firm): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering mutual \`LIT\`/\`CORP\`/\`IP_INTL\` Chinese-wall isolation, conflict-of-interest HITL blocks, page-cited M&A DD matrix auditing, P0 statutory deadline calendars, passwordless client portals, and zero-miss lawyer departure handovers (1-on-1 demo & licensing: \`business@fdbase.com\`).
+- [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering multi-site Gantt scheduling, \`NORTH_RES\`/\`SOUTH_RES\`/\`COMM_ZONE\` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
+- [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial \`.fdbpkg\` Fit-Out (512 MB RAM baseline) with 6 interactive guardrail scenes (demo data) covering multi-line production Gantt & kitting alerts, \`DIE_CAST\`/\`CNC_MACH\`/\`ASSEMBLY\` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying Feishu, WeCom, Email, and signed webhook leads into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`channel-feishu\`, \`channel-wecom\`, \`channel-email\`, \`ext-webhook-ingest\`).
 - [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter mirroring Feishu workspace ACLs and parsing DOCX/XLSX/PPTX/PDF with public \`#channel\` minimal-intersection RAG isolation (\`kb-wiki-ops\`, \`ext-conn-feishu\`, \`ext-office-refinery\`, \`tone-slate-pro\`).
 
@@ -1216,14 +1216,9 @@ ${presetLines}
 - [FDBase vs Dify / n8n / Coze](https://fdbase.com/compare/workflow): Prompt and workflow orchestrators vs OS-grade enterprise data ontology, Dual-UID security microkernel, native clients, and upgradeable \`.fdbpkg\` Fit-Outs.
 - [FDBase with Feishu / DingTalk / Slack](https://fdbase.com/compare/im): How FDBase complements workplace IM as thin chat front-ends and knowledge sources while keeping ontology, approvals, and audit trails sovereign in your PostgreSQL 17.
 
-## Open-Source Repository Matrix
+## Unified 6-in-1 Pure-Rust Monorepo
 
-- [fdbase/fdbase](https://github.com/fdbase/fdbase): Pure-Rust microkernel (\`fdbased\`, Axum + SQLx + Tokio + Wasmtime), 15 Obsidian-style Core Plugins, L1/L2 open protocols, Web Studio, \`fdbase-cli\`, and \`fdbase-conformance\`.
-- [fdbase/desktop](https://github.com/fdbase/desktop): Cross-platform Electron thin shell (\`< 3,000 LOC\`) + native Rust \`edge/\` daemon (\`~9.1 MiB\`, zero embedded PG17/Docker).
-- [fdbase/ios](https://github.com/fdbase/ios): Pure-native iOS (Swift 6 + SwiftUI) client implementing native 14+9 L1 Tone IR.
-- [fdbase/android](https://github.com/fdbase/android): Pure-native Android (Kotlin 2 + Jetpack Compose) client implementing native 14+9 L1 Tone IR.
-- [fdbase/fdbase-plugins](https://github.com/fdbase/fdbase-plugins): Pure-Rust Apache-2.0 official ecosystem — \`fdbase-plugin-sdk\` (Wire v2 JSON-RPC 2.0), ${plugins.length} curated pure-Rust sidecar plugins, ${templates.length} zero-code declarative templates, ${themes.length} OKLCH Tone UI themes, and Ed25519-signed \`registry/index.json\`.
-- [fdbase/site](https://github.com/fdbase/site): Official website (\`https://fdbase.com\`, All Rights Reserved — FDBase) and Cloudflare R2 edge gateway.
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + 15 Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/desktop/\` (Electron thin shell + Rust \`edge/\` daemon), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
 
@@ -1345,7 +1340,7 @@ function generateLlmsFullTxt(snapshot) {
 - **Registry Snapshot Synced At**: \`${snapshot.generatedAt}\`
 - **Dual Onboarding Modes**: **Personal (\`opc\`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (\`enterprise\`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
 - **Data Sovereignty Guarantee**: All ${CORE_PLUGINS.length} Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs \`DROP TABLE\` or \`DROP SCHEMA\`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (\`fdbase/fdbase\`, \`desktop\`, \`ios\`, \`android\`): Apache-2.0 / FDBase Open Source License; SDKs & Ecosystem (\`fdbase-plugin-sdk\`, \`fdbase/fdbase-plugins\` incl. 7 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed \`registry/\`): Apache-2.0.
+- **Licensing**: Core & Clients (\`server/\`, \`apps/web/\`, \`apps/desktop/\`, \`apps/ios/\`, \`apps/android/\`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (\`plugins/\`, \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, and signed \`registry/\`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
@@ -1363,16 +1358,17 @@ ${CORE_PLUGINS.map(formatCorePluginLine).join("\n")}
 
 ${presets.map(formatPresetBlock).join("\n\n")}
 
-## 5. Open-Source Repository Matrix
+## 5. Unified 6-in-1 Pure-Rust Monorepo (\`https://github.com/fdbase/fdbase\`)
 
-| Repository | URL | Role |
+| Directory | License | Role |
 | :--- | :--- | :--- |
-| \`fdbase/fdbase\` | https://github.com/fdbase/fdbase | Pure-Rust microkernel (\`fdbased\`), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, L1/L2 open protocols, Web Studio, \`fdbase-cli\`, \`fdbase-conformance\` |
-| \`fdbase/desktop\` | https://github.com/fdbase/desktop | Cross-platform Electron thin shell (\`< 3,000 LOC\`) + native Rust \`edge/\` daemon (\`~9.1 MiB\`, zero embedded PG17/Docker) |
-| \`fdbase/ios\` | https://github.com/fdbase/ios | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
-| \`fdbase/android\` | https://github.com/fdbase/android | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore, SPKI pinning) client with native 14+9 L1 Tone IR |
-| \`fdbase/fdbase-plugins\` | https://github.com/fdbase/fdbase-plugins | Pure-Rust Apache-2.0 official ecosystem (\`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} declarative templates, ${themes.length} OKLCH themes, Ed25519-signed \`registry/index.json\`) |
-| \`fdbase/site\` | https://github.com/fdbase/site | Official website (\`https://fdbase.com\`, All Rights Reserved) & Cloudflare R2 edge gateway (\`/releases/*\`, \`/registry/*\`) |
+| \`server/\` | FDBase Open Source License | Pure-Rust microkernel (\`fdbased\`), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, L1/L2 open protocols, \`fdbase-cli\`, \`fdbase-conformance\` |
+| \`apps/web/\` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
+| \`apps/desktop/\` | FDBase Open Source License | Cross-platform Electron thin shell (\`< 3,000 LOC\`) + native Rust \`edge/\` daemon (\`~9.1 MiB\`) |
+| \`apps/ios/\` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
+| \`apps/android/\` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
+| \`plugins/\` | Pure Apache License 2.0 | \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} declarative templates, ${themes.length} OKLCH themes, Ed25519-signed \`registry/index.json\` |
+| \`site/\` | All Rights Reserved | Official website (\`https://fdbase.com\`) & Cloudflare R2 edge gateway (\`/releases/*\`, \`/registry/*\`) |
 
 ## 6. Official Signed Registry Catalog (${snapshot.entries.length} Curated Entries)
 

@@ -240,8 +240,8 @@ const COMPARISONS: readonly ComparisonDefinition[] = [
           en: "Fastest in SaaS (Coze / Dify Cloud); self-hosting often requires multi-container Python/Node, Redis, and vector DB stacks.",
         },
         fdbase: {
-          zh: "单 Go 二进制 + PostgreSQL 17，极简拓扑；同时提供 macOS/Windows 桌面端（含双轨会议采集）与移动端审批。",
-          en: "Single Go binary + PostgreSQL 17; ships with native macOS/Windows desktop (dual-track meeting capture) and mobile approval clients.",
+          zh: "单 Rust 二进制 + PostgreSQL 17，极简拓扑；同时提供 macOS/Windows 桌面端（含双轨会议采集）与移动端审批。",
+          en: "Single Rust binary + PostgreSQL 17; ships with native macOS/Windows desktop (dual-track meeting capture) and mobile approval clients.",
         },
       },
       {
@@ -476,7 +476,7 @@ const OVERVIEW_MATRIX = [
   {
     tool: { zh: "FDBase（开源底座）", en: "FDBase (Open Core)" },
     role: { zh: "企业数据本体 + AI 审批工作台", en: "Enterprise ontology + AI workspace" },
-    footprint: { zh: "单 Go 二进制 + PG17 (512 MB)", en: "Single Go binary + PG17 (512 MB)" },
+    footprint: { zh: "单 Rust 二进制 + PG17 (512 MB)", en: "Single Rust binary + PG17 (512 MB)" },
     sovereignty: { zh: "100% 自有标准 PG17 · 开源自部署", en: "100% standard PG17 · Open Source" },
     bestFor: { zh: "中大/成长企业与 FDE 精装交付", en: "Mid-market teams & FDE delivery" },
     slug: null,

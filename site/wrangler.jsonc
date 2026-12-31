@@ -20,7 +20,6 @@
     "run_worker_first": [
       "/*",
       "!/assets/*",
-      "!/screenshots/*",
       "!/icons/*",
       "!/favicon.svg",
       "!/fdbase-icon-512.png",

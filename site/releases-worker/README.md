@@ -5,8 +5,8 @@ Independent Cloudflare Worker backed by Cloudflare R2 (`fdbase-releases`) that s
 - `/releases/manifest.json` & `/releases/manifest.json.sig` (5 min TTL + `stale-while-revalidate`, `ETag`/`304`)
 - `/releases/atom.xml` & `/releases/security-atom.xml`
 - `/releases/v<ver>/*` immutable tarballs, `.fdbpkg` offline bundles, and `SHA256SUMS(.sig)` (1 year `immutable`)
-- `/releases/desktop/<channel>/*` Electron `latest*.yml` feeds & `.blockmap` HTTP Range (`206 Partial Content`) differential assets published by [`github.com/fdbase/desktop`](https://github.com/fdbase/desktop)
-- `/registry/index.json`, `/registry/index.json.sig`, & `/registry/public.key` (5 min TTL + `stale-while-revalidate`, `ETag`/`304`, CORS + exposed `ETag`, R2 keys `registry/index.json`, `.sig`, `public.key`) published by [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins) (`registry/`)
+- `/releases/desktop/<channel>/*` Electron `latest*.yml` feeds & `.blockmap` HTTP Range (`206 Partial Content`) differential assets published by [`github.com/fdbase/fdbase`](https://github.com/fdbase/fdbase) (`apps/desktop/`)
+- `/registry/index.json`, `/registry/index.json.sig`, & `/registry/public.key` (5 min TTL + `stale-while-revalidate`, `ETag`/`304`, CORS + exposed `ETag`, R2 keys `registry/index.json`, `.sig`, `public.key`) published by [`github.com/fdbase/fdbase`](https://github.com/fdbase/fdbase) (`plugins/registry/`)
 - `/registry/snapshots/<sha256>/index.json`, `.sig`, `envelope.json`, & `envelope.json.sig` (content-addressed immutable registry snapshots, 1 year `public, max-age=31536000, immutable`)
 
 ## Why Separate from the Marketing SPA?

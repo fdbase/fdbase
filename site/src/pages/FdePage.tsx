@@ -129,13 +129,13 @@ const FDE_COPY: Record<Locale, FdeCopy> = {
           step: "02",
           title: "声明式建模行业本体与审批",
           detail:
-            "用标准化 schema 描述业务对象、关联关系、自动化动作与 HITL 审批流，无需分叉 Go 内核源码。",
+            "用标准化 schema 描述业务对象、关联关系、自动化动作与 HITL 审批流，无需分叉 Rust 内核源码。",
         },
         {
           step: "03",
           title: "通过 Gold 签名与合规认证",
           detail:
-            "运行 fdbase-conformance 校验归档确定性与出网白名单，完成 Ed25519 签名并可发布至 fdbase/plugins（registry/ 目录）。",
+            "运行 fdbase-conformance 校验归档确定性与出网白名单，完成 Ed25519 签名并可发布至 fdbase/fdbase（plugins/registry/ 目录）。",
         },
         {
           step: "04",
@@ -239,7 +239,7 @@ const FDE_COPY: Record<Locale, FdeCopy> = {
           step: "03",
           title: "Certify Gold .fdbpkg",
           detail:
-            "Pass fdbase-conformance determinism and egress checks, sign with Ed25519, and publish to fdbase/plugins (registry/).",
+            "Pass fdbase-conformance determinism and egress checks, sign with Ed25519, and publish to fdbase/fdbase (plugins/registry/).",
         },
         {
           step: "04",

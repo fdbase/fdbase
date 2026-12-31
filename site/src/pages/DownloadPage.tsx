@@ -27,8 +27,8 @@ type PersonalMethod = "cli" | "compose";
 const CONTAINER = "mx-auto w-full max-w-[1040px] px-5 sm:px-8";
 const DEFAULT_VERSION = BUILD_SOFTWARE_VERSION;
 const MIN_VALID_VERSION = "0.8.0";
-const DESKTOP_RELEASES_URL = "https://github.com/fdbase/desktop/releases";
-const DESKTOP_LATEST_URL = "https://github.com/fdbase/desktop/releases/latest";
+const DESKTOP_RELEASES_URL = "https://github.com/fdbase/fdbase/releases";
+const DESKTOP_LATEST_URL = "https://github.com/fdbase/fdbase/releases/latest";
 const MANIFEST_URL = "https://fdbase.com/releases/manifest.json";
 
 interface ReleaseManifestShape {
