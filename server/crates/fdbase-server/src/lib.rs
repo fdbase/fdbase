@@ -290,6 +290,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/tables/{id}/export.csv",
             get(routes::tables::export_csv),
         )
+        .route(
+            "/api/v1/tables/{id}/export/obsidian",
+            get(routes::tables_projection::export_obsidian_markdown),
+        )
+        .route(
+            "/api/v1/tables/{id}/records/{record_id}/markdown",
+            get(routes::tables_projection::export_record_markdown),
+        )
         // Team Calendar & RFC 5545 ICS
         .route(
             "/api/v1/calendar/calendars",

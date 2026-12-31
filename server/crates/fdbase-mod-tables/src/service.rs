@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
-    TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
+    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
 use fdbase_proto::{AppError, FieldId, Principal, RecordId, Role, SpaceId, TableId};
 use serde_json::Value;
@@ -16,8 +17,9 @@ pub use crate::domain::{MAX_BULK_IMPORT_ROWS, escape_csv_cell, render_csv, valid
 use crate::domain::{
     csv_export_filename, disambiguate_slug, merge_and_validate_record, normalize_description,
     normalize_icon, normalize_table_name, prepare_new_field, prepare_seed_fields,
-    prepare_updated_field, slugify, validate_bulk_records, validate_record_query,
+    prepare_updated_field, slugify, validate_bulk_records, validate_record_query, validate_views,
 };
+use crate::projection::render_record_obsidian_markdown;
 use crate::repo::TablesRepo;
 
 /// PostgreSQL 17 Structured Tables service enforcing strict `(org_id, space_id)` isolation
@@ -94,6 +96,9 @@ impl TablesService {
 
         let description = normalize_description(req.description);
         let icon = normalize_icon(req.icon.as_deref());
+        let views = validate_views(req.views.unwrap_or_default())?;
+        let views_json = serde_json::to_value(&views)
+            .map_err(|err| AppError::Internal(format!("failed serializing table views: {err}")))?;
         let prepared_fields = prepare_seed_fields(req.fields)?;
         let slug = self.generate_unique_table_slug(req.space_id, &name).await?;
 
@@ -106,12 +111,13 @@ impl TablesService {
                 &name,
                 &description,
                 &icon,
+                &views_json,
                 &prepared_fields,
             )
             .await
     }
 
-    /// Updates a table's name, description, or icon.
+    /// Updates a table's name, description, icon, or multi-view configuration.
     pub async fn update_table(
         &self,
         principal: &Principal,
@@ -132,6 +138,12 @@ impl TablesService {
             Some(raw) => normalize_icon(Some(&raw)),
             None => existing.icon,
         };
+        let new_views = match req.views {
+            Some(views) => validate_views(views)?,
+            None => existing.views,
+        };
+        let views_json = serde_json::to_value(&new_views)
+            .map_err(|err| AppError::Internal(format!("failed serializing table views: {err}")))?;
 
         self.repo
             .update_table(
@@ -140,6 +152,7 @@ impl TablesService {
                 &new_name,
                 &new_description,
                 &new_icon,
+                &views_json,
                 existing.record_count,
                 existing.field_count,
             )
@@ -270,6 +283,7 @@ impl TablesService {
         let detail = self.get_table(principal, table_id).await?;
         let validated_map = validate_record_data(&detail.fields, &req.data, true)?;
         let validated_json = Value::Object(validated_map);
+        let body_markdown = req.body_markdown.unwrap_or_default();
 
         let created = self
             .repo
@@ -279,6 +293,7 @@ impl TablesService {
                 detail.table.id,
                 principal.user_id,
                 &validated_json,
+                &body_markdown,
             )
             .await?;
 
@@ -305,6 +320,7 @@ impl TablesService {
             .get_record(principal.org_id, table_id, record_id)
             .await?;
         let merged_json = merge_and_validate_record(&detail.fields, existing.data, patch_map)?;
+        let body_markdown = req.body_markdown.unwrap_or(existing.body_markdown);
 
         let updated = self
             .repo
@@ -314,6 +330,7 @@ impl TablesService {
                 record_id,
                 principal.user_id,
                 &merged_json,
+                &body_markdown,
             )
             .await?;
 
@@ -390,6 +407,48 @@ impl TablesService {
         let csv = render_csv(&detail.fields, &records);
         let filename = csv_export_filename(&detail.table.slug);
         Ok((filename, csv))
+    }
+
+    /// Exports all records in a table as lossless Obsidian Markdown + YAML Frontmatter files.
+    pub async fn export_obsidian_markdown(
+        &self,
+        principal: &Principal,
+        table_id: TableId,
+    ) -> Result<TableObsidianExportResponse, AppError> {
+        let detail = self.get_table(principal, table_id).await?;
+        let records = self
+            .repo
+            .list_all_records_for_export(principal.org_id, table_id)
+            .await?;
+        let files = records
+            .iter()
+            .map(|record| render_record_obsidian_markdown(&detail.table, &detail.fields, record))
+            .collect();
+        Ok(TableObsidianExportResponse {
+            table_id: detail.table.id,
+            table_slug: detail.table.slug,
+            table_name: detail.table.name,
+            files,
+        })
+    }
+
+    /// Projects a single table record as an Obsidian-compatible Markdown + YAML Frontmatter document.
+    pub async fn export_record_markdown(
+        &self,
+        principal: &Principal,
+        table_id: TableId,
+        record_id: RecordId,
+    ) -> Result<RecordMarkdownProjection, AppError> {
+        let detail = self.get_table(principal, table_id).await?;
+        let record = self
+            .repo
+            .get_record(principal.org_id, table_id, record_id)
+            .await?;
+        Ok(render_record_obsidian_markdown(
+            &detail.table,
+            &detail.fields,
+            &record,
+        ))
     }
 
     // ========================================================================

@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::tables::{
     QueryRecordsResponse, TableDetail, TableFieldView, TableRecordView, TableSummary,
+    TableViewConfig,
 };
 use fdbase_proto::{AppError, FieldId, OrgId, RecordId, SpaceId, TableId, UserId};
 use serde_json::Value;
@@ -14,17 +15,15 @@ use uuid::Uuid;
 
 use crate::domain::{NewFieldParams, SortSpec, UpdateFieldParams, ValidatedRecordQuery};
 
-const TABLE_COLS: &str =
-    "id, org_id, space_id, slug, name, description, icon, created_by, created_at, updated_at";
+const TABLE_COLS: &str = "id, org_id, space_id, slug, name, description, icon, views_json, created_by, created_at, updated_at";
 const TABLE_SUMMARY_SELECT: &str = "\
-SELECT t.id, t.org_id, t.space_id, t.slug, t.name, t.description, t.icon, \
+SELECT t.id, t.org_id, t.space_id, t.slug, t.name, t.description, t.icon, t.views_json, \
        t.created_by, t.created_at, t.updated_at, \
        (SELECT COUNT(*)::BIGINT FROM table_records r WHERE r.table_id = t.id) AS record_count, \
        (SELECT COUNT(*)::BIGINT FROM table_fields f WHERE f.table_id = t.id) AS field_count \
 FROM data_tables t";
 const FIELD_COLS: &str = "id, table_id, org_id, space_id, key, name, field_type, required, options_json, position, width_px, created_at";
-const RECORD_COLS: &str =
-    "id, table_id, space_id, data_json, created_by, updated_by, created_at, updated_at";
+const RECORD_COLS: &str = "id, table_id, space_id, data_json, body_markdown, created_by, updated_by, created_at, updated_at";
 
 /// PostgreSQL 17 data access layer for Structured Multi-Dimensional Tables.
 #[derive(Debug, Clone)]
@@ -89,6 +88,7 @@ impl TablesRepo {
             .ok_or_else(|| AppError::NotFound(format!("table '{table_id}' not found")))
     }
 
+    // reason: table creation requires explicit column parameters for atomic SQL insert
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_table_with_fields(
         &self,
@@ -99,6 +99,7 @@ impl TablesRepo {
         name: &str,
         description: &str,
         icon: &str,
+        views_json: &Value,
         fields: &[NewFieldParams],
     ) -> Result<TableDetail, AppError> {
         let mut tx = self
@@ -109,8 +110,8 @@ impl TablesRepo {
             .map_err(internal_err("failed starting create_table transaction"))?;
 
         let insert_table_sql = format!(
-            "INSERT INTO data_tables (org_id, space_id, slug, name, description, icon, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {TABLE_COLS}"
+            "INSERT INTO data_tables (org_id, space_id, slug, name, description, icon, views_json, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {TABLE_COLS}"
         );
         let table_row = sqlx::query(&insert_table_sql)
             .bind(org_id.as_uuid())
@@ -119,6 +120,7 @@ impl TablesRepo {
             .bind(name)
             .bind(description)
             .bind(icon)
+            .bind(views_json)
             .bind(user_id.as_uuid())
             .fetch_one(&mut *tx)
             .await
@@ -143,6 +145,7 @@ impl TablesRepo {
         })
     }
 
+    // reason: table update requires explicit column parameters for SQL update
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn update_table(
         &self,
@@ -151,17 +154,19 @@ impl TablesRepo {
         name: &str,
         description: &str,
         icon: &str,
+        views_json: &Value,
         record_count: i64,
         field_count: i64,
     ) -> Result<TableSummary, AppError> {
         let sql = format!(
-            "UPDATE data_tables SET name = $1, description = $2, icon = $3, updated_at = now() \
-             WHERE id = $4 AND org_id = $5 RETURNING {TABLE_COLS}"
+            "UPDATE data_tables SET name = $1, description = $2, icon = $3, views_json = $4, updated_at = now() \
+             WHERE id = $5 AND org_id = $6 RETURNING {TABLE_COLS}"
         );
         let row = sqlx::query(&sql)
             .bind(name)
             .bind(description)
             .bind(icon)
+            .bind(views_json)
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
             .fetch_optional(self.db.pool())
@@ -402,16 +407,18 @@ impl TablesRepo {
         table_id: TableId,
         user_id: UserId,
         data_json: &Value,
+        body_markdown: &str,
     ) -> Result<TableRecordView, AppError> {
         let sql = format!(
-            "INSERT INTO table_records (table_id, org_id, space_id, data_json, created_by, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $5) RETURNING {RECORD_COLS}"
+            "INSERT INTO table_records (table_id, org_id, space_id, data_json, body_markdown, created_by, updated_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING {RECORD_COLS}"
         );
         let row = sqlx::query(&sql)
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
             .bind(data_json)
+            .bind(body_markdown)
             .bind(user_id.as_uuid())
             .fetch_one(self.db.pool())
             .await
@@ -454,13 +461,15 @@ impl TablesRepo {
         record_id: RecordId,
         user_id: UserId,
         data_json: &Value,
+        body_markdown: &str,
     ) -> Result<TableRecordView, AppError> {
         let sql = format!(
-            "UPDATE table_records SET data_json = $1, updated_by = $2, updated_at = now() \
-             WHERE id = $3 AND table_id = $4 AND org_id = $5 RETURNING {RECORD_COLS}"
+            "UPDATE table_records SET data_json = $1, body_markdown = $2, updated_by = $3, updated_at = now() \
+             WHERE id = $4 AND table_id = $5 AND org_id = $6 RETURNING {RECORD_COLS}"
         );
         let row = sqlx::query(&sql)
             .bind(data_json)
+            .bind(body_markdown)
             .bind(user_id.as_uuid())
             .bind(record_id.as_uuid())
             .bind(table_id.as_uuid())
@@ -602,9 +611,11 @@ where
 
 fn push_record_filters(qb: &mut QueryBuilder<'_, Postgres>, query: &ValidatedRecordQuery) {
     if let Some(ref q) = query.search_q {
-        qb.push(" AND data_json::text ILIKE '%' || ");
+        qb.push(" AND (data_json::text ILIKE '%' || ");
         qb.push_bind(q.clone());
-        qb.push(" || '%'");
+        qb.push(" || '%' OR body_markdown ILIKE '%' || ");
+        qb.push_bind(q.clone());
+        qb.push(" || '%')");
     }
     if let Some((ref f_key, ref f_val)) = query.filter_pair {
         qb.push(" AND (data_json ->> ");
@@ -679,6 +690,9 @@ fn row_to_table_summary_with_counts(
     record_count: i64,
     field_count: i64,
 ) -> Result<TableSummary, AppError> {
+    let views_raw: Value = get_col(row, "views_json", "data_tables")?;
+    let views: Vec<TableViewConfig> = serde_json::from_value(views_raw)
+        .map_err(|err| AppError::Internal(format!("invalid data_tables.views_json: {err}")))?;
     Ok(TableSummary {
         id: TableId::from_uuid(get_col(row, "id", "data_tables")?),
         org_id: OrgId::from_uuid(get_col(row, "org_id", "data_tables")?),
@@ -687,6 +701,7 @@ fn row_to_table_summary_with_counts(
         name: get_col(row, "name", "data_tables")?,
         description: get_col(row, "description", "data_tables")?,
         icon: get_col(row, "icon", "data_tables")?,
+        views,
         record_count,
         field_count,
         created_by: get_col::<Option<Uuid>>(row, "created_by", "data_tables")?
@@ -720,6 +735,7 @@ fn row_to_record_view(row: &PgRow) -> Result<TableRecordView, AppError> {
         table_id: TableId::from_uuid(get_col(row, "table_id", "table_records")?),
         space_id: SpaceId::from_uuid(get_col(row, "space_id", "table_records")?),
         data: get_col(row, "data_json", "table_records")?,
+        body_markdown: get_col(row, "body_markdown", "table_records")?,
         created_by: get_col::<Option<Uuid>>(row, "created_by", "table_records")?
             .map(UserId::from_uuid),
         updated_by: get_col::<Option<Uuid>>(row, "updated_by", "table_records")?

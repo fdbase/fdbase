@@ -338,6 +338,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
                 position: Some(0),
                 width_px: None,
             }]),
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -350,6 +351,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
         Some(&tenant.token),
         Some(&CreateRecordRequest {
             data: json!({ "note": "LOSSLESS_TABLE_TOKEN row payload" }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )
@@ -504,6 +506,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
             description: None,
             icon: None,
             fields: None,
+            views: None,
         }),
     )
     .await?;
@@ -536,6 +539,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
         Some(&tenant.token),
         Some(&CreateRecordRequest {
             data: json!({ "note": "blocked" }),
+            body_markdown: None,
         }),
     )
     .await?;
@@ -1096,6 +1100,7 @@ async fn tool_scope_ceiling_blocks_escalation_and_disabled_plugin_execution()
                 position: Some(0),
                 width_px: None,
             }]),
+            views: None,
         }),
         StatusCode::CREATED,
     )

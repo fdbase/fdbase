@@ -761,6 +761,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
             description: Some("Critical production assets".to_string()),
             icon: Some("database".to_string()),
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -814,6 +815,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "status": "Active",
                 "rpo_minutes": 5
             }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )
@@ -830,6 +832,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "status": "Standby",
                 "rpo_minutes": 15
             }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )
@@ -1305,6 +1308,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "status": "Active",
                 "rpo_minutes": 1
             }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )

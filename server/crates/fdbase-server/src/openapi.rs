@@ -109,8 +109,9 @@ use fdbase_proto::dto::spaces::{
 };
 use fdbase_proto::dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
-    TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
+    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
+    TableViewConfig, TableViewKind, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
 use fdbase_proto::dto::updater::{TriggerUpdateRequest, UpdateCheckResponse, UpdateJobSummary};
 use fdbase_proto::dto::workflows::{
@@ -150,7 +151,8 @@ use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
     approvals, audit, auth, calendar, channels, chat, collab, compat, connectors, devstudio,
     events, ext, fitout, gateway, gitkb, kb, mcp, meetings, oidc, ontology, plugins, projects,
-    refinery, settings, setup, shares, skills, spaces, system, tables, updater, wire, workflows,
+    refinery, settings, setup, shares, skills, spaces, system, tables, tables_projection, updater,
+    wire, workflows,
 };
 
 struct BearerSecurityAddon;
@@ -275,6 +277,8 @@ impl Modify for BearerSecurityAddon {
         tables::delete_record,
         tables::bulk_import_records,
         tables::export_csv,
+        tables_projection::export_obsidian_markdown,
+        tables_projection::export_record_markdown,
         calendar::list_calendars,
         calendar::create_calendar,
         calendar::update_calendar,
@@ -559,6 +563,8 @@ impl Modify for BearerSecurityAddon {
         DocumentCitation,
         UploadKbFileRequest,
         // Structured Tables
+        TableViewKind,
+        TableViewConfig,
         TableSummary,
         TableDetail,
         TableFieldView,
@@ -569,6 +575,8 @@ impl Modify for BearerSecurityAddon {
         TableRecordView,
         CreateRecordRequest,
         UpdateRecordRequest,
+        RecordMarkdownProjection,
+        TableObsidianExportResponse,
         QueryRecordsRequest,
         QueryRecordsResponse,
         BulkImportRecordsRequest,

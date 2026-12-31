@@ -30,6 +30,7 @@ pub mod skills;
 pub mod spaces;
 pub mod system;
 pub mod tables;
+pub mod tables_projection;
 pub mod updater;
 pub mod wire;
 pub mod workflows;

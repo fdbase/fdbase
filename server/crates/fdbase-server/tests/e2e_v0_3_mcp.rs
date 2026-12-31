@@ -798,6 +798,7 @@ async fn reverse_mcp_server_tools_hitl_scope_ceiling_and_revoked_token_401()
                 position: Some(0),
                 width_px: None,
             }]),
+            views: None,
         }),
         StatusCode::CREATED,
     )

@@ -500,6 +500,7 @@ async fn e2e_v0_2_write_tool_cannot_bypass_hitl_and_resumes_on_approve_or_reject
             description: Some("Write tool approval lock test".to_string()),
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )

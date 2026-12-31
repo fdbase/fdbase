@@ -613,6 +613,7 @@ async fn sse_stream_enforces_space_and_org_isolation_and_emits_tombstones()
             description: Some("Confidential records".to_string()),
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )

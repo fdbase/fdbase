@@ -1333,6 +1333,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
             description: Some("Read-only public table".to_string()),
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -1344,6 +1345,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         Some(&owner.token),
         Some(&CreateRecordRequest {
             data: json!({ "title": "Row 1 Public Value" }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )

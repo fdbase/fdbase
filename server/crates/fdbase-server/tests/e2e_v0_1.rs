@@ -199,6 +199,7 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
             description: None,
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -398,6 +399,7 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
             description: None,
             icon: None,
             fields: None,
+            views: None,
         }),
     )
     .await?;
@@ -415,6 +417,7 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
         Some(&viewer_token),
         Some(&CreateRecordRequest {
             data: json!({ "title": "illegal row" }),
+            body_markdown: None,
         }),
     )
     .await?;
@@ -589,6 +592,7 @@ async fn cross_space_isolation_blocks_chat_kb_tables_search_and_approvals()
             description: Some(SECRET_TOKEN.to_string()),
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -601,6 +605,7 @@ async fn cross_space_isolation_blocks_chat_kb_tables_search_and_approvals()
         Some(&token_b),
         Some(&CreateRecordRequest {
             data: json!({ "title": SECRET_TOKEN }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )
@@ -887,6 +892,7 @@ async fn cross_org_isolation_blocks_admin_from_other_org_resources()
             description: None,
             icon: None,
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )

@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use fdbase_proto::dto::tables::{
-    CreateFieldRequest, QueryRecordsRequest, TableFieldView, TableRecordView, UpdateFieldRequest,
+    CreateFieldRequest, QueryRecordsRequest, TableFieldView, TableRecordView, TableViewConfig,
+    UpdateFieldRequest,
 };
 use fdbase_proto::{AppError, FieldType};
 use serde_json::{Map, Value, json};
@@ -17,6 +18,7 @@ pub(crate) const MAX_QUERY_LIMIT: i64 = 500;
 pub(crate) const DEFAULT_WIDTH_PX: i32 = 180;
 const MIN_WIDTH_PX: i32 = 60;
 const MAX_WIDTH_PX: i32 = 1200;
+const MAX_VIEWS_PER_TABLE: usize = 50;
 
 /// Validated parameters for inserting a new field row into `table_fields`.
 #[derive(Debug, Clone)]
@@ -85,6 +87,61 @@ pub(crate) fn normalize_icon(raw: Option<&str>) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("table")
         .to_string()
+}
+
+/// Validates and normalizes persisted multi-view configurations on a structured table.
+pub(crate) fn validate_views(
+    views: Vec<TableViewConfig>,
+) -> Result<Vec<TableViewConfig>, AppError> {
+    if views.len() > MAX_VIEWS_PER_TABLE {
+        return Err(AppError::BadRequest(format!(
+            "table cannot define more than {MAX_VIEWS_PER_TABLE} views"
+        )));
+    }
+    let mut seen_ids = HashSet::with_capacity(views.len());
+    let mut normalized = Vec::with_capacity(views.len());
+    for view in views {
+        let id = view.id.trim().to_string();
+        if id.is_empty() || id.len() > 64 {
+            return Err(AppError::BadRequest(
+                "view id must be 1..=64 characters".into(),
+            ));
+        }
+        if !seen_ids.insert(id.clone()) {
+            return Err(AppError::BadRequest(format!("duplicate view id '{id}'")));
+        }
+        let name = view.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::BadRequest("view name must not be empty".into()));
+        }
+        let sort_dir = match clean_opt_str(view.sort_dir) {
+            None => None,
+            Some(dir) if dir.eq_ignore_ascii_case("asc") => Some("asc".to_string()),
+            Some(dir) if dir.eq_ignore_ascii_case("desc") => Some("desc".to_string()),
+            Some(other) => {
+                return Err(AppError::BadRequest(format!(
+                    "invalid view sort_dir '{other}' (expected 'asc' or 'desc')"
+                )));
+            }
+        };
+        normalized.push(TableViewConfig {
+            id,
+            name,
+            kind: view.kind,
+            group_by_field: clean_opt_str(view.group_by_field),
+            date_field: clean_opt_str(view.date_field),
+            cover_field: clean_opt_str(view.cover_field),
+            sort_field: clean_opt_str(view.sort_field),
+            sort_dir,
+            filter_field: clean_opt_str(view.filter_field),
+            filter_value: clean_opt_str(view.filter_value),
+        });
+    }
+    Ok(normalized)
+}
+
+fn clean_opt_str(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// Prepares validated initial field definitions for table creation, seeding a starter

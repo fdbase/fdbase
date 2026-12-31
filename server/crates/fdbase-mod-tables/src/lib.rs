@@ -4,15 +4,18 @@
 //! `fdbase-mod-kb`, `fdbase-mod-chat`, or `fdbase-core`.
 
 mod domain;
+pub mod projection;
 mod repo;
 pub mod service;
 
 pub use domain::{MAX_BULK_IMPORT_ROWS, escape_csv_cell, render_csv, validate_record_data};
 pub use fdbase_proto::dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
-    TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
+    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
+    TableViewConfig, TableViewKind, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
+pub use projection::{parse_record_obsidian_markdown, render_record_obsidian_markdown};
 pub use service::TablesService;
 
 use fdbase_proto::{FdbModule, ModuleMeta};
@@ -229,6 +232,7 @@ mod tests {
                 "title": "Fix \"quote\", comma\nnewline",
                 "tags": ["P0", "Backend"]
             }),
+            body_markdown: String::new(),
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -318,6 +322,7 @@ mod tests {
                     description: Some("Default seeded field test".to_string()),
                     icon: None,
                     fields: None,
+                    views: None,
                 },
             )
             .await?;
@@ -387,10 +392,12 @@ mod tests {
                         "status": "进行中",
                         "fld_priority_score": 10
                     }),
+                    body_markdown: Some("# Design notes\n\nRow-as-Page body.".to_string()),
                 },
             )
             .await?;
         assert_eq!(rec1.data["status"], "进行中");
+        assert_eq!(rec1.body_markdown, "# Design notes\n\nRow-as-Page body.");
 
         let patched = service
             .update_record(
@@ -399,6 +406,7 @@ mod tests {
                 rec1.id,
                 UpdateRecordRequest {
                     data: json!({ "status": "已完成" }),
+                    body_markdown: None,
                 },
             )
             .await?;

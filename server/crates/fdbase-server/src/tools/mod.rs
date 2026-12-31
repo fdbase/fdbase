@@ -450,7 +450,14 @@ impl ToolHandler for TableCreateRecordTool {
             }
 
             let record = tables
-                .create_record(principal, table_id, CreateRecordRequest { data })
+                .create_record(
+                    principal,
+                    table_id,
+                    CreateRecordRequest {
+                        data,
+                        body_markdown: None,
+                    },
+                )
                 .await?;
             let uri = FdbUri::new(
                 record.space_id,

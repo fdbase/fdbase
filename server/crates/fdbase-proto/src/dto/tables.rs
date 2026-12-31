@@ -6,6 +6,38 @@ use utoipa::ToSchema;
 
 use crate::{FieldId, FieldType, OrgId, RecordId, SpaceId, TableId, UserId};
 
+/// Visual presentation mode for a structured table view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TableViewKind {
+    Grid,
+    Kanban,
+    Calendar,
+    Gallery,
+}
+
+/// Persisted multi-view configuration on a structured table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableViewConfig {
+    pub id: String,
+    pub name: String,
+    pub kind: TableViewKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_by_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_value: Option<String>,
+}
+
 /// Summary view of a structured data table within a space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TableSummary {
@@ -16,6 +48,8 @@ pub struct TableSummary {
     pub name: String,
     pub description: String,
     pub icon: String,
+    #[serde(default)]
+    pub views: Vec<TableViewConfig>,
     pub record_count: i64,
     pub field_count: i64,
     pub created_by: Option<UserId>,
@@ -78,6 +112,8 @@ pub struct CreateTableRequest {
     pub description: Option<String>,
     pub icon: Option<String>,
     pub fields: Option<Vec<CreateFieldRequest>>,
+    #[serde(default)]
+    pub views: Option<Vec<TableViewConfig>>,
 }
 
 /// Request payload to update a structured table's metadata.
@@ -86,6 +122,8 @@ pub struct UpdateTableRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub views: Option<Vec<TableViewConfig>>,
 }
 
 /// Single persisted record (row) in a structured table.
@@ -95,6 +133,8 @@ pub struct TableRecordView {
     pub table_id: TableId,
     pub space_id: SpaceId,
     pub data: serde_json::Value,
+    #[serde(default)]
+    pub body_markdown: String,
     pub created_by: Option<UserId>,
     pub updated_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
@@ -105,12 +145,34 @@ pub struct TableRecordView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreateRecordRequest {
     pub data: serde_json::Value,
+    #[serde(default)]
+    pub body_markdown: Option<String>,
 }
 
 /// Request payload to patch-merge validated cell values onto an existing record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateRecordRequest {
     pub data: serde_json::Value,
+    #[serde(default)]
+    pub body_markdown: Option<String>,
+}
+
+/// Lossless Obsidian-compatible Markdown + YAML Frontmatter projection for a single table record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RecordMarkdownProjection {
+    pub record_id: RecordId,
+    pub filename: String,
+    pub source_uri: String,
+    pub markdown: String,
+}
+
+/// Lossless Obsidian Markdown + YAML Frontmatter export bundle for an entire table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableObsidianExportResponse {
+    pub table_id: TableId,
+    pub table_slug: String,
+    pub table_name: String,
+    pub files: Vec<RecordMarkdownProjection>,
 }
 
 /// Query parameters for searching, filtering, sorting, and paginating table records.

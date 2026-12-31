@@ -12456,6 +12456,63 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/export/obsidian": {
+      "get": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Exports all records in a structured table as Obsidian-compatible Markdown + YAML Frontmatter files.",
+        "operationId": "export_obsidian_markdown",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Obsidian Markdown export bundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableObsidianExportResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/tables/{id}/fields": {
       "post": {
         "tags": [
@@ -13102,6 +13159,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table or record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/markdown": {
+      "get": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Projects a single table record as an Obsidian-compatible Markdown + YAML Frontmatter document.",
+        "operationId": "export_record_markdown",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "description": "Record ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single record Markdown projection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordMarkdownProjection"
                 }
               }
             }
@@ -17004,6 +17127,12 @@
           "data"
         ],
         "properties": {
+          "body_markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "data": {}
         }
       },
@@ -17153,6 +17282,15 @@
           },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
+          },
+          "views": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TableViewConfig"
+            }
           }
         }
       },
@@ -20789,6 +20927,30 @@
         "format": "uuid",
         "description": "Strongly-typed structured table record identifier."
       },
+      "RecordMarkdownProjection": {
+        "type": "object",
+        "description": "Lossless Obsidian-compatible Markdown + YAML Frontmatter projection for a single table record.",
+        "required": [
+          "record_id",
+          "filename",
+          "source_uri",
+          "markdown"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "record_id": {
+            "$ref": "#/components/schemas/RecordId"
+          },
+          "source_uri": {
+            "type": "string"
+          }
+        }
+      },
       "RefineryChunkId": {
         "type": "string",
         "format": "uuid",
@@ -22255,6 +22417,33 @@
         "format": "uuid",
         "description": "Strongly-typed structured data table identifier."
       },
+      "TableObsidianExportResponse": {
+        "type": "object",
+        "description": "Lossless Obsidian Markdown + YAML Frontmatter export bundle for an entire table.",
+        "required": [
+          "table_id",
+          "table_slug",
+          "table_name",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordMarkdownProjection"
+            }
+          },
+          "table_id": {
+            "$ref": "#/components/schemas/TableId"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          }
+        }
+      },
       "TableRecordView": {
         "type": "object",
         "description": "Single persisted record (row) in a structured table.",
@@ -22267,6 +22456,9 @@
           "updated_at"
         ],
         "properties": {
+          "body_markdown": {
+            "type": "string"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -22370,8 +22562,86 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableViewConfig"
+            }
           }
         }
+      },
+      "TableViewConfig": {
+        "type": "object",
+        "description": "Persisted multi-view configuration on a structured table.",
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "cover_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filter_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filter_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_by_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TableViewKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TableViewKind": {
+        "type": "string",
+        "description": "Visual presentation mode for a structured table view.",
+        "enum": [
+          "grid",
+          "kanban",
+          "calendar",
+          "gallery"
+        ]
       },
       "TaskId": {
         "type": "string",
@@ -23525,6 +23795,12 @@
           "data"
         ],
         "properties": {
+          "body_markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "data": {}
         }
       },
@@ -23642,6 +23918,15 @@
               "string",
               "null"
             ]
+          },
+          "views": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TableViewConfig"
+            }
           }
         }
       },

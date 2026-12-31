@@ -532,6 +532,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
             description: Some("Q4 milestones".to_string()),
             icon: Some("grid".to_string()),
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )
@@ -562,6 +563,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
             name: Some("Project Tracker".to_string()),
             description: None,
             icon: None,
+            views: None,
         }),
         StatusCode::OK,
     )
@@ -643,6 +645,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
                 "status": "In Progress",
                 "fld_story_points": 8
             }),
+            body_markdown: None,
         }),
         StatusCode::CREATED,
     )
@@ -659,6 +662,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
                 "title": "Bad Row",
                 "status": "InvalidChoice"
             }),
+            body_markdown: None,
         }),
     )
     .await?;
@@ -671,6 +675,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
         Some(&token),
         Some(&UpdateRecordRequest {
             data: serde_json::json!({ "status": "Done" }),
+            body_markdown: None,
         }),
         StatusCode::OK,
     )
@@ -872,6 +877,7 @@ async fn pg17_http_e2e_agent_tools_and_global_search_when_database_url_set()
             description: Some("Tracked Nebula action items".to_string()),
             icon: Some("grid".to_string()),
             fields: None,
+            views: None,
         }),
         StatusCode::CREATED,
     )

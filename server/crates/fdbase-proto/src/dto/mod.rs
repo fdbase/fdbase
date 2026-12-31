@@ -736,6 +736,7 @@ mod tests {
                     table_id,
                     space_id,
                     data: json!({"name": "Acme"}),
+                    body_markdown: String::new(),
                     created_by: Some(user_id),
                     updated_by: None,
                     created_at: now,

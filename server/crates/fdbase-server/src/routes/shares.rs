@@ -294,7 +294,7 @@ pub async fn access_public_share(
 
             let record_rows = sqlx::query(
                 r#"
-                SELECT id, table_id, space_id, data_json, created_by, updated_by, created_at, updated_at
+                SELECT id, table_id, space_id, data_json, body_markdown, created_by, updated_by, created_at, updated_at
                 FROM table_records
                 WHERE table_id = $1 AND org_id = $2 AND space_id = $3
                 ORDER BY created_at ASC
@@ -334,6 +334,9 @@ pub async fn access_public_share(
                     data: row
                         .try_get("data_json")
                         .map_err(map_col_err("table_records.data_json"))?,
+                    body_markdown: row
+                        .try_get("body_markdown")
+                        .map_err(map_col_err("table_records.body_markdown"))?,
                     created_by: created_by.map(UserId::from_uuid),
                     updated_by: updated_by.map(UserId::from_uuid),
                     created_at: row
