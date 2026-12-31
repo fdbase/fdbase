@@ -522,7 +522,7 @@ impl CanvasService {
         let fetch_limit = i64::try_from((limit * 3).min(60)).unwrap_or(18);
         let mut entries = self
             .memory
-            .list_entries(principal.org_id, space_id, None, fetch_limit)
+            .list_entries(principal.org_id, space_id, None, None, fetch_limit)
             .await?;
 
         // Surface pinned entries first while preserving newest-first ordering within each bucket.

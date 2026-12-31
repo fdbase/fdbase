@@ -1740,7 +1740,7 @@ export interface RefinerySearchHit {
 }
 
 /* ==========================================================================
-   MemoryHub: Pluggable Space Memory & Provenance (ADR-0002 Step 3)
+   MemoryHub: Pluggable Space Memory & Provenance (ADR-0002 Step 3 & ADR-0006 P1)
    ========================================================================== */
 
 export type MemoryKind =
@@ -1749,6 +1749,15 @@ export type MemoryKind =
   | 'decision'
   | 'procedure'
   | 'episode';
+
+export type MemoryTier = 'hot_index' | 'cold_note';
+
+export type MemoryAuthorKind =
+  | 'user'
+  | 'agent_hitl'
+  | 'dream'
+  | 'import'
+  | 'system';
 
 export type MemoryDriverKind = 'builtin.space' | 'mcp';
 
@@ -1759,6 +1768,14 @@ export interface MemoryEntryView {
   provider_id: string;
   strategy_skill_slug: string;
   kind: MemoryKind;
+  tier: MemoryTier;
+  topic_path: string;
+  summary_line: string;
+  content_fingerprint: string;
+  author_kind: MemoryAuthorKind;
+  token_estimate: number;
+  redaction_count: number;
+  version_rev: number;
   content: string;
   source_uri: string;
   source_label: string;
@@ -1775,6 +1792,10 @@ export interface MemoryIngestRequest {
   source_label?: string | null;
   tags?: string[];
   strategy_skill_slug?: string | null;
+  tier?: MemoryTier;
+  topic_path?: string | null;
+  summary_line?: string | null;
+  author_kind?: MemoryAuthorKind;
 }
 
 export interface MemoryRecallRequest {
@@ -1801,7 +1822,40 @@ export interface MemoryUpdateRequest {
   kind?: MemoryKind;
   tags?: string[];
   source_label?: string;
+  tier?: MemoryTier;
+  topic_path?: string;
+  summary_line?: string;
+  expected_rev?: number;
 }
+
+export interface MemoryVersionView {
+  id: string;
+  entry_id: string;
+  version_rev: number;
+  content: string;
+  summary_line: string;
+  tier: MemoryTier;
+  topic_path: string;
+  author_kind: MemoryAuthorKind;
+  actor_user_id?: UserId | null;
+  change_reason: string;
+  created_at: string;
+}
+
+export interface RestoreMemoryVersionRequest {
+  version_rev: number;
+}
+
+export interface MemoryConflictBody {
+  error: string;
+  expected_rev: number;
+  current_rev: number;
+  latest: MemoryEntryView;
+}
+
+export type UpdateSpaceMemoryResult =
+  | { ok: true; entry: MemoryEntryView }
+  | { ok: false; conflict: MemoryConflictBody };
 
 export interface MemoryForgetResponse {
   forgotten: boolean;
@@ -1814,6 +1868,9 @@ export interface MemoryProviderConfigView {
   active_driver: MemoryDriverKind;
   mcp_server_id?: string | null;
   strategy_skill_slug: string;
+  memory_rev?: number;
+  hot_token_cap?: number;
+  index_token_cap?: number;
   updated_at?: string | null;
 }
 
@@ -1821,6 +1878,8 @@ export interface UpdateMemoryProviderConfigRequest {
   active_driver: MemoryDriverKind;
   mcp_server_id?: string | null;
   strategy_skill_slug?: string | null;
+  hot_token_cap?: number | null;
+  index_token_cap?: number | null;
 }
 
 export * from './gitkb';

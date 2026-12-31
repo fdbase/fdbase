@@ -425,6 +425,10 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
                 source_label: Some("Invalid Source".to_string()),
                 tags: vec!["redline".to_string()],
                 strategy_skill_slug: None,
+                tier: None,
+                topic_path: None,
+                summary_line: None,
+                author_kind: None,
             }),
         )
         .await?;
@@ -451,6 +455,10 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
             source_label: Some("ADR-0002 Architecture".to_string()),
             tags: vec!["adr0002".to_string(), "pg17".to_string()],
             strategy_skill_slug: None,
+            tier: None,
+            topic_path: None,
+            summary_line: None,
+            author_kind: None,
         }),
         StatusCode::CREATED,
     )
@@ -503,9 +511,7 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
         Some(&owner.token),
         Some(&MemoryUpdateRequest {
             content: Some("Cross-space tamper attempt".to_string()),
-            kind: None,
-            tags: None,
-            source_label: None,
+            ..Default::default()
         }),
     )
     .await?;
@@ -559,13 +565,12 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
         Some(&owner.token),
         Some(&MemoryUpdateRequest {
             content: Some(corrected_content.to_string()),
-            kind: None,
             tags: Some(vec![
                 "adr0002".to_string(),
                 "pg17".to_string(),
                 "corrected".to_string(),
             ]),
-            source_label: None,
+            ..Default::default()
         }),
         StatusCode::OK,
     )
@@ -669,6 +674,8 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
             active_driver: MemoryDriverKind::Mcp,
             mcp_server_id: None,
             strategy_skill_slug: None,
+            hot_token_cap: None,
+            index_token_cap: None,
         }),
     )
     .await?;
@@ -688,6 +695,8 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
             active_driver: MemoryDriverKind::BuiltinSpace,
             mcp_server_id: None,
             strategy_skill_slug: Some("memory-weekly-distill".to_string()),
+            hot_token_cap: None,
+            index_token_cap: None,
         }),
         StatusCode::OK,
     )

@@ -13,6 +13,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env};
 use crate::error::{EdgeError, EdgeResult};
+use crate::harness::own_memory::{
+    build_memory_hub_mcp_server, merge_claude_mcp_config_arg, merge_claude_settings_arg,
+    plan_own_memory_isolation,
+};
 use crate::harness::types::{
     AdapterStartContext, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessProtocol,
     LocalHarnessSession, LocalHarnessUsage, MAX_ACCUMULATED_OUTPUT_BYTES, MAX_DIFF_PATCH_BYTES,
@@ -247,8 +251,19 @@ impl ClaudeByokAdapter {
     pub const PROTOCOL: LocalHarnessProtocol = LocalHarnessProtocol::ClaudeByok;
 
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
-        let (child_env, effective_billing) =
+        let (mut child_env, effective_billing) =
             build_claude_byok_env(&ctx.env, ctx.request.allow_personal_cli_opt_in)?;
+        let isolation = plan_own_memory_isolation(
+            "claude",
+            ctx.own_memory_mode(),
+            ctx.strict_setting_sources(),
+        );
+        for (k, v) in &isolation.env_overrides {
+            child_env.insert(k.clone(), v.clone());
+        }
+        if let Some(ref warning) = isolation.warning {
+            tracing::warn!(harness = "claude", warning = %warning, "harness own-memory isolation notice");
+        }
 
         let mut args = vec![
             "-p".to_string(),
@@ -274,6 +289,14 @@ impl ClaudeByokAdapter {
             None => None,
         };
         args.extend(sanitize_extra_args(&ctx.request.args)?);
+        args.extend(isolation.extra_args);
+        if let Some(ref patch) = isolation.claude_settings_patch {
+            merge_claude_settings_arg(&mut args, patch)?;
+        }
+        if let Some(cfg) = ctx.memory_hub_mcp() {
+            let srv = build_memory_hub_mcp_server(cfg);
+            merge_claude_mcp_config_arg(&mut args, &srv)?;
+        }
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;

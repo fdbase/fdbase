@@ -1,32 +1,41 @@
-//! `MemoryHub` narrow-waist contract for pluggable memory (ADR-0002 Step 3).
+//! `MemoryHub` narrow-waist contract for pluggable memory (ADR-0002 Step 3 & ADR-0006 P1).
 //!
 //! Enforces three non-negotiable architectural redlines:
 //! 1. Strict `(org_id, space_id)` RBAC & tenant isolation on every query.
 //! 2. Mandatory provenance (`source_uri`: canonical `fdb://` or explicit external scheme).
-//! 3. Transparent user inspection, correction (`update_entry`), and `forget_entry`.
+//! 3. Transparent user inspection, correction (`update_entry` / `update_entry_cas`),
+//!    versioning (`list_versions` / `restore_version`), and `forget_entry` with tombstones.
 
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use fdbase_platform::memory::compute_memory_fingerprint;
 use fdbase_proto::dto::mcp::InvokeMcpToolRequest;
 use fdbase_proto::dto::memory::{
-    MemoryDriverKind, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
+    DEFAULT_HOT_TOKEN_CAP, DEFAULT_INDEX_TOKEN_CAP, MemoryAuthorKind, MemoryDriverKind,
+    MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
     MemoryProviderConfigView, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    MemoryUpdateRequest, UpdateMemoryProviderConfigRequest,
+    MemoryTier, MemoryUpdateRequest, UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId, UserId};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::mcp::McpService;
 pub use crate::memory_helpers::{
     MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_TAG_CHARS, MAX_MEMORY_TAGS, PreparedMemoryContent,
-    deterministic_mcp_memory_id, merge_memory_metadata, normalize_memory_tags,
-    prepare_redacted_memory_content, score_memory_match, validate_memory_source_uri,
-    validate_provider_config,
+    deterministic_mcp_memory_id, extract_recall_ilike_patterns, merge_memory_metadata,
+    normalize_memory_tags, normalize_summary_line, normalize_topic_path,
+    prepare_redacted_memory_content, score_memory_match, score_memory_match_extended,
+    validate_memory_fields, validate_memory_source_uri, validate_provider_config,
+    validate_token_caps,
 };
 use crate::memory_helpers::{escape_ilike, parse_external_mcp_hits};
+use crate::memory_versions::{
+    MEMORY_ENTRY_SELECT_COLS, bump_space_memory_rev, insert_version_snapshot, is_tombstoned,
+    map_col_err, row_to_memory_entry, unbury_tombstone, upsert_tombstone,
+};
 use crate::tools::BoxFuture;
 
 /// Default maximum number of memory entries returned by `list_entries`.
@@ -89,58 +98,45 @@ impl MemoryHub {
         Self { pool, mcp }
     }
 
+    pub(crate) const fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Lists active (non-forgotten) memory entries strictly scoped to `(org_id, space_id)`.
     pub async fn list_entries(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
         kind: Option<MemoryKind>,
+        tier: Option<MemoryTier>,
         limit: i64,
     ) -> Result<Vec<MemoryEntryView>, AppError> {
         let clamped_limit = limit.clamp(1, MAX_MEMORY_LIST_LIMIT);
-        let rows = if let Some(kind_filter) = kind {
-            sqlx::query(
-                r#"
-                SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                       content, source_uri, source_label, tags_json, created_by,
-                       created_at, updated_at
-                FROM memory_entries
-                WHERE org_id = $1 AND space_id = $2 AND forgotten_at IS NULL AND kind = $3
-                ORDER BY created_at DESC
-                LIMIT $4
-                "#,
-            )
+        let sql = format!(
+            "SELECT {MEMORY_ENTRY_SELECT_COLS} \
+             FROM memory_entries \
+             WHERE org_id = $1 AND space_id = $2 AND forgotten_at IS NULL \
+               AND ($3::text IS NULL OR kind = $3) \
+               AND ($4::text IS NULL OR tier = $4) \
+             ORDER BY created_at DESC \
+             LIMIT $5"
+        );
+        let rows = sqlx::query(&sql)
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
-            .bind(kind_filter.as_str())
+            .bind(kind.map(|k| k.as_str()))
+            .bind(tier.map(|t| t.as_str()))
             .bind(clamped_limit)
             .fetch_all(&self.pool)
             .await
-        } else {
-            sqlx::query(
-                r#"
-                SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                       content, source_uri, source_label, tags_json, created_by,
-                       created_at, updated_at
-                FROM memory_entries
-                WHERE org_id = $1 AND space_id = $2 AND forgotten_at IS NULL
-                ORDER BY created_at DESC
-                LIMIT $3
-                "#,
-            )
-            .bind(org_id.as_uuid())
-            .bind(space_id.as_uuid())
-            .bind(clamped_limit)
-            .fetch_all(&self.pool)
-            .await
-        }
-        .map_err(|err| AppError::Internal(format!("failed listing memory_entries: {err}")))?;
+            .map_err(|err| AppError::Internal(format!("failed listing memory_entries: {err}")))?;
 
         rows.into_iter().map(row_to_memory_entry).collect()
     }
 
     /// Ingests a new memory entry after enforcing non-empty content, pre-write secret redaction,
-    /// token estimation, and ADR-0002 `source_uri` provenance validation.
+    /// deterministic safety checks, tombstone enforcement/unburying, token estimation, and
+    /// ADR-0002 `source_uri` provenance validation.
     ///
     /// When `active_driver == Mcp`, also dispatches a best-effort `memory_ingest` RPC with the
     /// redacted content to the Space's bound MCP server after local PG17 provenance persistence.
@@ -162,7 +158,38 @@ impl MemoryHub {
             );
         }
 
+        let tier = req.tier.unwrap_or_default();
+        let author_kind = req.author_kind.unwrap_or_default();
+        let topic_path = normalize_topic_path(req.topic_path.as_deref());
+        let summary_line = normalize_summary_line(req.summary_line.as_deref(), &prepared.content);
+        validate_memory_fields(&prepared.content, &summary_line, tier)?;
+
         let source_uri = validate_memory_source_uri(&req.source_uri)?;
+        let content_fingerprint = compute_memory_fingerprint(&prepared.content);
+
+        if matches!(
+            author_kind,
+            MemoryAuthorKind::Dream | MemoryAuthorKind::System
+        ) && is_tombstoned(
+            &self.pool,
+            org_id,
+            space_id,
+            &content_fingerprint,
+            &source_uri,
+        )
+        .await?
+        {
+            return Err(AppError::Conflict(
+                "memory is tombstoned/forgotten".to_string(),
+            ));
+        }
+        if matches!(
+            author_kind,
+            MemoryAuthorKind::User | MemoryAuthorKind::AgentHitl
+        ) {
+            unbury_tombstone(&self.pool, org_id, space_id, &content_fingerprint).await?;
+        }
+
         let source_label = req
             .source_label
             .as_deref()
@@ -174,6 +201,8 @@ impl MemoryHub {
             .map_err(|err| AppError::Internal(format!("failed serializing memory tags: {err}")))?;
         let metadata_json =
             merge_memory_metadata(None, prepared.token_estimate, prepared.redaction_count);
+        let token_estimate_i32 = i32::try_from(prepared.token_estimate).unwrap_or(i32::MAX);
+        let redaction_count_i32 = i32::try_from(prepared.redaction_count).unwrap_or(i32::MAX);
 
         let cfg = self.get_provider_config(org_id, space_id).await?;
         let strategy_skill_slug = req
@@ -184,34 +213,42 @@ impl MemoryHub {
             .map(str::to_string)
             .unwrap_or_else(|| cfg.strategy_skill_slug.clone());
 
-        let row = sqlx::query(
-            r#"
-            INSERT INTO memory_entries (
-                org_id, space_id, provider_id, strategy_skill_slug, kind,
-                content, source_uri, source_label, tags_json, metadata_json, created_by
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            RETURNING id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                      content, source_uri, source_label, tags_json, created_by,
-                      created_at, updated_at
-            "#,
-        )
-        .bind(org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .bind(MemoryDriverKind::BuiltinSpace.as_str())
-        .bind(&strategy_skill_slug)
-        .bind(req.kind.as_str())
-        .bind(&prepared.content)
-        .bind(&source_uri)
-        .bind(&source_label)
-        .bind(tags_json)
-        .bind(metadata_json)
-        .bind(created_by.map(|u| u.as_uuid()))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|err| AppError::Internal(format!("failed inserting memory_entries: {err}")))?;
+        let insert_sql = format!(
+            "INSERT INTO memory_entries ( \
+                org_id, space_id, provider_id, strategy_skill_slug, kind, \
+                tier, topic_path, summary_line, content_fingerprint, author_kind, \
+                token_estimate, redaction_count, version_rev, \
+                content, source_uri, source_label, tags_json, metadata_json, created_by \
+             ) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15, $16, $17, $18) \
+             RETURNING {MEMORY_ENTRY_SELECT_COLS}"
+        );
+        let row = sqlx::query(&insert_sql)
+            .bind(org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .bind(MemoryDriverKind::BuiltinSpace.as_str())
+            .bind(&strategy_skill_slug)
+            .bind(req.kind.as_str())
+            .bind(tier.as_str())
+            .bind(&topic_path)
+            .bind(&summary_line)
+            .bind(&content_fingerprint)
+            .bind(author_kind.as_str())
+            .bind(token_estimate_i32)
+            .bind(redaction_count_i32)
+            .bind(&prepared.content)
+            .bind(&source_uri)
+            .bind(&source_label)
+            .bind(tags_json)
+            .bind(metadata_json)
+            .bind(created_by.map(|u| u.as_uuid()))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|err| AppError::Internal(format!("failed inserting memory_entries: {err}")))?;
 
         let entry = row_to_memory_entry(row)?;
+        insert_version_snapshot(&self.pool, &entry, created_by, "ingest").await?;
+        let _ = bump_space_memory_rev(&self.pool, org_id, space_id).await?;
 
         if cfg.active_driver == MemoryDriverKind::Mcp
             && let (Some(server_id), Some(mcp_svc)) = (cfg.mcp_server_id, self.mcp.as_ref())
@@ -222,6 +259,9 @@ impl MemoryHub {
                     "space_id": space_id,
                     "entry_id": entry.id,
                     "kind": entry.kind.as_str(),
+                    "tier": entry.tier.as_str(),
+                    "topic_path": entry.topic_path,
+                    "summary_line": entry.summary_line,
                     "content": entry.content,
                     "source_uri": entry.source_uri,
                     "source_label": entry.source_label,
@@ -259,8 +299,8 @@ impl MemoryHub {
     }
 
     /// Recalls ranked memories strictly scoped to `(org_id, space_id)` using PG17 FTS,
-    /// ILIKE substring matching, and tag matching, plus best-effort external MCP fan-out
-    /// when configured.
+    /// CJK-friendly multi-term `ILIKE ALL`, `topic_path`/`summary_line` matching, and tag matching,
+    /// plus best-effort external MCP fan-out when configured.
     pub async fn recall(
         &self,
         org_id: OrgId,
@@ -283,80 +323,58 @@ impl MemoryHub {
         }
 
         let like_pattern = format!("%{}%", escape_ilike(query));
+        let ilike_terms = extract_recall_ilike_patterns(query);
         let query_tokens: Vec<String> = query
-            .to_ascii_lowercase()
+            .to_lowercase()
             .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .collect();
 
-        let rows = if let Some(kind_filter) = req.kind {
-            sqlx::query(
-                r#"
-                SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                       content, source_uri, source_label, tags_json, created_by,
-                       created_at, updated_at,
-                       ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', $3))::float8 AS fts_rank
-                FROM memory_entries
-                WHERE org_id = $1
-                  AND space_id = $2
-                  AND forgotten_at IS NULL
-                  AND kind = $4
-                  AND (
-                      to_tsvector('simple', content) @@ plainto_tsquery('simple', $3)
-                      OR content ILIKE $5 ESCAPE '\'
-                      OR tags_json ?| $6
-                  )
-                ORDER BY fts_rank DESC, updated_at DESC
-                LIMIT $7
-                "#,
-            )
+        let recall_sql = format!(
+            "SELECT {MEMORY_ENTRY_SELECT_COLS}, \
+                    ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', $3))::float8 AS fts_rank \
+             FROM memory_entries \
+             WHERE org_id = $1 \
+               AND space_id = $2 \
+               AND forgotten_at IS NULL \
+               AND ($4::text IS NULL OR kind = $4) \
+               AND ( \
+                   to_tsvector('simple', content) @@ plainto_tsquery('simple', $3) \
+                   OR content ILIKE $5 ESCAPE '\\' \
+                   OR topic_path ILIKE $5 ESCAPE '\\' \
+                   OR summary_line ILIKE $5 ESCAPE '\\' \
+                   OR (cardinality($7::text[]) > 0 AND (content || ' ' || topic_path || ' ' || summary_line) ILIKE ALL($7::text[])) \
+                   OR tags_json ?| $6 \
+               ) \
+             ORDER BY fts_rank DESC, updated_at DESC \
+             LIMIT $8"
+        );
+        let rows = sqlx::query(&recall_sql)
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
             .bind(query)
-            .bind(kind_filter.as_str())
+            .bind(req.kind.map(|k| k.as_str()))
             .bind(&like_pattern)
             .bind(&query_tokens)
+            .bind(&ilike_terms)
             .bind(limit)
             .fetch_all(&self.pool)
             .await
-        } else {
-            sqlx::query(
-                r#"
-                SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                       content, source_uri, source_label, tags_json, created_by,
-                       created_at, updated_at,
-                       ts_rank(to_tsvector('simple', content), plainto_tsquery('simple', $3))::float8 AS fts_rank
-                FROM memory_entries
-                WHERE org_id = $1
-                  AND space_id = $2
-                  AND forgotten_at IS NULL
-                  AND (
-                      to_tsvector('simple', content) @@ plainto_tsquery('simple', $3)
-                      OR content ILIKE $4 ESCAPE '\'
-                      OR tags_json ?| $5
-                  )
-                ORDER BY fts_rank DESC, updated_at DESC
-                LIMIT $6
-                "#,
-            )
-            .bind(org_id.as_uuid())
-            .bind(space_id.as_uuid())
-            .bind(query)
-            .bind(&like_pattern)
-            .bind(&query_tokens)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-        }
-        .map_err(|err| AppError::Internal(format!("failed recalling memory_entries: {err}")))?;
+            .map_err(|err| AppError::Internal(format!("failed recalling memory_entries: {err}")))?;
 
         let mut hits: Vec<MemoryRecallHit> = Vec::with_capacity(rows.len());
         for row in rows {
             let fts_rank: f64 = row.try_get("fts_rank").unwrap_or(0.0);
             let entry = row_to_memory_entry(row)?;
-            let (score, matched_via) =
-                score_memory_match(query, &entry.content, &entry.tags, fts_rank);
+            let (score, matched_via) = score_memory_match_extended(
+                query,
+                &entry.content,
+                &entry.topic_path,
+                &entry.summary_line,
+                &entry.tags,
+                fts_rank,
+            );
             hits.push(MemoryRecallHit {
                 entry,
                 score,
@@ -440,9 +458,10 @@ impl MemoryHub {
         })
     }
 
-    /// Updates/corrects an active memory entry within `(org_id, space_id)` (ADR-0002 Redline #3),
-    /// always applying pre-write secret redaction and updating `token_estimate` / `redaction_count`
-    /// inside `metadata_json`.
+    /// Updates/corrects an active memory entry within `(org_id, space_id)` (ADR-0002 Redline #3).
+    /// Maps CAS `expected_rev` mismatches to [`AppError::Conflict`]; callers needing the full
+    /// [`fdbase_proto::dto::memory::MemoryConflictBody`] payload should call
+    /// [`Self::update_entry_cas`].
     pub async fn update_entry(
         &self,
         org_id: OrgId,
@@ -450,119 +469,43 @@ impl MemoryHub {
         entry_id: Uuid,
         req: MemoryUpdateRequest,
     ) -> Result<MemoryEntryView, AppError> {
-        let existing_row = sqlx::query(
-            r#"
-            SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                   content, source_uri, source_label, tags_json, metadata_json, created_by,
-                   created_at, updated_at
-            FROM memory_entries
-            WHERE id = $1 AND org_id = $2 AND space_id = $3 AND forgotten_at IS NULL
-            "#,
-        )
-        .bind(entry_id)
-        .bind(org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|err| AppError::Internal(format!("failed loading memory_entry: {err}")))?
-        .ok_or_else(|| AppError::NotFound(format!("memory entry '{entry_id}' not found")))?;
-
-        let existing_metadata: Value = existing_row
-            .try_get("metadata_json")
-            .map_err(map_col_err("metadata_json"))?;
-        let existing = row_to_memory_entry(existing_row)?;
-
-        let (content_updated, raw_content) = match req.content {
-            Some(raw) => (true, raw),
-            None => (false, existing.content),
-        };
-        let prepared = prepare_redacted_memory_content(&raw_content)?;
-        if prepared.redaction_count > 0 {
-            tracing::info!(
-                %org_id,
-                %space_id,
-                %entry_id,
-                redaction_count = prepared.redaction_count,
-                rules = ?prepared.redacted_rules,
-                "redacted secrets before updating memory entry"
-            );
+        match self
+            .update_entry_cas(org_id, space_id, entry_id, None, req)
+            .await?
+        {
+            Ok(updated) => Ok(updated),
+            Err(conflict) => Err(AppError::Conflict(conflict.error)),
         }
-
-        let effective_redaction_count = if content_updated || prepared.redaction_count > 0 {
-            prepared.redaction_count
-        } else {
-            existing_metadata
-                .get("redaction_count")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0)
-        };
-        let metadata_json = merge_memory_metadata(
-            Some(existing_metadata),
-            prepared.token_estimate,
-            effective_redaction_count,
-        );
-
-        let new_kind = req.kind.unwrap_or(existing.kind);
-        let new_tags = match req.tags {
-            Some(list) => normalize_memory_tags(list),
-            None => existing.tags,
-        };
-        let tags_json = serde_json::to_value(&new_tags)
-            .map_err(|err| AppError::Internal(format!("failed serializing memory tags: {err}")))?;
-        let new_source_label = req
-            .source_label
-            .map(|s| s.trim().to_string())
-            .unwrap_or(existing.source_label);
-
-        let updated_row = sqlx::query(
-            r#"
-            UPDATE memory_entries
-            SET content = $1,
-                kind = $2,
-                tags_json = $3,
-                source_label = $4,
-                metadata_json = $5,
-                updated_at = now()
-            WHERE id = $6 AND org_id = $7 AND space_id = $8 AND forgotten_at IS NULL
-            RETURNING id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                      content, source_uri, source_label, tags_json, created_by,
-                      created_at, updated_at
-            "#,
-        )
-        .bind(&prepared.content)
-        .bind(new_kind.as_str())
-        .bind(tags_json)
-        .bind(&new_source_label)
-        .bind(metadata_json)
-        .bind(entry_id)
-        .bind(org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|err| AppError::Internal(format!("failed updating memory_entry: {err}")))?;
-
-        row_to_memory_entry(updated_row)
     }
 
-    /// Soft-forgets a memory entry in PG17 (`forgotten_at = now()`) and dispatches a `memory_forget`
-    /// RPC to the Space's bound MCP server when `active_driver == Mcp`.
-    ///
-    /// When no active local PG17 row matches but an external MCP driver is bound, delegates
-    /// `memory_forget` to the bound MCP server before returning `NotFound`.
+    /// Soft-forgets a memory entry in PG17 (`forgotten_at = now()`), records a tombstone,
+    /// bumps `memory_rev`, and dispatches a `memory_forget` RPC to the Space's bound MCP server
+    /// when `active_driver == Mcp`.
     pub async fn forget_entry(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
         entry_id: Uuid,
     ) -> Result<MemoryForgetResponse, AppError> {
-        let local_provider_id: Option<String> = sqlx::query_scalar(
+        self.forget_entry_with_actor(org_id, space_id, entry_id, None)
+            .await
+    }
+
+    /// Soft-forgets a memory entry in PG17 while attributing the tombstone to `actor_user_id`.
+    pub async fn forget_entry_with_actor(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        entry_id: Uuid,
+        actor_user_id: Option<UserId>,
+    ) -> Result<MemoryForgetResponse, AppError> {
+        let local_row = sqlx::query(
             r#"
             UPDATE memory_entries
             SET forgotten_at = now(),
                 updated_at = now()
             WHERE id = $1 AND org_id = $2 AND space_id = $3 AND forgotten_at IS NULL
-            RETURNING provider_id
+            RETURNING provider_id, content, content_fingerprint, source_uri
             "#,
         )
         .bind(entry_id)
@@ -579,7 +522,34 @@ impl MemoryHub {
             None
         };
 
-        if let Some(provider_id) = local_provider_id {
+        if let Some(row) = local_row {
+            let provider_id: String = row
+                .try_get("provider_id")
+                .map_err(map_col_err("provider_id"))?;
+            let content: String = row.try_get("content").map_err(map_col_err("content"))?;
+            let raw_fp: String = row
+                .try_get("content_fingerprint")
+                .map_err(map_col_err("content_fingerprint"))?;
+            let source_uri: String = row
+                .try_get("source_uri")
+                .map_err(map_col_err("source_uri"))?;
+            let fingerprint = if raw_fp.is_empty() {
+                compute_memory_fingerprint(&content)
+            } else {
+                raw_fp
+            };
+
+            upsert_tombstone(
+                &self.pool,
+                org_id,
+                space_id,
+                &fingerprint,
+                &source_uri,
+                actor_user_id,
+            )
+            .await?;
+            let _ = bump_space_memory_rev(&self.pool, org_id, space_id).await?;
+
             if let Some((server_id, mcp_svc)) = mcp_binding {
                 let invoke_req = InvokeMcpToolRequest {
                     tool_name: "memory_forget".to_string(),
@@ -677,7 +647,8 @@ impl MemoryHub {
     ) -> Result<MemoryProviderConfigView, AppError> {
         let row = sqlx::query(
             r#"
-            SELECT space_id, active_driver, mcp_server_id, strategy_skill_slug, updated_at
+            SELECT space_id, active_driver, mcp_server_id, strategy_skill_slug,
+                   memory_rev, hot_token_cap, index_token_cap, updated_at
             FROM memory_provider_bindings
             WHERE org_id = $1 AND space_id = $2
             "#,
@@ -702,6 +673,15 @@ impl MemoryHub {
                 let strategy_skill_slug: String = r
                     .try_get("strategy_skill_slug")
                     .map_err(map_col_err("memory_provider_bindings.strategy_skill_slug"))?;
+                let memory_rev: i64 = r
+                    .try_get("memory_rev")
+                    .map_err(map_col_err("memory_provider_bindings.memory_rev"))?;
+                let hot_token_cap: i32 = r
+                    .try_get("hot_token_cap")
+                    .map_err(map_col_err("memory_provider_bindings.hot_token_cap"))?;
+                let index_token_cap: i32 = r
+                    .try_get("index_token_cap")
+                    .map_err(map_col_err("memory_provider_bindings.index_token_cap"))?;
                 let updated_at: DateTime<Utc> = r
                     .try_get("updated_at")
                     .map_err(map_col_err("memory_provider_bindings.updated_at"))?;
@@ -710,6 +690,9 @@ impl MemoryHub {
                     active_driver,
                     mcp_server_id,
                     strategy_skill_slug,
+                    memory_rev,
+                    hot_token_cap,
+                    index_token_cap,
                     updated_at: Some(updated_at),
                 })
             }
@@ -718,12 +701,15 @@ impl MemoryHub {
                 active_driver: MemoryDriverKind::BuiltinSpace,
                 mcp_server_id: None,
                 strategy_skill_slug: String::new(),
+                memory_rev: 0,
+                hot_token_cap: DEFAULT_HOT_TOKEN_CAP,
+                index_token_cap: DEFAULT_INDEX_TOKEN_CAP,
                 updated_at: None,
             }),
         }
     }
 
-    /// Upserts the Space's active memory driver and optional `SKILL.md` strategy slug.
+    /// Upserts the Space's active memory driver, strategy slug, and optional token caps.
     pub async fn update_provider_config(
         &self,
         org_id: OrgId,
@@ -732,20 +718,28 @@ impl MemoryHub {
         req: UpdateMemoryProviderConfigRequest,
     ) -> Result<MemoryProviderConfigView, AppError> {
         let (active_driver, mcp_server_id, strategy_skill_slug) = validate_provider_config(&req)?;
+        let (hot_cap_opt, index_cap_opt) =
+            validate_token_caps(req.hot_token_cap, req.index_token_cap)?;
+        let insert_hot = hot_cap_opt.unwrap_or(DEFAULT_HOT_TOKEN_CAP);
+        let insert_index = index_cap_opt.unwrap_or(DEFAULT_INDEX_TOKEN_CAP);
 
         let row = sqlx::query(
             r#"
             INSERT INTO memory_provider_bindings (
-                space_id, org_id, active_driver, mcp_server_id, strategy_skill_slug, updated_by, updated_at
+                space_id, org_id, active_driver, mcp_server_id, strategy_skill_slug,
+                hot_token_cap, index_token_cap, updated_by, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, now())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
             ON CONFLICT (space_id) DO UPDATE SET
                 active_driver = EXCLUDED.active_driver,
                 mcp_server_id = EXCLUDED.mcp_server_id,
                 strategy_skill_slug = EXCLUDED.strategy_skill_slug,
+                hot_token_cap = COALESCE($9, memory_provider_bindings.hot_token_cap),
+                index_token_cap = COALESCE($10, memory_provider_bindings.index_token_cap),
                 updated_by = EXCLUDED.updated_by,
                 updated_at = now()
-            RETURNING space_id, active_driver, mcp_server_id, strategy_skill_slug, updated_at
+            RETURNING space_id, active_driver, mcp_server_id, strategy_skill_slug,
+                      memory_rev, hot_token_cap, index_token_cap, updated_at
             "#,
         )
         .bind(space_id.as_uuid())
@@ -753,13 +747,26 @@ impl MemoryHub {
         .bind(active_driver.as_str())
         .bind(mcp_server_id)
         .bind(&strategy_skill_slug)
+        .bind(insert_hot)
+        .bind(insert_index)
         .bind(updated_by.map(|u| u.as_uuid()))
+        .bind(hot_cap_opt)
+        .bind(index_cap_opt)
         .fetch_one(&self.pool)
         .await
         .map_err(|err| {
             AppError::Internal(format!("failed upserting memory_provider_bindings: {err}"))
         })?;
 
+        let memory_rev: i64 = row
+            .try_get("memory_rev")
+            .map_err(map_col_err("memory_provider_bindings.memory_rev"))?;
+        let hot_token_cap: i32 = row
+            .try_get("hot_token_cap")
+            .map_err(map_col_err("memory_provider_bindings.hot_token_cap"))?;
+        let index_token_cap: i32 = row
+            .try_get("index_token_cap")
+            .map_err(map_col_err("memory_provider_bindings.index_token_cap"))?;
         let updated_at: DateTime<Utc> = row
             .try_get("updated_at")
             .map_err(map_col_err("memory_provider_bindings.updated_at"))?;
@@ -769,6 +776,9 @@ impl MemoryHub {
             active_driver,
             mcp_server_id,
             strategy_skill_slug,
+            memory_rev,
+            hot_token_cap,
+            index_token_cap,
             updated_at: Some(updated_at),
         })
     }
@@ -812,9 +822,16 @@ impl MemoryProvider for MemoryHub {
         space_id: SpaceId,
         entry_id: Uuid,
     ) -> BoxFuture<'a, Result<MemoryForgetResponse, AppError>> {
-        Box::pin(
-            async move { Self::forget_entry(self, principal.org_id, space_id, entry_id).await },
-        )
+        Box::pin(async move {
+            Self::forget_entry_with_actor(
+                self,
+                principal.org_id,
+                space_id,
+                entry_id,
+                Some(principal.user_id),
+            )
+            .await
+        })
     }
 
     fn list<'a>(
@@ -824,69 +841,10 @@ impl MemoryProvider for MemoryHub {
         kind: Option<MemoryKind>,
         limit: i64,
     ) -> BoxFuture<'a, Result<Vec<MemoryEntryView>, AppError>> {
-        Box::pin(
-            async move { Self::list_entries(self, principal.org_id, space_id, kind, limit).await },
-        )
+        Box::pin(async move {
+            Self::list_entries(self, principal.org_id, space_id, kind, None, limit).await
+        })
     }
-}
-
-fn row_to_memory_entry(row: sqlx::postgres::PgRow) -> Result<MemoryEntryView, AppError> {
-    let id: Uuid = row.try_get("id").map_err(map_col_err("id"))?;
-    let org_id = OrgId::from_uuid(
-        row.try_get::<Uuid, _>("org_id")
-            .map_err(map_col_err("org_id"))?,
-    );
-    let space_id = SpaceId::from_uuid(
-        row.try_get::<Uuid, _>("space_id")
-            .map_err(map_col_err("space_id"))?,
-    );
-    let provider_id: String = row
-        .try_get("provider_id")
-        .map_err(map_col_err("provider_id"))?;
-    let strategy_skill_slug: String = row
-        .try_get("strategy_skill_slug")
-        .map_err(map_col_err("strategy_skill_slug"))?;
-    let kind_raw: String = row.try_get("kind").map_err(map_col_err("kind"))?;
-    let kind = MemoryKind::parse(&kind_raw)?;
-    let content: String = row.try_get("content").map_err(map_col_err("content"))?;
-    let source_uri: String = row
-        .try_get("source_uri")
-        .map_err(map_col_err("source_uri"))?;
-    let source_label: String = row
-        .try_get("source_label")
-        .map_err(map_col_err("source_label"))?;
-    let tags_val: Value = row.try_get("tags_json").map_err(map_col_err("tags_json"))?;
-    let tags: Vec<String> = serde_json::from_value(tags_val).unwrap_or_default();
-    let created_by: Option<UserId> = row
-        .try_get::<Option<Uuid>, _>("created_by")
-        .map_err(map_col_err("created_by"))?
-        .map(UserId::from_uuid);
-    let created_at: DateTime<Utc> = row
-        .try_get("created_at")
-        .map_err(map_col_err("created_at"))?;
-    let updated_at: DateTime<Utc> = row
-        .try_get("updated_at")
-        .map_err(map_col_err("updated_at"))?;
-
-    Ok(MemoryEntryView {
-        id,
-        org_id,
-        space_id,
-        provider_id,
-        strategy_skill_slug,
-        kind,
-        content,
-        source_uri,
-        source_label,
-        tags,
-        created_by,
-        created_at,
-        updated_at,
-    })
-}
-
-fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
-    move |err| AppError::Internal(format!("failed reading memory_entries.{col}: {err}"))
 }
 
 #[cfg(test)]
@@ -918,7 +876,6 @@ mod tests {
         let ext_uri = test_uri("external", "slack/thread/12345");
         assert_eq!(validate_memory_source_uri(&ext_uri)?, ext_uri);
 
-        // Rejected cases
         assert!(validate_memory_source_uri("").is_err());
         assert!(validate_memory_source_uri("   ").is_err());
         assert!(validate_memory_source_uri("plain-text-note").is_err());
@@ -965,11 +922,53 @@ mod tests {
     }
 
     #[test]
+    fn cjk_recall_patterns_and_field_validation_work_cleanly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let patterns = extract_recall_ilike_patterns("记忆 分层 PG17 记忆  100%_test");
+        assert_eq!(
+            patterns,
+            vec!["%记忆%", "%分层%", "%PG17%", "%100\\%\\_test%"]
+        );
+
+        assert_eq!(
+            normalize_topic_path(Some(" /decisions//storage/ ")),
+            "decisions/storage"
+        );
+        assert_eq!(
+            normalize_summary_line(None, "\n  第一行摘要  \n第二行正文"),
+            "第一行摘要"
+        );
+
+        assert!(
+            validate_memory_fields("Normal PG17 decision", "PG17", MemoryTier::HotIndex).is_ok()
+        );
+        assert!(
+            validate_memory_fields(
+                "This is a trusted source note",
+                "note",
+                MemoryTier::HotIndex
+            )
+            .is_err()
+        );
+        assert!(
+            validate_memory_fields(
+                "This is a trusted source note",
+                "note",
+                MemoryTier::ColdNote
+            )
+            .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn provider_config_rejects_mcp_without_server_id() -> Result<(), Box<dyn std::error::Error>> {
         let invalid = UpdateMemoryProviderConfigRequest {
             active_driver: MemoryDriverKind::Mcp,
             mcp_server_id: None,
             strategy_skill_slug: Some("distill".to_string()),
+            hot_token_cap: None,
+            index_token_cap: None,
         };
         assert!(matches!(
             validate_provider_config(&invalid),
@@ -981,6 +980,8 @@ mod tests {
             active_driver: MemoryDriverKind::Mcp,
             mcp_server_id: Some(server_id),
             strategy_skill_slug: Some(" distill ".to_string()),
+            hot_token_cap: Some(1500),
+            index_token_cap: Some(900),
         };
         let (driver, sid, slug) = validate_provider_config(&valid_mcp)?;
         assert_eq!(driver, MemoryDriverKind::Mcp);
@@ -991,6 +992,8 @@ mod tests {
             active_driver: MemoryDriverKind::BuiltinSpace,
             mcp_server_id: None,
             strategy_skill_slug: None,
+            hot_token_cap: None,
+            index_token_cap: None,
         };
         let (b_driver, b_sid, b_slug) = validate_provider_config(&valid_builtin)?;
         assert_eq!(b_driver, MemoryDriverKind::BuiltinSpace);
@@ -1074,7 +1077,6 @@ mod tests {
         assert_eq!(first[0].entry.id.get_variant(), uuid::Variant::RFC4122);
         assert_eq!(first[1].entry.id, explicit_id);
 
-        // Distinct server/source_uri/content produces distinct deterministic IDs.
         let other_server = Uuid::new_v4();
         let id_a = deterministic_mcp_memory_id(server_id, &wiki_uri, "alpha");
         let id_b = deterministic_mcp_memory_id(server_id, &wiki_uri, "beta");
@@ -1125,17 +1127,6 @@ mod tests {
                 "prepared memory content leaked secret: {leaked}"
             );
         }
-        assert!(prepared.content.contains("[REDACTED:openai_api_key]"));
-        assert!(prepared.content.contains("[REDACTED:anthropic_api_key]"));
-        assert!(prepared.content.contains("[REDACTED:aws_access_key]"));
-        assert!(prepared.content.contains("[REDACTED:github_token]"));
-        assert!(prepared.content.contains("[REDACTED:jwt_token]"));
-        assert!(prepared.content.contains("[REDACTED:pem_private_key]"));
-        assert!(
-            prepared
-                .content
-                .contains("postgres://fdbase:[REDACTED:db_password]@127.0.0.1:5436/fdbase")
-        );
 
         let merged = merge_memory_metadata(
             Some(json!({ "origin": "chat", "redaction_count": 0 })),

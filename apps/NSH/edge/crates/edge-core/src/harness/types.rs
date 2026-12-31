@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{EdgeError, EdgeResult};
+use crate::harness::own_memory::{MemoryHubMcpBridgeConfig, OwnMemoryMode};
 use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
 use crate::task_executor::validate_path_in_allowed_roots;
 
@@ -297,6 +298,12 @@ pub struct LocalHarnessRunRequest {
     pub allow_personal_cli_opt_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub own_memory_mode: OwnMemoryMode,
+    #[serde(default)]
+    pub strict_setting_sources: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_hub_mcp: Option<MemoryHubMcpBridgeConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1323,6 +1330,18 @@ impl AdapterStartContext {
             &self.resolved_cwd,
             self.home_dir.clone(),
         )
+    }
+
+    pub fn own_memory_mode(&self) -> OwnMemoryMode {
+        self.request.own_memory_mode
+    }
+
+    pub fn strict_setting_sources(&self) -> bool {
+        self.request.strict_setting_sources
+    }
+
+    pub fn memory_hub_mcp(&self) -> Option<&MemoryHubMcpBridgeConfig> {
+        self.request.memory_hub_mcp.as_ref()
     }
 }
 

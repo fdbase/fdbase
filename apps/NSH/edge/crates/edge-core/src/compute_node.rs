@@ -1324,6 +1324,9 @@ impl ComputeNodeClient {
                     billing_mode: None,
                     allow_personal_cli_opt_in: false,
                     timeout_ms: params.timeout_ms,
+                    own_memory_mode: Default::default(),
+                    strict_setting_sources: false,
+                    memory_hub_mcp: None,
                 };
                 let (raw_h_tx, mut raw_h_rx) = mpsc::channel(128);
                 let session = match start_harness_session(req, &roots, raw_h_tx).await {

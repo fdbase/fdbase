@@ -53,9 +53,10 @@ use fdbase_proto::dto::mcp::{
     McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::dto::memory::{
-    MemoryDriverKind, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
-    MemoryProviderConfigView, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    MemoryUpdateRequest, UpdateMemoryProviderConfigRequest,
+    MemoryAuthorKind, MemoryConflictBody, MemoryDriverKind, MemoryEntryView, MemoryForgetResponse,
+    MemoryIngestRequest, MemoryKind, MemoryProviderConfigView, MemoryRecallHit,
+    MemoryRecallRequest, MemoryRecallResponse, MemoryTier, MemoryUpdateRequest, MemoryVersionView,
+    RestoreMemoryVersionRequest, UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::dto::skills::{
     CreateSkillRequest, ScanSkillRequest, SkillFindingSeverity, SkillScanReport,
@@ -206,6 +207,8 @@ use utoipa::{Modify, OpenApi};
     McpJsonRpcResponse,
     // Pluggable MemoryHub
     MemoryKind,
+    MemoryTier,
+    MemoryAuthorKind,
     MemoryDriverKind,
     MemoryEntryView,
     MemoryIngestRequest,
@@ -214,6 +217,9 @@ use utoipa::{Modify, OpenApi};
     MemoryRecallResponse,
     MemoryUpdateRequest,
     MemoryForgetResponse,
+    MemoryVersionView,
+    RestoreMemoryVersionRequest,
+    MemoryConflictBody,
     MemoryProviderConfigView,
     UpdateMemoryProviderConfigRequest,
     // Space SKILL.md

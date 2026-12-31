@@ -4,9 +4,12 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use fdbase_platform::memory::{redact_secrets, tokens::estimate_tokens};
+use fdbase_platform::memory::{
+    ContentCheckScope, compute_memory_fingerprint, redact_secrets, tokens::estimate_tokens,
+    validate_memory_content,
+};
 use fdbase_proto::dto::memory::{
-    MemoryDriverKind, MemoryEntryView, MemoryKind, MemoryRecallHit,
+    MemoryAuthorKind, MemoryDriverKind, MemoryEntryView, MemoryKind, MemoryRecallHit, MemoryTier,
     UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::{AppError, OrgId, SpaceId};
@@ -22,6 +25,14 @@ pub const MAX_MEMORY_CONTENT_CHARS: usize = 16_384;
 pub const MAX_MEMORY_TAGS: usize = 32;
 /// Maximum permitted character length of an individual tag.
 pub const MAX_MEMORY_TAG_CHARS: usize = 64;
+/// Maximum permitted character length of a `topic_path`.
+pub const MAX_MEMORY_TOPIC_PATH_CHARS: usize = 256;
+/// Maximum permitted character length of a `summary_line`.
+pub const MAX_MEMORY_SUMMARY_LINE_CHARS: usize = 200;
+/// Maximum number of whitespace-split terms used for CJK-friendly `ILIKE ALL` recall.
+pub const MAX_RECALL_ILIKE_TERMS: usize = 6;
+/// Upper bound for configurable per-Space token budgets.
+pub const MAX_MEMORY_TOKEN_CAP: i32 = 32_768;
 
 /// Sanitized memory content ready for persistence, along with token and redaction metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +82,127 @@ pub fn prepare_redacted_memory_content(raw: &str) -> Result<PreparedMemoryConten
         redaction_count,
         redacted_rules,
     })
+}
+
+/// Normalizes an optional hierarchical `topic_path` (e.g. `"decisions/storage"`).
+#[must_use]
+pub fn normalize_topic_path(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let segments: Vec<&str> = raw
+        .trim()
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    segments
+        .join("/")
+        .chars()
+        .take(MAX_MEMORY_TOPIC_PATH_CHARS)
+        .collect()
+}
+
+/// Normalizes an optional single-line summary, falling back to a concise redacted first line
+/// derived from `content` when omitted or blank.
+#[must_use]
+pub fn normalize_summary_line(raw: Option<&str>, content: &str) -> String {
+    let candidate = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| redact_secrets(s).text)
+        .unwrap_or_else(|| {
+            content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .to_string()
+        });
+
+    let mut out = String::new();
+    let mut prev_ws = true;
+    let mut count = 0usize;
+    for ch in candidate.chars() {
+        if count >= MAX_MEMORY_SUMMARY_LINE_CHARS {
+            break;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                count += 1;
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            count += 1;
+            prev_ws = false;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Validates memory `content` and `summary_line` against ADR-0006 deterministic safety rules.
+pub fn validate_memory_fields(
+    content: &str,
+    summary_line: &str,
+    tier: MemoryTier,
+) -> Result<(), AppError> {
+    let content_scope = match tier {
+        MemoryTier::HotIndex => ContentCheckScope::HotIndex,
+        MemoryTier::ColdNote => ContentCheckScope::ColdNote,
+    };
+    validate_memory_content(content, content_scope)
+        .map_err(|v| AppError::BadRequest(format!("memory content rejected: {v}")))?;
+    if !summary_line.is_empty() {
+        validate_memory_content(summary_line, ContentCheckScope::SummaryLine)
+            .map_err(|v| AppError::BadRequest(format!("memory summary_line rejected: {v}")))?;
+    }
+    Ok(())
+}
+
+/// Extracts up to `MAX_RECALL_ILIKE_TERMS` whitespace-split, escaped `%term%` patterns for
+/// CJK-friendly multi-term `ILIKE ALL(...)` matching in PG17.
+#[must_use]
+pub fn extract_recall_ilike_patterns(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut patterns = Vec::new();
+    for term in query.split_whitespace() {
+        let trimmed = term.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if seen.insert(lower) {
+            patterns.push(format!("%{}%", escape_ilike(trimmed)));
+            if patterns.len() >= MAX_RECALL_ILIKE_TERMS {
+                break;
+            }
+        }
+    }
+    patterns
+}
+
+/// Validates optional per-Space hot/index token budget overrides.
+pub fn validate_token_caps(
+    hot_token_cap: Option<i32>,
+    index_token_cap: Option<i32>,
+) -> Result<(Option<i32>, Option<i32>), AppError> {
+    if let Some(cap) = hot_token_cap
+        && !(1..=MAX_MEMORY_TOKEN_CAP).contains(&cap)
+    {
+        return Err(AppError::BadRequest(format!(
+            "hot_token_cap must be between 1 and {MAX_MEMORY_TOKEN_CAP}"
+        )));
+    }
+    if let Some(cap) = index_token_cap
+        && !(1..=MAX_MEMORY_TOKEN_CAP).contains(&cap)
+    {
+        return Err(AppError::BadRequest(format!(
+            "index_token_cap must be between 1 and {MAX_MEMORY_TOKEN_CAP}"
+        )));
+    }
+    Ok((hot_token_cap, index_token_cap))
 }
 
 /// Merges `token_estimate` and `redaction_count` into an existing `metadata_json` object
@@ -210,6 +342,7 @@ pub fn validate_provider_config(
             "active_driver 'mcp' requires a non-empty mcp_server_id".into(),
         ));
     }
+    validate_token_caps(req.hot_token_cap, req.index_token_cap)?;
     let strategy_skill_slug = req
         .strategy_skill_slug
         .as_deref()
@@ -228,8 +361,24 @@ pub fn score_memory_match(
     tags: &[String],
     fts_rank: f64,
 ) -> (f64, &'static str) {
-    let q_lower = query.trim().to_ascii_lowercase();
-    let c_lower = content.to_ascii_lowercase();
+    score_memory_match_extended(query, content, "", "", tags, fts_rank)
+}
+
+/// Computes a deterministic relevance score across `content`, `topic_path`, `summary_line`,
+/// `tags`, and PG17 FTS rank (supporting multi-term CJK queries).
+#[must_use]
+pub fn score_memory_match_extended(
+    query: &str,
+    content: &str,
+    topic_path: &str,
+    summary_line: &str,
+    tags: &[String],
+    fts_rank: f64,
+) -> (f64, &'static str) {
+    let q_lower = query.trim().to_lowercase();
+    let c_lower = content.to_lowercase();
+    let t_lower = topic_path.to_lowercase();
+    let s_lower = summary_line.to_lowercase();
 
     let mut score = if fts_rank.is_finite() && fts_rank > 0.0 {
         (fts_rank * 2.0).min(1.0)
@@ -238,7 +387,8 @@ pub fn score_memory_match(
     };
     let has_fts = score > 0.0;
 
-    let has_exact_substring = !q_lower.is_empty() && c_lower.contains(&q_lower);
+    let has_exact_substring = !q_lower.is_empty()
+        && (c_lower.contains(&q_lower) || t_lower.contains(&q_lower) || s_lower.contains(&q_lower));
     if has_exact_substring {
         score += 0.55;
     }
@@ -251,7 +401,7 @@ pub fn score_memory_match(
     let mut tag_hits = 0usize;
     let mut token_hits = 0usize;
     for tok in &query_tokens {
-        if c_lower.contains(tok) {
+        if c_lower.contains(tok) || t_lower.contains(tok) || s_lower.contains(tok) {
             token_hits += 1;
         }
         if tags.iter().any(|t| t == tok || t.contains(tok)) {
@@ -348,6 +498,18 @@ pub(crate) fn parse_external_mcp_hits(
             .and_then(|k| MemoryKind::parse(k).ok())
             .unwrap_or_default();
 
+        let tier = item
+            .get("tier")
+            .and_then(Value::as_str)
+            .and_then(|t| MemoryTier::parse(t).ok())
+            .unwrap_or_default();
+
+        let topic_path = normalize_topic_path(item.get("topic_path").and_then(Value::as_str));
+        let summary_line =
+            normalize_summary_line(item.get("summary_line").and_then(Value::as_str), text);
+        let content_fingerprint = compute_memory_fingerprint(text);
+        let token_estimate = i32::try_from(estimate_tokens(text)).unwrap_or(i32::MAX);
+
         let tags = item
             .get("tags")
             .and_then(Value::as_array)
@@ -387,6 +549,14 @@ pub(crate) fn parse_external_mcp_hits(
                 provider_id: format!("mcp:{server_id}"),
                 strategy_skill_slug: strategy_skill_slug.to_string(),
                 kind,
+                tier,
+                topic_path,
+                summary_line,
+                content_fingerprint,
+                author_kind: MemoryAuthorKind::Import,
+                token_estimate,
+                redaction_count: 0,
+                version_rev: 1,
                 content: text.to_string(),
                 source_uri,
                 source_label,

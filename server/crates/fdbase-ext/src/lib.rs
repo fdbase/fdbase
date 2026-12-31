@@ -9,6 +9,7 @@ pub mod mcp;
 mod mcp_stdio;
 pub mod memory;
 mod memory_helpers;
+mod memory_versions;
 pub mod overlay;
 pub mod package;
 pub mod registry;

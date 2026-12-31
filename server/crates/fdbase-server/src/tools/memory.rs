@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use fdbase_ext::{BoxFuture, MemoryHub, ToolHandler};
-use fdbase_proto::dto::memory::{MemoryIngestRequest, MemoryKind, MemoryRecallRequest};
+use fdbase_proto::dto::memory::{
+    MemoryAuthorKind, MemoryIngestRequest, MemoryKind, MemoryRecallRequest, MemoryTier,
+};
 use fdbase_proto::{
     AppError, Principal, SpaceId, ToolDescriptor, ToolExecutionOutput, ToolRiskLevel,
 };
@@ -133,6 +135,19 @@ impl ToolHandler for MemoryIngestTool {
                         "type": "string",
                         "enum": ["fact", "preference", "decision", "procedure", "episode"]
                     },
+                    "tier": {
+                        "type": "string",
+                        "enum": ["hot_index", "cold_note"],
+                        "description": "Optional storage tier (default: cold_note)"
+                    },
+                    "topic_path": {
+                        "type": "string",
+                        "description": "Optional hierarchical topic path (e.g. decisions/storage)"
+                    },
+                    "summary_line": {
+                        "type": "string",
+                        "description": "Optional concise single-line summary for cold index"
+                    },
                     "source_label": { "type": "string" },
                     "tags": {
                         "type": "array",
@@ -170,6 +185,18 @@ impl ToolHandler for MemoryIngestTool {
                 Some(raw) => MemoryKind::parse(raw)?,
                 None => MemoryKind::Fact,
             };
+            let tier = match args.get("tier").and_then(Value::as_str) {
+                Some(raw) => Some(MemoryTier::parse(raw)?),
+                None => None,
+            };
+            let topic_path = args
+                .get("topic_path")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let summary_line = args
+                .get("summary_line")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let source_label = args
                 .get("source_label")
                 .and_then(Value::as_str)
@@ -201,6 +228,10 @@ impl ToolHandler for MemoryIngestTool {
                         source_label,
                         tags,
                         strategy_skill_slug,
+                        tier,
+                        topic_path,
+                        summary_line,
+                        author_kind: Some(MemoryAuthorKind::AgentHitl),
                     },
                 )
                 .await?;
@@ -268,7 +299,12 @@ impl ToolHandler for MemoryForgetTool {
                 .map_err(|err| AppError::BadRequest(format!("invalid entry_id: {err}")))?;
 
             let res = memory
-                .forget_entry(principal.org_id, space_id, entry_id)
+                .forget_entry_with_actor(
+                    principal.org_id,
+                    space_id,
+                    entry_id,
+                    Some(principal.user_id),
+                )
                 .await?;
 
             Ok(ToolExecutionOutput {

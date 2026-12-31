@@ -1,5 +1,5 @@
 /* ==========================================================================
-   MemoryInspectorDrawer — ADR-0002 UI Slot ⑤ (Inspector Sheet)
+   MemoryInspectorDrawer — ADR-0002 UI Slot ⑤ & ADR-0006 P1 Tiered Memory UI
    Strictly theme.css tokens only: fill OR border, never both; explicit transition properties only.
    ========================================================================== */
 
@@ -152,6 +152,62 @@
   transform: scale(0.98);
 }
 
+/* Tier Filter Tabs & Hot-Layer Token Budget */
+.mem-tier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.mem-tier-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+}
+
+.mem-tier-tab {
+  height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  white-space: nowrap;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-tier-tab:hover {
+  color: var(--text);
+}
+
+.mem-tier-tab.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-budget-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mem-budget-pill.is-over {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
 /* Kind Filter Chips */
 .mem-filter-chips {
   display: flex;
@@ -205,14 +261,14 @@
 }
 
 .mem-field-label {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--secondary);
 }
 
 .mem-field-hint {
   margin: 0;
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
   line-height: var(--leading-tight);
 }
@@ -380,7 +436,7 @@
 
 .mem-entry-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-8);
 }
@@ -390,18 +446,32 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-4);
+  min-width: 0;
 }
 
+.mem-tier-badge,
 .mem-kind-badge,
+.mem-rev-badge,
 .mem-provider-badge,
-.mem-score-badge {
+.mem-score-badge,
+.mem-author-badge {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: 22px;
   padding: 0 var(--space-6);
   border-radius: var(--radius-xs);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
+}
+
+.mem-tier-badge {
+  background-color: var(--field);
+  color: var(--secondary);
+}
+
+.mem-tier-badge.is-hot {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
 }
 
 .mem-kind-badge {
@@ -409,7 +479,13 @@
   color: var(--text);
 }
 
-.mem-provider-badge {
+.mem-rev-badge {
+  background-color: var(--field);
+  color: var(--secondary);
+}
+
+.mem-provider-badge,
+.mem-author-badge {
   background-color: var(--field);
   color: var(--secondary);
 }
@@ -419,8 +495,23 @@
   color: var(--tertiary);
 }
 
+.mem-topic-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mem-timestamp {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
   flex-shrink: 0;
 }
@@ -438,6 +529,87 @@
 .mem-edit-box {
   display: flex;
   flex-direction: column;
+  gap: var(--space-8);
+}
+
+/* 409 CAS Conflict Box */
+.mem-conflict-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.mem-conflict-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--attention);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.mem-conflict-icon {
+  flex-shrink: 0;
+}
+
+.mem-conflict-title {
+  line-height: var(--leading-tight);
+}
+
+.mem-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.mem-conflict-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--background);
+  min-width: 0;
+}
+
+.mem-conflict-pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mem-conflict-pane-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-conflict-pane-meta {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-conflict-body {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text);
+  line-height: var(--leading-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.mem-conflict-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-8);
 }
 
@@ -522,7 +694,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
 }
 
 .mem-entry-footer {
@@ -532,25 +704,43 @@
   padding-top: var(--space-2);
 }
 
-.mem-entry-actions,
-.mem-forget-confirm {
+.mem-entry-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-6);
+}
+
+.mem-forget-confirm {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
 }
 
 .mem-forget-prompt {
   font-size: var(--text-caption);
   color: var(--danger);
+  line-height: var(--leading-tight);
+}
+
+.mem-forget-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-6);
 }
 
 .mem-action-pill {
-  height: 24px;
+  height: 26px;
   padding: 0 var(--space-8);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -558,7 +748,8 @@
   transition: background-color var(--hover), color var(--hover);
 }
 
-.mem-action-pill:hover:not(:disabled) {
+.mem-action-pill:hover:not(:disabled),
+.mem-action-pill.is-active {
   background-color: var(--field-strong);
   color: var(--text);
 }
@@ -570,6 +761,110 @@
 
 .mem-action-pill:disabled {
   color: var(--tertiary);
+}
+
+/* Version History Panel */
+.mem-versions-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.mem-versions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.mem-versions-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-versions-current {
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.mem-versions-empty {
+  padding: var(--space-12) var(--space-8);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.mem-versions-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.mem-version-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--background);
+}
+
+.mem-version-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+
+.mem-version-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.mem-version-content {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text);
+  line-height: var(--leading-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.mem-version-reason {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.mem-version-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.mem-version-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.mem-version-confirm-prompt {
+  font-size: var(--text-caption);
+  color: var(--secondary);
 }
 
 /* Driver & Strategy Config Tab */

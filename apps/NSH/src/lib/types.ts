@@ -409,11 +409,21 @@ export interface TableObsidianExportResponse {
 
 export type MemoryKind = "fact" | "preference" | "decision" | "procedure" | "episode";
 
+export type MemoryTier = "hot_index" | "cold_note";
+
+export type MemoryAuthorKind = "user" | "agent_hitl" | "dream" | "import" | "system";
+
 export interface MemoryEntry {
   id: string;
   space_id: string;
   category: MemoryKind;
   kind?: MemoryKind;
+  tier?: MemoryTier;
+  topic_path?: string;
+  summary_line?: string;
+  version_rev?: number;
+  token_estimate?: number;
+  author_kind?: MemoryAuthorKind;
   content: string;
   pinned?: boolean;
   source?: string | null;
@@ -422,6 +432,27 @@ export interface MemoryEntry {
   tags?: string[];
   updated_at: string;
   created_at?: string;
+}
+
+export interface MemoryVersionView {
+  id: string;
+  entry_id: string;
+  version_rev: number;
+  content: string;
+  summary_line: string;
+  tier: MemoryTier;
+  topic_path: string;
+  author_kind: MemoryAuthorKind;
+  actor_user_id?: string | null;
+  change_reason: string;
+  created_at: string;
+}
+
+export interface MemoryConflictBody {
+  error: string;
+  expected_rev: number;
+  current_rev: number;
+  latest: MemoryEntry;
 }
 
 /* ── Chat, Agent Harness, Approvals, Bots, PTY, Worktree ──────────────── */

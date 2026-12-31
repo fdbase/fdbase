@@ -1,8 +1,12 @@
 //! Pre-write secret and credential redaction engine (hand-written, zero regex dependencies).
 //!
 //! Scans arbitrary text for high-risk credentials (PEM private keys, Anthropic/OpenAI API keys,
-//! AWS access keys, GitHub tokens, JWTs, database URL passwords, and Bearer tokens) and replaces
-//! each matched span with `[REDACTED:<rule>]`.
+//! AWS access keys, GitHub tokens, JWTs, database URL passwords, Bearer tokens) and value-verified
+//! personal sensitive values (Luhn-checked payment cards, ISO 7064 Mod 11-2 PRC resident IDs, and
+//! natural-language plaintext password assignments), replacing each matched span with
+//! `[REDACTED:<rule>]`.
+
+use std::collections::HashMap;
 
 /// A single matched credential span in the original input string (byte offsets).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +66,39 @@ pub fn contains_secret(input: &str) -> bool {
     !find_all_matches(input).is_empty()
 }
 
+/// Compares multiset counts of detected secret matches between `before` and `after`, returning
+/// only secrets newly introduced (or assembled across split edits) in `after`.
+#[must_use]
+pub fn added_secrets(before: &str, after: &str) -> Vec<RedactionMatch> {
+    let before_matches = find_all_matches(before);
+    let after_matches = find_all_matches(after);
+    if after_matches.is_empty() {
+        return Vec::new();
+    }
+
+    let mut before_counts: HashMap<(&'static str, &str), usize> = HashMap::new();
+    for m in &before_matches {
+        if let Some(slice) = before.get(m.start..m.end) {
+            *before_counts.entry((m.rule, slice)).or_insert(0) += 1;
+        }
+    }
+
+    let mut added = Vec::new();
+    for m in after_matches {
+        let key = after.get(m.start..m.end).map(|slice| (m.rule, slice));
+        if let Some(k) = key {
+            if let Some(count) = before_counts.get_mut(&k) {
+                if *count > 0 {
+                    *count -= 1;
+                    continue;
+                }
+            }
+        }
+        added.push(m);
+    }
+    added
+}
+
 #[derive(Debug, Clone)]
 struct Candidate {
     rule: &'static str,
@@ -82,6 +119,9 @@ fn find_all_matches(input: &str) -> Vec<RedactionMatch> {
     scan_jwts(bytes, &mut candidates);
     scan_db_passwords(bytes, &mut candidates);
     scan_bearer_tokens(bytes, &mut candidates);
+    scan_prc_resident_ids(bytes, &mut candidates);
+    scan_payment_card_numbers(bytes, &mut candidates);
+    scan_plaintext_passwords(input, &mut candidates);
 
     // Sort by earliest start, then longest span, then highest priority (lower number).
     candidates.sort_by(|a, b| {
@@ -540,6 +580,290 @@ fn scan_bearer_tokens(bytes: &[u8], out: &mut Vec<Candidate>) {
     }
 }
 
+fn scan_prc_resident_ids(bytes: &[u8], out: &mut Vec<Candidate>) {
+    let mut i = 0usize;
+    while i + 18 <= bytes.len() {
+        let ok = has_valid_left_boundary(bytes, i)
+            && bytes.get(i + 18).is_none_or(|&next| !is_ident_byte(next))
+            && bytes.get(i..i + 18).is_some_and(is_valid_prc_resident_id);
+        if ok {
+            out.push(Candidate {
+                rule: "prc_resident_id",
+                priority: 9,
+                start: i,
+                end: i + 18,
+            });
+            i += 18;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn is_valid_prc_resident_id(slice: &[u8]) -> bool {
+    let (Some(p17), Some(&last)) = (slice.get(..17), slice.get(17)) else {
+        return false;
+    };
+    if slice.len() != 18
+        || !p17.iter().all(u8::is_ascii_digit)
+        || !(last.is_ascii_digit() || last == b'X' || last == b'x')
+    {
+        return false;
+    }
+    let province = parse_u32_digits(&p17[0..2]);
+    let year = parse_u32_digits(&p17[6..10]);
+    let month = parse_u32_digits(&p17[10..12]);
+    let day = parse_u32_digits(&p17[12..14]);
+    let valid_province = matches!(
+        province,
+        11..=15 | 21..=23 | 31..=37 | 41..=46 | 50..=54 | 61..=65 | 71 | 81 | 82
+    );
+    if !valid_province || !(1900..=2099).contains(&year) || !(1..=12).contains(&month) {
+        return false;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    };
+    if day == 0 || day > max_day {
+        return false;
+    }
+    const WEIGHTS: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+    const CHECK_MAP: [u8; 11] = *b"10X98765432";
+    let sum: u32 = p17
+        .iter()
+        .zip(WEIGHTS)
+        .map(|(&b, w)| u32::from(b - b'0') * w)
+        .sum();
+    CHECK_MAP.get((sum % 11) as usize) == Some(&last.to_ascii_uppercase())
+}
+
+fn parse_u32_digits(digits: &[u8]) -> u32 {
+    digits
+        .iter()
+        .fold(0u32, |acc, &b| acc * 10 + u32::from(b - b'0'))
+}
+
+fn scan_payment_card_numbers(bytes: &[u8], out: &mut Vec<Candidate>) {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let left_ok = i == 0
+            || bytes.get(i - 1).is_some_and(|&prev| {
+                !is_ident_byte(prev)
+                    && (prev != b'-'
+                        || i < 2
+                        || bytes.get(i - 2).is_none_or(|&p2| !is_ident_byte(p2)))
+            });
+        if !left_ok {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        let (start, mut end) = (i, i);
+        let mut digits: Vec<u8> = Vec::with_capacity(20);
+        let mut sep: Option<u8> = None;
+        while let Some(&b) = bytes.get(end) {
+            if b.is_ascii_digit() {
+                digits.push(b - b'0');
+                end += 1;
+            } else if (b == b' ' || b == b'-')
+                && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+                && sep.is_none_or(|s| s == b)
+            {
+                sep = Some(b);
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let right_ok = bytes.get(end).is_none_or(|&next| {
+            !is_ident_byte(next)
+                && (next != b'-' || bytes.get(end + 1).is_none_or(|&n2| !is_ident_byte(n2)))
+        });
+        if right_ok && is_valid_non_test_card(&digits) {
+            out.push(Candidate {
+                rule: "payment_card_number",
+                priority: 10,
+                start,
+                end,
+            });
+        }
+        i = end.max(i + 1);
+    }
+}
+
+fn is_valid_non_test_card(digits: &[u8]) -> bool {
+    if !(13..=19).contains(&digits.len()) || digits.iter().all(|&d| d == digits[0]) {
+        return false;
+    }
+    let valid_iin = matches!(digits[0], 3..=6)
+        || (digits[0] == 2
+            && (2221..=2720).contains(
+                &(u32::from(digits[0]) * 1000
+                    + u32::from(digits[1]) * 100
+                    + u32::from(digits[2]) * 10
+                    + u32::from(digits[3])),
+            ));
+    let is_test = matches!(
+        [digits[0], digits[1], digits[2], digits[3]],
+        [4, 1, 1, 1] | [4, 2, 4, 2] | [5, 5, 5, 5] | [0, 0, 0, 0] | [1, 1, 1, 1] | [9, 9, 9, 9]
+    ) || matches!(
+        digits,
+        [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+            | [6, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7]
+            | [3, 7, 8, 2, 8, 2, 2, 4, 6, 3, 1, 0, 0, 0, 5]
+    );
+    if !valid_iin || is_test {
+        return false;
+    }
+    let mut sum = 0u32;
+    let mut double = false;
+    for &d in digits.iter().rev() {
+        let mut v = u32::from(d);
+        if double {
+            v = if v * 2 > 9 { v * 2 - 9 } else { v * 2 };
+        }
+        sum += v;
+        double = !double;
+    }
+    sum % 10 == 0
+}
+
+fn scan_plaintext_passwords(input: &str, out: &mut Vec<Candidate>) {
+    const EN: &[&str] = &[
+        "password is",
+        "password:",
+        "password =",
+        "password=",
+        "passwd is",
+        "passwd:",
+        "passwd =",
+        "passwd=",
+    ];
+    const ZH: &[&str] = &[
+        "密码是",
+        "密码：",
+        "密码:",
+        "密码为",
+        "口令是",
+        "口令：",
+        "口令:",
+    ];
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < input.len() {
+        let Some(rest) = input.get(i..) else { break };
+        let matched_len = if has_valid_left_boundary(bytes, i) {
+            EN.iter().find_map(|&p| {
+                (starts_with_ascii_ci(bytes, i, p.as_bytes())
+                    && (!p.ends_with("is")
+                        || bytes
+                            .get(i + p.len())
+                            .is_some_and(|&b| b == b' ' || b == b'\t')))
+                .then_some(p.len())
+            })
+        } else {
+            None
+        }
+        .or_else(|| {
+            ZH.iter()
+                .find_map(|&p| rest.starts_with(p).then_some(p.len()))
+        });
+
+        if let Some(plen) = matched_len {
+            let mut pos = i + plen;
+            while bytes.get(pos).is_some_and(|&b| b == b' ' || b == b'\t') {
+                pos += 1;
+            }
+            let quote = bytes
+                .get(pos)
+                .copied()
+                .filter(|&b| matches!(b, b'"' | b'\'' | b'`'));
+            if quote.is_some() {
+                pos += 1;
+            }
+            let val_start = pos;
+            let mut val_end = val_start;
+            while let Some(ch) = input.get(val_end..).and_then(|s| s.chars().next()) {
+                if ch.is_whitespace()
+                    || quote.is_some_and(|q| ch == char::from(q))
+                    || matches!(ch, ',' | ';' | '，' | '；' | '。' | ')' | ']' | '}' | '>')
+                {
+                    break;
+                }
+                val_end += ch.len_utf8();
+            }
+            if quote.is_none() && val_end > val_start && bytes.get(val_end - 1) == Some(&b'.') {
+                val_end -= 1;
+            }
+            if input
+                .get(val_start..val_end)
+                .is_some_and(looks_like_actual_secret)
+            {
+                out.push(Candidate {
+                    rule: "plaintext_password",
+                    priority: 11,
+                    start: val_start,
+                    end: val_end,
+                });
+                i = val_end;
+                continue;
+            }
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+fn looks_like_actual_secret(val: &str) -> bool {
+    if !(8..=128).contains(&val.len()) || !val.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return false;
+    }
+    let lower = val.to_ascii_lowercase();
+    let excluded_prefix = ["[REDACTED:", "$", "%", "<", "{{", "/", "./"]
+        .iter()
+        .any(|p| val.starts_with(p))
+        || lower.starts_with("http://")
+        || lower.starts_with("https://");
+    let excluded_marker = val.contains("***")
+        || val.bytes().all(|b| b == b'*' || b == b'x' || b == b'X')
+        || [
+            "your_password",
+            "your-password",
+            "changeme",
+            "placeholder",
+            "redacted",
+            "example_pass",
+            "example-pass",
+            "secret_here",
+        ]
+        .iter()
+        .any(|p| lower.contains(p));
+    if excluded_prefix || excluded_marker {
+        return false;
+    }
+    let has_digit = val.bytes().any(|b| b.is_ascii_digit());
+    let has_symbol = val.bytes().any(|b| b.is_ascii_punctuation());
+    let classes = usize::from(val.bytes().any(|b| b.is_ascii_lowercase()))
+        + usize::from(val.bytes().any(|b| b.is_ascii_uppercase()))
+        + usize::from(has_digit)
+        + usize::from(has_symbol);
+    classes >= 2 && (has_digit || has_symbol)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +963,64 @@ mod tests {
         let res = redact_secrets(benign);
         assert_eq!(res.text, benign);
         assert!(res.redactions.is_empty());
+    }
+
+    #[test]
+    fn detects_luhn_cards_prc_ids_and_plaintext_passwords_without_false_positives() {
+        let valid_card = "4532-1488-0343-6464";
+        let invalid_luhn_card = "4532-1488-0343-6467";
+        let test_card = "4242-4242-4242-4242";
+        let timestamp = "1735689600000";
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let valid_prc_id = "11010519491231002X";
+        let invalid_prc_id = "110105194912310021";
+
+        let sensitive = format!(
+            "card={valid_card} id={valid_prc_id} password is MyS3cret!99 密码：Abc#2027Pass"
+        );
+        let res = redact_secrets(&sensitive);
+        assert!(res.text.contains("card=[REDACTED:payment_card_number]"));
+        assert!(res.text.contains("id=[REDACTED:prc_resident_id]"));
+        assert!(
+            res.text
+                .contains("password is [REDACTED:plaintext_password]")
+        );
+        assert!(res.text.contains("密码：[REDACTED:plaintext_password]"));
+        assert!(!res.text.contains(valid_card));
+        assert!(!res.text.contains(valid_prc_id));
+        assert!(!res.text.contains("MyS3cret!99"));
+        assert!(!res.text.contains("Abc#2027Pass"));
+
+        let benign = format!(
+            "Test card {test_card}, bad_luhn={invalid_luhn_card}, ts={timestamp}, uuid={uuid}, bad_id={invalid_prc_id}. "
+        ) + "Password reset flow uses argon2id. API key rotation policy is 90 days. "
+            + "password is $DB_PASSWORD or ${APP_PASS} or *** or <redacted> or your_password.";
+        assert!(!contains_secret(&benign), "unexpected match in: {benign}");
+    }
+
+    #[test]
+    fn added_secrets_catches_split_edit_pem_assembly_and_ignores_unrelated_edits() {
+        let pem_half_1 = concat!(
+            "notes\n-----BEGIN ",
+            "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7SplitEditKey123456\n"
+        );
+        let pem_assembled = format!("{pem_half_1}-----END RSA PRIVATE KEY-----");
+
+        assert!(added_secrets("", pem_half_1).is_empty());
+        let assembled = added_secrets(pem_half_1, &pem_assembled);
+        assert_eq!(assembled.len(), 1);
+        assert_eq!(assembled[0].rule, "pem_private_key");
+
+        let existing = concat!(
+            "key=",
+            "sk-proj-",
+            "ExistingSecret1234567890abcdef\nold line"
+        );
+        let harmless_edit = concat!(
+            "key=",
+            "sk-proj-",
+            "ExistingSecret1234567890abcdef\nnew line"
+        );
+        assert!(added_secrets(existing, harmless_edit).is_empty());
     }
 }

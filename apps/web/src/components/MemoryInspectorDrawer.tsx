@@ -5,6 +5,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  History,
   Plus,
   Search,
   ShieldCheck,
@@ -15,10 +16,13 @@ import type {
   MemoryDriverKind,
   MemoryEntryView,
   MemoryKind,
+  MemoryTier,
   SpaceId,
 } from '../api/types';
 import { useMemoryHub } from '../hooks/useMemoryHub';
 import { Select, Sheet } from '../primitives';
+import { MemoryConflictBox } from './MemoryConflictBox';
+import { MemoryVersionsPanel } from './MemoryVersionsPanel';
 import './memory-inspector-drawer.css';
 
 export interface MemoryInspectorDrawerProps {
@@ -46,6 +50,17 @@ const KIND_LABELS: Record<MemoryKind, string> = {
   procedure: '流程',
   episode: '情景',
 };
+
+const TIER_TABS: ReadonlyArray<{ id: 'all' | MemoryTier; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'hot_index', label: '热层索引' },
+  { id: 'cold_note', label: '冷层主题' },
+];
+
+const TIER_OPTIONS: ReadonlyArray<{ value: MemoryTier; label: string }> = [
+  { value: 'hot_index', label: '热层索引（开场注入）' },
+  { value: 'cold_note', label: '冷层主题（按需召回）' },
+];
 
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
@@ -146,16 +161,21 @@ export function MemoryInspectorDrawer({
     : 'fdb://default/manual/note';
   const [newContent, setNewContent] = useState('');
   const [newKind, setNewKind] = useState<MemoryKind>('fact');
+  const [newTier, setNewTier] = useState<MemoryTier>('cold_note');
+  const [newTopicPath, setNewTopicPath] = useState('');
   const [newSourceUri, setNewSourceUri] = useState(defaultSourceUri);
   const [newSourceLabel, setNewSourceLabel] = useState('');
   const [newTags, setNewTags] = useState('');
 
-  // Inline edit / forget / copy state
+  // Inline edit / forget / versions / copy state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editKind, setEditKind] = useState<MemoryKind>('fact');
+  const [editTier, setEditTier] = useState<MemoryTier>('cold_note');
+  const [editTopicPath, setEditTopicPath] = useState('');
   const [editTags, setEditTags] = useState('');
   const [confirmForgetId, setConfirmForgetId] = useState<string | null>(null);
+  const [versionsEntryId, setVersionsEntryId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Driver & strategy form state
@@ -170,6 +190,7 @@ export function MemoryInspectorDrawer({
     );
     setEditingId(null);
     setConfirmForgetId(null);
+    setVersionsEntryId(null);
   }, [spaceId]);
 
   useEffect(() => {
@@ -198,12 +219,15 @@ export function MemoryInspectorDrawer({
     const ok = await hub.ingest({
       content,
       kind: newKind,
+      tier: newTier,
+      topic_path: newTopicPath.trim() || null,
       source_uri: sourceUri,
       source_label: newSourceLabel.trim() || null,
       tags: parseTagsInput(newTags),
     });
     if (ok) {
       setNewContent('');
+      setNewTopicPath('');
       setNewSourceLabel('');
       setNewTags('');
       setNewSourceUri(defaultSourceUri);
@@ -221,10 +245,20 @@ export function MemoryInspectorDrawer({
 
   const startEdit = (entry: MemoryEntryView) => {
     setConfirmForgetId(null);
+    setVersionsEntryId(null);
     setEditingId(entry.id);
     setEditContent(entry.content);
     setEditKind(entry.kind);
+    setEditTier(entry.tier ?? 'cold_note');
+    setEditTopicPath(entry.topic_path ?? '');
     setEditTags(entry.tags.join(', '));
+  };
+
+  const cancelEdit = () => {
+    if (hub.conflict && hub.conflict.entryId === editingId) {
+      hub.dismissConflict();
+    }
+    setEditingId(null);
   };
 
   const handleSaveEdit = async (entryId: string) => {
@@ -233,6 +267,8 @@ export function MemoryInspectorDrawer({
     const ok = await hub.updateEntry(entryId, {
       content,
       kind: editKind,
+      tier: editTier,
+      topic_path: editTopicPath.trim(),
       tags: parseTagsInput(editTags),
     });
     if (ok) {
@@ -250,8 +286,18 @@ export function MemoryInspectorDrawer({
       void handleSaveEdit(entryId);
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      setEditingId(null);
+      cancelEdit();
     }
+  };
+
+  const handleToggleVersions = (entryId: string) => {
+    if (versionsEntryId === entryId) {
+      setVersionsEntryId(null);
+      return;
+    }
+    setConfirmForgetId(null);
+    setVersionsEntryId(entryId);
+    void hub.loadVersions(entryId);
   };
 
   const handleConfirmForget = async (entryId: string) => {
@@ -260,6 +306,9 @@ export function MemoryInspectorDrawer({
       setConfirmForgetId(null);
       if (editingId === entryId) {
         setEditingId(null);
+      }
+      if (versionsEntryId === entryId) {
+        setVersionsEntryId(null);
       }
     }
   };
@@ -290,17 +339,26 @@ export function MemoryInspectorDrawer({
     score?: number;
     matchedVia?: string;
   }> = hub.recallHits
-    ? hub.recallHits.map((hit) => ({
-        entry: hit.entry,
-        score: hit.score,
-        matchedVia: hit.matched_via,
-      }))
+    ? hub.recallHits
+        .filter(
+          (hit) =>
+            hub.tierFilter === 'all' || hit.entry.tier === hub.tierFilter,
+        )
+        .map((hit) => ({
+          entry: hit.entry,
+          score: hit.score,
+          matchedVia: hit.matched_via,
+        }))
     : hub.entries.map((entry) => ({ entry }));
 
   const isSavingIngest =
     hub.phase.kind === 'saving' && hub.phase.action === 'ingest';
   const isSavingConfig =
     hub.phase.kind === 'saving' && hub.phase.action === 'config';
+
+  const hotCap = hub.config?.hot_token_cap ?? 1200;
+  const hotTokens = hub.hotTokenUsage;
+  const isHotOverBudget = hotTokens > hotCap;
 
   const sheetDescription = spaceId
     ? `${spaceName || spaceId} · ${hub.activeDriver === 'mcp' ? '外部 MCP 驱动' : 'Space 内置驱动'}`
@@ -325,7 +383,7 @@ export function MemoryInspectorDrawer({
             type="button"
             role="tab"
             aria-selected={activeTab === 'entries'}
-            className={`mem-tab-btn${activeTab === 'entries' ? ' is-active' : ''}`}
+            className={`mem-tab-btn tone-focus${activeTab === 'entries' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('entries')}
           >
             记忆清单
@@ -334,7 +392,7 @@ export function MemoryInspectorDrawer({
             type="button"
             role="tab"
             aria-selected={activeTab === 'config'}
-            className={`mem-tab-btn${activeTab === 'config' ? ' is-active' : ''}`}
+            className={`mem-tab-btn tone-focus${activeTab === 'config' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('config')}
           >
             驱动与策略
@@ -346,7 +404,7 @@ export function MemoryInspectorDrawer({
             <span>{hub.phase.message}</span>
             <button
               type="button"
-              className="mem-banner-close"
+              className="mem-banner-close tone-focus"
               aria-label="关闭错误提示"
               onClick={hub.clearFeedback}
             >
@@ -360,7 +418,7 @@ export function MemoryInspectorDrawer({
             <span>{hub.phase.message}</span>
             <button
               type="button"
-              className="mem-banner-close"
+              className="mem-banner-close tone-focus"
               aria-label="关闭提示"
               onClick={hub.clearFeedback}
             >
@@ -396,7 +454,7 @@ export function MemoryInspectorDrawer({
                 {searchInput || hub.recallHits ? (
                   <button
                     type="button"
-                    className="mem-search-clear"
+                    className="mem-search-clear tone-focus"
                     aria-label="清空检索"
                     onClick={() => {
                       setSearchInput('');
@@ -409,13 +467,41 @@ export function MemoryInspectorDrawer({
               </div>
               <button
                 type="button"
-                className="mem-toggle-ingest-btn"
+                className="mem-toggle-ingest-btn tone-focus"
                 aria-expanded={showIngestForm}
                 onClick={() => setShowIngestForm((prev) => !prev)}
               >
                 <Plus size={13} strokeWidth={1.9} />
                 <span>记录新记忆</span>
               </button>
+            </div>
+
+            {/* Tier Filter Tabs + Hot-Layer Token Budget */}
+            <div className="mem-tier-row">
+              <div
+                className="mem-tier-tabs"
+                role="tablist"
+                aria-label="按热冷分层筛选"
+              >
+                {TIER_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={hub.tierFilter === tab.id}
+                    className={`mem-tier-tab tone-focus${hub.tierFilter === tab.id ? ' is-active' : ''}`}
+                    onClick={() => hub.setTierFilter(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <span
+                className={`mem-budget-pill tabular-nums${isHotOverBudget ? ' is-over' : ''}`}
+                title="热层索引开场注入 Token 预算"
+              >
+                {hotTokens} / {hotCap} tokens
+              </span>
             </div>
 
             {/* Kind Filter Chips */}
@@ -426,7 +512,7 @@ export function MemoryInspectorDrawer({
             >
               <button
                 type="button"
-                className={`mem-chip${hub.kindFilter === 'all' ? ' is-active' : ''}`}
+                className={`mem-chip tone-focus${hub.kindFilter === 'all' ? ' is-active' : ''}`}
                 onClick={() => hub.setKindFilter('all')}
               >
                 全部
@@ -435,7 +521,7 @@ export function MemoryInspectorDrawer({
                 <button
                   key={opt.id}
                   type="button"
-                  className={`mem-chip${hub.kindFilter === opt.id ? ' is-active' : ''}`}
+                  className={`mem-chip tone-focus${hub.kindFilter === opt.id ? ' is-active' : ''}`}
                   onClick={() => hub.setKindFilter(opt.id)}
                 >
                   {opt.label}
@@ -446,22 +532,45 @@ export function MemoryInspectorDrawer({
             {/* Collapsible Ingest Form */}
             {showIngestForm ? (
               <div className="mem-ingest-card">
-                <div className="mem-form-row">
-                  <label className="mem-field-label" htmlFor="mem-new-kind">
-                    类型
-                  </label>
-                  <Select
-                    id="mem-new-kind"
-                    ariaLabel="记忆类型"
-                    className="mem-select"
-                    value={newKind}
-                    onChange={(nextKind) => setNewKind(nextKind as MemoryKind)}
-                    options={KIND_OPTIONS.map((opt) => ({
-                      value: opt.id,
-                      label: opt.label,
-                    }))}
-                    disabled={isSavingIngest}
-                  />
+                <div className="mem-form-grid">
+                  <div className="mem-form-row">
+                    <label className="mem-field-label" htmlFor="mem-new-kind">
+                      类型
+                    </label>
+                    <Select
+                      id="mem-new-kind"
+                      ariaLabel="记忆类型"
+                      className="mem-select"
+                      value={newKind}
+                      onChange={(nextKind) =>
+                        setNewKind(nextKind as MemoryKind)
+                      }
+                      options={KIND_OPTIONS.map((opt) => ({
+                        value: opt.id,
+                        label: opt.label,
+                      }))}
+                      disabled={isSavingIngest}
+                    />
+                  </div>
+                  <div className="mem-form-row">
+                    <label className="mem-field-label" htmlFor="mem-new-tier">
+                      分层
+                    </label>
+                    <Select
+                      id="mem-new-tier"
+                      ariaLabel="记忆分层"
+                      className="mem-select"
+                      value={newTier}
+                      onChange={(nextTier) =>
+                        setNewTier(nextTier as MemoryTier)
+                      }
+                      options={TIER_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: opt.label,
+                      }))}
+                      disabled={isSavingIngest}
+                    />
+                  </div>
                 </div>
 
                 <textarea
@@ -473,6 +582,21 @@ export function MemoryInspectorDrawer({
                   aria-label="记忆内容"
                   disabled={isSavingIngest}
                 />
+
+                <div className="mem-form-row">
+                  <label className="mem-field-label" htmlFor="mem-new-topic">
+                    主题路径（可选）
+                  </label>
+                  <input
+                    id="mem-new-topic"
+                    type="text"
+                    className="mem-input mem-mono"
+                    value={newTopicPath}
+                    onChange={(e) => setNewTopicPath(e.target.value)}
+                    placeholder="如 decisions/auth 或 reference/infra"
+                    disabled={isSavingIngest}
+                  />
+                </div>
 
                 <div className="mem-form-row">
                   <label className="mem-field-label" htmlFor="mem-source-uri">
@@ -513,7 +637,7 @@ export function MemoryInspectorDrawer({
                 <div className="mem-form-actions">
                   <button
                     type="button"
-                    className="mem-ghost-btn"
+                    className="mem-ghost-btn tone-focus"
                     onClick={() => setShowIngestForm(false)}
                     disabled={isSavingIngest}
                   >
@@ -521,7 +645,7 @@ export function MemoryInspectorDrawer({
                   </button>
                   <button
                     type="button"
-                    className="mem-primary-btn"
+                    className="mem-primary-btn tone-focus"
                     disabled={
                       isSavingIngest ||
                       !newContent.trim() ||
@@ -539,11 +663,11 @@ export function MemoryInspectorDrawer({
             {hub.recallHits ? (
               <div className="mem-recall-meta">
                 <span className="tabular-nums">
-                  召回「{hub.recallQuery}」命中 {hub.recallHits.length} 条
+                  召回「{hub.recallQuery}」命中 {displayItems.length} 条
                 </span>
                 <button
                   type="button"
-                  className="mem-link-btn"
+                  className="mem-link-btn tone-focus"
                   onClick={() => {
                     setSearchInput('');
                     hub.clearRecall();
@@ -570,26 +694,51 @@ export function MemoryInspectorDrawer({
                 <div className="mem-empty-state">
                   {hub.recallHits
                     ? '未召回匹配的记忆条目，请尝试调整关键词。'
-                    : '当前空间暂无记忆条目，点击上方「记录新记忆」即可沉淀。'}
+                    : '当前筛选下暂无记忆条目，点击上方「记录新记忆」即可沉淀。'}
                 </div>
               ) : (
                 displayItems.map(({ entry, score, matchedVia }) => {
                   const isEditing = editingId === entry.id;
                   const isConfirmingForget = confirmForgetId === entry.id;
+                  const isShowingVersions = versionsEntryId === entry.id;
                   const isBusy =
                     hub.phase.kind === 'saving' &&
                     hub.phase.targetId === entry.id;
+                  const isRestoring =
+                    hub.phase.kind === 'saving' &&
+                    hub.phase.action === 'restore' &&
+                    hub.phase.targetId === entry.id;
+                  const activeConflict =
+                    hub.conflict && hub.conflict.entryId === entry.id
+                      ? hub.conflict
+                      : null;
 
                   return (
                     <article key={entry.id} className="mem-entry-card">
                       <div className="mem-entry-head">
                         <div className="mem-entry-badges">
+                          <span
+                            className={`mem-tier-badge${entry.tier === 'hot_index' ? ' is-hot' : ''}`}
+                          >
+                            {entry.tier === 'hot_index' ? '热层' : '冷层'}
+                          </span>
                           <span className="mem-kind-badge">
                             {KIND_LABELS[entry.kind]}
+                          </span>
+                          <span className="mem-rev-badge tabular-nums">
+                            v{entry.version_rev ?? 1}
                           </span>
                           <span className="mem-provider-badge">
                             {formatProviderLabel(entry.provider_id)}
                           </span>
+                          {entry.topic_path ? (
+                            <span
+                              className="mem-topic-pill mem-mono"
+                              title={entry.topic_path}
+                            >
+                              {entry.topic_path}
+                            </span>
+                          ) : null}
                           {score !== undefined ? (
                             <span
                               className="mem-score-badge tabular-nums"
@@ -606,17 +755,41 @@ export function MemoryInspectorDrawer({
 
                       {isEditing ? (
                         <div className="mem-edit-box">
-                          <Select
-                            ariaLabel="编辑记忆类型"
-                            className="mem-select"
-                            value={editKind}
-                            onChange={(nextKind) =>
-                              setEditKind(nextKind as MemoryKind)
-                            }
-                            options={KIND_OPTIONS.map((opt) => ({
-                              value: opt.id,
-                              label: opt.label,
-                            }))}
+                          <div className="mem-form-grid">
+                            <Select
+                              ariaLabel="编辑记忆类型"
+                              className="mem-select"
+                              value={editKind}
+                              onChange={(nextKind) =>
+                                setEditKind(nextKind as MemoryKind)
+                              }
+                              options={KIND_OPTIONS.map((opt) => ({
+                                value: opt.id,
+                                label: opt.label,
+                              }))}
+                              disabled={isBusy}
+                            />
+                            <Select
+                              ariaLabel="编辑记忆分层"
+                              className="mem-select"
+                              value={editTier}
+                              onChange={(nextTier) =>
+                                setEditTier(nextTier as MemoryTier)
+                              }
+                              options={TIER_OPTIONS.map((opt) => ({
+                                value: opt.value,
+                                label: opt.label,
+                              }))}
+                              disabled={isBusy}
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            className="mem-input mem-mono"
+                            value={editTopicPath}
+                            onChange={(e) => setEditTopicPath(e.target.value)}
+                            placeholder="主题路径（如 decisions/auth）"
+                            aria-label="编辑主题路径"
                             disabled={isBusy}
                           />
                           <textarea
@@ -636,24 +809,44 @@ export function MemoryInspectorDrawer({
                             aria-label="编辑标签"
                             disabled={isBusy}
                           />
-                          <div className="mem-form-actions">
-                            <button
-                              type="button"
-                              className="mem-ghost-btn"
-                              onClick={() => setEditingId(null)}
-                              disabled={isBusy}
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              className="mem-primary-btn"
-                              disabled={isBusy || !editContent.trim()}
-                              onClick={() => void handleSaveEdit(entry.id)}
-                            >
-                              {isBusy ? '保存中…' : '保存纠偏'}
-                            </button>
-                          </div>
+
+                          {activeConflict ? (
+                            <MemoryConflictBox
+                              draft={activeConflict.draft}
+                              body={activeConflict.body}
+                              busy={isBusy}
+                              onAdoptServer={() => {
+                                hub.dismissConflict();
+                                setEditingId(null);
+                              }}
+                              onForceSave={() => {
+                                void hub.forceSaveConflict().then((ok) => {
+                                  if (ok) {
+                                    setEditingId(null);
+                                  }
+                                });
+                              }}
+                            />
+                          ) : (
+                            <div className="mem-form-actions">
+                              <button
+                                type="button"
+                                className="mem-ghost-btn tone-focus"
+                                onClick={cancelEdit}
+                                disabled={isBusy}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className="mem-primary-btn tone-focus"
+                                disabled={isBusy || !editContent.trim()}
+                                onClick={() => void handleSaveEdit(entry.id)}
+                              >
+                                {isBusy ? '保存中…' : '保存纠偏'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <p className="mem-entry-content">{entry.content}</p>
@@ -822,56 +1015,84 @@ export function MemoryInspectorDrawer({
                         </div>
                       ) : null}
 
-                      {/* Entry Actions: Inspect / Edit / 2-Step Inline Forget */}
+                      {/* Entry Actions: Versions / Edit / 2-Step Inline Forget with Tombstone Semantics */}
                       {!isEditing ? (
                         <div className="mem-entry-footer">
                           {isConfirmingForget ? (
                             <div className="mem-forget-confirm">
                               <span className="mem-forget-prompt">
-                                确认永久遗忘此记忆？
+                                遗忘后将写入墓碑，后台整理不会再次复活该条记忆
                               </span>
-                              <button
-                                type="button"
-                                className="mem-ghost-btn"
-                                disabled={isBusy}
-                                onClick={() => setConfirmForgetId(null)}
-                              >
-                                取消
-                              </button>
-                              <button
-                                type="button"
-                                className="mem-danger-btn"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleConfirmForget(entry.id)
-                                }
-                              >
-                                {isBusy ? '遗忘中…' : '确认遗忘'}
-                              </button>
+                              <div className="mem-forget-buttons">
+                                <button
+                                  type="button"
+                                  className="mem-ghost-btn tone-focus"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmForgetId(null)}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  className="mem-danger-btn tone-focus"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleConfirmForget(entry.id)
+                                  }
+                                >
+                                  {isBusy ? '遗忘中…' : '确认遗忘'}
+                                </button>
+                              </div>
                             </div>
                           ) : (
                             <div className="mem-entry-actions">
                               <button
                                 type="button"
-                                className="mem-action-pill"
+                                className={`mem-action-pill tone-focus${isShowingVersions ? ' is-active' : ''}`}
+                                aria-expanded={isShowingVersions}
+                                disabled={isBusy}
+                                onClick={() => handleToggleVersions(entry.id)}
+                              >
+                                <History size={12} strokeWidth={1.8} />
+                                <span>历史</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="mem-action-pill tone-focus"
                                 disabled={isBusy}
                                 onClick={() => startEdit(entry)}
                               >
-                                <Edit3 size={11} strokeWidth={1.8} />
+                                <Edit3 size={12} strokeWidth={1.8} />
                                 <span>纠偏</span>
                               </button>
                               <button
                                 type="button"
-                                className="mem-action-pill is-danger"
+                                className="mem-action-pill is-danger tone-focus"
                                 disabled={isBusy}
-                                onClick={() => setConfirmForgetId(entry.id)}
+                                onClick={() => {
+                                  setVersionsEntryId(null);
+                                  setConfirmForgetId(entry.id);
+                                }}
                               >
-                                <Trash2 size={11} strokeWidth={1.8} />
+                                <Trash2 size={12} strokeWidth={1.8} />
                                 <span>遗忘</span>
                               </button>
                             </div>
                           )}
                         </div>
+                      ) : null}
+
+                      {isShowingVersions && !isEditing ? (
+                        <MemoryVersionsPanel
+                          currentRev={entry.version_rev ?? 1}
+                          versions={hub.versions[entry.id]}
+                          loading={hub.versionsLoadingId === entry.id}
+                          restoring={isRestoring}
+                          onRestore={(rev) =>
+                            hub.restoreVersion(entry.id, rev)
+                          }
+                          onClose={() => setVersionsEntryId(null)}
+                        />
                       ) : null}
                     </article>
                   );
@@ -893,7 +1114,7 @@ export function MemoryInspectorDrawer({
                   type="button"
                   role="radio"
                   aria-checked={draftDriver === 'builtin.space'}
-                  className={`mem-driver-option${draftDriver === 'builtin.space' ? ' is-selected' : ''}`}
+                  className={`mem-driver-option tone-focus${draftDriver === 'builtin.space' ? ' is-selected' : ''}`}
                   onClick={() => setDraftDriver('builtin.space')}
                 >
                   <span className="mem-driver-name">
@@ -907,7 +1128,7 @@ export function MemoryInspectorDrawer({
                   type="button"
                   role="radio"
                   aria-checked={draftDriver === 'mcp'}
-                  className={`mem-driver-option${draftDriver === 'mcp' ? ' is-selected' : ''}`}
+                  className={`mem-driver-option tone-focus${draftDriver === 'mcp' ? ' is-selected' : ''}`}
                   onClick={() => setDraftDriver('mcp')}
                 >
                   <span className="mem-driver-name">外部 MCP 记忆库</span>
@@ -975,7 +1196,7 @@ export function MemoryInspectorDrawer({
               <div className="mem-form-actions">
                 <button
                   type="button"
-                  className="mem-primary-btn"
+                  className="mem-primary-btn tone-focus"
                   disabled={
                     isSavingConfig ||
                     (draftDriver === 'mcp' && !draftMcpServerId.trim())

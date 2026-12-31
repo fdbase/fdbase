@@ -141,6 +141,9 @@ mod unix_lifecycle_tests {
             billing_mode: None,
             allow_personal_cli_opt_in: false,
             timeout_ms,
+            own_memory_mode: Default::default(),
+            strict_setting_sources: false,
+            memory_hub_mcp: None,
         }
     }
 

@@ -206,6 +206,8 @@ impl Modify for BearerSecurityAddon {
         memory::ingest_memory,
         memory::recall_memory,
         memory::update_memory,
+        memory::list_memory_versions,
+        memory::restore_memory_version,
         memory::forget_memory,
         memory::get_memory_config,
         memory::update_memory_config,

@@ -16,6 +16,7 @@ use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env, is_forbid
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::claude_byok::build_claude_byok_env;
 use crate::harness::codex_app_server::build_codex_child_env_async;
+use crate::harness::own_memory::{merge_acp_mcp_servers, plan_own_memory_isolation};
 use crate::harness::types::{
     AdapterStartContext, LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload,
     LocalHarnessMcpServerConfig, LocalHarnessProtocol, LocalHarnessSession,
@@ -189,17 +190,29 @@ impl AcpStdioAdapter {
             }
         })?;
 
+        let isolation = plan_own_memory_isolation(
+            &spec.id,
+            ctx.own_memory_mode(),
+            ctx.strict_setting_sources(),
+        );
+        if let Some(ref warning) = isolation.warning {
+            tracing::warn!(harness = %spec.id, warning = %warning, "harness own-memory isolation notice");
+        }
+
         let mut args: Vec<String> = spec.args;
         args.extend(sanitize_extra_args(&ctx.request.args)?);
+        args.extend(isolation.extra_args);
         let initial_ext_sid = match ctx.request.external_session_id {
             Some(ref sid) => Some(sanitize_cli_option_value("external_session_id", sid)?),
             None => None,
         };
-        let mcp_servers = format_acp_mcp_servers(&ctx.request.mcp_servers)?;
+        let merged_mcp_servers =
+            merge_acp_mcp_servers(&ctx.request.mcp_servers, ctx.memory_hub_mcp());
+        let mcp_servers = format_acp_mcp_servers(&merged_mcp_servers)?;
 
         // Enforce ADR-08 env scrubbing for codex-acp and claude-agent-acp, and block dangerous
         // env keys across ALL ACP engines.
-        let (env, effective_billing) = match spec.id.as_str() {
+        let (mut env, effective_billing) = match spec.id.as_str() {
             "codex-acp" => {
                 build_codex_child_env_async(
                     &ctx.env,
@@ -219,6 +232,9 @@ impl AcpStdioAdapter {
                 (e, "byos_local")
             }
         };
+        for (k, v) in &isolation.env_overrides {
+            env.insert(k.clone(), v.clone());
+        }
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;

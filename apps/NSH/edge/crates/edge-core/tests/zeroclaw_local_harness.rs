@@ -439,6 +439,9 @@ async fn end_to_end_zeroclaw_session_runs_readonly_and_hitl_allow_and_deny_with_
         mcp_servers: vec![],
         billing_mode: None,
         allow_personal_cli_opt_in: false,
+        own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: None,
         timeout_ms: Some(15_000),
     };
 
@@ -718,6 +721,9 @@ async fn zeroclaw_engine_repairs_xml_tool_calls_and_caches_session_approval() {
         mcp_servers: vec![],
         billing_mode: None,
         allow_personal_cli_opt_in: false,
+        own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: None,
         timeout_ms: Some(15_000),
     };
 

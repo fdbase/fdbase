@@ -6,6 +6,7 @@ pub mod bot_tools;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
 pub mod chat_bridge;
+mod chat_bridge_session;
 pub mod compat_state;
 pub mod error;
 pub mod middleware;
@@ -199,6 +200,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/spaces/{space_id}/memory/{entry_id}",
             patch(routes::memory::update_memory).delete(routes::memory::forget_memory),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/{entry_id}/versions",
+            get(routes::memory::list_memory_versions),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/{entry_id}/restore",
+            post(routes::memory::restore_memory_version),
         )
         // Unified Knowledge Workspace (`core.workspace`, ADR-0005 Phase 1)
         .route(

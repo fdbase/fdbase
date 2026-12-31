@@ -70,6 +70,9 @@ fn base_run_request(run_id: &str, engine: &str, cwd: &std::path::Path) -> LocalH
         billing_mode: None,
         allow_personal_cli_opt_in: false,
         timeout_ms: Some(10_000),
+        own_memory_mode: Default::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: None,
     }
 }
 

@@ -251,11 +251,59 @@ function buildTestNetwork(): Record<string, StubResponse> {
         updated_at: "2026-04-02T10:05:00.000Z",
       },
     ]),
+    "GET */api/v1/spaces/default/memory/mem-1/versions*": jsonResp([
+      {
+        id: "ver-2",
+        entry_id: "mem-1",
+        version_rev: 2,
+        content: "全面使用原生 NSH 桌面架构。",
+        summary_line: "原生 NSH 架构",
+        tier: "hot_index",
+        topic_path: "decisions/desktop",
+        author_kind: "user",
+        actor_user_id: null,
+        change_reason: "手动修订",
+        created_at: "2026-04-02T09:00:00.000Z",
+      },
+      {
+        id: "ver-1",
+        entry_id: "mem-1",
+        version_rev: 1,
+        content: "初始桌面端架构方案。",
+        summary_line: "初始方案",
+        tier: "cold_note",
+        topic_path: "decisions/desktop",
+        author_kind: "agent_hitl",
+        actor_user_id: null,
+        change_reason: "初始记录",
+        created_at: "2026-04-01T09:00:00.000Z",
+      },
+    ]),
+    "POST */api/v1/spaces/default/memory/mem-1/restore": jsonResp({
+      id: "mem-1",
+      space_id: "default",
+      kind: "decision",
+      tier: "cold_note",
+      topic_path: "decisions/desktop",
+      version_rev: 3,
+      token_estimate: 18,
+      author_kind: "user",
+      content: "初始桌面端架构方案。",
+      source_uri: "fdb://default/kb/doc-1",
+      source_label: "桌面端设计",
+      tags: ["pinned"],
+      updated_at: "2026-04-02T11:00:00.000Z",
+    }),
     "GET */api/v1/spaces/default/memory*": jsonResp([
       {
         id: "mem-1",
         space_id: "default",
         kind: "decision",
+        tier: "hot_index",
+        topic_path: "decisions/desktop",
+        version_rev: 2,
+        token_estimate: 42,
+        author_kind: "user",
         content: "全面使用原生 NSH 桌面架构。",
         source_uri: "fdb://default/kb/doc-1",
         source_label: "桌面端设计",
@@ -266,6 +314,11 @@ function buildTestNetwork(): Record<string, StubResponse> {
         id: "mem-2",
         space_id: "default",
         kind: "fact",
+        tier: "cold_note",
+        topic_path: "reference/pg17",
+        version_rev: 1,
+        token_estimate: 35,
+        author_kind: "agent_hitl",
         content: "便携 PG17 包含 6 个核心可执行文件。",
         source_uri: "fdb://default/docs/adr-0003",
         source_label: "ADR-0003",
@@ -277,6 +330,11 @@ function buildTestNetwork(): Record<string, StubResponse> {
       id: "mem-2",
       space_id: "default",
       kind: "fact",
+      tier: "cold_note",
+      topic_path: "reference/pg17",
+      version_rev: 2,
+      token_estimate: 35,
+      author_kind: "user",
       content: "便携 PG17 包含 6 个核心可执行文件。",
       source_uri: "fdb://default/docs/adr-0003",
       source_label: "ADR-0003",
@@ -713,6 +771,92 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("id:memory-source-mem-1");
     await app.waitFor("id:workspace-view");
     await app.waitFor("id:page-editor-canvas");
+  });
+
+  test("MemoryView supports tier filtering, hot-layer token badge, Harness isolation notice, version history restore, and CAS 409 conflict resolution", async () => {
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildTestNetwork(),
+    });
+    await app.press("id:harness-nav-memory");
+    await app.waitFor("id:memory-view");
+    await app.waitFor("id:memory-entry-mem-1");
+    await app.waitFor("id:memory-hot-tokens");
+    await app.waitFor("id:memory-harness-isolation-badge");
+    await app.waitFor("id:memory-topic-mem-1");
+    await app.waitFor("id:memory-rev-mem-1");
+    expect(app.texts()).toContain("热层 42/1200 tok");
+    expect(app.texts()).toContain("Harness 隔离");
+    expect(app.texts()).toContain("decisions/desktop");
+    expect(app.texts()).toContain("v2");
+
+    // Tier filter switches between hot_index, cold_note, and all
+    await app.press("id:memory-tier-hot_index");
+    expect(app.count("id:memory-entry-mem-1")).toBe(1);
+    expect(app.count("id:memory-entry-mem-2")).toBe(0);
+
+    await app.press("id:memory-tier-cold_note");
+    expect(app.count("id:memory-entry-mem-1")).toBe(0);
+    expect(app.count("id:memory-entry-mem-2")).toBe(1);
+
+    await app.press("id:memory-tier-all");
+    await app.waitFor("id:memory-entry-mem-1");
+    expect(app.count("id:memory-entry-mem-2")).toBe(1);
+
+    // Version history modal lists snapshots and restores v1
+    await app.press("id:memory-history-mem-1");
+    await app.waitFor("id:memory-version-dialog");
+    await app.waitFor("id:memory-version-item-v2");
+    await app.waitFor("id:memory-version-item-v1");
+    await app.press("id:memory-restore-v1");
+    await app.waitFor("text:已恢复到 v1");
+    await app.waitFor("text:初始桌面端架构方案。");
+    expect(app.texts()).toContain("v3");
+
+    // Optimistic CAS 409 Conflict flow
+    const conflictApp = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "PATCH */api/v1/spaces/default/memory/mem-1": jsonResp(
+          {
+            error: "version conflict",
+            expected_rev: 2,
+            current_rev: 3,
+            latest: {
+              id: "mem-1",
+              space_id: "default",
+              kind: "decision",
+              tier: "hot_index",
+              topic_path: "decisions/desktop",
+              version_rev: 3,
+              token_estimate: 48,
+              author_kind: "user",
+              content: "服务端最新决策内容。",
+              source_uri: "fdb://default/kb/doc-1",
+              source_label: "桌面端设计",
+              tags: ["pinned"],
+              updated_at: "2026-04-02T11:30:00.000Z",
+            },
+          },
+          409,
+        ),
+      },
+    });
+    await conflictApp.press("id:harness-nav-memory");
+    await conflictApp.waitFor("id:memory-entry-mem-1");
+    await conflictApp.press("id:memory-edit-mem-1");
+    await conflictApp.waitFor("id:memory-editor-dialog");
+    await conflictApp.press("id:memory-save-btn");
+    await conflictApp.waitFor("id:memory-conflict-dialog");
+    expect(conflictApp.texts()).toContain("服务端最新决策内容。");
+    await conflictApp.press("id:memory-conflict-use-server");
+    await conflictApp.waitFor("text:已同步服务端最新版本");
+    expect(conflictApp.texts()).toContain("服务端最新决策内容。");
   });
 
   test("WorkspaceView falls back to aggregated KB+Tables tree on 404, filters by kind, and embeds hideSidebar TableCanvas", async () => {

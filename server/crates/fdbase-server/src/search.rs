@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use fdbase_ext::{BoxFuture, FdbUri, GlobalSearchProvider, SearchHub};
+use fdbase_core::CoreServices;
+use fdbase_ext::{BoxFuture, FdbUri, GlobalSearchProvider, MemoryHub, SearchHub};
 use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_chat::ChatService;
 use fdbase_mod_kb::KbService;
@@ -12,13 +13,18 @@ use fdbase_mod_ontology::OntologyService;
 use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
-use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId};
+use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
+use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId, SpaceRole};
+
+const MAX_MEMORY_SNIPPET_CHARS: usize = 200;
 
 /// Builds the default [`SearchHub`] wired to Conversations, KB Documents, Data Tables,
-/// Team Calendar Events, Meeting Records, Project Tasks, and Refined Document Chunks.
-// reason: wires all L3 module search providers into the single global SearchHub
+/// Team Calendar Events, Meeting Records, Project Tasks, Refined Document Chunks,
+/// Ontology Objects, and Space-scoped MemoryHub entries.
+// reason: wires all L3 module search providers and MemoryHub into the single global SearchHub
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_search_hub(
+    core: Arc<CoreServices>,
     chat: Arc<ChatService>,
     kb: Arc<KbService>,
     tables: Arc<TablesService>,
@@ -27,6 +33,7 @@ pub fn build_default_search_hub(
     projects: Arc<ProjectsService>,
     refinery: Arc<RefineryService>,
     ontology: Arc<OntologyService>,
+    memory: Arc<MemoryHub>,
 ) -> Result<Arc<SearchHub>, AppError> {
     let hub = SearchHub::new();
     hub.register(Arc::new(ChatSearchProvider { chat }))?;
@@ -37,6 +44,7 @@ pub fn build_default_search_hub(
     hub.register(Arc::new(ProjectsSearchProvider { projects }))?;
     hub.register(Arc::new(RefinerySearchProvider { refinery }))?;
     hub.register(Arc::new(OntologySearchProvider { ontology }))?;
+    hub.register(Arc::new(MemorySearchProvider { core, memory }))?;
     Ok(Arc::new(hub))
 }
 
@@ -422,5 +430,298 @@ impl GlobalSearchProvider for OntologySearchProvider {
             }
             Ok(hits)
         })
+    }
+}
+
+struct MemorySearchProvider {
+    core: Arc<CoreServices>,
+    memory: Arc<MemoryHub>,
+}
+
+impl GlobalSearchProvider for MemorySearchProvider {
+    fn module_id(&self) -> &'static str {
+        "memory"
+    }
+
+    fn search<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: Option<SpaceId>,
+        query: &'a str,
+        limit: i64,
+    ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
+        let core = Arc::clone(&self.core);
+        let memory = Arc::clone(&self.memory);
+        let q = query.to_string();
+        Box::pin(async move {
+            let max_len = usize::try_from(limit.max(0)).unwrap_or(0);
+            if max_len == 0 || q.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let authorized_spaces: Vec<SpaceId> = match space_id {
+                Some(sid) => {
+                    if let Err(err) = core
+                        .spaces
+                        .require_space_access(principal, sid, SpaceRole::Viewer)
+                        .await
+                    {
+                        tracing::warn!(
+                            %sid,
+                            error = %err,
+                            "memory search skipped for unauthorized space"
+                        );
+                        return Ok(Vec::new());
+                    }
+                    vec![sid]
+                }
+                None => match core.spaces.list_spaces(principal).await {
+                    Ok(spaces) => spaces.into_iter().map(|s| s.id).collect(),
+                    Err(err) => {
+                        tracing::warn!(
+                            org_id = %principal.org_id,
+                            error = %err,
+                            "failed listing authorized spaces for memory search; degrading gracefully"
+                        );
+                        return Ok(Vec::new());
+                    }
+                },
+            };
+
+            let mut recalled: Vec<MemoryRecallHit> = Vec::new();
+            for sid in authorized_spaces {
+                let req = MemoryRecallRequest {
+                    query: q.clone(),
+                    limit: Some(limit),
+                    kind: None,
+                    include_external_mcp: Some(true),
+                };
+                match memory.recall(principal.org_id, sid, req).await {
+                    Ok(resp) => recalled.extend(resp.hits),
+                    Err(err) => {
+                        tracing::warn!(
+                            %sid,
+                            error = %err,
+                            "memory recall failed during global search; degrading gracefully"
+                        );
+                    }
+                }
+            }
+
+            Ok(rank_and_map_memory_hits(recalled, max_len))
+        })
+    }
+}
+
+fn compact_excerpt(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_ws = true;
+    let mut count = 0usize;
+    let mut truncated = false;
+
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                if count >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+                prev_ws = true;
+            }
+        } else {
+            if count >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            count += 1;
+            prev_ws = false;
+        }
+    }
+
+    let trimmed = out.trim_end();
+    if truncated {
+        format!("{trimmed}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Maps a single [`MemoryRecallHit`] into a [`GlobalSearchHit`] with canonical URI and
+/// compact metadata (`kind`, `tier`, `score`) embedded in the snippet.
+fn map_memory_hit_to_global_search(hit: &MemoryRecallHit) -> GlobalSearchHit {
+    let entry = &hit.entry;
+    let id_str = entry.id.to_string();
+    let uri = format!("fdb://{}/memory/{id_str}", entry.space_id);
+    let title = if !entry.summary_line.trim().is_empty() {
+        entry.summary_line.trim().to_string()
+    } else if !entry.topic_path.trim().is_empty() {
+        entry.topic_path.trim().to_string()
+    } else if !entry.source_label.trim().is_empty() {
+        entry.source_label.trim().to_string()
+    } else {
+        format!("Memory ({})", entry.kind.as_str())
+    };
+    let excerpt = compact_excerpt(&entry.content, MAX_MEMORY_SNIPPET_CHARS);
+    let snippet = format!(
+        "[{} · {} · score {:.2}] {excerpt}",
+        entry.kind.as_str(),
+        entry.tier.as_str(),
+        hit.score,
+    );
+
+    GlobalSearchHit {
+        uri,
+        module_id: "memory".to_string(),
+        kind: "memory".to_string(),
+        id: id_str,
+        space_id: entry.space_id,
+        title,
+        snippet,
+    }
+}
+
+/// Ranks memory recall hits by descending score (then `updated_at` desc) and maps them to
+/// [`GlobalSearchHit`] items capped at `limit`.
+fn rank_and_map_memory_hits(mut hits: Vec<MemoryRecallHit>, limit: usize) -> Vec<GlobalSearchHit> {
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.entry.updated_at.cmp(&a.entry.updated_at))
+            .then_with(|| a.entry.id.cmp(&b.entry.id))
+    });
+    hits.into_iter()
+        .take(limit)
+        .map(|hit| map_memory_hit_to_global_search(&hit))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use fdbase_proto::OrgId;
+    use fdbase_proto::dto::memory::{MemoryAuthorKind, MemoryEntryView, MemoryKind, MemoryTier};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn make_memory_hit(
+        space_id: SpaceId,
+        kind: MemoryKind,
+        tier: MemoryTier,
+        summary_line: &str,
+        content: &str,
+        score: f64,
+        hour: u32,
+    ) -> MemoryRecallHit {
+        let ts = Utc
+            .with_ymd_and_hms(2027, 1, 1, hour, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        MemoryRecallHit {
+            entry: MemoryEntryView {
+                id: Uuid::new_v4(),
+                org_id: OrgId::new(),
+                space_id,
+                provider_id: "builtin.space".to_string(),
+                strategy_skill_slug: String::new(),
+                kind,
+                tier,
+                topic_path: "decisions/storage".to_string(),
+                summary_line: summary_line.to_string(),
+                content_fingerprint: "fp".to_string(),
+                author_kind: MemoryAuthorKind::User,
+                token_estimate: 16,
+                redaction_count: 0,
+                version_rev: 1,
+                content: content.to_string(),
+                source_uri: format!("fdb://{space_id}/kb/doc/adr-0006"),
+                source_label: "ADR-0006".to_string(),
+                tags: vec!["pg17".to_string()],
+                created_by: None,
+                created_at: ts,
+                updated_at: ts,
+            },
+            score,
+            matched_via: "fts".to_string(),
+        }
+    }
+
+    #[test]
+    fn maps_memory_recall_hit_to_canonical_global_search_hit() {
+        let space_id = SpaceId::new();
+        let hit = make_memory_hit(
+            space_id,
+            MemoryKind::Decision,
+            MemoryTier::HotIndex,
+            "PG17 single SSOT",
+            "Use PostgreSQL 17\nas the single source of truth.",
+            0.92,
+            10,
+        );
+        let mapped = map_memory_hit_to_global_search(&hit);
+
+        assert_eq!(mapped.module_id, "memory");
+        assert_eq!(mapped.kind, "memory");
+        assert_eq!(mapped.space_id, space_id);
+        assert_eq!(mapped.id, hit.entry.id.to_string());
+        assert_eq!(
+            mapped.uri,
+            format!("fdb://{space_id}/memory/{}", hit.entry.id)
+        );
+        assert_eq!(mapped.title, "PG17 single SSOT");
+        assert_eq!(
+            mapped.snippet,
+            "[decision · hot_index · score 0.92] Use PostgreSQL 17 as the single source of truth."
+        );
+    }
+
+    #[test]
+    fn ranks_memory_hits_by_score_then_recency_and_truncates() {
+        let space_id = SpaceId::new();
+        let low = make_memory_hit(
+            space_id,
+            MemoryKind::Fact,
+            MemoryTier::ColdNote,
+            "Low score",
+            "Low relevance memory",
+            0.35,
+            14,
+        );
+        let tied_older = make_memory_hit(
+            space_id,
+            MemoryKind::Preference,
+            MemoryTier::HotIndex,
+            "Tied older",
+            "Older tied memory",
+            0.80,
+            9,
+        );
+        let tied_newer = make_memory_hit(
+            space_id,
+            MemoryKind::Procedure,
+            MemoryTier::ColdNote,
+            "Tied newer",
+            "Newer tied memory",
+            0.80,
+            12,
+        );
+        let top = make_memory_hit(
+            space_id,
+            MemoryKind::Decision,
+            MemoryTier::HotIndex,
+            "Top hit",
+            "Highest score memory",
+            0.95,
+            8,
+        );
+
+        let ranked = rank_and_map_memory_hits(vec![low, tied_older, tied_newer, top], 3);
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].title, "Top hit");
+        assert_eq!(ranked[1].title, "Tied newer");
+        assert_eq!(ranked[2].title, "Tied older");
     }
 }

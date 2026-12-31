@@ -1,12 +1,14 @@
-//! Space-scoped pluggable memory (`MemoryHub`) HTTP routes (ADR-0002 Step 3).
+//! Space-scoped pluggable memory (`MemoryHub`) HTTP routes (ADR-0002 Step 3 & ADR-0006 P1).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use fdbase_ext::DEFAULT_MEMORY_LIST_LIMIT;
 use fdbase_proto::dto::memory::{
-    MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
-    MemoryProviderConfigView, MemoryRecallRequest, MemoryRecallResponse, MemoryUpdateRequest,
+    MemoryConflictBody, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
+    MemoryProviderConfigView, MemoryRecallRequest, MemoryRecallResponse, MemoryTier,
+    MemoryUpdateRequest, MemoryVersionView, RestoreMemoryVersionRequest,
     UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::{ErrorBody, SpaceId, SpaceRole};
@@ -24,7 +26,16 @@ use crate::state::AppState;
 pub struct ListMemoryQuery {
     /// Optional memory kind filter.
     pub kind: Option<MemoryKind>,
+    /// Optional memory tier filter (`hot_index` or `cold_note`).
+    pub tier: Option<MemoryTier>,
     /// Maximum number of entries to return (default 50, max 200).
+    pub limit: Option<i64>,
+}
+
+/// Query parameters for `GET /api/v1/spaces/{space_id}/memory/{entry_id}/versions`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListMemoryVersionsQuery {
+    /// Maximum number of version snapshots to return (default 50, max 200).
     pub limit: Option<i64>,
 }
 
@@ -60,7 +71,7 @@ pub async fn list_memory(
     let limit = query.limit.unwrap_or(DEFAULT_MEMORY_LIST_LIMIT);
     let entries = services
         .memory
-        .list_entries(principal.org_id, space_id, query.kind, limit)
+        .list_entries(principal.org_id, space_id, query.kind, query.tier, limit)
         .await?;
     Ok(Json(entries))
 }
@@ -76,7 +87,8 @@ pub async fn list_memory(
     responses(
         (status = 201, description = "Memory entry ingested", body = MemoryEntryView),
         (status = 400, description = "Invalid content or source_uri", body = ErrorBody),
-        (status = 403, description = "Forbidden", body = ErrorBody)
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 409, description = "Memory is tombstoned/forgotten", body = ErrorBody)
     )
 )]
 pub async fn ingest_memory(
@@ -110,6 +122,7 @@ pub async fn ingest_memory(
             Some(&target_id),
             json!({
                 "kind": created.kind.as_str(),
+                "tier": created.tier.as_str(),
                 "source_uri": created.source_uri,
                 "provider_id": created.provider_id,
             }),
@@ -154,7 +167,7 @@ pub async fn recall_memory(
     Ok(Json(response))
 }
 
-/// Updates/corrects an active memory entry within a Space.
+/// Updates/corrects an active memory entry within a Space (with optional optimistic CAS).
 #[utoipa::path(
     patch,
     path = "/api/v1/spaces/{space_id}/memory/{entry_id}",
@@ -169,7 +182,8 @@ pub async fn recall_memory(
         (status = 200, description = "Memory entry updated", body = MemoryEntryView),
         (status = 400, description = "Invalid input", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Memory entry not found", body = ErrorBody)
+        (status = 404, description = "Memory entry not found", body = ErrorBody),
+        (status = 409, description = "Version conflict (CAS mismatch)", body = MemoryConflictBody)
     )
 )]
 pub async fn update_memory(
@@ -177,6 +191,114 @@ pub async fn update_memory(
     AuthPrincipal(principal): AuthPrincipal,
     Path((space_id, entry_id)): Path<(SpaceId, Uuid)>,
     Json(req): Json<MemoryUpdateRequest>,
+) -> ApiResult<Response> {
+    let services = state.require_services()?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, space_id, SpaceRole::Editor)
+        .await?;
+
+    match services
+        .memory
+        .update_entry_cas(
+            principal.org_id,
+            space_id,
+            entry_id,
+            Some(principal.user_id),
+            req,
+        )
+        .await?
+    {
+        Ok(updated) => {
+            let target_id = updated.id.to_string();
+            let _ = services
+                .core
+                .audit
+                .record(
+                    principal.org_id,
+                    Some(space_id),
+                    Some(principal.user_id),
+                    "memory.updated",
+                    "memory_entry",
+                    Some(&target_id),
+                    json!({
+                        "kind": updated.kind.as_str(),
+                        "tier": updated.tier.as_str(),
+                        "version_rev": updated.version_rev,
+                        "tags": updated.tags,
+                    }),
+                    None,
+                )
+                .await?;
+            Ok((StatusCode::OK, Json(updated)).into_response())
+        }
+        Err(conflict) => Ok((StatusCode::CONFLICT, Json(conflict)).into_response()),
+    }
+}
+
+/// Lists historical version snapshots for a memory entry in a Space.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/memory/{entry_id}/versions",
+    tag = "Memory",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("entry_id" = Uuid, Path, description = "Memory Entry ID"),
+        ListMemoryVersionsQuery
+    ),
+    responses(
+        (status = 200, description = "Historical version snapshots", body = [MemoryVersionView]),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Memory entry not found", body = ErrorBody)
+    )
+)]
+pub async fn list_memory_versions(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, entry_id)): Path<(SpaceId, Uuid)>,
+    Query(query): Query<ListMemoryVersionsQuery>,
+) -> ApiResult<Json<Vec<MemoryVersionView>>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, space_id, SpaceRole::Viewer)
+        .await?;
+
+    let limit = query.limit.unwrap_or(DEFAULT_MEMORY_LIST_LIMIT);
+    let versions = services
+        .memory
+        .list_versions(principal.org_id, space_id, entry_id, limit)
+        .await?;
+    Ok(Json(versions))
+}
+
+/// Restores a memory entry to a previously persisted version revision.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/memory/{entry_id}/restore",
+    tag = "Memory",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("entry_id" = Uuid, Path, description = "Memory Entry ID")
+    ),
+    request_body = RestoreMemoryVersionRequest,
+    responses(
+        (status = 200, description = "Memory entry restored", body = MemoryEntryView),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Memory entry or version not found", body = ErrorBody)
+    )
+)]
+pub async fn restore_memory_version(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, entry_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<RestoreMemoryVersionRequest>,
 ) -> ApiResult<Json<MemoryEntryView>> {
     let services = state.require_services()?;
     services
@@ -185,12 +307,18 @@ pub async fn update_memory(
         .require_space_access(&principal, space_id, SpaceRole::Editor)
         .await?;
 
-    let updated = services
+    let restored = services
         .memory
-        .update_entry(principal.org_id, space_id, entry_id, req)
+        .restore_version(
+            principal.org_id,
+            space_id,
+            entry_id,
+            req.version_rev,
+            Some(principal.user_id),
+        )
         .await?;
 
-    let target_id = updated.id.to_string();
+    let target_id = restored.id.to_string();
     let _ = services
         .core
         .audit
@@ -198,18 +326,19 @@ pub async fn update_memory(
             principal.org_id,
             Some(space_id),
             Some(principal.user_id),
-            "memory.updated",
+            "memory.restored",
             "memory_entry",
             Some(&target_id),
             json!({
-                "kind": updated.kind.as_str(),
-                "tags": updated.tags,
+                "restored_from_rev": req.version_rev,
+                "new_version_rev": restored.version_rev,
+                "tier": restored.tier.as_str(),
             }),
             None,
         )
         .await?;
 
-    Ok(Json(updated))
+    Ok(Json(restored))
 }
 
 /// Soft-forgets a memory entry within a Space.
@@ -242,7 +371,12 @@ pub async fn forget_memory(
 
     let forgotten = services
         .memory
-        .forget_entry(principal.org_id, space_id, entry_id)
+        .forget_entry_with_actor(
+            principal.org_id,
+            space_id,
+            entry_id,
+            Some(principal.user_id),
+        )
         .await?;
 
     let target_id = entry_id.to_string();
@@ -343,6 +477,8 @@ pub async fn update_memory_config(
                 "active_driver": updated.active_driver.as_str(),
                 "mcp_server_id": updated.mcp_server_id,
                 "strategy_skill_slug": updated.strategy_skill_slug,
+                "hot_token_cap": updated.hot_token_cap,
+                "index_token_cap": updated.index_token_cap,
             }),
             None,
         )

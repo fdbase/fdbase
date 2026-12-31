@@ -33,7 +33,9 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 pub use crate::bot_executor::GatewayBotReplyExecutor;
-pub use crate::chat_bridge::{CoreChatBridge, SessionNonceCache};
+pub use crate::chat_bridge::{
+    CachedSessionOpening, CoreChatBridge, SessionNonceCache, SessionOpeningCache,
+};
 
 use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
@@ -204,6 +206,7 @@ impl AppState {
         };
         bot_executor.attach_tool_registry(Arc::clone(&tools));
         let search = match build_default_search_hub(
+            Arc::clone(&core),
             Arc::clone(&chat),
             Arc::clone(&kb),
             Arc::clone(&tables),
@@ -212,6 +215,7 @@ impl AppState {
             Arc::clone(&projects),
             Arc::clone(&refinery),
             Arc::clone(&ontology),
+            Arc::clone(&memory),
         ) {
             Ok(hub) => hub,
             Err(err) => {

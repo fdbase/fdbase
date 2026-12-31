@@ -6,6 +6,7 @@ pub use acp_stdio::registry as acp_registry;
 pub mod acp_stdio;
 pub mod claude_byok;
 pub mod codex_app_server;
+pub mod own_memory;
 pub mod pi_rpc;
 pub mod sandbox;
 pub mod spool;

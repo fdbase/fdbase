@@ -36,7 +36,11 @@ import type {
   GatewayModelItem,
   GatewayModelsResponse,
   KbNode,
+  MemoryAuthorKind,
+  MemoryConflictBody,
   MemoryEntry,
+  MemoryTier,
+  MemoryVersionView,
   PluginItem,
   PostBotThreadMessageResponse,
   ReasoningEffortLevel,
@@ -66,10 +70,20 @@ import type {
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
-  constructor(status: number, message: string, code?: string) {
+  readonly data?: unknown;
+  constructor(status: number, message: string, code?: string, data?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
+  }
+}
+
+export class MemoryConflictError extends ApiError {
+  readonly conflict: MemoryConflictBody;
+  constructor(conflict: MemoryConflictBody) {
+    super(409, conflict.error || "Version conflict", "MEMORY_CONFLICT", conflict);
+    this.conflict = conflict;
   }
 }
 
@@ -160,14 +174,16 @@ async function request<T>(
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     let code: string | undefined;
+    let errData: unknown;
     try {
       const errJson = (await res.json()) as { error?: string; message?: string; code?: string };
+      errData = errJson;
       msg = errJson.message ?? errJson.error ?? msg;
       code = errJson.code;
     } catch {
       // keep status text
     }
-    throw new ApiError(res.status, msg, code);
+    throw new ApiError(res.status, msg, code, errData);
   }
   if (res.status === 204) return undefined as unknown as T;
   return (await res.json()) as T;
@@ -242,6 +258,12 @@ interface ServerMemoryEntry {
   space_id: string;
   kind?: string;
   category?: string;
+  tier?: string;
+  topic_path?: string;
+  summary_line?: string;
+  version_rev?: number;
+  token_estimate?: number;
+  author_kind?: string;
   content: string;
   source_uri?: string | null;
   source_label?: string | null;
@@ -456,6 +478,24 @@ function mapCategoryToMemoryKind(
   }
 }
 
+function normalizeMemoryTier(raw?: string): MemoryTier | undefined {
+  if (raw === "hot_index" || raw === "cold_note") return raw;
+  return undefined;
+}
+
+function normalizeMemoryAuthorKind(raw?: string): MemoryAuthorKind | undefined {
+  switch (raw) {
+    case "user":
+    case "agent_hitl":
+    case "dream":
+    case "import":
+    case "system":
+      return raw;
+    default:
+      return undefined;
+  }
+}
+
 function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
   const tags = Array.isArray(raw.tags) ? raw.tags : [];
   const normalizedKind = mapMemoryKindToCategory(raw.kind ?? raw.category);
@@ -464,6 +504,12 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
     space_id: raw.space_id,
     category: normalizedKind,
     kind: normalizedKind,
+    tier: normalizeMemoryTier(raw.tier),
+    topic_path: typeof raw.topic_path === "string" ? raw.topic_path : undefined,
+    summary_line: typeof raw.summary_line === "string" ? raw.summary_line : undefined,
+    version_rev: typeof raw.version_rev === "number" ? raw.version_rev : undefined,
+    token_estimate: typeof raw.token_estimate === "number" ? raw.token_estimate : undefined,
+    author_kind: normalizeMemoryAuthorKind(raw.author_kind),
     content: raw.content,
     pinned: raw.pinned ?? tags.includes("pinned"),
     source: raw.source_label ?? raw.source_uri ?? null,
@@ -1083,8 +1129,15 @@ export const apiClient = {
     ),
 
   /* ── MemoryHub (`/api/v1/spaces/{id}/memory/*`) ───────────────────── */
-  listMemory: async (spaceId: string, kind?: string): Promise<{ entries: MemoryEntry[] }> => {
-    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  listMemory: async (
+    spaceId: string,
+    kind?: string,
+    tier?: MemoryTier,
+  ): Promise<{ entries: MemoryEntry[] }> => {
+    const params = new URLSearchParams();
+    if (kind) params.set("kind", kind);
+    if (tier) params.set("tier", tier);
+    const qs = params.toString() ? `?${params.toString()}` : "";
     const raw = await request<ServerMemoryEntry[] | { entries: ServerMemoryEntry[] }>(
       "GET",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory${qs}`,
@@ -1112,6 +1165,10 @@ export const apiClient = {
     body: {
       category?: MemoryEntry["category"] | "context";
       kind?: MemoryEntry["kind"];
+      tier?: MemoryTier;
+      topic_path?: string;
+      summary_line?: string;
+      author_kind?: MemoryAuthorKind;
       content: string;
       pinned?: boolean;
       source_uri?: string;
@@ -1136,35 +1193,93 @@ export const apiClient = {
         source_uri: sourceUri,
         source_label: sourceLabel,
         tags: body.tags ?? (body.pinned ? ["pinned"] : []),
+        ...(body.tier !== undefined ? { tier: body.tier } : {}),
+        ...(body.topic_path !== undefined ? { topic_path: body.topic_path } : {}),
+        ...(body.summary_line !== undefined ? { summary_line: body.summary_line } : {}),
+        ...(body.author_kind !== undefined ? { author_kind: body.author_kind } : {}),
       },
     ).then(mapMemoryEntry);
   },
 
-  updateMemory: (
+  updateMemory: async (
     spaceId: string,
     entryId: string,
-    body: Omit<Partial<Pick<MemoryEntry, "content" | "category" | "kind" | "pinned" | "tags">>, "category"> & {
+    body: Omit<
+      Partial<Pick<MemoryEntry, "content" | "category" | "kind" | "pinned" | "tags" | "tier" | "topic_path" | "summary_line">>,
+      "category"
+    > & {
       category?: MemoryEntry["category"] | "context";
+      expected_rev?: number;
     },
-  ) => {
+  ): Promise<MemoryEntry> => {
     let nextTags = body.tags !== undefined ? [...body.tags] : undefined;
     if (body.pinned !== undefined) {
       const base = (nextTags ?? []).filter((tag) => tag !== "pinned");
       nextTags = body.pinned ? [...base, "pinned"] : base;
     }
-    return request<ServerMemoryEntry>(
-      "PATCH",
-      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
-      {
-        ...(body.content !== undefined ? { content: body.content } : {}),
-        ...(body.kind !== undefined || body.category !== undefined
-          ? { kind: body.kind ?? mapCategoryToMemoryKind(body.category) }
-          : {}),
-        ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
-        ...(nextTags !== undefined ? { tags: nextTags } : {}),
-      },
-    ).then(mapMemoryEntry);
+    try {
+      const updated = await request<ServerMemoryEntry>(
+        "PATCH",
+        `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+        {
+          ...(body.content !== undefined ? { content: body.content } : {}),
+          ...(body.kind !== undefined || body.category !== undefined
+            ? { kind: body.kind ?? mapCategoryToMemoryKind(body.category) }
+            : {}),
+          ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
+          ...(nextTags !== undefined ? { tags: nextTags } : {}),
+          ...(body.tier !== undefined ? { tier: body.tier } : {}),
+          ...(body.topic_path !== undefined ? { topic_path: body.topic_path } : {}),
+          ...(body.summary_line !== undefined ? { summary_line: body.summary_line } : {}),
+          ...(body.expected_rev !== undefined ? { expected_rev: body.expected_rev } : {}),
+        },
+      );
+      return mapMemoryEntry(updated);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.data && typeof err.data === "object") {
+        const raw = err.data as {
+          error?: string;
+          expected_rev?: number;
+          current_rev?: number;
+          latest?: ServerMemoryEntry;
+        };
+        if (raw.latest && typeof raw.latest === "object") {
+          const latest = mapMemoryEntry(raw.latest);
+          throw new MemoryConflictError({
+            error: typeof raw.error === "string" ? raw.error : err.message,
+            expected_rev: typeof raw.expected_rev === "number" ? raw.expected_rev : (body.expected_rev ?? 0),
+            current_rev: typeof raw.current_rev === "number" ? raw.current_rev : (latest.version_rev ?? 0),
+            latest,
+          });
+        }
+      }
+      throw err;
+    }
   },
+
+  listMemoryVersions: async (
+    spaceId: string,
+    entryId: string,
+    limit?: number,
+  ): Promise<MemoryVersionView[]> => {
+    const qs = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : "";
+    const raw = await request<MemoryVersionView[] | { versions?: MemoryVersionView[] }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}/versions${qs}`,
+    );
+    return Array.isArray(raw) ? raw : (raw.versions ?? []);
+  },
+
+  restoreMemoryVersion: (
+    spaceId: string,
+    entryId: string,
+    versionRev: number,
+  ): Promise<MemoryEntry> =>
+    request<ServerMemoryEntry>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}/restore`,
+      { version_rev: versionRev },
+    ).then(mapMemoryEntry),
 
   deleteMemory: (spaceId: string, entryId: string) =>
     request<void>(

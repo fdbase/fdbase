@@ -14,6 +14,7 @@ import type {
   ErrorBody,
   McpServerSummary,
   McpSyncResponse,
+  MemoryConflictBody,
   MemoryEntryView,
   MemoryForgetResponse,
   MemoryIngestRequest,
@@ -21,7 +22,10 @@ import type {
   MemoryProviderConfigView,
   MemoryRecallRequest,
   MemoryRecallResponse,
+  MemoryTier,
   MemoryUpdateRequest,
+  MemoryVersionView,
+  UpdateSpaceMemoryResult,
   OidcProviderId,
   OidcProviderSummary,
   OidcStartResponse,
@@ -1275,17 +1279,45 @@ export function getRecordMarkdown(
    MemoryHub: Space Memory Ingest / Recall / Edit / Forget & Driver Config
    ========================================================================== */
 
+export interface ListSpaceMemoriesOptions {
+  kind?: MemoryKind;
+  tier?: MemoryTier;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+function isMemoryConflictBody(value: unknown): value is MemoryConflictBody {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.expected_rev === 'number' &&
+    typeof record.current_rev === 'number' &&
+    typeof record.latest === 'object' &&
+    record.latest !== null
+  );
+}
+
 export function listSpaceMemories(
   spaceId: SpaceId,
-  kind?: MemoryKind,
+  kindOrOptions?: MemoryKind | ListSpaceMemoriesOptions,
   signal?: AbortSignal,
 ): Promise<MemoryEntryView[]> {
-  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const opts: ListSpaceMemoriesOptions =
+    typeof kindOrOptions === 'string'
+      ? { kind: kindOrOptions, signal }
+      : { ...kindOrOptions, signal: kindOrOptions?.signal ?? signal };
+  const params = new URLSearchParams();
+  if (opts.kind) params.set('kind', opts.kind);
+  if (opts.tier) params.set('tier', opts.tier);
+  if (typeof opts.limit === 'number' && Number.isFinite(opts.limit)) {
+    params.set('limit', String(opts.limit));
+  }
+  const qs = params.toString();
   return apiFetch<MemoryEntryView[]>(
-    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory${qs}`,
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory${qs ? `?${qs}` : ''}`,
     {
       method: 'GET',
-      signal,
+      signal: opts.signal,
     },
   );
 }
@@ -1320,17 +1352,83 @@ export function recallSpaceMemory(
   );
 }
 
-export function updateSpaceMemory(
+export async function updateSpaceMemory(
   spaceId: SpaceId,
   entryId: string,
   req: MemoryUpdateRequest,
   signal?: AbortSignal,
+): Promise<UpdateSpaceMemoryResult> {
+  await ensureDesktopApiReady();
+  const path = `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`;
+  const headers = new Headers({
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  });
+  const token = getStoredToken();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(resolveApiUrl(path), {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(req),
+    signal,
+  });
+
+  if (res.status === 409) {
+    try {
+      const parsed: unknown = await res.clone().json();
+      if (isMemoryConflictBody(parsed)) {
+        return { ok: false, conflict: parsed };
+      }
+    } catch {
+      // Fall through to standard error handling if body is not MemoryConflictBody.
+    }
+  }
+
+  if (!res.ok) {
+    const apiErr = await parseErrorResponse(res);
+    if (res.status === 401) {
+      notifyUnauthorized();
+    }
+    throw apiErr;
+  }
+
+  const entry = (await res.json()) as MemoryEntryView;
+  return { ok: true, entry };
+}
+
+export function listMemoryVersions(
+  spaceId: SpaceId,
+  entryId: string,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<MemoryVersionView[]> {
+  const qs =
+    typeof limit === 'number' && Number.isFinite(limit)
+      ? `?limit=${encodeURIComponent(String(limit))}`
+      : '';
+  return apiFetch<MemoryVersionView[]>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}/versions${qs}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export function restoreMemoryVersion(
+  spaceId: SpaceId,
+  entryId: string,
+  versionRev: number,
+  signal?: AbortSignal,
 ): Promise<MemoryEntryView> {
   return apiFetch<MemoryEntryView>(
-    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}/restore`,
     {
-      method: 'PATCH',
-      body: JSON.stringify(req),
+      method: 'POST',
+      body: JSON.stringify({ version_rev: versionRev }),
       signal,
     },
   );
@@ -1415,6 +1513,8 @@ export const apiClient = {
   ingestSpaceMemory,
   recallSpaceMemory,
   updateSpaceMemory,
+  listMemoryVersions,
+  restoreMemoryVersion,
   forgetSpaceMemory,
   getMemoryProviderConfig,
   updateMemoryProviderConfig,

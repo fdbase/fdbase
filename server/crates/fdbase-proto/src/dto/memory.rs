@@ -1,4 +1,4 @@
-//! Pluggable memory (`MemoryHub`) narrow-waist DTOs (ADR-0002 Step 3).
+//! Pluggable memory (`MemoryHub`) narrow-waist DTOs (ADR-0002 Step 3 & ADR-0006 P1).
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,6 +9,23 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{AppError, OrgId, SpaceId, UserId};
+
+/// Default hot-tier token budget per Space.
+pub const DEFAULT_HOT_TOKEN_CAP: i32 = 1200;
+/// Default cold-index token budget per Space.
+pub const DEFAULT_INDEX_TOKEN_CAP: i32 = 800;
+
+const fn default_version_rev() -> i64 {
+    1
+}
+
+const fn default_hot_token_cap() -> i32 {
+    DEFAULT_HOT_TOKEN_CAP
+}
+
+const fn default_index_token_cap() -> i32 {
+    DEFAULT_INDEX_TOKEN_CAP
+}
 
 /// Semantic category of a persisted memory entry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -57,6 +74,105 @@ impl fmt::Display for MemoryKind {
 }
 
 impl FromStr for MemoryKind {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+/// Storage and session-injection tier for a Space memory entry (ADR-0006).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTier {
+    HotIndex,
+    #[default]
+    ColdNote,
+}
+
+impl MemoryTier {
+    /// Returns the canonical snake_case string representation stored in PG17 and JSON.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::HotIndex => "hot_index",
+            Self::ColdNote => "cold_note",
+        }
+    }
+
+    /// Parses a memory tier from a case-insensitive string.
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hot_index" => Ok(Self::HotIndex),
+            "cold_note" => Ok(Self::ColdNote),
+            other => Err(AppError::BadRequest(format!(
+                "invalid memory tier '{other}' (expected 'hot_index' or 'cold_note')"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for MemoryTier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MemoryTier {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+/// Origin/author classification for a Space memory entry (ADR-0006).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAuthorKind {
+    #[default]
+    User,
+    AgentHitl,
+    Dream,
+    Import,
+    System,
+}
+
+impl MemoryAuthorKind {
+    /// Returns the canonical snake_case string representation stored in PG17 and JSON.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::AgentHitl => "agent_hitl",
+            Self::Dream => "dream",
+            Self::Import => "import",
+            Self::System => "system",
+        }
+    }
+
+    /// Parses an author kind from a case-insensitive string.
+    pub fn parse(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Ok(Self::User),
+            "agent_hitl" => Ok(Self::AgentHitl),
+            "dream" => Ok(Self::Dream),
+            "import" => Ok(Self::Import),
+            "system" => Ok(Self::System),
+            other => Err(AppError::BadRequest(format!(
+                "invalid memory author_kind '{other}' (expected user, agent_hitl, dream, import, or system)"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for MemoryAuthorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for MemoryAuthorKind {
     type Err = AppError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -119,6 +235,22 @@ pub struct MemoryEntryView {
     pub provider_id: String,
     pub strategy_skill_slug: String,
     pub kind: MemoryKind,
+    #[serde(default)]
+    pub tier: MemoryTier,
+    #[serde(default)]
+    pub topic_path: String,
+    #[serde(default)]
+    pub summary_line: String,
+    #[serde(default)]
+    pub content_fingerprint: String,
+    #[serde(default)]
+    pub author_kind: MemoryAuthorKind,
+    #[serde(default)]
+    pub token_estimate: i32,
+    #[serde(default)]
+    pub redaction_count: i32,
+    #[serde(default = "default_version_rev")]
+    pub version_rev: i64,
     pub content: String,
     pub source_uri: String,
     pub source_label: String,
@@ -141,6 +273,14 @@ pub struct MemoryIngestRequest {
     pub tags: Vec<String>,
     #[serde(default)]
     pub strategy_skill_slug: Option<String>,
+    #[serde(default)]
+    pub tier: Option<MemoryTier>,
+    #[serde(default)]
+    pub topic_path: Option<String>,
+    #[serde(default)]
+    pub summary_line: Option<String>,
+    #[serde(default)]
+    pub author_kind: Option<MemoryAuthorKind>,
 }
 
 /// Request payload to recall relevant memories within a Space.
@@ -183,6 +323,14 @@ pub struct MemoryUpdateRequest {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub source_label: Option<String>,
+    #[serde(default)]
+    pub tier: Option<MemoryTier>,
+    #[serde(default)]
+    pub topic_path: Option<String>,
+    #[serde(default)]
+    pub summary_line: Option<String>,
+    #[serde(default)]
+    pub expected_rev: Option<i64>,
 }
 
 /// Confirmation payload returned when a memory entry is forgotten.
@@ -193,6 +341,37 @@ pub struct MemoryForgetResponse {
     pub provider_id: String,
 }
 
+/// Historical version snapshot of a Space memory entry (ADR-0006).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryVersionView {
+    pub id: Uuid,
+    pub entry_id: Uuid,
+    pub version_rev: i64,
+    pub content: String,
+    pub summary_line: String,
+    pub tier: MemoryTier,
+    pub topic_path: String,
+    pub author_kind: MemoryAuthorKind,
+    pub actor_user_id: Option<UserId>,
+    pub change_reason: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Request payload to restore a memory entry to a prior version revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RestoreMemoryVersionRequest {
+    pub version_rev: i64,
+}
+
+/// Conflict response body returned on HTTP 409 when `expected_rev` CAS check fails.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryConflictBody {
+    pub error: String,
+    pub expected_rev: i64,
+    pub current_rev: i64,
+    pub latest: MemoryEntryView,
+}
+
 /// Effective per-Space memory provider binding configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MemoryProviderConfigView {
@@ -200,6 +379,12 @@ pub struct MemoryProviderConfigView {
     pub active_driver: MemoryDriverKind,
     pub mcp_server_id: Option<Uuid>,
     pub strategy_skill_slug: String,
+    #[serde(default)]
+    pub memory_rev: i64,
+    #[serde(default = "default_hot_token_cap")]
+    pub hot_token_cap: i32,
+    #[serde(default = "default_index_token_cap")]
+    pub index_token_cap: i32,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
@@ -211,6 +396,10 @@ pub struct UpdateMemoryProviderConfigRequest {
     pub mcp_server_id: Option<Uuid>,
     #[serde(default)]
     pub strategy_skill_slug: Option<String>,
+    #[serde(default)]
+    pub hot_token_cap: Option<i32>,
+    #[serde(default)]
+    pub index_token_cap: Option<i32>,
 }
 
 #[cfg(test)]
@@ -234,6 +423,31 @@ mod tests {
             assert_eq!(serde_json::to_string(&variant)?, format!("\"{expected}\""));
         }
         assert!(MemoryKind::parse("unknown").is_err());
+
+        assert_eq!(MemoryTier::default(), MemoryTier::ColdNote);
+        for (variant, expected) in [
+            (MemoryTier::HotIndex, "hot_index"),
+            (MemoryTier::ColdNote, "cold_note"),
+        ] {
+            assert_eq!(variant.as_str(), expected);
+            assert_eq!(MemoryTier::parse(expected)?, variant);
+            assert_eq!(serde_json::to_string(&variant)?, format!("\"{expected}\""));
+        }
+        assert!(MemoryTier::parse("warm").is_err());
+
+        assert_eq!(MemoryAuthorKind::default(), MemoryAuthorKind::User);
+        for (variant, expected) in [
+            (MemoryAuthorKind::User, "user"),
+            (MemoryAuthorKind::AgentHitl, "agent_hitl"),
+            (MemoryAuthorKind::Dream, "dream"),
+            (MemoryAuthorKind::Import, "import"),
+            (MemoryAuthorKind::System, "system"),
+        ] {
+            assert_eq!(variant.as_str(), expected);
+            assert_eq!(MemoryAuthorKind::parse(expected)?, variant);
+            assert_eq!(serde_json::to_string(&variant)?, format!("\"{expected}\""));
+        }
+        assert!(MemoryAuthorKind::parse("bot").is_err());
 
         assert_eq!(MemoryDriverKind::default(), MemoryDriverKind::BuiltinSpace);
         assert_eq!(MemoryDriverKind::BuiltinSpace.as_str(), "builtin.space");
@@ -262,6 +476,14 @@ mod tests {
             provider_id: "builtin.space".to_string(),
             strategy_skill_slug: "memory-default".to_string(),
             kind: MemoryKind::Decision,
+            tier: MemoryTier::HotIndex,
+            topic_path: "decisions/storage".to_string(),
+            summary_line: "PG17 single SSOT".to_string(),
+            content_fingerprint: "abc123".to_string(),
+            author_kind: MemoryAuthorKind::User,
+            token_estimate: 12,
+            redaction_count: 0,
+            version_rev: 1,
             content: "Use PostgreSQL 17 as single SSOT.".to_string(),
             source_uri: "fdb://00000000-0000-0000-0000-000000000001/kb/doc/adr-0002".to_string(),
             source_label: "ADR-0002".to_string(),
@@ -277,6 +499,8 @@ mod tests {
         }))?;
         assert_eq!(ingest.kind, MemoryKind::Fact);
         assert!(ingest.tags.is_empty());
+        assert!(ingest.tier.is_none());
+        assert!(ingest.author_kind.is_none());
 
         let recall_resp = MemoryRecallResponse {
             hits: vec![MemoryRecallHit {
@@ -303,6 +527,8 @@ mod tests {
             "strategy_skill_slug": "weekly-distill"
         }))?;
         assert_eq!(cfg_req.active_driver, MemoryDriverKind::Mcp);
+        assert!(cfg_req.hot_token_cap.is_none());
+        assert!(cfg_req.index_token_cap.is_none());
         Ok(())
     }
 }
