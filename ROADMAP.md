@@ -4,7 +4,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 
 # FDBase 长期架构与演进总路线图（`ROADMAP.md` · L1）
 
-> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [桌面端架构 ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [工作区与插件宪法 ADR-0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md) · [NSH 原生桌面架构 ADR-0003](docs/adr/0003-nsh-native-desktop-architecture.md)
+> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [ADR-0001 桌面与插件收敛](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [ADR-0002 工作区与插件宪法](docs/adr/0002-unified-workspace-and-plugin-constitution.md) · [ADR-0003 NSH 原生桌面](docs/adr/0003-nsh-native-desktop-architecture.md) · [ADR-0004 主页画布](docs/adr/0004-composable-widget-canvas-and-home.md) · [ADR-0005 统一工作区](docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md) · [ADR-0006 记忆中枢](docs/adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md) · [ADR-0007 内置 ZeroClaw](docs/adr/0007-builtin-zeroclaw-default-agent.md)
 > **文档定位**：`fdbase`（`github.com/fdbase/fdbase`）的长期架构总纲（SSOT）。`v1.0.0` 已完成 6 合 1 纯 Rust Monorepo 统一交付，后续所有演进均基于本仓主干持续推进。
 > **核心理念**：**极简不可变 Rust 微核 × Obsidian 分层插件模型（可开关 Core Plugins + 隔离 Community Plugins）× Tone UI 像素级工作台 × 持续热更新管道。**
 
@@ -74,27 +74,20 @@ flowchart TB
 
 ## 3. `v1.x` 演进主线
 
-- [ ] **主线一：桌面端自举闭环（`ADR-0001` Phase 1）**
-  - `apps/NSH/` 基于 Longbridge NSH 与进程内零 IPC `fdbase-nshm` 原生架构取代旧版 Electron 壳（见 [ADR-0003](docs/adr/0003-nsh-native-desktop-architecture.md)）；
-  - 落地纯 Rust 三层 Harness 漏斗（L1 原生 `claude`/`codex`/`pi` + L2 `acp_stdio.rs` 与 ACP Registry 自动发现 + L3 Worktree 内置 PTY 兜底）；
-  - 落地 Git Worktree Threads 并发隔离、`agent-shim` 进程保活与 Folder Trust 边界。
-- [ ] **主线二：多 Bot 协作与多机算力（`ADR-0001` Phase 2）**
-  - 新增可开关 Core Plugin `core.bots`（`fdbase-mod-bots`），支持 Named Bots、群聊 `@mention`/`@all` 并发回复、末位汇总与内置 `team` MCP；
-  - 补齐无调用 Usage Limits 监控、跨 Agent / 跨配置 Fallback 链、Session 级进程树清理、SSH 远端 `fdbase-node` 纳管与 `edge-audio` 离线听写。
-- [ ] **主线三：插件生态与工作台打磨（`ADR-0001` Phase 3 & `ADR-0002` 全插件化演进）**
-  - 按 `ADR-0002` 收敛官方主仓第三方 SaaS 通道插件，聚焦打磨硬核数据引擎三角（`ext-office-refinery`、`ext-matrix-extractor`、`core.tables`）；
-  - 落地 `MemoryHub` 插件化记忆窄腰（`ingest / recall / forget`），支持 `SKILL.md` 策略、Space Table/Page 落点与外部 MCP 记忆库；
-  - 完善 Bot × Plugin 声明式权限矩阵、6 大受控 UI 槽位（声明式 UI + `@fdbase/ui-bridge` 沙箱画布、G0–G3 自由度）与克制版 Extensions Center UI；
-  - 持续推进大视图薄化拆分、Headless `text-fit` 双主题溢出巡检、Agent 离线/在线评测基线，并按可选插件形态评估重 OS 外设能力。
+- [x] **主线一：NSH 原生桌面端自举基座（`ADR-0001` Phase 1 & `ADR-0003`）**
+  - `apps/NSH/` 基于 Longbridge NSH 与进程内零 IPC `fdbase-nshm` 全面取代旧版 Electron 壳，集成免 Docker 便携 PG17 托管与 `cap-std` 工作区隔离；
+  - 落地纯 Rust 三层 Harness 漏斗（L1 原生 `claude`/`codex`/`pi` + L2 `acp_stdio.rs` 与 ACP Registry + L3 Worktree 内置 PTY）、Git Worktree Threads、`agent-shim` 保活与 Folder Trust 边界。
+- [x] **主线二：独立双对话插件与 ZCode 级对话基座（`core.chat` & `core.bots`）**
+  - 确立 `core.chat` 与 `core.bots` 为互不依赖的同级 Core Plugins，前端保留独立双顶层入口、底层共享对话基座；
+  - `core.bots` 落地 Named Bots、群聊 `@mention`/`@all`、8 项能力权限矩阵、7×24 Cron/事件触发器守护进程、ReAct 多步工具调用与内联 HITL 审批；
+  - 完成 ZCode（Apache-2.0）风格流式对话基座双端（Web + NSH）移植：Rust Gateway 透传 `reasoning_content`/`thinking_delta` 与 `reasoning_effort`、`GET /api/v1/gateway/models` 能力目录、rAF delta 合并与智能滚底、实时流式思考折叠卡、连续读/搜工具折叠组、统一单框 Composer（Provider 分组模型选择器 + 思考档位联动 + 上下文用量 + 消息排队）。
+- [x] **主线三：双容器工作台与记忆底座（`ADR-0002` / `ADR-0004` / `ADR-0005` / `ADR-0006`）**
+  - 落地 `ManifestV2` 宪法、官方主仓插件边界收拢与 3 个零厂商纯 Rust 硬核数据引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）；
+  - 落地可编排 Bento 主页桌面（`core.home` + 8 个 Core Plugin 小组件 + 双向 Wire 同步）与 Notion 级统一知识工作区（`core.workspace`、`workspace_nodes`、页头封面/图标、Row-as-Page、Saved Views、Obsidian 投影）；
+  - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、版本回滚、本地 Harness `own_memory` 隔离）。
 - [ ] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
   - **Phase 1（已完成）**：Monorepo 收编去 SQLite 精简版 ZeroClaw（`fdbase-agent-zeroclaw`）并固化 `no-sqlite-dep` 门禁，统一接管云端 `core.chat`/`core.bots`（Workspace Sandbox，零宿主机 Shell）与本机 `apps/NSH`/`edge-core`（零外部 CLI 依赖默认本地 Coding Harness，6 个 `cap-std` 受控工具）；
-  - **Phase 2 优化任务（见 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md) 详细验收标准）**：
-    - `Z-01`（P0）：Space `SKILL.md` 注入与 `core.bots` SOP 图编排闭环；
-    - `Z-02`（P0）：本机 `zeroclaw_local` 接通 Space `MemoryHub`（热层开场 + `<warm_patch>` + 离线降级）；
-    - `Z-03`（P0）：桌面端与 Web 对话切换器默认内置 ZeroClaw 展示与 `fdbase.svg` 图标打磨；
-    - `Z-04`（P1）：云端 ZeroClaw → 本机在线节点受控委托工具（`node_run_task` + RBAC + HITL）；
-    - `Z-05`（P1）：长上下文压缩接入真实 LLM `summarize()` 与失败平滑回退；
-    - `Z-06`（P2）：`zeroclaw_local.rs` 按职责拆分为 `< 600` 行子模块并固化 `fdbased` Release 体积基线。
+  - **Phase 2 优化任务（`Z-01`–`Z-06`，详述见第 7 节与 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md)）**：持续推进技能注入、本地记忆桥接、引擎默认置顶、云端派本机受控委托、真实 LLM 压缩摘要与模块瘦身。
 
 ---
 
@@ -106,7 +99,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 | :--- | :--- | :--- |
 | **桌面端**（`apps/NSH/`） | **全功能原生旗舰 & 本机算力中枢（核心打磨重点）** | • Longbridge NSH 纯原生桌面客户端 + 进程内零 IPC `fdbase-nshm`（告别 Electron 壳与跨进程 IPC 跳数）；<br>• 支持免 Docker 便携 PG17 本机实例，同时支持一端连接多个远端企业/客户实例（默认物理隔离、按 `instance_id` 显式授权协作）；<br>• 充分发挥本机能力：多 Agent / CLI Harness、重度本地计算、本机离线语音转文字、系统双轨会议录音、本地目录同步与托盘常驻。 |
 | **移动端**（`apps/ios/`、`apps/android/`） | **随身指挥台 & 采集终端** | • 纯原生 SwiftUI / Jetpack Compose，专注语音转文字、AI 录音笔、随时拍传、对话派活与 HITL 审批推送；<br>• 无本地 Harness，作为轻量多实例客户端直连远端服务端或桌面端本机实例。 |
-| **网页端**（`apps/web/`，内嵌于每个 `fdbased`） | **每个实例自带的免安装远程入口** | • 每个运行中的实例均可通过浏览器远程访问完整工作台、管理后台与外部只读分享门户；<br>• 与桌面端共享同一套 React 19 + `@base-ui/react` UI，在浏览器物理边界内完整好用，不承担本地 Harness 与便携数据库职责。 |
+| **网页端**（`apps/web/`，内嵌于每个 `fdbased`） | **每个实例自带的免安装远程入口** | • 每个运行中的实例均可通过浏览器远程访问完整工作台、管理后台与外部只读分享门户；<br>• 采用 React 19 + `@base-ui/react` + Tone UI 纯 CSS，与 NSH 原生桌面端共享 OpenAPI 3.1 / SSE 契约与统一视觉语言，不承担本地 Harness 与便携数据库职责。 |
 
 ---
 
@@ -130,3 +123,48 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - **三大支柱 × 统一插件模型**：围绕企业基础数据、Agent 交互与插件化记忆，统一 1 套插件身份 × 5 大能力槽（`data`/`tools`/`agent`/`memory`/`ui`）× 5 种运行载体（`skill`/`mcp`/`harness`/`sidecar`/`wasm`/`builtin`）；`MemoryHub` 守牢 Space RBAC、溯源与用户可查可删权。
 - **6 大 UI 槽位与 G0–G3 分级**：前端提供声明式 UI JSON 与隔离沙箱画布（`iframe`/`WebView` + `@fdbase/ui-bridge`）两档自由度，严禁第三方 JS 直接注入宿主 React DOM；按 G0–G3 分级治理稳定性与可见性。
 - **官方主仓边界**：开源主仓仅维护零第三方厂商绑定的通用硬核引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）与 SDK/底座；飞书、企微、邮件等第三方 SaaS 通道交由标准 MCP、`SKILL.md` 或社区按需插件承接。
+
+---
+
+## 7. 下一阶段全景演进清单（P0 拧紧闭环 / P1 核心护城河 / P2 分发与治理）
+
+随着 `ADR-0001`–`ADR-0007` 骨架基本成型，当前核心矛盾已从「补齐模块」转向「**打通跨层最后一公里、磨平高频日常手感、建立不可替代的云端+本机协同闭环**」。下一阶段按 ROI 分为三个梯队推进：
+
+### P0 · 立刻闭环：把已建好的大件打磨到“每天爱用”
+
+- [ ] **P0-1 · 首屏 Bento Home 商业级视觉与交互收口（关联 [ADR-0004](docs/adr/0004-composable-widget-canvas-and-home.md)）**
+  - 图表真实渲染：`bar` / `line` / `area` / `donut` 四类图表在浅/暗双模式下清晰出图，零空白占位；
+  - 排版与本地化彻底打磨：月历 7 列像素级对齐与日期联动、小卡中文 Tab 严禁折行、全页清零裸露英文状态枚举与未翻译 `cron:`/`event:` 前缀；
+  - 零死按钮与真实持久化：全量首页卡片列表项与操作按钮均有明确导航或反馈；编辑态拖拽换位、改尺寸重启 100% 持久保留；多维表数据变更后切回主页自动无闪烁刷新。
+- [ ] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐）**
+  - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File（与 Bots 的 `@bot` 体验一致）以及 `/` Slash 快捷命令面板；
+  - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在对话框右侧分屏预览与 Accept/Reject，不跳出当前对话流；
+  - **长对话操控与透明度**：补齐消息编辑重发、重新生成、会话自动标题与全文检索、以及触发长上下文压缩（Compaction）时的可视化分割线与摘要回看。
+- [ ] **P0-3 · 内置 ZeroClaw“大脑闭环”（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-01` / `Z-02` / `Z-03`）**
+  - **`Z-01`**：将 Space 启用 `SKILL.md` 按 Prompt Cache 冻结规则装配进 ZeroClaw，并为 `core.bots` 值班触发器开放可选 `SopGraph` 多步确定性 DAG 执行；
+  - **`Z-02`**：让本机 `zeroclaw_local` 接通 Space `MemoryHub`（热层开场 + `<warm_patch>` 增量提示 + 离线自动降级 `NoopMemoryProvider`），彻底消除云端与本机失忆割裂；
+  - **`Z-03`**：Web 与 NSH 对话引擎切换器将内置 `ZeroClaw`（`FDBase 内置`）置顶为默认本机选项，确保未安装外部 CLI 时开箱可用。
+
+### P1 · 核心护城河：拉开与通用聊天/笔记软件的本质代差
+
+- [ ] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` + 本地 Harness 编排）**
+  - 上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
+  - 打通 `core.bots` 与本地 Harness 路由，支持为特定 Bot 绑定本机 `zeroclaw`/`claude`/`codex`/`pi`/`acp` 执行器。
+- [ ] **P1-2 · NSH 原生桌面端高频工作流收口（聚焦杀手级场景，不机械照搬全部 Web 管理页）**
+  - **Meetings 离线录音→纪要→待办闭环**：串联已就绪的 `edge-audio` 离线听写与合规双轨录音，落地「一键开录 → 自动生成结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」的端到端原生界面；
+  - **独立 Approvals 审批中心 & 6+ UI 扩展槽位**：统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批，并补齐 `ManifestV2` 在 NSH 端的原生槽位渲染；
+  - **外部认证浏览器能力解耦接入**：内核不捆绑重型浏览器自动化，通过标准 MCP / 外部插件槽位接入本地带登录态的轻量浏览器工具，让 Bot/Agent 安全获得真实网页操作能力。
+- [ ] **P1-3 · 外部即时触达与移动端战略聚焦**
+  - **`core.channels` 离线触达与移动审批**：坚持 [DECISIONS.md #13](docs/DECISIONS.md) 官方主仓边界，通过标准外部插件 / MCP / Webhook 优先跑通 1–2 个高频 IM 通道的双向消息与 HITL 审批回调，补齐 7×24 值班 Bot 在用户离开电脑时的触达闭环；
+  - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 短期保持架构占位与 Tone Tokens 同步，待三端体验定型后再集中投入。
+
+### P2 · 对外开放准备：60 秒开箱、正式分发与工程去债
+
+- [ ] **P2-1 · 60 秒开箱引导与本机模型配置一键导入**
+  - 新用户首次启动引导：支持一键探测并安全导入本机已有 AI 工具（如 ZCode / Ollama / Claude Code / Codex 等）的 Provider 与模型配置（经本地 AES-256-GCM Vault 加密落盘，零手工搬运密钥）→ 创建首个 Space → 预置 2 个可直接运行的实用值班 Bot 模板。
+- [ ] **P2-2 · 正式桌面分发、应用内自动更新与本地数据安全感**
+  - 跑通 macOS Apple Developer 签名公证、DMG 打包与基于 `fdbase-updater` 的应用内自动增量更新（告别手工本地重编安装）；
+  - 提供本地便携 PG17 + `blobs` 一键加密备份、跨机恢复与可选远端自托管 `fdbased` 实例受控同步，彻底消除本地优先用户的丢数据顾虑。
+- [ ] **P2-3 · 插件开发样板与工程去债**
+  - 跑通至少 1 套完整的社区/第三方插件开发脚手架体验（`fdbase-plugin-sdk` + 本地热重载 + 沙箱权限弹窗），真实验证 `ManifestV2` 宪法；
+  - Web 大视图持续瘦身：重点将 `apps/web/src/views/ChatCanvas.tsx` 拆薄至 `<= 400` 行红线内；同步推进 `Z-05`（长上下文真实 LLM `summarize()` 压缩）与 `Z-06`（`zeroclaw_local.rs` 拆分与 Release 体积基线固化）。
