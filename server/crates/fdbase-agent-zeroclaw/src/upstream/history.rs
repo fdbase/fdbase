@@ -19,6 +19,9 @@ pub const TOOL_CALL_PARSE_ERROR_PREFIX: &str = "[Tool call parse error]";
 /// Prefix of synthetic tool-not-executed feedback appended mid-turn.
 pub const TOOL_CALL_NOT_EXECUTED_PREFIX: &str = "[Tool call not executed]";
 
+/// Prefix of runtime loop-guard advisory appended mid-turn.
+pub const LOOP_GUARD_NOTICE_PREFIX: &str = "[Loop guard notice]";
+
 /// Opening marker of a summary breadcrumb injected after the frozen `<system>` prefix.
 pub const SUMMARY_CRUMB_PREFIX: &str = "[Conversation summary of earlier turns]";
 
@@ -114,7 +117,54 @@ pub fn is_turn_boundary(msg: &AgentMessage) -> bool {
         && !is_summary_crumb(msg)
         && !msg.content.starts_with(TOOL_CALL_PARSE_ERROR_PREFIX)
         && !msg.content.starts_with(TOOL_CALL_NOT_EXECUTED_PREFIX)
+        && !msg.content.starts_with(LOOP_GUARD_NOTICE_PREFIX)
         && !msg.content.starts_with("<warm_patch")
+}
+
+/// Adjusts a compaction/trim cut index backward (never below `floor`) so that
+/// `messages[cut..]` never begins with an orphaned `AgentRole::Tool` message and
+/// never severs an `Assistant` `tool_calls` message from its matching `Tool`
+/// results in the kept tail.
+#[must_use]
+pub fn adjust_cut_for_tool_pairs(messages: &[AgentMessage], mut cut: usize, floor: usize) -> usize {
+    let floor = floor.min(messages.len());
+    cut = cut.clamp(floor, messages.len());
+
+    loop {
+        let prev = cut;
+
+        while cut > floor && messages.get(cut).is_some_and(|m| m.role == AgentRole::Tool) {
+            cut -= 1;
+        }
+
+        let tail_tool_ids: HashSet<&str> = messages[cut..]
+            .iter()
+            .filter(|m| m.role == AgentRole::Tool)
+            .filter_map(|m| m.tool_call_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .collect();
+
+        if !tail_tool_ids.is_empty()
+            && let Some(earliest_assistant) = (floor..cut).find(|&idx| {
+                messages[idx].role == AgentRole::Assistant
+                    && messages[idx]
+                        .tool_calls
+                        .iter()
+                        .any(|tc| tail_tool_ids.contains(tc.id.as_str()))
+            })
+        {
+            cut = earliest_assistant;
+            while cut > floor && !is_turn_boundary(&messages[cut]) {
+                cut -= 1;
+            }
+        }
+
+        if cut == prev {
+            break;
+        }
+    }
+
+    cut
 }
 
 /// Outcome of a whole-turn trim pass.
@@ -179,8 +229,12 @@ pub fn trim_to_recent_turns(
         }
     }
 
-    let first_kept = boundaries[drop_turns];
+    let first_kept = adjust_cut_for_tool_pairs(&messages, boundaries[drop_turns], body_start);
     let dropped_messages = first_kept.saturating_sub(body_start);
+    let actual_dropped_turns = messages[body_start..first_kept]
+        .iter()
+        .filter(|m| is_turn_boundary(m))
+        .count();
     let mut kept = Vec::with_capacity(body_start + messages.len().saturating_sub(first_kept));
     kept.extend_from_slice(&messages[..body_start]);
     kept.extend_from_slice(&messages[first_kept..]);
@@ -189,8 +243,8 @@ pub fn trim_to_recent_turns(
     TrimResult {
         messages: kept,
         dropped_messages,
-        dropped_turns: drop_turns,
-        kept_turns: total_turns.saturating_sub(drop_turns),
+        dropped_turns: actual_dropped_turns,
+        kept_turns: total_turns.saturating_sub(actual_dropped_turns),
         tokens_before,
         tokens_after,
         trimmed: dropped_messages > 0,
@@ -318,7 +372,8 @@ pub fn select_compaction_region(
         return None;
     }
 
-    let region_end = boundaries[boundaries.len() - keep];
+    let raw_end = boundaries[boundaries.len() - keep];
+    let region_end = adjust_cut_for_tool_pairs(messages, raw_end, body_start);
     if region_end.saturating_sub(body_start) < 2 {
         return None;
     }

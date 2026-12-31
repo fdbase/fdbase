@@ -846,3 +846,151 @@ async fn sop_graph_executes_steps_in_order_and_emits_step_events() {
         ]
     );
 }
+
+struct FailingOrSlowSummaryModel {
+    reply: String,
+    fail: bool,
+    summary_delay: Duration,
+    seen_requests: Arc<Mutex<Vec<ModelTurnRequest>>>,
+}
+
+impl AgentModelProvider for FailingOrSlowSummaryModel {
+    fn stream_turn<'a>(
+        &'a self,
+        request: ModelTurnRequest,
+        chunk_tx: mpsc::Sender<ModelStreamChunk>,
+        _cancel: CancellationToken,
+    ) -> AgentBoxFuture<'a, AgentResult<ModelTurnResponse>> {
+        let seen = Arc::clone(&self.seen_requests);
+        let reply = self.reply.clone();
+        Box::pin(async move {
+            seen.lock().await.push(request);
+            let _ = chunk_tx
+                .send(ModelStreamChunk::TextDelta(reply.clone()))
+                .await;
+            Ok(ModelTurnResponse {
+                text: reply,
+                thinking: None,
+                tool_calls: Vec::new(),
+                usage: turn_usage(30, 10),
+                finish_reason: "stop".into(),
+            })
+        })
+    }
+
+    fn summarize<'a>(
+        &'a self,
+        _system_prompt: String,
+        _transcript: String,
+        cancel: CancellationToken,
+    ) -> AgentBoxFuture<'a, AgentResult<String>> {
+        let fail = self.fail;
+        let delay = self.summary_delay;
+        Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::select! {
+                    () = cancel.cancelled() => return Err(fdbase_agent_zeroclaw::AgentError::Cancelled),
+                    () = tokio::time::sleep(delay) => {}
+                }
+            }
+            if fail {
+                Err(fdbase_agent_zeroclaw::AgentError::Model(
+                    "summary model unavailable".into(),
+                ))
+            } else {
+                Ok("## Goal\nCompacted summary".into())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn compaction_protects_frozen_system_and_trailing_active_tool_pair_on_summary_and_fallback() {
+    let frozen_system = "<system nonce=\"z05-freeze\">Immutable system prompt</system>";
+    let build_history = || {
+        let mut msgs = vec![AgentMessage::system(frozen_system)];
+        for i in 0..5 {
+            msgs.push(AgentMessage::user(format!(
+                "older turn {i}: {}",
+                "history payload ".repeat(30)
+            )));
+            msgs.push(AgentMessage::assistant(format!(
+                "older reply {i}: {}",
+                "assistant payload ".repeat(30)
+            )));
+        }
+        msgs.push(AgentMessage::user("Run kb_search now"));
+        msgs.push(AgentMessage::assistant_tool_calls(
+            "Searching",
+            None,
+            vec![AgentToolCall {
+                id: "pair_call_1".into(),
+                name: "kb_search".into(),
+                arguments: json!({"q": "status"}),
+            }],
+        ));
+        msgs.push(AgentMessage::tool_result(
+            "pair_call_1",
+            "kb_search",
+            "{\"ok\":true}",
+        ));
+        msgs
+    };
+
+    for (fail, delay, step_timeout) in [
+        (true, Duration::ZERO, None),
+        (
+            false,
+            Duration::from_secs(5),
+            Some(Duration::from_millis(50)),
+        ),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let model = Arc::new(FailingOrSlowSummaryModel {
+            reply: "Recovered after summary fallback.".into(),
+            fail,
+            summary_delay: delay,
+            seen_requests: Arc::clone(&seen),
+        });
+        let engine = FdbZeroClawEngine::new(model, Arc::new(StaticToolRegistry::new()));
+        let (tx, mut rx) = mpsc::channel(32);
+        let res = engine
+            .run_turn(
+                Some("Continue".into()),
+                AgentRunConfig {
+                    initial_messages: build_history(),
+                    step_timeout,
+                    compaction: CompactionConfig {
+                        max_context_tokens: 400,
+                        trigger_ratio: 0.6,
+                        keep_recent_turns: 2,
+                        enable_llm_summary: true,
+                        tool_result_max_chars: 200,
+                    },
+                    ..AgentRunConfig::default()
+                },
+                Arc::new(ChannelEventSink::new(tx)),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(res, Ok(AgentTurnOutcome::Completed { .. })));
+
+        let mut notice = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::CompactionNotice { summarized, .. } = ev {
+                notice = Some(summarized);
+            }
+        }
+        assert_eq!(notice, Some(false));
+
+        let reqs = seen.lock().await;
+        let sent = &reqs[0].messages;
+        assert_eq!(sent[0].content, frozen_system);
+        assert!(sent.iter().any(|m| {
+            m.role == AgentRole::Assistant && m.tool_calls.iter().any(|c| c.id == "pair_call_1")
+        }));
+        assert!(sent.iter().any(|m| {
+            m.role == AgentRole::Tool && m.tool_call_id.as_deref() == Some("pair_call_1")
+        }));
+    }
+}

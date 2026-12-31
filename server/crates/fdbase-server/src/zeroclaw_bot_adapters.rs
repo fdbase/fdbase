@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fdbase_agent_zeroclaw::{
     AgentApprovalHandler, AgentBoxFuture, AgentError, AgentEvent, AgentEventSink, AgentMessage,
@@ -47,6 +48,16 @@ const CANONICAL_BOT_TOOLS: &[&str] = &[
     TOOL_PROJECTS_LIST_TASKS,
 ];
 
+/// Optional environment variable specifying a lightweight/cheaper model for
+/// bot context-compaction summarization (defaults to the active bot/space model).
+const ENV_SUMMARY_MODEL: &str = "FDBASE_SUMMARY_MODEL";
+
+/// Strict timeout ceiling for bot LLM summarization requests.
+const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Low target temperature for deterministic structured compaction summaries.
+const SUMMARY_TEMPERATURE: f32 = 0.15;
+
 /// Adapts `CoreServices::gateway` onto [`AgentModelProvider`] for a single bot reply turn.
 pub(crate) struct GatewayBotModelProvider {
     core: Arc<CoreServices>,
@@ -54,6 +65,8 @@ pub(crate) struct GatewayBotModelProvider {
     space_id: SpaceId,
     provider_id: ProviderId,
     model_override: Option<String>,
+    summary_model_override: Option<String>,
+    summary_timeout: Duration,
     descriptors: HashMap<String, ToolDescriptor>,
 }
 
@@ -71,12 +84,18 @@ impl GatewayBotModelProvider {
             .cloned()
             .map(|d| (d.name.clone(), d))
             .collect();
+        let summary_model_override = std::env::var(ENV_SUMMARY_MODEL)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             core,
             principal,
             space_id,
             provider_id,
             model_override,
+            summary_model_override,
+            summary_timeout: DEFAULT_SUMMARY_TIMEOUT,
             descriptors: map,
         }
     }
@@ -183,6 +202,92 @@ impl AgentModelProvider for GatewayBotModelProvider {
                 },
                 finish_reason: turn.finish_reason,
             })
+        })
+    }
+
+    fn summarize<'a>(
+        &'a self,
+        system_prompt: String,
+        transcript: String,
+        cancel: CancellationToken,
+    ) -> AgentBoxFuture<'a, AgentResult<String>> {
+        let (core, principal, space_id, provider_id, summary_timeout) = (
+            Arc::clone(&self.core),
+            self.principal.clone(),
+            self.space_id,
+            self.provider_id,
+            self.summary_timeout,
+        );
+        let effective_model = self
+            .summary_model_override
+            .clone()
+            .or_else(|| self.model_override.clone());
+
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let messages = vec![
+                GatewayChatMessage::text("system", system_prompt),
+                GatewayChatMessage::text("user", transcript),
+            ];
+            let summary_cancel = cancel.child_token();
+            let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
+            let cancel_fwd = summary_cancel.clone();
+            let collector = tokio::spawn(async move {
+                let mut buf = String::new();
+                while let Some(chunk) = tokio::select! {
+                    biased;
+                    () = cancel_fwd.cancelled() => None,
+                    c = delta_rx.recv() => c,
+                } {
+                    buf.push_str(&chunk);
+                }
+                buf
+            });
+            let model_label = effective_model.as_deref().unwrap_or("default");
+            let call_fut = core.gateway.stream_chat_with_tools(
+                &principal,
+                Some(space_id),
+                Some(provider_id),
+                effective_model.as_deref(),
+                &messages,
+                &[],
+                summary_cancel.clone(),
+                delta_tx,
+            );
+            let turn_res = match tokio::time::timeout(summary_timeout, call_fut).await {
+                Ok(res) => res,
+                Err(_) => {
+                    summary_cancel.cancel();
+                    let _ = collector.await;
+                    let timeout_ms = summary_timeout.as_millis() as u64;
+                    tracing::warn!(%space_id, %provider_id, model = model_label, temperature = SUMMARY_TEMPERATURE, timeout_ms, "bot zeroclaw summarize timed out; falling back");
+                    return Err(AgentError::StepTimeout { timeout_ms });
+                }
+            };
+            let streamed = collector.await.unwrap_or_default();
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let turn = match turn_res {
+                Ok(t) => t,
+                Err(err) => {
+                    tracing::warn!(%space_id, %provider_id, model = model_label, temperature = SUMMARY_TEMPERATURE, error = %err, "bot zeroclaw summarize failed; falling back");
+                    return Err(AgentError::Model(err.to_string()));
+                }
+            };
+            let raw = if !turn.content.trim().is_empty() {
+                turn.content
+            } else {
+                streamed
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                tracing::warn!(%space_id, %provider_id, model = model_label, temperature = SUMMARY_TEMPERATURE, "bot zeroclaw summarize returned empty text; falling back");
+                return Ok(String::new());
+            }
+            Ok(trimmed.to_string())
         })
     }
 }
@@ -703,9 +808,26 @@ impl AgentEventSink for BotStreamEventSink {
                         approval_id,
                     });
                 }
+                AgentEvent::CompactionNotice {
+                    dropped_messages,
+                    dropped_turns,
+                    tokens_before,
+                    tokens_after,
+                    summarized,
+                } => {
+                    tracing::info!(
+                        space_id = %ctx.space_id,
+                        bot_slug = %ctx.bot.slug,
+                        dropped_messages,
+                        dropped_turns,
+                        tokens_before,
+                        tokens_after,
+                        summarized,
+                        "zeroclaw bot compaction triggered"
+                    );
+                }
                 AgentEvent::ThinkingDelta { .. }
                 | AgentEvent::ApprovalRequired { .. }
-                | AgentEvent::CompactionNotice { .. }
                 | AgentEvent::LoopGuardNotice { .. }
                 | AgentEvent::SopStepChanged { .. }
                 | AgentEvent::Usage { .. }

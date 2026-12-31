@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fdbase_agent_zeroclaw::{
     AgentBoxFuture, AgentError, AgentEvent, AgentEventSink, AgentMessage, AgentModelProvider,
@@ -21,6 +22,16 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage};
 use crate::domain::ToolTraceStep;
 
+/// Optional environment variable specifying a lightweight/cheaper model for
+/// context-compaction summarization (defaults to the active space model).
+pub(crate) const ENV_SUMMARY_MODEL: &str = "FDBASE_SUMMARY_MODEL";
+
+/// Strict timeout ceiling for cloud LLM summarization requests.
+const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Low target temperature for deterministic structured compaction summaries.
+const SUMMARY_TEMPERATURE: f32 = 0.15;
+
 /// Adapter mapping [`ChatLlmBridge`] onto [`AgentModelProvider`].
 pub(crate) struct ChatLlmModelProvider {
     llm: Arc<dyn ChatLlmBridge>,
@@ -28,6 +39,8 @@ pub(crate) struct ChatLlmModelProvider {
     space_id: SpaceId,
     provider_id: Option<ProviderId>,
     model_override: Option<String>,
+    summary_model_override: Option<String>,
+    summary_timeout: Duration,
     descriptors: HashMap<String, ToolDescriptor>,
     last_error: Arc<Mutex<Option<AppError>>>,
 }
@@ -46,15 +59,35 @@ impl ChatLlmModelProvider {
             .cloned()
             .map(|d| (d.name.clone(), d))
             .collect();
+        let summary_model_override = std::env::var(ENV_SUMMARY_MODEL)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             llm,
             principal,
             space_id,
             provider_id,
             model_override,
+            summary_model_override,
+            summary_timeout: DEFAULT_SUMMARY_TIMEOUT,
             descriptors: map,
             last_error: Arc::new(Mutex::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_summary_model(mut self, model: Option<String>) -> Self {
+        self.summary_model_override = model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn with_summary_timeout(mut self, timeout: Duration) -> Self {
+        self.summary_timeout = timeout;
+        self
     }
 
     pub(crate) fn take_last_error(&self) -> Option<AppError> {
@@ -175,6 +208,122 @@ impl AgentModelProvider for ChatLlmModelProvider {
                 },
                 finish_reason: turn.finish_reason,
             })
+        })
+    }
+
+    fn summarize<'a>(
+        &'a self,
+        system_prompt: String,
+        transcript: String,
+        cancel: CancellationToken,
+    ) -> AgentBoxFuture<'a, AgentResult<String>> {
+        let llm = Arc::clone(&self.llm);
+        let principal = self.principal.clone();
+        let space_id = self.space_id;
+        let provider_id = self.provider_id;
+        let effective_model = self
+            .summary_model_override
+            .clone()
+            .or_else(|| self.model_override.clone());
+        let summary_timeout = self.summary_timeout;
+
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+
+            let messages = vec![
+                LlmTurnMessage::text(MessageRole::System, system_prompt),
+                LlmTurnMessage::text(MessageRole::User, transcript),
+            ];
+            let summary_cancel = cancel.child_token();
+            let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
+            let cancel_fwd = summary_cancel.clone();
+            let collector = tokio::spawn(async move {
+                let mut streamed = String::new();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = cancel_fwd.cancelled() => break,
+                        maybe_chunk = delta_rx.recv() => match maybe_chunk {
+                            Some(chunk) => streamed.push_str(&chunk),
+                            None => break,
+                        }
+                    }
+                }
+                streamed
+            });
+
+            let call_fut = llm.stream_turn_with_tools(
+                &principal,
+                space_id,
+                provider_id,
+                effective_model.as_deref(),
+                messages,
+                Vec::new(), // tools = [] for compaction summarization
+                summary_cancel.clone(),
+                delta_tx,
+            );
+
+            let timed = tokio::time::timeout(summary_timeout, call_fut).await;
+            let model_label = effective_model.as_deref().unwrap_or("default");
+
+            let turn_res = match timed {
+                Ok(res) => res,
+                Err(_) => {
+                    summary_cancel.cancel();
+                    let _ = collector.await;
+                    let timeout_ms = summary_timeout.as_millis() as u64;
+                    tracing::warn!(
+                        space_id = %space_id,
+                        model = model_label,
+                        temperature = SUMMARY_TEMPERATURE,
+                        timeout_ms,
+                        "chat zeroclaw summarize timed out; falling back to deterministic trimming"
+                    );
+                    return Err(AgentError::StepTimeout { timeout_ms });
+                }
+            };
+
+            let streamed = collector.await.unwrap_or_default();
+
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+
+            let turn = match turn_res {
+                Ok(t) => t,
+                Err(err) => {
+                    // Never poison `self.last_error`: compaction summary failures must
+                    // fall back smoothly without failing the user's chat turn with 500.
+                    tracing::warn!(
+                        space_id = %space_id,
+                        model = model_label,
+                        temperature = SUMMARY_TEMPERATURE,
+                        error = %err,
+                        "chat zeroclaw summarize failed; falling back to deterministic trimming"
+                    );
+                    return Err(AgentError::Model(err.to_string()));
+                }
+            };
+
+            let raw = if !turn.content.trim().is_empty() {
+                turn.content
+            } else {
+                streamed
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                tracing::warn!(
+                    space_id = %space_id,
+                    model = model_label,
+                    temperature = SUMMARY_TEMPERATURE,
+                    "chat zeroclaw summarize returned empty text; falling back to deterministic trimming"
+                );
+                return Ok(String::new());
+            }
+
+            Ok(trimmed.to_string())
         })
     }
 }
@@ -477,5 +626,119 @@ pub(crate) fn agent_usage_to_stream_usage(usage: &AgentUsage) -> StreamUsage {
             usage.model.clone()
         },
         context_window: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::{LlmTurnOutput, MockChatBridges};
+    use fdbase_proto::{OrgId, Role, SessionId, UserId};
+
+    fn test_principal() -> Principal {
+        Principal {
+            user_id: UserId::new(),
+            org_id: OrgId::new(),
+            role: Role::Owner,
+            email: "z05@fdbase.local".to_string(),
+            display_name: "Z05 Tester".to_string(),
+            session_id: SessionId::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_model_provider_summarize_sends_empty_tools_and_uses_optional_summary_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mock = Arc::new(
+            MockChatBridges::new().with_scripted_turns(vec![LlmTurnOutput {
+                content: "## Goal\nCompacted chat summary.".to_string(),
+                thinking: String::new(),
+                tool_calls: Vec::new(),
+                usage: StreamUsage {
+                    prompt_tokens: 30,
+                    completion_tokens: 12,
+                    latency_ms: 5,
+                    model: "gpt-4o-mini".to_string(),
+                    context_window: None,
+                },
+                finish_reason: "stop".to_string(),
+            }]),
+        );
+        let descriptor = ToolDescriptor {
+            name: "kb_search".to_string(),
+            module_id: "kb".to_string(),
+            description: "Search KB".to_string(),
+            risk_level: ToolRiskLevel::ReadOnly,
+            parameters_schema: json!({ "type": "object" }),
+        };
+        let provider = ChatLlmModelProvider::new(
+            mock.clone(),
+            test_principal(),
+            SpaceId::new(),
+            None,
+            Some("gpt-4o".to_string()),
+            &[descriptor],
+        )
+        .with_summary_model(Some("gpt-4o-mini".to_string()));
+
+        let summary = provider
+            .summarize(
+                "System summary prompt".to_string(),
+                "<conversation>User: hi</conversation>".to_string(),
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(summary, "## Goal\nCompacted chat summary.");
+        let calls = mock.recorded_turn_calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.is_empty(),
+            "summarize() MUST pass empty tools = []"
+        );
+        assert_eq!(calls[0].0.len(), 2);
+        assert_eq!(calls[0].0[0].role, MessageRole::System);
+        assert_eq!(calls[0].0[1].role, MessageRole::User);
+        assert!(provider.take_last_error().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_model_provider_summarize_error_and_timeout_do_not_poison_last_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let failing = Arc::new(MockChatBridges::new().with_error("upstream 503"));
+        let provider =
+            ChatLlmModelProvider::new(failing, test_principal(), SpaceId::new(), None, None, &[]);
+        let err = provider
+            .summarize(
+                "sys".to_string(),
+                "transcript".to_string(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(err, Err(AgentError::Model(_))));
+        assert!(
+            provider.take_last_error().is_none(),
+            "summary error MUST NOT poison chat turn last_error"
+        );
+
+        let slow = Arc::new(
+            MockChatBridges::new()
+                .with_chunks(vec!["slow".to_string()])
+                .with_chunk_delay(Duration::from_secs(5)),
+        );
+        let timeout_provider =
+            ChatLlmModelProvider::new(slow, test_principal(), SpaceId::new(), None, None, &[])
+                .with_summary_timeout(Duration::from_millis(40));
+        let timed = timeout_provider
+            .summarize(
+                "sys".to_string(),
+                "transcript".to_string(),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(timed, Err(AgentError::StepTimeout { .. })));
+        assert!(timeout_provider.take_last_error().is_none());
+        Ok(())
     }
 }

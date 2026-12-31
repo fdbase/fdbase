@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::upstream::budget::{ExecutionTreeBudget, ExecutionTreeReservation};
 use crate::upstream::history::{
     SUMMARY_SYSTEM_PROMPT, TOOL_CALL_PARSE_ERROR_PREFIX, estimate_messages_tokens,
-    existing_summary_body, install_summary_crumb, leading_system_count,
+    existing_summary_body, install_summary_crumb, is_turn_boundary, leading_system_count,
     prune_orphaned_tool_messages, render_compaction_transcript, select_compaction_region,
     trim_to_recent_turns,
 };
@@ -35,6 +35,10 @@ use super::types::{
     AgentToolSpec, AgentTurnOutcome, AgentUsage, ApprovalSuspension, LoopGuardSeverity,
     ModelTurnRequest,
 };
+
+/// Upper bound for a single LLM compaction summary call before falling back to
+/// deterministic whole-turn trimming.
+const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Embedded pure-Rust ZeroClaw execution engine shared by `fdbase-server`
 /// (`core.chat` & `core.bots`) and `apps/NSH/edge` (`edge-core` local Coding mode).
@@ -128,9 +132,18 @@ impl FdbZeroClawEngine {
             .await?;
 
         // 4. Prune orphaned tool messages & run pre-turn compaction/trimming.
+        let summary_timeout = config
+            .step_timeout
+            .map_or(DEFAULT_SUMMARY_TIMEOUT, |d| d.min(DEFAULT_SUMMARY_TIMEOUT));
         let _ = prune_orphaned_tool_messages(&mut messages);
-        self.maybe_compact_history(&mut messages, &config.compaction, &events, &cancel)
-            .await;
+        self.maybe_compact_history(
+            &mut messages,
+            &config.compaction,
+            summary_timeout,
+            &events,
+            &cancel,
+        )
+        .await;
 
         // 5. Resolve RBAC-filtered tool descriptors once for this turn.
         let tool_specs = self.tools.filter_tools(
@@ -263,8 +276,14 @@ impl FdbZeroClawEngine {
 
             // Re-check compaction between tool steps so long tool outputs never blow context.
             if steps_executed > 0 {
-                self.maybe_compact_history(&mut messages, &config.compaction, &events, &cancel)
-                    .await;
+                self.maybe_compact_history(
+                    &mut messages,
+                    &config.compaction,
+                    summary_timeout,
+                    &events,
+                    &cancel,
+                )
+                .await;
             }
 
             let step_tools = if allow_tools_this_step {
@@ -682,6 +701,7 @@ impl FdbZeroClawEngine {
         &self,
         messages: &mut Vec<AgentMessage>,
         compaction: &CompactionConfig,
+        summary_timeout: Duration,
         events: &Arc<dyn AgentEventSink>,
         cancel: &CancellationToken,
     ) {
@@ -695,42 +715,82 @@ impl FdbZeroClawEngine {
 
         let mut summarized = false;
         let mut dropped_messages = 0usize;
+        let mut dropped_turns = 0usize;
 
         if compaction.enable_llm_summary
             && !cancel.is_cancelled()
             && let Some((body_start, region_end)) =
                 select_compaction_region(messages, compaction.keep_recent_turns)
         {
+            let region_turns = messages[body_start..region_end]
+                .iter()
+                .filter(|m| is_turn_boundary(m))
+                .count();
             let prev_summary = existing_summary_body(messages).map(ToString::to_string);
             let transcript = render_compaction_transcript(
                 &messages[body_start..region_end],
                 compaction.tool_result_max_chars,
                 prev_summary.as_deref(),
             );
-            if let Ok(summary) = self
-                .model
-                .summarize(
+            let summary_cancel = cancel.child_token();
+            match tokio::time::timeout(
+                summary_timeout,
+                self.model.summarize(
                     SUMMARY_SYSTEM_PROMPT.to_string(),
                     transcript,
-                    cancel.clone(),
-                )
-                .await
-                && !summary.trim().is_empty()
+                    summary_cancel.clone(),
+                ),
+            )
+            .await
             {
-                dropped_messages = install_summary_crumb(messages, region_end, &summary);
-                summarized = true;
+                Ok(Ok(summary)) if !summary.trim().is_empty() => {
+                    dropped_messages = install_summary_crumb(messages, region_end, &summary);
+                    dropped_turns = region_turns;
+                    summarized = true;
+                }
+                Ok(Ok(_)) => {
+                    tracing::warn!(
+                        tokens_before,
+                        trigger,
+                        "zeroclaw compaction summarize returned empty text; falling back to deterministic trimming"
+                    );
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        error = %err,
+                        tokens_before,
+                        trigger,
+                        "zeroclaw compaction summarize failed; falling back to deterministic trimming"
+                    );
+                }
+                Err(_) => {
+                    summary_cancel.cancel();
+                    tracing::warn!(
+                        timeout_ms = summary_timeout.as_millis() as u64,
+                        tokens_before,
+                        trigger,
+                        "zeroclaw compaction summarize timed out; falling back to deterministic trimming"
+                    );
+                }
             }
         }
 
-        // Always enforce hard token bound with whole-turn trimming (preserving `<system>`).
+        // When LLM summary succeeded, enforce `max_context_tokens`; when summary failed,
+        // timed out, or was disabled, deterministically trim down to `trigger` so the
+        // fallback reliably compacts history while preserving `<system>` and active tool pairs.
+        let trim_budget = if summarized {
+            compaction.max_context_tokens
+        } else {
+            trigger
+        };
         let trim = trim_to_recent_turns(
             std::mem::take(messages),
-            compaction.max_context_tokens,
+            trim_budget,
             compaction.keep_recent_turns,
         );
         *messages = trim.messages;
         dropped_messages = dropped_messages.saturating_add(trim.dropped_messages);
-        let dropped_turns = trim.dropped_turns;
+        dropped_turns = dropped_turns.saturating_add(trim.dropped_turns);
         let tokens_after = estimate_messages_tokens(messages);
 
         if summarized || trim.trimmed {
