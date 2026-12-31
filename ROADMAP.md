@@ -84,7 +84,7 @@ flowchart TB
 - [x] **主线三：双容器工作台与记忆底座（`ADR-0002` / `ADR-0004` / `ADR-0005` / `ADR-0006`）**
   - 落地 `ManifestV2` 宪法、官方主仓插件边界收拢与 3 个零厂商纯 Rust 硬核数据引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）；
   - 落地可编排 Bento 主页桌面（`core.home` + 8 个 Core Plugin 小组件 + 双向 Wire 同步）与 Notion 级统一知识工作区（`core.workspace`、`workspace_nodes`、页头封面/图标、Row-as-Page、Saved Views、Obsidian 投影）；
-  - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、版本回滚、本地 Harness `own_memory` 隔离）。
+  - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、版本回滚、本地 Harness `own_memory` 隔离），后续 P2 排期任务（M1–M8）与长期演进见 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md)。
 - [ ] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
   - **Phase 1（已完成）**：Monorepo 收编去 SQLite 精简版 ZeroClaw（`fdbase-agent-zeroclaw`）并固化 `no-sqlite-dep` 门禁，统一接管云端 `core.chat`/`core.bots`（Workspace Sandbox，零宿主机 Shell）与本机 `apps/NSH`/`edge-core`（零外部 CLI 依赖默认本地 Coding Harness，6 个 `cap-std` 受控工具）；
   - **Phase 2 优化任务（`Z-01`–`Z-06`，详述见第 7 节与 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md)）**：持续推进技能注入、本地记忆桥接、引擎默认置顶、云端派本机受控委托、真实 LLM 压缩摘要与模块瘦身。
