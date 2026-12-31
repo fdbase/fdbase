@@ -49,7 +49,12 @@ import type * as T from "./ipc-types.js"; export const SHELL_IPC_CHANNELS = Obje
   WORKTREE_CLEANUP: "fdb:worktree:cleanup", PTY_SPAWN: "fdb:pty:spawn", PTY_LIST: "fdb:pty:list",
   PTY_WRITE: "fdb:pty:write", PTY_RESIZE: "fdb:pty:resize", PTY_CLOSE: "fdb:pty:close",
   SHIM_LIST: "fdb:shim:list", SHIM_RESOLVE_HITL: "fdb:shim:hitl:resolve",
-  SHIM_SIGNAL: "fdb:shim:signal" } as const);
+  SHIM_SIGNAL: "fdb:shim:signal", FALLBACK_GET_STATUS: "fdb:fallback:status:get",
+  FALLBACK_SET_PROFILES: "fdb:fallback:profiles:set", FALLBACK_CLEAR_HEALTH: "fdb:fallback:health:clear",
+  USAGE_GET_LIMITS: "fdb:usage:limits:get", USAGE_RECORD: "fdb:usage:record",
+  SSH_LIST_NODES: "fdb:ssh:nodes:list", SSH_UPSERT_NODE: "fdb:ssh:nodes:upsert",
+  SSH_REMOVE_NODE: "fdb:ssh:nodes:remove", SSH_PROBE_NODE: "fdb:ssh:nodes:probe",
+  VOICE_GET_STATUS: "fdb:voice:dictation:status", VOICE_DISPATCH: "fdb:voice:dictation:dispatch" } as const);
 const PREF_BOOL_KEYS = ["launchAtLogin", "minimizeToTray", "crashReportingEnabled", "telemetryEnabled",
   "showTopChrome", "quickCaptureEnabled", "notificationsEnabled", "notifyOnlyWhenUnfocused",
   "notifyApprovals", "notifyAgentEvents", "notifyMeetings", "notifyWatchFolder", "autoUpdateEnabled", "offlineMode",
@@ -232,7 +237,32 @@ export function createShellPreloadBridge(ipc: T.IpcRendererLike) {
     resolveShimHitl: (id: string, reqId: string, d: T.ShimHitlDecisionIPC) => safe(() => inv<boolean>(
       C.SHIM_RESOLVE_HITL, reqStr(id, "sessionId"), reqStr(reqId, "requestId"), reqStr(d, "decision"))),
     signalShimSession: (id: string, sig: T.ShimSignalIPC) => safe(() => inv<boolean>(C.SHIM_SIGNAL,
-      reqStr(id, "sessionId"), reqStr(sig, "signal"))) }); }
+      reqStr(id, "sessionId"), reqStr(sig, "signal"))),
+    getFallbackStatus: g<T.FallbackStatusIPC>(C.FALLBACK_GET_STATUS),
+    setFallbackProfiles: (profiles: readonly T.FallbackProfileIPC[]) => safe(() => {
+      if (!Array.isArray(profiles)) throw new Error("[INVALID_INPUT] profiles");
+      return inv<T.FallbackStatusIPC>(C.FALLBACK_SET_PROFILES, profiles); }),
+    clearFallbackHealth: byStr<boolean>(C.FALLBACK_CLEAR_HEALTH, "profileId"),
+    getUsageLimits: g<T.UsageLimitsResponseIPC>(C.USAGE_GET_LIMITS),
+    recordUsage: (i: T.UsageRecordInputIPC) => safe(() => inv<boolean>(C.USAGE_RECORD, def({
+      provider: reqStr(i?.provider, "provider"), profileId: optStr(i?.profileId), model: optStr(i?.model),
+      billingMode: optStr(i?.billingMode), inputTokens: nOpt(i?.inputTokens), outputTokens: nOpt(i?.outputTokens),
+      cacheReadTokens: nOpt(i?.cacheReadTokens), cacheWriteTokens: nOpt(i?.cacheWriteTokens),
+      costUsd: nOpt(i?.costUsd) }))),
+    listSshNodes: g<readonly T.SshNodeTargetIPC[]>(C.SSH_LIST_NODES),
+    upsertSshNode: (t: T.SshNodeTargetIPC) => safe(() => inv<T.SshNodeTargetIPC>(C.SSH_UPSERT_NODE, def({
+      id: reqStr(t?.id, "id"), label: reqStr(t?.label, "label"), host: reqStr(t?.host, "host"),
+      port: nOpt(t?.port), user: optStr(t?.user), identityFile: optStr(t?.identityFile),
+      remoteSocketPath: reqStr(t?.remoteSocketPath, "remoteSocketPath"),
+      strictHostKey: optStr(t?.strictHostKey), tags: sArr(t?.tags) }))),
+    removeSshNode: byStr<boolean>(C.SSH_REMOVE_NODE, "id"),
+    probeSshNode: byStr<T.SshNodeProbeResultIPC>(C.SSH_PROBE_NODE, "id"),
+    getVoiceDictationStatus: g<T.VoiceDictationStatusIPC>(C.VOICE_GET_STATUS),
+    dispatchVoiceDictation: (i: T.VoiceDictationDispatchInputIPC) => safe(() => inv<T.VoiceDictationDispatchResultIPC>(
+      C.VOICE_DISPATCH, def({ transcript: reqStr(i?.transcript, "transcript"),
+        targetSessionId: optStr(i?.targetSessionId), targetKind: optStr(i?.targetKind),
+        language: optStr(i?.language),
+        autoSubmit: i?.autoSubmit !== undefined ? Boolean(i.autoSubmit) : undefined }))) }); }
 export type FDBaseShellBridge = ReturnType<typeof createShellPreloadBridge>;
 export function exposeShellBridge(cb: T.ContextBridgeLike, ipc: T.IpcRendererLike): FDBaseShellBridge {
   const b = createShellPreloadBridge(ipc); cb.exposeInMainWorld("fdbaseShell", b); return b; }

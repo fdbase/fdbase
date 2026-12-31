@@ -865,6 +865,74 @@ export interface FDBaseHarnessBridgeMethods {
     sessionId: string, requestId: string, decision: ShimHitlDecisionIPC,
   ) => Promise<boolean>;
   readonly signalShimSession?: (sessionId: string, signal: ShimSignalIPC) => Promise<boolean>;
+  readonly getFallbackStatus?: () => Promise<FallbackStatusIPC>;
+  readonly setFallbackProfiles?: (profiles: readonly FallbackProfileIPC[]) => Promise<FallbackStatusIPC>;
+  readonly clearFallbackHealth?: (profileId: string) => Promise<boolean>;
+  readonly getUsageLimits?: () => Promise<UsageLimitsResponseIPC>;
+  readonly recordUsage?: (input: UsageRecordInputIPC) => Promise<boolean>;
+  readonly listSshNodes?: () => Promise<readonly SshNodeTargetIPC[]>;
+  readonly upsertSshNode?: (target: SshNodeTargetIPC) => Promise<SshNodeTargetIPC>;
+  readonly removeSshNode?: (id: string) => Promise<boolean>;
+  readonly probeSshNode?: (id: string) => Promise<SshNodeProbeResultIPC>;
+  readonly getVoiceDictationStatus?: () => Promise<VoiceDictationStatusIPC>;
+  readonly dispatchVoiceDictation?: (
+    input: VoiceDictationDispatchInputIPC,
+  ) => Promise<VoiceDictationDispatchResultIPC>;
+}
+export interface FallbackProfileIPC {
+  readonly id: string; readonly engine: string; readonly label: string;
+  readonly model?: string; readonly billingMode?: string; readonly priority: number; readonly enabled: boolean;
+}
+export interface ProfileHealthSnapshotIPC {
+  readonly profile: FallbackProfileIPC; readonly health: string | Readonly<Record<string, unknown>>;
+  readonly isAvailable: boolean; readonly cooldownRemainingSecs?: number | null;
+}
+export interface FallbackStatusIPC {
+  readonly profiles: readonly ProfileHealthSnapshotIPC[];
+  readonly activeProfileId?: string | null; readonly updatedAt?: string;
+}
+export interface UsageWindowIPC {
+  readonly windowName: string; readonly windowSeconds: number; readonly usedTokens: number;
+  readonly limitTokens?: number | null; readonly usedRequests: number; readonly limitRequests?: number | null;
+  readonly utilizationPct?: number | null; readonly resetAt?: string | null;
+}
+export interface ProviderUsageSnapshotIPC {
+  readonly provider: string; readonly profileId?: string | null; readonly available: boolean;
+  readonly source: string; readonly windows: readonly UsageWindowIPC[];
+  readonly totalInputTokens: number; readonly totalOutputTokens: number; readonly totalCacheReadTokens: number;
+  readonly totalCostUsd?: number | null; readonly collectedAt: string; readonly stale: boolean;
+}
+export interface UsageLimitsResponseIPC {
+  readonly providers: readonly ProviderUsageSnapshotIPC[]; readonly collectedAt?: string;
+}
+export interface UsageRecordInputIPC {
+  readonly provider: string; readonly profileId?: string; readonly model?: string; readonly billingMode?: string;
+  readonly inputTokens: number; readonly outputTokens: number;
+  readonly cacheReadTokens?: number; readonly cacheWriteTokens?: number; readonly costUsd?: number;
+}
+export type SshHostKeyPolicyIPC = "strict" | "accept_new";
+export interface SshNodeTargetIPC {
+  readonly id: string; readonly label: string; readonly host: string; readonly port?: number;
+  readonly user?: string; readonly identityFile?: string; readonly remoteSocketPath: string;
+  readonly strictHostKey?: SshHostKeyPolicyIPC; readonly tags?: readonly string[];
+}
+export interface SshNodeProbeResultIPC {
+  readonly reachable: boolean; readonly remoteOs?: string | null; readonly remoteArch?: string | null;
+  readonly nodeInstalled: boolean; readonly nodeVersion?: string | null;
+  readonly latencyMs: number; readonly error?: string | null;
+}
+export interface VoiceDictationStatusIPC {
+  readonly active: boolean; readonly available: boolean; readonly language?: string;
+  readonly engine?: string; readonly lastDispatchedAt?: string | null; readonly error?: string | null;
+}
+export interface VoiceDictationDispatchInputIPC {
+  readonly transcript: string; readonly targetSessionId?: string;
+  readonly targetKind?: "pty" | "shim" | "chat" | string;
+  readonly language?: string; readonly autoSubmit?: boolean;
+}
+export interface VoiceDictationDispatchResultIPC {
+  readonly ok: boolean; readonly dispatchedId?: string; readonly targetSessionId?: string;
+  readonly errorCode?: string; readonly error?: string;
 }
 export interface FDBaseShellBridge extends FDBaseHarnessBridgeMethods {}
 export interface FDBaseRemoteBridge extends FDBaseHarnessBridgeMethods {}

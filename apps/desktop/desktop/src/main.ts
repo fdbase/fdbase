@@ -1179,7 +1179,78 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         d as T.ShimHitlDecisionIPC)).ok; });
     hr(C.SHIM_SIGNAL, async (id, sig) => {
       if (typeof sig !== "string" || !VALID_SHIM_SIGNALS.has(sig as T.ShimSignalIPC)) throw bad("signal");
-      return (await this.requireEdge().signalShimSession(safeId(id, "sessionId"), sig as T.ShimSignalIPC)).ok; }); }
+      return (await this.requireEdge().signalShimSession(safeId(id, "sessionId"), sig as T.ShimSignalIPC)).ok; });
+    const safeP2Id = (v: unknown, label: string): string => {
+      const id = reqCleanStr(v, 128, label);
+      if (!RE_THREAD_ID.test(id) || id.includes("..")) throw bad(label); return id; };
+    const safeInt = (v: unknown, min: number, max: number, label: string): number => {
+      if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) throw bad(label); return v; };
+    const safeHost = (v: unknown): string => {
+      const host = reqCleanStr(v, 255, "host");
+      if (host.startsWith("-") || !/^[A-Za-z0-9\[][A-Za-z0-9._:\[\]-]{0,254}$/.test(host)) throw bad("host");
+      return host; };
+    hr(C.FALLBACK_GET_STATUS, () => this.requireEdge().getFallbackStatus());
+    hr(C.FALLBACK_SET_PROFILES, (raw) => {
+      if (!Array.isArray(raw) || raw.length > 64) throw bad("profiles");
+      const profiles = raw.map((item): T.FallbackProfileIPC => {
+        if (!isPlainObj(item)) throw bad("profile");
+        if (typeof item["enabled"] !== "boolean") throw bad("enabled");
+        return defObj({ id: safeP2Id(item["id"], "profileId"), engine: reqCleanStr(item["engine"], 64, "engine"),
+          label: reqCleanStr(item["label"], 128, "label"),
+          model: item["model"] !== undefined ? reqCleanStr(item["model"], 128, "model") : undefined,
+          billingMode: item["billingMode"] !== undefined ? reqCleanStr(item["billingMode"], 64, "billingMode") :
+            undefined, priority: safeInt(item["priority"], 0, 10_000, "priority"),
+          enabled: item["enabled"] }) as T.FallbackProfileIPC; });
+      return this.requireEdge().setFallbackProfiles(profiles); });
+    hr(C.FALLBACK_CLEAR_HEALTH, async (id) =>
+      (await this.requireEdge().clearFallbackHealth(safeP2Id(id, "profileId"))).ok);
+    hr(C.USAGE_GET_LIMITS, () => this.requireEdge().getUsageLimits());
+    hr(C.USAGE_RECORD, async (raw) => { if (!isPlainObj(raw)) throw bad("usage_record");
+      const cost = raw["costUsd"];
+      if (cost !== undefined && (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0 || cost > 100_000))
+        throw bad("costUsd");
+      const inp = defObj({ provider: reqCleanStr(raw["provider"], 64, "provider"),
+        profileId: raw["profileId"] !== undefined ? safeP2Id(raw["profileId"], "profileId") : undefined,
+        model: raw["model"] !== undefined ? reqCleanStr(raw["model"], 128, "model") : undefined,
+        billingMode: raw["billingMode"] !== undefined ? reqCleanStr(raw["billingMode"], 64, "billingMode") : undefined,
+        inputTokens: safeInt(raw["inputTokens"], 0, 1_000_000_000, "inputTokens"),
+        outputTokens: safeInt(raw["outputTokens"], 0, 1_000_000_000, "outputTokens"),
+        cacheReadTokens: raw["cacheReadTokens"] !== undefined
+          ? safeInt(raw["cacheReadTokens"], 0, 1_000_000_000, "cacheReadTokens") : undefined,
+        cacheWriteTokens: raw["cacheWriteTokens"] !== undefined
+          ? safeInt(raw["cacheWriteTokens"], 0, 1_000_000_000, "cacheWriteTokens") : undefined,
+        costUsd: cost }) as T.UsageRecordInputIPC;
+      return (await this.requireEdge().recordUsage(inp)).ok; });
+    hr(C.SSH_LIST_NODES, async () => (await this.requireEdge().listSshNodes()).nodes);
+    hr(C.SSH_UPSERT_NODE, (raw) => { if (!isPlainObj(raw)) throw bad("ssh_node");
+      const user = raw["user"] !== undefined ? reqCleanStr(raw["user"], 64, "user") : undefined;
+      if (user !== undefined && (user.startsWith("-") || !/^[A-Za-z0-9._-]+$/.test(user))) throw bad("user");
+      const idFile = raw["identityFile"] !== undefined ? safePath(raw["identityFile"], "identityFile") : undefined;
+      if (idFile?.startsWith("-")) throw bad("identityFile");
+      const shk = raw["strictHostKey"];
+      if (shk !== undefined && shk !== "strict" && shk !== "accept_new") throw bad("strictHostKey");
+      let tags: string[] | undefined; if (raw["tags"] !== undefined) {
+        if (!Array.isArray(raw["tags"]) || raw["tags"].length > 16) throw bad("tags");
+        tags = raw["tags"].map((t) => reqCleanStr(t, 64, "tag")); }
+      const target = defObj({ id: safeP2Id(raw["id"], "nodeId"), label: reqCleanStr(raw["label"], 128, "label"),
+        host: safeHost(raw["host"]),
+        port: raw["port"] !== undefined ? safeInt(raw["port"], 1, 65_535, "port") : undefined, user,
+        identityFile: idFile, remoteSocketPath: safePath(raw["remoteSocketPath"], "remoteSocketPath"),
+        strictHostKey: shk as T.SshHostKeyPolicyIPC | undefined, tags }) as T.SshNodeTargetIPC;
+      return this.requireEdge().upsertSshNode(target); });
+    hr(C.SSH_REMOVE_NODE, async (id) => (await this.requireEdge().removeSshNode(safeP2Id(id, "nodeId"))).deleted);
+    hr(C.SSH_PROBE_NODE, (id) => this.requireEdge().probeSshNode(safeP2Id(id, "nodeId")));
+    hr(C.VOICE_GET_STATUS, () => this.requireEdge().getVoiceDictationStatus());
+    hr(C.VOICE_DISPATCH, (raw) => { if (!isPlainObj(raw)) throw bad("voice_dispatch");
+      const tr = raw["transcript"];
+      if (typeof tr !== "string" || !tr.trim() || tr.length > 32_768 || tr.includes("\0")) throw bad("transcript");
+      const inp = defObj({ transcript: tr.trim(),
+        targetSessionId: raw["targetSessionId"] !== undefined ? safeId(raw["targetSessionId"], "targetSessionId") :
+          undefined,
+        targetKind: raw["targetKind"] !== undefined ? reqCleanStr(raw["targetKind"], 32, "targetKind") : undefined,
+        language: raw["language"] !== undefined ? reqCleanStr(raw["language"], 32, "language") : undefined,
+        autoSubmit: bOpt(raw["autoSubmit"]) }) as T.VoiceDictationDispatchInputIPC;
+      return this.requireEdge().dispatchVoiceDictation(inp); }); }
   private applyAppPreferencesPatch(p: unknown): T.DesktopAppPreferences {
     const patch = sanitizePreferencesPatch(p, this.allowLoopbackFeed()); this.st.preferences = { ...this.pf, ...patch };
     if (this.el.nativeTheme && this.pf.themeSource) this.el.nativeTheme.themeSource = this.pf.themeSource;

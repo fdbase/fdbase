@@ -389,7 +389,20 @@ export class EdgeSupervisor { private readonly o: EdgeSupervisorOptions; private
   resolveShimHitl = (sessionId: string, requestId: string, decision: T.ShimHitlDecisionIPC) =>
     this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/hitl`, { requestId, decision });
   signalShimSession = (sessionId: string, signal: T.ShimSignalIPC) =>
-    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/signal`, { signal }); }
+    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/signal`, { signal });
+  getFallbackStatus = () => this.g<T.FallbackStatusIPC>("/fallback/status");
+  setFallbackProfiles = (profiles: readonly T.FallbackProfileIPC[]) =>
+    this.p<T.FallbackStatusIPC>("/fallback/profiles", { profiles });
+  clearFallbackHealth = (profileId: string) => this.d<T.EdgeOkRes>(`/fallback/health/${enc(profileId)}`);
+  getUsageLimits = () => this.g<T.UsageLimitsResponseIPC>("/usage/limits");
+  recordUsage = (input: T.UsageRecordInputIPC) => this.p<T.EdgeOkRes>("/usage/record", input);
+  listSshNodes = () => this.g<{ nodes: T.SshNodeTargetIPC[] }>("/ssh/nodes");
+  upsertSshNode = (target: T.SshNodeTargetIPC) => this.p<T.SshNodeTargetIPC>("/ssh/nodes", target);
+  removeSshNode = (id: string) => this.d<T.EdgeDelRes>(`/ssh/nodes/${enc(id)}`);
+  probeSshNode = (id: string) => this.p<T.SshNodeProbeResultIPC>(`/ssh/nodes/${enc(id)}/probe`);
+  getVoiceDictationStatus = () => this.g<T.VoiceDictationStatusIPC>("/voice/dictation/status");
+  dispatchVoiceDictation = (input: T.VoiceDictationDispatchInputIPC) =>
+    this.p<T.VoiceDictationDispatchResultIPC>("/voice/dictation/dispatch", input); }
 const FALLBACK_HOME_RE = new RegExp("(?:/" + "Users|/home)/[^/\\s\"'<>`:]+/", "g");
 const FALLBACK_WIN_HOME_RE = new RegExp("[A-Za-z]:\\\\\\\\" + "Users\\\\\\\\[^\\\\\\\\\\s\"'<>`:]+\\\\\\\\", "g");
 const TOKEN_REDACT_RE =
