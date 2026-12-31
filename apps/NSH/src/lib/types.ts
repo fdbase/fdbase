@@ -125,6 +125,7 @@ export interface DesktopPrefs {
   lastRepoRoot?: string | null;
   locale?: string | null;
   recentItems?: { id: string; title: string; route: WorkbenchRoute }[];
+  typography?: Record<string, unknown> | null;
   extra?: Record<string, unknown>;
 }
 

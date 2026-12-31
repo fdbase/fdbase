@@ -34,8 +34,10 @@ import {
   newItemRequest,
   pushToast,
   toastUndo,
+  typographyPrefs,
 } from "../lib/store";
 import type { KbNode } from "../lib/types";
+import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
   G2,
@@ -734,6 +736,7 @@ export function PagesView(): JSX.Element {
               placeholder={t("pages.untitled")}
               accessibilityLabel={t("pages.docTitleA11y")}
               testID="pages-title-input"
+              style={{ fontWeight: typographyPrefs().headingFontWeight }}
               class="text-2xl font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
               onCompositionChange={({ composing }) => {
                 titleComposing = composing;
@@ -769,6 +772,19 @@ export function PagesView(): JSX.Element {
                   bold: "font-semibold text-foreground",
                   code: "bg-code-bg px-1 rounded-sm font-mono text-sm text-foreground",
                   link: "text-cobalt underline",
+                },
+              }}
+              styles={{
+                root: { fontWeight: typographyPrefs().uiFontWeight },
+                content: { fontWeight: typographyPrefs().uiFontWeight },
+                nodes: {
+                  "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
+                  "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
+                  "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
+                  codeBlock: {
+                    fontSize: typographyPrefs().codeFontSize,
+                    fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                  },
                 },
               }}
               onCompositionChange={({ composing }) => {

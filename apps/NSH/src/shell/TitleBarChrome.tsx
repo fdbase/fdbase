@@ -102,7 +102,7 @@ export function TitleBarChrome(): JSX.Element {
           >
             <ToneIcon
               name="chevron-left"
-              size={16}
+              size={15}
               class={canGoBack() ? "tint-foreground" : "tint-ink-tertiary"}
             />
           </Button>
@@ -117,7 +117,7 @@ export function TitleBarChrome(): JSX.Element {
           >
             <ToneIcon
               name="chevron-right"
-              size={16}
+              size={15}
               class={canGoForward() ? "tint-foreground" : "tint-ink-tertiary"}
             />
           </Button>
@@ -139,7 +139,7 @@ export function TitleBarChrome(): JSX.Element {
           >
             <ToneIcon
               name="panel-left"
-              size={16}
+              size={15}
               class={sidebarCollapsed() ? "tint-ink-secondary" : "tint-foreground"}
             />
           </Button>
@@ -341,7 +341,7 @@ export function TitleBarChrome(): JSX.Element {
           >
             <ToneIcon
               name="panel-right"
-              size={16}
+              size={15}
               class={inspectorOpen() ? "tint-foreground" : "tint-ink-secondary"}
             />
           </Button>

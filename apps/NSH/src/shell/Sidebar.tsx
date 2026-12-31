@@ -105,7 +105,7 @@ export function Sidebar(): JSX.Element {
                     <>
                       <ToneIcon
                         name={item().icon}
-                        size={19}
+                        size={17}
                         class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
                       />
                       <If when={showDot()}>
@@ -119,7 +119,7 @@ export function Sidebar(): JSX.Element {
                   <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
                     <ToneIcon
                       name={item().icon}
-                      size={17}
+                      size={16}
                       class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
                     />
                     <Text
@@ -169,7 +169,7 @@ export function Sidebar(): JSX.Element {
         >
           <ToneIcon
             name="settings"
-            size={isExpanded() ? 17 : 19}
+            size={isExpanded() ? 16 : 17}
             class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
           />
           <If when={isExpanded()}>

@@ -2,6 +2,9 @@
  * AppearanceSettingsPane & DiagnosticsSettingsPane —
  * Codync-aligned compact grouped rows with smooth NSH motion:
  * - General & Appearance: Appearance (`System` | `Light` | `Dark`) + extensible Language selector
+ * - Typography: Full runtime-adjustable UI/Mono font family, UI/Code/Terminal font sizes,
+ *   variable-font body & heading weights (300–700 in 50-step increments), line-height density,
+ *   live bilingual preview strip, and Reset control
  * - Diagnostics: real `nativeBridge.desktopSnapshot()` + `diagnosticsPreferences()` status & copy
  */
 import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
@@ -9,6 +12,7 @@ import type { SelectItem } from "nsh/base";
 import {
   isValidLocalePreference,
   localePreference,
+  type MessageKey,
   resolvedLocale,
   setLocalePreference,
   SUPPORTED_LOCALES,
@@ -21,16 +25,43 @@ import {
   appearanceMode,
   localServerStatus,
   pushToast,
+  resetTypographyPrefs,
   setAppearanceMode,
+  setTypographyPrefs,
+  typographyPrefs,
 } from "../../lib/store";
 import type {
   AppearanceMode,
   DesktopSnapshot,
   DiagnosticsPreferences,
 } from "../../lib/types";
-import { ToneButton, ToneSegmented, type ToneSegmentedItem } from "../../ui";
+import {
+  CODE_FONT_SIZE_MAX,
+  CODE_FONT_SIZE_MIN,
+  HEADING_FONT_WEIGHT_MAX,
+  HEADING_FONT_WEIGHT_MIN,
+  isDefaultTypography,
+  type LineHeightPreset,
+  type MonoFontPreset,
+  resolveMonoFontFamily,
+  resolvePreviewLineHeight,
+  resolveSansFontFamily,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  UI_FONT_SIZE_MAX,
+  UI_FONT_SIZE_MIN,
+  UI_FONT_WEIGHT_MAX,
+  UI_FONT_WEIGHT_MIN,
+  type UiFontPreset,
+} from "../../lib/typography";
+import { ToneButton, ToneSegmented, type ToneSegmentedItem, ToneSlider } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
+
+function weightLabel(weight: number): string {
+  const key = `settings.typography.weight.${weight}` as MessageKey;
+  return `${weight} · ${t(key)}`;
+}
 
 export function AppearanceSettingsPane(): JSX.Element {
   const appearanceOptions = (): readonly ToneSegmentedItem<AppearanceMode>[] => [
@@ -43,6 +74,42 @@ export function AppearanceSettingsPane(): JSX.Element {
     { value: "system", title: t("settings.language.system") },
     ...SUPPORTED_LOCALES.map((loc) => ({ value: loc.id, title: loc.nativeName })),
   ];
+
+  const sansFamilyItems = (): SelectItem[] => [
+    { value: "bundled", title: t("settings.typography.sans.bundled") },
+    { value: "system", title: t("settings.typography.sans.system") },
+    { value: "mono", title: t("settings.typography.sans.mono") },
+  ];
+
+  const monoFamilyItems = (): SelectItem[] => [
+    { value: "bundled", title: t("settings.typography.mono.bundled") },
+    { value: "system", title: t("settings.typography.mono.system") },
+  ];
+
+  const lineHeightOptions = (): readonly ToneSegmentedItem<LineHeightPreset>[] => [
+    {
+      value: "compact",
+      label: t("settings.typography.lineHeight.compact"),
+      testID: "typography-lh-compact",
+    },
+    {
+      value: "normal",
+      label: t("settings.typography.lineHeight.normal"),
+      testID: "typography-lh-normal",
+    },
+    {
+      value: "relaxed",
+      label: t("settings.typography.lineHeight.relaxed"),
+      testID: "typography-lh-relaxed",
+    },
+    {
+      value: "loose",
+      label: t("settings.typography.lineHeight.loose"),
+      testID: "typography-lh-loose",
+    },
+  ];
+
+  const currentLineHeight = () => typographyPrefs().lineHeight;
 
   return (
     <View class="gap-5">
@@ -74,6 +141,211 @@ export function AppearanceSettingsPane(): JSX.Element {
           />
         </View>
       </View>
+
+      {/* Typography Section */}
+      <View class="gap-2.5">
+        <View class="flex-row items-center justify-between gap-3 px-1">
+          <Text class="text-sm font-semibold text-foreground">
+            {t("settings.typography.section")}
+          </Text>
+          <If when={!isDefaultTypography(typographyPrefs())}>
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              label={t("settings.typography.reset")}
+              testID="typography-reset-btn"
+              onPress={() => resetTypographyPrefs()}
+            />
+          </If>
+        </View>
+
+        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.sansFamily")}
+            </Text>
+            <StyledSelect
+              items={sansFamilyItems()}
+              value={typographyPrefs().sansFamily}
+              accessibilityLabel={t("settings.typography.sansFamilyA11y")}
+              testID="typography-sans-select"
+              class="w-[232px]"
+              onChange={(val) => {
+                if (val === "bundled" || val === "system" || val === "mono") {
+                  setTypographyPrefs({ sansFamily: val as UiFontPreset });
+                }
+              }}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.monoFamily")}
+            </Text>
+            <StyledSelect
+              items={monoFamilyItems()}
+              value={typographyPrefs().monoFamily}
+              accessibilityLabel={t("settings.typography.monoFamilyA11y")}
+              testID="typography-mono-select"
+              class="w-[232px]"
+              onChange={(val) => {
+                if (val === "bundled" || val === "system") {
+                  setTypographyPrefs({ monoFamily: val as MonoFontPreset });
+                }
+              }}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.uiFontSize")}
+            </Text>
+            <ToneSlider
+              value={typographyPrefs().uiFontSize}
+              min={UI_FONT_SIZE_MIN}
+              max={UI_FONT_SIZE_MAX}
+              step={1}
+              accessibilityLabel={t("settings.typography.uiFontSizeA11y")}
+              testID="typography-ui-size-slider"
+              valueLabel={`${typographyPrefs().uiFontSize}px`}
+              onChange={(next) => setTypographyPrefs({ uiFontSize: next })}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.bodyWeight")}
+            </Text>
+            <ToneSlider
+              value={typographyPrefs().uiFontWeight}
+              min={UI_FONT_WEIGHT_MIN}
+              max={UI_FONT_WEIGHT_MAX}
+              step={50}
+              accessibilityLabel={t("settings.typography.bodyWeightA11y")}
+              testID="typography-body-weight-slider"
+              valueLabel={weightLabel(typographyPrefs().uiFontWeight)}
+              onChange={(next) => setTypographyPrefs({ uiFontWeight: next })}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.headingWeight")}
+            </Text>
+            <ToneSlider
+              value={typographyPrefs().headingFontWeight}
+              min={HEADING_FONT_WEIGHT_MIN}
+              max={HEADING_FONT_WEIGHT_MAX}
+              step={50}
+              accessibilityLabel={t("settings.typography.headingWeightA11y")}
+              testID="typography-heading-weight-slider"
+              valueLabel={weightLabel(typographyPrefs().headingFontWeight)}
+              onChange={(next) => setTypographyPrefs({ headingFontWeight: next })}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.lineHeight")}
+            </Text>
+            <ToneSegmented
+              items={lineHeightOptions()}
+              value={currentLineHeight}
+              accessibilityLabel={t("settings.typography.lineHeightA11y")}
+              onChange={(preset) => setTypographyPrefs({ lineHeight: preset })}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.codeFontSize")}
+            </Text>
+            <ToneSlider
+              value={typographyPrefs().codeFontSize}
+              min={CODE_FONT_SIZE_MIN}
+              max={CODE_FONT_SIZE_MAX}
+              step={1}
+              accessibilityLabel={t("settings.typography.codeFontSizeA11y")}
+              testID="typography-code-size-slider"
+              valueLabel={`${typographyPrefs().codeFontSize}px`}
+              onChange={(next) => setTypographyPrefs({ codeFontSize: next })}
+            />
+          </View>
+
+          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.typography.terminalFontSize")}
+            </Text>
+            <ToneSlider
+              value={typographyPrefs().terminalFontSize}
+              min={TERMINAL_FONT_SIZE_MIN}
+              max={TERMINAL_FONT_SIZE_MAX}
+              step={1}
+              accessibilityLabel={t("settings.typography.terminalFontSizeA11y")}
+              testID="typography-terminal-size-slider"
+              valueLabel={`${typographyPrefs().terminalFontSize}px`}
+              onChange={(next) => setTypographyPrefs({ terminalFontSize: next })}
+            />
+          </View>
+
+          {/* Live Bilingual Typography Preview */}
+          <View class="p-4">
+            <View
+              style={G2}
+              testID="typography-preview"
+              class="rounded-[12px] bg-background border border-border p-3.5 gap-2"
+            >
+              <Text class="text-xs text-ink-tertiary">{t("settings.typography.previewLabel")}</Text>
+              <Text
+                testID="typography-preview-heading"
+                style={{
+                  fontFamily: resolveSansFontFamily(typographyPrefs().sansFamily),
+                  fontSize: typographyPrefs().uiFontSize + 2,
+                  fontWeight: typographyPrefs().headingFontWeight,
+                  lineHeight: resolvePreviewLineHeight(
+                    typographyPrefs().uiFontSize + 2,
+                    typographyPrefs().lineHeight,
+                  ),
+                }}
+                class="text-foreground"
+              >
+                {t("settings.typography.previewHeading")}
+              </Text>
+              <Text
+                testID="typography-preview-body"
+                style={{
+                  fontFamily: resolveSansFontFamily(typographyPrefs().sansFamily),
+                  fontSize: typographyPrefs().uiFontSize,
+                  fontWeight: typographyPrefs().uiFontWeight,
+                  lineHeight: resolvePreviewLineHeight(
+                    typographyPrefs().uiFontSize,
+                    typographyPrefs().lineHeight,
+                  ),
+                }}
+                class="text-ink-secondary"
+              >
+                {t("settings.typography.previewBody")}
+              </Text>
+              <View style={G2} class="rounded-[8px] bg-code-bg px-2.5 py-1.5">
+                <Text
+                  testID="typography-preview-code"
+                  style={{
+                    fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                    fontSize: typographyPrefs().codeFontSize,
+                    lineHeight: resolvePreviewLineHeight(
+                      typographyPrefs().codeFontSize,
+                      typographyPrefs().lineHeight,
+                    ),
+                  }}
+                  class="text-foreground"
+                >
+                  {t("settings.typography.previewCode")}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      </View>
     </View>
   );
 }
@@ -103,6 +375,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         generatedAt: snap.generatedAt,
         latencyMs: snap.latencyMs,
         appearance: appearanceMode(),
+        typography: typographyPrefs(),
         localePreference: localePreference(),
         resolvedLocale: resolvedLocale(),
         serverOrigin: activeServer()?.origin ?? null,

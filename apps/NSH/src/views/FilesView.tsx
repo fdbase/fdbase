@@ -31,10 +31,13 @@ import {
   newItemRequest,
   pushToast,
   toastUndo,
+  typographyPrefs,
 } from "../lib/store";
 import type { KbNode, TrustedFolder, WorkspaceDirEntry } from "../lib/types";
+import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
+  FileTypeIcon,
   G2,
   MOTION,
   ToneButton,
@@ -728,7 +731,7 @@ export function FilesView(): JSX.Element {
                             class={`rounded-[14px] p-3 gap-1.5 w-[144px] items-start active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${selectedItem()?.id === item().id ? "bg-tint-strong" : "bg-background hover:bg-tint-field"}`}
                             onPress={() => handleOpenItem(item())}
                           >
-                            <ToneIcon name={item().isDir ? "folder" : "file-text"} size={15} />
+                            <FileTypeIcon name={item().name} isDir={item().isDir} size={18} />
                             <Text class="text-sm font-medium text-foreground truncate w-full">
                               {item().name}
                             </Text>
@@ -752,11 +755,7 @@ export function FilesView(): JSX.Element {
                           onPress={() => handleOpenItem(item())}
                         >
                           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                            <ToneIcon
-                              name={item().isDir ? "folder" : "file-text"}
-                              size={14}
-                              class={selectedItem()?.id === item().id ? "tint-foreground" : "tint-ink-tertiary"}
-                            />
+                            <FileTypeIcon name={item().name} isDir={item().isDir} size={15} />
                             <Text class="text-sm text-foreground truncate flex-1">
                               {item().isDir ? `${item().name}/` : item().name}
                             </Text>
@@ -786,6 +785,13 @@ export function FilesView(): JSX.Element {
           >
             <View class="h-[46px] flex-row items-center justify-between px-5 border-b border-border gap-3">
               <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                <If when={Boolean(selectedItem())}>
+                  <FileTypeIcon
+                    name={selectedItem()?.name ?? ""}
+                    isDir={selectedItem()?.isDir}
+                    size={15}
+                  />
+                </If>
                 <Text
                   class="text-sm font-semibold text-foreground truncate"
                   testID="files-preview-title"
@@ -876,6 +882,14 @@ export function FilesView(): JSX.Element {
                         heading2: "text-xl font-semibold text-foreground",
                         code: "font-mono bg-code-bg px-1 rounded-sm text-sm",
                       }}
+                      styles={{
+                        root: { fontWeight: typographyPrefs().uiFontWeight },
+                        heading: { fontWeight: typographyPrefs().headingFontWeight },
+                        code: {
+                          fontSize: typographyPrefs().codeFontSize,
+                          fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                        },
+                      }}
                     />
                   </View>
                 </Scroll>
@@ -895,7 +909,8 @@ export function FilesView(): JSX.Element {
                     readOnly={true}
                     lineNumbers={true}
                     softWrap={true}
-                    fontSize={13}
+                    fontSize={typographyPrefs().codeFontSize}
+                    fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
                     accessibilityLabel={t("files.codePreviewA11y")}
                   />
                 </View>

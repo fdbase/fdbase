@@ -8,7 +8,8 @@ import { Button, Terminal, type TerminalPalette, type TerminalRef } from "nsh/ba
 import { FileDialog } from "nsh/desktop";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { pushToast, subscribeEdgeEvent } from "../../lib/store";
+import { pushToast, subscribeEdgeEvent, typographyPrefs } from "../../lib/store";
+import { resolveMonoFontFamily, resolveTerminalLineHeight } from "../../lib/typography";
 import { ToneEmpty } from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
 import { AGENT_MOTION } from "./motionPresets";
@@ -230,8 +231,9 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
           }}
           palette={colorScheme() === "dark" ? ZCODE_DARK_TERMINAL_PALETTE : ZCODE_LIGHT_TERMINAL_PALETTE}
           scrollback={5000}
-          fontSize={12}
-          lineHeight={18}
+          fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
+          fontSize={typographyPrefs().terminalFontSize}
+          lineHeight={resolveTerminalLineHeight(typographyPrefs())}
           cursorBlink={true}
           sendComposing={false}
           accessibilityLabel={t("agent.inspector.terminal")}

@@ -8,8 +8,9 @@ import { Button, DiffView } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { pushToast } from "../../lib/store";
-import { ToneEmpty, ToneSegmented, type ToneSegmentedItem } from "../../ui";
+import { pushToast, typographyPrefs } from "../../lib/store";
+import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../lib/typography";
+import { FileTypeIcon, ToneEmpty, ToneSegmented, type ToneSegmentedItem } from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
 import { AGENT_MOTION } from "./motionPresets";
 
@@ -96,8 +97,9 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
                     selected={isSelected()}
                     style={AGENT_MOTION.hover}
                     onPress={() => void props.store.loadDiff(null, file().path)}
-                    class={`px-2 py-0.5 rounded-md flex-row items-center gap-1 ${isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
+                    class={`px-2 py-0.5 rounded-md flex-row items-center gap-1.5 ${isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
                   >
+                    <FileTypeIcon name={file().path} size={13} />
                     <Text class="text-xs font-mono text-ink-tertiary">{badgeChar()}</Text>
                     <Text class="text-xs font-mono text-foreground">{file().path}</Text>
                   </Button>
@@ -136,6 +138,9 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
             inline="wordAlt"
             lineNumbers={true}
             background={true}
+            fontSize={typographyPrefs().codeFontSize}
+            lineHeight={resolveDiffLineHeight(typographyPrefs())}
+            fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
             class="flex-1"
           />
         </If>

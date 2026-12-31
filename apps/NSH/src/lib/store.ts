@@ -10,6 +10,12 @@ import { animateLayout } from "../ui/motion";
 import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
+import {
+  applyTypographyTheme,
+  DEFAULT_TYPOGRAPHY,
+  sanitizeTypographyPrefs,
+  type TypographyPrefs,
+} from "./typography";
 import type {
   AppearanceMode,
   BootState,
@@ -40,6 +46,7 @@ export interface PendingPairLink {
 }
 
 const PREF_APPEARANCE = "fdbase.pref.appearance";
+const PREF_TYPOGRAPHY = "fdbase.pref.typography";
 const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
 const PREF_SPACE = "fdbase.pref.activeSpaceId";
@@ -275,6 +282,26 @@ export function setAppearanceMode(mode: AppearanceMode): void {
   setColorScheme(mode);
   void Storage.setItem(PREF_APPEARANCE, mode).catch(() => undefined);
   void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
+}
+
+export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
+
+export function setTypographyPrefs(patch: Partial<TypographyPrefs>): void {
+  const next = sanitizeTypographyPrefs({ ...typographyPrefs(), ...patch });
+  typographyPrefs.set(next);
+  try {
+    applyTypographyTheme(next);
+  } catch {
+    // ignore in headless environments without theme host
+  }
+  void Storage.setItem(PREF_TYPOGRAPHY, JSON.stringify(next)).catch(() => undefined);
+  void nativeBridge
+    .appStatePatch({ typography: next as unknown as Record<string, unknown> })
+    .catch(() => undefined);
+}
+
+export function resetTypographyPrefs(): void {
+  setTypographyPrefs(DEFAULT_TYPOGRAPHY);
 }
 
 export const activeRecording = signal<boolean>(false);
@@ -873,19 +900,42 @@ function updateLocalServerOrigin(url: string): void {
 
 async function restorePersistedPreferences(): Promise<DesktopPrefs> {
   try {
-    const [prefs, savedAppearance, savedSidebarMode, savedSidebar, savedRoute, savedLocale] =
-      await Promise.all([
-        nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
-        Storage.getItem(PREF_APPEARANCE).catch(() => null),
-        Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
-        Storage.getItem(PREF_SIDEBAR).catch(() => null),
-        Storage.getItem(PREF_ROUTE).catch(() => null),
-        Storage.getItem(PREF_LOCALE).catch(() => null),
-      ]);
+    const [
+      prefs,
+      savedAppearance,
+      savedTypographyRaw,
+      savedSidebarMode,
+      savedSidebar,
+      savedRoute,
+      savedLocale,
+    ] = await Promise.all([
+      nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
+      Storage.getItem(PREF_APPEARANCE).catch(() => null),
+      Storage.getItem(PREF_TYPOGRAPHY).catch(() => null),
+      Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
+      Storage.getItem(PREF_SIDEBAR).catch(() => null),
+      Storage.getItem(PREF_ROUTE).catch(() => null),
+      Storage.getItem(PREF_LOCALE).catch(() => null),
+    ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
     if (mode === "light" || mode === "dark" || mode === "system") {
       appearanceMode.set(mode);
       setColorScheme(mode);
+    }
+    let rawTypography: unknown = prefs.extra?.typography ?? prefs.typography ?? null;
+    if (!rawTypography && savedTypographyRaw) {
+      try {
+        rawTypography = JSON.parse(savedTypographyRaw);
+      } catch {
+        rawTypography = null;
+      }
+    }
+    const restoredTypography = sanitizeTypographyPrefs(rawTypography);
+    typographyPrefs.set(restoredTypography);
+    try {
+      applyTypographyTheme(restoredTypography);
+    } catch {
+      // ignore in headless environments without theme host
     }
     applyPersistedLocale(prefs.locale ?? savedLocale);
     if (

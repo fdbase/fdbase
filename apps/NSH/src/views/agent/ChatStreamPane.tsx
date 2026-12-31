@@ -11,7 +11,8 @@
 import { cleanup, computed, effect, type JSX, keymap, List, type ListRef, signal, Text, View } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { activeRouteParams } from "../../lib/store";
+import { activeRouteParams, typographyPrefs } from "../../lib/store";
+import { resolveMonoFontFamily } from "../../lib/typography";
 import { EngineIcon, ToneBadge, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../../ui";
 import {
   appendMentionToken,
@@ -228,7 +229,14 @@ function MessageRow(props: {
 
         <If
           when={!isUser()}
-          else={<Text class="text-base text-foreground">{props.message.content}</Text>}
+          else={
+            <Text
+              style={{ fontWeight: typographyPrefs().uiFontWeight }}
+              class="text-base text-foreground"
+            >
+              {props.message.content}
+            </Text>
+          }
         >
           <TextView
             markdown={props.message.content || (props.message.streaming ? "…" : "")}
@@ -239,6 +247,14 @@ function MessageRow(props: {
                 <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />
               ) : undefined
             }
+            styles={{
+              root: { fontWeight: typographyPrefs().uiFontWeight },
+              heading: { fontWeight: typographyPrefs().headingFontWeight },
+              code: {
+                fontSize: typographyPrefs().codeFontSize,
+                fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+              },
+            }}
             class="text-base text-foreground"
           />
         </If>
@@ -599,6 +615,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             submitBehavior="submit"
             accessibilityLabel={t("agent.composerA11y")}
             testID="agent-composer-input"
+            style={{ fontWeight: typographyPrefs().uiFontWeight }}
             class="w-full min-h-[40px] max-h-[160px] px-1.5 pt-0.5 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
             onFocus={() => composerFocused.set(true)}
             onBlur={() => composerFocused.set(false)}

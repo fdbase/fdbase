@@ -25,7 +25,15 @@ export {
   type ToneSegmentedItem,
   type ToneSegmentedProps,
 } from "./ToneSegmented";
+export {
+  FILE_ICON_ASSETS,
+  FileTypeIcon,
+  type FileIconKind,
+  type FileTypeIconProps,
+  resolveFileIconKind,
+} from "./FileTypeIcon";
 export { ToneSheet, type ToneSheetProps } from "./ToneSheet";
+export { ToneSlider, type ToneSliderProps } from "./ToneSlider";
 export {
   ToneSwitch,
   type ToneSwitchProps,

@@ -1,0 +1,260 @@
+/**
+ * Runtime Typography Engine for FDBase NSH Desktop.
+ *
+ * Derives live `Theme` tokens from `apps/NSH/theme.json` (SSOT), applies them via NSH
+ * `setTheme()`, and exposes clamped/sanitized helpers for editors, terminals, diff views,
+ * and rich prose views so every typography control takes genuine visual effect immediately.
+ */
+import { setTheme, type Theme } from "nsh";
+import baseThemeJson from "../../theme.json";
+
+export type UiFontPreset = "bundled" | "system" | "mono";
+export type MonoFontPreset = "bundled" | "system";
+export type LineHeightPreset = "compact" | "normal" | "relaxed" | "loose";
+
+export interface TypographyPrefs {
+  sansFamily: UiFontPreset;
+  monoFamily: MonoFontPreset;
+  uiFontSize: number;
+  uiFontWeight: number;
+  headingFontWeight: number;
+  lineHeight: LineHeightPreset;
+  codeFontSize: number;
+  terminalFontSize: number;
+}
+
+export const DEFAULT_TYPOGRAPHY: TypographyPrefs = {
+  sansFamily: "bundled",
+  monoFamily: "bundled",
+  uiFontSize: 14,
+  uiFontWeight: 400,
+  headingFontWeight: 500,
+  lineHeight: "normal",
+  codeFontSize: 13,
+  terminalFontSize: 12,
+};
+
+export const UI_FONT_SIZE_MIN = 12;
+export const UI_FONT_SIZE_MAX = 18;
+export const UI_FONT_WEIGHT_MIN = 300;
+export const UI_FONT_WEIGHT_MAX = 600;
+export const HEADING_FONT_WEIGHT_MIN = 400;
+export const HEADING_FONT_WEIGHT_MAX = 700;
+export const CODE_FONT_SIZE_MIN = 11;
+export const CODE_FONT_SIZE_MAX = 18;
+export const TERMINAL_FONT_SIZE_MIN = 10;
+export const TERMINAL_FONT_SIZE_MAX = 18;
+
+export const LINE_HEIGHT_MULTIPLIERS: Record<LineHeightPreset, number> = {
+  compact: 0.9,
+  normal: 1.0,
+  relaxed: 1.15,
+  loose: 1.3,
+};
+
+const SANS_FONT_STACKS: Record<UiFontPreset, string> = {
+  bundled:
+    "'Inter Variable', 'MiSans VF', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  system: "-apple-system, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  mono: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
+};
+
+const MONO_FONT_STACKS: Record<MonoFontPreset, string> = {
+  bundled: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
+  system: "'SF Mono', Menlo, Monaco, 'PingFang SC', monospace",
+};
+
+const BASE_TEXT_SCALE: readonly { key: string; size: number; lineHeight: number }[] = [
+  { key: "text-xs", size: 12, lineHeight: 18 },
+  { key: "text-sm", size: 13, lineHeight: 20 },
+  { key: "text-base", size: 14, lineHeight: 22 },
+  { key: "text-lg", size: 16, lineHeight: 26 },
+  { key: "text-xl", size: 18, lineHeight: 26 },
+  { key: "text-2xl", size: 20, lineHeight: 28 },
+  { key: "text-3xl", size: 26, lineHeight: 34 },
+];
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function clampStepped(raw: unknown, fallback: number, min: number, max: number, step: number): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const snapped = min + Math.round((n - min) / step) * step;
+  return Math.min(max, Math.max(min, snapped));
+}
+
+function isUiFontPreset(v: unknown): v is UiFontPreset {
+  return v === "bundled" || v === "system" || v === "mono";
+}
+
+function isMonoFontPreset(v: unknown): v is MonoFontPreset {
+  return v === "bundled" || v === "system";
+}
+
+function isLineHeightPreset(v: unknown): v is LineHeightPreset {
+  return v === "compact" || v === "normal" || v === "relaxed" || v === "loose";
+}
+
+export function sanitizeTypographyPrefs(raw: unknown): TypographyPrefs {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_TYPOGRAPHY };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    sansFamily: isUiFontPreset(obj.sansFamily) ? obj.sansFamily : DEFAULT_TYPOGRAPHY.sansFamily,
+    monoFamily: isMonoFontPreset(obj.monoFamily) ? obj.monoFamily : DEFAULT_TYPOGRAPHY.monoFamily,
+    uiFontSize: clampInt(obj.uiFontSize, DEFAULT_TYPOGRAPHY.uiFontSize, UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX),
+    uiFontWeight: clampStepped(
+      obj.uiFontWeight,
+      DEFAULT_TYPOGRAPHY.uiFontWeight,
+      UI_FONT_WEIGHT_MIN,
+      UI_FONT_WEIGHT_MAX,
+      50,
+    ),
+    headingFontWeight: clampStepped(
+      obj.headingFontWeight,
+      DEFAULT_TYPOGRAPHY.headingFontWeight,
+      HEADING_FONT_WEIGHT_MIN,
+      HEADING_FONT_WEIGHT_MAX,
+      50,
+    ),
+    lineHeight: isLineHeightPreset(obj.lineHeight) ? obj.lineHeight : DEFAULT_TYPOGRAPHY.lineHeight,
+    codeFontSize: clampInt(
+      obj.codeFontSize,
+      DEFAULT_TYPOGRAPHY.codeFontSize,
+      CODE_FONT_SIZE_MIN,
+      CODE_FONT_SIZE_MAX,
+    ),
+    terminalFontSize: clampInt(
+      obj.terminalFontSize,
+      DEFAULT_TYPOGRAPHY.terminalFontSize,
+      TERMINAL_FONT_SIZE_MIN,
+      TERMINAL_FONT_SIZE_MAX,
+    ),
+  };
+}
+
+export function isDefaultTypography(prefs: TypographyPrefs): boolean {
+  return (
+    prefs.sansFamily === DEFAULT_TYPOGRAPHY.sansFamily &&
+    prefs.monoFamily === DEFAULT_TYPOGRAPHY.monoFamily &&
+    prefs.uiFontSize === DEFAULT_TYPOGRAPHY.uiFontSize &&
+    prefs.uiFontWeight === DEFAULT_TYPOGRAPHY.uiFontWeight &&
+    prefs.headingFontWeight === DEFAULT_TYPOGRAPHY.headingFontWeight &&
+    prefs.lineHeight === DEFAULT_TYPOGRAPHY.lineHeight &&
+    prefs.codeFontSize === DEFAULT_TYPOGRAPHY.codeFontSize &&
+    prefs.terminalFontSize === DEFAULT_TYPOGRAPHY.terminalFontSize
+  );
+}
+
+export function resolveSansFontFamily(preset: UiFontPreset): string {
+  return SANS_FONT_STACKS[preset] ?? SANS_FONT_STACKS.bundled;
+}
+
+export function resolveMonoFontFamily(preset: MonoFontPreset): string {
+  return MONO_FONT_STACKS[preset] ?? MONO_FONT_STACKS.bundled;
+}
+
+export function resolveTerminalLineHeight(prefs: TypographyPrefs): number {
+  const mult = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
+  return Math.max(prefs.terminalFontSize + 3, Math.round(prefs.terminalFontSize * 1.5 * mult));
+}
+
+export function resolveDiffLineHeight(prefs: TypographyPrefs): number {
+  const mult = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
+  return Math.max(prefs.codeFontSize + 4, Math.round(prefs.codeFontSize * 1.54 * mult));
+}
+
+export function resolvePreviewLineHeight(fontSize: number, lineHeight: LineHeightPreset): number {
+  const mult = LINE_HEIGHT_MULTIPLIERS[lineHeight] ?? 1.0;
+  return Math.max(fontSize + 3, Math.round(fontSize * (22 / 14) * mult));
+}
+
+/**
+ * Flattens a `theme.json` color map (including nested `syntax` objects) into the flat
+ * `Record<string, string | number>` format accepted by NSH `setTheme()`.
+ */
+function flattenAppearanceVars(
+  vars: Record<string, unknown>,
+): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  for (const [key, val] of Object.entries(vars)) {
+    if (typeof val === "string" || typeof val === "number") {
+      out[key] = val;
+    } else if (key === "syntax" && val && typeof val === "object") {
+      for (const [tokenName, tokenSpec] of Object.entries(val as Record<string, unknown>)) {
+        if (!tokenSpec || typeof tokenSpec !== "object") continue;
+        const spec = tokenSpec as Record<string, unknown>;
+        if (typeof spec.color === "string") {
+          out[`syntax-${tokenName}`] = spec.color;
+        }
+        if (spec.font_style === "italic") {
+          out[`syntax-${tokenName}-italic`] = 1;
+        }
+        if (typeof spec.font_weight === "number") {
+          out[`syntax-${tokenName}-font-weight`] = spec.font_weight;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+const BASE_LIGHT_VARS = flattenAppearanceVars(
+  baseThemeJson.cssVars.light as unknown as Record<string, unknown>,
+);
+const BASE_DARK_VARS = flattenAppearanceVars(
+  baseThemeJson.cssVars.dark as unknown as Record<string, unknown>,
+);
+
+/**
+ * Builds a complete runtime NSH `Theme` derived from `theme.json` with scaled type ramp,
+ * line-height multipliers, font stacks, and variable-font weight tokens.
+ */
+export function buildRuntimeTheme(rawPrefs: TypographyPrefs): Theme {
+  const prefs = sanitizeTypographyPrefs(rawPrefs);
+  const sizeScale = prefs.uiFontSize / DEFAULT_TYPOGRAPHY.uiFontSize;
+  const lhScale = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
+
+  const themeVars: Record<string, string | number> = {
+    ...(baseThemeJson.cssVars.theme as Record<string, string | number>),
+    "font-sans": resolveSansFontFamily(prefs.sansFamily),
+    "font-mono": resolveMonoFontFamily(prefs.monoFamily),
+    "font-weight-normal": prefs.uiFontWeight,
+    "font-weight-medium": Math.min(800, Math.max(prefs.uiFontWeight + 50, prefs.headingFontWeight)),
+    "font-weight-semibold": Math.min(900, Math.max(prefs.headingFontWeight, 500)),
+    "font-weight-bold": Math.min(900, prefs.headingFontWeight + 100),
+  };
+
+  for (const entry of BASE_TEXT_SCALE) {
+    const scaledSize = Math.max(10, Math.round(entry.size * sizeScale));
+    const scaledLh = Math.max(
+      scaledSize + 2,
+      Math.round(entry.lineHeight * sizeScale * lhScale),
+    );
+    themeVars[entry.key] = `${scaledSize}px`;
+    themeVars[`${entry.key}--line-height`] = `${scaledLh}px`;
+  }
+
+  return {
+    cssVars: {
+      theme: themeVars,
+      light: { ...BASE_LIGHT_VARS },
+      dark: { ...BASE_DARK_VARS },
+    },
+  };
+}
+
+/** Applies typography preferences to the live NSH runtime theme. */
+export function applyTypographyTheme(prefs: TypographyPrefs): void {
+  const sanitized = sanitizeTypographyPrefs(prefs);
+  if (isDefaultTypography(sanitized)) {
+    setTheme(null);
+    return;
+  }
+  setTheme(buildRuntimeTheme(sanitized));
+}
