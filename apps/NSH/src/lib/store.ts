@@ -59,6 +59,7 @@ const VALID_ROUTES = new Set<WorkbenchRoute>([
   "files",
   "memory",
   "agent",
+  "bots",
   "plugins",
   "settings",
 ]);

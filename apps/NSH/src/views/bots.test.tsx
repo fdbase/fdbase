@@ -1,0 +1,441 @@
+/**
+ * Headless unit & UI integration tests for native NSH `BotsView`
+ * (AI Colleagues & Collaborative Rooms Workbench).
+ * Covers roster rendering, bot/room switching, `@mention` insertion,
+ * 30s bot creation, RBAC permissions drawer saving, and `team-tasks` display.
+ */
+import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import type { BotPluginBinding, BotSummary, BotThreadSummary } from "../lib/types";
+import {
+  BOT_CAPABILITY_MATRIX,
+  buildCapabilityDraft,
+  extractAtMentionQuery,
+  filterBotsForMention,
+  findDirectThreadForBot,
+  insertAtMention,
+  toBindingInputs,
+} from "./bots/botsData";
+
+function jsonResp(body: unknown, status = 200): StubResponse {
+  return {
+    status,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+const SAMPLE_BOTS: BotSummary[] = [
+  {
+    id: "bot-dev",
+    org_id: "org-1",
+    space_id: "default",
+    slug: "dev-buddy",
+    name: "研发搭子",
+    description: "代码审查与工程排错",
+    system_prompt: "你是研发搭子",
+    harness_engine: "claude",
+    model: "claude-sonnet-4",
+    avatar_emoji: null,
+    enabled: true,
+    created_by: "user-1",
+    created_at: "2026-04-02T08:00:00.000Z",
+    updated_at: "2026-04-02T09:00:00.000Z",
+  },
+  {
+    id: "bot-data",
+    org_id: "org-1",
+    space_id: "default",
+    slug: "table-assistant",
+    name: "数据台账助理",
+    description: "台账汇总与字段核对",
+    system_prompt: "你是数据台账助理",
+    harness_engine: "codex",
+    model: null,
+    avatar_emoji: null,
+    enabled: true,
+    created_by: "user-1",
+    created_at: "2026-04-02T08:10:00.000Z",
+    updated_at: "2026-04-02T09:10:00.000Z",
+  },
+];
+
+const SAMPLE_THREADS: BotThreadSummary[] = [
+  {
+    id: "th-release",
+    org_id: "org-1",
+    space_id: "default",
+    title: "版本发布评审群",
+    participant_bot_ids: ["bot-dev", "bot-data"],
+    summarizer_bot_id: "bot-dev",
+    rev: 2,
+    created_by: "user-1",
+    created_at: "2026-04-02T09:00:00.000Z",
+    updated_at: "2026-04-02T10:00:00.000Z",
+  },
+  {
+    id: "th-direct-data",
+    org_id: "org-1",
+    space_id: "default",
+    title: "与 数据台账助理 直聊",
+    participant_bot_ids: ["bot-data"],
+    summarizer_bot_id: null,
+    rev: 1,
+    created_by: "user-1",
+    created_at: "2026-04-02T08:30:00.000Z",
+    updated_at: "2026-04-02T09:30:00.000Z",
+  },
+];
+
+function buildBotsNetwork(): Record<string, StubResponse> {
+  return {
+    "GET */api/v1/spaces/default/bots": jsonResp(SAMPLE_BOTS),
+    "POST */api/v1/spaces/default/bots": jsonResp(
+      {
+        id: "bot-researcher",
+        org_id: "org-1",
+        space_id: "default",
+        slug: "kb-researcher",
+        name: "知识研究员",
+        description: "梳理知识库文档、沉淀纪要与专题调研",
+        system_prompt: "你是知识研究员",
+        harness_engine: "builtin",
+        model: null,
+        avatar_emoji: null,
+        enabled: true,
+        created_by: "user-1",
+        created_at: "2026-04-02T10:30:00.000Z",
+        updated_at: "2026-04-02T10:30:00.000Z",
+      },
+      201,
+    ),
+    "PATCH */api/v1/spaces/default/bots/bot-dev": jsonResp({
+      ...SAMPLE_BOTS[0],
+      harness_engine: "codex",
+      updated_at: "2026-04-02T10:40:00.000Z",
+    }),
+    "GET */api/v1/spaces/default/bots/bot-dev/bindings": jsonResp([
+      {
+        id: "bind-1",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "core.kb",
+        plugin_driver: "builtin",
+        allowed_capabilities: ["read", "write"],
+        required_role: "member",
+        hitl_required: false,
+        enabled: true,
+        created_at: "2026-04-02T08:00:00.000Z",
+        updated_at: "2026-04-02T08:00:00.000Z",
+      },
+    ]),
+    "PUT */api/v1/spaces/default/bots/bot-dev/bindings": jsonResp([
+      {
+        id: "bind-1",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "core.kb",
+        plugin_driver: "builtin",
+        allowed_capabilities: ["read", "write"],
+        required_role: "member",
+        hitl_required: false,
+        enabled: true,
+        created_at: "2026-04-02T08:00:00.000Z",
+        updated_at: "2026-04-02T10:40:00.000Z",
+      },
+      {
+        id: "bind-2",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "mcp",
+        plugin_driver: "mcp",
+        allowed_capabilities: ["invoke"],
+        required_role: "member",
+        hitl_required: false,
+        enabled: true,
+        created_at: "2026-04-02T10:40:00.000Z",
+        updated_at: "2026-04-02T10:40:00.000Z",
+      },
+    ]),
+    "GET */api/v1/spaces/default/bots/threads": jsonResp(SAMPLE_THREADS),
+    "POST */api/v1/spaces/default/bots/threads": jsonResp(
+      {
+        id: "th-direct-dev",
+        org_id: "org-1",
+        space_id: "default",
+        title: "与 研发搭子 直聊",
+        participant_bot_ids: ["bot-dev"],
+        summarizer_bot_id: null,
+        rev: 0,
+        created_by: "user-1",
+        created_at: "2026-04-02T10:15:00.000Z",
+        updated_at: "2026-04-02T10:15:00.000Z",
+      },
+      201,
+    ),
+    "GET */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp([
+      {
+        id: "msg-1",
+        org_id: "org-1",
+        thread_id: "th-release",
+        sender_type: "user",
+        sender_user_id: "user-1",
+        sender_bot_id: null,
+        content: "@dev-buddy 请检查本次发布的 OpenAPI 路由校验。",
+        mentioned_bot_slugs: ["dev-buddy"],
+        is_summary: false,
+        rev: 1,
+        created_at: "2026-04-02T09:50:00.000Z",
+      },
+      {
+        id: "msg-2",
+        org_id: "org-1",
+        thread_id: "th-release",
+        sender_type: "bot",
+        sender_user_id: null,
+        sender_bot_id: "bot-dev",
+        content: "已核对完毕，所有 core.bots 路由均在契约内。",
+        mentioned_bot_slugs: [],
+        is_summary: false,
+        rev: 2,
+        created_at: "2026-04-02T09:51:00.000Z",
+      },
+    ]),
+    "GET */api/v1/spaces/default/bots/threads/th-direct-data/messages": jsonResp([
+      {
+        id: "msg-data-1",
+        org_id: "org-1",
+        thread_id: "th-direct-data",
+        sender_type: "bot",
+        sender_user_id: null,
+        sender_bot_id: "bot-data",
+        content: "台账字段巡检已完成，无异常记录。",
+        mentioned_bot_slugs: [],
+        is_summary: false,
+        rev: 1,
+        created_at: "2026-04-02T09:30:00.000Z",
+      },
+    ]),
+    "POST */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp({
+      user_message: {
+        id: "msg-3",
+        org_id: "org-1",
+        thread_id: "th-release",
+        sender_type: "user",
+        sender_user_id: "user-1",
+        sender_bot_id: null,
+        content: "@dev-buddy 同步进度",
+        mentioned_bot_slugs: ["dev-buddy"],
+        is_summary: false,
+        rev: 3,
+        created_at: "2026-04-02T10:10:00.000Z",
+      },
+      dispatched_bot_replies: [
+        {
+          id: "msg-4",
+          org_id: "org-1",
+          thread_id: "th-release",
+          sender_type: "bot",
+          sender_user_id: null,
+          sender_bot_id: "bot-dev",
+          content: "收到，正在汇总当前门禁状态。",
+          mentioned_bot_slugs: [],
+          is_summary: false,
+          rev: 4,
+          created_at: "2026-04-02T10:11:00.000Z",
+        },
+      ],
+      summary_message: null,
+      rev: 4,
+    }),
+    "GET */api/v1/spaces/default/bots/team-tasks": jsonResp([
+      {
+        id: "task-1",
+        org_id: "org-1",
+        space_id: "default",
+        thread_id: "th-release",
+        from_bot_id: "bot-dev",
+        to_bot_id: "bot-data",
+        title: "核对 Q2 指标台账差异",
+        payload: {},
+        status: "running",
+        result_text: "正在比对 12 条台账记录",
+        created_by: "user-1",
+        created_at: "2026-04-02T09:40:00.000Z",
+        updated_at: "2026-04-02T09:55:00.000Z",
+      },
+    ]),
+    "POST */api/v1/spaces/default/bots/team-tasks": jsonResp(
+      {
+        id: "task-2",
+        org_id: "org-1",
+        space_id: "default",
+        thread_id: "th-release",
+        from_bot_id: null,
+        to_bot_id: "bot-dev",
+        title: "补齐发布说明检查单",
+        payload: {},
+        status: "pending",
+        result_text: null,
+        created_by: "user-1",
+        created_at: "2026-04-02T10:20:00.000Z",
+        updated_at: "2026-04-02T10:20:00.000Z",
+      },
+      201,
+    ),
+  };
+}
+
+describe("botsData pure helpers", () => {
+  test("parses @mention queries, inserts mentions cleanly, and filters enabled bots", () => {
+    expect(extractAtMentionQuery("请帮忙看下 @dev")).toBe("dev");
+    expect(extractAtMentionQuery("@")).toBe("");
+    expect(extractAtMentionQuery("普通文本")).toBeNull();
+
+    expect(insertAtMention("请帮忙 @dev", "dev-buddy")).toBe("请帮忙 @dev-buddy ");
+    expect(insertAtMention("", "all")).toBe("@all ");
+
+    const matches = filterBotsForMention(SAMPLE_BOTS, "table");
+    expect(matches.map((b) => b.slug)).toEqual(["table-assistant"]);
+  });
+
+  test("builds 8-item RBAC capability matrix and serializes enabled bindings", () => {
+    const existing: BotPluginBinding[] = [
+      {
+        id: "b1",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "core.kb",
+        plugin_driver: "builtin",
+        allowed_capabilities: ["read", "write"],
+        required_role: "member",
+        hitl_required: true,
+        enabled: true,
+        created_at: "2026-04-02T00:00:00Z",
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ];
+    const draft = buildCapabilityDraft(existing);
+    expect(draft.length).toBe(8);
+    expect(BOT_CAPABILITY_MATRIX.map((c) => c.pluginId)).toEqual([
+      "core.kb",
+      "core.tables",
+      "core.projects",
+      "core.gitkb",
+      "mcp",
+      "skill",
+      "sidecar",
+      "wasm",
+    ]);
+
+    const inputs = toBindingInputs(draft);
+    expect(inputs.length).toBe(1);
+    expect(inputs[0].plugin_id).toBe("core.kb");
+    expect(inputs[0].hitl_required).toBe(true);
+  });
+
+  test("locates existing 1:1 direct thread for a bot", () => {
+    expect(findDirectThreadForBot(SAMPLE_THREADS, "bot-data")?.id).toBe("th-direct-data");
+    expect(findDirectThreadForBot(SAMPLE_THREADS, "bot-dev")).toBeUndefined();
+  });
+});
+
+describe("BotsView (headless UI integration against core.bots OpenAPI contracts)", () => {
+  test("renders roster rooms & bots, switches between room and bot direct chat", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+    await app.waitFor("id:bots-bot-bot-dev");
+    await app.waitFor("id:bots-msg-msg-2");
+
+    expect(app.texts()).toContain("版本发布评审群");
+    expect(app.texts()).toContain("研发搭子");
+    expect(app.texts()).toContain("@dev-buddy");
+    expect(app.texts()).toContain("已核对完毕，所有 core.bots 路由均在契约内。");
+
+    // Clicking a bot with an existing 1:1 direct thread switches directly to it
+    await app.press("id:bots-bot-bot-data");
+    await app.waitFor("id:bots-msg-msg-data-1");
+    expect(app.texts()).toContain("台账字段巡检已完成，无异常记录。");
+
+    // Clicking back to the multi-bot room restores room messages
+    await app.press("id:bots-thread-th-release");
+    await app.waitFor("id:bots-msg-msg-1");
+  });
+
+  test("supports @mention quick insertion and sending message", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    await app.press("id:bots-mention-trigger");
+    await app.waitFor("id:bots-mention-picker");
+    expect(app.texts()).toContain("@all 全体同事");
+
+    await app.press("id:bots-mention-dev-buddy");
+    await app.press("id:bots-send-btn");
+    await app.waitFor("id:bots-msg-msg-4");
+    expect(app.texts()).toContain("收到，正在汇总当前门禁状态。");
+  });
+
+  test("creates a new AI colleague via 30s preset dialog", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-bot-bot-dev");
+
+    await app.press("id:bots-new-bot-btn");
+    await app.waitFor("id:bots-create-bot-dialog");
+    await app.press("id:bots-preset-researcher");
+    await app.press("id:bots-create-advanced-toggle");
+    await app.waitFor("id:bots-create-advanced-section");
+
+    await app.press("id:bots-create-bot-submit");
+    await app.waitFor("id:bots-bot-bot-researcher");
+    expect(app.texts()).toContain("知识研究员");
+    expect(app.texts()).toContain("@kb-researcher");
+  });
+
+  test("opens settings & RBAC permissions drawer to save bindings and opens team-tasks drawer", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-bot-bot-dev");
+
+    // Settings & 8-capability RBAC matrix drawer
+    await app.press("id:bots-open-settings-btn");
+    await app.waitFor("id:bots-settings-drawer");
+    await app.waitFor("id:bots-cap-row-core.kb");
+    await app.waitFor("id:bots-cap-row-wasm");
+
+    await app.press("id:bots-engine-codex");
+    await app.press("id:bots-cap-mcp");
+    await app.press("id:bots-settings-save-btn");
+    await app.waitFor("text:已保存 研发搭子 设定与权限");
+    await app.press("id:bots-settings-close-btn");
+
+    // Team Tasks drawer
+    await app.press("id:bots-open-tasks-btn");
+    await app.waitFor("id:bots-tasks-drawer");
+    await app.waitFor("id:bots-task-item-task-1");
+    expect(app.texts()).toContain("核对 Q2 指标台账差异");
+    expect(app.texts()).toContain("正在比对 12 条台账记录");
+  });
+});

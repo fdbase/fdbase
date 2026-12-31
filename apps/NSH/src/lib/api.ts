@@ -8,13 +8,22 @@ import { t } from "./i18n";
 import type {
   ApprovalItem,
   BootstrapPayload,
-  BotItem,
+  BotPluginBinding,
+  BotPluginBindingInput,
+  BotSummary,
+  BotTeamTask,
+  BotThreadMessage,
+  BotThreadSummary,
   ChatMessage,
   ChatStreamEvent,
   ConversationItem,
+  CreateBotRequest,
+  CreateBotTeamTaskRequest,
+  CreateBotThreadRequest,
   KbNode,
   MemoryEntry,
   PluginItem,
+  PostBotThreadMessageResponse,
   RecordMarkdownProjection,
   SearchHit,
   SpaceItem,
@@ -26,6 +35,7 @@ import type {
   TableSchema,
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
+  UpdateBotRequest,
 } from "./types";
 
 export class ApiError extends Error {
@@ -993,13 +1003,79 @@ export const apiClient = {
   stopConversation: (conversationId: string) =>
     request<void>("POST", `/api/v1/conversations/${encodeURIComponent(conversationId)}/stop`),
 
-  listBots: async (spaceId: string): Promise<{ bots: BotItem[] }> => {
-    const raw = await request<BotItem[] | { bots: BotItem[] }>(
+  listBots: async (spaceId: string): Promise<{ bots: BotSummary[] }> => {
+    const raw = await request<BotSummary[] | { bots: BotSummary[] }>(
       "GET",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`,
     );
     return { bots: Array.isArray(raw) ? raw : raw.bots ?? [] };
   },
+
+  createBot: (spaceId: string, body: CreateBotRequest) =>
+    request<BotSummary>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`,
+      body,
+    ),
+
+  updateBot: (spaceId: string, botId: string, body: UpdateBotRequest) =>
+    request<BotSummary>(
+      "PATCH",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}`,
+      body,
+    ),
+
+  listBotBindings: (spaceId: string, botId: string) =>
+    request<BotPluginBinding[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/bindings`,
+    ),
+
+  setBotBindings: (spaceId: string, botId: string, bindings: BotPluginBindingInput[]) =>
+    request<BotPluginBinding[]>(
+      "PUT",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/bindings`,
+      { bindings },
+    ),
+
+  listBotThreads: (spaceId: string) =>
+    request<BotThreadSummary[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads`,
+    ),
+
+  createBotThread: (spaceId: string, body: CreateBotThreadRequest) =>
+    request<BotThreadSummary>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads`,
+      body,
+    ),
+
+  listBotThreadMessages: (spaceId: string, threadId: string) =>
+    request<BotThreadMessage[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads/${encodeURIComponent(threadId)}/messages`,
+    ),
+
+  postBotThreadMessage: (spaceId: string, threadId: string, content: string) =>
+    request<PostBotThreadMessageResponse>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads/${encodeURIComponent(threadId)}/messages`,
+      { content },
+    ),
+
+  listBotTeamTasks: (spaceId: string) =>
+    request<BotTeamTask[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/team-tasks`,
+    ),
+
+  createBotTeamTask: (spaceId: string, body: CreateBotTeamTaskRequest) =>
+    request<BotTeamTask>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/team-tasks`,
+      body,
+    ),
 
   listApprovals: async (spaceId: string): Promise<{ approvals: ApprovalItem[] }> => {
     const raw = await request<Record<string, unknown>[] | { approvals: ApprovalItem[] }>(

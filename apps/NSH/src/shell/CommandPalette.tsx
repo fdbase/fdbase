@@ -29,9 +29,11 @@ function buildStaticActions(): CommandItem[] {
     { id: "nav:files", label: t("cmd.nav.files"), group: t("cmd.group.nav"), keywords: ["files", "workspace", "文件"] },
     { id: "nav:memory", label: t("cmd.nav.memory"), group: t("cmd.group.nav"), keywords: ["memory", "recall", "记忆"] },
     { id: "nav:agent", label: t("cmd.nav.agent"), group: t("cmd.group.nav"), keywords: ["agent", "chat", "terminal", "diff", "对话"] },
+    { id: "nav:bots", label: t("cmd.nav.bots"), group: t("cmd.group.nav"), keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"] },
     { id: "nav:plugins", label: t("cmd.nav.plugins"), group: t("cmd.group.nav"), keywords: ["plugins", "marketplace", "store", "插件市场", "商店"] },
     { id: "nav:settings", label: t("cmd.nav.settings"), group: t("cmd.group.nav"), keywords: ["settings", "servers", "audio", "设置"] },
     { id: "act:new-item", label: t("cmd.act.newItem"), group: t("cmd.group.actions"), keywords: ["new", "create", "新建"] },
+    { id: "act:new-bot", label: t("cmd.act.newBot"), group: t("cmd.group.actions"), keywords: ["bot", "new", "colleague", "新建 AI 同事", "同事"] },
     { id: "act:quick-capture", label: t("cmd.act.quickCapture"), group: t("cmd.group.actions"), keywords: ["capture", "note", "捕获"] },
     { id: "act:sidebar", label: t("cmd.act.sidebar"), group: t("cmd.group.actions"), keywords: ["sidebar", "rail", "侧边栏"] },
     { id: "act:inspector", label: t("cmd.act.inspector"), group: t("cmd.group.actions"), keywords: ["inspector", "diff", "terminal", "检查器"] },
@@ -140,6 +142,9 @@ function CommandPaletteInner(): JSX.Element {
       case "nav:agent":
         navigate("agent");
         break;
+      case "nav:bots":
+        navigate("bots");
+        break;
       case "nav:plugins":
         navigate("plugins");
         break;
@@ -148,6 +153,9 @@ function CommandPaletteInner(): JSX.Element {
         break;
       case "act:new-item":
         requestNewItem();
+        break;
+      case "act:new-bot":
+        navigate("bots", { openCreateBot: true });
         break;
       case "act:quick-capture":
         quickCaptureOpen.set(true);

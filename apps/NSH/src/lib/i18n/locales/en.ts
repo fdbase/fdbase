@@ -50,6 +50,7 @@ export const en: MessageCatalog = {
 
   /* ── Navigation & Shell ──────────────────────────────────────────── */
   "nav.agent": "Chat",
+  "nav.bots": "AI Colleagues",
   "nav.home": "Home",
   "nav.pages": "Pages",
   "nav.tables": "Tables",
@@ -122,9 +123,11 @@ export const en: MessageCatalog = {
   "cmd.nav.files": "Open Files",
   "cmd.nav.memory": "Open Memory (MemoryHub)",
   "cmd.nav.agent": "Open Agent Workbench",
+  "cmd.nav.bots": "Open AI Colleagues",
   "cmd.nav.plugins": "Open Plugin Marketplace",
   "cmd.nav.settings": "Open Settings",
   "cmd.act.newItem": "New in Current View (⌘N)",
+  "cmd.act.newBot": "New AI Colleague",
   "cmd.act.quickCapture": "Quick Capture (⌥Space)",
   "cmd.act.sidebar": "Cycle Sidebar (⌘\\)",
   "cmd.act.inspector": "Toggle Inspector (⌘J)",

@@ -41,6 +41,7 @@ const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   files: "nav.files",
   memory: "nav.memory",
   agent: "nav.agent",
+  bots: "nav.bots",
   plugins: "nav.plugins",
   settings: "nav.settings",
 };

@@ -31,6 +31,7 @@ interface NavItemSpec {
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
   { route: "agent", labelKey: "nav.agent", icon: "message-square", shortcut: "⌘1" },
+  { route: "bots", labelKey: "nav.bots", icon: "users", shortcut: "⌘8" },
   { route: "home", labelKey: "nav.home", icon: "home", shortcut: "⌘2" },
   { route: "pages", labelKey: "nav.pages", icon: "book-open", shortcut: "⌘3" },
   { route: "tables", labelKey: "nav.tables", icon: "table-2", shortcut: "⌘4" },

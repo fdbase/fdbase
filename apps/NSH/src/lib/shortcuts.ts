@@ -26,6 +26,7 @@ const NUMBERED_ROUTES: WorkbenchRoute[] = [
   "files",
   "memory",
   "plugins",
+  "bots",
   "settings",
 ];
 

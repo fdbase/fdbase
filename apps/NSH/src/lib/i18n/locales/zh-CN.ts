@@ -49,6 +49,7 @@ export const zhCN = {
 
   /* ── Navigation & Shell ──────────────────────────────────────────── */
   "nav.agent": "对话",
+  "nav.bots": "AI 同事",
   "nav.home": "主页",
   "nav.pages": "文档",
   "nav.tables": "数据表",
@@ -121,9 +122,11 @@ export const zhCN = {
   "cmd.nav.files": "打开文件浏览器",
   "cmd.nav.memory": "打开记忆库 (MemoryHub)",
   "cmd.nav.agent": "打开 Agent 工作台",
+  "cmd.nav.bots": "打开 AI 同事",
   "cmd.nav.plugins": "打开插件市场",
   "cmd.nav.settings": "打开桌面设置",
   "cmd.act.newItem": "当前视图新建 (⌘N)",
+  "cmd.act.newBot": "新建 AI 同事",
   "cmd.act.quickCapture": "新建快速捕获 (⌥Space)",
   "cmd.act.sidebar": "切换侧边栏 (⌘\\)",
   "cmd.act.inspector": "切换右侧检查器 (⌘J)",

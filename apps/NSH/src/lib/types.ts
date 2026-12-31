@@ -10,6 +10,7 @@ export type WorkbenchRoute =
   | "files"
   | "memory"
   | "agent"
+  | "bots"
   | "plugins"
   | "settings";
 
@@ -18,6 +19,9 @@ export interface RouteParams {
   tableId?: string;
   fileId?: string;
   conversationId?: string;
+  botId?: string;
+  threadId?: string;
+  openCreateBot?: boolean;
   initialPrompt?: string;
   settingsSection?: SettingsSection;
   anchor?: string;
@@ -347,8 +351,133 @@ export interface BotItem {
   slug: string;
   name: string;
   role?: string;
-  model?: string;
+  model?: string | null;
   online?: boolean;
+}
+
+export interface BotSummary {
+  id: string;
+  org_id: string;
+  space_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  harness_engine: string;
+  model?: string | null;
+  avatar_emoji?: string | null;
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateBotRequest {
+  slug: string;
+  name: string;
+  description?: string | null;
+  system_prompt?: string | null;
+  harness_engine?: string | null;
+  model?: string | null;
+  avatar_emoji?: string | null;
+  enabled?: boolean | null;
+}
+
+export interface UpdateBotRequest {
+  name?: string | null;
+  description?: string | null;
+  system_prompt?: string | null;
+  harness_engine?: string | null;
+  model?: string | null;
+  avatar_emoji?: string | null;
+  enabled?: boolean | null;
+}
+
+export interface BotPluginBinding {
+  id: string;
+  org_id: string;
+  bot_id: string;
+  plugin_id: string;
+  plugin_driver: string;
+  allowed_capabilities: string[];
+  required_role: string;
+  hitl_required: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotPluginBindingInput {
+  plugin_id: string;
+  plugin_driver: string;
+  allowed_capabilities?: string[];
+  required_role?: string | null;
+  hitl_required?: boolean | null;
+  enabled?: boolean | null;
+}
+
+export interface BotThreadSummary {
+  id: string;
+  org_id: string;
+  space_id: string;
+  title: string;
+  participant_bot_ids: string[];
+  summarizer_bot_id?: string | null;
+  rev: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateBotThreadRequest {
+  title: string;
+  participant_bot_ids?: string[];
+  summarizer_bot_id?: string | null;
+}
+
+export interface BotThreadMessage {
+  id: string;
+  org_id: string;
+  thread_id: string;
+  sender_type: "user" | "bot" | "system" | string;
+  sender_user_id?: string | null;
+  sender_bot_id?: string | null;
+  content: string;
+  mentioned_bot_slugs: string[];
+  is_summary: boolean;
+  rev: number;
+  created_at: string;
+}
+
+export interface PostBotThreadMessageResponse {
+  user_message: BotThreadMessage;
+  dispatched_bot_replies: BotThreadMessage[];
+  summary_message?: BotThreadMessage | null;
+  rev: number;
+}
+
+export interface BotTeamTask {
+  id: string;
+  org_id: string;
+  space_id: string;
+  thread_id?: string | null;
+  from_bot_id?: string | null;
+  to_bot_id: string;
+  title: string;
+  payload: unknown;
+  status: string;
+  result_text?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateBotTeamTaskRequest {
+  to_bot_id: string;
+  title: string;
+  from_bot_id?: string | null;
+  thread_id?: string | null;
+  payload?: unknown;
 }
 
 export interface ConversationItem {
