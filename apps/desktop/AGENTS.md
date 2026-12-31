@@ -8,9 +8,9 @@
 - **远程 CI**：GitHub Actions 仅作异步事后兜底（红灯直接在 `main` 前向修复）；仅在 `v<VERSION>` 公开版本或外部 PR 时等待云端 CI。
 
 ## 1. 核心安全护栏与演进边界
-1. **现阶段薄壳与零内嵌 DB 基线护栏（按 ADR-0001 Phase 1 演进）**：
-   - 当前基线仍由 `scripts/check-repo-hygiene.py` 强制校验：`desktop/src/` 主进程安全核非测试 TS 严守 **`< 3,000 LOC`**（单行 `<= 120` 字符），且 `desktop/package.json` 与 `electron-builder.yml` 暂不打包 PostgreSQL、`pgvector`、Docker 或 Podman。
-   - 该限制属于历史独立薄壳阶段的现行门禁基线；后续按 [ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) Phase 1 切换为本地内嵌 `apps/web/` Renderer 与免 Docker 便携 PG17 时，须同步更新 `scripts/check-repo-hygiene.py` 与本条款，不引入 SQLite 双库。
+1. **ADR-0001 Phase 1 一体化内嵌与零内嵌 DB 基线护栏**：
+   - 由 `scripts/check-repo-hygiene.py` 强制校验：`desktop/src/` 主进程安全核非测试 TS 严守 **`< 4,500 LOC`**（单行 `<= 120` 字符），支持通过 `fdb-app://workbench` 安全内嵌打包 `apps/web/dist` React 19 Renderer。
+   - `desktop/package.json` 与 `electron-builder.yml` 仍严禁打包 PostgreSQL、`pgvector`、Docker 或 Podman，全生态坚守 PG17 单真源，绝不引入 SQLite 双库；详见 [ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)。
 2. **Electron 防 RCE 沙箱铁律（`desktop/`，长期不可变）**：
    - 所有 `BrowserWindow`/`WebContentsView` 必须开启：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`、`allowRunningInsecureContent: false`。
    - 白名单拦截导航、重定向与 `setWindowOpenHandler`；`shell.openExternal` 仅放行已校验的 `https:`/`http:`/`mailto:`；`registerShellProtocol` 强制 `realpath` 防路径穿越；`servers.json` 严禁明文存 Token。

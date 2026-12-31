@@ -498,7 +498,7 @@ test("Wave 4 (#350): Thin Electron bridge getEdgeDesktopSnapshot & ingestDropped
   }
 });
 
-test("Wave 4 (#350): Main-process TS LOC headroom <= 2,860 / 3,000 and max line <= 120 chars", () => {
+test("ADR-0001 Phase 1: Main-process TS LOC budget < 4,500 and max line <= 120 chars", () => {
   const srcDir = path.join(desktopRoot, "src");
   const tsFiles = fs
     .readdirSync(srcDir, { withFileTypes: true })
@@ -512,5 +512,5 @@ test("Wave 4 (#350): Main-process TS LOC headroom <= 2,860 / 3,000 and max line 
     const maxLen = lines.reduce((m, l) => Math.max(m, l.length), 0);
     assert.ok(maxLen <= 120, `${path.basename(file)} exceeded 120 chars (max=${maxLen})`);
   }
-  assert.ok(totalLines <= 2860, `desktop/src/*.ts LOC must be <= 2,860 / 3,000, got ${totalLines}`);
+  assert.ok(totalLines < 4500, `desktop/src/*.ts LOC must be < 4,500, got ${totalLines}`);
 });

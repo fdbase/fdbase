@@ -170,6 +170,12 @@ export interface DesktopAppInfo {
   readonly serverId?: string | null; readonly serverAlias?: string | null; readonly serverOrigin?: string | null;
   readonly trustLevel?: ServerTrustLevel; readonly hasTopChrome?: boolean; readonly isFullScreen?: boolean;
   readonly titleBarInset?: TitleBarInset; readonly edgeSidecarVersion?: string;
+  readonly embeddedWebAvailable?: boolean;
+}
+export interface DesktopShellState {
+  readonly embeddedWebAvailable: boolean;
+  readonly activeServerId: string | null;
+  readonly activeServerOrigin: string | null;
 }
 export interface PinnedOriginEntry { readonly origin: string; readonly spkiSha256: string; }
 export interface ServerSummary {
@@ -486,7 +492,7 @@ export interface ChromeStateIPC {
   readonly isRecordingActive?: boolean; readonly recordingStartedAtMs?: number | null;
   readonly sidecarStatus?: SidecarStatusKind; readonly audioWarning?: AudioWarningKind | null;
   readonly themeSource: ThemeSourcePreference; readonly shouldUseDarkColors: boolean;
-  readonly locale: string; readonly platform: string;
+  readonly locale: string; readonly platform: string; readonly embeddedWebAvailable?: boolean;
 }
 export interface TopChromeStateEventIPC {
   readonly hasTopChrome: boolean; readonly showTopChrome: boolean; readonly isFullScreen: boolean;
@@ -662,7 +668,8 @@ export interface PersistedShellState {
 }
 export interface FDBaseDesktopAppOptions {
   readonly userDataDir?: string; readonly shellPreloadPath?: string; readonly remotePreloadPath?: string;
-  readonly quickCapturePreloadPath?: string; readonly launcherDir?: string; readonly edgeSupervisor?: any;
+  readonly quickCapturePreloadPath?: string; readonly launcherDir?: string; readonly embeddedWebDir?: string;
+  readonly edgeSupervisor?: any;
   readonly autoUpdater?: AutoUpdaterLike; readonly logger?: DesktopLoggerLike; readonly disableEdgeSidecar?: boolean;
   readonly seedDefaultLocalServer?: boolean; readonly maxActiveServerViews?: number;
   readonly maxCacheFileBytes?: number; readonly maxFileCacheBytes?: number;

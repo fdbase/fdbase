@@ -2,8 +2,9 @@ import crypto from "node:crypto"; import fs from "node:fs"; import path from "no
 import type { WebPreferences } from "electron"; import type { ClassifiedFDBDeepLink, ParsedFDBAuthCallbackDeepLink,
   ParsedFDBDeepLink, ParsedFDBPairDeepLink, PinnedOriginEntry, } from "./ipc-types.js";
 export type { ClassifiedFDBDeepLink, ParsedFDBAuthCallbackDeepLink, ParsedFDBDeepLink, ParsedFDBPairDeepLink };
-export const SHELL_APP_SCHEME = "fdb-app", SHELL_APP_HOST = "shell", FDB_URI_SCHEME = "fdb://";
-export const SHELL_APP_ORIGIN = `${SHELL_APP_SCHEME}://${SHELL_APP_HOST}`;
+export const SHELL_APP_SCHEME = "fdb-app", SHELL_APP_HOST = "shell", WORKBENCH_APP_HOST = "workbench";
+export const FDB_URI_SCHEME = "fdb://", SHELL_APP_ORIGIN = `${SHELL_APP_SCHEME}://${SHELL_APP_HOST}`;
+export const WORKBENCH_APP_ORIGIN = `${SHELL_APP_SCHEME}://${WORKBENCH_APP_HOST}`;
 export const DEFAULT_R2_RELEASE_FEED_URL = "https://releases.fdbase.com/desktop/stable";
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/i, CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 export const SECURE_WEB_PREFERENCES = Object.freeze({ contextIsolation: true, sandbox: true, nodeIntegration: false,
@@ -36,6 +37,19 @@ export const extractFDBDeepLinkFromArgv = (argv: readonly string[]): string | nu
   argv.find((a) => typeof a === "string" && a.startsWith(FDB_URI_SCHEME)) ?? null;
 export function isShellAppOrigin(rawUrl: string): boolean { const p = parseStrictUrl(rawUrl); return Boolean(
   p && p.protocol === `${SHELL_APP_SCHEME}:` && p.hostname === SHELL_APP_HOST && !p.username && !p.password); }
+export function isWorkbenchAppOrigin(rawUrl: string): boolean { const p = parseStrictUrl(rawUrl); return Boolean(
+  p && p.protocol === `${SHELL_APP_SCHEME}:` && p.hostname === WORKBENCH_APP_HOST && !p.username && !p.password &&
+  !p.port); }
+export function buildEmbeddedWebCsp(apiOrigin?: string): string {
+  const connectSrc = ["'self'"];
+  if (typeof apiOrigin === "string" && isSecureServerOrigin(apiOrigin)) {
+    const norm = normalizeServerOrigin(apiOrigin);
+    const ws = norm.startsWith("https://") ? `wss://${norm.slice(8)}` : `ws://${norm.slice(7)}`;
+    connectSrc.push(norm, ws);
+  }
+  return ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "font-src 'self' data:", `connect-src ${connectSrc.join(" ")}`, "object-src 'none'", "base-uri 'none'",
+    "form-action 'none'", "frame-ancestors 'none'"].join("; "); }
 export function normalizeServerOrigin(rawServerUrl: string): string { const t = rawServerUrl.trim();
   if (!t || t.length > 4096 || CONTROL_CHAR_RE.test(t)) throw new Error("[INVALID_URL] empty or control chars");
   let p: URL; try { p = new URL(t); } catch { throw new Error(`[INVALID_URL] ${rawServerUrl}`); }

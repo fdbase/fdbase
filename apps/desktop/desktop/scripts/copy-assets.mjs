@@ -52,7 +52,29 @@ if (fs.existsSync(launcherSrc)) {
   copyDirRecursive(launcherSrc, launcherDest);
 }
 
-// 3. Optional explicit upstream `../web` asset sync (disabled by default for hermetic builds)
+// 3. Embed sibling monorepo `apps/web/dist` -> `dist/web/` when built (or when `--embed-web` is passed)
+const monorepoWebDist = path.resolve(desktopRoot, "..", "..", "web", "dist");
+const monorepoWebIndex = path.join(monorepoWebDist, "index.html");
+const webDest = path.join(distDir, "web");
+const embedWebFlag = process.argv.includes("--embed-web");
+let embeddedWeb = false;
+if (fs.existsSync(monorepoWebIndex)) {
+  if (fs.existsSync(webDest)) {
+    fs.rmSync(webDest, { recursive: true, force: true });
+  }
+  copyDirRecursive(monorepoWebDist, webDest);
+  fs.writeFileSync(
+    path.join(webDest, "web-bundle.json"),
+    JSON.stringify({ embedded: true, source: "apps/web/dist" }, null, 2) + "\n",
+    "utf8",
+  );
+  embeddedWeb = true;
+} else {
+  const reason = embedWebFlag ? " (--embed-web requested)" : "";
+  console.log(`copy-assets: apps/web/dist/index.html not found${reason}; skipping dist/web/ embed`);
+}
+
+// 4. Optional explicit upstream `../web` asset sync (disabled by default for hermetic builds)
 if (process.argv.includes("--sync-upstream-web")) {
   const webRoot = path.resolve(desktopRoot, "..", "web");
   const syncedAssets = [
@@ -80,4 +102,7 @@ if (process.argv.includes("--sync-upstream-web")) {
   }
 }
 
-console.log("copy-assets: promoted preload-{shell,remote,quick-capture}.cjs and synced dist/launcher/");
+console.log(
+  `copy-assets: promoted preload-{shell,remote,quick-capture}.cjs, synced dist/launcher/` +
+    (embeddedWeb ? ", and embedded apps/web/dist -> dist/web/" : ""),
+);

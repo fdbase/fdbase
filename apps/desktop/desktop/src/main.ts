@@ -1,4 +1,4 @@
-/** FDBase Desktop — Ultra-Thin Anti-RCE Electron Security Kernel (< 3,000 LOC main-process budget). */
+/** FDBase Desktop — Hardened Anti-RCE Electron Security Kernel (ADR-0001 Phase 1 < 4,500 LOC budget). */
 import crypto from "node:crypto"; import fs from "node:fs"; import { createRequire } from "node:module";
 import os from "node:os"; import path from "node:path"; import { fileURLToPath } from "node:url";
 import type { BaseWindow, BrowserWindow, Event as ElectronEvent, MenuItemConstructorOptions,
@@ -14,12 +14,13 @@ import { DEFAULT_LOCAL_CAPABILITY_FLAGS, type AutoUpdaterLike, type BootstrapEle
 import type * as T from "./ipc-types.js"; import { DesktopOidcLoopbackManager } from "./oidc-loopback.js";
 import { QUICK_CAPTURE_IPC_CHANNELS } from "./preload-quick-capture.js";
 import { REMOTE_IPC_CHANNELS } from "./preload-remote.js"; import { SHELL_IPC_CHANNELS } from "./preload-shell.js";
-import { buildSecureWebPreferences, classifyFDBDeepLink, computeCertSpkiSha256, CONTROL_CHAR_RE,
+import { buildEmbeddedWebCsp, buildSecureWebPreferences, classifyFDBDeepLink, computeCertSpkiSha256, CONTROL_CHAR_RE,
   DEFAULT_R2_RELEASE_FEED_URL, extractFDBDeepLinkFromArgv, FDBDeepLinkError, isAllowedNavigation,
   isAllowedServerFeedUrl, isPathWithinRoot, isSafeExternalUrl, isSafeOpenableFilename, isSecureServerOrigin,
-  isShellAppOrigin, isTrustedReleaseFeedUrl, normalizePinnedOrigin, normalizeServerOrigin, normalizeUpdateFeedUrl,
-  resolveDeepLinkUrl, SHA256_HEX_RE, SHELL_APP_ORIGIN, SHELL_APP_SCHEME, stripIpv6Brackets, verifyPinnedCertificate,
-  type ParsedFDBDeepLink } from "./security.js"; import { DesktopTrayController } from "./tray.js";
+  isShellAppOrigin, isTrustedReleaseFeedUrl, isWorkbenchAppOrigin, normalizePinnedOrigin, normalizeServerOrigin,
+  normalizeUpdateFeedUrl, resolveDeepLinkUrl, SHA256_HEX_RE, SHELL_APP_ORIGIN, SHELL_APP_SCHEME, stripIpv6Brackets,
+  verifyPinnedCertificate, WORKBENCH_APP_ORIGIN, type ParsedFDBDeepLink } from "./security.js";
+import { DesktopTrayController } from "./tray.js";
 export type { AutoUpdaterLike, BootstrapElectronDeps, DesktopLoggerLike, ElectronRuntimeLike, FDBaseDesktopAppOptions,
   NavigationHistoryLike, SessionPartitionLike, WebContentsLike };
 export { classifyVersionSkew, compareSemVer, COMPLIANCE_NOTICE_EN, COMPLIANCE_NOTICE_ZH, complianceNoticeText,
@@ -156,6 +157,14 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       onToggleComputeNode: (e) => void this.setComputeNodeEnabled(e), onQuit: () => void this.quitCleanly() }); }
   getEdgeSupervisor() { return this.edge; } getActiveServerViewIds() { return [...this.srvViews.keys()]; }
   waitForEdgeStartup() { return this.edgeStartupPromise ?? Promise.resolve(); }
+  private embeddedWebDir = () => path.resolve(this.opts.embeddedWebDir ?? path.join(moduleDir(), "web"));
+  hasEmbeddedWebBundle(): boolean { const root = this.embeddedWebDir(), idx = path.join(root, "index.html");
+    if (!fs.existsSync(idx)) return false;
+    try { const r = fs.realpathSync(idx); return isPathWithinRoot(r, root) && fs.statSync(r).isFile(); }
+    catch { return false; } }
+  getShellState(): T.DesktopShellState { const a = this.getActiveServer();
+    return { embeddedWebAvailable: this.hasEmbeddedWebBundle(), activeServerId: a?.id ?? null,
+      activeServerOrigin: a?.url ?? null }; }
   getUpdateState(): T.DesktopUpdateState { return { ...this.upd }; } private appVer = () => this.el.app.getVersion();
   private findServer = (id: string) => this.st.servers.find((s) => s.id === id);
   private get runningEdge() { return this.edge?.isRunning ? this.edge : null; }
@@ -738,13 +747,40 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const target = input.mode === "agent" ? `/workspace/hub-chat?prompt=${encodeURIComponent(noteText)}`
       : `/workspace/projects?quickTask=${encodeURIComponent(noteText)}`;
     this.qcWin?.hide(); this.showMainWindow(); await this.navigateActiveServer(target);
-    return { ok: true, code: "OPENED" }; } private registerShellProtocol() {
+    return { ok: true, code: "OPENED" }; }
+  private serveEmbeddedWebRequest(req: Request): Response {
+    const forbid = () => new Response("Forbidden", { status: 403 });
+    const notFound = () => new Response("Not Found", { status: 404 });
+    if (!this.hasEmbeddedWebBundle()) return notFound();
+    const webRoot = fs.realpathSync(this.embeddedWebDir());
+    const rawPath = req.url.slice(WORKBENCH_APP_ORIGIN.length).split(/[?#]/, 1)[0] ?? "";
+    if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes("\\") || /(?:^|\/)\.\.(?:\/|$)|%2e/i.test(rawPath)) {
+      return forbid(); }
+    let p: string; try { p = decodeURIComponent(new URL(req.url).pathname); } catch { return forbid(); }
+    if (CONTROL_CHAR_RE.test(p) || p.includes("\\") || p.split("/").some((s) => s === "..")) return forbid();
+    const rel = p.replace(/^\/+/, "");
+    const resolveSafe = (sub: string): string | "forbid" | null => {
+      const cand = path.resolve(webRoot, sub); if (!isPathWithinRoot(cand, webRoot)) return "forbid";
+      let real: string; try { real = fs.realpathSync(cand); } catch { return null; }
+      if (!isPathWithinRoot(real, webRoot)) return "forbid";
+      return fs.statSync(real).isFile() ? real : null; };
+    let target = resolveSafe(rel || "index.html"); if (target === "forbid") return forbid();
+    if (!target) {
+      if (rel && (path.extname(rel) !== "" || rel.startsWith("assets/"))) return notFound();
+      target = resolveSafe("index.html"); if (target === "forbid") return forbid(); if (!target) return notFound(); }
+    return new Response(req.method === "HEAD" ? null : fs.readFileSync(target), { status: 200, headers: {
+      "Content-Type": MIME_TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream",
+      "Content-Security-Policy": buildEmbeddedWebCsp(this.getActiveServer()?.url),
+      "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+      "Cross-Origin-Resource-Policy": "same-origin" } }); }
+  private registerShellProtocol() {
     const rawDir = path.resolve(this.opts.launcherDir ?? path.join(moduleDir(), "launcher"));
     const launcherRoot = fs.existsSync(rawDir) ? fs.realpathSync(rawDir) : rawDir;
     const rootPrefix = launcherRoot.endsWith(path.sep) ? launcherRoot : `${launcherRoot}${path.sep}`;
     const forbid = () => new Response("Forbidden", { status: 403 });
     const handler = (req: Request): Response => { if (req.method !== "GET" && req.method !== "HEAD") {
         return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } }); }
+      if (isWorkbenchAppOrigin(req.url)) return this.serveEmbeddedWebRequest(req);
       if (!isShellAppOrigin(req.url)) return forbid(); let p: string;
       try { p = decodeURIComponent(new URL(req.url).pathname); } catch { return forbid(); }
       if (CONTROL_CHAR_RE.test(p) || p.includes("\\")) return forbid();
@@ -804,7 +840,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         serverId: a?.id ?? null, serverAlias: a ? this.serverTitle(a) : null, serverOrigin: a?.url ?? null,
         trustLevel: a?.trustLevel ?? "standard", hasTopChrome: this.pf.showTopChrome === true,
         isFullScreen: this.isFullScreenWindow(), titleBarInset: this.resolveTitleBarInset(),
-        edgeSidecarVersion: this.edge?.sidecarVersion }; });
+        edgeSidecarVersion: this.edge?.sidecarVersion, embeddedWebAvailable: this.hasEmbeddedWebBundle() }; });
     sr(R.SET_TOP_CHROME_VISIBLE, (_c, v) => { this.st.preferences = { ...this.pf, showTopChrome: Boolean(v) };
       this.saveState(); this.syncViewBounds(); this.pushChr(); this.pushTopChromeState();
       return this.topChromePayload(); });
@@ -1377,7 +1413,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       canGoForward: nav.canFwd(), isLoading: Boolean(wc?.isLoading?.()), isFullScreen: this.isFullScreenWindow(),
       computeEnabled: snap.enabled, wsState: this.resolveChromeWsState(snap), activeSlots: snap.activeSlots,
       isRecordingActive: this.recActive, recordingStartedAtMs: this.recStartMs, sidecarStatus: this.sidecarStatusKind(),
-      audioWarning: this.audioWarning, ...this.uiThemeMeta(), platform: process.platform }) as T.ChromeStateIPC; }
+      audioWarning: this.audioWarning, ...this.uiThemeMeta(), platform: process.platform,
+      embeddedWebAvailable: this.hasEmbeddedWebBundle() }) as T.ChromeStateIPC; }
   private pushChr() { const s = this.buildChromeState();
     for (const v of [this.chromeView, this.shellView]) this.sendTo(v, SHELL_IPC_CHANNELS.EVENT_CHROME_STATE, s); }
   private resolveTitleBarInset(): T.TitleBarInset {

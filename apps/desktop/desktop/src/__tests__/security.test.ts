@@ -135,7 +135,7 @@ test("Static redline audit: <3k LOC thin shell, zero embedded DB/Docker/node-gyp
       `${path.basename(file)} violated zero embedded DB/Docker redline`,
     );
   }
-  assert.ok(totalLines < 3000, `desktop/src/*.ts must be < 3,000 LOC, got ${totalLines}`);
+  assert.ok(totalLines < 4500, `desktop/src/*.ts must be < 4,500 LOC (ADR-0001 Phase 1), got ${totalLines}`);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(desktopRoot, "package.json"), "utf8")) as {
     version: string;

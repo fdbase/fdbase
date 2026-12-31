@@ -4,9 +4,9 @@
 Enforces:
   1. Version parity: VERSION == desktop/package.json == edge/Cargo.toml [workspace.package].
      Optional --expect-tag <tag> verifies tag == v<VERSION> for fail-closed releases.
-  2. Thin-shell LOC & line-length budget:
+  2. Security-kernel LOC & line-length budget (ADR-0001 Phase 1):
      - Electron main-process security kernel (`desktop/src/*.ts`, excluding `*.d.ts`,
-       `*.test.ts`, `__tests__/`, and `launcher/`) strictly < 3,000 LOC and max line <= 120 chars.
+       `*.test.ts`, `__tests__/`, and `launcher/`) strictly < 4,500 LOC and max line <= 120 chars.
      - Renderer TypeScript (`desktop/src/launcher/**/*.ts`) measured independently, with
        zero legacy `.js` files remaining under `desktop/src/launcher/`.
   3. Zero embedded PostgreSQL / pgvector / Docker / Podman in desktop/package.json
@@ -28,7 +28,8 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-MAX_DESKTOP_TS_LOC = 3000
+# ADR-0001 Phase 1: raised from 3000 to 4500 for embedded apps/web/ workbench protocol & IPC convergence.
+MAX_DESKTOP_TS_LOC = 4500
 MAX_DESKTOP_MAIN_LINE_LEN = 120
 MAX_AGENTS_LINES = 100
 MAX_AGENTS_BYTES = 8192
