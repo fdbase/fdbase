@@ -29,7 +29,6 @@ use fdbase_mod_kb::KbModule;
 use fdbase_mod_meetings::MeetingsModule;
 use fdbase_mod_ontology::OntologyModule;
 use fdbase_mod_projects::ProjectsModule;
-use fdbase_mod_rag::RagModule;
 use fdbase_mod_refinery::RefineryModule;
 use fdbase_mod_tables::TablesModule;
 use fdbase_mod_workflows::WorkflowsModule;
@@ -426,19 +425,6 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/refinery/search",
             get(routes::refinery::search_chunks),
         )
-        // Hybrid Semantic Retrieval (RAG) status, indexing, deletion & RRF search
-        .route("/api/v1/rag/status", get(routes::rag::get_status))
-        .route("/api/v1/rag/documents", get(routes::rag::list_documents))
-        .route("/api/v1/rag/index", post(routes::rag::index_document))
-        .route(
-            "/api/v1/rag/documents/{id}",
-            delete(routes::rag::delete_document),
-        )
-        .route("/api/v1/rag/sources", delete(routes::rag::delete_source))
-        .route(
-            "/api/v1/rag/search",
-            get(routes::rag::search_get).post(routes::rag::search_post),
-        )
         // Git Knowledge Base (core.gitkb) bidirectional sync
         .route(
             "/api/v1/gitkb/config",
@@ -696,7 +682,6 @@ pub async fn serve(config: PlatformConfig, shutdown: CancellationToken) -> Resul
     registry.register(Box::new(ProjectsModule::new()))?;
     registry.register(Box::new(CollabModule::new()))?;
     registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(RagModule::new()))?;
     registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
     registry.register(Box::new(OntologyModule::new()))?;

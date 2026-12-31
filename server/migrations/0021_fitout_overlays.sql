@@ -1,4 +1,4 @@
--- 0022_fitout_overlays.sql
+-- 0021_fitout_overlays.sql
 -- L2 declarative Fitout installations and RFC 7396 L4 vendor / L5 tenant overlay revisions.
 -- Pure PostgreSQL 17, expand-only and idempotent.
 
@@ -44,6 +44,6 @@ CREATE INDEX IF NOT EXISTS idx_fitout_overlay_revisions_org_space
     ON fitout_overlay_revisions (org_id, space_id, created_at DESC);
 
 UPDATE schema_meta
-SET current_schema_version = GREATEST(current_schema_version, 22),
+SET current_schema_version = GREATEST(current_schema_version, 21),
     updated_at = now()
 WHERE id = 1;

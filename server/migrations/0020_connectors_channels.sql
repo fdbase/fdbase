@@ -1,4 +1,4 @@
--- 0021_connectors_channels.sql
+-- 0020_connectors_channels.sql
 -- Connectors (`core.connectors`), Channels (`core.channels`), and DevStudio (`core.devstudio`)
 -- persistence tables. Strictly zero cross-module foreign keys (only kernel tables and
 -- intra-module references).
@@ -157,6 +157,6 @@ CREATE INDEX IF NOT EXISTS idx_devstudio_probes_org_space_created
     ON devstudio_probes (org_id, space_id, created_at DESC);
 
 UPDATE schema_meta
-SET current_schema_version = GREATEST(current_schema_version, 21),
+SET current_schema_version = GREATEST(current_schema_version, 20),
     updated_at = now()
 WHERE id = 1;

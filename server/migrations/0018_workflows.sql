@@ -1,4 +1,4 @@
--- 0019_workflows.sql
+-- 0018_workflows.sql
 -- Workflows (`core.workflows`) DAG workflow definitions, checkpointed runs,
 -- and per-step execution state for crash-resumable HITL orchestration.
 -- Strictly owns only `workflow_*` tables with zero cross-module foreign keys.
@@ -79,6 +79,6 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_org_space
     ON workflow_step_runs (org_id, space_id);
 
 UPDATE schema_meta
-SET current_schema_version = GREATEST(current_schema_version, 19),
+SET current_schema_version = GREATEST(current_schema_version, 18),
     updated_at = now()
 WHERE id = 1;

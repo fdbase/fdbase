@@ -14,7 +14,6 @@ members = [
     "crates/fdbase-mod-projects",
     "crates/fdbase-mod-collab",
     "crates/fdbase-mod-refinery",
-    "crates/fdbase-mod-rag",
     "crates/fdbase-mod-gitkb",
     "crates/fdbase-mod-workflows",
     "crates/fdbase-mod-ontology",
@@ -52,7 +51,6 @@ fdbase-mod-meetings = { path = "crates/fdbase-mod-meetings" }
 fdbase-mod-projects = { path = "crates/fdbase-mod-projects" }
 fdbase-mod-collab = { path = "crates/fdbase-mod-collab" }
 fdbase-mod-refinery = { path = "crates/fdbase-mod-refinery" }
-fdbase-mod-rag = { path = "crates/fdbase-mod-rag" }
 fdbase-mod-gitkb = { path = "crates/fdbase-mod-gitkb" }
 fdbase-mod-workflows = { path = "crates/fdbase-mod-workflows" }
 fdbase-mod-ontology = { path = "crates/fdbase-mod-ontology" }

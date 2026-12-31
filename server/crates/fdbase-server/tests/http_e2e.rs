@@ -792,7 +792,7 @@ async fn pg17_http_e2e_agent_tools_and_global_search_when_database_url_set()
     )
     .await?;
 
-    // 1. GET /api/v1/tools lists all 20 built-in tools
+    // 1. GET /api/v1/tools lists all 19 built-in tools
     let tools: Vec<ToolDescriptor> = send_json::<(), _>(
         &app,
         Method::GET,
@@ -820,7 +820,6 @@ async fn pg17_http_e2e_agent_tools_and_global_search_when_database_url_set()
             "projects_batch_transition_tasks",
             "projects_create_task",
             "projects_list_tasks",
-            "rag_search",
             "refinery_search_chunks",
             "table_create_record",
             "table_list",

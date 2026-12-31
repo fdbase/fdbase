@@ -89,10 +89,6 @@ use fdbase_proto::dto::projects::{
     TaskSummary, TransitionTaskRequest, UpdateMilestoneRequest, UpdateProjectRequest,
     UpdateTaskRequest,
 };
-use fdbase_proto::dto::rag::{
-    IndexRagDocumentRequest, RagChunkInput, RagDocumentSummary, RagSearchHit, RagSearchRequest,
-    RagSearchResponse, RagStatusResponse,
-};
 use fdbase_proto::dto::refinery::{
     ChunkBbox, RefineryChunkView, RefineryDocumentDetail, RefineryDocumentSummary,
     RefinerySearchHit, SubmitRefineryTextRequest,
@@ -136,8 +132,7 @@ use fdbase_proto::{
     OntologyActionStatus, OntologyActionTypeId, OntologyLinkId, OntologyLinkTypeId,
     OntologyObjectId, OntologyObjectTypeId, OntologyPspMaskKind, OrgId, OverlayLayerKind,
     OverlayRevisionId, OverlayRevisionSummary, OverlayUpgradeResult, Principal, ProjectId,
-    ProjectStatus, ProviderId, ProviderKind, RagBackendMode, RagChunkId, RagDocumentId,
-    RagIndexStatus, RagSearchStrategy, RecordId, RefineryChunkId, RefineryDocumentId,
+    ProjectStatus, ProviderId, ProviderKind, RecordId, RefineryChunkId, RefineryDocumentId,
     RefineryJobStatus, RefineryParserKind, Role, SecretId, SecretScopeType, SessionId, SpaceId,
     SpaceRole, TableId, TaskId, TaskPriority, TaskStatus, UpdateJobId, UpdateJobStatus, UpdateMode,
     UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId, WorkflowRunStatus,
@@ -154,7 +149,7 @@ use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
     approvals, audit, auth, calendar, channels, chat, collab, compat, connectors, devstudio,
-    events, ext, fitout, gateway, gitkb, kb, mcp, meetings, oidc, ontology, plugins, projects, rag,
+    events, ext, fitout, gateway, gitkb, kb, mcp, meetings, oidc, ontology, plugins, projects,
     refinery, settings, setup, shares, skills, spaces, system, tables, updater, wire, workflows,
 };
 
@@ -330,13 +325,6 @@ impl Modify for BearerSecurityAddon {
         refinery::reprocess_document,
         refinery::delete_document,
         refinery::search_chunks,
-        rag::get_status,
-        rag::list_documents,
-        rag::index_document,
-        rag::delete_document,
-        rag::delete_source,
-        rag::search_post,
-        rag::search_get,
         gitkb::get_config,
         gitkb::upsert_config,
         gitkb::delete_config,
@@ -465,11 +453,6 @@ impl Modify for BearerSecurityAddon {
         RefineryChunkId,
         RefineryJobStatus,
         RefineryParserKind,
-        RagDocumentId,
-        RagChunkId,
-        RagBackendMode,
-        RagIndexStatus,
-        RagSearchStrategy,
         GitKbRepoId,
         GitKbSyncRunId,
         GitKbAuthKind,
@@ -642,14 +625,6 @@ impl Modify for BearerSecurityAddon {
         SubmitRefineryTextRequest,
         RefinerySearchHit,
         UploadRefineryFileRequest,
-        // Hybrid Semantic Retrieval (RAG)
-        RagStatusResponse,
-        RagDocumentSummary,
-        RagChunkInput,
-        IndexRagDocumentRequest,
-        RagSearchRequest,
-        RagSearchHit,
-        RagSearchResponse,
         // Git Knowledge Base (core.gitkb)
         GitKbRepoConfigSummary,
         UpsertGitKbRepoRequest,

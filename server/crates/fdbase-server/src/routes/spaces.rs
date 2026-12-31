@@ -117,7 +117,6 @@ pub async fn delete_space(
         .refinery
         .delete_space_refinery(principal.org_id, id)
         .await?;
-    services.rag.delete_space_rag(principal.org_id, id).await?;
     services
         .gitkb
         .delete_space_gitkb(principal.org_id, id)

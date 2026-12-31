@@ -1,7 +1,7 @@
 //! T38 permanent consolidated Stage V PostgreSQL 17 E2E milestone lock (`e2e_v0_5`).
 //!
-//! Verifies all 7 Stage V Core Plugins (`core.calendar`, `core.meetings`, `core.projects`,
-//! `core.collab`, `core.refinery`, `core.rag`, `core.gitkb`) working together in a unified
+//! Verifies all 6 Stage V Core Plugins (`core.calendar`, `core.meetings`, `core.projects`,
+//! `core.collab`, `core.refinery`, `core.gitkb`) working together in a unified
 //! workspace lifecycle, their lossless org/space plugin switches, and complete `SpaceDeleteHook`
 //! reclamation across every Stage V PostgreSQL table.
 //!
@@ -40,17 +40,13 @@ use fdbase_proto::dto::meetings::{
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
     CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_RAG,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse,
-    PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
+    UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::projects::{
     CreateMilestoneRequest, CreateProjectRequest, CreateTaskRequest, MilestoneSummary,
     ProjectDetail, ProjectSummary, TaskSummary, TransitionTaskRequest,
-};
-use fdbase_proto::dto::rag::{
-    IndexRagDocumentRequest, RagDocumentSummary, RagSearchRequest, RagSearchResponse,
-    RagStatusResponse,
 };
 use fdbase_proto::dto::refinery::{
     RefineryDocumentDetail, RefineryDocumentSummary, SubmitRefineryTextRequest,
@@ -58,25 +54,24 @@ use fdbase_proto::dto::refinery::{
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary};
 use fdbase_proto::{
     CalendarEventStatus, CollabThreadStatus, GitKbAuthKind, GitKbSyncDirection, GitKbSyncStatus,
-    MeetingActionPriority, MeetingStatus, RagBackendMode, RagIndexStatus, RagSearchStrategy,
-    RefineryJobStatus, RefineryParserKind, SpaceId, TaskPriority, TaskStatus, ToolDescriptor,
+    MeetingActionPriority, MeetingStatus, RefineryJobStatus, RefineryParserKind, SpaceId,
+    TaskPriority, TaskStatus, ToolDescriptor,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-const STAGE5_PLUGINS: [&str; 7] = [
+const STAGE5_PLUGINS: [&str; 6] = [
     CORE_PLUGIN_CALENDAR,
     CORE_PLUGIN_MEETINGS,
     CORE_PLUGIN_PROJECTS,
     CORE_PLUGIN_COLLAB,
     CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_RAG,
     CORE_PLUGIN_GITKB,
 ];
 
-const ALL_CORE_PLUGINS: [&str; 15] = [
+const ALL_CORE_PLUGINS: [&str; 14] = [
     CORE_PLUGIN_CHAT,
     CORE_PLUGIN_KB,
     CORE_PLUGIN_TABLES,
@@ -85,7 +80,6 @@ const ALL_CORE_PLUGINS: [&str; 15] = [
     CORE_PLUGIN_PROJECTS,
     CORE_PLUGIN_COLLAB,
     CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_RAG,
     CORE_PLUGIN_GITKB,
     CORE_PLUGIN_WORKFLOWS,
     CORE_PLUGIN_ONTOLOGY,
@@ -762,76 +756,6 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
         refinery_doc.document.chunk_count
     );
 
-    // 6. core.rag: index synced document ?sync=true (bare PG17 PurePgFallback) + search -> verify top hit.
-    let pgvector_installed: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
-            .fetch_one(db.pool())
-            .await?;
-    let expected_rag_mode = if pgvector_installed {
-        RagBackendMode::PgVector
-    } else {
-        RagBackendMode::PurePgFallback
-    };
-
-    let rag_status: RagStatusResponse = send_json::<(), _>(
-        &app,
-        Method::GET,
-        &format!("/api/v1/rag/status?space_id={space_id}"),
-        Some(&tenant.token),
-        None,
-        StatusCode::OK,
-    )
-    .await?;
-    assert_eq!(rag_status.mode, expected_rag_mode);
-
-    let rag_marker = "STAGE5_UNIFIED_AURORA_905";
-    let rag_doc: RagDocumentSummary = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/rag/index?sync=true",
-        Some(&tenant.token),
-        Some(&IndexRagDocumentRequest {
-            space_id,
-            source_uri: kb_uri.clone(),
-            title: "Stage V Unified Runbook".to_string(),
-            content: Some(format!(
-                "# Hybrid Semantic Retrieval\nUnique milestone marker {rag_marker} indexed on bare PG17."
-            )),
-            chunks: None,
-            embedding_model: None,
-        }),
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    assert_eq!(rag_doc.status, RagIndexStatus::Ready);
-    assert!(rag_doc.chunk_count >= 1);
-
-    let rag_search: RagSearchResponse = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/rag/search",
-        Some(&tenant.token),
-        Some(&RagSearchRequest {
-            space_id: Some(space_id),
-            query: rag_marker.to_string(),
-            query_vector: None,
-            limit: Some(5),
-            strategy: Some(RagSearchStrategy::Hybrid),
-        }),
-        StatusCode::OK,
-    )
-    .await?;
-    assert_eq!(rag_search.mode, expected_rag_mode);
-    let top_hit = rag_search
-        .hits
-        .first()
-        .ok_or("expected non-empty RAG search hits")?;
-    assert_eq!(
-        top_hit.rag_doc_id, rag_doc.id,
-        "expected synced RAG document as top hit, got {:?}",
-        rag_search.hits
-    );
-
     // 7. core.gitkb: bind local HTTP bare repo, pull seed doc into KB (auto_rag_sync: true),
     //    edit KB doc, push commit back to bare repo -> verify Succeeded and remote HEAD updated.
     let gitkb_cfg: GitKbRepoConfigSummary = send_json(
@@ -930,7 +854,7 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
         Some(updated_remote_head.as_str())
     );
 
-    // 8. Assert GET /api/v1/tools returns all 20 built-in tools and GET /api/v1/plugins returns all 12 enabled.
+    // 8. Assert GET /api/v1/tools returns all 19 built-in tools and GET /api/v1/plugins returns all 14 enabled.
     let tools: Vec<ToolDescriptor> = send_json::<(), _>(
         &app,
         Method::GET,
@@ -942,8 +866,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
     .await?;
     assert_eq!(
         tools.len(),
-        20,
-        "expected all 20 built-in tools when all 12 core plugins are enabled, got {}: {:?}",
+        19,
+        "expected all 19 built-in tools when all 14 core plugins are enabled, got {}: {:?}",
         tools.len(),
         tools.iter().map(|t| &t.name).collect::<Vec<_>>()
     );
@@ -959,8 +883,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
     .await?;
     assert_eq!(
         plugins.plugins.len(),
-        15,
-        "expected all 15 core plugins, got {}",
+        14,
+        "expected all 14 core plugins, got {}",
         plugins.plugins.len()
     );
     for expected_plugin in ALL_CORE_PLUGINS {
@@ -1147,24 +1071,6 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
     .await?;
     assert_eq!(refinery_doc.document.status, RefineryJobStatus::Ready);
 
-    let rag_doc: RagDocumentSummary = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/rag/index?sync=true",
-        Some(&tenant.token),
-        Some(&IndexRagDocumentRequest {
-            space_id,
-            source_uri: kb_uri,
-            title: "Toggle Drill RAG Doc".to_string(),
-            content: Some("# Toggle RAG\nTOGGLE_LOSSLESS_NEEDLE_771".to_string()),
-            chunks: None,
-            embedding_model: None,
-        }),
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    assert_eq!(rag_doc.status, RagIndexStatus::Ready);
-
     let gitkb_cfg: GitKbRepoConfigSummary = send_json(
         &app,
         Method::PUT,
@@ -1239,10 +1145,6 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
         (
             "core.refinery",
             format!("/api/v1/refinery/documents?space_id={space_id}"),
-        ),
-        (
-            "core.rag",
-            format!("/api/v1/rag/documents?space_id={space_id}"),
         ),
         (
             "core.gitkb",
@@ -1397,21 +1299,6 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
             .any(|d| d.id == refinery_doc.document.id && d.status == RefineryJobStatus::Ready)
     );
 
-    let restored_rag: Vec<RagDocumentSummary> = send_json::<(), _>(
-        &app,
-        Method::GET,
-        &format!("/api/v1/rag/documents?space_id={space_id}"),
-        Some(&tenant.token),
-        None,
-        StatusCode::OK,
-    )
-    .await?;
-    assert!(
-        restored_rag
-            .iter()
-            .any(|d| d.id == rag_doc.id && d.chunk_count == rag_doc.chunk_count)
-    );
-
     let restored_gitkb_cfg: GitKbRepoConfigSummary = send_json::<(), _>(
         &app,
         Method::GET,
@@ -1444,8 +1331,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
     .await?;
     assert_eq!(
         tools_restored.len(),
-        20,
-        "expected all 20 built-in tools restored after re-enabling all 7 Stage V plugins"
+        19,
+        "expected all 19 built-in tools restored after re-enabling all 6 Stage V plugins"
     );
 
     git_remote.cleanup();
@@ -1658,24 +1545,6 @@ async fn e2e_v0_5_space_delete_reclaims_all_stage5_tables() -> Result<(), Box<dy
     .await?;
     assert_eq!(refinery_doc.document.status, RefineryJobStatus::Ready);
 
-    let rag_doc: RagDocumentSummary = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/rag/index?sync=true",
-        Some(&tenant.token),
-        Some(&IndexRagDocumentRequest {
-            space_id: s2,
-            source_uri: target_uri,
-            title: "S2 RAG Doc".to_string(),
-            content: Some("# S2 RAG\nVector chunk for space delete hook reclamation.".to_string()),
-            chunks: None,
-            embedding_model: None,
-        }),
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    assert_eq!(rag_doc.status, RagIndexStatus::Ready);
-
     let _gitkb_cfg: GitKbRepoConfigSummary = send_json(
         &app,
         Method::PUT,
@@ -1710,7 +1579,7 @@ async fn e2e_v0_5_space_delete_reclaims_all_stage5_tables() -> Result<(), Box<dy
     .await?;
     assert_eq!(pull_res.run.status, GitKbSyncStatus::Succeeded);
 
-    const STAGE5_TABLES: [&str; 15] = [
+    const STAGE5_TABLES: [&str; 13] = [
         "calendar_calendars",
         "calendar_events",
         "meeting_records",
@@ -1722,13 +1591,11 @@ async fn e2e_v0_5_space_delete_reclaims_all_stage5_tables() -> Result<(), Box<dy
         "collab_comments",
         "refinery_documents",
         "refinery_chunks",
-        "rag_documents",
-        "rag_chunks",
         "gitkb_repos",
         "gitkb_sync_runs",
     ];
 
-    // Confirm all 15 Stage V tables actually hold seeded rows for Space S2 before deletion.
+    // Confirm all 13 Stage V tables actually hold seeded rows for Space S2 before deletion.
     for table in STAGE5_TABLES {
         let before = count_space_rows(&db, table, s2).await?;
         assert!(

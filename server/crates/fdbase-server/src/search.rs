@@ -10,14 +10,12 @@ use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
 use fdbase_mod_ontology::OntologyService;
 use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_rag::RagService;
 use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
-use fdbase_proto::dto::rag::RagSearchRequest;
-use fdbase_proto::{AppError, GlobalSearchHit, Principal, RagSearchStrategy, SpaceId};
+use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId};
 
 /// Builds the default [`SearchHub`] wired to Conversations, KB Documents, Data Tables,
-/// Team Calendar Events, Meeting Records, Project Tasks, Refined Document Chunks, and RAG Chunks.
+/// Team Calendar Events, Meeting Records, Project Tasks, and Refined Document Chunks.
 // reason: wires all L3 module search providers into the single global SearchHub
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_search_hub(
@@ -28,7 +26,6 @@ pub fn build_default_search_hub(
     meetings: Arc<MeetingsService>,
     projects: Arc<ProjectsService>,
     refinery: Arc<RefineryService>,
-    rag: Arc<RagService>,
     ontology: Arc<OntologyService>,
 ) -> Result<Arc<SearchHub>, AppError> {
     let hub = SearchHub::new();
@@ -39,7 +36,6 @@ pub fn build_default_search_hub(
     hub.register(Arc::new(MeetingsSearchProvider { meetings }))?;
     hub.register(Arc::new(ProjectsSearchProvider { projects }))?;
     hub.register(Arc::new(RefinerySearchProvider { refinery }))?;
-    hub.register(Arc::new(RagSearchProvider { rag }))?;
     hub.register(Arc::new(OntologySearchProvider { ontology }))?;
     Ok(Arc::new(hub))
 }
@@ -337,61 +333,6 @@ impl GlobalSearchProvider for ProjectsSearchProvider {
                     space_id: task.space_id,
                     title: task.title,
                     snippet,
-                });
-            }
-            Ok(hits)
-        })
-    }
-}
-
-struct RagSearchProvider {
-    rag: Arc<RagService>,
-}
-
-impl GlobalSearchProvider for RagSearchProvider {
-    fn module_id(&self) -> &'static str {
-        "rag"
-    }
-
-    fn search<'a>(
-        &'a self,
-        principal: &'a Principal,
-        space_id: Option<SpaceId>,
-        query: &'a str,
-        limit: i64,
-    ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
-        let rag = Arc::clone(&self.rag);
-        let q = query.to_string();
-        Box::pin(async move {
-            let max_len = usize::try_from(limit.max(0)).unwrap_or(0);
-            if max_len == 0 {
-                return Ok(Vec::new());
-            }
-            let response = rag
-                .search(
-                    principal,
-                    RagSearchRequest {
-                        space_id,
-                        query: q,
-                        query_vector: None,
-                        limit: Some(max_len),
-                        strategy: Some(RagSearchStrategy::Hybrid),
-                    },
-                )
-                .await?;
-            let mut hits = Vec::with_capacity(response.hits.len());
-            for item in response.hits {
-                let id_str = item.chunk_id.to_string();
-                let uri =
-                    FdbUri::new(item.space_id, "rag", "rag_chunk", &id_str, None)?.to_string();
-                hits.push(GlobalSearchHit {
-                    uri,
-                    module_id: "rag".to_string(),
-                    kind: "rag_chunk".to_string(),
-                    id: id_str,
-                    space_id: item.space_id,
-                    title: item.document_title,
-                    snippet: item.snippet,
                 });
             }
             Ok(hits)

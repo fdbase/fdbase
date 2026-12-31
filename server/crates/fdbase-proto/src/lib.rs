@@ -64,10 +64,6 @@ pub use dto::projects::{
     TaskSummary, TransitionTaskRequest, UpdateMilestoneRequest, UpdateProjectRequest,
     UpdateTaskRequest,
 };
-pub use dto::rag::{
-    IndexRagDocumentRequest, RagChunkInput, RagDocumentSummary, RagSearchHit, RagSearchRequest,
-    RagSearchResponse, RagStatusResponse,
-};
 pub use dto::refinery::{
     ChunkBbox, RefineryChunkView, RefineryDocumentDetail, RefineryDocumentSummary,
     RefinerySearchHit, SubmitRefineryTextRequest,
@@ -404,33 +400,6 @@ define_str_enum! {
 }
 
 define_str_enum! {
-    /// Active vector storage and search backend mode for the RAG module.
-    pub enum RagBackendMode {
-        PgVector => "pgvector",
-        PurePgFallback => "pure_pg_fallback",
-    }
-}
-
-define_str_enum! {
-    /// Indexing lifecycle status of a RAG document.
-    pub enum RagIndexStatus {
-        Queued => "queued",
-        Indexing => "indexing",
-        Ready => "ready",
-        Failed => "failed",
-    }
-}
-
-define_str_enum! {
-    /// Retrieval strategy used when executing a RAG search query.
-    pub enum RagSearchStrategy {
-        Hybrid => "hybrid",
-        Lexical => "lexical",
-        Vector => "vector",
-    }
-}
-
-define_str_enum! {
     /// Authentication method used when connecting to a remote GitKB repository.
     pub enum GitKbAuthKind {
         None => "none",
@@ -746,8 +715,6 @@ mod tests {
             CollabCommentId::new(),
             RefineryDocumentId::new(),
             RefineryChunkId::new(),
-            RagDocumentId::new(),
-            RagChunkId::new(),
             GitKbRepoId::new(),
             GitKbSyncRunId::new(),
             WorkflowId::new(),
@@ -883,24 +850,6 @@ mod tests {
         assert_eq!(
             "wire_external".parse::<RefineryParserKind>()?,
             RefineryParserKind::WireExternal
-        );
-        assert_eq!(RagBackendMode::PgVector.as_str(), "pgvector");
-        assert_eq!(
-            "pure_pg_fallback".parse::<RagBackendMode>()?,
-            RagBackendMode::PurePgFallback
-        );
-        assert_eq!(RagIndexStatus::Indexing.as_str(), "indexing");
-        assert_eq!("queued".parse::<RagIndexStatus>()?, RagIndexStatus::Queued);
-        assert_eq!("ready".parse::<RagIndexStatus>()?, RagIndexStatus::Ready);
-        assert_eq!("failed".parse::<RagIndexStatus>()?, RagIndexStatus::Failed);
-        assert_eq!(RagSearchStrategy::Hybrid.as_str(), "hybrid");
-        assert_eq!(
-            "lexical".parse::<RagSearchStrategy>()?,
-            RagSearchStrategy::Lexical
-        );
-        assert_eq!(
-            "vector".parse::<RagSearchStrategy>()?,
-            RagSearchStrategy::Vector
         );
         assert_eq!(GitKbAuthKind::None.as_str(), "none");
         assert_eq!("pat".parse::<GitKbAuthKind>()?, GitKbAuthKind::Pat);

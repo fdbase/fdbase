@@ -22,7 +22,6 @@ use fdbase_mod_kb::{KbModule, KbService};
 use fdbase_mod_meetings::{MeetingsModule, MeetingsService};
 use fdbase_mod_ontology::{OntologyModule, OntologyService};
 use fdbase_mod_projects::{ProjectsModule, ProjectsService};
-use fdbase_mod_rag::{RAG_JOB_TYPE, RAG_QUEUE_NAME, RagModule, RagService};
 use fdbase_mod_refinery::{
     REFINERY_JOB_TYPE, REFINERY_QUEUE_NAME, RefineryModule, RefineryService,
 };
@@ -133,8 +132,7 @@ async fn run_serve() -> Result<(), AppError> {
         blobs.clone(),
         refinery_jobs.clone(),
     ));
-    let rag_jobs = JobQueue::new(db.clone());
-    let rag = Arc::new(RagService::new(db.clone(), rag_jobs.clone()));
+
     let allow_loopback_http = env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
         .ok()
         .is_some_and(|v| {
@@ -184,7 +182,6 @@ async fn run_serve() -> Result<(), AppError> {
     registry.register(Box::new(ProjectsModule::new()))?;
     registry.register(Box::new(CollabModule::new()))?;
     registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(RagModule::new()))?;
     registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
     registry.register(Box::new(OntologyModule::new()))?;
@@ -236,37 +233,6 @@ async fn run_serve() -> Result<(), AppError> {
         }
     });
 
-    let worker_rag = Arc::clone(&rag);
-    let rag_worker = tokio::spawn(async move {
-        let worker_loop = JobWorkerLoop::new(
-            rag_jobs,
-            ClaimConfig::new(
-                format!("fdbased-rag-{}", Uuid::new_v4().simple()),
-                RAG_QUEUE_NAME,
-                Duration::from_secs(60),
-            ),
-            BackoffPolicy::default(),
-        )
-        .with_poll_interval(Duration::from_millis(500));
-        let res = worker_loop
-            .run_until_cancelled(worker_cancel, move |job| {
-                let svc = Arc::clone(&worker_rag);
-                async move {
-                    if job.job_type != RAG_JOB_TYPE {
-                        return Ok(None);
-                    }
-                    svc.process_job_payload(&job.payload_json)
-                        .await
-                        .map(Some)
-                        .map_err(|err| err.to_string())
-                }
-            })
-            .await;
-        if let Err(err) = res {
-            tracing::warn!(error = %err, "rag background worker exited with error");
-        }
-    });
-
     let state = AppState::new(
         config,
         core,
@@ -278,7 +244,6 @@ async fn run_serve() -> Result<(), AppError> {
         projects,
         collab,
         refinery,
-        rag,
         gitkb,
         workflows,
         ontology,
@@ -293,7 +258,6 @@ async fn run_serve() -> Result<(), AppError> {
     let serve_res = fdbase_server::serve_with_state(state).await;
     shutdown.cancel();
     let _ = refinery_worker.await;
-    let _ = rag_worker.await;
     serve_res
 }
 

@@ -906,7 +906,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
     }
 
     let backup_report: BackupReport = serde_json::from_slice(&backup_output.stdout)?;
-    assert_eq!(backup_report.manifest.schema_version, 22);
+    assert_eq!(backup_report.manifest.schema_version, 21);
     assert!(backup_report.manifest.vault_present);
     assert!(
         backup_report.manifest.blob_count >= 1,
@@ -1049,7 +1049,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
         .into());
     }
     let restore_report: RestoreReport = serde_json::from_slice(&restore_output.stdout)?;
-    assert_eq!(restore_report.schema_version, 22);
+    assert_eq!(restore_report.schema_version, 21);
     assert!(restore_report.vault_verified);
     assert!(restore_report.blobs_restored >= 1);
 

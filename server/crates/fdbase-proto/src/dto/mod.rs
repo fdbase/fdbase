@@ -22,7 +22,6 @@ pub mod oidc;
 pub mod ontology;
 pub mod plugins;
 pub mod projects;
-pub mod rag;
 pub mod refinery;
 pub mod settings;
 pub mod setup;
@@ -369,10 +368,6 @@ mod tests {
             Some(plugins::CORE_PLUGIN_REFINERY)
         );
         assert_eq!(
-            plugins::plugin_id_for_module("rag"),
-            Some(plugins::CORE_PLUGIN_RAG)
-        );
-        assert_eq!(
             plugins::plugin_id_for_module("gitkb"),
             Some(plugins::CORE_PLUGIN_GITKB)
         );
@@ -429,10 +424,6 @@ mod tests {
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_REFINERY),
             Some("refinery")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_RAG),
-            Some("rag")
         );
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_GITKB),
@@ -1510,105 +1501,6 @@ mod tests {
         let decoded_hit: refinery::RefinerySearchHit =
             serde_json::from_str(&serde_json::to_string(&hit)?)?;
         assert_eq!(hit, decoded_hit);
-
-        Ok(())
-    }
-
-    #[test]
-    fn rag_dtos_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let rag_doc_id = crate::RagDocumentId::new();
-        let rag_chunk_id = crate::RagChunkId::new();
-
-        let status = rag::RagStatusResponse {
-            mode: crate::RagBackendMode::PurePgFallback,
-            pgvector_available: false,
-            pgvector_installed: false,
-            embedding_dim: 1536,
-            document_count: 3,
-            chunk_count: 18,
-        };
-        let decoded_status: rag::RagStatusResponse =
-            serde_json::from_str(&serde_json::to_string(&status)?)?;
-        assert_eq!(status, decoded_status);
-
-        let doc = rag::RagDocumentSummary {
-            id: rag_doc_id,
-            org_id,
-            space_id,
-            source_uri: "fdb://kb/doc/99".to_string(),
-            title: "RAG Architecture".to_string(),
-            content_sha256: "b".repeat(64),
-            status: crate::RagIndexStatus::Ready,
-            embedding_model: "hash-local-v1".to_string(),
-            embedding_dim: 256,
-            chunk_count: 4,
-            job_id: Some(uuid::Uuid::new_v4()),
-            error_message: None,
-            created_by: Some(user_id),
-            created_at: now,
-            updated_at: now,
-        };
-        let decoded_doc: rag::RagDocumentSummary =
-            serde_json::from_str(&serde_json::to_string(&doc)?)?;
-        assert_eq!(doc, decoded_doc);
-
-        let index_req = rag::IndexRagDocumentRequest {
-            space_id,
-            source_uri: "fdb://kb/doc/99".to_string(),
-            title: "RAG Architecture".to_string(),
-            content: Some("# RAG\nHybrid retrieval".to_string()),
-            chunks: Some(vec![rag::RagChunkInput {
-                chunk_index: 0,
-                heading_path: vec!["RAG".to_string()],
-                page_no: Some(1),
-                content: "Hybrid retrieval".to_string(),
-                embedding: Some(vec![0.25, 0.5, 0.75]),
-            }]),
-            embedding_model: Some("hash-local-v1".to_string()),
-        };
-        let decoded_index_req: rag::IndexRagDocumentRequest =
-            serde_json::from_str(&serde_json::to_string(&index_req)?)?;
-        assert_eq!(index_req, decoded_index_req);
-
-        let search_req = rag::RagSearchRequest {
-            space_id: Some(space_id),
-            query: "hybrid retrieval".to_string(),
-            query_vector: Some(vec![0.25, 0.5, 0.75]),
-            limit: Some(10),
-            strategy: Some(crate::RagSearchStrategy::Hybrid),
-        };
-        let decoded_search_req: rag::RagSearchRequest =
-            serde_json::from_str(&serde_json::to_string(&search_req)?)?;
-        assert_eq!(search_req, decoded_search_req);
-
-        let search_resp = rag::RagSearchResponse {
-            mode: crate::RagBackendMode::PgVector,
-            strategy: crate::RagSearchStrategy::Hybrid,
-            query: "hybrid retrieval".to_string(),
-            hits: vec![rag::RagSearchHit {
-                chunk_id: rag_chunk_id,
-                rag_doc_id,
-                org_id,
-                space_id,
-                source_uri: "fdb://kb/doc/99".to_string(),
-                document_title: "RAG Architecture".to_string(),
-                chunk_index: 0,
-                heading_path: vec!["RAG".to_string()],
-                page_no: 1,
-                snippet: "<b>Hybrid</b> retrieval".to_string(),
-                content: "Hybrid retrieval".to_string(),
-                lexical_score: 0.85,
-                vector_score: 0.91,
-                rrf_score: 0.032,
-            }],
-        };
-        let decoded_search_resp: rag::RagSearchResponse =
-            serde_json::from_str(&serde_json::to_string(&search_resp)?)?;
-        assert_eq!(search_resp, decoded_search_resp);
 
         Ok(())
     }

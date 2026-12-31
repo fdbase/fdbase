@@ -116,14 +116,6 @@ define_id!(
     "Unique identifier for an extracted document chunk with layout provenance."
 );
 define_id!(
-    RagDocumentId,
-    "Unique identifier for an indexed RAG document record."
-);
-define_id!(
-    RagChunkId,
-    "Unique identifier for an indexed RAG text+embedding chunk."
-);
-define_id!(
     GitKbRepoId,
     "Unique identifier for a space-bound GitKB repository configuration."
 );

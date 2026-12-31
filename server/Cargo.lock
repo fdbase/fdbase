@@ -1182,24 +1182,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fdbase-mod-rag"
-version = "1.0.0"
-dependencies = [
- "chrono",
- "fdbase-platform",
- "fdbase-proto",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "tracing",
- "utoipa",
- "uuid",
-]
-
-[[package]]
 name = "fdbase-mod-refinery"
 version = "1.0.0"
 dependencies = [
@@ -1307,7 +1289,6 @@ dependencies = [
  "fdbase-mod-meetings",
  "fdbase-mod-ontology",
  "fdbase-mod-projects",
- "fdbase-mod-rag",
  "fdbase-mod-refinery",
  "fdbase-mod-tables",
  "fdbase-mod-workflows",
@@ -1387,7 +1368,6 @@ dependencies = [
  "fdbase-mod-meetings",
  "fdbase-mod-ontology",
  "fdbase-mod-projects",
- "fdbase-mod-rag",
  "fdbase-mod-refinery",
  "fdbase-mod-tables",
  "fdbase-mod-workflows",

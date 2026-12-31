@@ -1,4 +1,4 @@
--- 0020_ontology.sql
+-- 0019_ontology.sql
 -- Ontology (`core.ontology`) Object Types, Link Types, Kinetic Action Types,
 -- Object/Link instances, and Kinetic Action execution audit runs.
 -- Strictly owns only `ontology_*` tables with zero cross-module foreign keys.
@@ -121,6 +121,6 @@ CREATE INDEX IF NOT EXISTS idx_ontology_action_runs_approval
     ON ontology_action_runs (approval_id);
 
 UPDATE schema_meta
-SET current_schema_version = GREATEST(current_schema_version, 20),
+SET current_schema_version = GREATEST(current_schema_version, 19),
     updated_at = now()
 WHERE id = 1;

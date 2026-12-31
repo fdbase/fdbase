@@ -477,11 +477,6 @@ pub async fn delete_document(
         .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
         .await?;
     services.kb.delete_document(&principal, id).await?;
-    let kb_uri = format!("fdb://{}/kb/doc/{}", existing.space_id, id);
-    let _ = services
-        .rag
-        .delete_by_source_uri(principal.org_id, existing.space_id, &kb_uri)
-        .await;
     services.core.events.publish(SystemEvent::Removed {
         org_id: principal.org_id,
         space_id: Some(existing.space_id),

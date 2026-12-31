@@ -22,7 +22,6 @@ pub mod oidc;
 pub mod ontology;
 pub mod plugins;
 pub mod projects;
-pub mod rag;
 pub mod refinery;
 pub mod settings;
 pub mod setup;

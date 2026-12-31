@@ -1,16 +1,15 @@
 //! Built-in agent tools wired in `fdbase-server` implementing `fdbase_ext::ToolHandler`.
 //!
-//! All 17 tools enforce strict `(principal.org_id, space_id)` isolation while keeping L3 modules
+//! All built-in tools enforce strict `(principal.org_id, space_id)` isolation while keeping L3 modules
 //! (`fdbase-mod-kb`, `fdbase-mod-tables`, `fdbase-mod-chat`, `fdbase-mod-calendar`,
 //! `fdbase-mod-meetings`, `fdbase-mod-projects`, `fdbase-mod-collab`, `fdbase-mod-refinery`,
-//! `fdbase-mod-rag`, `fdbase-mod-gitkb`) completely decoupled from each other.
+//! `fdbase-mod-gitkb`) completely decoupled from each other.
 
 mod calendar_meetings;
 mod collab_refinery;
 mod gitkb;
 mod ontology;
 mod projects;
-mod rag;
 mod workflows;
 
 use std::str::FromStr;
@@ -24,7 +23,6 @@ use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
 use fdbase_mod_ontology::OntologyService;
 use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_rag::RagService;
 use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
@@ -45,13 +43,12 @@ use self::ontology::{OntologyExecuteActionTool, OntologyQueryTool};
 use self::projects::{
     ProjectsBatchTransitionTasksTool, ProjectsCreateTaskTool, ProjectsListTasksTool,
 };
-use self::rag::RagSearchTool;
 use self::workflows::WorkflowTriggerTool;
 
 pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 
-/// Builds the default [`ToolRegistry`] containing all 20 built-in KB, Tables, Calendar,
-/// Meetings, Projects, Collab, Refinery, RAG, GitKB, Workflows, and Ontology tools.
+/// Builds the default [`ToolRegistry`] containing all 19 built-in KB, Tables, Calendar,
+/// Meetings, Projects, Collab, Refinery, GitKB, Workflows, and Ontology tools.
 // reason: wires all L3 module services into the single server tool registry
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_tool_registry(
@@ -62,7 +59,6 @@ pub fn build_default_tool_registry(
     projects: Arc<ProjectsService>,
     collab: Arc<CollabService>,
     refinery: Arc<RefineryService>,
-    rag: Arc<RagService>,
     gitkb: Arc<GitKbService>,
     workflows: Arc<WorkflowService>,
     ontology: Arc<OntologyService>,
@@ -90,7 +86,6 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(ProjectsBatchTransitionTasksTool::new(projects)))?;
     registry.register(Arc::new(CollabListThreadsTool::new(collab)))?;
     registry.register(Arc::new(RefinerySearchChunksTool::new(refinery)))?;
-    registry.register(Arc::new(RagSearchTool::new(rag)))?;
     registry.register(Arc::new(GitKbStatusTool::new(Arc::clone(&gitkb))))?;
     registry.register(Arc::new(GitKbSyncPushTool::new(gitkb, kb)))?;
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;

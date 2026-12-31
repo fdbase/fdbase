@@ -10,9 +10,9 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
     CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_RAG,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse,
-    PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
+    UpdatePluginStateRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, SpaceRole};
 use serde_json::json;
@@ -92,14 +92,6 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         module_id: "refinery",
         name: "文档提炼管道",
         description: "非结构化文档异步清洗切片、标题层级提取与页码/BBox 溯源",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_RAG,
-        module_id: "rag",
-        name: "混合语义检索",
-        description: "向量 Embedding 与 PG17 全文 RRF 混合重排检索（无 pgvector 自动降级）",
         category: "core",
         default_enabled: true,
     },
@@ -640,9 +632,9 @@ mod tests {
             )
             .await?;
 
-        // 1. All 15 core plugins default to enabled.
+        // 1. All 14 core plugins default to enabled.
         let initial = core.plugins.list_plugins(&owner, Some(space.id)).await?;
-        assert_eq!(initial.plugins.len(), 15);
+        assert_eq!(initial.plugins.len(), 14);
         assert!(initial.plugins.iter().all(|p| p.enabled && p.org_enabled));
 
         // 2. Non-admin member cannot toggle org or space plugin states.

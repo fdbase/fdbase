@@ -16,11 +16,10 @@ use fdbase_proto::dto::gitkb::{
     UpsertGitKbRepoRequest,
 };
 use fdbase_proto::dto::kb::{CreateDocumentRequest, UpdateDocumentRequest};
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_GITKB, CORE_PLUGIN_RAG};
-use fdbase_proto::dto::rag::IndexRagDocumentRequest;
+use fdbase_proto::dto::plugins::CORE_PLUGIN_GITKB;
 use fdbase_proto::{
-    AppError, ApprovalRiskLevel, DocumentId, DocumentKind, ErrorBody, GitKbSyncDirection,
-    GitKbSyncRunId, GitKbSyncStatus, Principal, SpaceId, SpaceRole,
+    AppError, ApprovalRiskLevel, DocumentKind, ErrorBody, GitKbSyncDirection, GitKbSyncRunId,
+    GitKbSyncStatus, Principal, SpaceId, SpaceRole,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -394,16 +393,7 @@ pub async fn pull(
         }));
     }
 
-    let rag_plugin_enabled = services
-        .core
-        .plugins
-        .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_RAG)
-        .await
-        .unwrap_or(false);
-    let should_auto_rag = config.auto_rag_sync && rag_plugin_enabled;
-
     let mut applied_changes = Vec::with_capacity(plan.remote_files.len());
-    let mut rag_upsert_docs: Vec<(DocumentId, String, String)> = Vec::new();
     let mut files_added: i32 = 0;
     let mut files_updated: i32 = 0;
 
@@ -422,7 +412,7 @@ pub async fn pull(
                 || doc.content_md != file.content_md
                 || doc.title != file.title;
             if changed {
-                let updated = services
+                let _ = services
                     .kb
                     .update_document(
                         &principal,
@@ -435,9 +425,6 @@ pub async fn pull(
                     )
                     .await?;
                 files_updated += 1;
-                if should_auto_rag {
-                    rag_upsert_docs.push((updated.id, updated.title, updated.content_md));
-                }
             }
             applied_changes.push(GitKbAppliedPullChange {
                 rel_path: file.rel_path.clone(),
@@ -458,9 +445,6 @@ pub async fn pull(
                 )
                 .await?;
             files_added += 1;
-            if should_auto_rag {
-                rag_upsert_docs.push((created.id, created.title, created.content_md));
-            }
             applied_changes.push(GitKbAppliedPullChange {
                 rel_path: file.rel_path.clone(),
                 kb_doc_id: created.id,
@@ -476,35 +460,8 @@ pub async fn pull(
             .kb
             .delete_document(&principal, mapping.kb_doc_id)
             .await;
-        if rag_plugin_enabled {
-            let source_uri = format!("fdb://{space_id}/kb/doc/{}", mapping.kb_doc_id);
-            let _ = services
-                .rag
-                .delete_by_source_uri(principal.org_id, space_id, &source_uri)
-                .await;
-        }
         deleted_rel_paths.push(mapping.rel_path.clone());
         files_deleted += 1;
-    }
-
-    if should_auto_rag {
-        for (kb_doc_id, title, content_md) in rag_upsert_docs {
-            let source_uri = format!("fdb://{space_id}/kb/doc/{kb_doc_id}");
-            let _ = services
-                .rag
-                .submit_index(
-                    &principal,
-                    IndexRagDocumentRequest {
-                        space_id,
-                        source_uri,
-                        title,
-                        content: Some(content_md),
-                        chunks: None,
-                        embedding_model: None,
-                    },
-                )
-                .await;
-        }
     }
 
     let summary_msg =
@@ -542,7 +499,6 @@ pub async fn pull(
                 "files_added": files_added,
                 "files_updated": files_updated,
                 "files_deleted": files_deleted,
-                "auto_rag_sync": should_auto_rag,
             }),
             None,
         )

@@ -729,7 +729,7 @@ mod tests {
         let db = DbPool::connect(&database_url, 4).await?;
         let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         let schema_version = db.run_migrations(&migrations_dir, "0.6.0").await?;
-        assert!(schema_version >= 22);
+        assert!(schema_version >= 21);
 
         let org_id = OrgId::new();
         let user_id = UserId::new();

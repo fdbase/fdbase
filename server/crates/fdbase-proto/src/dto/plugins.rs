@@ -22,8 +22,6 @@ pub const CORE_PLUGIN_PROJECTS: &str = "core.projects";
 pub const CORE_PLUGIN_COLLAB: &str = "core.collab";
 /// Canonical plugin identifier for the built-in Document Refinery module.
 pub const CORE_PLUGIN_REFINERY: &str = "core.refinery";
-/// Canonical plugin identifier for the built-in Hybrid Semantic Retrieval (RAG) module.
-pub const CORE_PLUGIN_RAG: &str = "core.rag";
 /// Canonical plugin identifier for the built-in Git Knowledge Base sync module.
 pub const CORE_PLUGIN_GITKB: &str = "core.gitkb";
 /// Canonical plugin identifier for the built-in Workflows module.
@@ -38,7 +36,7 @@ pub const CORE_PLUGIN_CHANNELS: &str = "core.channels";
 pub const CORE_PLUGIN_DEVSTUDIO: &str = "core.devstudio";
 
 /// Maps a built-in module ID (`"chat"`, `"kb"`, `"tables"`, `"calendar"`, `"meetings"`,
-/// `"projects"`, `"collab"`, `"refinery"`, `"rag"`, `"gitkb"`, `"workflows"`, `"ontology"`,
+/// `"projects"`, `"collab"`, `"refinery"`, `"gitkb"`, `"workflows"`, `"ontology"`,
 /// `"connectors"`, `"channels"`, `"devstudio"`) to its canonical plugin ID.
 #[must_use]
 pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
@@ -51,7 +49,6 @@ pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
         "projects" => Some(CORE_PLUGIN_PROJECTS),
         "collab" => Some(CORE_PLUGIN_COLLAB),
         "refinery" => Some(CORE_PLUGIN_REFINERY),
-        "rag" => Some(CORE_PLUGIN_RAG),
         "gitkb" => Some(CORE_PLUGIN_GITKB),
         "workflows" => Some(CORE_PLUGIN_WORKFLOWS),
         "ontology" => Some(CORE_PLUGIN_ONTOLOGY),
@@ -64,7 +61,7 @@ pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
 
 /// Maps a canonical core plugin ID (`"core.chat"`, `"core.kb"`, `"core.tables"`,
 /// `"core.calendar"`, `"core.meetings"`, `"core.projects"`, `"core.collab"`,
-/// `"core.refinery"`, `"core.rag"`, `"core.gitkb"`, `"core.workflows"`, `"core.ontology"`,
+/// `"core.refinery"`, `"core.gitkb"`, `"core.workflows"`, `"core.ontology"`,
 /// `"core.connectors"`, `"core.channels"`, `"core.devstudio"`) to its module ID.
 #[must_use]
 pub fn module_id_for_plugin(plugin_id: &str) -> Option<&'static str> {
@@ -77,7 +74,6 @@ pub fn module_id_for_plugin(plugin_id: &str) -> Option<&'static str> {
         CORE_PLUGIN_PROJECTS => Some("projects"),
         CORE_PLUGIN_COLLAB => Some("collab"),
         CORE_PLUGIN_REFINERY => Some("refinery"),
-        CORE_PLUGIN_RAG => Some("rag"),
         CORE_PLUGIN_GITKB => Some("gitkb"),
         CORE_PLUGIN_WORKFLOWS => Some("workflows"),
         CORE_PLUGIN_ONTOLOGY => Some("ontology"),

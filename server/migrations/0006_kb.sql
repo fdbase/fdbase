@@ -1,6 +1,6 @@
 -- 0006_kb.sql
 -- Knowledge base folders, markdown/file documents, and native PG17 full-text search.
--- Pure standard PostgreSQL 17, idempotent, zero pgvector or external extension dependency.
+-- Pure standard PostgreSQL 17, idempotent, zero external extension dependency.
 -- Expand-and-Contract: keeps schema_meta.min_compatible_version = '0.1.0' intact.
 
 CREATE TABLE IF NOT EXISTS kb_folders (

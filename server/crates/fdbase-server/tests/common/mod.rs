@@ -20,7 +20,6 @@ use fdbase_mod_kb::{KbModule, KbService};
 use fdbase_mod_meetings::{MeetingsModule, MeetingsService};
 use fdbase_mod_ontology::{OntologyModule, OntologyService};
 use fdbase_mod_projects::{ProjectsModule, ProjectsService};
-use fdbase_mod_rag::{RagModule, RagService};
 use fdbase_mod_refinery::{RefineryModule, RefineryService};
 use fdbase_mod_tables::{TablesModule, TablesService};
 use fdbase_mod_workflows::{WorkflowService, WorkflowsModule};
@@ -72,7 +71,6 @@ pub fn default_module_registry() -> Result<ModuleRegistry, Box<dyn std::error::E
     registry.register(Box::new(ProjectsModule::new()))?;
     registry.register(Box::new(CollabModule::new()))?;
     registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(RagModule::new()))?;
     registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
     registry.register(Box::new(OntologyModule::new()))?;
@@ -164,7 +162,6 @@ async fn build_pg_app_inner(
         blobs.clone(),
         JobQueue::new(db.clone()),
     ));
-    let rag = Arc::new(RagService::new(db.clone(), JobQueue::new(db.clone())));
     let allow_loopback_http = gitkb_loopback_override.unwrap_or_else(|| {
         std::env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
             .ok()
@@ -191,7 +188,7 @@ async fn build_pg_app_inner(
     let modules = Arc::new(registry);
 
     let state = AppState::new(
-        config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, rag, gitkb,
+        config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
         workflows, ontology, connectors, channels, devstudio, updater, modules, blobs, shutdown,
     )
     .with_web_dist_dir(PathBuf::from("./nonexistent-dist"));

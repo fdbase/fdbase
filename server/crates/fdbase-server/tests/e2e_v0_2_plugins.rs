@@ -21,9 +21,9 @@ use fdbase_proto::dto::kb::{
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
     CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_RAG,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse,
-    PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
+    UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary, UpsertSpaceMemberRequest};
 use fdbase_proto::dto::tables::{
@@ -97,7 +97,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t06-bare").await?;
 
-    // Disable all 15 core plugins at the organization level.
+    // Disable all 14 core plugins at the organization level.
     for plugin_id in [
         CORE_PLUGIN_CHAT,
         CORE_PLUGIN_KB,
@@ -107,7 +107,6 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         CORE_PLUGIN_PROJECTS,
         CORE_PLUGIN_COLLAB,
         CORE_PLUGIN_REFINERY,
-        CORE_PLUGIN_RAG,
         CORE_PLUGIN_GITKB,
         CORE_PLUGIN_WORKFLOWS,
         CORE_PLUGIN_ONTOLOGY,
@@ -206,7 +205,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 15);
+    assert_eq!(plugins.plugins.len(), 14);
     assert!(plugins.plugins.iter().all(|p| !p.enabled));
 
     let audit_val: Value = send_json::<(), _>(

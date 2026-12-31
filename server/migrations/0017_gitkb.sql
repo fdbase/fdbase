@@ -1,4 +1,4 @@
--- 0018_gitkb.sql
+-- 0017_gitkb.sql
 -- Git Knowledge Base (`core.gitkb`) repository bindings, sync run audit logs,
 -- and deterministic file-to-document mappings.
 -- Strictly owns only `gitkb_*` tables with zero cross-module foreign keys.
@@ -80,6 +80,6 @@ CREATE INDEX IF NOT EXISTS idx_gitkb_file_mappings_repo_doc
     ON gitkb_file_mappings (repo_id, kb_doc_id);
 
 UPDATE schema_meta
-SET current_schema_version = GREATEST(current_schema_version, 18),
+SET current_schema_version = GREATEST(current_schema_version, 17),
     updated_at = now()
 WHERE id = 1;

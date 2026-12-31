@@ -25,7 +25,6 @@ use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
 use fdbase_mod_ontology::OntologyService;
 use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_rag::RagService;
 use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
@@ -330,7 +329,6 @@ pub struct RuntimeServices {
     pub projects: Arc<ProjectsService>,
     pub collab: Arc<CollabService>,
     pub refinery: Arc<RefineryService>,
-    pub rag: Arc<RagService>,
     pub gitkb: Arc<GitKbService>,
     pub workflows: Arc<WorkflowService>,
     pub ontology: Arc<OntologyService>,
@@ -361,7 +359,6 @@ impl std::fmt::Debug for RuntimeServices {
             .field("projects", &self.projects)
             .field("collab", &self.collab)
             .field("refinery", &self.refinery)
-            .field("rag", &self.rag)
             .field("gitkb", &self.gitkb)
             .field("workflows", &self.workflows)
             .field("ontology", &self.ontology)
@@ -412,7 +409,7 @@ impl AppState {
         }
     }
 
-    /// Creates a full production `AppState` wired to PG17 core, chat, kb, tables, calendar, meetings, projects, collab, refinery, rag, updater, modules, and blob storage.
+    /// Creates a full production `AppState` wired to PG17 core, chat, kb, tables, calendar, meetings, projects, collab, refinery, updater, modules, and blob storage.
     #[must_use]
     // reason: wires all L3 module services into AppState at server bootstrap
     #[allow(clippy::too_many_arguments)]
@@ -427,7 +424,6 @@ impl AppState {
         projects: Arc<ProjectsService>,
         collab: Arc<CollabService>,
         refinery: Arc<RefineryService>,
-        rag: Arc<RagService>,
         gitkb: Arc<GitKbService>,
         workflows: Arc<WorkflowService>,
         ontology: Arc<OntologyService>,
@@ -447,7 +443,6 @@ impl AppState {
             Arc::clone(&projects),
             Arc::clone(&collab),
             Arc::clone(&refinery),
-            Arc::clone(&rag),
             Arc::clone(&gitkb),
             Arc::clone(&workflows),
             Arc::clone(&ontology),
@@ -466,7 +461,6 @@ impl AppState {
             Arc::clone(&meetings),
             Arc::clone(&projects),
             Arc::clone(&refinery),
-            Arc::clone(&rag),
             Arc::clone(&ontology),
         ) {
             Ok(hub) => hub,
@@ -490,7 +484,6 @@ impl AppState {
             projects,
             collab,
             refinery,
-            rag,
             gitkb,
             workflows,
             ontology,
