@@ -77,7 +77,11 @@ use base64::Engine as _;
 use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSignalKind, ShimSpawnConfig};
 use crate::error::{EdgeError, EdgeResult};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
-use crate::harness::acp_registry::discover_acp_registry_agents;
+use crate::harness::acp_registry::{
+    UpsertCustomHarnessRequest, acp_registry_path_for,
+    discover_unified_harness_agents_for_data_dir, probe_custom_harness_agent,
+    remove_custom_acp_agent_in_path, upsert_custom_acp_agent_in_path,
+};
 use crate::harness::start_harness_session;
 use crate::harness::types::{
     LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessRunRequest,
@@ -927,6 +931,14 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
         )
         .route("/diagnostics/telemetry/flush", post(handle_flush_telemetry))
         .route("/harness/registry", get(handle_harness_registry))
+        .route(
+            "/harness/registry/agents",
+            post(handle_upsert_harness_agent),
+        )
+        .route(
+            "/harness/registry/agents/{id}",
+            delete(handle_delete_harness_agent),
+        )
         .route("/trust/folders", get(handle_list_trusted_folders))
         .route("/trust/folders/grant", post(handle_grant_trusted_folder))
         .route("/trust/folders/revoke", post(handle_revoke_trusted_folder))
@@ -2874,7 +2886,7 @@ async fn handle_start_local_run(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let (cli_enabled, roots) = if let Some(ref sid) = explicit_sid {
+    let (mut cli_enabled, mut roots) = if let Some(ref sid) = explicit_sid {
         if let Some(url) = resolve_server_url_for_policy(&state, sid).await
             && !is_secure_server_origin(&url)
         {
@@ -2911,6 +2923,21 @@ async fn handle_start_local_run(
             state.task_executor.get_allowed_roots().await,
         )
     };
+
+    // For the embedded local workspace (`server_id == "local"`), an explicitly granted
+    // FolderTrust entry (Standard or higher) authorizes running local harnesses in that folder.
+    if explicit_sid.as_deref() == Some("local")
+        && let Some(raw_cwd) = req.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(trusted) = state
+            .folder_trust
+            .check_access(std::path::Path::new(raw_cwd), FolderTrustLevel::Standard)
+    {
+        cli_enabled = true;
+        let trusted_root = PathBuf::from(&trusted.canonical_path);
+        if !roots.iter().any(|r| r == &trusted_root) {
+            roots.push(trusted_root);
+        }
+    }
 
     if !cli_enabled {
         return (
@@ -4784,19 +4811,90 @@ fn phase1_edge_error_response(err: EdgeError) -> Response {
         .into_response()
 }
 
-async fn handle_harness_registry() -> Response {
-    match tokio::task::spawn_blocking(discover_acp_registry_agents).await {
-        Ok(acp_agents) => Json(serde_json::json!({
-            "l1Engines": ["claude", "codex", "pi"],
-            "acpAgents": acp_agents,
-        }))
-        .into_response(),
+async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Response {
+    let data_dir = state.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        discover_unified_harness_agents_for_data_dir(data_dir.as_deref())
+    })
+    .await
+    {
+        Ok((agents, acp_agents)) => {
+            let installed_count = agents.iter().filter(|a| a.available).count();
+            let total_count = agents.len();
+            Json(serde_json::json!({
+                "updatedAt": Utc::now().to_rfc3339(),
+                "source": "edge-registry",
+                "l1Engines": ["claude", "codex", "pi"],
+                "acpAgents": acp_agents,
+                "agents": agents,
+                "installedCount": installed_count,
+                "totalCount": total_count,
+            }))
+            .into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("failed to discover ACP registry: {err}") })),
+            Json(serde_json::json!({ "error": format!("failed to discover harness registry: {err}") })),
         )
             .into_response(),
     }
+}
+
+async fn handle_upsert_harness_agent(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<UpsertCustomHarnessRequest>,
+) -> Response {
+    let reg_path = acp_registry_path_for(state.data_dir.as_deref());
+    match tokio::task::spawn_blocking(move || {
+        let entry = upsert_custom_acp_agent_in_path(&reg_path, req)?;
+        Ok::<_, EdgeError>(probe_custom_harness_agent(entry))
+    })
+    .await
+    {
+        Ok(Ok(agent)) => (StatusCode::CREATED, Json(agent)).into_response(),
+        Ok(Err(err)) => harness_registry_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed saving custom agent: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_delete_harness_agent(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let reg_path = acp_registry_path_for(state.data_dir.as_deref());
+    match tokio::task::spawn_blocking(move || remove_custom_acp_agent_in_path(&reg_path, &id)).await
+    {
+        Ok(Ok(deleted)) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Ok(Err(err)) => harness_registry_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed removing custom agent: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+fn harness_registry_error_response(err: EdgeError) -> Response {
+    let status = match &err {
+        EdgeError::Harness { code, .. }
+            if matches!(
+                *code,
+                "INVALID_REGISTRY" | "INJECTION_BLOCKED" | "BUILTIN_IMMUTABLE"
+            ) =>
+        {
+            StatusCode::BAD_REQUEST
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
 }
 
 async fn handle_list_trusted_folders(State(state): State<Arc<IpcAppState>>) -> Response {

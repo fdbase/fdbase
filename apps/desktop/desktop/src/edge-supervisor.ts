@@ -366,9 +366,13 @@ export class EdgeSupervisor { private readonly o: EdgeSupervisorOptions; private
   flushTelemetry = (counts?: Record<string, number>, force?: boolean) => this.p<T.EdgeFlushTelemetryRes>(
     this.dg("telemetry/flush"), counts || force ? { counts: counts ?? {}, force: Boolean(force) } : {});
   getHarnessRegistry = () => this.g<T.HarnessRegistrySnapshotIPC>("/harness/registry");
+  upsertHarnessAgent = (i: T.UpsertHarnessAgentInputIPC) =>
+    this.p<T.AcpRegistryAgentIPC>("/harness/registry/agents", i);
+  removeHarnessAgent = (id: string) => this.d<T.EdgeDelRes>(`/harness/registry/agents/${enc(id)}`);
   listTrustedFolders = () => this.g<{ folders: T.TrustedFolderEntryIPC[] }>("/trust/folders");
-  grantFolderTrust = (i: T.GrantFolderTrustInputIPC) => this.p<T.TrustedFolderEntryIPC>("/trust/folders", i);
-  revokeFolderTrust = (p: string) => this.d<T.EdgeDelRes>(`/trust/folders?path=${enc(p)}`);
+  grantFolderTrust = (i: T.GrantFolderTrustInputIPC) => this.p<T.TrustedFolderEntryIPC>("/trust/folders/grant", i);
+  revokeFolderTrust = (p: string) =>
+    this.p<{ revoked?: boolean; deleted?: boolean }>("/trust/folders/revoke", { path: p });
   checkFolderTrust = (p: string, requiredLevel?: T.FolderTrustLevelIPC) =>
     this.p<T.FolderTrustCheckResultIPC>("/trust/folders/check", defObj({ path: p, requiredLevel }));
   createWorktree = (i: T.WorktreeCreateInputIPC) => this.p<T.WorktreeThreadInfoIPC>("/worktrees", i);

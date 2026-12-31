@@ -191,7 +191,11 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     if (this.activeViewMode === "embedded") return this.liveWc(this.workbenchView);
     const a = this.getActiveServer(); return a ? this.liveWc(this.srvViews.get(a.id)) : undefined; }
   private targetServerWc(id: unknown): WebContentsLike | undefined {
-    const s = optStr(id); return s ? this.liveWc(this.srvViews.get(s)) : this.actWc(); }
+    const s = optStr(id); if (!s) return this.actWc();
+    if (this.workbenchView && this.workbenchServerId === s && this.liveWc(this.workbenchView)) {
+      return this.liveWc(this.workbenchView); }
+    return this.liveWc(this.srvViews.get(s))
+      ?? (this.activeViewMode === "embedded" ? this.liveWc(this.workbenchView) : undefined); }
   private sendTo(v: WebContentsView | null | undefined, ch: string, p: unknown) { this.liveWc(v)?.send(ch, p); }
   private partitionFetch(id: string): (input: string, init?: RequestInit) => Promise<Response> {
     const p = this.el.session?.fromPartition(serverPartitionForId(id)); return p?.fetch?.bind(p) ?? this.fetchFn; }
@@ -326,8 +330,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         if (ev.kind === "compute_node_state") { const sid = sOpt(p["serverId"]);
           this.applyComputeSnapshot(p as Partial<T.ComputeNodeSnapshot>, sid); this.refUi();
           const snap = sid ? (this.srvSnaps.get(sid) ?? this.compSnap) : this.compSnap;
-          for (const v of (sid ? [this.srvViews.get(sid)] : [...this.srvViews.values()])) {
-            this.sendTo(v, R.EVENT_COMPUTE_STATE, snap); }
+          const targets = sid ? [this.srvViews.get(sid), ...(sid === this.workbenchServerId
+            ? [this.workbenchView] : [])] : [this.workbenchView, ...this.srvViews.values()];
+          for (const v of targets) this.sendTo(v, R.EVENT_COMPUTE_STATE, snap);
         } else if (ev.kind === "audio_recording_state" || ev.kind === "recording_state") {
           if (p["active"]) { this.recActive = true; this.recSrvId = sOpt(p["serverId"]) ?? this.recSrvId;
             this.recStartMs = typeof p["startedAtMs"] === "number"
@@ -336,6 +341,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
           this.targetServerWc(p["serverId"] ?? this.recSrvId)?.send(R.EVENT_AUDIO_SEGMENT_READY, p);
         } else if (ev.kind === "local_run_sync_status") {
           this.targetServerWc(p["serverId"])?.send(R.EVENT_LOCAL_RUN_SYNC_STATUS, p);
+        } else if (ev.kind === "local_run_fallback") {
+          this.targetServerWc(p["serverId"])?.send(R.EVENT_LOCAL_RUN_EVENT, { ...p, kind: "local_run_fallback" });
         } else if (ev.kind === "quick_ask_frame") {
           this.qcWin?.webContents.send(QUICK_CAPTURE_IPC_CHANNELS.EVENT_ASK_FRAME, p);
         } else if (ev.kind === "desktop_drop_ingest_progress") {
@@ -913,6 +920,13 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     if (!srv || !isAllowedNavigation(senderUrl(ev), srv.url)) throw new Error("IPC caller origin mismatch");
     return srv; } private assertTrustedSender(ev: T.IpcMainInvokeEventLike): "shell" | T.ServerSummary {
     this.assertMainFrame(ev); return isShellAppOrigin(senderUrl(ev)) ? "shell" : this.resolveRemoteServer(ev); }
+  private resolveLocalRunCaller(ev: T.IpcMainInvokeEventLike):
+    | { readonly kind: "workbench"; readonly serverId: string }
+    | { readonly kind: "remote"; readonly server: T.ServerSummary } {
+    this.assertMainFrame(ev);
+    if (isWorkbenchAppOrigin(senderUrl(ev))) {
+      return { kind: "workbench", serverId: this.workbenchServerId ?? this.st.activeServerId ?? "local" }; }
+    return { kind: "remote", server: this.resolveRemoteServer(ev) }; }
   private assertHarnessSender(ev: T.IpcMainInvokeEventLike): "shell" | "workbench" | T.ServerSummary {
     if (ev.sender?.mainFrame !== undefined && (!ev.senderFrame || ev.senderFrame !== ev.sender.mainFrame)) {
       throw deny("main_frame_required"); } const u = senderUrl(ev);
@@ -1087,10 +1101,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       [R.SELECT_ALLOWED_ROOT, (s) => this.selectAllowedRootViaDialog(s.id)],
       [R.DISCOVER_LOCAL_INTELLIGENCE, (s) => (this.assertSecure(s), this.discoverLocalIntelligence())],
       [R.GET_NODE_BINDING_STATUS, (s) => this.withEdgeOr((e) => e.getNodeBinding(s.id), unboundStatus(s.id))],
-      [R.START_LOCAL_RUN, (s, raw) => this.handleStartLocalRun(s, raw)],
       [R.CLEAR_FILE_CACHE, (s) => this.clearFileCache(s.id)],
-      [R.CANCEL_LOCAL_RUN, (s, id, r) => okEdge((e) => e.cancelLocalRun(reqCleanStr(id, 128, "runId"),
-        typeof r === "string" ? r.slice(0, 512) : undefined, s.id))],
       [R.GET_COMPANION_STATUS, async (s) => (await this.getCompanionConfig(s.id)).status],
       [R.CACHE_AND_OPEN_FILE, (s, raw) => this.cacheAndOpenFile(s, raw as T.CacheOpenFileInput)],
       [R.GET_FILE_CACHE_STATS, (s) => this.getFileCacheStats(s.id)],
@@ -1144,12 +1155,19 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         "请求在本机绑定计算节点凭证。", "requested binding local compute node credentials on this device.");
       return this.withEdgeOr((e) => e.bindNode(defObj({ serverId: srv.id, serverUrl: srv.url, slug, nodeToken,
         pinnedCertSpkiSha256: srv.pinnedCertSpkiSha256 }) as T.EdgeBindNodeReq), unboundStatus(srv.id)); });
-    rm(R.STEER_LOCAL_RUN, (srv, id, p) => { const runId = reqCleanStr(id, 128, "runId");
+    const lr = (ch: string, fn: (c: ReturnType<FDBaseDesktopApp["resolveLocalRunCaller"]>, ...a: unknown[]) =>
+      unknown) => h(ch, (e, ...a) => fn(this.resolveLocalRunCaller(e), ...a));
+    const lrSid = (c: ReturnType<FDBaseDesktopApp["resolveLocalRunCaller"]>) =>
+      c.kind === "workbench" ? c.serverId : c.server.id;
+    lr(R.START_LOCAL_RUN, (c, raw) => this.handleStartLocalRun(c, raw));
+    lr(R.CANCEL_LOCAL_RUN, (c, id, r) => okEdge((e) => e.cancelLocalRun(reqCleanStr(id, 128, "runId"),
+      typeof r === "string" ? r.slice(0, 512) : undefined, lrSid(c))));
+    lr(R.STEER_LOCAL_RUN, (c, id, p) => { const runId = reqCleanStr(id, 128, "runId");
       if (typeof p !== "string" || !p.trim() || p.length > 65_536) throw bad("prompt");
-      return okEdge((e) => e.steerLocalRun(runId, p, "steer", srv.id)); });
-    rm(R.RESPOND_LOCAL_PERMISSION, (srv, raw) => { if (!isPlainObj(raw)) throw bad("permission");
+      return okEdge((e) => e.steerLocalRun(runId, p, "steer", lrSid(c))); });
+    lr(R.RESPOND_LOCAL_PERMISSION, (c, raw) => { if (!isPlainObj(raw)) throw bad("permission");
       reqCleanStr(raw["runId"], 128, "runId"); reqCleanStr(raw["requestId"], 128, "requestId");
-      return okEdge((e) => e.respondLocalPermission(raw as unknown as T.LocalPermissionResponseInput, srv.id)); });
+      return okEdge((e) => e.respondLocalPermission(raw as unknown as T.LocalPermissionResponseInput, lrSid(c))); });
     rm(R.SYNC_COMPANION, async (srv, raw) => { await this.reqConfirm(srv, "同步伴侣工具配置", "Sync Companion Config",
         "请求写入本机伴侣 MCP 配置文件。", "requested writing local companion MCP configuration files.");
       const inp = isPlainObj(raw) ? (raw as T.CompanionSyncInput) : {};
@@ -1228,6 +1246,25 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const safeDim = (v: unknown, min: number, max: number, label: string): number => {
       if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) throw bad(label); return v; };
     hr(C.HARNESS_GET_REGISTRY, () => this.requireEdge().getHarnessRegistry());
+    hr(C.HARNESS_UPSERT_AGENT, (raw) => { if (!isPlainObj(raw)) throw bad("harness_agent");
+      const id = safeP2Id(raw["id"], "id");
+      const cmdRaw = raw["command"] !== undefined ? raw["command"] : raw["binary"];
+      const command = reqCleanStr(cmdRaw, 128, "command");
+      const rawArgs = raw["args"];
+      const badArg = (a: unknown) => typeof a !== "string" || a.length > 256 || a.includes("\0");
+      if (rawArgs !== undefined && (!Array.isArray(rawArgs) || rawArgs.length > 32 || rawArgs.some(badArg)))
+        throw bad("args");
+      const inp = defObj({ id, command, binary: command,
+        name: raw["name"] !== undefined ? reqCleanStr(raw["name"], 128, "name") : undefined,
+        args: rawArgs as string[] | undefined,
+        homepage: raw["homepage"] !== undefined ? reqCleanStr(raw["homepage"], 512, "homepage") : undefined,
+      }) as T.UpsertHarnessAgentInputIPC;
+      return this.requireEdge().upsertHarnessAgent(inp); });
+    hr(C.HARNESS_REMOVE_AGENT, async (id) =>
+      (await this.requireEdge().removeHarnessAgent(safeP2Id(id, "id"))).deleted);
+    hr(C.TRUST_PICK_DIRECTORY, async () => {
+      const pk = await this.el.dialog?.showOpenDialog({ properties: ["openDirectory"] });
+      return !pk || pk.canceled || !pk.filePaths[0] ? null : pk.filePaths[0]; });
     hr(C.TRUST_LIST_FOLDERS, async () => (await this.requireEdge().listTrustedFolders()).folders);
     hr(C.TRUST_GRANT_FOLDER, (raw) => { if (!isPlainObj(raw)) throw bad("trust_input");
       const inp = defObj({ path: safePath(raw["path"], "path"),
@@ -1235,7 +1272,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         label: raw["label"] !== undefined ? reqCleanStr(raw["label"], 128, "label") : undefined,
         note: raw["note"] !== undefined ? reqCleanStr(raw["note"], 512, "note") : undefined,
       }) as T.GrantFolderTrustInputIPC; return this.requireEdge().grantFolderTrust(inp); });
-    hr(C.TRUST_REVOKE_FOLDER, async (p) => (await this.requireEdge().revokeFolderTrust(safePath(p, "path"))).deleted);
+    hr(C.TRUST_REVOKE_FOLDER, async (p) => {
+      const res = await this.requireEdge().revokeFolderTrust(safePath(p, "path"));
+      return Boolean(res.revoked ?? res.deleted); });
     hr(C.TRUST_CHECK_FOLDER, (p, lvl) => this.requireEdge().checkFolderTrust(safePath(p, "path"),
       lvl !== undefined ? safeTrust(lvl, "requiredLevel") : undefined));
     hr(C.WORKTREE_CREATE, (raw) => { if (!isPlainObj(raw)) throw bad("worktree_input");
@@ -1420,9 +1459,15 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     if (off && exportPath) return writeOfflineFeedbackBundle(defObj({ ...base, appVersion: this.appVer(),
       crashDir: this.crashDir() }) as T.EdgeOfflineFeedbackInput);
     throw ipcErr(off ? "OFFLINE_MODE" : "EDGE_UNAVAILABLE"); }
-  private async handleStartLocalRun(srv: T.ServerSummary, raw: unknown): Promise<T.LocalRunStartResult> {
-    this.assertSecure(srv); const pol = this.getPolicy(srv.id), edge = this.requireEdge();
-    if (!pol.capabilities.localCliAgents) throw deny("local_cli_agents_disabled");
+  private async handleStartLocalRun(
+    caller: ReturnType<FDBaseDesktopApp["resolveLocalRunCaller"]>, raw: unknown,
+  ): Promise<T.LocalRunStartResult> {
+    const isWb = caller.kind === "workbench";
+    const serverId = isWb ? caller.serverId : caller.server.id;
+    const srv = isWb ? this.findServer(serverId) : caller.server;
+    if (srv) this.assertSecure(srv);
+    const pol = this.getPolicy(serverId), edge = this.requireEdge();
+    if (!isWb && !pol.capabilities.localCliAgents) throw deny("local_cli_agents_disabled");
     if (!isPlainObj(raw)) throw bad("run_input");
     const i = raw as unknown as T.LocalRunStartInput & { workDir?: string };
     const runId = reqCleanStr(i.runId, 128, "runId"), engine = optStr(i.engine) ?? "";
@@ -1433,10 +1478,17 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const badArg = (a: unknown) => typeof a !== "string" || a.length > 8192 || a.includes("\0");
     if (i.args !== undefined && (!Array.isArray(i.args) || i.args.length > 64 || i.args.some(badArg)))
       throw bad("too_many_args"); const workDir = optStr(i.cwd) ?? optStr(i.workDir) ?? "";
-    if (!workDir || !pol.allowedRoots.some((r) => isPathWithinRoot(workDir, r))) throw bad("cwd_outside_allowed_roots");
-    if (srv.trustLevel !== "trusted") await this.reqConfirm(srv, "启动本机 CLI 代理", "Start Local CLI Agent",
-      `请求在 ${workDir} 运行本机代理「${engine}」。`, `requested running local agent "${engine}" in ${workDir}.`);
-    return edge.startLocalRun({ ...i, serverId: srv.id, runId, engine, cwd: workDir }); }
+    if (!workDir) throw bad("cwd_outside_allowed_roots");
+    let rootOk = pol.allowedRoots.some((r) => isPathWithinRoot(workDir, r));
+    if (!rootOk && isWb && typeof edge.checkFolderTrust === "function") {
+      const chk = await edge.checkFolderTrust(workDir, "standard").catch(() => null) as
+        { allowed?: boolean; trusted?: boolean } | null;
+      rootOk = Boolean(chk?.allowed || chk?.trusted); }
+    if (!rootOk) throw bad("cwd_outside_allowed_roots");
+    if (!isWb && srv && srv.trustLevel !== "trusted") await this.reqConfirm(srv, "启动本机 CLI 代理",
+      "Start Local CLI Agent", `请求在 ${workDir} 运行本机代理「${engine}」。`,
+      `requested running local agent "${engine}" in ${workDir}.`);
+    return edge.startLocalRun({ ...i, serverId, runId, engine, cwd: workDir }); }
   private getActiveServer = () => (this.st.activeServerId ? this.findServer(this.st.activeServerId) ?? null : null);
   private discoverLocalIntelligence = (force = false): Promise<T.LocalIntelligenceDiscoveryResult> =>
     this.edge?.isRunning ? this.edge.discoverLocalIntelligence(force ? { forceRefresh: true } : undefined)
