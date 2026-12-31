@@ -65,13 +65,19 @@ use crate::discovery::{
     cached_local_intelligence_snapshot, discover_lan_fdbase_services,
     discover_local_intelligence_with_options, home_dir_fallback, resolve_binary_in_path,
 };
+use base64::Engine as _;
+
+use crate::agent_shim::{ShimRegistry, ShimSignalKind};
 use crate::error::{EdgeError, EdgeResult};
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
+use crate::harness::acp_registry::discover_acp_registry_agents;
 use crate::harness::start_harness_session;
 use crate::harness::types::{
     LocalHarnessBillingMode, LocalHarnessRunRequest, LocalHarnessSession, PermissionDecision,
     sanitize_extra_args,
 };
 use crate::lifecycle::{ShutdownController, ShutdownReason};
+use crate::pty::{PtyManager, PtySpawnConfig};
 use crate::quick_ask::{
     QuickAskClarifyRequest, QuickAskClearRequest, QuickAskContextRequest, QuickAskEmitFn,
     QuickAskManager, QuickAskSnapshotQuery, QuickAskStreamRequest, QuickAskStreamResponse,
@@ -84,6 +90,7 @@ use crate::watch_folder::{
     AddWatchFolderInput, BoxFuture, SpaceVfsUploader, StreamingUploadMeta, UploadPayload,
     WatchFolderManager, WatchUploader, tencent_meeting_watch_preset,
 };
+use crate::worktree::WorktreeManager;
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 pub const MIN_IPC_TOKEN_LEN: usize = 32; // >= 256-bit (32 raw bytes / 64 hex chars / 43 b64url)
@@ -647,6 +654,9 @@ pub struct IpcAppState {
     pub servers: Arc<RwLock<Vec<ServerProfile>>>,
     pub active_runs: Mutex<HashMap<String, ActiveLocalRun>>,
     pub quick_ask: Arc<QuickAskManager>,
+    pub folder_trust: Arc<FolderTrustStore>,
+    pub pty_manager: Arc<PtyManager>,
+    pub shim_registry: Arc<ShimRegistry>,
     pub events_tx: broadcast::Sender<EdgeEvent>,
     pub event_replay: Arc<EdgeEventReplayRing>,
 }
@@ -897,6 +907,26 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
             post(handle_submit_feedback).layer(DefaultBodyLimit::max(MAX_IPC_FEEDBACK_BODY_BYTES)),
         )
         .route("/diagnostics/telemetry/flush", post(handle_flush_telemetry))
+        .route("/harness/registry", get(handle_harness_registry))
+        .route("/trust/folders", get(handle_list_trusted_folders))
+        .route("/trust/folders/grant", post(handle_grant_trusted_folder))
+        .route("/trust/folders/revoke", post(handle_revoke_trusted_folder))
+        .route("/trust/folders/check", post(handle_check_trusted_folder))
+        .route("/worktrees/create", post(handle_worktree_create))
+        .route("/worktrees", get(handle_worktree_list))
+        .route("/worktrees/diff", post(handle_worktree_diff))
+        .route("/worktrees/cleanup", post(handle_worktree_cleanup))
+        .route("/pty/spawn", post(handle_pty_spawn))
+        .route("/pty/sessions", get(handle_pty_list_sessions))
+        .route("/pty/{session_id}/input", post(handle_pty_input))
+        .route("/pty/{session_id}/resize", post(handle_pty_resize))
+        .route("/pty/{session_id}", delete(handle_pty_close))
+        .route("/shim/sessions", get(handle_shim_list_sessions))
+        .route(
+            "/shim/{session_id}/hitl/resolve",
+            post(handle_shim_resolve_hitl),
+        )
+        .route("/shim/{session_id}/signal", post(handle_shim_signal))
         .route("/events", get(handle_events_sse))
         .with_state(state.clone());
 
@@ -4304,6 +4334,434 @@ where
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustFolderGrantRequest {
+    path: String,
+    trust_level: FolderTrustLevel,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    granted_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustFolderRevokeRequest {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustFolderCheckRequest {
+    path: String,
+    #[serde(default)]
+    required_level: Option<FolderTrustLevel>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeCreateRequest {
+    repo_root: String,
+    thread_id: String,
+    #[serde(default)]
+    base_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorktreeListQuery {
+    #[serde(alias = "repoRoot")]
+    repo_root: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeDiffRequest {
+    repo_root: String,
+    thread_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeCleanupRequest {
+    repo_root: String,
+    thread_id: String,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    delete_branch: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PtySpawnRequest {
+    cwd: String,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    #[serde(default)]
+    worktree_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PtyInputRequest {
+    #[serde(default)]
+    data_b64: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PtyResizeRequest {
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShimResolveHitlRequest {
+    request_id: String,
+    decision: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShimSignalRequest {
+    signal: ShimSignalKind,
+}
+
+fn phase1_edge_error_response(err: EdgeError) -> Response {
+    let status = match &err {
+        EdgeError::InvalidConfig(_) => StatusCode::BAD_REQUEST,
+        EdgeError::Auth(_) => StatusCode::UNAUTHORIZED,
+        EdgeError::Sandbox { code, .. } => {
+            if matches!(
+                *code,
+                "INVALID_PATH"
+                    | "INVALID_THREAD_ID"
+                    | "INVALID_BASE_REF"
+                    | "INVALID_ENV"
+                    | "INVALID_PTY_SIZE"
+            ) {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        }
+        EdgeError::Harness { code, .. } => match *code {
+            "FOLDER_UNTRUSTED" | "FOLDER_TRUST_DENIED" => StatusCode::FORBIDDEN,
+            "PTY_NOT_FOUND" | "SESSION_NOT_FOUND" | "WORKTREE_NOT_FOUND" => StatusCode::NOT_FOUND,
+            "INVALID_TRUST_PATH"
+            | "PTY_INVALID_CWD"
+            | "PTY_INPUT_TOO_LARGE"
+            | "INVALID_PTY_SIZE"
+            | "INVALID_INPUT"
+            | "UNSUPPORTED_ENGINE" => StatusCode::BAD_REQUEST,
+            "PTY_DUPLICATE_SESSION" | "PTY_CLOSED" => StatusCode::CONFLICT,
+            "PTY_LIMIT_REACHED" => StatusCode::TOO_MANY_REQUESTS,
+            "PTY_UNSUPPORTED" => StatusCode::NOT_IMPLEMENTED,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        EdgeError::TaskExecutor { code, .. } => match *code {
+            "WORKTREE_NOT_FOUND" | "NOT_FOUND" => StatusCode::NOT_FOUND,
+            "INVALID_THREAD_ID" | "INVALID_BASE_REF" | "INVALID_REPO" => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+async fn handle_harness_registry() -> Response {
+    match tokio::task::spawn_blocking(discover_acp_registry_agents).await {
+        Ok(acp_agents) => Json(serde_json::json!({
+            "l1Engines": ["claude", "codex", "pi"],
+            "acpAgents": acp_agents,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed to discover ACP registry: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_list_trusted_folders(State(state): State<Arc<IpcAppState>>) -> Response {
+    let folders = state.folder_trust.list();
+    Json(serde_json::json!({ "folders": folders })).into_response()
+}
+
+async fn handle_grant_trusted_folder(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<TrustFolderGrantRequest>,
+) -> Response {
+    match state.folder_trust.grant(
+        std::path::Path::new(&req.path),
+        req.trust_level,
+        req.label,
+        req.granted_by.unwrap_or_else(|| "ipc".to_string()),
+    ) {
+        Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_revoke_trusted_folder(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<TrustFolderRevokeRequest>,
+) -> Response {
+    match state.folder_trust.revoke(std::path::Path::new(&req.path)) {
+        Ok(revoked) => Json(serde_json::json!({ "revoked": revoked })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_check_trusted_folder(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<TrustFolderCheckRequest>,
+) -> Response {
+    let required = req.required_level.unwrap_or(FolderTrustLevel::Standard);
+    match state
+        .folder_trust
+        .check_access(std::path::Path::new(&req.path), required)
+    {
+        Ok(entry) => Json(serde_json::json!({
+            "trusted": true,
+            "entry": entry,
+        }))
+        .into_response(),
+        Err(err) => Json(serde_json::json!({
+            "trusted": false,
+            "error": err.to_string(),
+        }))
+        .into_response(),
+    }
+}
+
+async fn handle_worktree_create(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<WorktreeCreateRequest>,
+) -> Response {
+    if let Err(err) = state.folder_trust.check_access(
+        std::path::Path::new(&req.repo_root),
+        FolderTrustLevel::Standard,
+    ) {
+        return phase1_edge_error_response(err);
+    }
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    match WorktreeManager::create_thread(
+        std::path::Path::new(&req.repo_root),
+        &req.thread_id,
+        req.base_ref.as_deref(),
+        &allowed_roots,
+    )
+    .await
+    {
+        Ok(info) => (StatusCode::CREATED, Json(info)).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_worktree_list(
+    State(state): State<Arc<IpcAppState>>,
+    Query(query): Query<WorktreeListQuery>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    match WorktreeManager::list_threads(std::path::Path::new(&query.repo_root), &allowed_roots)
+        .await
+    {
+        Ok(worktrees) => Json(serde_json::json!({ "worktrees": worktrees })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_worktree_diff(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<WorktreeDiffRequest>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    match WorktreeManager::diff_thread(
+        std::path::Path::new(&req.repo_root),
+        &req.thread_id,
+        &allowed_roots,
+    )
+    .await
+    {
+        Ok(diff) => Json(diff).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_worktree_cleanup(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<WorktreeCleanupRequest>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    match WorktreeManager::cleanup_thread(
+        std::path::Path::new(&req.repo_root),
+        &req.thread_id,
+        req.force,
+        req.delete_branch,
+        &allowed_roots,
+    )
+    .await
+    {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_pty_spawn(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<PtySpawnRequest>,
+) -> Response {
+    let config = PtySpawnConfig {
+        session_id: req.session_id,
+        cwd: PathBuf::from(req.cwd),
+        command: req.command,
+        args: req.args,
+        cols: req.cols.unwrap_or(120),
+        rows: req.rows.unwrap_or(36),
+        env: req.env,
+        worktree_id: req.worktree_id,
+    };
+    let pty_manager = state.pty_manager.clone();
+    let folder_trust = state.folder_trust.clone();
+    match tokio::task::spawn_blocking(move || pty_manager.spawn(config, &folder_trust)).await {
+        Ok(Ok(info)) => (StatusCode::CREATED, Json(info)).into_response(),
+        Ok(Err(err)) => phase1_edge_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed to spawn PTY task: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_pty_list_sessions(State(state): State<Arc<IpcAppState>>) -> Response {
+    let sessions = state.pty_manager.list_sessions();
+    Json(serde_json::json!({ "sessions": sessions })).into_response()
+}
+
+async fn handle_pty_input(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+    Json(req): Json<PtyInputRequest>,
+) -> Response {
+    let bytes = if let Some(b64) = req.data_b64 {
+        match base64::engine::general_purpose::STANDARD.decode(&b64) {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid base64 payload: {err}") })),
+                )
+                    .into_response();
+            }
+        }
+    } else if let Some(text) = req.text {
+        text.into_bytes()
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "either 'dataB64' or 'text' must be provided" })),
+        )
+            .into_response();
+    };
+
+    match state.pty_manager.write_input(&session_id, &bytes) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "bytesWritten": bytes.len(),
+        }))
+        .into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_pty_resize(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+    Json(req): Json<PtyResizeRequest>,
+) -> Response {
+    match state.pty_manager.resize(&session_id, req.cols, req.rows) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "cols": req.cols,
+            "rows": req.rows,
+        }))
+        .into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_pty_close(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+) -> Response {
+    match state.pty_manager.close(&session_id) {
+        Ok(closed) => Json(serde_json::json!({ "closed": closed })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_shim_list_sessions(State(state): State<Arc<IpcAppState>>) -> Response {
+    let sessions = state.shim_registry.list_sessions();
+    Json(serde_json::json!({ "sessions": sessions })).into_response()
+}
+
+async fn handle_shim_resolve_hitl(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+    Json(req): Json<ShimResolveHitlRequest>,
+) -> Response {
+    let Some(host) = state.shim_registry.get_session(&session_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("shim session '{session_id}' not found") })),
+        )
+            .into_response();
+    };
+    match host.resolve_hitl(&req.request_id, &req.decision) {
+        Ok(resolved) => Json(serde_json::json!({ "resolved": resolved })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_shim_signal(
+    State(state): State<Arc<IpcAppState>>,
+    axum::extract::Path(session_id): axum::extract::Path<String>,
+    Json(req): Json<ShimSignalRequest>,
+) -> Response {
+    let Some(host) = state.shim_registry.get_session(&session_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("shim session '{session_id}' not found") })),
+        )
+            .into_response();
+    };
+    match host.send_signal(req.signal) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4379,6 +4837,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx: events_tx.clone(),
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -4461,6 +4922,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -4614,6 +5078,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -4782,6 +5249,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -4954,6 +5424,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::new(16)),
         });

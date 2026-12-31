@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use edge_core::agent_shim::ShimRegistry;
 use edge_core::compute_node::LocalCapabilities;
 use edge_core::credentials::EncryptedFileCredentialStore;
+use edge_core::folder_trust::FolderTrustStore;
 use edge_core::ipc::{EdgeEventReplayRing, IpcAppState, MAX_IPC_BODY_BYTES, build_ipc_router};
 #[cfg(unix)]
 use edge_core::ipc::{
@@ -18,6 +20,7 @@ use edge_core::ipc::{
 use edge_core::lifecycle::ShutdownController;
 #[cfg(unix)]
 use edge_core::lifecycle::ShutdownReason;
+use edge_core::pty::PtyManager;
 use edge_core::quick_ask::QuickAskManager;
 use edge_core::task_executor::LocalTaskExecutor;
 use edge_core::watch_folder::{BoxFuture, UploadPayload, WatchFolderManager, WatchUploader};
@@ -63,6 +66,9 @@ fn make_ipc_state(
         servers: Arc::new(RwLock::new(Vec::new())),
         active_runs: Mutex::new(HashMap::new()),
         quick_ask: QuickAskManager::new(Some(dir.to_path_buf())),
+        folder_trust: Arc::new(FolderTrustStore::open(dir).unwrap()),
+        pty_manager: Arc::new(PtyManager::new()),
+        shim_registry: Arc::new(ShimRegistry::new()),
         events_tx,
         event_replay: Arc::new(EdgeEventReplayRing::default()),
     })

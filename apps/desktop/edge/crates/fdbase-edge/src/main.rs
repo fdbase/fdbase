@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 
 use edge_audio::meeting_detector::MeetingPresenceTracker;
 use edge_audio::{AudioChannelLayout, AudioEngine, RecordingConsentMode, StartCaptureRequest};
+use edge_core::agent_shim::ShimRegistry;
 use edge_core::compute_node::LocalCapabilities;
 use edge_core::credentials::HybridCredentialStore;
 use edge_core::desktop_ops::{
@@ -44,6 +45,7 @@ use edge_core::desktop_ops::{
 };
 use edge_core::diagnostics::{DiagnosticsManager, install_panic_hook};
 use edge_core::discovery::default_edge_data_dir;
+use edge_core::folder_trust::FolderTrustStore;
 #[cfg(unix)]
 use edge_core::ipc::resolve_default_unix_socket_path;
 use edge_core::ipc::{
@@ -53,6 +55,7 @@ use edge_core::ipc::{
     serve_ipc_with_ready,
 };
 use edge_core::lifecycle::ShutdownController;
+use edge_core::pty::PtyManager;
 use edge_core::quick_ask::QuickAskManager;
 use edge_core::task_executor::{LocalTaskExecutor, is_path_within_root};
 use edge_core::tls::ensure_ring_crypto_provider;
@@ -1504,6 +1507,9 @@ async fn main() -> Result<()> {
         servers,
         active_runs: Mutex::new(HashMap::new()),
         quick_ask: QuickAskManager::new(Some(data_dir.clone())),
+        folder_trust: Arc::new(FolderTrustStore::open(&data_dir)?),
+        pty_manager: Arc::new(PtyManager::new()),
+        shim_registry: Arc::new(ShimRegistry::new()),
         events_tx,
         event_replay,
     });
@@ -1645,6 +1651,9 @@ mod tests {
             servers: Arc::new(RwLock::new(Vec::new())),
             active_runs: Mutex::new(HashMap::new()),
             quick_ask: QuickAskManager::new(Some(dir.to_path_buf())),
+            folder_trust: Arc::new(FolderTrustStore::open(dir).unwrap()),
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
