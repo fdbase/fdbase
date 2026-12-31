@@ -4,12 +4,14 @@
  * NSH desktop frontend types (`CanvasRecord`, `CanvasLayout`, `ResolvedWidgetData`,
  * `WidgetPrimitiveSpec`).
  */
+import { humanizeBadgeLabel, humanizeSchedule } from "../views/home/formatters";
 import type {
   CanvasLayout,
   CanvasRecord,
   CanvasWidgetItem,
   ResolvedWidgetData,
   ResolvedWidgetStatus,
+  RouteParams,
   WidgetAccent,
   WidgetAction,
   WidgetAppearance,
@@ -23,6 +25,7 @@ import type {
   WidgetSize,
   WidgetStatItem,
   WidgetSurface,
+  WorkbenchRoute,
 } from "./types";
 
 type JsonObject = Record<string, unknown>;
@@ -354,46 +357,15 @@ function normalizeChartType(raw: unknown): "bar" | "line" | "area" | "donut" {
   }
 }
 
-function inferBadgeTone(label: string): WidgetBadge["tone"] {
-  const lower = label.toLowerCase();
-  if (
-    lower === "succeeded" ||
-    lower === "completed" ||
-    lower === "done" ||
-    lower === "active" ||
-    lower === "enabled" ||
-    lower === "ok"
-  ) {
-    return "success";
-  }
-  if (
-    lower === "running" ||
-    lower === "in_progress" ||
-    lower === "pending" ||
-    lower === "warning" ||
-    lower === "paused"
-  ) {
-    return "warning";
-  }
-  if (
-    lower === "failed" ||
-    lower === "error" ||
-    lower === "cancelled" ||
-    lower === "blocked"
-  ) {
-    return "danger";
-  }
-  return "neutral";
-}
-
 function normalizeBadge(raw: unknown): WidgetBadge | undefined {
   if (typeof raw === "string") {
     const label = raw.trim();
-    return label ? { label, tone: inferBadgeTone(label) } : undefined;
+    return label ? humanizeBadgeLabel(label) : undefined;
   }
   if (isObject(raw)) {
     const label = asString(raw.label);
     if (!label) return undefined;
+    const humanized = humanizeBadgeLabel(label);
     const toneRaw = asString(raw.tone);
     const tone: WidgetBadge["tone"] =
       toneRaw === "accent" ||
@@ -402,8 +374,8 @@ function normalizeBadge(raw: unknown): WidgetBadge | undefined {
       toneRaw === "danger" ||
       toneRaw === "neutral"
         ? toneRaw
-        : inferBadgeTone(label);
-    return { label, tone };
+        : humanized.tone ?? "neutral";
+    return { label: humanized.label, tone };
   }
   return undefined;
 }
@@ -717,16 +689,23 @@ export function normalizeServerPrimitiveSpec(
     case "list": {
       let items: WidgetListItem[] = [];
       if (Array.isArray(raw.items)) {
-        items = raw.items.filter(isObject).map((it) => ({
-          id: asString(it.id),
-          title: String(it.title ?? it.label ?? ""),
-          subtitle: asString(it.subtitle),
-          meta: asString(it.meta ?? it.updated_at),
-          uri: asString(it.uri ?? it.href),
-          icon: asString(it.icon),
-          badge: normalizeBadge(it.badge),
-          checked: typeof it.checked === "boolean" ? it.checked : undefined,
-        }));
+        const parentTableId = asString(raw.table_id);
+        items = raw.items.filter(isObject).map((it) => {
+          const rawSubtitle = asString(it.subtitle);
+          const rawMeta = asString(it.meta ?? it.updated_at);
+          return {
+            id: asString(it.id),
+            title: String(it.title ?? it.label ?? ""),
+            subtitle: rawSubtitle ? humanizeSchedule(rawSubtitle) : undefined,
+            meta: rawMeta ? humanizeSchedule(rawMeta) : undefined,
+            uri:
+              asString(it.uri ?? it.href) ??
+              (parentTableId ? `fdb://space/tables/${parentTableId}` : undefined),
+            icon: asString(it.icon),
+            badge: normalizeBadge(it.badge),
+            checked: typeof it.checked === "boolean" ? it.checked : undefined,
+          };
+        });
       } else if (Array.isArray(raw.records)) {
         const tableId = asString(raw.table_id);
         items = raw.records.map((rec, idx) => normalizeTableRecordToListItem(rec, idx, tableId));
@@ -849,6 +828,11 @@ export function normalizeServerResolvedWidget(
       ? (normalizeServerPrimitiveSpec(obj.spec, fallbackConfig) ?? null)
       : null;
 
+  const specTableId = isObject(obj.spec) ? asString(obj.spec.table_id) : undefined;
+  const uri =
+    asString(obj.uri ?? obj.href) ??
+    (specTableId ? `fdb://space/tables/${specTableId}` : undefined);
+
   return {
     widget_id: String(obj.widget_id ?? ""),
     status,
@@ -857,6 +841,198 @@ export function normalizeServerResolvedWidget(
     spec,
     reason: reason ?? error,
     error,
-    uri: asString(obj.uri ?? obj.href),
+    uri,
   };
+}
+
+export type PluginFallbackSection = "calendar" | "meetings" | "workflows" | "projects";
+
+export interface ResolvedDeepLink {
+  route: WorkbenchRoute;
+  params: RouteParams;
+  /** Set when target belongs to a plugin module without a dedicated standalone NSH view. */
+  pluginSection?: PluginFallbackSection;
+  /** Extracted entity ID (pageId / conversationId / tableId / botId / plugin item ID). */
+  targetId?: string;
+}
+
+function parseQueryParams(queryStr: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!queryStr) return out;
+  for (const pair of queryStr.split("&")) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const key = decodeURIComponent(pair.slice(0, eq).trim());
+    const val = decodeURIComponent(pair.slice(eq + 1).trim());
+    if (key && val) out[key] = val;
+  }
+  return out;
+}
+
+/**
+ * Parses a widget deep-link URI (`fdb://...` or `/spaces/{id}/...`) or command
+ * into an exact navigable `(route, params)` pair without dropping entity IDs.
+ */
+export function resolveWidgetDeepLink(
+  uri?: string,
+  command?: string,
+): ResolvedDeepLink | null {
+  if (command) {
+    switch (command.trim()) {
+      case "new_chat":
+        return { route: "agent", params: {} };
+      case "new_bot":
+        return { route: "bots", params: { openCreateBot: true } };
+      case "new_doc":
+        return { route: "pages", params: { workspaceKind: "page" } };
+      case "open_tables":
+        return { route: "tables", params: { workspaceKind: "table" } };
+      default:
+        break;
+    }
+  }
+
+  const raw = uri?.trim();
+  if (!raw) return null;
+
+  const [withoutHash, hashAnchor] = raw.split("#", 2);
+  const [rawPath, queryStr] = withoutHash.split("?", 2);
+  const query = parseQueryParams(queryStr ?? "");
+
+  const clean = rawPath
+    .replace(/^fdb:\/\/[^/]+\//i, "")
+    .replace(/^\/?spaces\/[^/]+\//i, "")
+    .replace(/^\/+/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const section = (parts[0] ?? "").toLowerCase();
+
+  const extractId = (nestedSubpaths: readonly string[] = []): string | undefined => {
+    if (parts.length >= 3 && nestedSubpaths.includes(parts[1].toLowerCase())) {
+      return decodeURIComponent(parts[2]);
+    }
+    if (parts.length >= 2 && !nestedSubpaths.includes(parts[1].toLowerCase())) {
+      return decodeURIComponent(parts[1]);
+    }
+    return undefined;
+  };
+
+  switch (section) {
+    case "kb":
+    case "pages":
+    case "documents":
+    case "docs":
+    case "workspace": {
+      const pageId = extractId(["documents", "pages"]) ?? query.pageId ?? query.docId;
+      const params: RouteParams = { workspaceKind: "page" };
+      if (pageId) params.pageId = pageId;
+      if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "pages", params, targetId: pageId };
+    }
+
+    case "chat":
+    case "agent":
+    case "conversations":
+    case "threads": {
+      const conversationId =
+        extractId(["conversations", "threads"]) ?? query.conversationId ?? query.threadId;
+      const params: RouteParams = {};
+      if (conversationId) params.conversationId = conversationId;
+      if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "agent", params, targetId: conversationId };
+    }
+
+    case "tables":
+    case "table":
+    case "charts": {
+      const tableId = extractId(["views", "charts"]) ?? query.tableId;
+      const params: RouteParams = { workspaceKind: "table" };
+      if (tableId) params.tableId = tableId;
+      if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "tables", params, targetId: tableId };
+    }
+
+    case "files":
+    case "file": {
+      const fileId = extractId() ?? query.fileId;
+      const params: RouteParams = { workspaceKind: "file" };
+      if (fileId) params.fileId = fileId;
+      return { route: "files", params, targetId: fileId };
+    }
+
+    case "bots":
+    case "bot":
+    case "triggers":
+    case "schedules": {
+      const botId = extractId(["triggers", "tasks"]) ?? query.botId;
+      const params: RouteParams = {};
+      if (botId) params.botId = botId;
+      if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "bots", params, targetId: botId };
+    }
+
+    case "memory":
+    case "memories": {
+      const memId = extractId() ?? query.memoryId;
+      const params: RouteParams = {};
+      if (memId) params.anchor = memId;
+      else if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "memory", params, targetId: memId };
+    }
+
+    case "calendar": {
+      const itemId = extractId(["events"]) ?? query.eventId;
+      const params: RouteParams = {
+        workspaceKind: "page",
+        anchor: itemId ? `calendar/${itemId}` : "calendar",
+      };
+      if (itemId) params.pageId = itemId;
+      return { route: "pages", params, pluginSection: "calendar", targetId: itemId };
+    }
+
+    case "meetings": {
+      const meetingId = extractId() ?? query.meetingId;
+      const params: RouteParams = {
+        workspaceKind: "page",
+        anchor: meetingId ? `meetings/${meetingId}` : "meetings",
+      };
+      if (meetingId) params.pageId = meetingId;
+      return { route: "pages", params, pluginSection: "meetings", targetId: meetingId };
+    }
+
+    case "workflows": {
+      const runId = extractId(["runs"]) ?? query.runId;
+      const params: RouteParams = {
+        anchor: runId ? `workflows/${runId}` : "workflows",
+      };
+      return { route: "plugins", params, pluginSection: "workflows", targetId: runId };
+    }
+
+    case "projects": {
+      const projectId = extractId() ?? query.projectId;
+      const params: RouteParams = {
+        workspaceKind: "table",
+        anchor: projectId ? `projects/${projectId}` : "projects",
+      };
+      if (projectId) params.tableId = projectId;
+      return { route: "tables", params, pluginSection: "projects", targetId: projectId };
+    }
+
+    case "plugins":
+    case "approvals": {
+      const targetId = extractId();
+      const anchor = targetId ? `${section}/${targetId}` : section;
+      return { route: "plugins", params: { anchor }, targetId };
+    }
+
+    case "settings":
+    case "usage": {
+      return {
+        route: "settings",
+        params: section === "usage" ? { anchor: "usage" } : {},
+      };
+    }
+
+    default:
+      return { route: "home", params: {} };
+  }
 }

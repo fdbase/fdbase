@@ -1,15 +1,6 @@
 /**
- * Wire Parity unit tests between FDBase Rust server Canvas/Resolve DTOs
- * (`resolver.rs` & `plugin_resolvers.rs`) and NSH frontend types.
- *
- * Uses realistic server JSON payloads covering:
- * - All 8 Core Plugin widgets (calendar_schedule, bot_triggers, bot_team_tasks,
- *   workflow_runs, project_progress, recent_meetings, pinned_memories, team_usage)
- * - Builtin table widgets (`table_chart`, `table_metric`, `table_list`) & `quick_actions`
- * - Builtin `recent_docs`, `recent_chats`, `pending_approvals`, `checklist`, `countdown`, `markdown`
- * - Status isolation (`ok`, `locked`, `unavailable`, `error` with `reason` -> `error`)
- * - Bidirectional `CanvasSummary` <-> `CanvasLayout` round-trip (including `PUT layout`)
- * - `dispatchWidgetAction` routing for both `fdb://` and `/spaces/{id}/{section}` paths
+ * Wire Parity, T4 Formatter (Cron / Event / Badge i18n), and T7 Deep-Link tests
+ * between FDBase Rust server Canvas/Resolve DTOs and NSH frontend types.
  */
 import { describe, expect, test } from "nsh/test";
 import { activeRoute, activeRouteParams } from "./store";
@@ -17,9 +8,12 @@ import {
   normalizeServerCanvasRecord,
   normalizeServerPrimitiveSpec,
   normalizeServerResolvedWidget,
+  resolveWidgetDeepLink,
   toServerCanvasLayout,
 } from "./canvasWireAdapter";
+import { setLocalePreference } from "./i18n";
 import type { CanvasLayout } from "./types";
+import { humanizeBadgeLabel, humanizeSchedule } from "../views/home/formatters";
 import { dispatchWidgetAction } from "../views/home/WidgetPrimitives";
 
 const SPACE_ID = "sp_0192a3b4";
@@ -112,7 +106,6 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
       appearance: { surface: "default", accent: "warning" },
     });
 
-    // Round-trip back to PUT /api/v1/canvases/{id} wire format
     const serverPut = toServerCanvasLayout(record.layout) as {
       schema_version: number;
       columns: number;
@@ -154,7 +147,7 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
           source_id: "table.tbl_123",
           title: "需求看板",
           size: "2x1",
-          x: 3, // overflows 4-col grid -> must clamp to col=2
+          x: 3,
           y: 0,
           config: { chart_type: "bar", group_by: "status" },
         },
@@ -162,7 +155,7 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
           id: "w-tbl-list",
           source_id: "table.tbl_456",
           title: "客户列表",
-          size: "4x2", // server only accepts up to 4x1
+          size: "4x2",
           x: 0,
           y: 1,
           config: { display_mode: "list" },
@@ -201,6 +194,92 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
 
     expect(wire.widgets[2].provider).toBe("builtin");
     expect(wire.widgets[2].widget_type).toBe("pending_approvals");
+  });
+});
+
+describe("T4 Home Canvas Formatters (Cron, Event, Badge i18n)", () => {
+  test("humanizes >= 6 common Cron expressions in zh-CN and en (with and without cron: prefix)", () => {
+    setLocalePreference("zh-CN", false);
+    expect(humanizeSchedule("cron: 0 9 * * *")).toBe("每天 09:00");
+    expect(humanizeSchedule("0 17 * * 5")).toBe("每周五 17:00");
+    expect(humanizeSchedule("cron: */15 * * * *")).toBe("每 15 分钟");
+    expect(humanizeSchedule("cron: 0 */2 * * *")).toBe("每 2 小时");
+    expect(humanizeSchedule("cron: 0 9 * * 1-5")).toBe("工作日 09:00");
+    expect(humanizeSchedule("cron: 0 9 1 * *")).toBe("每月 1 日 09:00");
+    expect(humanizeSchedule("cron: * * * * *")).toBe("每分钟");
+    expect(humanizeSchedule("cron: 0 * * * *")).toBe("每小时");
+
+    setLocalePreference("en", false);
+    expect(humanizeSchedule("cron: 0 9 * * *")).toBe("Daily at 09:00");
+    expect(humanizeSchedule("0 17 * * 5")).toBe("Fridays at 17:00");
+    expect(humanizeSchedule("cron: */15 * * * *")).toBe("Every 15 min");
+    expect(humanizeSchedule("cron: 0 */2 * * *")).toBe("Every 2 hours");
+    expect(humanizeSchedule("cron: 0 9 * * 1-5")).toBe("Weekdays at 09:00");
+    expect(humanizeSchedule("cron: 0 9 1 * *")).toBe("Monthly on day 1 at 09:00");
+    expect(humanizeSchedule("cron: * * * * *")).toBe("Every minute");
+    expect(humanizeSchedule("cron: 0 * * * *")).toBe("Every hour");
+
+    // Non-schedule copy remains untouched
+    expect(humanizeSchedule("已完成初稿")).toBe("已完成初稿");
+    expect(humanizeSchedule("2027-01-01T09:00:00+00:00")).toBe("2027-01-01T09:00:00+00:00");
+  });
+
+  test("humanizes >= 4 event trigger names in zh-CN and en (with and without event: prefix)", () => {
+    setLocalePreference("zh-CN", false);
+    expect(humanizeSchedule("event: table.record.created")).toBe("记录新增时");
+    expect(humanizeSchedule("event: table.record.updated")).toBe("记录更新时");
+    expect(humanizeSchedule("kb.document.updated")).toBe("文档更新时");
+    expect(humanizeSchedule("event: meeting.completed")).toBe("会议结束时");
+    expect(humanizeSchedule("event: approval.requested")).toBe("发起审批时");
+    expect(humanizeSchedule("event: webhook.received")).toBe("收到 Webhook 时");
+
+    setLocalePreference("en", false);
+    expect(humanizeSchedule("event: table.record.created")).toBe("On record created");
+    expect(humanizeSchedule("event: table.record.updated")).toBe("On record updated");
+    expect(humanizeSchedule("kb.document.updated")).toBe("On document updated");
+    expect(humanizeSchedule("event: meeting.completed")).toBe("On meeting completed");
+    expect(humanizeSchedule("event: approval.requested")).toBe("On approval requested");
+    expect(humanizeSchedule("event: webhook.received")).toBe("On webhook received");
+  });
+
+  test("humanizes all status badge enums with semantic tones across zh-CN and en", () => {
+    const cases: {
+      raw: string;
+      zh: string;
+      en: string;
+      tone: "neutral" | "success" | "warning" | "danger";
+    }[] = [
+      { raw: "succeeded", zh: "已成功", en: "Succeeded", tone: "success" },
+      { raw: "completed", zh: "已完成", en: "Completed", tone: "success" },
+      { raw: "done", zh: "已完成", en: "Done", tone: "success" },
+      { raw: "waiting_approval", zh: "待审批", en: "Awaiting Approval", tone: "warning" },
+      { raw: "pending_approval", zh: "待审批", en: "Pending Approval", tone: "warning" },
+      { raw: "pending", zh: "待处理", en: "Pending", tone: "warning" },
+      { raw: "running", zh: "运行中", en: "Running", tone: "warning" },
+      { raw: "in_progress", zh: "进行中", en: "In Progress", tone: "warning" },
+      { raw: "failed", zh: "失败", en: "Failed", tone: "danger" },
+      { raw: "error", zh: "异常", en: "Error", tone: "danger" },
+      { raw: "idle", zh: "待命", en: "Idle", tone: "neutral" },
+      { raw: "enabled", zh: "已启用", en: "Enabled", tone: "success" },
+      { raw: "disabled", zh: "已停用", en: "Disabled", tone: "neutral" },
+      { raw: "active", zh: "运行中", en: "Active", tone: "success" },
+      { raw: "paused", zh: "已暂停", en: "Paused", tone: "warning" },
+      { raw: "draft", zh: "草稿", en: "Draft", tone: "neutral" },
+      { raw: "overdue", zh: "已逾期", en: "Overdue", tone: "danger" },
+    ];
+
+    setLocalePreference("zh-CN", false);
+    for (const c of cases) {
+      expect(humanizeBadgeLabel(c.raw)).toEqual({ label: c.zh, tone: c.tone });
+    }
+
+    setLocalePreference("en", false);
+    for (const c of cases) {
+      expect(humanizeBadgeLabel(c.raw)).toEqual({ label: c.en, tone: c.tone });
+    }
+
+    // Unknown custom labels pass through cleanly
+    expect(humanizeBadgeLabel("P0")).toEqual({ label: "P0", tone: "neutral" });
   });
 });
 
@@ -271,7 +350,8 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
     }
   });
 
-  test("2 & 3. bot_triggers and bot_team_tasks normalize string badges & href", () => {
+  test("2 & 3. bot_triggers and bot_team_tasks humanize cron/event subtitles and status badges", () => {
+    setLocalePreference("zh-CN", false);
     const triggers = normalizeServerResolvedWidget({
       widget_id: "w_triggers",
       status: "ok",
@@ -301,9 +381,11 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
     });
     expect(triggers.spec?.kind).toBe("list");
     if (triggers.spec?.kind === "list") {
-      expect(triggers.spec.items[0].badge).toEqual({ label: "active", tone: "success" });
+      expect(triggers.spec.items[0].subtitle).toBe("每天 09:00");
+      expect(triggers.spec.items[0].badge).toEqual({ label: "运行中", tone: "success" });
       expect(triggers.spec.items[0].uri).toBe(`/spaces/${SPACE_ID}/bots`);
-      expect(triggers.spec.items[1].badge).toEqual({ label: "failed", tone: "danger" });
+      expect(triggers.spec.items[1].subtitle).toBe("收到 Webhook 时");
+      expect(triggers.spec.items[1].badge).toEqual({ label: "失败", tone: "danger" });
     }
 
     const teamTasks = normalizeServerResolvedWidget({
@@ -326,11 +408,12 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
     });
     expect(teamTasks.spec?.kind).toBe("list");
     if (teamTasks.spec?.kind === "list") {
-      expect(teamTasks.spec.items[0].badge).toEqual({ label: "running", tone: "warning" });
+      expect(teamTasks.spec.items[0].badge).toEqual({ label: "运行中", tone: "warning" });
     }
   });
 
-  test("4. workflow_runs, 6. recent_meetings, 7. pinned_memories", () => {
+  test("4. workflow_runs, 6. recent_meetings, 7. pinned_memories humanize badges", () => {
+    setLocalePreference("zh-CN", false);
     const workflows = normalizeServerResolvedWidget({
       widget_id: "w_wf",
       status: "ok",
@@ -346,13 +429,22 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
             badge: "succeeded",
             href: `/spaces/${SPACE_ID}/workflows`,
           },
+          {
+            id: "run-2",
+            title: "报销审批",
+            subtitle: "event: approval.requested",
+            badge: "waiting_approval",
+            href: `/spaces/${SPACE_ID}/workflows/run-2`,
+          },
         ],
       },
     });
     expect(workflows.spec?.kind).toBe("list");
     if (workflows.spec?.kind === "list") {
-      expect(workflows.spec.items[0].badge).toEqual({ label: "succeeded", tone: "success" });
+      expect(workflows.spec.items[0].badge).toEqual({ label: "已成功", tone: "success" });
       expect(workflows.spec.items[0].uri).toBe(`/spaces/${SPACE_ID}/workflows`);
+      expect(workflows.spec.items[1].subtitle).toBe("发起审批时");
+      expect(workflows.spec.items[1].badge).toEqual({ label: "待审批", tone: "warning" });
     }
 
     const meetings = normalizeServerResolvedWidget({
@@ -377,7 +469,7 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
     expect(meetings.spec?.kind).toBe("list");
     if (meetings.spec?.kind === "list") {
       expect(meetings.spec.items[0].uri).toBe(`/spaces/${SPACE_ID}/meetings/m-1`);
-      expect(meetings.spec.items[0].badge?.tone).toBe("success");
+      expect(meetings.spec.items[0].badge).toEqual({ label: "已完成", tone: "success" });
     }
 
     const memories = normalizeServerResolvedWidget({
@@ -402,7 +494,7 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
     expect(memories.spec?.kind).toBe("list");
     if (memories.spec?.kind === "list") {
       expect(memories.spec.items[0].uri).toBe(`/spaces/${SPACE_ID}/memory`);
-      expect(memories.spec.items[0].badge).toEqual({ label: "decision", tone: "neutral" });
+      expect(memories.spec.items[0].badge).toEqual({ label: "决策", tone: "neutral" });
     }
   });
 
@@ -529,7 +621,7 @@ describe("All 8 Core Plugin Resolvers Wire Parity", () => {
 });
 
 describe("Builtin Table, Actions, List, Stat & Error Wire Parity", () => {
-  test("table_chart converts rows[].metrics into chart_type + series", () => {
+  test("table_chart converts rows[].metrics into chart_type + series and preserves table_id URI", () => {
     const resolved = normalizeServerResolvedWidget(
       {
         widget_id: "w_tbl_chart",
@@ -549,6 +641,7 @@ describe("Builtin Table, Actions, List, Stat & Error Wire Parity", () => {
       { chart_type: "donut" },
     );
 
+    expect(resolved.uri).toBe("fdb://space/tables/tbl_1");
     expect(resolved.spec?.kind).toBe("chart");
     if (resolved.spec?.kind === "chart") {
       expect(resolved.spec.chart_type).toBe("donut");
@@ -721,8 +814,91 @@ describe("Builtin Table, Actions, List, Stat & Error Wire Parity", () => {
   });
 });
 
-describe("dispatchWidgetAction URI Routing", () => {
-  test("supports both fdb:// and server /spaces/{id}/{section} paths", () => {
+describe("T7 Deep-Link Resolution & Exact Parameter Forwarding", () => {
+  test("resolveWidgetDeepLink preserves pageId, conversationId, tableId, botId, memory, and plugin fallback routes", () => {
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/kb/documents/doc-42`)).toEqual({
+      route: "pages",
+      params: { workspaceKind: "page", pageId: "doc-42" },
+      targetId: "doc-42",
+    });
+
+    expect(resolveWidgetDeepLink("fdb://space/pages/doc-99")).toEqual({
+      route: "pages",
+      params: { workspaceKind: "page", pageId: "doc-99" },
+      targetId: "doc-99",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/chat/conv-7`)).toEqual({
+      route: "agent",
+      params: { conversationId: "conv-7" },
+      targetId: "conv-7",
+    });
+
+    expect(resolveWidgetDeepLink("fdb://space/conversations/conv-88")).toEqual({
+      route: "agent",
+      params: { conversationId: "conv-88" },
+      targetId: "conv-88",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/tables/tbl-3`)).toEqual({
+      route: "tables",
+      params: { workspaceKind: "table", tableId: "tbl-3" },
+      targetId: "tbl-3",
+    });
+
+    expect(resolveWidgetDeepLink("fdb://space/tables/tbl-99")).toEqual({
+      route: "tables",
+      params: { workspaceKind: "table", tableId: "tbl-99" },
+      targetId: "tbl-99",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/bots/bot-5`)).toEqual({
+      route: "bots",
+      params: { botId: "bot-5" },
+      targetId: "bot-5",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/memory/mem-1`)).toEqual({
+      route: "memory",
+      params: { anchor: "mem-1" },
+      targetId: "mem-1",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/calendar/ev-9`)).toEqual({
+      route: "pages",
+      params: { workspaceKind: "page", pageId: "ev-9", anchor: "calendar/ev-9" },
+      pluginSection: "calendar",
+      targetId: "ev-9",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/meetings/m-1`)).toEqual({
+      route: "pages",
+      params: { workspaceKind: "page", pageId: "m-1", anchor: "meetings/m-1" },
+      pluginSection: "meetings",
+      targetId: "m-1",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/workflows/run-2`)).toEqual({
+      route: "plugins",
+      params: { anchor: "workflows/run-2" },
+      pluginSection: "workflows",
+      targetId: "run-2",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/projects/p-1`)).toEqual({
+      route: "tables",
+      params: { workspaceKind: "table", tableId: "p-1", anchor: "projects/p-1" },
+      pluginSection: "projects",
+      targetId: "p-1",
+    });
+
+    expect(resolveWidgetDeepLink(undefined, "new_bot")).toEqual({
+      route: "bots",
+      params: { openCreateBot: true },
+    });
+  });
+
+  test("dispatchWidgetAction routes both fdb:// and server /spaces/{id}/{section} paths with exact IDs", () => {
     dispatchWidgetAction(`/spaces/${SPACE_ID}/kb/documents/doc-42`);
     expect(activeRoute()).toBe("workspace");
     expect(activeRouteParams().workspaceKind).toBe("page");
