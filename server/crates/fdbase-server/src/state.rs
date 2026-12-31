@@ -508,7 +508,12 @@ impl AppState {
         shutdown: CancellationToken,
     ) -> Self {
         let bots = Arc::new(
-            bots.with_executor_override(Arc::new(GatewayBotReplyExecutor::new(Arc::clone(&core)))),
+            bots.with_executor_override(Arc::new(GatewayBotReplyExecutor::new(
+                Arc::clone(&core),
+                Arc::clone(&kb),
+                Arc::clone(&tables),
+                Arc::clone(&projects),
+            ))),
         );
         let mcp = Arc::new(McpService::new(core.db.clone(), core.secrets.clone()));
         let memory = Arc::new(MemoryHub::new(

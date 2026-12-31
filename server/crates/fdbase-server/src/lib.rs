@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod bot_executor;
+pub mod bot_tools;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
 pub mod compat_state;

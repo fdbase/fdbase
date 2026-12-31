@@ -238,13 +238,8 @@ fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
         .and_then(|raw| raw.trim().parse::<u64>().ok())
 }
 
-fn event_visible_to_subscriber(
-    event: &SystemEvent,
-    org_id: OrgId,
-    space_filter: Option<SpaceId>,
-    accessible_spaces: Option<&HashSet<SpaceId>>,
-) -> bool {
-    let (ev_org_id, ev_space_id) = match event {
+fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
+    match event {
         SystemEvent::ApprovalCreated { approval, .. }
         | SystemEvent::ApprovalDecided { approval, .. } => {
             (Some(approval.org_id), Some(approval.space_id))
@@ -261,6 +256,21 @@ fn event_visible_to_subscriber(
             org_id: ev_org,
             space_id,
             ..
+        }
+        | SystemEvent::BotReplyDelta {
+            org_id: ev_org,
+            space_id,
+            ..
+        }
+        | SystemEvent::BotToolStep {
+            org_id: ev_org,
+            space_id,
+            ..
+        }
+        | SystemEvent::BotActivity {
+            org_id: ev_org,
+            space_id,
+            ..
         } => (Some(*ev_org), Some(*space_id)),
         SystemEvent::Removed {
             org_id: ev_org,
@@ -270,7 +280,16 @@ fn event_visible_to_subscriber(
         SystemEvent::UpdateAvailable { .. }
         | SystemEvent::Heartbeat { .. }
         | SystemEvent::ResyncRequired { .. } => (None, None),
-    };
+    }
+}
+
+fn event_visible_to_subscriber(
+    event: &SystemEvent,
+    org_id: OrgId,
+    space_filter: Option<SpaceId>,
+    accessible_spaces: Option<&HashSet<SpaceId>>,
+) -> bool {
+    let (ev_org_id, ev_space_id) = event_scope(event);
 
     if let Some(ev_org) = ev_org_id
         && ev_org != org_id
@@ -413,5 +432,80 @@ mod tests {
             Some(space_1),
             Some(&allowed)
         ));
+    }
+
+    #[test]
+    fn bot_events_enforce_strict_org_and_space_rbac_isolation() {
+        use fdbase_proto::dto::events::AttentionDot;
+
+        let org_a = OrgId::new();
+        let org_b = OrgId::new();
+        let space_1 = SpaceId::new();
+        let space_2 = SpaceId::new();
+        let thread_id = uuid::Uuid::new_v4();
+        let bot_id = uuid::Uuid::new_v4();
+        let allowed: HashSet<SpaceId> = [space_1].into_iter().collect();
+
+        let events = vec![
+            SystemEvent::BotReplyDelta {
+                org_id: org_a,
+                space_id: space_1,
+                thread_id,
+                bot_id,
+                bot_slug: "analyst".to_string(),
+                bot_name: "分析师".to_string(),
+                delta: "chunk".to_string(),
+                done: false,
+            },
+            SystemEvent::BotToolStep {
+                org_id: org_a,
+                space_id: space_1,
+                thread_id,
+                bot_id,
+                bot_slug: "analyst".to_string(),
+                tool_name: "kb_search_documents".to_string(),
+                summary: "正在检索空间知识库".to_string(),
+                status: "running".to_string(),
+                approval_id: None,
+            },
+            SystemEvent::BotActivity {
+                org_id: org_a,
+                space_id: space_1,
+                thread_id: Some(thread_id),
+                bot_id: Some(bot_id),
+                action: "message_posted".to_string(),
+                summary: "Bot 已回复".to_string(),
+                attention_dot: AttentionDot::Unread,
+            },
+        ];
+
+        for ev in &events {
+            assert_eq!(event_scope(ev), (Some(org_a), Some(space_1)));
+            // Authorized space member sees event.
+            assert!(event_visible_to_subscriber(ev, org_a, None, Some(&allowed)));
+            assert!(event_visible_to_subscriber(
+                ev,
+                org_a,
+                Some(space_1),
+                Some(&allowed)
+            ));
+            // Different space filter hides event.
+            assert!(!event_visible_to_subscriber(
+                ev,
+                org_a,
+                Some(space_2),
+                Some(&allowed)
+            ));
+            // Member without access to space_1 cannot see event.
+            let only_s2: HashSet<SpaceId> = [space_2].into_iter().collect();
+            assert!(!event_visible_to_subscriber(
+                ev,
+                org_a,
+                None,
+                Some(&only_s2)
+            ));
+            // Different org cannot see event even as org admin.
+            assert!(!event_visible_to_subscriber(ev, org_b, None, None));
+        }
     }
 }

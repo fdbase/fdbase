@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use fdbase_proto::dto::bots::RunBotTriggerResponse;
+use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
 use fdbase_proto::{OrgId, Principal, SpaceId};
 use tokio::task::JoinHandle;
@@ -106,6 +108,9 @@ pub async fn run_single_bot_trigger_tick(services: &RuntimeServices, now: DateTi
         .await
     {
         Ok(executed) => {
+            for resp in &executed {
+                publish_trigger_activity(services, resp);
+            }
             if !executed.is_empty() {
                 tracing::info!(
                     executed_count = executed.len(),
@@ -192,6 +197,9 @@ pub fn fire_bot_event_triggers_async(
             .await
         {
             Ok(runs) if !runs.is_empty() => {
+                for resp in &runs {
+                    publish_trigger_activity(&services, resp);
+                }
                 tracing::info!(
                     %space_id,
                     event_type,
@@ -201,6 +209,15 @@ pub fn fire_bot_event_triggers_async(
             }
             Ok(_) => {}
             Err(err) => {
+                services.core.events.publish(SystemEvent::BotActivity {
+                    org_id: principal.org_id,
+                    space_id,
+                    thread_id: None,
+                    bot_id: None,
+                    action: "trigger_failed".to_string(),
+                    summary: format!("事件触发器（{event_type}）执行失败：{err}"),
+                    attention_dot: AttentionDot::Failed,
+                });
                 tracing::warn!(
                     %space_id,
                     event_type,
@@ -210,6 +227,42 @@ pub fn fire_bot_event_triggers_async(
             }
         }
     })
+}
+
+fn publish_trigger_activity(services: &RuntimeServices, resp: &RunBotTriggerResponse) {
+    let has_pending_approval = resp
+        .posted_messages
+        .iter()
+        .any(|m| m.content.contains("\"status\":\"pending_approval\""));
+    let is_failed = resp.run.status == "failed";
+    let (action, attention_dot, summary) = if is_failed {
+        (
+            "trigger_failed",
+            AttentionDot::Failed,
+            format!("值班触发器「{}」执行失败", resp.trigger.name),
+        )
+    } else if has_pending_approval {
+        (
+            "trigger_completed",
+            AttentionDot::PendingApproval,
+            format!("值班触发器「{}」已提交待审批操作", resp.trigger.name),
+        )
+    } else {
+        (
+            "trigger_completed",
+            AttentionDot::Unread,
+            format!("值班触发器「{}」执行完成", resp.trigger.name),
+        )
+    };
+    services.core.events.publish(SystemEvent::BotActivity {
+        org_id: resp.run.org_id,
+        space_id: resp.run.space_id,
+        thread_id: resp.run.thread_id,
+        bot_id: Some(resp.run.bot_id),
+        action: action.to_string(),
+        summary,
+        attention_dot,
+    });
 }
 
 #[cfg(test)]

@@ -27573,6 +27573,156 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
+              "space_id",
+              "thread_id",
+              "bot_id",
+              "bot_slug",
+              "bot_name",
+              "delta",
+              "done",
+              "type"
+            ],
+            "properties": {
+              "bot_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "bot_name": {
+                "type": "string"
+              },
+              "bot_slug": {
+                "type": "string"
+              },
+              "delta": {
+                "type": "string"
+              },
+              "done": {
+                "type": "boolean"
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "thread_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bot_reply_delta"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
+              "space_id",
+              "thread_id",
+              "bot_id",
+              "bot_slug",
+              "tool_name",
+              "summary",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "approval_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "bot_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "bot_slug": {
+                "type": "string"
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "status": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "thread_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bot_tool_step"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
+              "space_id",
+              "action",
+              "summary",
+              "type"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "attention_dot": {
+                "$ref": "#/components/schemas/AttentionDot"
+              },
+              "bot_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "thread_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bot_activity"
+                ]
+              }
+            }
           }
         ],
         "description": "Realtime system event pushed over the SSE event stream."

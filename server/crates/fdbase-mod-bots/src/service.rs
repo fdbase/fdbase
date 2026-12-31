@@ -41,6 +41,7 @@ pub type BotReplyFuture<'a> = Pin<Box<dyn Future<Output = Result<String, AppErro
 pub struct BotReplyContext {
     pub org_id: OrgId,
     pub space_id: SpaceId,
+    pub thread_id: Uuid,
     pub bot: BotSummary,
     pub user_prompt: String,
     pub recent_history: Vec<BotThreadMessageDto>,
@@ -52,6 +53,7 @@ pub struct BotReplyContext {
 pub struct BotSummaryContext {
     pub org_id: OrgId,
     pub space_id: SpaceId,
+    pub thread_id: Uuid,
     pub summarizer: BotSummary,
     pub user_prompt: String,
     pub bot_replies: Vec<(BotSummary, String)>,
@@ -499,6 +501,7 @@ impl BotsService {
                     .generate_bot_reply(BotReplyContext {
                         org_id,
                         space_id,
+                        thread_id,
                         bot: bot.clone(),
                         user_prompt: prompt_content,
                         recent_history: history_snapshot,
@@ -554,6 +557,7 @@ impl BotsService {
                 .generate_summary(BotSummaryContext {
                     org_id: principal.org_id,
                     space_id,
+                    thread_id,
                     summarizer: summarizer.clone(),
                     user_prompt: content.clone(),
                     bot_replies,
@@ -770,10 +774,12 @@ mod tests {
         let arch = sample_bot("architect", "Architect", "Design clean Rust systems");
         let rev = sample_bot("reviewer", "Reviewer", "");
 
+        let thread_id = Uuid::new_v4();
         let reply = executor
             .generate_bot_reply(BotReplyContext {
                 org_id: arch.org_id,
                 space_id: arch.space_id,
+                thread_id,
                 bot: arch.clone(),
                 user_prompt: "@all review architecture".to_string(),
                 recent_history: Vec::new(),
@@ -789,6 +795,7 @@ mod tests {
             .generate_summary(BotSummaryContext {
                 org_id: arch.org_id,
                 space_id: arch.space_id,
+                thread_id,
                 summarizer: rev.clone(),
                 user_prompt: "@all review architecture".to_string(),
                 bot_replies: vec![(arch, reply_text), (rev, "Looks solid".to_string())],

@@ -15,6 +15,7 @@ use fdbase_proto::dto::bots::{
     EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
     SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
+use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
 use fdbase_proto::{AppError, ErrorBody, Principal, SpaceId, SpaceRole};
 use serde::Deserialize;
@@ -626,6 +627,44 @@ pub async fn post_bot_thread_message(
         .bots
         .post_thread_message(&principal, space_id, thread_id, req)
         .await?;
+
+    let has_pending_approval = resp
+        .dispatched_bot_replies
+        .iter()
+        .chain(resp.summary_message.iter())
+        .any(|m| m.content.contains("\"status\":\"pending_approval\""));
+    let bot_id = resp
+        .summary_message
+        .as_ref()
+        .and_then(|m| m.sender_bot_id)
+        .or_else(|| {
+            resp.dispatched_bot_replies
+                .first()
+                .and_then(|m| m.sender_bot_id)
+        });
+    let reply_count =
+        resp.dispatched_bot_replies.len() + usize::from(resp.summary_message.is_some());
+    let summary = if has_pending_approval {
+        "Bot 回复包含待人工审批操作".to_string()
+    } else if reply_count > 0 {
+        format!("线程收到 {reply_count} 条 Bot 新回复")
+    } else {
+        "线程已发送新消息".to_string()
+    };
+    services.core.events.publish(SystemEvent::BotActivity {
+        org_id: principal.org_id,
+        space_id,
+        thread_id: Some(thread_id),
+        bot_id,
+        action: "message_posted".to_string(),
+        summary,
+        attention_dot: if has_pending_approval {
+            AttentionDot::PendingApproval
+        } else {
+            AttentionDot::Unread
+        },
+    });
+
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
@@ -698,6 +737,15 @@ pub async fn create_bot_team_task(
         .bots
         .create_team_task(&principal, space_id, req)
         .await?;
+    services.core.events.publish(SystemEvent::BotActivity {
+        org_id: principal.org_id,
+        space_id,
+        thread_id: task.thread_id,
+        bot_id: Some(task.to_bot_id),
+        action: "team_task_updated".to_string(),
+        summary: format!("已委派协同任务「{}」", task.title),
+        attention_dot: AttentionDot::Unread,
+    });
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -731,5 +779,18 @@ pub async fn update_bot_team_task(
         .bots
         .update_team_task(&principal, space_id, task_id, req)
         .await?;
+    services.core.events.publish(SystemEvent::BotActivity {
+        org_id: principal.org_id,
+        space_id,
+        thread_id: updated.thread_id,
+        bot_id: Some(updated.to_bot_id),
+        action: "team_task_updated".to_string(),
+        summary: format!("协同任务「{}」状态更新为 {}", updated.title, updated.status),
+        attention_dot: if updated.status == "failed" {
+            AttentionDot::Failed
+        } else {
+            AttentionDot::Unread
+        },
+    });
     Ok(Json(updated))
 }

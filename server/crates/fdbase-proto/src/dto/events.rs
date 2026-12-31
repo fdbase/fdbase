@@ -74,6 +74,40 @@ pub enum SystemEvent {
     Heartbeat {
         timestamp: DateTime<Utc>,
     },
+    BotReplyDelta {
+        org_id: OrgId,
+        space_id: SpaceId,
+        thread_id: uuid::Uuid,
+        bot_id: uuid::Uuid,
+        bot_slug: String,
+        bot_name: String,
+        delta: String,
+        done: bool,
+    },
+    BotToolStep {
+        org_id: OrgId,
+        space_id: SpaceId,
+        thread_id: uuid::Uuid,
+        bot_id: uuid::Uuid,
+        bot_slug: String,
+        tool_name: String,
+        summary: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<uuid::Uuid>,
+    },
+    BotActivity {
+        org_id: OrgId,
+        space_id: SpaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<uuid::Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_id: Option<uuid::Uuid>,
+        action: String,
+        summary: String,
+        #[serde(default)]
+        attention_dot: AttentionDot,
+    },
 }
 
 /// Monotonically sequenced realtime event envelope with flattened [`SystemEvent`] fields.
@@ -82,4 +116,97 @@ pub struct SequencedEvent {
     pub rev: u64,
     #[serde(flatten)]
     pub event: SystemEvent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bot_system_events_serialize_with_expected_tags_and_optional_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let org_id = OrgId::new();
+        let space_id = SpaceId::new();
+        let thread_id = uuid::Uuid::new_v4();
+        let bot_id = uuid::Uuid::new_v4();
+        let approval_id = uuid::Uuid::new_v4();
+
+        let delta = SystemEvent::BotReplyDelta {
+            org_id,
+            space_id,
+            thread_id,
+            bot_id,
+            bot_slug: "analyst".to_string(),
+            bot_name: "数据分析师".to_string(),
+            delta: "你好".to_string(),
+            done: false,
+        };
+        let delta_json = serde_json::to_value(&delta)?;
+        assert_eq!(delta_json["type"], "bot_reply_delta");
+        assert_eq!(delta_json["bot_slug"], "analyst");
+        assert_eq!(delta_json["bot_name"], "数据分析师");
+        assert_eq!(delta_json["delta"], "你好");
+        assert_eq!(delta_json["done"], false);
+        assert_eq!(serde_json::from_value::<SystemEvent>(delta_json)?, delta);
+
+        let step_running = SystemEvent::BotToolStep {
+            org_id,
+            space_id,
+            thread_id,
+            bot_id,
+            bot_slug: "analyst".to_string(),
+            tool_name: "kb_search_documents".to_string(),
+            summary: "正在检索空间知识库「季度复盘」".to_string(),
+            status: "running".to_string(),
+            approval_id: None,
+        };
+        let step_running_json = serde_json::to_value(&step_running)?;
+        assert_eq!(step_running_json["type"], "bot_tool_step");
+        assert!(step_running_json.get("approval_id").is_none());
+        assert_eq!(
+            serde_json::from_value::<SystemEvent>(step_running_json)?,
+            step_running
+        );
+
+        let step_pending = SystemEvent::BotToolStep {
+            org_id,
+            space_id,
+            thread_id,
+            bot_id,
+            bot_slug: "analyst".to_string(),
+            tool_name: "tables_create_row".to_string(),
+            summary: "创建多维表记录已提交人工审批".to_string(),
+            status: "pending_approval".to_string(),
+            approval_id: Some(approval_id),
+        };
+        let step_pending_json = serde_json::to_value(&step_pending)?;
+        assert_eq!(step_pending_json["type"], "bot_tool_step");
+        assert_eq!(step_pending_json["status"], "pending_approval");
+        assert_eq!(step_pending_json["approval_id"], approval_id.to_string());
+        assert_eq!(
+            serde_json::from_value::<SystemEvent>(step_pending_json)?,
+            step_pending
+        );
+
+        let activity = SystemEvent::BotActivity {
+            org_id,
+            space_id,
+            thread_id: Some(thread_id),
+            bot_id: None,
+            action: "trigger_completed".to_string(),
+            summary: "定时值班任务已完成".to_string(),
+            attention_dot: AttentionDot::Unread,
+        };
+        let activity_json = serde_json::to_value(&activity)?;
+        assert_eq!(activity_json["type"], "bot_activity");
+        assert_eq!(activity_json["action"], "trigger_completed");
+        assert_eq!(activity_json["attention_dot"], "unread");
+        assert!(activity_json.get("bot_id").is_none());
+        assert_eq!(
+            serde_json::from_value::<SystemEvent>(activity_json)?,
+            activity
+        );
+
+        Ok(())
+    }
 }

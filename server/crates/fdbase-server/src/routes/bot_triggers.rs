@@ -7,6 +7,7 @@ use fdbase_proto::dto::bots::{
     BotTriggerDto, BotTriggerRunDto, CreateBotTriggerRequest, RunBotTriggerRequest,
     RunBotTriggerResponse, UpdateBotTriggerRequest,
 };
+use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::{ErrorBody, SpaceId, SpaceRole};
 use serde::Deserialize;
 use serde_json::json;
@@ -237,10 +238,47 @@ pub async fn run_bot_trigger(
     let services = state.require_services()?;
     authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
     let payload = req.map(|Json(v)| v).unwrap_or_default();
-    let resp = services
+    let resp = match services
         .bots
         .run_trigger_now(&principal, space_id, trigger_id, payload)
-        .await?;
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            services.core.events.publish(SystemEvent::BotActivity {
+                org_id: principal.org_id,
+                space_id,
+                thread_id: None,
+                bot_id: None,
+                action: "trigger_failed".to_string(),
+                summary: format!("值班触发器执行失败：{err}"),
+                attention_dot: AttentionDot::Failed,
+            });
+            return Err(err.into());
+        }
+    };
+
+    let has_pending_approval = resp
+        .posted_messages
+        .iter()
+        .any(|m| m.content.contains("\"status\":\"pending_approval\""));
+    let is_failed = resp.run.status == "failed";
+    let (action, attention_dot) = if is_failed {
+        ("trigger_failed", AttentionDot::Failed)
+    } else if has_pending_approval {
+        ("trigger_completed", AttentionDot::PendingApproval)
+    } else {
+        ("trigger_completed", AttentionDot::Unread)
+    };
+    services.core.events.publish(SystemEvent::BotActivity {
+        org_id: principal.org_id,
+        space_id,
+        thread_id: resp.run.thread_id,
+        bot_id: Some(resp.run.bot_id),
+        action: action.to_string(),
+        summary: format!("值班触发器「{}」执行完成", resp.trigger.name),
+        attention_dot,
+    });
 
     let target_id = trigger_id.to_string();
     let _ = services
