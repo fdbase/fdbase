@@ -9,7 +9,7 @@ use fdbase_proto::dto::tables::{
     CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
     TableAggregateRequest, TableAggregateResponse, TableDetail, TableFieldView,
     TableObsidianExportResponse, TableRecordView, TableSummary, UpdateFieldRequest,
-    UpdateRecordRequest, UpdateTableRequest,
+    UpdateRecordRequest, UpdateTableRequest, UpdateTableViewsResponse,
 };
 use fdbase_proto::{AppError, FieldId, Principal, RecordId, Role, SpaceId, TableId};
 use serde_json::Value;
@@ -19,6 +19,7 @@ use crate::domain::{
     csv_export_filename, disambiguate_slug, merge_and_validate_record, normalize_description,
     normalize_icon, normalize_table_name, prepare_new_field, prepare_seed_fields,
     prepare_updated_field, slugify, validate_bulk_records, validate_record_query, validate_views,
+    validate_views_json,
 };
 use crate::projection::render_record_obsidian_markdown;
 use crate::repo::TablesRepo;
@@ -139,12 +140,15 @@ impl TablesService {
             Some(raw) => normalize_icon(Some(&raw)),
             None => existing.icon,
         };
-        let new_views = match req.views {
-            Some(views) => validate_views(views)?,
-            None => existing.views,
+        let views_json = match req.views {
+            Some(views) => {
+                let validated = validate_views(views)?;
+                serde_json::to_value(&validated).map_err(|err| {
+                    AppError::Internal(format!("failed serializing table views: {err}"))
+                })?
+            }
+            None => existing.views_json,
         };
-        let views_json = serde_json::to_value(&new_views)
-            .map_err(|err| AppError::Internal(format!("failed serializing table views: {err}")))?;
 
         self.repo
             .update_table(
@@ -158,6 +162,24 @@ impl TablesService {
                 existing.field_count,
             )
             .await
+    }
+
+    /// Replaces a table's persisted saved views JSON array (`data_tables.views_json`).
+    pub async fn update_table_views(
+        &self,
+        principal: &Principal,
+        table_id: TableId,
+        views: Value,
+    ) -> Result<UpdateTableViewsResponse, AppError> {
+        let validated = validate_views_json(views)?;
+        let saved = self
+            .repo
+            .update_table_views(principal.org_id, table_id, &validated)
+            .await?;
+        Ok(UpdateTableViewsResponse {
+            table_id,
+            views: saved,
+        })
     }
 
     /// Deletes a structured table and cascades to its fields and records.

@@ -213,6 +213,10 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes::workspace::update_workspace_node)
                 .delete(routes::workspace::delete_workspace_node),
         )
+        .route(
+            "/api/v1/workspace/nodes/{id}/duplicate",
+            post(routes::workspace::duplicate_workspace_node),
+        )
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())
         // LLM gateway & usage
@@ -305,6 +309,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/kb/search", get(routes::kb::search_kb))
         // Structured multi-dimensional tables
         .route(
+            "/api/v1/spaces/{space_id}/tables",
+            get(routes::tables_views::list_space_tables),
+        )
+        .route(
             "/api/v1/tables",
             get(routes::tables::list_tables).post(routes::tables::create_table),
         )
@@ -313,6 +321,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::tables::get_table)
                 .patch(routes::tables::update_table)
                 .delete(routes::tables::delete_table),
+        )
+        .route(
+            "/api/v1/tables/{id}/views",
+            patch(routes::tables_views::update_table_views),
         )
         .route(
             "/api/v1/tables/{id}/fields",

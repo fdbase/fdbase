@@ -82,7 +82,8 @@ use fdbase_proto::dto::tables::{
     QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection, TableAggregateRequest,
     TableAggregateResponse, TableAggregateRow, TableDetail, TableFieldView,
     TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
-    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest, UpdateTableViewsRequest,
+    UpdateTableViewsResponse,
 };
 use fdbase_proto::dto::workflows::{
     CreateWorkflowRequest, ResumeWorkflowRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
@@ -121,8 +122,8 @@ use crate::routes::{
     approvals, audit, auth, bot_triggers, bots, calendar, canvases, channels, chat, collab, compat,
     connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
     meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
-    spaces, system, tables, tables_aggregate, tables_projection, updater, wire, workflows,
-    workspace,
+    spaces, system, tables, tables_aggregate, tables_projection, tables_views, updater, wire,
+    workflows, workspace,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -211,6 +212,7 @@ impl Modify for BearerSecurityAddon {
         workspace::create_workspace_node,
         workspace::update_workspace_node,
         workspace::delete_workspace_node,
+        workspace::duplicate_workspace_node,
         workspace::reorder_workspace_nodes,
         bots::list_bots,
         bots::create_bot,
@@ -270,10 +272,12 @@ impl Modify for BearerSecurityAddon {
         kb::upload_file,
         kb::download_document,
         kb::search_kb,
+        tables_views::list_space_tables,
         tables::list_tables,
         tables::create_table,
         tables::get_table,
         tables::update_table,
+        tables_views::update_table_views,
         tables::delete_table,
         tables::create_field,
         tables::update_field,
@@ -597,6 +601,8 @@ impl Modify for BearerSecurityAddon {
         UpdateFieldRequest,
         CreateTableRequest,
         UpdateTableRequest,
+        UpdateTableViewsRequest,
+        UpdateTableViewsResponse,
         TableRecordView,
         CreateRecordRequest,
         UpdateRecordRequest,

@@ -20,6 +20,7 @@ use common::{
 };
 use fdbase_proto::dto::auth::{AuthResponse, CreateMemberRequest, LoginRequest, UserSummary};
 use fdbase_proto::dto::events::SystemEvent;
+use fdbase_proto::dto::kb::{CreateDocumentRequest, DocumentDetail};
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_PROJECTS, CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary,
     UpdatePluginStateRequest,
@@ -28,11 +29,15 @@ use fdbase_proto::dto::projects::{CreateProjectRequest, ProjectSummary};
 use fdbase_proto::dto::spaces::{
     CreateSpaceRequest, SpaceMemberSummary, SpaceSummary, UpsertSpaceMemberRequest,
 };
+use fdbase_proto::dto::tables::{
+    CreateFieldRequest, CreateTableRequest, TableDetail, TableSummary, UpdateTableViewsRequest,
+    UpdateTableViewsResponse,
+};
 use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
     WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
 };
-use fdbase_proto::{Role, SpaceRole};
+use fdbase_proto::{FieldType, Role, SpaceRole};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -206,6 +211,8 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             target_uri: page_uri.clone(),
             title_cache: Some("Product Spec".to_string()),
             icon: Some("file-text".to_string()),
+            cover_url: None,
+            cover_position: None,
         }),
         StatusCode::CREATED,
     )
@@ -245,6 +252,8 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             target_uri: page_uri.clone(),
             title_cache: Some("Duplicate".to_string()),
             icon: None,
+            cover_url: None,
+            cover_position: None,
         }),
     )
     .await?;
@@ -263,6 +272,8 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             target_uri: format!("fdb://{space_a}/table/tbl-roadmap"),
             title_cache: Some("Q1 Roadmap".to_string()),
             icon: Some("table".to_string()),
+            cover_url: None,
+            cover_position: None,
         }),
         StatusCode::CREATED,
     )
@@ -284,6 +295,8 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             target_uri: format!("fdb://{space_a}/file/fil-deck"),
             title_cache: Some("Launch Deck.pdf".to_string()),
             icon: Some("paperclip".to_string()),
+            cover_url: None,
+            cover_position: None,
         }),
         StatusCode::CREATED,
     )
@@ -564,6 +577,8 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             target_uri: format!("fdb://{space_a}/file/fil-deck"),
             title_cache: Some("Launch Deck v2.pdf".to_string()),
             icon: None,
+            cover_url: None,
+            cover_position: None,
         }),
         StatusCode::CREATED,
     )
@@ -622,6 +637,536 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
     )
     .await?;
     assert_eq!(restored.nodes.len(), 3);
+
+    state.shutdown.cancel();
+    cleanup_tenant(&db, &owner, &tmp_dir).await;
+    cleanup_tenant(&db, &org2, &tmp_dir).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+
+    let owner = seed_isolated_org_and_login(&app, &db, "notion-m1-owner").await?;
+    let org2 = seed_isolated_org_and_login(&app, &db, "notion-m1-org2").await?;
+    let space_id = owner.space_id;
+
+    let (viewer, viewer_token) =
+        create_member_and_login(&app, &owner.token, "notion-m1-viewer", Role::Member).await?;
+    let _: SpaceMemberSummary = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/spaces/{space_id}/members"),
+        Some(&owner.token),
+        Some(&UpsertSpaceMemberRequest {
+            user_id: viewer.id,
+            role: SpaceRole::Viewer,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let services = state.require_services()?;
+    let mut rx = services.core.events.subscribe();
+
+    // 1. Create a parent folder node & verify default cover_position = 0.5, cover_url = None.
+    let parent_node: WorkspaceNode = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        Some(&CreateWorkspaceNodeRequest {
+            parent_id: None,
+            position: Some(10.0),
+            provider_plugin: "core.kb".to_string(),
+            node_kind: "folder".to_string(),
+            target_uri: format!("fdb://{space_id}/folder/root-dir"),
+            title_cache: Some("Product".to_string()),
+            icon: Some("folder".to_string()),
+            cover_url: None,
+            cover_position: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(parent_node.cover_url, None);
+    assert!((parent_node.cover_position - 0.5).abs() < f64::EPSILON);
+    let _ = rx.recv().await?;
+
+    // Reject dangerous cover_url protocols and out-of-range cover_position on POST.
+    for bad_cover in [
+        "javascript:alert(1)",
+        "data:image/svg+xml,<svg/>",
+        "http://insecure.example.com/a.png",
+    ] {
+        let (st, _) = send_status(
+            &app,
+            Method::POST,
+            &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+            Some(&owner.token),
+            Some(&json!({
+                "provider_plugin": "core.kb",
+                "node_kind": "page",
+                "target_uri": format!("fdb://{space_id}/page/bad-cover"),
+                "cover_url": bad_cover
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "must reject {bad_cover}");
+    }
+
+    for bad_pos in [-0.1, 1.01] {
+        let (st, _) = send_status(
+            &app,
+            Method::POST,
+            &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+            Some(&owner.token),
+            Some(&json!({
+                "provider_plugin": "core.kb",
+                "node_kind": "page",
+                "target_uri": format!("fdb://{space_id}/page/bad-pos"),
+                "cover_position": bad_pos
+            })),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "must reject cover_position {bad_pos}"
+        );
+    }
+
+    // 2. Create real KB document and workspace page node with cover_url & cover_position.
+    let src_doc: DocumentDetail = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/kb/documents",
+        Some(&owner.token),
+        Some(&CreateDocumentRequest {
+            space_id,
+            folder_id: None,
+            title: "Design Spec".to_string(),
+            content_md: Some("# Design Spec\n\nPixel-accurate Notion workspace.".to_string()),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let page_node: WorkspaceNode = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        Some(&CreateWorkspaceNodeRequest {
+            parent_id: Some(parent_node.id),
+            position: Some(100.0),
+            provider_plugin: "core.kb".to_string(),
+            node_kind: "page".to_string(),
+            target_uri: format!("fdb://{space_id}/page/{}", src_doc.id),
+            title_cache: Some(src_doc.title.clone()),
+            icon: Some("book-open".to_string()),
+            cover_url: Some("preset:warm-sand".to_string()),
+            cover_position: Some(0.25),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(page_node.cover_url.as_deref(), Some("preset:warm-sand"));
+    assert!((page_node.cover_position - 0.25).abs() < f64::EPSILON);
+    let _ = rx.recv().await?;
+
+    // PATCH cover_url across gradient/fdb/https, clear with "" and null, update cover_position & icon.
+    let patched_grad: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({
+            "cover_url": "gradient:dusk-coral",
+            "cover_position": 0.0,
+            "is_pinned": true
+        })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        patched_grad.cover_url.as_deref(),
+        Some("gradient:dusk-coral")
+    );
+    assert!((patched_grad.cover_position - 0.0).abs() < f64::EPSILON);
+    assert!(patched_grad.is_pinned);
+    let _ = rx.recv().await?;
+
+    // Clear cover_url & icon via empty string.
+    let cleared_empty: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({ "cover_url": "", "icon": "" })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(cleared_empty.cover_url, None);
+    assert_eq!(cleared_empty.icon, None);
+    let _ = rx.recv().await?;
+
+    // Set https cover_url and icon, then test clearing cover_url via null.
+    let patched_https: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({
+            "cover_url": "https://cdn.example.com/covers/notion.png",
+            "cover_position": 1.0,
+            "icon": "sparkles"
+        })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        patched_https.cover_url.as_deref(),
+        Some("https://cdn.example.com/covers/notion.png")
+    );
+    assert!((patched_https.cover_position - 1.0).abs() < f64::EPSILON);
+    assert_eq!(patched_https.icon.as_deref(), Some("sparkles"));
+    let _ = rx.recv().await?;
+
+    let cleared_null: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({ "cover_url": null })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(cleared_null.cover_url, None);
+    let _ = rx.recv().await?;
+
+    // Restore fdb:// cover_url & cover_position 0.75 before testing duplicate inheritance.
+    let patched_fdb: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({
+            "cover_url": format!("fdb://{space_id}/file/cover-banner"),
+            "cover_position": 0.75
+        })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        patched_fdb.cover_url.as_deref(),
+        Some(format!("fdb://{space_id}/file/cover-banner").as_str())
+    );
+    let ev_before_dup = rx.recv().await?;
+
+    // Reject invalid cover_url & cover_position on PATCH.
+    let (bad_patch_url, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({ "cover_url": "javascript:void(0)" })),
+    )
+    .await?;
+    assert_eq!(bad_patch_url, StatusCode::BAD_REQUEST);
+
+    let (bad_patch_pos, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        Some(&json!({ "cover_position": 1.5 })),
+    )
+    .await?;
+    assert_eq!(bad_patch_pos, StatusCode::BAD_REQUEST);
+
+    // 3. Duplicate page node: clones KB doc, inherits parent/icon/cover, position + 0.5, is_pinned=false.
+    let dup_page: WorkspaceNode = send_json::<(), _>(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspace/nodes/{}/duplicate", page_node.id),
+        Some(&owner.token),
+        None,
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_ne!(dup_page.id, page_node.id);
+    assert_ne!(dup_page.target_uri, page_node.target_uri);
+    assert_eq!(dup_page.parent_id, Some(parent_node.id));
+    assert!((dup_page.position - 100.5).abs() < f64::EPSILON);
+    assert_eq!(dup_page.title_cache, "Design Spec (Copy)");
+    assert_eq!(dup_page.icon.as_deref(), Some("sparkles"));
+    assert_eq!(dup_page.cover_url, patched_fdb.cover_url);
+    assert!((dup_page.cover_position - 0.75).abs() < f64::EPSILON);
+    assert!(!dup_page.is_pinned);
+
+    let ev_dup_page = rx.recv().await?;
+    assert!(ev_dup_page.rev > ev_before_dup.rev);
+    assert!(matches!(
+        ev_dup_page.event,
+        SystemEvent::WorkspaceTreeUpdated {
+            space_id: ev_space,
+            node_id,
+            ..
+        } if ev_space == space_id && node_id == Some(dup_page.id)
+    ));
+
+    let dup_doc_id = dup_page
+        .target_uri
+        .rsplit('/')
+        .next()
+        .ok_or("missing doc id in duplicated target_uri")?;
+    let dup_doc: DocumentDetail = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/documents/{dup_doc_id}"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(dup_doc.title, "Design Spec (Copy)");
+    assert_eq!(dup_doc.content_md, src_doc.content_md);
+
+    // 4. Create structured table, persist saved views via PATCH /api/v1/tables/{id}/views, verify reads & duplicate.
+    let src_table: TableDetail = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tables",
+        Some(&owner.token),
+        Some(&CreateTableRequest {
+            space_id,
+            name: "Sprint Tracker".to_string(),
+            description: Some("Core sprint tasks".to_string()),
+            icon: Some("kanban".to_string()),
+            fields: Some(vec![
+                CreateFieldRequest {
+                    key: Some("title".to_string()),
+                    name: "Title".to_string(),
+                    field_type: FieldType::Text,
+                    required: Some(true),
+                    options_json: Some(json!({})),
+                    position: Some(0),
+                    width_px: Some(240),
+                },
+                CreateFieldRequest {
+                    key: Some("status".to_string()),
+                    name: "Status".to_string(),
+                    field_type: FieldType::Select,
+                    required: Some(false),
+                    options_json: Some(json!({ "choices": ["Todo", "Doing", "Done"] })),
+                    position: Some(1),
+                    width_px: Some(160),
+                },
+            ]),
+            views: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // Reject non-array and >50 views payload.
+    let (bad_views_obj, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/tables/{}/views", src_table.table.id),
+        Some(&owner.token),
+        Some(&UpdateTableViewsRequest {
+            views: json!({ "not": "array" }),
+        }),
+    )
+    .await?;
+    assert_eq!(bad_views_obj, StatusCode::BAD_REQUEST);
+
+    let too_many: Vec<serde_json::Value> = (0..51)
+        .map(|i| json!({ "id": format!("v{i}"), "name": format!("View {i}"), "kind": "grid" }))
+        .collect();
+    let (bad_views_len, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/tables/{}/views", src_table.table.id),
+        Some(&owner.token),
+        Some(&UpdateTableViewsRequest {
+            views: serde_json::Value::Array(too_many),
+        }),
+    )
+    .await?;
+    assert_eq!(bad_views_len, StatusCode::BAD_REQUEST);
+
+    // Viewer cannot PATCH table views (403).
+    let (viewer_views_st, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/tables/{}/views", src_table.table.id),
+        Some(&viewer_token),
+        Some(&UpdateTableViewsRequest { views: json!([]) }),
+    )
+    .await?;
+    assert_eq!(viewer_views_st, StatusCode::FORBIDDEN);
+
+    let saved_views_payload = json!([
+        {
+            "id": "v_grid",
+            "name": "All Tasks",
+            "kind": "grid",
+            "sort_field": "title",
+            "sort_dir": "asc",
+            "hidden_fields": ["notes"]
+        },
+        {
+            "id": "v_board",
+            "name": "By Status",
+            "kind": "kanban",
+            "group_by_field": "status"
+        }
+    ]);
+    let views_resp: UpdateTableViewsResponse = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/tables/{}/views", src_table.table.id),
+        Some(&owner.token),
+        Some(&UpdateTableViewsRequest {
+            views: saved_views_payload.clone(),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(views_resp.table_id, src_table.table.id);
+    assert_eq!(views_resp.views, saved_views_payload);
+
+    // Verify GET /api/v1/spaces/{space_id}/tables & GET /api/v1/tables/{id} return views_json and views.
+    let space_tables: Vec<TableSummary> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/tables"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let found_tbl = space_tables
+        .iter()
+        .find(|t| t.id == src_table.table.id)
+        .ok_or("table missing from GET /api/v1/spaces/{space_id}/tables")?;
+    assert_eq!(found_tbl.views_json, saved_views_payload);
+    assert_eq!(found_tbl.views.len(), 2);
+
+    let fetched_detail: TableDetail = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tables/{}", src_table.table.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(fetched_detail.table.views_json, saved_views_payload);
+    assert_eq!(fetched_detail.table.views.len(), 2);
+
+    // Duplicate table workspace node -> clones table name, fields, and saved views.
+    let table_node: WorkspaceNode = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        Some(&CreateWorkspaceNodeRequest {
+            parent_id: Some(parent_node.id),
+            position: Some(200.0),
+            provider_plugin: "core.tables".to_string(),
+            node_kind: "table".to_string(),
+            target_uri: format!("fdb://{space_id}/table/{}", src_table.table.id),
+            title_cache: Some(src_table.table.name.clone()),
+            icon: Some("table-2".to_string()),
+            cover_url: Some("preset:slate-grid".to_string()),
+            cover_position: Some(0.4),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let _ = rx.recv().await?;
+
+    let dup_table_node: WorkspaceNode = send_json::<(), _>(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspace/nodes/{}/duplicate", table_node.id),
+        Some(&owner.token),
+        None,
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_ne!(dup_table_node.id, table_node.id);
+    assert_eq!(dup_table_node.parent_id, Some(parent_node.id));
+    assert!((dup_table_node.position - 200.5).abs() < f64::EPSILON);
+    assert_eq!(dup_table_node.title_cache, "Sprint Tracker (Copy)");
+    assert_eq!(dup_table_node.icon.as_deref(), Some("table-2"));
+    assert_eq!(
+        dup_table_node.cover_url.as_deref(),
+        Some("preset:slate-grid")
+    );
+    assert!((dup_table_node.cover_position - 0.4).abs() < f64::EPSILON);
+    assert!(!dup_table_node.is_pinned);
+    let _ = rx.recv().await?;
+
+    let dup_table_id = dup_table_node
+        .target_uri
+        .rsplit('/')
+        .next()
+        .ok_or("missing table id in duplicated target_uri")?;
+    let dup_table_detail: TableDetail = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tables/{dup_table_id}"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(dup_table_detail.table.name, "Sprint Tracker (Copy)");
+    assert_eq!(dup_table_detail.fields.len(), 2);
+    assert_eq!(dup_table_detail.fields[0].key, "title");
+    assert_eq!(dup_table_detail.fields[1].key, "status");
+    assert_eq!(dup_table_detail.table.views_json, saved_views_payload);
+
+    // Unsupported kind duplicate returns 400; Viewer duplicate returns 403; cross-org returns 404.
+    let (unsupported_dup, _) = send_status::<()>(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspace/nodes/{}/duplicate", parent_node.id),
+        Some(&owner.token),
+        None,
+    )
+    .await?;
+    assert_eq!(unsupported_dup, StatusCode::BAD_REQUEST);
+
+    let (viewer_dup, _) = send_status::<()>(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspace/nodes/{}/duplicate", page_node.id),
+        Some(&viewer_token),
+        None,
+    )
+    .await?;
+    assert_eq!(viewer_dup, StatusCode::FORBIDDEN);
+
+    let (cross_org_dup, _) = send_status::<()>(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspace/nodes/{}/duplicate", page_node.id),
+        Some(&org2.token),
+        None,
+    )
+    .await?;
+    assert_eq!(cross_org_dup, StatusCode::NOT_FOUND);
 
     state.shutdown.cancel();
     cleanup_tenant(&db, &owner, &tmp_dir).await;

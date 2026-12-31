@@ -38,6 +38,7 @@ pub mod system;
 pub mod tables;
 pub mod tables_aggregate;
 pub mod tables_projection;
+pub mod tables_views;
 pub mod updater;
 pub mod wire;
 pub mod workflows;
