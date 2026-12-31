@@ -48,8 +48,20 @@ FDBase ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded We
   - **L1 Microkernel**: Auth (Argon2id, HS256 JWT, OIDC PKCE, Scoped PATs, Pairing Codes), RBAC, Spaces, AES-256-GCM Vault, SSRF-hardened `netsec`, LLM Gateway, HITL Approvals, Audit, Monotonic `?since=<rev>` SSE event bus, and Ed25519-signed atomic updater.
   - **15 Core Plugins** (toggleable per org/space with strict SQL table ownership isolation): `core.chat`, `core.kb`, `core.tables`, `core.calendar`, `core.meetings`, `core.projects`, `core.collab`, `core.refinery`, `core.rag`, `core.gitkb`, `core.workflows`, `core.ontology`, `core.connectors`, `core.channels`, `core.devstudio`.
   - **20 Built-in Agent Tools & Open Extensions**: Multi-step ReAct execution with `ToolScopeCeiling` and HITL approval gates for mutations, plus bidirectional MCP (client + `POST /api/v1/mcp` server), Wire v2 JSON-RPC 2.0 sidecars (`plugins/`), Wasmtime v36 sandboxes, and Space `SKILL.md` capsules.
-- **OpenAPI 3.1 Multi-Client Core**: One authoritative contract (`docs/openapi.json` — 159 paths, 348 schemas) shared across Web, Electron Desktop, native SwiftUI iOS, and native Jetpack Compose Android clients.
+- **OpenAPI 3.1 Multi-Client Core**: One authoritative contract (`docs/openapi.json` — 159 paths, 348 schemas) shared across Desktop, native SwiftUI iOS, native Jetpack Compose Android, and per-instance Web access.
 - **Security by Construction**: Zero `unwrap`/`expect` in production Rust, poison-safe locks, nonce-fenced XML `PromptBuilder`, secret-redacting memory, non-root UID `10001` containers, fail-closed production secrets, and IMDS-blocking Helm `NetworkPolicy`.
+
+---
+
+## Product Positioning & Multi-Surface Division
+
+FDBase runs **one unified Rust + PostgreSQL 17 engine** for both **Personal** and **Enterprise** modes, with each client surface focused on what its platform does best:
+
+| Surface | Role | Capabilities & Scope |
+| :--- | :--- | :--- |
+| **Desktop** (`apps/desktop/`) | **Full-feature flagship & local compute hub** | Local-bundled Electron client (zero URL-wrapper feel); can spin up its own **Docker-free portable PostgreSQL 17 local instance** alongside connecting to **multiple remote instances** in one window; reuses local **Agent / CLI Harnesses**, heavy local compute, **offline speech-to-text**, system audio capture, and folder sync. |
+| **Mobile** (`apps/ios/`, `apps/android/`) | **Pocket command & capture client** | Native SwiftUI & Jetpack Compose apps with **voice-to-text / audio recorder**, instant approvals, and multi-instance support—connects to **remote enterprise servers or your local desktop instance** (no local CLI harness needed). |
+| **Web** (`apps/web/`, embedded in `fdbased`) | **Zero-install remote portal per instance** | Every running instance (cloud server or local desktop instance) ships a built-in browser portal sharing the same high-craft React 19 UI—covering full server workspace, admin, and public sharing within browser capabilities. |
 
 ---
 

@@ -24,7 +24,7 @@ description: Read first in every session for monorepo routing, architecture mode
 
 ## Core Engineering Rules
 
-1. **Obsidian Plugin Model**: Keep L1 microkernel thin and immutable; ship Core Plugins (`core.chat`, `core.kb`, `core.tables`) as toggleable modules; isolate Community Plugins (`plugins/`) behind MCP, Wire v2, Wasmtime, and Skills boundaries.
+1. **Obsidian Plugin Model & Multi-Surface Positioning**: Keep L1 microkernel thin and immutable (`server/` + PG17 sole engine, no SQLite dual-engine, no frontend Wasm); ship Core Plugins as toggleable modules; isolate Community Plugins (`plugins/`) behind MCP, Wire v2, Wasmtime, and Skills boundaries. **Desktop (`apps/desktop/`)** is the full-feature flagship & local compute hub (portable PG17 local instance + multi-instance + local CLI Harness + offline STT + audio/folder sync); **Mobile (`apps/ios/`, `apps/android/`)** connects to remote or desktop instances with voice/recorder & approvals (no local harness); **Web (`apps/web/`)** shares the same React UI as every instance's zero-install remote portal within browser boundaries.
 2. **Lint before prose**: Any mistake made twice becomes a deterministic rule in `tools/repo-lint.mjs` (or Clippy / Stylelint / TypeScript) whose message names the exact fix.
 3. **No legacy & whole delivery**: Delete dead code, obsolete shims, and unused abstractions immediately; zero bare `TODO`/`FIXME` in prod (`no-todo-marker`); keep effective code diffs `<= 1,500` lines by splitting multi-phase work into clean mergeable slices (`--diff-base`).
 4. **Evidence & reverse verification**: Never claim "tested" without real command output or screenshot evidence. Every bug fix must be reverse-verified (fail without fix, pass with fix) with a behavior-named regression test.
