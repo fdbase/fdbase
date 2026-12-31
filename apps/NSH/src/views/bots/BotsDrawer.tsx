@@ -37,6 +37,7 @@ import {
   HARNESS_ENGINES,
   type HarnessEngineOption,
   normalizeHarnessEngine,
+  taskStatusLabel,
   taskStatusTone,
   toBindingInputs,
 } from "./botsData";
@@ -481,7 +482,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           <Text class="text-sm font-medium text-foreground flex-1">
                             {task().title}
                           </Text>
-                          <ToneBadge label={task().status} tone={taskStatusTone(task().status)} />
+                          <ToneBadge
+                            label={taskStatusLabel(task().status)}
+                            tone={taskStatusTone(task().status)}
+                          />
                         </View>
                         <View class="flex-row items-center justify-between gap-2">
                           <Text class="text-xs text-ink-secondary truncate">

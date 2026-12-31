@@ -15,6 +15,7 @@ import { ToneIcon } from "../../ui";
 import { InlineApprovalCard } from "../bots/MessageRichBlocks";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 import {
+  formatApprovalPresentation,
   formatToolDuration,
   groupConsecutiveToolSteps,
   type ToolStepBlock,
@@ -124,7 +125,13 @@ function SingleToolCard(props: {
   const durationLabel = () => formatToolDuration(props.step.durationMs);
   const canExpand = () =>
     Boolean(props.step.args || props.step.output || props.step.error);
-  const headline = () => props.step.summary?.trim() || props.step.name;
+  const headline = () => {
+    const raw = props.step.summary?.trim() || props.step.name;
+    if (/^Execute\s+tool:/i.test(raw) || /\bin\s+space\s+[0-9a-f-]{36}/i.test(raw)) {
+      return formatApprovalPresentation({ title: raw, toolName: props.step.name }).title;
+    }
+    return raw;
+  };
 
   return (
     <View

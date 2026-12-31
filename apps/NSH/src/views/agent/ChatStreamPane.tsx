@@ -36,7 +36,10 @@ import {
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolGroupBlock } from "./ToolGroupBlock";
 import { type ComposerQuoteRef, ZCodeComposer } from "./ZCodeComposer";
-import { chatToolCallsToUnifiedSteps } from "./zcodeChatModel";
+import {
+  chatToolCallsToUnifiedSteps,
+  formatApprovalPresentation,
+} from "./zcodeChatModel";
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
@@ -50,11 +53,18 @@ function PermissionApprovalCard(props: {
   const isSubmitting = () => props.item.status === "submitting";
   const motion = createMessageEnterMotion();
 
+  const presentation = () =>
+    formatApprovalPresentation({
+      title: props.item.title,
+      toolName: props.item.toolName,
+      payloadPreview: props.item.payloadPreview,
+    });
+
   const settledLabel = () => {
     if (props.item.status === "approve_once") return t("agent.perm.approvedOnce");
     if (props.item.status === "allow_workspace") return t("agent.perm.allowedWorkspace");
     if (props.item.status === "deny") return t("agent.perm.denied");
-    return props.item.toolName;
+    return t("agent.approval.pending");
   };
 
   return (
@@ -66,7 +76,12 @@ function PermissionApprovalCard(props: {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-          <Text class="text-sm font-medium text-foreground truncate">{props.item.title}</Text>
+          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+          <If when={Boolean(presentation().toolCode)}>
+            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+              {presentation().toolCode ?? ""}
+            </Text>
+          </If>
         </View>
         <ToneBadge
           label={settledLabel()}
@@ -74,9 +89,9 @@ function PermissionApprovalCard(props: {
         />
       </View>
 
-      <If when={Boolean(props.item.payloadPreview)}>
+      <If when={Boolean(presentation().payloadPreview)}>
         <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{props.item.payloadPreview}</Text>
+          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
         </View>
       </If>
 
@@ -135,13 +150,37 @@ function ServerApprovalInlineCard(props: {
     }
   };
 
+  const presentation = () =>
+    formatApprovalPresentation({
+      title: props.approval.title,
+      toolName: props.approval.tool_name,
+      payloadPreview: props.approval.payload_preview,
+    });
+
   return (
     <View
+      testID={`server-approval-${props.approval.id}`}
       style={{ ...G2, ...motion.style }}
       class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
     >
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-sm font-medium text-foreground">{props.approval.title}</Text>
+        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+          <View
+            class={`w-2 h-2 rounded-full shrink-0 ${
+              props.approval.status === "pending"
+                ? "bg-warning"
+                : props.approval.status === "approved"
+                  ? "bg-added"
+                  : "bg-destructive"
+            }`}
+          />
+          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+          <If when={Boolean(presentation().toolCode)}>
+            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+              {presentation().toolCode ?? ""}
+            </Text>
+          </If>
+        </View>
         <ToneBadge
           label={
             props.approval.status === "pending"
@@ -153,9 +192,9 @@ function ServerApprovalInlineCard(props: {
           tone={props.approval.status === "pending" ? "warning" : "neutral"}
         />
       </View>
-      <If when={Boolean(props.approval.payload_preview)}>
+      <If when={Boolean(presentation().payloadPreview)}>
         <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{props.approval.payload_preview}</Text>
+          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
         </View>
       </If>
       <If when={props.approval.status === "pending"}>

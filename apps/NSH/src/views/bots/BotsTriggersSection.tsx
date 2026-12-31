@@ -29,8 +29,11 @@ import {
   BOT_TRIGGER_KIND_OPTIONS,
   BOT_TRIGGER_PRESETS,
   type BotTriggerPreset,
+  type BotTriggerWithSop,
   formatTriggerDateTime,
+  summarizeTriggerSopGraph,
   triggerKindLabel,
+  triggerSourceLabel,
   triggerStatusDotClass,
   triggerStatusLabel,
   validateCronExpr,
@@ -247,7 +250,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         selected={kindInput() === kindOpt()}
                         label={
                           kindOpt() === "cron"
-                            ? "定时巡检 (Cron)"
+                            ? "定时巡检"
                             : kindOpt() === "event"
                               ? "事件触发"
                               : "手动触发"
@@ -351,6 +354,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                   const runs = () => props.runsByTriggerId[trig().id] ?? [];
                   const isLoadingRuns = () => props.loadingRunsId === trig().id;
                   const feedback = () => feedbackById()[trig().id] ?? "";
+                  const sopSummary = () =>
+                    summarizeTriggerSopGraph((trig() as BotTriggerWithSop).sop_graph_json);
                   return (
                     <View
                       testID={`bots-trigger-card-${trig().id}`}
@@ -386,6 +391,21 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           {scheduleSummary(trig())}
                         </Text>
                       </View>
+
+                      {/* Optional restrained SOP graph summary */}
+                      <If when={Boolean(sopSummary())}>
+                        <View
+                          testID={`bots-trigger-sop-${trig().id}`}
+                          class="flex-row items-center gap-1.5"
+                        >
+                          <Text class="text-[11px] font-medium text-ink-secondary shrink-0 tabular-nums">
+                            {sopSummary()?.badgeLabel ?? ""}
+                          </Text>
+                          <Text class="text-[11px] text-ink-tertiary truncate flex-1">
+                            {sopSummary()?.detailText ?? ""}
+                          </Text>
+                        </View>
+                      </If>
 
                       {/* Last / Next run timestamps */}
                       <View class="flex-row items-center gap-3">
@@ -470,7 +490,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                       <Text class="text-xs text-foreground truncate flex-1">
                                         {run().error_message ||
                                           run().summary ||
-                                          run().trigger_source}
+                                          triggerSourceLabel(run().trigger_source)}
                                       </Text>
                                     </View>
                                     <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">

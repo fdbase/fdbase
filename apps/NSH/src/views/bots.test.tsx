@@ -33,7 +33,10 @@ import {
   reduceBotReplyDelta,
   reduceBotThinkingDelta,
   reduceBotToolStep,
+  summarizeTriggerSopGraph,
+  taskStatusLabel,
   toBindingInputs,
+  triggerSourceLabel,
   validateCronExpr,
 } from "./bots/botsData";
 import {
@@ -372,6 +375,13 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         cron_expr: "0 * * * *",
         event_type: null,
         prompt_template: "巡检台账异常",
+        sop_graph_json: {
+          nodes: [
+            { step: 1, title: "拉取台账数据" },
+            { step: 2, title: "核对字段异常" },
+            { step: 3, title: "生成巡检摘要" },
+          ],
+        },
         enabled: true,
         require_hitl: false,
         last_run_at: "2026-04-02T09:00:00.000Z",
@@ -517,9 +527,9 @@ describe("botsData pure helpers", () => {
     expect(normalizeHarnessEngine("react")).toBe("react");
     expect(normalizeHarnessEngine("claude")).toBe("claude");
 
-    expect(formatHarnessEngineLabel("zeroclaw")).toBe("内置 ZeroClaw");
-    expect(formatHarnessEngineLabel("builtin")).toBe("内置 ZeroClaw");
-    expect(formatHarnessEngineLabel("")).toBe("内置 ZeroClaw");
+    expect(formatHarnessEngineLabel("zeroclaw")).toBe("内置 ZeroClaw（默认）");
+    expect(formatHarnessEngineLabel("builtin")).toBe("内置 ZeroClaw（默认）");
+    expect(formatHarnessEngineLabel("")).toBe("内置 ZeroClaw（默认）");
     expect(formatHarnessEngineLabel("react")).toBe("轻量 ReAct");
     expect(formatHarnessEngineLabel("claude")).toBe("Claude");
     expect(formatHarnessEngineLabel("acp")).toBe("ACP");
@@ -651,6 +661,42 @@ describe("botsData pure helpers", () => {
     ];
     expect(hasActiveDutyTrigger(sampleTriggers, "bot-data")).toBe(true);
     expect(hasActiveDutyTrigger(sampleTriggers, "bot-dev")).toBe(false);
+  });
+
+  test("summarizes trigger sop_graph_json into restrained step count and ordered node titles", () => {
+    const summary = summarizeTriggerSopGraph({
+      nodes: [
+        { step: 2, title: "核对字段异常" },
+        { step: 1, title: "拉取台账数据" },
+        { step: 3, title: "生成巡检摘要" },
+      ],
+    });
+    expect(summary?.stepCount).toBe(3);
+    expect(summary?.badgeLabel).toBe("SOP · 3 步");
+    expect(summary?.detailText).toBe("拉取台账数据 → 核对字段异常 → 生成巡检摘要");
+
+    const longSummary = summarizeTriggerSopGraph(
+      JSON.stringify({
+        nodes: [
+          { step: 1, title: "采集日志" },
+          { step: 2, title: "归类异常" },
+          { step: 3, title: "生成报告" },
+          { step: 4, title: "发送通知" },
+        ],
+      }),
+    );
+    expect(longSummary?.badgeLabel).toBe("SOP · 4 步");
+    expect(longSummary?.detailText).toBe("采集日志 → 归类异常 → 生成报告 等 4 步");
+
+    expect(summarizeTriggerSopGraph(null)).toBeNull();
+    expect(summarizeTriggerSopGraph({ nodes: [] })).toBeNull();
+    expect(summarizeTriggerSopGraph("not-json")).toBeNull();
+
+    expect(taskStatusLabel("running")).toBe("进行中");
+    expect(taskStatusLabel("completed")).toBe("已完成");
+    expect(taskStatusLabel("pending")).toBe("待执行");
+    expect(triggerSourceLabel("manual")).toBe("手动试跑");
+    expect(triggerSourceLabel("cron")).toBe("定时触发");
   });
 
   test("splits fenced code blocks and parses tool_trace segments & approval IDs", () => {
@@ -899,6 +945,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-task-item-task-1");
     expect(app.texts()).toContain("核对 Q2 指标台账差异");
     expect(app.texts()).toContain("正在比对 12 条台账记录");
+    expect(app.texts()).toContain("进行中");
   });
 
   test("manages autonomous duty triggers: roster badge, preset create, toggle, run now & message sync", async () => {
@@ -918,6 +965,13 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     // Open Triggers drawer via top header shortcut
     await app.press("id:bots-open-triggers-btn");
     await app.waitFor("id:bots-triggers-drawer");
+
+    // Switching to bot-data shows restrained SOP summary for triggers carrying sop_graph_json
+    await app.press("id:bots-triggers-pick-bot-data");
+    await app.waitFor("id:bots-trigger-sop-trig-existing");
+    expect(app.texts()).toContain("SOP · 3 步");
+    expect(app.texts()).toContain("拉取台账数据 → 核对字段异常 → 生成巡检摘要");
+    await app.press("id:bots-triggers-pick-bot-dev");
 
     // Open collapsible 30s create form and apply 'daily-brief' preset
     await app.press("id:bots-trigger-new-btn");

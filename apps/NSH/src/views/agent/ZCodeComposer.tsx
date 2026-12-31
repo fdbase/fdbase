@@ -433,7 +433,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 >
                   {props.selectedModelLabel}
                 </Text>
-                <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary" />
+                <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
               </Button>
 
               {/* Thought Level Cycle Control */}

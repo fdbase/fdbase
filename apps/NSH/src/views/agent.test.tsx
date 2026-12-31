@@ -30,6 +30,7 @@ import {
   cycleNextEffort,
   dequeueFollowUp,
   enqueueFollowUp,
+  formatApprovalPresentation,
   formatReasoningElapsed,
   formatToolDuration,
   groupConsecutiveToolSteps,
@@ -37,6 +38,8 @@ import {
   reduceReasoningCollapseState,
   removeQueuedFollowUp,
   resolveReasoningLiveSummary,
+  resolveWriteToolChineseAction,
+  stripSpaceUuidArtifacts,
   syncEffortForModel,
 } from "./agent/zcodeChatModel";
 import { buildPiplAudioStartRequest } from "./settings/AudioSettingsPane";
@@ -634,6 +637,41 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     await Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, "");
     setNativeBridgeForTest(null);
   });
+
+  test("formats server write-tool approvals into Chinese actions with concise tool code and strips bare UUIDs", () => {
+    const uuid = "550e8400-e29b-41d4-a716-446655440000";
+    const cal = formatApprovalPresentation({
+      title: "Execute tool: calendar_create_event",
+      toolName: "tool.calendar_create_event",
+      payloadPreview: `Agent requested write tool 'calendar_create_event' (Create a calendar event) in space ${uuid}`,
+    });
+    expect(cal.title).toBe("创建日程");
+    expect(cal.toolCode).toBe("calendar_create_event");
+    expect(cal.payloadPreview).toBe("请求执行「创建日程」，等待人工确认");
+    expect(cal.payloadPreview).not.toContain(uuid);
+    expect(cal.title).not.toContain("Execute tool");
+
+    const mem = formatApprovalPresentation({
+      title: "Execute tool: memory_ingest",
+      payloadPreview: `Agent requested write tool 'memory_ingest' (写入项目关键决策记忆) in space ${uuid}`,
+    });
+    expect(mem.title).toBe("写入空间记忆");
+    expect(mem.toolCode).toBe("memory_ingest");
+    expect(mem.payloadPreview).toBe("写入项目关键决策记忆");
+
+    const node = formatApprovalPresentation({
+      title: "Execute tool: node_run_task",
+      toolName: "node_run_task",
+      payloadPreview: `在节点 mac-studio 上运行测试 in space ${uuid}`,
+    });
+    expect(node.title).toBe("委托本机节点执行任务");
+    expect(node.toolCode).toBe("node_run_task");
+    expect(node.payloadPreview).toBe("在节点 mac-studio 上运行测试");
+    expect(node.payloadPreview).not.toContain(uuid);
+
+    expect(resolveWriteToolChineseAction("tool.table_create_record")).toBe("写入数据表记录");
+    expect(stripSpaceUuidArtifacts(`更新记录 in space ${uuid}`)).toBe("更新记录");
+  });
 });
 
 describe("AgentWorkbenchView & SettingsView headless UI", () => {
@@ -794,10 +832,28 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
         ]),
         "GET */api/v1/conversations/conv-zcode-1/messages": jsonResp([]),
         "GET */api/v1/spaces/default/bots": jsonResp([]),
-        "GET */api/v1/approvals*": jsonResp([]),
+        "GET */api/v1/approvals*": jsonResp([
+          {
+            id: "apr-srv-cal",
+            title: "Execute tool: calendar_create_event",
+            tool_name: "tool.calendar_create_event",
+            payload_preview:
+              "Agent requested write tool 'calendar_create_event' (Create a calendar event) in space 550e8400-e29b-41d4-a716-446655440000",
+            status: "pending",
+            created_at: "2026-04-02T10:00:00Z",
+          },
+        ]),
       },
     });
     await app.waitFor("id:agent-workbench-view");
+
+    // 0. Server write-tool approval card renders humanized Chinese action + concise tool code without bare UUID
+    await app.waitFor("id:server-approval-apr-srv-cal");
+    const approvalTexts = app.texts().join(" ");
+    expect(approvalTexts).toContain("创建日程");
+    expect(approvalTexts).toContain("calendar_create_event");
+    expect(approvalTexts).not.toContain("Execute tool:");
+    expect(approvalTexts).not.toContain("550e8400-e29b-41d4-a716-446655440000");
 
     // 1. Default gateway model loaded -> shows display_name, effort level (中), and context window (200K)
     await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));

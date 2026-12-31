@@ -11,7 +11,7 @@ import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
 import type { GatewayModelItem, HarnessAgentInfo } from "../../lib/types";
 import { EngineIcon, ToneBadge, ToneIcon } from "../../ui";
-import { resolveAgentEngineIconId } from "./agentState";
+import { formatHarnessAgentName, resolveAgentEngineIconId } from "./agentState";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 import { formatCompactTokens, groupGatewayModels } from "./zcodeChatModel";
 
@@ -101,7 +101,10 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
     const q = searchQuery().trim().toLowerCase();
     if (!q) return list;
     return list.filter(
-      (h) => h.name.toLowerCase().includes(q) || h.id.toLowerCase().includes(q),
+      (h) =>
+        formatHarnessAgentName(h).toLowerCase().includes(q) ||
+        h.name.toLowerCase().includes(q) ||
+        h.id.toLowerCase().includes(q),
     );
   });
 
@@ -200,9 +203,9 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                       : "bg-transparent hover:bg-tint-field"
                   }`}
                 >
-                  <View class="flex-row items-center gap-2 min-w-0">
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <EngineIcon engineId="space:default" size={15} />
-                    <Text class="text-sm font-medium text-foreground">
+                    <Text class="text-sm font-medium text-foreground truncate">
                       {t("agent.spaceModel")}
                     </Text>
                   </View>
@@ -229,9 +232,11 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                           : "bg-transparent hover:bg-tint-field"
                       }`}
                     >
-                      <View class="flex-row items-center gap-2 min-w-0">
+                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <EngineIcon engineId={resolveAgentEngineIconId(agent().id)} size={15} />
-                        <Text class="text-sm font-medium text-foreground">{agent().name}</Text>
+                        <Text class="text-sm font-medium text-foreground truncate">
+                          {formatHarnessAgentName(agent())}
+                        </Text>
                       </View>
                       <If when={props.selectedEngineId === key()}>
                         <ToneIcon name="check" size={14} class="tint-foreground shrink-0" />

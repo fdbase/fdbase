@@ -64,7 +64,7 @@ export function formatHarnessEngineLabel(raw?: string | null): string {
   const trimmed = (raw ?? "").trim();
   const norm = trimmed.toLowerCase();
   if (!norm || norm === "zeroclaw" || norm === "builtin") {
-    return "内置 ZeroClaw";
+    return "内置 ZeroClaw（默认）";
   }
   if (norm === "react") return "轻量 ReAct";
   if (norm === "claude") return "Claude";
@@ -286,6 +286,94 @@ export function taskStatusTone(status: string): "neutral" | "accent" | "warning"
     default:
       return "neutral";
   }
+}
+
+export function taskStatusLabel(status: string): string {
+  switch (status.toLowerCase()) {
+    case "completed":
+    case "done":
+      return "已完成";
+    case "running":
+    case "in_progress":
+      return "进行中";
+    case "failed":
+    case "error":
+      return "已失败";
+    case "pending":
+    case "queued":
+      return "待执行";
+    default:
+      return status;
+  }
+}
+
+export function triggerSourceLabel(source?: string | null): string {
+  switch ((source ?? "").trim().toLowerCase()) {
+    case "cron":
+      return "定时触发";
+    case "event":
+      return "事件触发";
+    case "manual":
+      return "手动试跑";
+    default:
+      return "已触发";
+  }
+}
+
+export type BotTriggerWithSop = BotTriggerDto & {
+  sop_graph_json?: unknown;
+};
+
+export interface TriggerSopSummary {
+  readonly stepCount: number;
+  readonly nodeTitles: readonly string[];
+  readonly badgeLabel: string;
+  readonly detailText: string;
+}
+
+/**
+ * Parses an optional trigger `sop_graph_json` payload into a restrained summary
+ * (`SOP · N 步` + ordered node titles) for `BotsDrawer` / `BotsTriggersSection`.
+ */
+export function summarizeTriggerSopGraph(raw: unknown): TriggerSopSummary | null {
+  if (!raw) return null;
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const nodesRaw = (parsed as { nodes?: unknown }).nodes;
+  if (!Array.isArray(nodesRaw) || nodesRaw.length === 0) return null;
+
+  const extracted: { step: number; title: string }[] = [];
+  for (let i = 0; i < nodesRaw.length; i += 1) {
+    const node = nodesRaw[i];
+    if (!node || typeof node !== "object") continue;
+    const rec = node as { step?: unknown; title?: unknown };
+    const title = typeof rec.title === "string" ? rec.title.trim() : "";
+    if (!title) continue;
+    const step = typeof rec.step === "number" && Number.isFinite(rec.step) ? rec.step : i + 1;
+    extracted.push({ step, title });
+  }
+  if (extracted.length === 0) return null;
+
+  extracted.sort((a, b) => a.step - b.step);
+  const nodeTitles = extracted.map((n) => n.title);
+  const head = nodeTitles.slice(0, 3).join(" → ");
+  const detailText = nodeTitles.length > 3 ? `${head} 等 ${nodeTitles.length} 步` : head;
+
+  return {
+    stepCount: nodeTitles.length,
+    nodeTitles,
+    badgeLabel: `SOP · ${nodeTitles.length} 步`,
+    detailText,
+  };
 }
 
 /* ── Autonomous Duty Triggers (Parity with Web BotTriggersPanel) ─────── */

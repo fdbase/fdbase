@@ -570,3 +570,131 @@ export function removeQueuedFollowUp(
 ): QueuedMessageItem[] {
   return queue.filter((item) => item.id !== id);
 }
+
+/* ── 7. Humanized Approval & Write-Tool Presentation ──────────────────── */
+
+const SERVER_WRITE_TOOL_ACTIONS: Readonly<Record<string, string>> = {
+  calendar_create_event: "创建日程",
+  meetings_create_action_item: "创建会议行动项",
+  memory_ingest: "写入空间记忆",
+  memory_write: "写入空间记忆",
+  memory_forget: "删除空间记忆",
+  memory_delete: "删除空间记忆",
+  node_run_task: "委托本机节点执行任务",
+  delegate_local_task: "委托本机节点执行任务",
+  table_create_record: "写入数据表记录",
+  tables_create_record: "写入数据表记录",
+  "core.tables.write": "写入数据表记录",
+  "core.kb.write": "写入知识库文档",
+  kb_write: "写入知识库文档",
+  projects_create_task: "创建项目任务",
+  projects_batch_transition_tasks: "批量流转项目任务",
+  team_delegate_task: "委派协作任务",
+  workflow_trigger: "触发工作流",
+  ontology_execute_action: "执行本体动作",
+  gitkb_sync_push: "推送代码知识库",
+  "canvas.apply_layout": "应用画布布局",
+  "workspace.write": "写入工作区文件",
+  "workspace.write_file": "写入工作区文件",
+  write_file: "写入工作区文件",
+  "workspace.exec": "执行终端命令",
+  shell_exec: "执行终端命令",
+  bash: "执行终端命令",
+};
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const IN_SPACE_UUID_RE =
+  /\s*\bin\s+space\s+['"]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}['"]?/gi;
+const EXECUTE_TOOL_RE = /^Execute\s+tool:\s*([a-zA-Z0-9_.-]+)\s*$/i;
+const AGENT_WRITE_TOOL_RE =
+  /^Agent\s+requested\s+write\s+tool\s+['"]([^'"]+)['"](?:\s*\(([^)]*)\))?(?:\s+in\s+space\s+['"]?[0-9a-f-]+['"]?)?\.?$/i;
+
+export function normalizeApprovalToolCode(raw?: string | null): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/^tool\./i, "").trim();
+  return cleaned || null;
+}
+
+export function resolveWriteToolChineseAction(toolName?: string | null): string | null {
+  const code = normalizeApprovalToolCode(toolName);
+  if (!code) return null;
+  return SERVER_WRITE_TOOL_ACTIONS[code] ?? SERVER_WRITE_TOOL_ACTIONS[code.toLowerCase()] ?? null;
+}
+
+/** Strips debug `in space <uuid>` phrases and bare UUIDs while keeping readable content intact. */
+export function stripSpaceUuidArtifacts(text: string): string {
+  return text
+    .replace(IN_SPACE_UUID_RE, "")
+    .replace(UUID_RE, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:!?，。；：！？])/g, "$1")
+    .trim();
+}
+
+export interface FormattedApprovalPresentation {
+  title: string;
+  toolCode: string | null;
+  payloadPreview: string;
+}
+
+/**
+ * Formats server/local HITL approval titles & payload previews into clear Chinese actions
+ * plus a concise tool code, removing `Execute tool: ...`, `in space <uuid>`, and bare UUIDs.
+ */
+export function formatApprovalPresentation(input: {
+  title?: string | null;
+  toolName?: string | null;
+  payloadPreview?: string | null;
+}): FormattedApprovalPresentation {
+  const rawTitle = (input.title ?? "").trim();
+  const rawPreview = (input.payloadPreview ?? "").trim();
+
+  const execMatch = EXECUTE_TOOL_RE.exec(rawTitle);
+  const agentReqMatch = AGENT_WRITE_TOOL_RE.exec(rawPreview);
+
+  const toolCode =
+    normalizeApprovalToolCode(input.toolName) ??
+    normalizeApprovalToolCode(execMatch?.[1]) ??
+    normalizeApprovalToolCode(agentReqMatch?.[1]);
+
+  const chineseAction = resolveWriteToolChineseAction(toolCode);
+
+  let title = rawTitle;
+  const titleIsRawToolCode =
+    Boolean(execMatch) ||
+    !title ||
+    (toolCode !== null &&
+      (title.toLowerCase() === toolCode.toLowerCase() ||
+        title.toLowerCase() === `tool.${toolCode.toLowerCase()}`));
+
+  if (titleIsRawToolCode) {
+    title = chineseAction ?? "执行写操作";
+  } else {
+    title = stripSpaceUuidArtifacts(title) || chineseAction || "执行写操作";
+  }
+
+  let payloadPreview = rawPreview;
+  if (agentReqMatch) {
+    const reqTool = normalizeApprovalToolCode(agentReqMatch[1]) ?? toolCode;
+    const reqAction = resolveWriteToolChineseAction(reqTool) ?? chineseAction;
+    const desc = stripSpaceUuidArtifacts(agentReqMatch[2] ?? "");
+    const hasChineseDesc = /[\u4e00-\u9fff]/.test(desc);
+    if (hasChineseDesc) {
+      payloadPreview = desc;
+    } else if (reqAction) {
+      payloadPreview = `请求执行「${reqAction}」，等待人工确认`;
+    } else {
+      payloadPreview = "请求执行敏感写操作，等待人工确认";
+    }
+  } else if (payloadPreview) {
+    payloadPreview = stripSpaceUuidArtifacts(payloadPreview);
+  }
+
+  return {
+    title,
+    toolCode,
+    payloadPreview,
+  };
+}

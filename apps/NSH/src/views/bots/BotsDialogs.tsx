@@ -183,13 +183,13 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
             size={13}
             class="tint-ink-secondary"
           />
-          <Text class="text-xs font-medium text-ink-secondary">高级选项（@slug / 引擎）</Text>
+          <Text class="text-xs font-medium text-ink-secondary">高级选项（呼叫标识 / 引擎）</Text>
         </Button>
 
         <If when={showAdvanced()}>
           <View testID="bots-create-advanced-section" class="gap-3 rounded-[10px] bg-tint-group p-3">
             <ToneInput
-              label="@slug"
+              label="呼叫标识（@）"
               value={slug()}
               placeholder="dev-buddy"
               testID="bots-create-slug-input"
@@ -294,7 +294,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
     <ToneDialog
       open={true}
       title="新建协作房间"
-      description="拉入多位 AI 同事，在统一上下文中通过 @slug 或 @all 协同。"
+      description="拉入多位 AI 同事，在统一上下文中通过 @同事名 或 @all 协同。"
       testID="bots-create-room-dialog"
       widthClass="w-[460px]"
       onClose={props.onClose}

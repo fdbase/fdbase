@@ -14,6 +14,7 @@ import { resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, createMessageEnterMotion, G2 } from "../agent/motionPresets";
+import { formatApprovalPresentation } from "../agent/zcodeChatModel";
 
 export interface ToolTraceStep {
   id: string;
@@ -446,6 +447,13 @@ export function InlineApprovalCard(props: {
     }
   };
 
+  const presentation = () =>
+    formatApprovalPresentation({
+      title: props.approval.title,
+      toolName: props.approval.tool_name,
+      payloadPreview: props.approval.payload_preview,
+    });
+
   return (
     <View
       testID={props.testID ?? `inline-approval-${props.approval.id}`}
@@ -463,7 +471,12 @@ export function InlineApprovalCard(props: {
                   : "bg-destructive"
             }`}
           />
-          <Text class="text-sm font-medium text-foreground truncate">{props.approval.title}</Text>
+          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+          <If when={Boolean(presentation().toolCode)}>
+            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+              {presentation().toolCode ?? ""}
+            </Text>
+          </If>
         </View>
         <ToneBadge
           label={
@@ -477,9 +490,9 @@ export function InlineApprovalCard(props: {
         />
       </View>
 
-      <If when={Boolean(props.approval.payload_preview)}>
+      <If when={Boolean(presentation().payloadPreview)}>
         <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{props.approval.payload_preview}</Text>
+          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
         </View>
       </If>
 

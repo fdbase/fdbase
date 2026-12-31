@@ -425,10 +425,16 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                 else={
                   <View class="flex-1 w-full max-w-[780px] items-center justify-center px-5 gap-1.5">
                     <Text class="text-base font-medium text-foreground">
-                      {props.messagesLoading ? "加载消息中…" : "房间已就绪"}
+                      {props.messagesLoading
+                        ? "加载消息中…"
+                        : props.participantBots.length === 1
+                          ? `与 ${props.participantBots[0].name} 的直聊已就绪`
+                          : "协作房间已就绪"}
                     </Text>
                     <Text class="text-xs text-ink-secondary">
-                      在下方输入 @slug 或 @all 即可唤醒对应 AI 同事协同回复。
+                      {props.participantBots.length === 1
+                        ? "直接输入问题即可对话，无需手动 @。"
+                        : "在下方输入 @同事名 或 @all 即可呼叫对应 AI 同事协同回复。"}
                     </Text>
                   </View>
                 }
@@ -541,7 +547,11 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         modelTriggerTestID="bots-model-trigger"
         modelPickerTestID="bots-model-picker"
         stopBtnTestID="bots-stop-btn"
-        placeholder="输入消息，键入 @ 呼叫同事或 @all…"
+        placeholder={
+          props.participantBots.length === 1
+            ? `向 ${props.participantBots[0].name} 发消息…`
+            : "输入消息，键入 @ 呼叫同事或 @all…"
+        }
         accessibilityLabel="向 AI 同事发送消息"
         streaming={hasLiveStreaming()}
         models={props.gatewayModels ?? []}
