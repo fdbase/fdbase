@@ -11,6 +11,9 @@ const sOpt = (v: unknown): string | undefined => (typeof v === "string" ? v : un
 const nOpt = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const sArr = (v: unknown): string[] | undefined =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined;
+const sMap = (v: unknown): Record<string, string> | undefined => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined; const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) if (typeof val === "string") out[k] = val; return out; };
 const def = <O extends Record<string, unknown>>(o: O) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 const validateRootArg = (dirPath: string): string => { const t = reqStr(dirPath, "dirPath");
@@ -51,7 +54,15 @@ export const REMOTE_IPC_CHANNELS = Object.freeze({
   EVENT_AUDIO_SEGMENT_READY: "fdbase:event:audio-segment-ready",
   EVENT_MEETING_DETECTED: "fdbase:event:meeting-detected", EVENT_TOP_CHROME_STATE: "fdbase:event:top-chrome-state",
   EVENT_OS_COMMAND: "fdbase:event:os-command", EVENT_DROP_INGEST_PROGRESS: "fdbase:event:drop-ingest-progress",
-  EVENT_UPDATE_STATE: "fdbase:event:update-state" } as const);
+  EVENT_UPDATE_STATE: "fdbase:event:update-state",
+  HARNESS_GET_REGISTRY: "fdb:harness:registry:get", TRUST_LIST_FOLDERS: "fdb:trust:folders:list",
+  TRUST_GRANT_FOLDER: "fdb:trust:folders:grant", TRUST_REVOKE_FOLDER: "fdb:trust:folders:revoke",
+  TRUST_CHECK_FOLDER: "fdb:trust:folders:check", WORKTREE_CREATE: "fdb:worktree:create",
+  WORKTREE_LIST: "fdb:worktree:list", WORKTREE_DIFF: "fdb:worktree:diff",
+  WORKTREE_CLEANUP: "fdb:worktree:cleanup", PTY_SPAWN: "fdb:pty:spawn", PTY_LIST: "fdb:pty:list",
+  PTY_WRITE: "fdb:pty:write", PTY_RESIZE: "fdb:pty:resize", PTY_CLOSE: "fdb:pty:close",
+  SHIM_LIST: "fdb:shim:list", SHIM_RESOLVE_HITL: "fdb:shim:hitl:resolve",
+  SHIM_SIGNAL: "fdb:shim:signal" } as const);
 type ClearCacheRes = { readonly ok: boolean; readonly clearedFiles: number; readonly freedBytes: number };
 type TopChromeEvt = T.TopChromeStateEventIPC;
 type MeetingSessionsRes = { readonly sessions: readonly T.DetectedMeetingSession[]; readonly autoRecordStarted: false };
@@ -198,7 +209,40 @@ export function createRemotePreloadBridge(
       typeof o?.feedUrl === "string" ? { feedUrl: o.feedUrl } : undefined),
     downloadUpdate: g<T.DesktopUpdateState>(C.UPDATE_DOWNLOAD),
     installUpdate: g<T.UpdateInstallResult>(C.UPDATE_INSTALL),
-    onUpdateState: on<T.DesktopUpdateState>(C.EVENT_UPDATE_STATE, "status") }); }
+    onUpdateState: on<T.DesktopUpdateState>(C.EVENT_UPDATE_STATE, "status"),
+    getHarnessRegistry: g<T.HarnessRegistrySnapshotIPC>(C.HARNESS_GET_REGISTRY),
+    listTrustedFolders: g<readonly T.TrustedFolderEntryIPC[]>(C.TRUST_LIST_FOLDERS),
+    grantFolderTrust: (i: T.GrantFolderTrustInputIPC) => safe(() => inv<T.TrustedFolderEntryIPC>(C.TRUST_GRANT_FOLDER,
+      def({ path: reqStr(i?.path, "path"), trustLevel: reqStr(i?.trustLevel, "trustLevel"),
+        label: optStr(i?.label), note: optStr(i?.note) }))),
+    revokeFolderTrust: byStr<boolean>(C.TRUST_REVOKE_FOLDER, "path"),
+    checkFolderTrust: (p: string, lvl?: T.FolderTrustLevelIPC) => safe(() => inv<T.FolderTrustCheckResultIPC>(
+      C.TRUST_CHECK_FOLDER, reqStr(p, "path"), optStr(lvl))),
+    createWorktree: (i: T.WorktreeCreateInputIPC) => safe(() => inv<T.WorktreeThreadInfoIPC>(C.WORKTREE_CREATE,
+      def({ repoRoot: reqStr(i?.repoRoot, "repoRoot"), threadId: reqStr(i?.threadId, "threadId"),
+        baseRef: optStr(i?.baseRef), branchPrefix: optStr(i?.branchPrefix) }))),
+    listWorktrees: byStr<readonly T.WorktreeThreadInfoIPC[]>(C.WORKTREE_LIST, "repoRoot"),
+    diffWorktree: (r: string, t: string) => safe(() => inv<T.WorktreeDiffSummaryIPC>(C.WORKTREE_DIFF,
+      reqStr(r, "repoRoot"), reqStr(t, "threadId"))),
+    cleanupWorktree: (i: T.WorktreeCleanupInputIPC) => safe(() => inv<T.WorktreeCleanupResultIPC>(C.WORKTREE_CLEANUP,
+      def({ repoRoot: reqStr(i?.repoRoot, "repoRoot"), threadId: reqStr(i?.threadId, "threadId"),
+        force: i?.force !== undefined ? Boolean(i.force) : undefined,
+        deleteBranch: i?.deleteBranch !== undefined ? Boolean(i.deleteBranch) : undefined }))),
+    spawnPty: (i: T.PtySpawnInputIPC) => safe(() => inv<T.PtySessionInfoIPC>(C.PTY_SPAWN, def({
+      command: reqStr(i?.command, "command"), args: sArr(i?.args), cwd: optStr(i?.cwd), env: sMap(i?.env),
+      cols: nOpt(i?.cols), rows: nOpt(i?.rows), sessionId: optStr(i?.sessionId) }))),
+    listPtySessions: g<readonly T.PtySessionInfoIPC[]>(C.PTY_LIST),
+    writePtyInput: (id: string, input: string) => safe(() => {
+      if (typeof input !== "string") throw new Error("[INVALID_INPUT] input");
+      return inv<boolean>(C.PTY_WRITE, reqStr(id, "sessionId"), input); }),
+    resizePty: (id: string, cols: number, rows: number) => safe(() => inv<boolean>(C.PTY_RESIZE,
+      reqStr(id, "sessionId"), cols, rows)),
+    closePty: byStr<boolean>(C.PTY_CLOSE, "sessionId"),
+    listShimSessions: g<readonly T.ShimSessionInfoIPC[]>(C.SHIM_LIST),
+    resolveShimHitl: (id: string, reqId: string, d: T.ShimHitlDecisionIPC) => safe(() => inv<boolean>(
+      C.SHIM_RESOLVE_HITL, reqStr(id, "sessionId"), reqStr(reqId, "requestId"), reqStr(d, "decision"))),
+    signalShimSession: (id: string, sig: T.ShimSignalIPC) => safe(() => inv<boolean>(C.SHIM_SIGNAL,
+      reqStr(id, "sessionId"), reqStr(sig, "signal"))) }); }
 export type FDBaseRemoteDesktopBridge = ReturnType<typeof createRemotePreloadBridge>;
 export function exposeRemoteBridge(
   cb: T.ContextBridgeLike, ipc: T.IpcRendererLike, webUtils?: T.WebUtilsLike,

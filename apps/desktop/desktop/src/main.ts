@@ -37,6 +37,10 @@ const VALID_TRUST_LEVELS = new Set<T.ServerTrustLevel>(["standard", "trusted"]);
 const VALID_BILLING_MODES = new Set(["byos_local", "byok", "api"]);
 const VALID_AUDIO_CAPTURE_MODES = new Set<T.AudioCaptureMode>(["mic", "system_and_mic"]);
 const VALID_AUDIO_CONSENT_MODES = new Set<T.AudioConsentMode>(["explicit_banner", "announced_notice", "local_private"]);
+const VALID_FOLDER_TRUST = new Set<T.FolderTrustLevelIPC>(["read_only", "standard", "full_agent"]);
+const VALID_SHIM_DECISIONS = new Set<T.ShimHitlDecisionIPC>(["allow", "allow_once", "allow_always", "deny"]);
+const VALID_SHIM_SIGNALS = new Set<T.ShimSignalIPC>(["SIGINT", "SIGTERM", "SIGKILL"]);
+const RE_THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, RE_SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const OS_COMMANDS = new Set<T.DesktopOsCommand>(["go-home", "toggle-command-palette", "toggle-zen-mode",
   "focus-search"]);
 const winOverlay = (dark = false) => ({ color: resolveWindowBackgroundColor(dark),
@@ -809,6 +813,13 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     if (!srv || !isAllowedNavigation(senderUrl(ev), srv.url)) throw new Error("IPC caller origin mismatch");
     return srv; } private assertTrustedSender(ev: T.IpcMainInvokeEventLike): "shell" | T.ServerSummary {
     this.assertMainFrame(ev); return isShellAppOrigin(senderUrl(ev)) ? "shell" : this.resolveRemoteServer(ev); }
+  private assertHarnessSender(ev: T.IpcMainInvokeEventLike): "shell" | "workbench" | T.ServerSummary {
+    if (ev.sender?.mainFrame !== undefined && (!ev.senderFrame || ev.senderFrame !== ev.sender.mainFrame)) {
+      throw deny("main_frame_required"); } const u = senderUrl(ev);
+    if (isShellAppOrigin(u)) return "shell"; if (isWorkbenchAppOrigin(u)) return "workbench";
+    const srvId = typeof ev.sender?.id === "number" ? this.wcToServerId.get(ev.sender.id) : this.st.activeServerId;
+    const srv = srvId ? this.findServer(srvId) : undefined;
+    if (!srv || !isAllowedNavigation(u, srv.url)) throw deny("untrusted_origin"); return srv; }
   private async confirmRemoteAction(title: string, message: string): Promise<boolean> {
     if (!this.el.dialog?.showMessageBox) return false;
     const res = await this.el.dialog.showMessageBox({ type: "warning",
@@ -1097,7 +1108,79 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       const rr = raw["routePath"];
       const okRt = typeof rr === "string" && rr.startsWith("/") && !rr.startsWith("//") && !CONTROL_CHAR_RE.test(rr);
       return this.notify(title, body, () => { this.showMainWindow(); if (okRt) void this.navigateActiveServer(rr); });
-    }); } private applyAppPreferencesPatch(p: unknown): T.DesktopAppPreferences {
+    }); this.registerHarnessIpcHandlers(h); }
+  private registerHarnessIpcHandlers(h: ElectronRuntimeLike["ipcMain"]["handle"]) {
+    const C = REMOTE_IPC_CHANNELS;
+    const hr = (ch: string, fn: (...a: unknown[]) => unknown) =>
+      h(ch, (e, ...a) => (this.assertHarnessSender(e), fn(...a)));
+    const safePath = (v: unknown, label: string): string => {
+      const p = reqCleanStr(v, 4096, label);
+      if (p.split(/[\\/]+/).includes("..")) throw bad(label); return p; };
+    const safeId = (v: unknown, label: string): string => {
+      const id = reqCleanStr(v, 128, label);
+      if (!RE_SAFE_ID.test(id) || id.includes("..")) throw bad(label); return id; };
+    const safeThread = (v: unknown): string => {
+      const id = reqCleanStr(v, 128, "threadId");
+      if (!RE_THREAD_ID.test(id) || id.includes("..")) throw bad("threadId"); return id; };
+    const safeTrust = (v: unknown, label: string): T.FolderTrustLevelIPC => {
+      if (typeof v !== "string" || !VALID_FOLDER_TRUST.has(v as T.FolderTrustLevelIPC)) throw bad(label);
+      return v as T.FolderTrustLevelIPC; };
+    const safeDim = (v: unknown, min: number, max: number, label: string): number => {
+      if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) throw bad(label); return v; };
+    hr(C.HARNESS_GET_REGISTRY, () => this.requireEdge().getHarnessRegistry());
+    hr(C.TRUST_LIST_FOLDERS, async () => (await this.requireEdge().listTrustedFolders()).folders);
+    hr(C.TRUST_GRANT_FOLDER, (raw) => { if (!isPlainObj(raw)) throw bad("trust_input");
+      const inp = defObj({ path: safePath(raw["path"], "path"),
+        trustLevel: safeTrust(raw["trustLevel"], "trustLevel"),
+        label: raw["label"] !== undefined ? reqCleanStr(raw["label"], 128, "label") : undefined,
+        note: raw["note"] !== undefined ? reqCleanStr(raw["note"], 512, "note") : undefined,
+      }) as T.GrantFolderTrustInputIPC; return this.requireEdge().grantFolderTrust(inp); });
+    hr(C.TRUST_REVOKE_FOLDER, async (p) => (await this.requireEdge().revokeFolderTrust(safePath(p, "path"))).deleted);
+    hr(C.TRUST_CHECK_FOLDER, (p, lvl) => this.requireEdge().checkFolderTrust(safePath(p, "path"),
+      lvl !== undefined ? safeTrust(lvl, "requiredLevel") : undefined));
+    hr(C.WORKTREE_CREATE, (raw) => { if (!isPlainObj(raw)) throw bad("worktree_input");
+      const inp = defObj({ repoRoot: safePath(raw["repoRoot"], "repoRoot"), threadId: safeThread(raw["threadId"]),
+        baseRef: raw["baseRef"] !== undefined ? reqCleanStr(raw["baseRef"], 256, "baseRef") : undefined,
+        branchPrefix: raw["branchPrefix"] !== undefined ? reqCleanStr(raw["branchPrefix"], 64, "branchPrefix") :
+          undefined }) as T.WorktreeCreateInputIPC; return this.requireEdge().createWorktree(inp); });
+    hr(C.WORKTREE_LIST, async (r) => (await this.requireEdge().listWorktrees(safePath(r, "repoRoot"))).worktrees);
+    hr(C.WORKTREE_DIFF, (r, t) => this.requireEdge().diffWorktree(safePath(r, "repoRoot"), safeThread(t)));
+    hr(C.WORKTREE_CLEANUP, (raw) => { if (!isPlainObj(raw)) throw bad("worktree_cleanup");
+      const inp = defObj({ repoRoot: safePath(raw["repoRoot"], "repoRoot"), threadId: safeThread(raw["threadId"]),
+        force: bOpt(raw["force"]), deleteBranch: bOpt(raw["deleteBranch"]) }) as T.WorktreeCleanupInputIPC;
+      return this.requireEdge().cleanupWorktree(inp); });
+    hr(C.PTY_SPAWN, (raw) => { if (!isPlainObj(raw)) throw bad("pty_spawn");
+      const cmd = reqCleanStr(raw["command"], 1024, "command"), rawArgs = raw["args"];
+      const badArg = (a: unknown) => typeof a !== "string" || a.length > 8192 || a.includes("\0");
+      if (rawArgs !== undefined && (!Array.isArray(rawArgs) || rawArgs.length > 64 || rawArgs.some(badArg)))
+        throw bad("args");
+      let env: Record<string, string> | undefined; if (raw["env"] !== undefined) {
+        if (!isPlainObj(raw["env"])) throw bad("env"); env = {};
+        for (const [k, v] of Object.entries(raw["env"]).slice(0, 64)) {
+          if (typeof v !== "string" || !k.trim() || CONTROL_CHAR_RE.test(k) || v.includes("\0")) throw bad("env");
+          env[k] = v; } }
+      const inp = defObj({ command: cmd, args: rawArgs as string[] | undefined,
+        cwd: raw["cwd"] !== undefined ? safePath(raw["cwd"], "cwd") : undefined, env,
+        cols: raw["cols"] !== undefined ? safeDim(raw["cols"], 1, 500, "cols") : undefined,
+        rows: raw["rows"] !== undefined ? safeDim(raw["rows"], 1, 200, "rows") : undefined,
+        sessionId: raw["sessionId"] !== undefined ? safeId(raw["sessionId"], "sessionId") : undefined,
+      }) as T.PtySpawnInputIPC; return this.requireEdge().spawnPty(inp); });
+    hr(C.PTY_LIST, async () => (await this.requireEdge().listPtySessions()).sessions);
+    hr(C.PTY_WRITE, async (id, input) => { const sid = safeId(id, "sessionId");
+      if (typeof input !== "string" || input.length > 65_536) throw bad("input");
+      return (await this.requireEdge().writePtyInput(sid, input)).ok; });
+    hr(C.PTY_RESIZE, async (id, cols, rows) => (await this.requireEdge().resizePty(safeId(id, "sessionId"),
+      safeDim(cols, 1, 500, "cols"), safeDim(rows, 1, 200, "rows"))).ok);
+    hr(C.PTY_CLOSE, async (id) => (await this.requireEdge().closePty(safeId(id, "sessionId"))).deleted);
+    hr(C.SHIM_LIST, async () => (await this.requireEdge().listShimSessions()).sessions);
+    hr(C.SHIM_RESOLVE_HITL, async (id, reqId, d) => {
+      if (typeof d !== "string" || !VALID_SHIM_DECISIONS.has(d as T.ShimHitlDecisionIPC)) throw bad("decision");
+      return (await this.requireEdge().resolveShimHitl(safeId(id, "sessionId"), safeId(reqId, "requestId"),
+        d as T.ShimHitlDecisionIPC)).ok; });
+    hr(C.SHIM_SIGNAL, async (id, sig) => {
+      if (typeof sig !== "string" || !VALID_SHIM_SIGNALS.has(sig as T.ShimSignalIPC)) throw bad("signal");
+      return (await this.requireEdge().signalShimSession(safeId(id, "sessionId"), sig as T.ShimSignalIPC)).ok; }); }
+  private applyAppPreferencesPatch(p: unknown): T.DesktopAppPreferences {
     const patch = sanitizePreferencesPatch(p, this.allowLoopbackFeed()); this.st.preferences = { ...this.pf, ...patch };
     if (this.el.nativeTheme && this.pf.themeSource) this.el.nativeTheme.themeSource = this.pf.themeSource;
     if (patch.launchAtLogin !== undefined) this.el.app.setLoginItemSettings?.({ openAtLogin: patch.launchAtLogin });

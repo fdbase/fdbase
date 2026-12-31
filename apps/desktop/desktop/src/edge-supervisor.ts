@@ -364,7 +364,32 @@ export class EdgeSupervisor { private readonly o: EdgeSupervisorOptions; private
   dismissPendingCrash = (id: string) => this.d<T.EdgeDismissCrashRes>(this.dg(`crashes/${enc(id)}`));
   submitFeedback = (i: T.FeedbackSubmitInputIPC) => this.p<T.FeedbackSubmitResultIPC>(this.dg("feedback"), i, 30_000);
   flushTelemetry = (counts?: Record<string, number>, force?: boolean) => this.p<T.EdgeFlushTelemetryRes>(
-    this.dg("telemetry/flush"), counts || force ? { counts: counts ?? {}, force: Boolean(force) } : {}); }
+    this.dg("telemetry/flush"), counts || force ? { counts: counts ?? {}, force: Boolean(force) } : {});
+  getHarnessRegistry = () => this.g<T.HarnessRegistrySnapshotIPC>("/harness/registry");
+  listTrustedFolders = () => this.g<{ folders: T.TrustedFolderEntryIPC[] }>("/trust/folders");
+  grantFolderTrust = (i: T.GrantFolderTrustInputIPC) => this.p<T.TrustedFolderEntryIPC>("/trust/folders", i);
+  revokeFolderTrust = (p: string) => this.d<T.EdgeDelRes>(`/trust/folders?path=${enc(p)}`);
+  checkFolderTrust = (p: string, requiredLevel?: T.FolderTrustLevelIPC) =>
+    this.p<T.FolderTrustCheckResultIPC>("/trust/folders/check", defObj({ path: p, requiredLevel }));
+  createWorktree = (i: T.WorktreeCreateInputIPC) => this.p<T.WorktreeThreadInfoIPC>("/worktrees", i);
+  listWorktrees = (repoRoot: string) =>
+    this.g<{ worktrees: T.WorktreeThreadInfoIPC[] }>(`/worktrees?repoRoot=${enc(repoRoot)}`);
+  diffWorktree = (repoRoot: string, threadId: string) =>
+    this.g<T.WorktreeDiffSummaryIPC>(`/worktrees/${enc(threadId)}/diff?repoRoot=${enc(repoRoot)}`);
+  cleanupWorktree = (i: T.WorktreeCleanupInputIPC) =>
+    this.p<T.WorktreeCleanupResultIPC>(`/worktrees/${enc(i.threadId)}/cleanup`, i);
+  spawnPty = (i: T.PtySpawnInputIPC) => this.p<T.PtySessionInfoIPC>("/pty/sessions", i);
+  listPtySessions = () => this.g<{ sessions: T.PtySessionInfoIPC[] }>("/pty/sessions");
+  writePtyInput = (sessionId: string, input: string) =>
+    this.p<T.EdgeOkRes>(`/pty/sessions/${enc(sessionId)}/input`, { input });
+  resizePty = (sessionId: string, cols: number, rows: number) =>
+    this.p<T.EdgeOkRes>(`/pty/sessions/${enc(sessionId)}/resize`, { cols, rows });
+  closePty = (sessionId: string) => this.d<T.EdgeDelRes>(`/pty/sessions/${enc(sessionId)}`);
+  listShimSessions = () => this.g<{ sessions: T.ShimSessionInfoIPC[] }>("/shim/sessions");
+  resolveShimHitl = (sessionId: string, requestId: string, decision: T.ShimHitlDecisionIPC) =>
+    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/hitl`, { requestId, decision });
+  signalShimSession = (sessionId: string, signal: T.ShimSignalIPC) =>
+    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/signal`, { signal }); }
 const FALLBACK_HOME_RE = new RegExp("(?:/" + "Users|/home)/[^/\\s\"'<>`:]+/", "g");
 const FALLBACK_WIN_HOME_RE = new RegExp("[A-Za-z]:\\\\\\\\" + "Users\\\\\\\\[^\\\\\\\\\\s\"'<>`:]+\\\\\\\\", "g");
 const TOKEN_REDACT_RE =

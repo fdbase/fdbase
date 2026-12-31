@@ -777,3 +777,94 @@ export interface DesktopDropProgressEvent {
   readonly fileIndex: number; readonly totalFiles: number; readonly filename: string;
   readonly bytesSent: number; readonly totalBytes: number; readonly percent: number; readonly status: string;
 }
+export type FolderTrustLevelIPC = "read_only" | "standard" | "full_agent";
+export interface AcpRegistryAgentIPC {
+  readonly id: string; readonly name: string; readonly version?: string; readonly description?: string;
+  readonly command?: string; readonly args?: readonly string[]; readonly env?: Readonly<Record<string, string>>;
+  readonly installed?: boolean; readonly available?: boolean; readonly protocol?: string;
+  readonly homepage?: string; readonly capabilities?: readonly string[];
+}
+export interface HarnessRegistrySnapshotIPC {
+  readonly updatedAt?: string; readonly source?: string; readonly agents: readonly AcpRegistryAgentIPC[];
+  readonly installedCount?: number; readonly totalCount?: number;
+}
+export interface TrustedFolderEntryIPC {
+  readonly path: string; readonly trustLevel: FolderTrustLevelIPC; readonly grantedAt?: string;
+  readonly updatedAt?: string; readonly label?: string; readonly note?: string;
+}
+export interface GrantFolderTrustInputIPC {
+  readonly path: string; readonly trustLevel: FolderTrustLevelIPC;
+  readonly label?: string; readonly note?: string;
+}
+export interface FolderTrustCheckResultIPC {
+  readonly path: string; readonly allowed: boolean; readonly trustLevel?: FolderTrustLevelIPC | null;
+  readonly requiredLevel?: FolderTrustLevelIPC; readonly matchedRoot?: string | null;
+}
+export interface WorktreeThreadInfoIPC {
+  readonly threadId: string; readonly repoRoot: string; readonly worktreePath: string; readonly branch: string;
+  readonly baseBranch?: string; readonly headCommit?: string; readonly createdAt?: string;
+  readonly dirty?: boolean; readonly status?: string;
+}
+export interface WorktreeCreateInputIPC {
+  readonly repoRoot: string; readonly threadId: string;
+  readonly baseRef?: string; readonly branchPrefix?: string;
+}
+export interface WorktreeDiffFileIPC {
+  readonly path: string; readonly status?: string; readonly additions?: number; readonly deletions?: number;
+}
+export interface WorktreeDiffSummaryIPC {
+  readonly threadId: string; readonly repoRoot: string; readonly worktreePath?: string; readonly branch?: string;
+  readonly filesChanged: number; readonly insertions: number; readonly deletions: number;
+  readonly files?: readonly WorktreeDiffFileIPC[]; readonly patch?: string;
+}
+export interface WorktreeCleanupInputIPC {
+  readonly repoRoot: string; readonly threadId: string;
+  readonly force?: boolean; readonly deleteBranch?: boolean;
+}
+export interface WorktreeCleanupResultIPC {
+  readonly ok: boolean; readonly threadId: string; readonly removedPath?: string;
+  readonly deletedBranch?: string; readonly error?: string;
+}
+export interface PtySessionInfoIPC {
+  readonly sessionId: string; readonly pid?: number; readonly command: string; readonly args?: readonly string[];
+  readonly cwd?: string; readonly cols: number; readonly rows: number;
+  readonly status: "running" | "exited" | "closed" | string;
+  readonly exitCode?: number | null; readonly createdAt?: string;
+}
+export interface PtySpawnInputIPC {
+  readonly command: string; readonly args?: readonly string[]; readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>; readonly cols?: number; readonly rows?: number;
+  readonly sessionId?: string;
+}
+export type ShimHitlDecisionIPC = "allow" | "allow_once" | "allow_always" | "deny";
+export type ShimSignalIPC = "SIGINT" | "SIGTERM" | "SIGKILL";
+export interface ShimSessionInfoIPC {
+  readonly sessionId: string; readonly engine?: string; readonly pid?: number; readonly cwd?: string;
+  readonly status: string; readonly pendingHitlCount?: number;
+  readonly createdAt?: string; readonly updatedAt?: string;
+}
+export interface FDBaseHarnessBridgeMethods {
+  readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshotIPC>;
+  readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntryIPC[]>;
+  readonly grantFolderTrust?: (input: GrantFolderTrustInputIPC) => Promise<TrustedFolderEntryIPC>;
+  readonly revokeFolderTrust?: (folderPath: string) => Promise<boolean>;
+  readonly checkFolderTrust?: (
+    folderPath: string, requiredLevel?: FolderTrustLevelIPC,
+  ) => Promise<FolderTrustCheckResultIPC>;
+  readonly createWorktree?: (input: WorktreeCreateInputIPC) => Promise<WorktreeThreadInfoIPC>;
+  readonly listWorktrees?: (repoRoot: string) => Promise<readonly WorktreeThreadInfoIPC[]>;
+  readonly diffWorktree?: (repoRoot: string, threadId: string) => Promise<WorktreeDiffSummaryIPC>;
+  readonly cleanupWorktree?: (input: WorktreeCleanupInputIPC) => Promise<WorktreeCleanupResultIPC>;
+  readonly spawnPty?: (input: PtySpawnInputIPC) => Promise<PtySessionInfoIPC>;
+  readonly listPtySessions?: () => Promise<readonly PtySessionInfoIPC[]>;
+  readonly writePtyInput?: (sessionId: string, input: string) => Promise<boolean>;
+  readonly resizePty?: (sessionId: string, cols: number, rows: number) => Promise<boolean>;
+  readonly closePty?: (sessionId: string) => Promise<boolean>;
+  readonly listShimSessions?: () => Promise<readonly ShimSessionInfoIPC[]>;
+  readonly resolveShimHitl?: (
+    sessionId: string, requestId: string, decision: ShimHitlDecisionIPC,
+  ) => Promise<boolean>;
+  readonly signalShimSession?: (sessionId: string, signal: ShimSignalIPC) => Promise<boolean>;
+}
+export interface FDBaseShellBridge extends FDBaseHarnessBridgeMethods {}
+export interface FDBaseRemoteBridge extends FDBaseHarnessBridgeMethods {}
