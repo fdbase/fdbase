@@ -21,8 +21,10 @@ use uuid::Uuid;
 
 use crate::mcp::McpService;
 pub use crate::memory_helpers::{
-    MAX_MEMORY_TAG_CHARS, MAX_MEMORY_TAGS, normalize_memory_tags, score_memory_match,
-    validate_memory_source_uri, validate_provider_config,
+    MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_TAG_CHARS, MAX_MEMORY_TAGS, PreparedMemoryContent,
+    deterministic_mcp_memory_id, merge_memory_metadata, normalize_memory_tags,
+    prepare_redacted_memory_content, score_memory_match, validate_memory_source_uri,
+    validate_provider_config,
 };
 use crate::memory_helpers::{escape_ilike, parse_external_mcp_hits};
 use crate::tools::BoxFuture;
@@ -33,8 +35,6 @@ pub const DEFAULT_MEMORY_LIST_LIMIT: i64 = 50;
 pub const MAX_MEMORY_LIST_LIMIT: i64 = 200;
 /// Default maximum number of hits returned by `recall`.
 pub const DEFAULT_MEMORY_RECALL_LIMIT: i64 = 12;
-/// Maximum permitted character length of a single memory entry's content.
-pub const MAX_MEMORY_CONTENT_CHARS: usize = 16_384;
 
 /// Narrow-waist trait implemented by pluggable memory providers.
 pub trait MemoryProvider: Send + Sync {
@@ -139,8 +139,11 @@ impl MemoryHub {
         rows.into_iter().map(row_to_memory_entry).collect()
     }
 
-    /// Ingests a new memory entry after enforcing non-empty content and ADR-0002 `source_uri`
-    /// provenance validation.
+    /// Ingests a new memory entry after enforcing non-empty content, pre-write secret redaction,
+    /// token estimation, and ADR-0002 `source_uri` provenance validation.
+    ///
+    /// When `active_driver == Mcp`, also dispatches a best-effort `memory_ingest` RPC with the
+    /// redacted content to the Space's bound MCP server after local PG17 provenance persistence.
     pub async fn ingest(
         &self,
         org_id: OrgId,
@@ -148,16 +151,15 @@ impl MemoryHub {
         created_by: Option<UserId>,
         req: MemoryIngestRequest,
     ) -> Result<MemoryEntryView, AppError> {
-        let content = req.content.trim();
-        if content.is_empty() {
-            return Err(AppError::BadRequest(
-                "memory content must not be empty".into(),
-            ));
-        }
-        if content.chars().count() > MAX_MEMORY_CONTENT_CHARS {
-            return Err(AppError::BadRequest(format!(
-                "memory content exceeds maximum length of {MAX_MEMORY_CONTENT_CHARS} characters"
-            )));
+        let prepared = prepare_redacted_memory_content(&req.content)?;
+        if prepared.redaction_count > 0 {
+            tracing::info!(
+                %org_id,
+                %space_id,
+                redaction_count = prepared.redaction_count,
+                rules = ?prepared.redacted_rules,
+                "redacted secrets before persisting memory entry"
+            );
         }
 
         let source_uri = validate_memory_source_uri(&req.source_uri)?;
@@ -170,6 +172,8 @@ impl MemoryHub {
         let tags = normalize_memory_tags(req.tags);
         let tags_json = serde_json::to_value(&tags)
             .map_err(|err| AppError::Internal(format!("failed serializing memory tags: {err}")))?;
+        let metadata_json =
+            merge_memory_metadata(None, prepared.token_estimate, prepared.redaction_count);
 
         let cfg = self.get_provider_config(org_id, space_id).await?;
         let strategy_skill_slug = req
@@ -184,9 +188,9 @@ impl MemoryHub {
             r#"
             INSERT INTO memory_entries (
                 org_id, space_id, provider_id, strategy_skill_slug, kind,
-                content, source_uri, source_label, tags_json, created_by
+                content, source_uri, source_label, tags_json, metadata_json, created_by
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             RETURNING id, org_id, space_id, provider_id, strategy_skill_slug, kind,
                       content, source_uri, source_label, tags_json, created_by,
                       created_at, updated_at
@@ -197,16 +201,61 @@ impl MemoryHub {
         .bind(MemoryDriverKind::BuiltinSpace.as_str())
         .bind(&strategy_skill_slug)
         .bind(req.kind.as_str())
-        .bind(content)
+        .bind(&prepared.content)
         .bind(&source_uri)
         .bind(&source_label)
         .bind(tags_json)
+        .bind(metadata_json)
         .bind(created_by.map(|u| u.as_uuid()))
         .fetch_one(&self.pool)
         .await
         .map_err(|err| AppError::Internal(format!("failed inserting memory_entries: {err}")))?;
 
-        row_to_memory_entry(row)
+        let entry = row_to_memory_entry(row)?;
+
+        if cfg.active_driver == MemoryDriverKind::Mcp
+            && let (Some(server_id), Some(mcp_svc)) = (cfg.mcp_server_id, self.mcp.as_ref())
+        {
+            let invoke_req = InvokeMcpToolRequest {
+                tool_name: "memory_ingest".to_string(),
+                arguments: json!({
+                    "space_id": space_id,
+                    "entry_id": entry.id,
+                    "kind": entry.kind.as_str(),
+                    "content": entry.content,
+                    "source_uri": entry.source_uri,
+                    "source_label": entry.source_label,
+                    "tags": entry.tags,
+                }),
+                space_id: Some(space_id),
+            };
+            match mcp_svc.invoke_tool(org_id, server_id, invoke_req).await {
+                Ok(resp) if resp.ok => {}
+                Ok(resp) => {
+                    let detail = resp
+                        .error
+                        .unwrap_or_else(|| "external MCP memory_ingest returned error".into());
+                    tracing::warn!(
+                        %space_id,
+                        %server_id,
+                        entry_id = %entry.id,
+                        error = %detail,
+                        "best-effort external MCP memory_ingest returned error"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %space_id,
+                        %server_id,
+                        entry_id = %entry.id,
+                        error = %err,
+                        "best-effort external MCP memory_ingest failed"
+                    );
+                }
+            }
+        }
+
+        Ok(entry)
     }
 
     /// Recalls ranked memories strictly scoped to `(org_id, space_id)` using PG17 FTS,
@@ -391,7 +440,9 @@ impl MemoryHub {
         })
     }
 
-    /// Updates/corrects an active memory entry within `(org_id, space_id)` (ADR-0002 Redline #3).
+    /// Updates/corrects an active memory entry within `(org_id, space_id)` (ADR-0002 Redline #3),
+    /// always applying pre-write secret redaction and updating `token_estimate` / `redaction_count`
+    /// inside `metadata_json`.
     pub async fn update_entry(
         &self,
         org_id: OrgId,
@@ -402,7 +453,7 @@ impl MemoryHub {
         let existing_row = sqlx::query(
             r#"
             SELECT id, org_id, space_id, provider_id, strategy_skill_slug, kind,
-                   content, source_uri, source_label, tags_json, created_by,
+                   content, source_uri, source_label, tags_json, metadata_json, created_by,
                    created_at, updated_at
             FROM memory_entries
             WHERE id = $1 AND org_id = $2 AND space_id = $3 AND forgotten_at IS NULL
@@ -416,25 +467,41 @@ impl MemoryHub {
         .map_err(|err| AppError::Internal(format!("failed loading memory_entry: {err}")))?
         .ok_or_else(|| AppError::NotFound(format!("memory entry '{entry_id}' not found")))?;
 
+        let existing_metadata: Value = existing_row
+            .try_get("metadata_json")
+            .map_err(map_col_err("metadata_json"))?;
         let existing = row_to_memory_entry(existing_row)?;
 
-        let new_content = match req.content {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return Err(AppError::BadRequest(
-                        "memory content must not be empty".into(),
-                    ));
-                }
-                if trimmed.chars().count() > MAX_MEMORY_CONTENT_CHARS {
-                    return Err(AppError::BadRequest(format!(
-                        "memory content exceeds maximum length of {MAX_MEMORY_CONTENT_CHARS} characters"
-                    )));
-                }
-                trimmed.to_string()
-            }
-            None => existing.content,
+        let (content_updated, raw_content) = match req.content {
+            Some(raw) => (true, raw),
+            None => (false, existing.content),
         };
+        let prepared = prepare_redacted_memory_content(&raw_content)?;
+        if prepared.redaction_count > 0 {
+            tracing::info!(
+                %org_id,
+                %space_id,
+                %entry_id,
+                redaction_count = prepared.redaction_count,
+                rules = ?prepared.redacted_rules,
+                "redacted secrets before updating memory entry"
+            );
+        }
+
+        let effective_redaction_count = if content_updated || prepared.redaction_count > 0 {
+            prepared.redaction_count
+        } else {
+            existing_metadata
+                .get("redaction_count")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0)
+        };
+        let metadata_json = merge_memory_metadata(
+            Some(existing_metadata),
+            prepared.token_estimate,
+            effective_redaction_count,
+        );
 
         let new_kind = req.kind.unwrap_or(existing.kind);
         let new_tags = match req.tags {
@@ -455,17 +522,19 @@ impl MemoryHub {
                 kind = $2,
                 tags_json = $3,
                 source_label = $4,
+                metadata_json = $5,
                 updated_at = now()
-            WHERE id = $5 AND org_id = $6 AND space_id = $7 AND forgotten_at IS NULL
+            WHERE id = $6 AND org_id = $7 AND space_id = $8 AND forgotten_at IS NULL
             RETURNING id, org_id, space_id, provider_id, strategy_skill_slug, kind,
                       content, source_uri, source_label, tags_json, created_by,
                       created_at, updated_at
             "#,
         )
-        .bind(&new_content)
+        .bind(&prepared.content)
         .bind(new_kind.as_str())
         .bind(tags_json)
         .bind(&new_source_label)
+        .bind(metadata_json)
         .bind(entry_id)
         .bind(org_id.as_uuid())
         .bind(space_id.as_uuid())
@@ -476,15 +545,18 @@ impl MemoryHub {
         row_to_memory_entry(updated_row)
     }
 
-    /// Soft-forgets a memory entry in PG17 (`forgotten_at = now()`) and dispatches a best-effort
-    /// `memory_forget` RPC to the Space's bound MCP server when `active_driver == Mcp`.
+    /// Soft-forgets a memory entry in PG17 (`forgotten_at = now()`) and dispatches a `memory_forget`
+    /// RPC to the Space's bound MCP server when `active_driver == Mcp`.
+    ///
+    /// When no active local PG17 row matches but an external MCP driver is bound, delegates
+    /// `memory_forget` to the bound MCP server before returning `NotFound`.
     pub async fn forget_entry(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
         entry_id: Uuid,
     ) -> Result<MemoryForgetResponse, AppError> {
-        let provider_id: Option<String> = sqlx::query_scalar(
+        let local_provider_id: Option<String> = sqlx::query_scalar(
             r#"
             UPDATE memory_entries
             SET forgotten_at = now(),
@@ -500,13 +572,57 @@ impl MemoryHub {
         .await
         .map_err(|err| AppError::Internal(format!("failed forgetting memory_entry: {err}")))?;
 
-        let provider_id = provider_id
-            .ok_or_else(|| AppError::NotFound(format!("memory entry '{entry_id}' not found")))?;
-
         let cfg = self.get_provider_config(org_id, space_id).await?;
-        if cfg.active_driver == MemoryDriverKind::Mcp
-            && let (Some(server_id), Some(mcp_svc)) = (cfg.mcp_server_id, self.mcp.as_ref())
-        {
+        let mcp_binding = if cfg.active_driver == MemoryDriverKind::Mcp {
+            cfg.mcp_server_id.zip(self.mcp.as_ref())
+        } else {
+            None
+        };
+
+        if let Some(provider_id) = local_provider_id {
+            if let Some((server_id, mcp_svc)) = mcp_binding {
+                let invoke_req = InvokeMcpToolRequest {
+                    tool_name: "memory_forget".to_string(),
+                    arguments: json!({
+                        "space_id": space_id,
+                        "entry_id": entry_id,
+                    }),
+                    space_id: Some(space_id),
+                };
+                match mcp_svc.invoke_tool(org_id, server_id, invoke_req).await {
+                    Ok(resp) if resp.ok => {}
+                    Ok(resp) => {
+                        let detail = resp
+                            .error
+                            .unwrap_or_else(|| "external MCP memory_forget returned error".into());
+                        tracing::warn!(
+                            %space_id,
+                            %server_id,
+                            %entry_id,
+                            error = %detail,
+                            "best-effort external MCP memory_forget returned error"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            %space_id,
+                            %server_id,
+                            %entry_id,
+                            error = %err,
+                            "best-effort external MCP memory_forget failed"
+                        );
+                    }
+                }
+            }
+
+            return Ok(MemoryForgetResponse {
+                forgotten: true,
+                entry_id,
+                provider_id,
+            });
+        }
+
+        if let Some((server_id, mcp_svc)) = mcp_binding {
             let invoke_req = InvokeMcpToolRequest {
                 tool_name: "memory_forget".to_string(),
                 arguments: json!({
@@ -515,22 +631,41 @@ impl MemoryHub {
                 }),
                 space_id: Some(space_id),
             };
-            if let Err(err) = mcp_svc.invoke_tool(org_id, server_id, invoke_req).await {
-                tracing::warn!(
-                    %space_id,
-                    %server_id,
-                    %entry_id,
-                    error = %err,
-                    "best-effort external MCP memory_forget failed"
-                );
+            match mcp_svc.invoke_tool(org_id, server_id, invoke_req).await {
+                Ok(resp) if resp.ok => {
+                    return Ok(MemoryForgetResponse {
+                        forgotten: true,
+                        entry_id,
+                        provider_id: format!("mcp:{server_id}"),
+                    });
+                }
+                Ok(resp) => {
+                    let detail = resp
+                        .error
+                        .unwrap_or_else(|| "external MCP memory_forget returned error".into());
+                    tracing::warn!(
+                        %space_id,
+                        %server_id,
+                        %entry_id,
+                        error = %detail,
+                        "external MCP memory_forget did not find or could not forget entry"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %space_id,
+                        %server_id,
+                        %entry_id,
+                        error = %err,
+                        "external MCP memory_forget RPC failed"
+                    );
+                }
             }
         }
 
-        Ok(MemoryForgetResponse {
-            forgotten: true,
-            entry_id,
-            provider_id,
-        })
+        Err(AppError::NotFound(format!(
+            "memory entry '{entry_id}' not found"
+        )))
     }
 
     /// Reads the effective memory provider binding for `(org_id, space_id)`, falling back to the
@@ -900,5 +1035,126 @@ mod tests {
         assert_eq!(hits[0].entry.tags, vec!["ui", "theme"]);
         assert_eq!(hits[1].entry.source_uri, wiki_uri);
         assert_eq!(hits[1].score, 0.88);
+    }
+
+    #[test]
+    fn external_mcp_hits_assign_deterministic_stable_uuids_when_id_missing() {
+        let org_id = OrgId::new();
+        let space_id = SpaceId::new();
+        let server_id = Uuid::new_v4();
+        let explicit_id = Uuid::new_v4();
+        let wiki_uri = test_uri("https", "wiki.local/release");
+
+        let payload = json!([
+            {
+                "type": "text",
+                "text": serde_json::to_string(&json!({
+                    "hits": [
+                        {
+                            "content": "User prefers dark theme",
+                            "kind": "preference"
+                        },
+                        {
+                            "id": explicit_id.to_string(),
+                            "content": "Deploy freezes on Friday",
+                            "source_uri": wiki_uri
+                        }
+                    ]
+                })).unwrap_or_default()
+            }
+        ]);
+
+        let first = parse_external_mcp_hits(&payload, org_id, space_id, server_id, "mem-skill");
+        let second = parse_external_mcp_hits(&payload, org_id, space_id, server_id, "mem-skill");
+
+        assert_eq!(first.len(), 2);
+        assert_eq!(second.len(), 2);
+        assert_eq!(first[0].entry.id, second[0].entry.id);
+        assert_eq!(first[0].entry.id.get_version_num(), 5);
+        assert_eq!(first[0].entry.id.get_variant(), uuid::Variant::RFC4122);
+        assert_eq!(first[1].entry.id, explicit_id);
+
+        // Distinct server/source_uri/content produces distinct deterministic IDs.
+        let other_server = Uuid::new_v4();
+        let id_a = deterministic_mcp_memory_id(server_id, &wiki_uri, "alpha");
+        let id_b = deterministic_mcp_memory_id(server_id, &wiki_uri, "beta");
+        let id_c = deterministic_mcp_memory_id(other_server, &wiki_uri, "alpha");
+        assert_ne!(id_a, id_b);
+        assert_ne!(id_a, id_c);
+    }
+
+    #[test]
+    fn pre_write_redaction_scrubs_secrets_and_populates_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let openai = concat!("sk-proj-", "MemoryHubTestOpenAiSecret1234567890abcd");
+        let anthropic = concat!("sk-ant-", "api03-MemoryHubAnthropicSecret987654321");
+        let aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let github = concat!("ghp_", "1234567890abcdefghijKLMNOPQRST");
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+            "eyJzdWIiOiJ1c2VyXzQyIiwicm9sZSI6ImFkbWluIn0.",
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        );
+        let pem = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\n",
+            "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n",
+            "-----END PRIVATE KEY-----"
+        );
+        let db_pass = "MemoryHubDbSecret2027";
+        let db_url = format!("postgres://fdbase:{db_pass}@127.0.0.1:5436/fdbase");
+
+        let raw = format!(
+            "  openai={openai}\nanthropic={anthropic}\naws={aws}\ngh={github}\njwt={jwt}\npem={pem}\ndb={db_url}  "
+        );
+
+        let prepared = prepare_redacted_memory_content(&raw)?;
+        assert_eq!(prepared.redaction_count, 7);
+        assert!(prepared.token_estimate > 0);
+        for leaked in [
+            openai,
+            anthropic,
+            aws,
+            github,
+            jwt,
+            "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA",
+            db_pass,
+        ] {
+            assert!(
+                !prepared.content.contains(leaked),
+                "prepared memory content leaked secret: {leaked}"
+            );
+        }
+        assert!(prepared.content.contains("[REDACTED:openai_api_key]"));
+        assert!(prepared.content.contains("[REDACTED:anthropic_api_key]"));
+        assert!(prepared.content.contains("[REDACTED:aws_access_key]"));
+        assert!(prepared.content.contains("[REDACTED:github_token]"));
+        assert!(prepared.content.contains("[REDACTED:jwt_token]"));
+        assert!(prepared.content.contains("[REDACTED:pem_private_key]"));
+        assert!(
+            prepared
+                .content
+                .contains("postgres://fdbase:[REDACTED:db_password]@127.0.0.1:5436/fdbase")
+        );
+
+        let merged = merge_memory_metadata(
+            Some(json!({ "origin": "chat", "redaction_count": 0 })),
+            prepared.token_estimate,
+            prepared.redaction_count,
+        );
+        assert_eq!(merged["origin"], json!("chat"));
+        assert_eq!(merged["token_estimate"], json!(prepared.token_estimate));
+        assert_eq!(merged["redaction_count"], json!(7));
+
+        assert!(matches!(
+            prepare_redacted_memory_content("   \n\t  "),
+            Err(AppError::BadRequest(_))
+        ));
+        let oversized = "a".repeat(MAX_MEMORY_CONTENT_CHARS + 1);
+        assert!(matches!(
+            prepare_redacted_memory_content(&oversized),
+            Err(AppError::BadRequest(_))
+        ));
+        Ok(())
     }
 }

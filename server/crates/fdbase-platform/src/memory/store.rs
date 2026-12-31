@@ -1,4 +1,12 @@
-//! Co-transactional PostgreSQL 17 memory store.
+//! Legacy / internal-test-only co-transactional PostgreSQL 17 memory store (`agent_memories`).
+//!
+//! # ADR-0006 Single Source of Truth Notice
+//!
+//! `memory_entries` (created in `server/migrations/0023_memory_hub.sql` and managed by
+//! `fdbase_ext::memory::MemoryHub`) is the **single PostgreSQL 17 source of truth (SSOT)** for
+//! Space memory. This parallel `agent_memories` table and its helper functions are **legacy /
+//! internal-test-only** (kept for existing co-transactional red-team tests such as
+//! `memory_redteam_e2e.rs`) and must not be used for new production memory persistence.
 //!
 //! Never constructs its own database pool: every read/write borrows the caller's
 //! `&mut sqlx::Transaction<'_, sqlx::Postgres>` so memory mutations commit or roll back
@@ -14,7 +22,9 @@ use crate::db::DbPool;
 use crate::memory::secrets::redact_secrets;
 use crate::memory::tokens::estimate_tokens;
 
-/// Idempotent PostgreSQL 17 DDL for the `agent_memories` table.
+/// Legacy / internal-test-only idempotent PostgreSQL 17 DDL for the `agent_memories` table.
+///
+/// Production code must use `memory_entries` (`0023_memory_hub.sql`) via `MemoryHub` (ADR-0006).
 pub const AGENT_MEMORIES_SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS agent_memories (
     id UUID PRIMARY KEY,

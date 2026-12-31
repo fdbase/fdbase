@@ -4,20 +4,105 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
+use fdbase_platform::memory::{redact_secrets, tokens::estimate_tokens};
 use fdbase_proto::dto::memory::{
     MemoryDriverKind, MemoryEntryView, MemoryKind, MemoryRecallHit,
     UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::{AppError, OrgId, SpaceId};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::uri::FdbUri;
 
+/// Maximum permitted character length of a single memory entry's content.
+pub const MAX_MEMORY_CONTENT_CHARS: usize = 16_384;
 /// Maximum permitted number of tags attached to a single memory entry.
 pub const MAX_MEMORY_TAGS: usize = 32;
 /// Maximum permitted character length of an individual tag.
 pub const MAX_MEMORY_TAG_CHARS: usize = 64;
+
+/// Sanitized memory content ready for persistence, along with token and redaction metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedMemoryContent {
+    /// Trimmed, secret-redacted text safe to persist to PostgreSQL 17 and external MCP servers.
+    pub content: String,
+    /// Conservative CJK/ASCII token estimate of `content`.
+    pub token_estimate: usize,
+    /// Number of secret spans scrubbed by [`redact_secrets`].
+    pub redaction_count: usize,
+    /// Rule names matched during redaction (never raw secret values).
+    pub redacted_rules: Vec<&'static str>,
+}
+
+/// Validates, trims, and runs pre-write secret redaction and token estimation on memory content.
+///
+/// Guarantees that empty or oversized payloads are rejected and that raw credentials are scrubbed
+/// before persistence.
+pub fn prepare_redacted_memory_content(raw: &str) -> Result<PreparedMemoryContent, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "memory content must not be empty".into(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_MEMORY_CONTENT_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "memory content exceeds maximum length of {MAX_MEMORY_CONTENT_CHARS} characters"
+        )));
+    }
+
+    let redacted = redact_secrets(trimmed);
+    let content = redacted.text.trim().to_string();
+    if content.is_empty() {
+        return Err(AppError::BadRequest(
+            "memory content must not be empty".into(),
+        ));
+    }
+
+    let token_estimate = estimate_tokens(&content);
+    let redaction_count = redacted.redactions.len();
+    let redacted_rules = redacted.redactions.into_iter().map(|m| m.rule).collect();
+
+    Ok(PreparedMemoryContent {
+        content,
+        token_estimate,
+        redaction_count,
+        redacted_rules,
+    })
+}
+
+/// Merges `token_estimate` and `redaction_count` into an existing `metadata_json` object
+/// (or creates a new JSON object when none exists), preserving unrelated keys.
+#[must_use]
+pub fn merge_memory_metadata(
+    existing: Option<Value>,
+    token_estimate: usize,
+    redaction_count: usize,
+) -> Value {
+    let mut map = match existing {
+        Some(Value::Object(obj)) => obj,
+        _ => Map::new(),
+    };
+    map.insert("token_estimate".to_string(), json!(token_estimate));
+    map.insert("redaction_count".to_string(), json!(redaction_count));
+    Value::Object(map)
+}
+
+/// Computes a deterministic RFC 4122 v5-shaped UUID for an external MCP memory hit lacking an ID,
+/// so repeated recalls return the exact same UUID and can be stably referenced or forgotten.
+#[must_use]
+pub fn deterministic_mcp_memory_id(server_id: Uuid, source_uri: &str, content: &str) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("fdbase:mcp-memory:{server_id}:{source_uri}:{content}").as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
 
 const EXTERNAL_PROVENANCE_SCHEMES: &[&str] = &["mcp://", "https://", "http://", "external://"];
 
@@ -280,7 +365,7 @@ pub(crate) fn parse_external_mcp_hits(
             .get("id")
             .and_then(Value::as_str)
             .and_then(|raw| Uuid::parse_str(raw).ok())
-            .unwrap_or_else(Uuid::new_v4);
+            .unwrap_or_else(|| deterministic_mcp_memory_id(server_id, &source_uri, text));
 
         let score = item
             .get("score")
