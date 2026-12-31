@@ -1650,6 +1650,90 @@ export interface RefinerySearchHit {
   rank: number;
 }
 
+/* ==========================================================================
+   MemoryHub: Pluggable Space Memory & Provenance (ADR-0002 Step 3)
+   ========================================================================== */
+
+export type MemoryKind =
+  | 'fact'
+  | 'preference'
+  | 'decision'
+  | 'procedure'
+  | 'episode';
+
+export type MemoryDriverKind = 'builtin.space' | 'mcp';
+
+export interface MemoryEntryView {
+  id: string;
+  org_id: OrgId;
+  space_id: SpaceId;
+  provider_id: string;
+  strategy_skill_slug: string;
+  kind: MemoryKind;
+  content: string;
+  source_uri: string;
+  source_label: string;
+  tags: string[];
+  created_by?: UserId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryIngestRequest {
+  kind?: MemoryKind;
+  content: string;
+  source_uri: string;
+  source_label?: string | null;
+  tags?: string[];
+  strategy_skill_slug?: string | null;
+}
+
+export interface MemoryRecallRequest {
+  query: string;
+  limit?: number;
+  kind?: MemoryKind;
+  include_external_mcp?: boolean;
+}
+
+export interface MemoryRecallHit {
+  entry: MemoryEntryView;
+  score: number;
+  matched_via: string;
+}
+
+export interface MemoryRecallResponse {
+  hits: MemoryRecallHit[];
+  active_driver: MemoryDriverKind;
+  external_fallback_notice?: string | null;
+}
+
+export interface MemoryUpdateRequest {
+  content?: string;
+  kind?: MemoryKind;
+  tags?: string[];
+  source_label?: string;
+}
+
+export interface MemoryForgetResponse {
+  forgotten: boolean;
+  entry_id: string;
+  provider_id: string;
+}
+
+export interface MemoryProviderConfigView {
+  space_id: SpaceId;
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug: string;
+  updated_at?: string | null;
+}
+
+export interface UpdateMemoryProviderConfigRequest {
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug?: string | null;
+}
+
 export * from './gitkb';
 export * from './workflows';
 export * from './ontology';

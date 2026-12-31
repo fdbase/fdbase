@@ -14,6 +14,14 @@ import type {
   ErrorBody,
   McpServerSummary,
   McpSyncResponse,
+  MemoryEntryView,
+  MemoryForgetResponse,
+  MemoryIngestRequest,
+  MemoryKind,
+  MemoryProviderConfigView,
+  MemoryRecallRequest,
+  MemoryRecallResponse,
+  MemoryUpdateRequest,
   OidcProviderId,
   OidcProviderSummary,
   OidcStartResponse,
@@ -35,6 +43,7 @@ import type {
   TableId,
   TableObsidianExportResponse,
   UpdateMcpServerRequest,
+  UpdateMemoryProviderConfigRequest,
   UpdatePluginStateRequest,
   UpdateSkillRequest,
   WirePluginInfo,
@@ -1142,6 +1151,113 @@ export function getRecordMarkdown(
   );
 }
 
+/* ==========================================================================
+   MemoryHub: Space Memory Ingest / Recall / Edit / Forget & Driver Config
+   ========================================================================== */
+
+export function listSpaceMemories(
+  spaceId: SpaceId,
+  kind?: MemoryKind,
+  signal?: AbortSignal,
+): Promise<MemoryEntryView[]> {
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  return apiFetch<MemoryEntryView[]>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory${qs}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export function ingestSpaceMemory(
+  spaceId: SpaceId,
+  req: MemoryIngestRequest,
+  signal?: AbortSignal,
+): Promise<MemoryEntryView> {
+  return apiFetch<MemoryEntryView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/ingest`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function recallSpaceMemory(
+  spaceId: SpaceId,
+  req: MemoryRecallRequest,
+  signal?: AbortSignal,
+): Promise<MemoryRecallResponse> {
+  return apiFetch<MemoryRecallResponse>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/recall`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function updateSpaceMemory(
+  spaceId: SpaceId,
+  entryId: string,
+  req: MemoryUpdateRequest,
+  signal?: AbortSignal,
+): Promise<MemoryEntryView> {
+  return apiFetch<MemoryEntryView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function forgetSpaceMemory(
+  spaceId: SpaceId,
+  entryId: string,
+  signal?: AbortSignal,
+): Promise<MemoryForgetResponse> {
+  return apiFetch<MemoryForgetResponse>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+    {
+      method: 'DELETE',
+      signal,
+    },
+  );
+}
+
+export function getMemoryProviderConfig(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<MemoryProviderConfigView> {
+  return apiFetch<MemoryProviderConfigView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export function updateMemoryProviderConfig(
+  spaceId: SpaceId,
+  req: UpdateMemoryProviderConfigRequest,
+  signal?: AbortSignal,
+): Promise<MemoryProviderConfigView> {
+  return apiFetch<MemoryProviderConfigView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
 export const apiClient = {
   listPlugins,
   updatePluginState,
@@ -1174,4 +1290,11 @@ export const apiClient = {
   scanSkill,
   exportTableObsidianMarkdown,
   getRecordMarkdown,
+  listSpaceMemories,
+  ingestSpaceMemory,
+  recallSpaceMemory,
+  updateSpaceMemory,
+  forgetSpaceMemory,
+  getMemoryProviderConfig,
+  updateMemoryProviderConfig,
 };

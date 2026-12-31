@@ -10,6 +10,7 @@ import {
 import { Dialog } from '../primitives';
 import {
   BookOpen,
+  Brain,
   FileText,
   Folder,
   MessageSquare,
@@ -46,6 +47,7 @@ export interface CommandPaletteProps {
   onCreateConversation?: (spaceId?: SpaceId) => void;
   onNavigate?: (section: NavSection) => void;
   onToggleTheme?: () => void;
+  onOpenMemoryInspector?: () => void;
 }
 
 interface PaletteEntry {
@@ -91,6 +93,7 @@ export function CommandPalette({
   onCreateConversation,
   onNavigate,
   onToggleTheme,
+  onOpenMemoryInspector,
 }: CommandPaletteProps) {
   const {
     conversations,
@@ -271,6 +274,21 @@ export function CommandPalette({
           onNavigate?.('settings');
         },
       },
+      ...(onOpenMemoryInspector
+        ? [
+            {
+              id: 'action-memory-hub',
+              title: '打开空间记忆（MemoryHub）',
+              subtitle: '查看、纠偏、遗忘空间记忆与配置记忆驱动',
+              keywords:
+                'memory memoryhub recall forget skill mcp 记忆 空间记忆 召回 遗忘 溯源',
+              icon: <Brain size={15} strokeWidth={1.75} />,
+              run: () => {
+                onOpenMemoryInspector();
+              },
+            },
+          ]
+        : []),
       {
         id: 'action-theme',
         title:
@@ -417,6 +435,7 @@ export function CommandPalette({
     effectiveQuery,
     onCreateConversation,
     onNavigate,
+    onOpenMemoryInspector,
     onSelectConversation,
     onSelectConversationId,
     onSelectDocument,

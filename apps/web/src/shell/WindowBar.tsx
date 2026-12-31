@@ -1,4 +1,4 @@
-import { Moon, PanelLeft, Search, Sun } from 'lucide-react';
+import { Brain, Moon, PanelLeft, Search, Sun } from 'lucide-react';
 import { ActionTooltip } from '../primitives/BasePrimitives';
 import './window-bar.css';
 
@@ -11,6 +11,8 @@ export interface WindowBarProps {
   resolvedTheme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenCommandPalette: () => void;
+  onOpenMemoryInspector?: () => void;
+  memoryInspectorOpen?: boolean;
   showRosterToggle?: boolean;
   rosterCollapsed?: boolean;
   onToggleRoster?: () => void;
@@ -25,6 +27,8 @@ export function WindowBar({
   resolvedTheme,
   onToggleTheme,
   onOpenCommandPalette,
+  onOpenMemoryInspector,
+  memoryInspectorOpen = false,
   showRosterToggle = false,
   rosterCollapsed = false,
   onToggleRoster,
@@ -74,6 +78,20 @@ export function WindowBar({
             <kbd className="window-cmd-kbd">⌘K</kbd>
           </button>
         </ActionTooltip>
+
+        {onOpenMemoryInspector ? (
+          <ActionTooltip label="空间记忆" side="bottom">
+            <button
+              type="button"
+              className={`window-icon-btn${memoryInspectorOpen ? ' is-active' : ''}`}
+              onClick={onOpenMemoryInspector}
+              aria-label="打开空间记忆"
+              aria-pressed={memoryInspectorOpen}
+            >
+              <Brain size={16} strokeWidth={1.75} />
+            </button>
+          </ActionTooltip>
+        ) : null}
 
         <ActionTooltip
           label={resolvedTheme === 'dark' ? '切换浅色模式' : '切换深色模式'}

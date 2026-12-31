@@ -6,6 +6,7 @@ import type {
   SpaceId,
   TableId,
 } from './api/types';
+import { MemoryInspectorDrawer } from './components/MemoryInspectorDrawer';
 import { TooltipProvider } from './primitives';
 import { CommandPalette } from './shell/CommandPalette';
 import { NavRail, type NavSection } from './shell/NavRail';
@@ -91,6 +92,7 @@ const CORE_PLUGIN_SECTIONS: NavSection[] = [
 type OverlayState =
   | { kind: 'none' }
   | { kind: 'command_palette' }
+  | { kind: 'memory_inspector' }
   | { kind: 'whats_new' }
   | { kind: 'new_conversation'; defaultSpaceId: SpaceId | null };
 
@@ -128,6 +130,7 @@ function WorkspaceApp() {
     user,
     org,
     spaces,
+    activeSpaceId,
     setActiveSpaceId,
     enabledPlugins,
     isPluginEnabled,
@@ -413,6 +416,14 @@ function WorkspaceApp() {
           resolvedTheme={resolvedTheme}
           onToggleTheme={toggleTheme}
           onOpenCommandPalette={() => setOverlay({ kind: 'command_palette' })}
+          memoryInspectorOpen={overlay.kind === 'memory_inspector'}
+          onOpenMemoryInspector={() =>
+            setOverlay((prev) =>
+              prev.kind === 'memory_inspector'
+                ? { kind: 'none' }
+                : { kind: 'memory_inspector' },
+            )
+          }
           showRosterToggle={
             effectiveSection === 'chat' ||
             effectiveSection === 'kb' ||
@@ -613,6 +624,22 @@ function WorkspaceApp() {
           onCreateConversation={(spaceId) => handleOpenNewConversation(spaceId)}
           onNavigate={handleNavigateSection}
           onToggleTheme={toggleTheme}
+          onOpenMemoryInspector={() => setOverlay({ kind: 'memory_inspector' })}
+        />
+
+        <MemoryInspectorDrawer
+          open={overlay.kind === 'memory_inspector'}
+          onOpenChange={(open) =>
+            setOverlay((prev) =>
+              open
+                ? { kind: 'memory_inspector' }
+                : prev.kind === 'memory_inspector'
+                  ? { kind: 'none' }
+                  : prev,
+            )
+          }
+          spaceId={activeSpaceId}
+          spaceName={activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined}
         />
 
         <WhatsNewSheet
