@@ -37,8 +37,10 @@ use crate::tls::build_http_client;
 
 /// Default L2 Wire v1 diagnostics/telemetry ingest endpoint.
 pub const DEFAULT_INGEST_URL: &str = "https://ingest.fdbase.com";
-/// Wire schema version for L2 Wire v1 crash, feedback, and telemetry payloads.
+/// Wire schema version for L2 Wire v1 crash and feedback payloads.
 pub const DIAGNOSTICS_WIRE_VERSION: &str = "v1";
+/// Numeric schema version expected by `POST /v1/telemetry` on `ingest.fdbase.com`.
+pub const TELEMETRY_SCHEMA_VERSION: u8 = 1;
 /// Maximum screenshots attached to a single feedback submission.
 pub const MAX_FEEDBACK_SCREENSHOTS: usize = 3;
 /// Maximum total decoded bytes across all attached screenshots (8 MiB).
@@ -422,6 +424,48 @@ pub struct TelemetryFlushResponse {
     pub sent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Exact snake_case wire payload accepted by `site/ingest-worker` `POST /v1/telemetry`.
+#[derive(Debug, Clone, Serialize)]
+struct TelemetryWirePayload {
+    schema_version: u8,
+    install_id: String,
+    client: &'static str,
+    app_version: String,
+    os: &'static str,
+    arch: &'static str,
+    deploy_mode: &'static str,
+    profile: &'static str,
+    metrics: BTreeMap<String, u64>,
+}
+
+fn build_telemetry_wire_payload(
+    install_id: String,
+    app_version: String,
+    counts: BTreeMap<String, u64>,
+) -> TelemetryWirePayload {
+    let safe_metrics: BTreeMap<String, u64> = counts
+        .into_iter()
+        .filter(|(k, _)| {
+            !k.is_empty()
+                && k.len() <= 48
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .take(16)
+        .collect();
+
+    TelemetryWirePayload {
+        schema_version: TELEMETRY_SCHEMA_VERSION,
+        install_id,
+        client: "desktop",
+        app_version,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        deploy_mode: "desktop",
+        profile: "desktop",
+        metrics: safe_metrics,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1433,28 +1477,8 @@ impl DiagnosticsManager {
         }
 
         let ingest_base = validate_ingest_url(&prefs.ingest_url)?;
-        let safe_counts: BTreeMap<String, u64> = counts
-            .into_iter()
-            .filter(|(k, _)| {
-                !k.is_empty()
-                    && k.len() <= 48
-                    && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-            .take(16)
-            .collect();
-
-        let payload = serde_json::json!({
-            "wireVersion": DIAGNOSTICS_WIRE_VERSION,
-            "installId": prefs.install_id,
-            "client": "desktop",
-            "appVersion": self.app_version,
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "deployMode": "desktop",
-            "profile": "desktop",
-            "counts": safe_counts,
-            "sentAt": now.to_rfc3339(),
-        });
+        let payload =
+            build_telemetry_wire_payload(prefs.install_id, self.app_version.clone(), counts);
 
         let endpoint = format!("{ingest_base}/v1/telemetry");
         let resp = self
@@ -1908,8 +1932,19 @@ mod tests {
                 post(
                     |AxumState(st): AxumState<CapturedIngest>,
                      axum::Json(body): axum::Json<serde_json::Value>| async move {
+                        if body.get("schema_version") != Some(&serde_json::json!(1)) {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({
+                                    "error": "unsupported_schema_version"
+                                })),
+                            );
+                        }
                         st.telemetry.lock().await.push(body);
-                        axum::Json(serde_json::json!({ "ok": true }))
+                        (
+                            StatusCode::ACCEPTED,
+                            axum::Json(serde_json::json!({ "ok": true, "day": "2026-12-31" })),
+                        )
                     },
                 ),
             )
@@ -2026,14 +2061,107 @@ mod tests {
         assert!(!t2.sent);
         assert_eq!(t2.reason.as_deref(), Some("COOLDOWN_24H"));
 
+        let prefs = mgr.get_preferences().await;
         let tele_reqs = captured.telemetry.lock().await;
         assert_eq!(tele_reqs.len(), 1);
-        assert_eq!(tele_reqs[0]["client"], "desktop");
-        assert_eq!(tele_reqs[0]["deployMode"], "desktop");
-        assert_eq!(tele_reqs[0]["profile"], "desktop");
-        assert_eq!(tele_reqs[0]["appVersion"], "0.3.0");
-        assert_eq!(tele_reqs[0]["counts"]["server_count"], 2);
+        let tele_obj = tele_reqs[0]
+            .as_object()
+            .expect("telemetry payload must serialize as a JSON object");
+        assert_eq!(tele_obj.get("schema_version"), Some(&serde_json::json!(1)));
+        assert_eq!(
+            tele_obj.get("install_id"),
+            Some(&serde_json::json!(prefs.install_id))
+        );
+        assert_eq!(tele_obj.get("client"), Some(&serde_json::json!("desktop")));
+        assert_eq!(
+            tele_obj.get("app_version"),
+            Some(&serde_json::json!("0.3.0"))
+        );
+        assert_eq!(
+            tele_obj.get("os"),
+            Some(&serde_json::json!(std::env::consts::OS))
+        );
+        assert_eq!(
+            tele_obj.get("arch"),
+            Some(&serde_json::json!(std::env::consts::ARCH))
+        );
+        assert_eq!(
+            tele_obj.get("deploy_mode"),
+            Some(&serde_json::json!("desktop"))
+        );
+        assert_eq!(tele_obj.get("profile"), Some(&serde_json::json!("desktop")));
+        assert_eq!(
+            tele_obj.get("metrics"),
+            Some(&serde_json::json!({ "server_count": 2 }))
+        );
+        for drifted_key in [
+            "wireVersion",
+            "installId",
+            "appVersion",
+            "deployMode",
+            "counts",
+            "sentAt",
+            "sent_at",
+        ] {
+            assert!(
+                !tele_obj.contains_key(drifted_key),
+                "telemetry payload must not contain drifted field '{drifted_key}'"
+            );
+        }
+        assert_eq!(tele_obj.len(), 9);
 
         srv_task.abort();
+    }
+
+    #[test]
+    fn telemetry_wire_payload_serialization_matches_ingest_worker_schema() {
+        let payload = build_telemetry_wire_payload(
+            "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            "0.3.0".to_string(),
+            BTreeMap::from([("launches".to_string(), 3), ("bad-key!".to_string(), 99)]),
+        );
+        let serialized = serde_json::to_value(&payload).unwrap();
+        let obj = serialized
+            .as_object()
+            .expect("telemetry wire payload must serialize to a JSON object");
+
+        assert_eq!(obj.get("schema_version"), Some(&serde_json::json!(1)));
+        assert_eq!(
+            obj.get("install_id"),
+            Some(&serde_json::json!("550e8400-e29b-41d4-a716-446655440000"))
+        );
+        assert_eq!(obj.get("client"), Some(&serde_json::json!("desktop")));
+        assert_eq!(obj.get("app_version"), Some(&serde_json::json!("0.3.0")));
+        assert_eq!(
+            obj.get("os"),
+            Some(&serde_json::json!(std::env::consts::OS))
+        );
+        assert_eq!(
+            obj.get("arch"),
+            Some(&serde_json::json!(std::env::consts::ARCH))
+        );
+        assert_eq!(obj.get("deploy_mode"), Some(&serde_json::json!("desktop")));
+        assert_eq!(obj.get("profile"), Some(&serde_json::json!("desktop")));
+        assert_eq!(
+            obj.get("metrics"),
+            Some(&serde_json::json!({ "launches": 3 }))
+        );
+
+        let expected_keys: std::collections::BTreeSet<&str> = [
+            "schema_version",
+            "install_id",
+            "client",
+            "app_version",
+            "os",
+            "arch",
+            "deploy_mode",
+            "profile",
+            "metrics",
+        ]
+        .into_iter()
+        .collect();
+        let actual_keys: std::collections::BTreeSet<&str> =
+            obj.keys().map(String::as_str).collect();
+        assert_eq!(actual_keys, expected_keys);
     }
 }
