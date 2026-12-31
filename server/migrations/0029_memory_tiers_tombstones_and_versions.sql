@@ -4,9 +4,11 @@
 
 DO $$
 BEGIN
-    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm') THEN
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    END IF;
 EXCEPTION
-    WHEN insufficient_privilege OR undefined_file THEN NULL;
+    WHEN insufficient_privilege OR undefined_file OR feature_not_supported THEN NULL;
 END $$;
 
 ALTER TABLE memory_entries
