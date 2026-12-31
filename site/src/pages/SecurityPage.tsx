@@ -167,7 +167,7 @@ const SECURITY_COPY: Record<Locale, SecurityCopy> = {
           "基于 PostgreSQL 17 原生 Space ACL 实施空间级数据隔离，未授权行在数据库层直接过滤。",
           "OSP / PSP（对象与属性安全策略）按岗位动态隐藏成本价、底价等敏感字段，数据送入 LLM 前已完成裁剪。",
           "任何改价、付款或外部系统写回必须经过不可绕过的 HITL（Human-in-the-Loop）人工审批门禁并写入审计账本。",
-          "多人公共 #channel 强制启用最小交集 RAG 守卫（$caller_principals = ['space:<id>']），防止私人文档在群聊中串味泄露。",
+          "多人公共 #channel 强制启用最小交集检索守卫（$caller_principals = ['space:<id>']），防止私人文档在群聊中串味泄露。",
         ],
       },
       {
@@ -327,7 +327,7 @@ fdbase-conformance verify ./ext-conn-feishu-0.1.0.fdbpkg \\
           "PostgreSQL 17-native Space ACL enforces tenant and workspace isolation before any retrieval query touches an LLM.",
           "OSP / PSP (Object & Property Security Policies) strip sensitive rows and fields — such as cost prices or floor margins — per role.",
           "Mutations, quote overrides, payouts, and external writebacks pause at a non-bypassable HITL approval gate with an append-only audit ledger.",
-          "Public #channel queries enforce a minimal-intersection RAG guard ($caller_principals = ['space:<id>']) to prevent cross-user leakage.",
+          "Public #channel queries enforce a minimal-intersection retrieval guard ($caller_principals = ['space:<id>']) to prevent cross-user leakage.",
         ],
       },
       {

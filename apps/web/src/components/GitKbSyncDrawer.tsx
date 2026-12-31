@@ -308,20 +308,6 @@ export function GitKbSyncDrawer({
             ariaLabel="推送前需人工审批"
           />
         </div>
-
-        <div className="gitkb-switch-row">
-          <div className="gitkb-switch-copy">
-            <span className="gitkb-switch-title">拉取后自动触发 RAG 索引</span>
-            <span className="gitkb-switch-desc">
-              同步 Markdown 文档后自动更新语义检索索引
-            </span>
-          </div>
-          <BaseSwitch
-            checked={gitkb.autoRagSync}
-            onCheckedChange={gitkb.setAutoRagSync}
-            ariaLabel="拉取后自动触发 RAG 索引"
-          />
-        </div>
       </div>
 
       <div className="gitkb-form-actions">

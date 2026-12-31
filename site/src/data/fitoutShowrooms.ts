@@ -908,7 +908,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { zh: "资深技师退休或调岗零经验断层", en: "Preserves master technician know-how permanently" },
         ],
         metrics: [
-          { label: { zh: "检索方式", en: "Search" }, value: { zh: "混合语义 RAG", en: "Hybrid RAG" } },
+          { label: { zh: "检索方式", en: "Search" }, value: { zh: "PG17 原生全文与 Agent 检索", en: "PG17 Full-Text & Agent Search" } },
           { label: { zh: "数据留存", en: "Storage" }, value: { zh: "工厂内网 PG17", en: "Plant PG17" } },
         ],
         plugins: ["ext-office-refinery"],

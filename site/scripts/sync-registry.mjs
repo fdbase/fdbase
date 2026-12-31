@@ -2,7 +2,7 @@
 /**
  * Deterministically syncs the 14 curated FDBase Registry entries (7 pure-Rust Wire v2
  * sidecar plugins + 4 zero-code declarative templates + 3 OKLCH Tone UI themes),
- * the 15 built-in Obsidian-style Core Plugins, and 4 declarative Presets from
+ * the 14 built-in Obsidian-style Core Plugins, and 4 declarative Presets from
  * ../plugins/registry/index.json (falling back to ../fdbase-plugins/registry/index.json
  * when run standalone) plus plugin/template/theme manifests.
  *
@@ -193,17 +193,6 @@ const CORE_PLUGINS = [
     },
   },
   {
-    id: "core.rag",
-    moduleId: "rag",
-    category: "ai",
-    defaultEnabled: true,
-    name: { en: "Hybrid Semantic RAG", "zh-CN": "混合向量检索 (RAG)" },
-    description: {
-      en: "PostgreSQL full-text + vector hybrid retrieval with minimal-intersection ACL guards.",
-      "zh-CN": "基于 PostgreSQL 的全文 + 向量混合检索与最小交集权限守卫。",
-    },
-  },
-  {
     id: "core.gitkb",
     moduleId: "gitkb",
     category: "knowledge",
@@ -282,11 +271,11 @@ const CURATED_PRESETS = [
       "zh-CN": "个人 AI 知识馆（极简起步）",
     },
     description: {
-      en: "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, Hybrid RAG, and Developer Studio.",
-      "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表、混合检索与 MCP 开发者工坊，零团队噪音。",
+      en: "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, and Developer Studio.",
+      "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表与 MCP 开发者工坊，零团队噪音。",
     },
     builtin_modules: {
-      enable: ["chat", "kb", "tables", "rag", "devstudio"],
+      enable: ["chat", "kb", "tables", "devstudio"],
       disable: ["collab", "channels", "ontology"],
     },
     plugins: [],
@@ -303,8 +292,8 @@ const CURATED_PRESETS = [
       "zh-CN": "个人全能工作台",
     },
     description: {
-      en: "Full solo AI workbench enabling 11 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
-      "zh-CN": "面向创作者与独立开发者的全能工作台：开启 11 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。",
+      en: "Full solo AI workbench enabling 10 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
+      "zh-CN": "面向创作者与独立开发者的全能工作台：开启 10 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。",
     },
     builtin_modules: {
       enable: [
@@ -315,7 +304,6 @@ const CURATED_PRESETS = [
         "meetings",
         "projects",
         "refinery",
-        "rag",
         "gitkb",
         "workflows",
         "devstudio",
@@ -336,8 +324,8 @@ const CURATED_PRESETS = [
       "zh-CN": "企业团队协作台",
     },
     description: {
-      en: "Team-ready enterprise workspace pairing 12 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
-      "zh-CN": "开箱即用的企业团队协作底座：内置 12 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。",
+      en: "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
+      "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。",
     },
     builtin_modules: {
       enable: [
@@ -349,7 +337,6 @@ const CURATED_PRESETS = [
         "projects",
         "collab",
         "refinery",
-        "rag",
         "workflows",
         "channels",
         "devstudio",
@@ -385,7 +372,6 @@ const CURATED_PRESETS = [
         "tables",
         "collab",
         "refinery",
-        "rag",
         "gitkb",
         "workflows",
         "ontology",
@@ -1174,7 +1160,7 @@ function generateLlmsTxt(snapshot) {
 
   return `# FDBase
 
-> The all-in-one, pluggable open-source AI base — compose capabilities freely. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 15 Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and ${plugins.length} pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
+> The all-in-one, pluggable open-source AI base — compose capabilities freely. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with ${CORE_PLUGINS.length} Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and ${plugins.length} pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
 
 FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Data Ontology, Kinetic HITL writeback actions, and Dynamic AI agent guardrails on standard PostgreSQL 17 without Neo4j, Spark, or Kafka. Extensions communicate over Wire v2 JSON-RPC 2.0 WebSocket (\`fdbase.ext/v2\`) and distribute through an Ed25519-signed registry (\`fdbase.registry.index/v1\`).
 
@@ -1182,10 +1168,10 @@ FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Da
 
 - [Home](https://fdbase.com/): Dual-mode Personal / Enterprise AI-Native digital base overview, interactive 4-mode Preset Morph Showcase, live workspace preview, commercial industry Fit-Out bridges, and curated extensions.
 - [Extensions Directory](https://fdbase.com/extensions): ${CORE_PLUGINS.length} built-in Obsidian-style Core Plugins, ${presets.length} official declarative Presets, and all ${snapshot.entries.length} curated Ed25519-signed registry entries (${plugins.length} pure-Rust sidecar plugins, ${templates.length} zero-code templates, ${themes.length} OKLCH themes) with explicit egress allowlists and SHA-256 supply-chain ledgers.
-- [30-Second Interactive Playground](https://fdbase.com/playground): Zero-login browser simulators for (A) public \`#channel\` minimal-intersection RAG guardrails + HITL ERP writeback approval audit loops and (B) RFC 7396 \`Base <- Fit-Out <- Tenant Overlay\` upgrades that never overwrite L5 tenant customizations.
+- [30-Second Interactive Playground](https://fdbase.com/playground): Zero-login browser simulators for (A) public \`#channel\` minimal-intersection retrieval guardrails + HITL ERP writeback approval audit loops and (B) RFC 7396 \`Base <- Fit-Out <- Tenant Overlay\` upgrades that never overwrite L5 tenant customizations.
 - [Download & Deployment](https://fdbase.com/download): 1-minute Personal quickstart (\`fdbase local up\` / \`docker-compose.personal.yml\` + Desktop thin shell), pure-native Android/iOS clients, and Enterprise 4-mode deployment (Docker Compose, Linux systemd, Kubernetes Helm OCI, Source / Air-Gapped).
 - [Quickstart Docs](https://fdbase.com/docs): Hands-on guides covering Personal & Enterprise self-hosting, pure-Rust connectors, Preset & industry Fit-Out installation, Desktop/Mobile pairing, and building & signing custom \`.fdbpkg\` packages with \`fdbase-plugin-sdk\`.
-- [Architecture & Security](https://fdbase.com/architecture): 5-layer clean stack (L1 immutable Rust security microkernel to L5 tenant overlay), 15 Obsidian-style Core Plugins, Wire v2 JSON-RPC 2.0 sidecars, dual-UID 10001/10002 isolation, and Ed25519 offline signing.
+- [Architecture & Security](https://fdbase.com/architecture): 5-layer clean stack (L1 immutable Rust security microkernel to L5 tenant overlay), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, Wire v2 JSON-RPC 2.0 sidecars, dual-UID 10001/10002 isolation, and Ed25519 offline signing.
 - [Enterprise Security Review Packet](https://fdbase.com/security): Print-ready CTO & InfoSec dossier detailing Dual-UID 10001/10002 isolation, OSP/PSP row & field policies, HITL gates, Ed25519 + Cosign/SLSA/SBOM verification commands, zero telemetry, and responsible disclosure.
 - [Engineering Changelog](https://fdbase.com/changelog): Chronological milestones, live stable manifest feed, and Atom/RSS subscriptions.
 - [FDE Partner & Delivery Hub](https://fdbase.com/fde): Dual-track hub for Forward Deployed Engineers building reusable vertical \`.fdbpkg\` Fit-Outs and enterprise teams comparing free self-hosting with FDE-assisted delivery (connected to [FDE Academy](https://learn.fdbase.com)).
@@ -1207,7 +1193,7 @@ ${presetLines}
 - [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering multi-site Gantt scheduling, \`NORTH_RES\`/\`SOUTH_RES\`/\`COMM_ZONE\` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial \`.fdbpkg\` Fit-Out (512 MB RAM baseline) with 6 interactive guardrail scenes (demo data) covering multi-line production Gantt & kitting alerts, \`DIE_CAST\`/\`CNC_MACH\`/\`ASSEMBLY\` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying Feishu, WeCom, Email, and signed webhook leads into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`channel-feishu\`, \`channel-wecom\`, \`channel-email\`, \`ext-webhook-ingest\`).
-- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter mirroring Feishu workspace ACLs and parsing DOCX/XLSX/PPTX/PDF with public \`#channel\` minimal-intersection RAG isolation (\`kb-wiki-ops\`, \`ext-conn-feishu\`, \`ext-office-refinery\`, \`tone-slate-pro\`).
+- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter mirroring Feishu workspace ACLs and parsing DOCX/XLSX/PPTX/PDF with public \`#channel\` minimal-intersection retrieval isolation (\`kb-wiki-ops\`, \`ext-conn-feishu\`, \`ext-office-refinery\`, \`tone-slate-pro\`).
 
 ## Honest Architecture Comparisons
 
@@ -1218,7 +1204,7 @@ ${presetLines}
 
 ## Unified 6-in-1 Pure-Rust Monorepo
 
-- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + 15 Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/desktop/\` (Electron thin shell + Rust \`edge/\` daemon), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + ${CORE_PLUGINS.length} Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/desktop/\` (Electron thin shell + Rust \`edge/\` daemon), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
 
@@ -1348,7 +1334,7 @@ function generateLlmsFullTxt(snapshot) {
 2. **L4 — Turnkey Industry Fit-Out (\`.fdbpkg\`)**: Zero-code declarative blueprints combining ontology schemas, views, Tone IR bindings, HITL actions, and sandboxed AI evals.
 3. **L3 — Unprivileged Bricks**: ${CORE_PLUGINS.length} Obsidian-style toggleable built-in Core Plugins (\`core.chat\` through \`core.devstudio\`) plus out-of-process pure-Rust sidecars executed under lowered UID \`10002\` (\`cap_drop: [ALL]\`, \`read_only\`, \`egressDomains\` allowlist) communicating over \`Wire v2\` JSON-RPC 2.0 Reverse WebSocket (\`fdbase.ext/v2\`) and Wasmtime sandboxes.
 4. **L2 — Locked Open Protocols**: Open Enterprise Ontology (\`fdbase.ontology/v1\`), OSDK, MCP, \`Wire v2\`, and 14+9 L1 Tone IR rendered natively across Web, Desktop, Android, and iOS.
-5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (\`fdbased\`, \`UID 10001\`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with Materialized Projections, HITL Writeback, dual-layer Ed25519 offline signing, and public \`#channel\` minimal-intersection RAG guardrails.
+5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (\`fdbased\`, \`UID 10001\`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with Materialized Projections, HITL Writeback, dual-layer Ed25519 offline signing, and public \`#channel\` minimal-intersection retrieval guardrails.
 
 ## 3. Built-in Obsidian-Style Core Plugins (${CORE_PLUGINS.length})
 

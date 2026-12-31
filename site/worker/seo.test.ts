@@ -266,8 +266,8 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
   assert.equal(feishuJsonLd.softwareVersion, feishuEntry.version);
   assert.equal(feishuJsonLd.codeRepository, "https://github.com/fdbase/fdbase");
 
-  // Verify the 14 curated entries (7 pure-Rust sidecar plugins + 4 templates + 3 OKLCH themes) + 15 Core Plugins
-  assert.equal(CORE_PLUGINS.length, 15, "Expected 15 Obsidian-style Core Plugins");
+  // Verify the 14 curated entries (7 pure-Rust sidecar plugins + 4 templates + 3 OKLCH themes) + 14 Core Plugins
+  assert.equal(CORE_PLUGINS.length, 14, "Expected 14 Obsidian-style Core Plugins");
   assert.equal(REGISTRY_SNAPSHOT.entries.length, 14, "Expected 14 curated registry entries");
   assert.equal(
     REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "plugin").length,

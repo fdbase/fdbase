@@ -237,7 +237,7 @@ export const COPY: Record<Locale, SiteCopy> = {
     hero: {
       title: "All-in-One 可插拔开源 AI 基座，能力自由组装。",
       subtitle:
-        "1 个 512MB 不可变 Rust 安全微核（Rust + PG17 + S3），内置 15 项 Obsidian 式核心插件与纯 Rust 扩展生态，开箱自选「个人使用」或「团队与企业」，卸载绝不删数据。",
+        "1 个 512MB 不可变 Rust 安全微核（Rust + PG17 + S3），内置 14 项 Obsidian 式核心插件与纯 Rust 扩展生态，开箱自选「个人使用」或「团队与企业」，卸载绝不删数据。",
       primaryCta: "1 分钟快速启动",
       downloadCta: "30 秒交互演练",
       secondaryCtaPrefix: "探索 ",
@@ -256,7 +256,7 @@ export const COPY: Record<Locale, SiteCopy> = {
       {
         id: "unify",
         title: "512MB Rust 微核，自由拼装",
-        detail: "单二进制 Rust 加标准 PG17 即可运行，内置 15 项可独立开关的核心插件。个人 1 分钟起步，随时零迁移原地升级团队版，卸载绝不删数据。",
+        detail: "单二进制 Rust 加标准 PG17 即可运行，内置 14 项可独立开关的核心插件。个人 1 分钟起步，随时零迁移原地升级团队版，卸载绝不删数据。",
       },
       {
         id: "guard",
@@ -397,7 +397,7 @@ make dev-server`,
     screenshots: {
       "hub-ai": {
         id: "hub-ai",
-        badge: "core.chat · 动态 RAG 护栏",
+        badge: "core.chat · 动态检索护栏",
         surfaceTag: "Web Studio · 桌面端",
         title: "AI 助手与权限隔离对话",
         caption: "直接对接工作区本体表与私有知识库，公共群自动启用最小交集检索，高危写回动作强制走 L1 审批护栏。",
@@ -408,7 +408,7 @@ make dev-server`,
         ],
         metrics: [
           { label: "微核内存基线", value: "512 MB" },
-          { label: "内置核心插件", value: "15 项可开关" },
+          { label: "内置核心插件", value: "14 项可开关" },
           { label: "卸载数据策略", value: "零 DROP 保真" },
         ],
         aspect: "desktop",
@@ -572,7 +572,7 @@ make dev-server`,
     hero: {
       title: "The all-in-one, pluggable open-source AI base — compose capabilities freely.",
       subtitle:
-        "One 512 MB immutable Rust security microkernel (Rust + PG17 + S3) with 15 Obsidian-style Core Plugins and pure-Rust sidecars. Start in Personal or Enterprise mode—uninstalling never deletes your data.",
+        "One 512 MB immutable Rust security microkernel (Rust + PG17 + S3) with 14 Obsidian-style Core Plugins and pure-Rust sidecars. Start in Personal or Enterprise mode—uninstalling never deletes your data.",
       primaryCta: "Start in 1 Minute",
       downloadCta: "Try 30s Playground",
       secondaryCtaPrefix: "Explore ",
@@ -592,7 +592,7 @@ make dev-server`,
         id: "unify",
         title: "One 512 MB Rust microkernel, modular by design",
         detail:
-          "Single Rust binary on standard PostgreSQL 17 with 15 toggleable Core Plugins. Start solo in a minute, upgrade to Enterprise in place, and uninstall modules without dropping tables.",
+          "Single Rust binary on standard PostgreSQL 17 with 14 toggleable Core Plugins. Start solo in a minute, upgrade to Enterprise in place, and uninstall modules without dropping tables.",
       },
       {
         id: "guard",
@@ -646,7 +646,7 @@ make dev-server`,
       ],
       playgroundBadge: "Zero-Login · 30s",
       playgroundTitle: "30-Second Interactive Ontology & HITL Playground",
-      playgroundDetail: "Trigger public-channel RAG guards, 15% VIP discount HITL approvals, and non-destructive L4 upgrades over L5 overlays.",
+      playgroundDetail: "Trigger public-channel retrieval guards, 15% VIP discount HITL approvals, and non-destructive L4 upgrades over L5 overlays.",
       playgroundCta: "Launch 30s Playground",
       fdeBadge: "FDE Delivery & Academy",
       fdeTitle: "FDE Delivery & Academy",
@@ -735,7 +735,7 @@ make dev-server`,
     screenshots: {
       "hub-ai": {
         id: "hub-ai",
-        badge: "core.chat · Dynamic RAG Guard",
+        badge: "core.chat · Dynamic Retrieval Guard",
         surfaceTag: "Web Studio · Desktop",
         title: "AI Assistant with Permission-Scoped Retrieval",
         caption: "Grounded directly in workspace tables and private knowledge bases with minimal-intersection public-channel guards and L1 approval gates.",
@@ -746,7 +746,7 @@ make dev-server`,
         ],
         metrics: [
           { label: "Kernel Baseline", value: "512 MB RAM" },
-          { label: "Core Plugins", value: "15 Toggleable" },
+          { label: "Core Plugins", value: "14 Toggleable" },
           { label: "Uninstall Safety", value: "Zero DROP" },
         ],
         aspect: "desktop",

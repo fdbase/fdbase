@@ -21,7 +21,6 @@ export interface GitKbRepoConfigSummary {
   credential_fingerprint: string | null;
   allow_ssh: boolean;
   require_push_approval: boolean;
-  auto_rag_sync: boolean;
   last_synced_commit: string | null;
   last_sync_status: GitKbSyncStatus;
   last_sync_error: string | null;
@@ -40,7 +39,6 @@ export interface UpsertGitKbRepoRequest {
   clear_credential?: boolean;
   allow_ssh?: boolean;
   require_push_approval?: boolean;
-  auto_rag_sync?: boolean;
 }
 
 export interface GitKbSyncRunSummary {

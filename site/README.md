@@ -8,7 +8,7 @@ All FDBase platform components live in one unified repository: **[github.com/fdb
 
 | Directory | License | Role |
 | :--- | :--- | :--- |
-| `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`, Axum + SQLx + Tokio + Wasmtime), 15 Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
+| `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`, Axum + SQLx + Tokio + Wasmtime), 14 Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
 | `apps/web/` | FDBase Open Source License | Web Studio frontend embedded into the single Rust server binary |
 | `apps/desktop/` | FDBase Open Source License | Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (`~9.1 MiB`) |
 | `apps/ios/` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI) client implementing 14+9 L1 Tone IR |

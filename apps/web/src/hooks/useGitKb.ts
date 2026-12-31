@@ -32,7 +32,6 @@ export interface GitKbDraft {
   credentialSecret: string;
   allowSsh: boolean;
   requirePushApproval: boolean;
-  autoRagSync: boolean;
 }
 
 const DEFAULT_DRAFT: GitKbDraft = {
@@ -43,7 +42,6 @@ const DEFAULT_DRAFT: GitKbDraft = {
   credentialSecret: '',
   allowSsh: false,
   requirePushApproval: false,
-  autoRagSync: true,
 };
 
 function draftFromConfig(config: GitKbRepoConfigSummary | null): GitKbDraft {
@@ -58,7 +56,6 @@ function draftFromConfig(config: GitKbRepoConfigSummary | null): GitKbDraft {
     credentialSecret: '',
     allowSsh: config.allow_ssh,
     requirePushApproval: config.require_push_approval,
-    autoRagSync: config.auto_rag_sync,
   };
 }
 
@@ -171,10 +168,6 @@ export function useGitKb({ open, spaceId, onSynced }: UseGitKbOptions) {
     setDraft((prev) => ({ ...prev, requirePushApproval }));
   }, []);
 
-  const setAutoRagSync = useCallback((autoRagSync: boolean) => {
-    setDraft((prev) => ({ ...prev, autoRagSync }));
-  }, []);
-
   const resetDraft = useCallback(() => {
     setDraft(draftFromConfig(config));
   }, [config]);
@@ -205,7 +198,6 @@ export function useGitKb({ open, spaceId, onSynced }: UseGitKbOptions) {
             : undefined,
         allow_ssh: draft.allowSsh,
         require_push_approval: draft.requirePushApproval,
-        auto_rag_sync: draft.autoRagSync,
       });
 
       setConfig(saved);
@@ -238,7 +230,6 @@ export function useGitKb({ open, spaceId, onSynced }: UseGitKbOptions) {
         clear_credential: true,
         allow_ssh: config.allow_ssh,
         require_push_approval: config.require_push_approval,
-        auto_rag_sync: config.auto_rag_sync,
       });
 
       setConfig(saved);
@@ -412,8 +403,6 @@ export function useGitKb({ open, spaceId, onSynced }: UseGitKbOptions) {
     setAllowSsh,
     requirePushApproval: draft.requirePushApproval,
     setRequirePushApproval,
-    autoRagSync: draft.autoRagSync,
-    setAutoRagSync,
     resetDraft,
     refresh: load,
     saveConfig,

@@ -10,7 +10,6 @@ const BUILTIN_MODULE_LABELS: Record<string, { zh: string; en: string }> = {
   projects: { zh: "项目里程碑", en: "Projects" },
   collab: { zh: "协同评论", en: "Collab" },
   refinery: { zh: "文档精炼", en: "Refinery" },
-  rag: { zh: "混合检索 RAG", en: "Hybrid RAG" },
   gitkb: { zh: "Git 同步", en: "Git Sync" },
   workflows: { zh: "工作流", en: "Workflows" },
   ontology: { zh: "企业本体", en: "Ontology" },

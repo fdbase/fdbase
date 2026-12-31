@@ -861,7 +861,7 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     },
     subtitle: {
       zh: "同步飞书文档、Notion、Confluence 并完整继承原权限，群聊提问严格按最小交集防串味，配合 macOS 双轨会议纪要自动入库。",
-      en: "Mirror Feishu Docs, Notion, and Confluence with intact ACLs, enforce minimal-intersection RAG in public channels, and capture macOS dual-track meetings privately.",
+      en: "Mirror Feishu Docs, Notion, and Confluence with intact ACLs, enforce minimal-intersection retrieval in public channels, and capture macOS dual-track meetings privately.",
     },
     cardSummary: {
       zh: "跨平台文档权限 1:1 镜像同步、公共群防泄密检索护栏、macOS 桌面端双轨录音转纪要与行动项自动沉淀。",
@@ -886,8 +886,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     painTitle: {
-      zh: "把公司文档喂进普通向量库，等于给全员开了后门",
-      en: "Dumping company docs into a flat vector store leaks secrets to everyone",
+      zh: "把公司文档喂进无权限平铺检索库，等于给全员开了后门",
+      en: "Dumping company docs into a flat unpermissioned index leaks secrets to everyone",
     },
     painSummary: {
       zh: "企业做 AI 知识库最大的拦路虎从来不是模型不够聪明，而是“老板能看的薪酬和战略文档，被实习生在群里顺手问出来了”。",
@@ -895,8 +895,8 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     },
     painPoints: [
       {
-        zh: "团队文档分散在飞书知识库、Notion 和 Confluence，传统 RAG 同步完就丢掉原始权限，所有内容变成全员可检索。",
-        en: "Docs split across Feishu, Notion, and Confluence lose their upstream ACLs the moment a generic RAG pipeline indexes them.",
+        zh: "团队文档分散在飞书知识库、Notion 和 Confluence，传统同步方案一入库就丢掉原始权限，所有内容变成全员可检索。",
+        en: "Docs split across Feishu, Notion, and Confluence lose their upstream ACLs the moment a generic sync pipeline indexes them.",
       },
       {
         zh: "高管或管理员在公共项目群里 @AI 提问，如果系统按提问者个人权限查库，会把仅高管可见的机密摘要直接发进大群。",
@@ -938,7 +938,7 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
         },
       },
       {
-        name: { zh: "受控检索与引用 Grounded RAG", en: "Guarded RAG" },
+        name: { zh: "受控检索与引用 Grounded Search", en: "Guarded Retrieval" },
         detail: {
           zh: "频道最小交集过滤 · 原文段落溯源",
           en: "Channel min-intersection · Source citations",

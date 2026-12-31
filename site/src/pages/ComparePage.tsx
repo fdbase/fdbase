@@ -139,8 +139,8 @@ const COMPARISONS: readonly ComparisonDefinition[] = [
           en: "Battle-tested multi-level security markings, lineage, AIP orchestration, and global defense/enterprise certifications.",
         },
         fdbase: {
-          zh: "内置 Dual-UID 安全微核、行/字段级掩码、公共群最小交集 RAG 与确定性人工审批 (HITL)，轻装即可落地企业红线。",
-          en: "Built-in Dual-UID security microkernel, row/field masking, public-channel RAG guards, and deterministic HITL approvals out of the box.",
+          zh: "内置 Dual-UID 安全微核、行/字段级掩码、公共群最小交集检索与确定性人工审批 (HITL)，轻装即可落地企业红线。",
+          en: "Built-in Dual-UID security microkernel, row/field masking, public-channel retrieval guards, and deterministic HITL approvals out of the box.",
         },
       },
       {
@@ -196,8 +196,8 @@ const COMPARISONS: readonly ComparisonDefinition[] = [
       en: "Engineering Note: Why Standard PostgreSQL 17 Instead of a Custom Spark Stack?",
     },
     coexistenceNote: {
-      zh: "95% 以上企业的真实痛点不是“单表超过百亿行算不动”，而是客户、订单、合同与聊天分散在不同系统里导致 AI 既查不全也不敢改。标准 PostgreSQL 17 配合 pgvector 足以支撑绝大多数千万级业务记录与向量检索，同时把运维团队的认知负担降到最低。",
-      en: "For 95% of companies, the bottleneck isn't petabyte compute—it's fragmented ERP, spreadsheet, and contract data that stops AI from acting safely. Standard PostgreSQL 17 with pgvector handles tens of millions of operational records while keeping ops dead simple.",
+      zh: "95% 以上企业的真实痛点不是“单表超过百亿行算不动”，而是客户、订单、合同与聊天分散在不同系统里导致 AI 既查不全也不敢改。纯净标准 PostgreSQL 17 原生全文检索、结构化知识库与 Agent 检索足以支撑绝大多数千万级业务记录，同时把运维团队的认知负担降到最低。",
+      en: "For 95% of companies, the bottleneck isn't petabyte compute—it's fragmented ERP, spreadsheet, and contract data that stops AI from acting safely. Pure standard PostgreSQL 17 with native full-text search, structured knowledge base, and Agent retrieval handles tens of millions of operational records while keeping ops dead simple.",
     },
   },
   {
@@ -259,7 +259,7 @@ const COMPARISONS: readonly ComparisonDefinition[] = [
         dimension: { zh: "权限与 AI 治理", en: "Governance" },
         peer: {
           zh: "大多用统一 API Key 或服务账号调下游系统，缺少按调用人实时计算的行/字段掩码与公共群防串味机制。",
-          en: "Typically executes via shared service API keys without per-caller row/field masking or public-channel minimal-intersection RAG guards.",
+          en: "Typically executes via shared service API keys without per-caller row/field masking or public-channel minimal-intersection retrieval guards.",
         },
         fdbase: {
           zh: "Dual-UID 安全微核按员工身份实时校验权限，底价发送模型前物理脱敏，敏感写回强制触发确定性 HITL 审批。",
@@ -386,7 +386,7 @@ const COMPARISONS: readonly ComparisonDefinition[] = [
         },
         fdbase: {
           zh: "镜像同步 IM 文档 ACL，在公共群强制最小交集防串味，把跨 ERP/CRM 的敏感写回统一收进人工审批台。",
-          en: "Mirrors upstream doc ACLs, enforces minimal-intersection RAG in public chats, and centralizes cross-ERP/CRM HITL approvals.",
+          en: "Mirrors upstream doc ACLs, enforces minimal-intersection retrieval in public chats, and centralizes cross-ERP/CRM HITL approvals.",
         },
       },
       {

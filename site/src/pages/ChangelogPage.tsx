@@ -196,7 +196,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         tag: "Architecture",
         title: "开放企业本体 (ADR-0004) 与四物种扩展体系 (ADR-0005)",
         summary:
-          "确立 Semantic / Kinetic / Dynamic 三层开放企业本体与四物种扩展边界，将动态权限与最小交集 RAG 护栏写入运行时底座。",
+          "确立 Semantic / Kinetic / Dynamic 三层开放企业本体与四物种扩展边界，将动态权限与最小交集检索护栏写入运行时底座。",
         highlights: [
           {
             scope: "开放企业本体",
@@ -214,7 +214,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
               "引入 base / fde / workspace 三档部署配置，支持从极简个人内核平滑扩展到全功能企业工作台。",
           },
           {
-            scope: "公共群 RAG 守卫",
+            scope: "公共群检索守卫",
             detail:
               "公共 #channel 强制启用最小交集检索护栏（$caller_principals = ['space:<id>']），杜绝私有上下文在群聊中泄露。",
           },
@@ -390,7 +390,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         tag: "Architecture",
         title: "Open Enterprise Ontology (ADR-0004) & Four-Species Extensibility (ADR-0005)",
         summary:
-          "Established the Semantic/Kinetic/Dynamic enterprise ontology, dynamic field policies, progressive profiles, and public-channel RAG isolation.",
+          "Established the Semantic/Kinetic/Dynamic enterprise ontology, dynamic field policies, progressive profiles, and public-channel retrieval isolation.",
         highlights: [
           {
             scope: "Enterprise Ontology",
@@ -410,7 +410,7 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
           {
             scope: "Public #channel Guard",
             detail:
-              "Enforced minimal-intersection RAG filtering ($caller_principals = ['space:<id>']) in shared channels to stop private data leakage.",
+              "Enforced minimal-intersection retrieval filtering ($caller_principals = ['space:<id>']) in shared channels to stop private data leakage.",
           },
         ],
         links: [

@@ -312,7 +312,7 @@ const FDE_COPY: Record<Locale, FdeCopy> = {
           title: "Enterprise KB & Grounded AI",
           packages: "kb-wiki-ops · ext-conn-feishu · ext-office-refinery",
           summary:
-            "Permission-preserving sync from Feishu Docs, Notion, and Confluence with public-channel RAG guards.",
+            "Permission-preserving sync from Feishu Docs, Notion, and Confluence with public-channel retrieval guards.",
         },
       ],
     },

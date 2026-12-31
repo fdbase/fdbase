@@ -305,7 +305,7 @@ export function ExtensionsPage({
         </section>
       )}
 
-      {/* Built-in Obsidian-Style Core Plugins (15) */}
+      {/* Built-in Obsidian-Style Core Plugins (14) */}
       <section
         aria-labelledby="core-plugins-heading"
         className="mt-10 border-t border-[var(--tone-border-subtle)] pt-8"

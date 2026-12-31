@@ -474,10 +474,10 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
       canonicalPath: "/solutions/enterprise-kb",
       title: "零泄密企业私有知识库与会议沉淀 — FDBase 行业样板",
       description:
-        "原样镜像飞书云文档、Notion 与 Confluence 权限，结合公开群聊最小交集 RAG 护栏与桌面端双轨会议纪要，确保 AI 检索永不越权。",
+        "原样镜像飞书云文档、Notion 与 Confluence 权限，结合公开群聊最小交集检索护栏与桌面端双轨会议纪要，确保 AI 检索永不越权。",
       twitterTitle: "Zero-Leak Enterprise Private Knowledge Base — FDBase Solution",
       twitterDescription:
-        "Mirror Feishu Docs, Notion, and Confluence ACLs with public #channel minimal-intersection RAG guardrails and local meeting capture.",
+        "Mirror Feishu Docs, Notion, and Confluence ACLs with public #channel minimal-intersection retrieval guardrails and local meeting capture.",
       jsonLd: {
         "@type": "SoftwareApplication",
         name: "FDBase Zero-Leak Enterprise Private Knowledge Base Solution",
@@ -487,7 +487,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         license: LICENSE_URL,
         codeRepository: "https://github.com/fdbase/fdbase",
         description:
-          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, pure-Rust Feishu Workspace Connector, and Office Refinery with public-channel RAG isolation.",
+          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, pure-Rust Feishu Workspace Connector, and Office Refinery with public-channel retrieval isolation.",
         offers: {
           "@type": "Offer",
           price: "0",
@@ -604,7 +604,7 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         "无需登录即可在浏览器亲手体验 FDBase 两大护城河：公开群聊防泄密与 HITL 人工审批回写闭环，以及 L4 行业精装升级永不覆盖 L5 租户定制。",
       twitterTitle: "FDBase 30-Second Interactive Playground (Zero Login)",
       twitterDescription:
-        "Test FDBase's public #channel RAG guardrail, HITL ERP writeback approval loop, and non-destructive L4/L5 overlay upgrades right in your browser.",
+        "Test FDBase's public #channel retrieval guardrail, HITL ERP writeback approval loop, and non-destructive L4/L5 overlay upgrades right in your browser.",
       jsonLd: {
         "@type": "WebApplication",
         name: "FDBase Interactive Ontology & HITL Playground",
@@ -613,9 +613,9 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         softwareVersion: BUILD_SOFTWARE_VERSION,
         license: LICENSE_URL,
         description:
-          "Zero-login browser playground demonstrating FDBase's public #channel minimal-intersection RAG guard, HITL approval audit loop, and RFC 7396 overlay upgrades.",
+          "Zero-login browser playground demonstrating FDBase's public #channel minimal-intersection retrieval guard, HITL approval audit loop, and RFC 7396 overlay upgrades.",
         featureList: [
-          "Public #channel minimal-intersection RAG guard simulator",
+          "Public #channel minimal-intersection retrieval guard simulator",
           "HITL ERP writeback approval card and immutable audit ledger",
           "RFC 7396 Base <- Fit-Out <- Tenant Overlay zero-overwrite upgrade & rollback simulator",
         ],
@@ -660,7 +660,7 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         "@type": "WebPage",
         name: "FDBase Engineering Changelog",
         description:
-          "Chronological engineering release log for the FDBase Rust microkernel, 15 Obsidian-style Core Plugins, and 7 pure-Rust sidecar plugins with Atom/RSS feeds.",
+          "Chronological engineering release log for the FDBase Rust microkernel, 14 Obsidian-style Core Plugins, and 7 pure-Rust sidecar plugins with Atom/RSS feeds.",
         mainEntity: {
           "@type": "SoftwareApplication",
           name: "FDBase",

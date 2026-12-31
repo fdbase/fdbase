@@ -199,20 +199,6 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
     }
   },
   {
-    "id": "core.rag",
-    "moduleId": "rag",
-    "category": "ai",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Hybrid Semantic RAG",
-      "zh-CN": "混合向量检索 (RAG)"
-    },
-    "description": {
-      "en": "PostgreSQL full-text + vector hybrid retrieval with minimal-intersection ACL guards.",
-      "zh-CN": "基于 PostgreSQL 的全文 + 向量混合检索与最小交集权限守卫。"
-    }
-  },
-  {
     "id": "core.gitkb",
     "moduleId": "gitkb",
     "category": "knowledge",
@@ -879,15 +865,14 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "个人 AI 知识馆（极简起步）"
       },
       "description": {
-        "en": "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, Hybrid RAG, and Developer Studio.",
-        "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表、混合检索与 MCP 开发者工坊，零团队噪音。"
+        "en": "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, and Developer Studio.",
+        "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表与 MCP 开发者工坊，零团队噪音。"
       },
       "builtin_modules": {
         "enable": [
           "chat",
           "kb",
           "tables",
-          "rag",
           "devstudio"
         ],
         "disable": [
@@ -910,8 +895,8 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "个人全能工作台"
       },
       "description": {
-        "en": "Full solo AI workbench enabling 11 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
-        "zh-CN": "面向创作者与独立开发者的全能工作台：开启 11 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。"
+        "en": "Full solo AI workbench enabling 10 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
+        "zh-CN": "面向创作者与独立开发者的全能工作台：开启 10 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。"
       },
       "builtin_modules": {
         "enable": [
@@ -922,7 +907,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
           "meetings",
           "projects",
           "refinery",
-          "rag",
           "gitkb",
           "workflows",
           "devstudio"
@@ -950,8 +934,8 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "企业团队协作台"
       },
       "description": {
-        "en": "Team-ready enterprise workspace pairing 12 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
-        "zh-CN": "开箱即用的企业团队协作底座：内置 12 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。"
+        "en": "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
+        "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。"
       },
       "builtin_modules": {
         "enable": [
@@ -963,7 +947,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
           "projects",
           "collab",
           "refinery",
-          "rag",
           "workflows",
           "channels",
           "devstudio"
@@ -1002,7 +985,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
           "tables",
           "collab",
           "refinery",
-          "rag",
           "gitkb",
           "workflows",
           "ontology",

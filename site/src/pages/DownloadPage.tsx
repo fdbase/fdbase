@@ -92,7 +92,7 @@ const PAGE_COPY = {
     enterpriseJump: "企业四态部署",
     personal: {
       heading: "个人 1 分钟极速启动",
-      summary: "单二进制 Rust 微核 + PostgreSQL 17 + 本地存储（免 RustFS，约 512MB 内存），内置 15 项核心插件，随时可零迁移原地升级团队版。",
+      summary: "单二进制 Rust 微核 + PostgreSQL 17 + 本地存储（免 RustFS，约 512MB 内存），内置 14 项核心插件，随时可零迁移原地升级团队版。",
       cliTitle: "命令行或 Compose 本机启动",
       cliTab: "fdbase local up",
       composeTab: "docker-compose.personal.yml",
@@ -138,7 +138,7 @@ const PAGE_COPY = {
     personal: {
       heading: "Personal 1-Minute Quickstart",
       summary:
-        "Single Rust microkernel binary + PostgreSQL 17 + local storage (~512 MB RAM, 15 built-in Core Plugins). Upgrade to Enterprise in place anytime.",
+        "Single Rust microkernel binary + PostgreSQL 17 + local storage (~512 MB RAM, 14 built-in Core Plugins). Upgrade to Enterprise in place anytime.",
       cliTitle: "Local CLI or Personal Compose",
       cliTab: "fdbase local up",
       composeTab: "docker-compose.personal.yml",
