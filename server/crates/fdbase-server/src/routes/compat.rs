@@ -1,11 +1,12 @@
 //! Multi-client compatibility handshake, unified shell bootstrap, single-use
 //! SHA-256 pairing codes & web tickets, and compute-node heartbeat / WS bridge.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
@@ -16,18 +17,20 @@ use fdbase_proto::dto::compat::{
     PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse, ShellBootstrapResponse,
     WebTicketCreateResponse, WebTicketRedeemRequest, WebTicketRedeemResponse,
 };
-use fdbase_proto::{AppError, ErrorBody, OrgId, Principal, SessionId, SpaceId, UserStatus};
+use fdbase_proto::{AppError, ErrorBody, OrgId, Principal, SessionId, SpaceId, UserId, UserStatus};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use utoipa::IntoParams;
 
 use crate::auth::{AuthPrincipal, extract_client_metadata};
 use crate::compat_state::{
     API_VERSION, COMPUTE_NODE_HEARTBEAT_INTERVAL_SECS, COMPUTE_NODE_PROTOCOL_VERSION,
-    CompatRuntimeState, SINGLE_USE_TTL_SECS, SingleUseGrant, current_min_client_version,
-    evaluate_client_headers, generate_random_secret, validate_compute_node_slug,
+    CompatRuntimeState, NodeRpcErrorBody, NodeRpcResponse, SINGLE_USE_TTL_SECS, SingleUseGrant,
+    current_min_client_version, evaluate_client_headers, generate_random_secret,
+    validate_compute_node_slug,
 };
 use crate::error::ApiResult;
 use crate::routes::auth::load_user_and_org;
@@ -510,30 +513,94 @@ pub async fn compute_node_ws(
     AuthPrincipal(principal): AuthPrincipal,
     Path(slug): Path<String>,
     Query(_query): Query<ComputeNodeWsQuery>,
+    RawQuery(raw_query): RawQuery,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     let _services = state.require_services()?;
     let clean_slug = validate_compute_node_slug(&slug)?;
+    let mut authorized_space_ids = Vec::new();
+    if let Some(qs) = raw_query.as_deref() {
+        for pair in qs.split('&') {
+            let Some((key, raw_val)) = pair.split_once('=') else {
+                continue;
+            };
+            if key == "space_id" || key == "space_ids" {
+                for part in raw_val
+                    .split([',', '%'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let cleaned = part
+                        .strip_prefix("2C")
+                        .or_else(|| part.strip_prefix("2c"))
+                        .unwrap_or(part);
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    let sid = SpaceId::from_str(cleaned).map_err(|err| {
+                        AppError::BadRequest(format!(
+                            "invalid space_id '{cleaned}' in query: {err}"
+                        ))
+                    })?;
+                    if !authorized_space_ids.contains(&sid) {
+                        authorized_space_ids.push(sid);
+                    }
+                }
+            }
+        }
+    }
     let compat = Arc::clone(&state.compat);
     let org_id = principal.org_id;
+    let owner_user_id = principal.user_id;
     let shutdown = state.shutdown.child_token();
 
     Ok(ws
         .max_frame_size(MAX_COMPUTE_WS_FRAME_BYTES)
         .max_message_size(MAX_COMPUTE_WS_FRAME_BYTES)
         .on_upgrade(move |socket| {
-            handle_compute_node_socket(socket, compat, org_id, clean_slug, shutdown)
+            handle_compute_node_socket(
+                socket,
+                compat,
+                org_id,
+                owner_user_id,
+                authorized_space_ids,
+                clean_slug,
+                shutdown,
+            )
         }))
+}
+
+#[derive(Debug, Deserialize)]
+struct InboundRpcResponseFrame {
+    #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<InboundRpcErrorFrame>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InboundRpcErrorFrame {
+    code: i32,
+    message: String,
+    #[serde(default)]
+    data: Option<Value>,
 }
 
 async fn handle_compute_node_socket(
     socket: WebSocket,
     compat: Arc<CompatRuntimeState>,
     org_id: OrgId,
+    owner_user_id: UserId,
+    authorized_space_ids: Vec<SpaceId>,
     slug: String,
     shutdown: CancellationToken,
 ) {
-    compat.set_ws_connected(org_id, &slug, true).await;
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+    compat
+        .register_ws_session(org_id, &slug, owner_user_id, authorized_space_ids, out_tx)
+        .await;
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     loop {
@@ -543,9 +610,22 @@ async fn handle_compute_node_socket(
                 let _ = ws_tx.send(Message::Close(None)).await;
                 break;
             }
+            maybe_out = out_rx.recv() => {
+                match maybe_out {
+                    Some(frame_text) => {
+                        if ws_tx.send(Message::Text(frame_text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
             maybe_in = ws_rx.next() => {
                 match maybe_in {
                     Some(Ok(Message::Text(text))) => {
+                        if try_resolve_inbound_rpc_response(&compat, org_id, &slug, &text).await {
+                            continue;
+                        }
                         let reply = dispatch_compute_rpc(&compat, org_id, &slug, &text).await;
                         if let Ok(serialized) = serde_json::to_string(&reply)
                             && ws_tx.send(Message::Text(serialized.into())).await.is_err()
@@ -565,7 +645,47 @@ async fn handle_compute_node_socket(
         }
     }
 
-    compat.set_ws_connected(org_id, &slug, false).await;
+    compat.unregister_ws_session(org_id, &slug).await;
+}
+
+async fn try_resolve_inbound_rpc_response(
+    compat: &CompatRuntimeState,
+    org_id: OrgId,
+    slug: &str,
+    raw_text: &str,
+) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw_text) else {
+        return false;
+    };
+    if val.get("method").is_some() {
+        return false;
+    }
+    let Ok(resp) = serde_json::from_value::<InboundRpcResponseFrame>(val) else {
+        return false;
+    };
+    let Some(id_val) = resp.id else {
+        return false;
+    };
+    let req_id = id_val
+        .as_str()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| id_val.to_string());
+    compat.touch_ws_node(org_id, slug, None).await;
+    compat
+        .resolve_ws_response(
+            org_id,
+            slug,
+            &req_id,
+            NodeRpcResponse {
+                result: resp.result,
+                error: resp.error.map(|e| NodeRpcErrorBody {
+                    code: e.code,
+                    message: e.message,
+                    data: e.data,
+                }),
+            },
+        )
+        .await
 }
 
 async fn dispatch_compute_rpc(

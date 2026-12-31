@@ -11,6 +11,7 @@ mod canvas;
 mod collab_refinery;
 mod gitkb;
 mod memory;
+pub mod node_dispatch;
 mod ontology;
 mod projects;
 mod workflows;
@@ -127,6 +128,10 @@ pub fn register_canvas_tools(
     registry.register(Arc::new(self::canvas::CanvasApplyLayoutTool::new(canvases)))?;
     Ok(())
 }
+
+/// Registers the ADR-0007 Z-04 `node_run_task` compute-node delegation tool onto an existing
+/// [`ToolRegistry`].
+pub use self::node_dispatch::register_node_dispatch_tools;
 
 // ============================================================================
 // 1. kb_search (ReadOnly)

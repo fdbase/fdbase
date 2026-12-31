@@ -26,6 +26,7 @@ use url::Url;
 use crate::compute_node::{read_reqwest_body_bounded, truncate_utf8_bytes};
 use crate::discovery::build_loopback_http_client;
 use crate::error::{EdgeError, EdgeResult};
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
 
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_OLLAMA_CHAT_PATH: &str = "/api/chat";
@@ -35,6 +36,10 @@ pub const MAX_OLLAMA_CHAT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_TASK_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_OLLAMA_PROBE_TIMEOUT_MS: u64 = 2_000;
 pub const DEFAULT_MAX_SLOTS: usize = 4;
+pub const MAX_NODE_TASK_OUTPUT_BYTES: usize = 32 * 1024;
+pub const MAX_NODE_TASK_DIFF_BYTES: usize = 64 * 1024;
+pub const MAX_NODE_TASK_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_NODE_TASK_TIMEOUT_SECS: u64 = 60;
 
 const SENSITIVE_DIR_SEGMENTS: &[&str] = &[
     ".ssh",
@@ -569,6 +574,112 @@ pub struct TaskExecutorSnapshot {
     pub completed_count: u64,
     pub failed_count: u64,
     pub rejected_count: u64,
+}
+
+/// Inbound payload for `node.run_task` dispatched from cloud `fdbase-server`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeRunTaskInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub task_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+}
+
+/// Structured file diff emitted by a local harness during `node.run_task`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NodeRunTaskDiffPatch {
+    pub path: String,
+    pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+}
+
+/// Truncation-safe structured result returned from `node.run_task`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeRunTaskOutput {
+    pub task_id: String,
+    pub harness: String,
+    pub working_dir: String,
+    pub status: String,
+    pub exit_code: i32,
+    pub summary: String,
+    pub stdout: String,
+    pub truncated: bool,
+    pub diff_patches: Vec<NodeRunTaskDiffPatch>,
+    pub duration_ms: u64,
+}
+
+/// Validates `working_dir` for `node.run_task` against `allowed_roots` (fail-closed)
+/// and optional `FolderTrustStore` (`FolderTrustLevel::Standard`).
+pub fn validate_node_run_task_dir(
+    working_dir: Option<&str>,
+    allowed_roots: &[PathBuf],
+    folder_trust: Option<&FolderTrustStore>,
+) -> EdgeResult<PathBuf> {
+    let candidate = match working_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => dir.to_string(),
+        None => allowed_roots
+            .first()
+            .map(|p| p.to_string_lossy().to_string())
+            .ok_or_else(|| EdgeError::Sandbox {
+                code: "ALLOWED_ROOTS_EMPTY",
+                message: "blocked (fail-closed): no allowed_roots directories configured"
+                    .to_string(),
+            })?,
+    };
+    let canonical = validate_path_in_allowed_roots(&candidate, allowed_roots, true)?;
+    if !canonical.is_dir() {
+        return Err(EdgeError::Sandbox {
+            code: "INVALID_PATH",
+            message: format!("working_dir is not a directory: {}", canonical.display()),
+        });
+    }
+    if let Some(store) = folder_trust {
+        store.check_access(&canonical, FolderTrustLevel::Standard)?;
+    }
+    Ok(canonical)
+}
+
+/// UTF-8 char-boundary-safe truncation returning `(truncated_text, was_truncated)`.
+pub fn truncate_node_task_output(raw: &str, max_bytes: usize) -> (String, bool) {
+    if raw.len() <= max_bytes {
+        return (raw.to_string(), false);
+    }
+    (truncate_utf8_bytes(raw, max_bytes).to_string(), true)
+}
+
+/// Truncates a list of `NodeRunTaskDiffPatch` entries so total diff bytes stay within `max_bytes`.
+pub fn truncate_node_task_diffs(
+    diffs: Vec<NodeRunTaskDiffPatch>,
+    max_bytes: usize,
+) -> (Vec<NodeRunTaskDiffPatch>, bool) {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut truncated = false;
+    for mut patch in diffs {
+        let remaining = max_bytes.saturating_sub(used);
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let (cut_diff, was_cut) = truncate_node_task_output(&patch.diff, remaining);
+        used = used.saturating_add(cut_diff.len());
+        if was_cut {
+            truncated = true;
+        }
+        patch.diff = cut_diff;
+        out.push(patch);
+    }
+    (out, truncated)
 }
 
 /// Sandboxed executor for local tasks (`local_file_read`, `local_ollama_chat`, `system_probe`).

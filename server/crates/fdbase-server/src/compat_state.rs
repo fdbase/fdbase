@@ -2,6 +2,7 @@
 //! evaluation, and compute-node presence tracking for `fdbase-server`.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use base64::Engine as _;
@@ -9,9 +10,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use fdbase_core::auth::AuthService;
 use fdbase_proto::dto::compat::{ComputeNodeHeartbeatRequest, MinClientVersion};
-use fdbase_proto::{AppError, OrgId, UserId};
+use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, UserId};
 use rand::RngCore;
-use tokio::sync::RwLock;
+use serde_json::{Value, json};
+use tokio::sync::{RwLock, mpsc, oneshot};
+use uuid::Uuid;
 
 /// Canonical API version advertised by `/api/v1/capabilities`.
 pub const API_VERSION: &str = "v1";
@@ -27,7 +30,18 @@ pub const SINGLE_USE_TTL_SECS: i64 = 120;
 pub const COMPUTE_NODE_PROTOCOL_VERSION: &str = "1.0";
 /// Recommended heartbeat cadence (in seconds) for compute nodes.
 pub const COMPUTE_NODE_HEARTBEAT_INTERVAL_SECS: u64 = 30;
+/// JSON-RPC method dispatched from `fdbase-server` to an online compute node for `node_run_task`.
+pub const NODE_TASK_METHOD: &str = "node.run_task";
+/// Default timeout (in seconds) for `node_run_task` RPC dispatch.
+pub const DEFAULT_NODE_DISPATCH_TIMEOUT_SECS: u64 = 60;
+/// Strict upper bound (in seconds) for `node_run_task` RPC dispatch.
+pub const MAX_NODE_DISPATCH_TIMEOUT_SECS: u64 = 300;
+/// Safe UTF-8 byte ceiling for stdout/summary returned by `node_run_task`.
+pub const MAX_NODE_OUTPUT_BYTES: usize = 32 * 1024;
+/// Safe UTF-8 byte ceiling for total diff patches returned by `node_run_task`.
+pub const MAX_NODE_DIFF_PATCH_BYTES: usize = 64 * 1024;
 const MAX_PENDING_GRANTS: usize = 4096;
+const MAX_PENDING_NODE_RPCS: usize = 1024;
 
 pub(crate) const HEADER_CLIENT_VERSION: &str = "x-client-version";
 pub(crate) const HEADER_CLIENT_PLATFORM: &str = "x-client-platform";
@@ -40,11 +54,29 @@ pub struct SingleUseGrant {
     pub expires_at: DateTime<Utc>,
 }
 
+/// JSON-RPC 2.0 error payload returned by a compute node over the Reverse WS bridge.
+#[derive(Debug, Clone)]
+pub struct NodeRpcErrorBody {
+    pub code: i32,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+/// Correlated JSON-RPC 2.0 response returned by a compute node.
+#[derive(Debug, Clone)]
+pub struct NodeRpcResponse {
+    pub result: Option<Value>,
+    pub error: Option<NodeRpcErrorBody>,
+}
+
 #[derive(Debug, Clone)]
 struct ComputeNodeState {
     protocol_version: String,
     capabilities: Vec<String>,
     connected_ws: bool,
+    owner_user_id: Option<UserId>,
+    authorized_space_ids: Vec<SpaceId>,
+    outbound_tx: Option<mpsc::Sender<String>>,
     last_seen_at: DateTime<Utc>,
 }
 
@@ -57,6 +89,7 @@ pub struct CompatRuntimeState {
     pair_codes: RwLock<HashMap<String, SingleUseGrant>>,
     web_tickets: RwLock<HashMap<String, SingleUseGrant>>,
     compute_nodes: RwLock<HashMap<(OrgId, String), ComputeNodeState>>,
+    pending_node_rpcs: RwLock<HashMap<(OrgId, String, String), oneshot::Sender<NodeRpcResponse>>>,
 }
 
 impl CompatRuntimeState {
@@ -152,15 +185,19 @@ impl CompatRuntimeState {
             .unwrap_or(COMPUTE_NODE_PROTOCOL_VERSION)
             .to_string();
         let mut guard = self.compute_nodes.write().await;
-        let existing_ws = guard
-            .get(&(org_id, slug.clone()))
-            .is_some_and(|node| node.connected_ws);
+        let existing = guard.get(&(org_id, slug.clone())).cloned();
         guard.insert(
             (org_id, slug),
             ComputeNodeState {
                 protocol_version: protocol_version.clone(),
                 capabilities: req.capabilities.clone(),
-                connected_ws: existing_ws,
+                connected_ws: existing.as_ref().is_some_and(|node| node.connected_ws),
+                owner_user_id: existing.as_ref().and_then(|node| node.owner_user_id),
+                authorized_space_ids: existing
+                    .as_ref()
+                    .map(|node| node.authorized_space_ids.clone())
+                    .unwrap_or_default(),
+                outbound_tx: existing.and_then(|node| node.outbound_tx),
                 last_seen_at: now,
             },
         );
@@ -177,10 +214,177 @@ impl CompatRuntimeState {
                 protocol_version: COMPUTE_NODE_PROTOCOL_VERSION.to_string(),
                 capabilities: Vec::new(),
                 connected_ws: connected,
+                owner_user_id: None,
+                authorized_space_ids: Vec::new(),
+                outbound_tx: None,
                 last_seen_at: now,
             });
         entry.connected_ws = connected;
+        if !connected {
+            entry.outbound_tx = None;
+        }
         entry.last_seen_at = now;
+    }
+
+    /// Registers an active bidirectional WebSocket session for a compute node, binding its
+    /// tenant (`org_id`), owner (`owner_user_id`), optional allowed spaces, and outbound frame channel.
+    pub async fn register_ws_session(
+        &self,
+        org_id: OrgId,
+        slug: &str,
+        owner_user_id: UserId,
+        authorized_space_ids: Vec<SpaceId>,
+        outbound_tx: mpsc::Sender<String>,
+    ) {
+        let now = Utc::now();
+        let mut guard = self.compute_nodes.write().await;
+        let entry = guard
+            .entry((org_id, slug.to_string()))
+            .or_insert_with(|| ComputeNodeState {
+                protocol_version: COMPUTE_NODE_PROTOCOL_VERSION.to_string(),
+                capabilities: Vec::new(),
+                connected_ws: true,
+                owner_user_id: Some(owner_user_id),
+                authorized_space_ids: authorized_space_ids.clone(),
+                outbound_tx: Some(outbound_tx.clone()),
+                last_seen_at: now,
+            });
+        entry.connected_ws = true;
+        entry.owner_user_id = Some(owner_user_id);
+        entry.authorized_space_ids = authorized_space_ids;
+        entry.outbound_tx = Some(outbound_tx);
+        entry.last_seen_at = now;
+    }
+
+    /// Tears down an active WebSocket session for `(org_id, slug)` and fails any in-flight RPCs.
+    pub async fn unregister_ws_session(&self, org_id: OrgId, slug: &str) {
+        let now = Utc::now();
+        {
+            let mut guard = self.compute_nodes.write().await;
+            if let Some(entry) = guard.get_mut(&(org_id, slug.to_string())) {
+                entry.connected_ws = false;
+                entry.outbound_tx = None;
+                entry.last_seen_at = now;
+            }
+        }
+        let mut pending = self.pending_node_rpcs.write().await;
+        pending.retain(|(p_org, p_slug, _), _| !(*p_org == org_id && p_slug == slug));
+    }
+
+    /// Resolves a pending server-to-node JSON-RPC request strictly scoped to `(org_id, slug, req_id)`.
+    pub async fn resolve_ws_response(
+        &self,
+        org_id: OrgId,
+        slug: &str,
+        req_id: &str,
+        response: NodeRpcResponse,
+    ) -> bool {
+        let waiter = {
+            let mut pending = self.pending_node_rpcs.write().await;
+            pending.remove(&(org_id, slug.to_string(), req_id.to_string()))
+        };
+        match waiter {
+            Some(tx) => tx.send(response).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Dispatches a JSON-RPC 2.0 request to an authenticated, online compute node belonging to
+    /// `principal.org_id` and authorized for `(principal, space_id)`, enforcing a strict timeout.
+    pub async fn dispatch_node_rpc(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        slug: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, AppError> {
+        let clean_slug = validate_compute_node_slug(slug)?;
+        let outbound_tx = {
+            let guard = self.compute_nodes.read().await;
+            let Some(node) = guard.get(&(principal.org_id, clean_slug.clone())) else {
+                return Err(AppError::NotFound(format!(
+                    "compute node '{clean_slug}' is not online or not authorized in your organization"
+                )));
+            };
+            if !node.connected_ws {
+                return Err(AppError::NotFound(format!(
+                    "compute node '{clean_slug}' is offline"
+                )));
+            }
+            if !node.authorized_space_ids.is_empty()
+                && !node.authorized_space_ids.contains(&space_id)
+            {
+                return Err(AppError::Forbidden(format!(
+                    "compute node '{clean_slug}' is not authorized for space '{space_id}'"
+                )));
+            }
+            if let Some(owner_id) = node.owner_user_id
+                && owner_id != principal.user_id
+                && !matches!(principal.role, Role::Owner | Role::Admin)
+            {
+                return Err(AppError::Forbidden(format!(
+                    "compute node '{clean_slug}' is bound to another user"
+                )));
+            }
+            node.outbound_tx.clone().ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "compute node '{clean_slug}' does not have an active RPC channel"
+                ))
+            })?
+        };
+
+        let req_id = format!("srv-rpc-{}", Uuid::new_v4());
+        let pending_key = (principal.org_id, clean_slug.clone(), req_id.clone());
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.pending_node_rpcs.write().await;
+            if pending.len() >= MAX_PENDING_NODE_RPCS {
+                return Err(AppError::RateLimited(
+                    "too many concurrent compute node RPC requests; try again shortly".into(),
+                ));
+            }
+            pending.insert(pending_key.clone(), tx);
+        }
+
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let serialized = serde_json::to_string(&frame).map_err(|err| {
+            AppError::Internal(format!("failed serializing node RPC frame: {err}"))
+        })?;
+        if outbound_tx.send(serialized).await.is_err() {
+            self.pending_node_rpcs.write().await.remove(&pending_key);
+            return Err(AppError::NotFound(format!(
+                "compute node '{clean_slug}' disconnected before accepting request"
+            )));
+        }
+
+        let resp = match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(_)) => {
+                self.pending_node_rpcs.write().await.remove(&pending_key);
+                return Err(AppError::Internal(format!(
+                    "compute node '{clean_slug}' disconnected while executing '{method}'"
+                )));
+            }
+            Err(_) => {
+                self.pending_node_rpcs.write().await.remove(&pending_key);
+                return Err(AppError::Internal(format!(
+                    "compute node '{clean_slug}' timed out after {}s executing '{method}'",
+                    timeout.as_secs()
+                )));
+            }
+        };
+
+        if let Some(err) = resp.error {
+            return Err(map_node_rpc_error(&clean_slug, err));
+        }
+        Ok(resp.result.unwrap_or(Value::Null))
     }
 
     /// Returns whether a compute node currently has an active WebSocket bridge session.
@@ -326,6 +530,19 @@ pub fn validate_compute_node_slug(raw: &str) -> Result<String, AppError> {
         ));
     }
     Ok(slug)
+}
+
+fn map_node_rpc_error(slug: &str, err: NodeRpcErrorBody) -> AppError {
+    let detail = format!(
+        "compute node '{slug}' rejected task ({}): {}",
+        err.code, err.message
+    );
+    match err.code {
+        -32010 | -32012 | -32014 | -32019 => AppError::Forbidden(detail),
+        -32602 | -32011 => AppError::BadRequest(detail),
+        -32017 => AppError::RateLimited(detail),
+        _ => AppError::Internal(detail),
+    }
 }
 
 /// Generates a cryptographically random URL-safe secret using `OsRng`.

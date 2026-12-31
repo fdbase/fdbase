@@ -36,6 +36,8 @@ use crate::discovery::{
     is_forbidden_env_key, resolve_local_model_base_url,
 };
 use crate::error::{EdgeError, EdgeResult};
+use crate::folder_trust::FolderTrustStore;
+use crate::harness::resolve_engine_protocol_and_binary_owned;
 use crate::harness::spool::{DeltaCoalescer, SpoolRunMetadata, TransientRunSpool};
 use crate::harness::start_harness_session;
 use crate::harness::sync_replayer::{HttpRunSyncTransport, SyncReplayer};
@@ -44,8 +46,11 @@ use crate::harness::types::{
     sanitize_extra_args,
 };
 use crate::task_executor::{
-    HostHardwareInfo, LocalFileReadInput, LocalTaskExecutor, LocalTaskRequest, assert_loopback_url,
-    collect_host_hardware_info, validate_path_in_allowed_roots,
+    DEFAULT_NODE_TASK_TIMEOUT_SECS, HostHardwareInfo, LocalFileReadInput, LocalTaskExecutor,
+    LocalTaskRequest, MAX_NODE_TASK_DIFF_BYTES, MAX_NODE_TASK_OUTPUT_BYTES,
+    MAX_NODE_TASK_TIMEOUT_SECS, NodeRunTaskDiffPatch, NodeRunTaskInput, NodeRunTaskOutput,
+    assert_loopback_url, collect_host_hardware_info, truncate_node_task_diffs,
+    truncate_node_task_output, validate_node_run_task_dir, validate_path_in_allowed_roots,
 };
 use crate::tls::{build_http_client, build_ws_connector};
 
@@ -108,6 +113,7 @@ pub const METHOD_LOCAL_LLM_PROXY: &str = "local_llm.proxy";
 pub const METHOD_LOCAL_LLM_STREAM_DELTA: &str = "local_llm.stream_delta";
 pub const METHOD_LOCAL_ASR_TRANSCRIBE: &str = "local_asr.transcribe";
 pub const METHOD_LOCAL_FILE_READ: &str = "local_file.read";
+pub const METHOD_NODE_RUN_TASK: &str = "node.run_task";
 pub const RPC_ERR_VOICEPRINT_FORBIDDEN: i32 = -32019;
 pub const DEFAULT_WS_PING_INTERVAL_MS: u64 = 25_000;
 pub const DEFAULT_WS_IDLE_TIMEOUT_MS: u64 = 60_000;
@@ -1094,6 +1100,18 @@ pub type RunDispatchHandler = Arc<
 /// Callback invoked on terminal offboarding (4401/4403/4495) to wipe local credentials & kill runs.
 pub type OffboardHandler = Arc<dyn Fn(u16, String) + Send + Sync>;
 
+/// Optional pluggable task runner for `node.run_task` (defaults to local harness execution).
+pub type NodeTaskRunner = Arc<
+    dyn Fn(
+            NodeRunTaskInput,
+            PathBuf,
+            CancellationToken,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = EdgeResult<NodeRunTaskOutput>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 struct AttachedRunDurability {
     server_id: String,
     spool: Arc<TransientRunSpool>,
@@ -1111,11 +1129,13 @@ pub struct ComputeNodeClient {
     loopback_client: reqwest::Client,
     local_capabilities: RwLock<LocalCapabilities>,
     allowed_roots: RwLock<Vec<PathBuf>>,
+    folder_trust: RwLock<Option<Arc<FolderTrustStore>>>,
     last_discovery: RwLock<Option<LocalIntelligenceDiscoveryResult>>,
     active_runs: Mutex<HashMap<String, CancellationToken>>,
     buffered_ws_events: Mutex<Vec<WsRunEventParams>>,
     run_durability: RwLock<Option<AttachedRunDurability>>,
     task_executor: RwLock<Option<Arc<LocalTaskExecutor>>>,
+    node_task_runner: RwLock<Option<NodeTaskRunner>>,
     pending_outbound: Mutex<HashMap<String, oneshot::Sender<NodeRpcFrame>>>,
     ws_outbound_tx: RwLock<Option<mpsc::Sender<NodeRpcFrame>>>,
     ws_state: RwLock<String>,
@@ -1144,11 +1164,13 @@ impl ComputeNodeClient {
             loopback_client,
             local_capabilities: RwLock::new(LocalCapabilities::default()),
             allowed_roots: RwLock::new(Vec::new()),
+            folder_trust: RwLock::new(None),
             last_discovery: RwLock::new(None),
             active_runs: Mutex::new(HashMap::new()),
             buffered_ws_events: Mutex::new(Vec::new()),
             run_durability: RwLock::new(None),
             task_executor: RwLock::new(None),
+            node_task_runner: RwLock::new(None),
             pending_outbound: Mutex::new(HashMap::new()),
             ws_outbound_tx: RwLock::new(None),
             ws_state: RwLock::new("disconnected".to_string()),
@@ -1231,6 +1253,16 @@ impl ComputeNodeClient {
     /// execute under the node's `allowed_roots` + hardlink/`O_NOFOLLOW`/secret-blacklist jail.
     pub async fn attach_task_executor(&self, executor: Arc<LocalTaskExecutor>) {
         *self.task_executor.write().await = Some(executor);
+    }
+
+    /// Attaches a `FolderTrustStore` enforcing workspace trust boundaries on `node.run_task`.
+    pub async fn attach_folder_trust(&self, store: Arc<FolderTrustStore>) {
+        *self.folder_trust.write().await = Some(store);
+    }
+
+    /// Sets a custom task runner for `node.run_task` (used for specialized executors or tests).
+    pub async fn set_node_task_runner(&self, runner: NodeTaskRunner) {
+        *self.node_task_runner.write().await = Some(runner);
     }
 
     async fn emit_or_buffer_run_event(&self, ev: WsRunEventParams) {
@@ -2011,6 +2043,7 @@ impl ComputeNodeClient {
             METHOD_LOCAL_FILE_READ | "local_file_read" => {
                 self.handle_local_file_read(&params).await
             }
+            METHOD_NODE_RUN_TASK => self.handle_node_run_task(&params).await,
             other => Err(EdgeError::ComputeNodeRpc {
                 rpc_code: -32601,
                 error_code: "METHOD_NOT_FOUND",
@@ -2166,6 +2199,169 @@ impl ComputeNodeClient {
                 },
             })?;
         Ok(res.output)
+    }
+
+    async fn handle_node_run_task(
+        self: &Arc<Self>,
+        params: &serde_json::Value,
+    ) -> EdgeResult<serde_json::Value> {
+        let caps = *self.local_capabilities.read().await;
+        if !caps.local_cli_agents {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32010,
+                error_code: "TOOL_GROUP_DISABLED",
+                message: "node.run_task rejected: localCapabilities.localCliAgents is disabled"
+                    .to_string(),
+            });
+        }
+        let input =
+            NodeRunTaskInput::deserialize(params).map_err(|e| EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: format!("invalid node.run_task params: {e}"),
+            })?;
+        if input.task_prompt.trim().is_empty() {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: "node.run_task requires a non-empty task_prompt".to_string(),
+            });
+        }
+        let harness = input
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("zeroclaw")
+            .to_ascii_lowercase();
+        resolve_engine_protocol_and_binary_owned(&harness).map_err(|e| {
+            EdgeError::ComputeNodeRpc {
+                rpc_code: -32011,
+                error_code: "INVALID_ENGINE",
+                message: e.to_string(),
+            }
+        })?;
+        let timeout_secs = input
+            .timeout_secs
+            .unwrap_or(DEFAULT_NODE_TASK_TIMEOUT_SECS)
+            .clamp(1, MAX_NODE_TASK_TIMEOUT_SECS);
+
+        let roots = self.allowed_roots.read().await.clone();
+        let trust = self.folder_trust.read().await.clone();
+        let raw_dir = input.working_dir.clone();
+        let canonical_dir = tokio::task::spawn_blocking(move || {
+            validate_node_run_task_dir(raw_dir.as_deref(), &roots, trust.as_deref())
+        })
+        .await
+        .map_err(|e| EdgeError::ComputeNodeRpc {
+            rpc_code: -32000,
+            error_code: "INTERNAL_ERROR",
+            message: format!("node.run_task directory validation failed: {e}"),
+        })?
+        .map_err(|e| match e {
+            EdgeError::Sandbox { code, message } | EdgeError::Harness { code, message } => {
+                EdgeError::ComputeNodeRpc {
+                    rpc_code: -32014,
+                    error_code: code,
+                    message,
+                }
+            }
+            other => EdgeError::ComputeNodeRpc {
+                rpc_code: -32014,
+                error_code: "INVALID_CWD",
+                message: other.to_string(),
+            },
+        })?;
+
+        let task_id = input
+            .task_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "node-task-{}",
+                    self.req_seq.fetch_add(1, Ordering::Relaxed) + 1
+                )
+            });
+        let cancel_token = CancellationToken::new();
+        {
+            let mut runs = self.active_runs.lock().await;
+            if runs.contains_key(&task_id) {
+                return Err(EdgeError::ComputeNodeRpc {
+                    rpc_code: -32016,
+                    error_code: "DUPLICATE_RUN_ID",
+                    message: format!("task '{task_id}' is already active"),
+                });
+            }
+            if runs.len() >= self.config.max_slots {
+                return Err(EdgeError::ComputeNodeRpc {
+                    rpc_code: -32017,
+                    error_code: "SLOTS_EXHAUSTED",
+                    message: format!("max_slots ({}) exhausted", self.config.max_slots),
+                });
+            }
+            runs.insert(task_id.clone(), cancel_token.clone());
+        }
+
+        let started = std::time::Instant::now();
+        let custom_runner = self.node_task_runner.read().await.clone();
+        let exec_res = if let Some(runner) = custom_runner {
+            tokio::time::timeout(
+                Duration::from_secs(timeout_secs),
+                runner(input, canonical_dir.clone(), cancel_token.clone()),
+            )
+            .await
+        } else {
+            let roots_for_run = self.allowed_roots.read().await.clone();
+            tokio::time::timeout(
+                Duration::from_secs(timeout_secs),
+                run_node_task_via_harness(
+                    task_id.clone(),
+                    harness.clone(),
+                    input.task_prompt.clone(),
+                    canonical_dir.clone(),
+                    roots_for_run,
+                    timeout_secs,
+                    cancel_token.clone(),
+                ),
+            )
+            .await
+        };
+
+        self.active_runs.lock().await.remove(&task_id);
+
+        let mut out = match exec_res {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) => {
+                return Err(EdgeError::ComputeNodeRpc {
+                    rpc_code: -32000,
+                    error_code: "NODE_TASK_FAILED",
+                    message: err.to_string(),
+                });
+            }
+            Err(_) => {
+                cancel_token.cancel();
+                return Err(EdgeError::ComputeNodeRpc {
+                    rpc_code: -32008,
+                    error_code: "TASK_TIMEOUT",
+                    message: format!("node.run_task '{task_id}' timed out after {timeout_secs}s"),
+                });
+            }
+        };
+
+        let (stdout, stdout_cut) =
+            truncate_node_task_output(&out.stdout, MAX_NODE_TASK_OUTPUT_BYTES);
+        let (summary, summary_cut) = truncate_node_task_output(&out.summary, 4096);
+        let (diffs, diffs_cut) =
+            truncate_node_task_diffs(out.diff_patches, MAX_NODE_TASK_DIFF_BYTES);
+        out.stdout = stdout;
+        out.summary = summary;
+        out.diff_patches = diffs;
+        out.truncated = out.truncated || stdout_cut || summary_cut || diffs_cut;
+        if out.duration_ms == 0 {
+            out.duration_ms = started.elapsed().as_millis() as u64;
+        }
+        Ok(serde_json::to_value(out)?)
     }
 
     async fn handle_run_cancel(&self, params: &serde_json::Value) -> EdgeResult<serde_json::Value> {
@@ -2893,6 +3089,114 @@ pub fn compute_backoff_with_jitter(initial_ms: u64, max_ms: u64, attempt: u32) -
     Duration::from_millis(adjusted.max(20))
 }
 
+async fn run_node_task_via_harness(
+    task_id: String,
+    harness: String,
+    task_prompt: String,
+    canonical_dir: PathBuf,
+    allowed_roots: Vec<PathBuf>,
+    timeout_secs: u64,
+    cancel_token: CancellationToken,
+) -> EdgeResult<NodeRunTaskOutput> {
+    let started = std::time::Instant::now();
+    let req = LocalHarnessRunRequest {
+        run_id: task_id.clone(),
+        server_id: None,
+        conversation_id: None,
+        lease_epoch: None,
+        external_message_id: None,
+        engine: harness.clone(),
+        prompt: task_prompt,
+        cwd: canonical_dir.to_string_lossy().to_string(),
+        model: None,
+        external_session_id: None,
+        args: Vec::new(),
+        env: HashMap::new(),
+        mcp_servers: Vec::new(),
+        billing_mode: None,
+        allow_personal_cli_opt_in: false,
+        timeout_ms: Some(timeout_secs.saturating_mul(1000)),
+    };
+    let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(128);
+    let session = start_harness_session(req, &allowed_roots, ev_tx).await?;
+
+    let mut stdout_buf = String::new();
+    let mut diff_patches = Vec::new();
+    let mut final_summary: Option<String> = None;
+    let mut exit_code = 0i32;
+    let mut status = "completed".to_string();
+
+    loop {
+        tokio::select! {
+            _ = cancel_token.cancelled() => {
+                session.cancel("cancelled").await;
+                exit_code = 130;
+                status = "cancelled".to_string();
+                break;
+            }
+            maybe_ev = ev_rx.recv() => {
+                let Some(ev) = maybe_ev else { break };
+                match ev.payload {
+                    LocalHarnessEventPayload::TextDelta { text, .. } => {
+                        if stdout_buf.len() < MAX_NODE_TASK_OUTPUT_BYTES.saturating_mul(2) {
+                            stdout_buf.push_str(&text);
+                        }
+                    }
+                    LocalHarnessEventPayload::DiffPatch {
+                        path,
+                        diff,
+                        worktree_id,
+                        language,
+                    } => {
+                        diff_patches.push(NodeRunTaskDiffPatch {
+                            path,
+                            diff,
+                            language,
+                            worktree_id,
+                        });
+                    }
+                    LocalHarnessEventPayload::Done { content, .. } => {
+                        if let Some(c) = content
+                            && !c.trim().is_empty()
+                        {
+                            final_summary = Some(c);
+                        }
+                        break;
+                    }
+                    LocalHarnessEventPayload::Error { message, .. } => {
+                        exit_code = 1;
+                        status = "failed".to_string();
+                        final_summary = Some(message);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    session.wait_for_exit().await;
+
+    let summary = final_summary.unwrap_or_else(|| {
+        if stdout_buf.trim().is_empty() {
+            format!("Task '{task_id}' {status}")
+        } else {
+            stdout_buf.clone()
+        }
+    });
+    Ok(NodeRunTaskOutput {
+        task_id,
+        harness,
+        working_dir: canonical_dir.to_string_lossy().to_string(),
+        status,
+        exit_code,
+        summary,
+        stdout: stdout_buf,
+        truncated: false,
+        diff_patches,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3305,5 +3609,129 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(echoed.result.unwrap()["hello"], "fdbase");
+    }
+
+    #[tokio::test]
+    async fn node_run_task_enforces_capabilities_sandbox_folder_trust_and_truncation() {
+        let workspace = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let trust_dir = tempdir().unwrap();
+        let allowed_sub = workspace.path().join("repo");
+        std::fs::create_dir_all(&allowed_sub).unwrap();
+
+        let trust_store = Arc::new(
+            FolderTrustStore::open_with_context(
+                trust_dir.path(),
+                Some(workspace.path().to_path_buf()),
+                trust_dir.path().join("edge-data"),
+            )
+            .unwrap(),
+        );
+
+        let mut cfg =
+            ComputeNodeConfig::default_for_server("http://127.0.0.1:8080", "desktop_local");
+        cfg.slug = "mac-dispatch-node".into();
+        let client = ComputeNodeClient::new(cfg, "tok-dispatch".into()).unwrap();
+        client
+            .set_allowed_roots(vec![workspace.path().to_path_buf()])
+            .await;
+        client.attach_folder_trust(Arc::clone(&trust_store)).await;
+
+        let req_frame = |id: &str, working_dir: &str| {
+            serde_json::to_string(&NodeRpcFrame::request(
+                serde_json::json!(id),
+                METHOD_NODE_RUN_TASK,
+                serde_json::json!({
+                    "task_id": format!("task-{id}"),
+                    "task_prompt": "Add unit test",
+                    "working_dir": working_dir,
+                    "harness": "zeroclaw",
+                    "timeout_secs": 30
+                }),
+            ))
+            .unwrap()
+        };
+
+        // 1. Fail-closed when local_cli_agents is disabled
+        let disabled = client
+            .handle_raw_frame(&req_frame("1", "repo"))
+            .await
+            .unwrap();
+        assert_eq!(disabled.error.as_ref().unwrap().code, -32010);
+
+        client
+            .set_local_capabilities(LocalCapabilities {
+                local_cli_agents: true,
+                local_model_bridge: false,
+                local_files: true,
+                browser_automation: false,
+            })
+            .await;
+
+        // 2. Rejects directory outside allowed_roots
+        let outside_resp = client
+            .handle_raw_frame(&req_frame("2", &outside.path().to_string_lossy()))
+            .await
+            .unwrap();
+        assert_eq!(outside_resp.error.as_ref().unwrap().code, -32014);
+
+        // 3. Rejects directory inside allowed_roots that is NOT granted in FolderTrustStore
+        let untrusted_resp = client
+            .handle_raw_frame(&req_frame("3", "repo"))
+            .await
+            .unwrap();
+        assert_eq!(untrusted_resp.error.as_ref().unwrap().code, -32014);
+
+        // 4. Grant Standard trust + install runner returning oversized stdout & DiffPatch
+        trust_store
+            .grant(
+                &allowed_sub,
+                crate::folder_trust::FolderTrustLevel::Standard,
+                None,
+                "test",
+            )
+            .unwrap();
+        client
+            .set_node_task_runner(Arc::new(|input, dir, _cancel| {
+                Box::pin(async move {
+                    Ok(NodeRunTaskOutput {
+                        task_id: input.task_id.unwrap_or_else(|| "t-ok".to_string()),
+                        harness: input.harness.unwrap_or_else(|| "zeroclaw".to_string()),
+                        working_dir: dir.to_string_lossy().to_string(),
+                        status: "completed".to_string(),
+                        exit_code: 0,
+                        summary: "Applied patch cleanly".to_string(),
+                        stdout: "x".repeat(MAX_NODE_TASK_OUTPUT_BYTES + 2048),
+                        truncated: false,
+                        diff_patches: vec![NodeRunTaskDiffPatch {
+                            path: "src/lib.rs".to_string(),
+                            diff: "@@ -1 +1 @@\n-old\n+new\n".to_string(),
+                            language: Some("rust".to_string()),
+                            worktree_id: None,
+                        }],
+                        duration_ms: 42,
+                    })
+                })
+            }))
+            .await;
+
+        let ok_resp = client
+            .handle_raw_frame(&req_frame("4", "repo"))
+            .await
+            .unwrap();
+        assert!(
+            ok_resp.error.is_none(),
+            "unexpected error: {:?}",
+            ok_resp.error
+        );
+        let res = ok_resp.result.unwrap();
+        assert_eq!(res["status"], "completed");
+        assert_eq!(res["exit_code"], 0);
+        assert_eq!(res["truncated"], true);
+        assert_eq!(
+            res["stdout"].as_str().unwrap().len(),
+            MAX_NODE_TASK_OUTPUT_BYTES
+        );
+        assert_eq!(res["diff_patches"][0]["path"], "src/lib.rs");
     }
 }

@@ -40,7 +40,9 @@ pub use crate::chat_bridge::{
 use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
 use crate::search::build_default_search_hub;
-use crate::tools::{build_default_tool_registry, register_canvas_tools};
+use crate::tools::{
+    build_default_tool_registry, register_canvas_tools, register_node_dispatch_tools,
+};
 
 /// Active runtime services attached when running with PostgreSQL 17 and storage configured.
 pub struct RuntimeServices {
@@ -241,6 +243,12 @@ impl AppState {
         if let Err(err) = register_canvas_tools(&tools, Arc::clone(&canvases)) {
             tracing::error!(error = %err, "failed registering canvas agent tools");
         }
+        let compat = Arc::new(CompatRuntimeState::new());
+        if let Err(err) =
+            register_node_dispatch_tools(&tools, Arc::clone(&compat), Some(Arc::clone(&core)))
+        {
+            tracing::error!(error = %err, "failed registering node_run_task delegation tool");
+        }
         let skills = Arc::new(SkillStore::new(core.db.clone()));
         let fitout = Arc::new(FitoutService::new(core.db.clone()));
         let chat_bridge = Arc::new(CoreChatBridge::new(
@@ -283,7 +291,7 @@ impl AppState {
             config,
             web_dist_dir: resolve_default_web_dist_dir(),
             services: Some(services),
-            compat: Arc::new(CompatRuntimeState::new()),
+            compat,
             tracker: TaskTracker::new(),
             shutdown,
             local_bootstrap_token: None,
