@@ -22,6 +22,10 @@ import type {
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
 import { Dialog, Popover, Select } from '../primitives';
+import {
+  formatApprovalCopy,
+  stripMarkdownPreview,
+} from '../views/chat/approvalCopy';
 import { DotMatrixAvatar } from './DotMatrixAvatar';
 import { UpdateNeededCard } from './UpdateNeededCard';
 import './split-card.css';
@@ -400,9 +404,11 @@ export function SplitCard({
                         conv.last_message_at ?? conv.updated_at,
                       );
                       const hasPending = conv.pending_approval_count > 0;
-                      const pendingLabel =
-                        conv.pending_approval_title ||
-                        `${conv.pending_approval_count} 项操作等待审批`;
+                      const pendingLabel = conv.pending_approval_title
+                        ? formatApprovalCopy({
+                            title: conv.pending_approval_title,
+                          }).title
+                        : `${conv.pending_approval_count} 项操作等待审批`;
                       const rowDot = resolveRowDot(
                         conv,
                         attentionDots?.[conv.id],
@@ -445,7 +451,9 @@ export function SplitCard({
                                 </span>
                               ) : (
                                 <span className="roster-item-summary">
-                                  {conv.last_message_preview || '等待输入消息…'}
+                                  {stripMarkdownPreview(
+                                    conv.last_message_preview,
+                                  ) || '等待输入消息…'}
                                 </span>
                               )}
                             </span>

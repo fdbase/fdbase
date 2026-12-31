@@ -8,6 +8,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { ToolTraceStep, ToolTraceStepStatus } from './ThinkingRow';
+import { stripMarkdownPreview } from './approvalCopy';
 import {
   formatReadGroupLabel,
   formatToolDuration,
@@ -100,7 +101,7 @@ function SingleToolRow({
               : 'zcode-tool-summary'
           }
         >
-          {step.summary || stepStatusLabel(step.status)}
+          {stripMarkdownPreview(step.summary) || stepStatusLabel(step.status)}
         </span>
 
         {durationLabel ? (

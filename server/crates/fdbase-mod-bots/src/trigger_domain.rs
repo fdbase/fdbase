@@ -612,6 +612,16 @@ pub fn validate_sop_graph_json(
 
         let class = wire.get("class").and_then(Value::as_str).unwrap_or("flow");
         let flow_role = wire.get("flow_role").and_then(Value::as_str);
+        if let Some(role) = flow_role
+            && !matches!(
+                role,
+                "sequence" | "dependency" | "failure" | "switch" | "trigger"
+            )
+        {
+            return Err(AppError::BadRequest(format!(
+                "SOP wire {from} -> {to} has invalid flow_role '{role}'; expected one of: sequence, dependency, failure, switch, trigger"
+            )));
+        }
         if class == "flow" && flow_role != Some("failure") {
             flow_adj.entry(from).or_default().push(to);
             if let Some(deg) = in_degree.get_mut(&to) {

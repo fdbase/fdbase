@@ -35,7 +35,17 @@ const IN_SPACE_UUID_RE =
   /\s*\bin\s+space\s+[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const EXECUTE_TOOL_TITLE_RE = /^execute\s+tool\s*:\s*([a-z0-9_.:-]+)(.*)$/i;
 const AGENT_REQUESTED_TOOL_RE =
-  /^agent\s+requested\s+(?:write\s+)?tool\s+['"`]?([a-z0-9_.:-]+)['"`]?\s*(?:\(([^)]*)\))?(.*)$/i;
+  /^agent\s+requested\s+(?:write\s+)?tool\s+['"`]?([a-z0-9_.:-]+)['"`]?\s*(.*)$/i;
+
+export function stripMarkdownPreview(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function normalizeToolKey(raw: string): string {
   return raw.trim().toLowerCase();
@@ -89,12 +99,13 @@ export function formatApprovalCopy(
         }
       }
       const actionLabel = getToolActionLabel(matchedTool);
-      const parenDetail = stripSpaceUuidSuffix(reqMatch[2] ?? '');
-      const trailingDetail = stripSpaceUuidSuffix(reqMatch[3] ?? '');
-      const extraDetail = [parenDetail, trailingDetail].filter(Boolean).join(' · ');
+      let extraDetail = stripSpaceUuidSuffix(reqMatch[2] ?? '');
+      if (extraDetail.startsWith('(') && extraDetail.endsWith(')')) {
+        extraDetail = stripSpaceUuidSuffix(extraDetail.slice(1, -1));
+      }
       const isGenericEnglishDesc =
         !extraDetail ||
-        /^[a-z0-9\s,.:;/_-]+$/i.test(extraDetail);
+        /^[a-z0-9\s,.:;/_()'-]+$/i.test(extraDetail);
       summary = isGenericEnglishDesc
         ? `助手请求执行「${actionLabel}」操作，确认后将继续执行。`
         : `助手请求执行「${actionLabel}」：${extraDetail}`;
