@@ -59,7 +59,21 @@ const DOC_BUDGET_LIMITS = new Map([
   ['apps/web/AGENTS.md', 65],
   ['REVIEW.md', 60],
   ['ROADMAP.md', 500],
+  ['docs/STATUS.md', 80],
 ]);
+
+const NO_ARCHIVE_BACKLINK_FILES = new Set([
+  'AGENTS.md',
+  'ROADMAP.md',
+  'docs/DECISIONS.md',
+  'docs/STATUS.md',
+  'REVIEW.md',
+]);
+
+const MD_FENCE_RE = /^\s*(`{3,}|~{3,})/;
+const MD_INLINE_CODE_RE = /`[^`\n]*`/g;
+const MD_LINK_RE = /!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\n]+))(?:\s+["'][^"']*["'])?\s*\)/g;
+const MD_EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:|fdb:|tel:|data:|javascript:)/i;
 
 const BINARY_EXTS = new Set([
   '.png',
@@ -566,6 +580,8 @@ export function checkNoTodoMarker(relPath, content, addedLines = null) {
 
 export function checkDocBudget(relPath, content) {
   const p = toPosix(relPath);
+  // L4 cold archive documents (except docs/archive/README.md) remain read-only and exempt from doc-budget.
+  if (p.startsWith('docs/archive/') && p !== 'docs/archive/README.md') return [];
   const isDocsMd = p.startsWith('docs/') && p.endsWith('.md');
   const maxLines = DOC_BUDGET_LIMITS.get(p) ?? (isDocsMd ? 500 : null);
   if (maxLines === null) return [];
@@ -587,6 +603,197 @@ export function checkDocBudget(relPath, content) {
       file: p,
       line: 1,
       message: `Document "${p}" must start with YAML frontmatter containing a "description:" sentence stating when to read it. Fix: add "---\\ndescription: Read when ...\\n---" at line 1.`,
+    });
+  }
+
+  return findings;
+}
+
+function extractMarkdownLinks(content) {
+  const links = [];
+  const lines = content.split(/\r?\n/);
+  let inFence = false;
+  let fenceChar = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const fm = MD_FENCE_RE.exec(raw);
+    if (fm) {
+      const ch = fm[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+      } else if (ch === fenceChar) {
+        inFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const scrubbed = raw.replace(MD_INLINE_CODE_RE, '');
+    MD_LINK_RE.lastIndex = 0;
+    let m;
+    while ((m = MD_LINK_RE.exec(scrubbed)) !== null) {
+      const target = (m[1] || m[2] || '').trim();
+      if (!target) continue;
+      links.push({ line: i + 1, target });
+    }
+  }
+  return links;
+}
+
+function stripLinkQueryAndFragment(target) {
+  const raw = target.split('#')[0].split('?')[0];
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function checkBrokenMdLinks(relPath, content, rootDir = process.cwd()) {
+  const p = toPosix(relPath);
+  if (!p.endsWith('.md')) return [];
+  if (
+    p.startsWith('docs/archive/') ||
+    p.includes('/node_modules/') ||
+    p.startsWith('node_modules/') ||
+    p.includes('/target/') ||
+    p.startsWith('target/')
+  ) {
+    return [];
+  }
+
+  const findings = [];
+  const baseDir = path.dirname(path.join(rootDir, p));
+  for (const { line, target } of extractMarkdownLinks(content)) {
+    if (target.startsWith('#') || MD_EXTERNAL_SCHEME_RE.test(target)) continue;
+    const clean = stripLinkQueryAndFragment(target);
+    if (!clean) continue;
+    const resolved = clean.startsWith('/')
+      ? path.join(rootDir, clean.slice(1))
+      : path.resolve(baseDir, clean);
+    if (!fs.existsSync(resolved)) {
+      findings.push({
+        rule: 'broken-md-link',
+        file: p,
+        line,
+        message: `Broken relative Markdown link "${target}" in "${p}". Fix: update the link to an existing file/directory or remove the stale reference (see docs/README.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoArchiveBacklink(relPath, content) {
+  const p = toPosix(relPath);
+  if (!NO_ARCHIVE_BACKLINK_FILES.has(p)) return [];
+
+  const findings = [];
+  const basePosixDir = path.posix.dirname(p);
+  for (const { line, target } of extractMarkdownLinks(content)) {
+    if (target.startsWith('#') || MD_EXTERNAL_SCHEME_RE.test(target)) continue;
+    const clean = stripLinkQueryAndFragment(target);
+    if (!clean) continue;
+    const resolvedPosix = clean.startsWith('/')
+      ? path.posix.normalize(clean.slice(1))
+      : path.posix.normalize(path.posix.join(basePosixDir, clean));
+    if (resolvedPosix === 'docs/archive' || resolvedPosix.startsWith('docs/archive/')) {
+      findings.push({
+        rule: 'no-archive-backlink',
+        file: p,
+        line,
+        message: `Active entry document "${p}" must not link to cold archive "${target}". Fix: remove the archive link or point to current L1/L3 docs (docs/README.md, docs/DECISIONS.md, docs/STATUS.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkDecisionsLogIntegrity(relPath, content) {
+  const p = toPosix(relPath);
+  if (p !== 'docs/DECISIONS.md') return [];
+
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+  let inFence = false;
+  let fenceChar = '';
+  let inTableBody = false;
+  let sawHeader = false;
+  let expected = 1;
+  let rowCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const fm = MD_FENCE_RE.exec(raw);
+    if (fm) {
+      const ch = fm[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+      } else if (ch === fenceChar) {
+        inFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('|')) {
+      if (inTableBody) break;
+      sawHeader = false;
+      continue;
+    }
+
+    const cells = trimmed
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+    const first = cells[0] ?? '';
+
+    if (!inTableBody) {
+      if (first === '#') {
+        sawHeader = true;
+      } else if (sawHeader && /^:?-{3,}:?$/.test(first)) {
+        inTableBody = true;
+      }
+      continue;
+    }
+
+    rowCount += 1;
+    const idMatch = /^#?(\d+)$/.exec(first);
+    if (!idMatch) {
+      findings.push({
+        rule: 'decisions-log-integrity',
+        file: p,
+        line: i + 1,
+        message: `Invalid decision ID "${first}" in docs/DECISIONS.md (expected "#${expected}"). Fix: use strictly consecutive IDs starting at #1 and append new decisions at the bottom.`,
+      });
+      expected += 1;
+      continue;
+    }
+
+    const num = Number(idMatch[1]);
+    if (num !== expected) {
+      findings.push({
+        rule: 'decisions-log-integrity',
+        file: p,
+        line: i + 1,
+        message: `Non-consecutive decision ID "#${num}" in docs/DECISIONS.md (expected "#${expected}"). Fix: never delete, reorder, or skip IDs — append new rows sequentially and mark "取代 #N" when superseding.`,
+      });
+    }
+    expected += 1;
+  }
+
+  if (rowCount === 0) {
+    findings.push({
+      rule: 'decisions-log-integrity',
+      file: p,
+      line: 1,
+      message: 'No decision rows found in docs/DECISIONS.md table. Fix: include a Markdown table with "| # | ... |" header and sequential rows starting at #1.',
     });
   }
 
@@ -759,6 +966,9 @@ export function lintRepo({
     findings.push(...checkNoCrossModDep(relPath, content));
     findings.push(...checkAllowNeedsReason(relPath, content));
     findings.push(...checkDocBudget(relPath, content));
+    findings.push(...checkBrokenMdLinks(relPath, content, rootDir));
+    findings.push(...checkNoArchiveBacklink(relPath, content));
+    findings.push(...checkDecisionsLogIntegrity(relPath, content));
     findings.push(...checkActionsPinSha(relPath, content));
 
     if (isProdSourcePath(relPath)) {

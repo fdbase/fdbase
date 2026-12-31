@@ -18,7 +18,7 @@ description: Read before executing QA, adding a regression test, or running any 
 1. **真实 PG17 集成与安全负向（`REQUIRE_PG_TESTS=1`）**：攻击 RBAC `403`、跨 Space/Org `403/404`、SSRF 逐跳重定向、吊销 `401`、并发抢锁竞争，并重跑历史累积回归锁（缺 `DATABASE_URL` 必 Panic 拒跑）。
 2. **真机浏览器 E2E 与 `text-fit`（`T12` 起凡涉 UI 必跑）**：Playwright 连真实单二进制 `fdbased`（0 Console Error / 0 HTTP 5xx）+ `tools/text-fit.mjs` 明暗双主题与大字号 0 溢出。
 3. **阶段专项真连实测**：APFS CoW 热编（`T02`）、Mock LLM 10/10 状态评测（`T12`）、`fdbase-plugin-sdk` 真进程 Wire v2（`T18`）、`check-connectors.mjs` MCP 熔断（`T20`）、6 类篡改攻击与升级回滚（`T22`）、空库灾难恢复与 15 分钟 SSE 长稳压测（`T28`）、无 `pgvector` 降级与 15 条 RAG 黄金评测（`T36`）、`conformance` 6 项与 7 大纯 Rust 插件真连（`T42`/`T44`/`T46`）、4 套商业包安全红队（`T48`）、三端真连与 R2 `install.sh` 验签回滚（`T50`/`T52`/`T54`）。
-4. **缺陷反向验证与收口**：凡修 Bug 必验证还原源码后测试标红、恢复修复后转绿；勾选 [PROJECT_TODO.md](PROJECT_TODO.md) 对应编号，微任务直推 `main`，阶段收官任务顺手打轻量 Git Tag。
+4. **缺陷反向验证与收口**：凡修 Bug 必验证还原源码后测试标红、恢复修复后转绿；同步更新 [STATUS.md](STATUS.md)（历史归档台账位于 `docs/archive/PROJECT_TODO.md`），微任务直推 `main`，阶段收官任务顺手打轻量 Git Tag。
 
 ---
 

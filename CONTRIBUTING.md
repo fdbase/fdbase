@@ -9,8 +9,8 @@ Read the relevant docs for the area you plan to change:
 - [`AGENTS.md`](AGENTS.md) — Repository routing, Obsidian microkernel plugin model, engineering rules, and quality gates.
 - [`REVIEW.md`](REVIEW.md) — Code review rubric and PR triage standards.
 - [`ROADMAP.md`](ROADMAP.md) — Architectural SSOT and milestone plan.
-- [`crates/AGENTS.md`](crates/AGENTS.md) — Rust crate boundaries, error handling, and concurrency rules.
-- [`web/AGENTS.md`](web/AGENTS.md) — Frontend conventions and design token rules.
+- [`server/crates/AGENTS.md`](server/crates/AGENTS.md) — Rust crate boundaries, error handling, and concurrency rules.
+- [`apps/web/AGENTS.md`](apps/web/AGENTS.md) — Frontend conventions and design token rules.
 - [`SECURITY.md`](SECURITY.md) — Security boundaries and private vulnerability reporting (never report security issues publicly).
 
 ## Local Development & Verification

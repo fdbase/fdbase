@@ -8,8 +8,11 @@ import path from 'node:path';
 import {
   checkActionsPinSha,
   checkAllowNeedsReason,
+  checkBrokenMdLinks,
+  checkDecisionsLogIntegrity,
   checkDiffSize,
   checkDocBudget,
+  checkNoArchiveBacklink,
   checkNoBidiUnicode,
   checkNoCrossModDep,
   checkNoNativeDialogs,
@@ -214,6 +217,102 @@ test('doc-budget enforces line caps and YAML frontmatter description', () => {
 
   // Non-governed markdown files are ignored
   assert.equal(checkDocBudget('README.md', '# Plain readme\n').length, 0);
+
+  // Cold archive files (except docs/archive/README.md) are exempt from doc-budget
+  assert.equal(checkDocBudget('docs/archive/PROJECT_TODO.md', 'line\n'.repeat(800)).length, 0);
+  assert.equal(checkDocBudget('docs/archive/README.md', '# Missing frontmatter\n').length, 1);
+  assert.equal(checkDocBudget('docs/archive/README.md', `${validHeader}# Archive\n`).length, 0);
+
+  // docs/STATUS.md has an 80-line budget
+  assert.equal(checkDocBudget('docs/STATUS.md', `${validHeader}${'line\n'.repeat(80)}`).length, 1);
+});
+
+test('broken-md-link catches missing relative links and ignores external, anchors, code, and archive', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(dir, 'docs/README.md', '# Docs\n');
+    writeFile(dir, 'ROADMAP.md', '# Roadmap\n');
+
+    const okMd = [
+      '[Docs](docs/README.md#section)',
+      '[External](https://example.com/missing)',
+      '[Anchor](#local-heading)',
+      '`[InlineCode](does/not/exist.md)`',
+      '```md',
+      '[Fenced](also/missing.md)',
+      '```',
+    ].join('\n');
+    assert.equal(checkBrokenMdLinks('README.md', okMd, dir).length, 0);
+
+    const badMd = '[Broken](docs/missing-file.md)\n[AlsoBroken](../nope.md#frag)\n';
+    const hits = checkBrokenMdLinks('docs/guide.md', badMd, dir);
+    assert.equal(hits.length, 2);
+    assert.equal(hits[0].rule, 'broken-md-link');
+    assert.equal(hits[0].line, 1);
+    assert.match(hits[0].message, /missing-file\.md/);
+
+    // Cold archive is skipped
+    assert.equal(checkBrokenMdLinks('docs/archive/OLD.md', badMd, dir).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no-archive-backlink blocks active entry docs from linking docs/archive/ while allowing docs/README.md', () => {
+  const badRoot = checkNoArchiveBacklink('AGENTS.md', 'See [Old](docs/archive/PROJECT_TODO.md).\n');
+  assert.equal(badRoot.length, 1);
+  assert.equal(badRoot[0].rule, 'no-archive-backlink');
+  assert.equal(badRoot[0].line, 1);
+
+  const badStatus = checkNoArchiveBacklink('docs/STATUS.md', 'See [Archive](archive/CUTOVER_CHECKLIST.md).\n');
+  assert.equal(badStatus.length, 1);
+  assert.equal(badStatus[0].rule, 'no-archive-backlink');
+
+  // Inline code mention (not a Markdown link) is allowed
+  assert.equal(checkNoArchiveBacklink('docs/STATUS.md', 'Archived in `docs/archive/`.\n').length, 0);
+
+  // docs/README.md is allowed to index archive/README.md
+  assert.equal(checkNoArchiveBacklink('docs/README.md', 'See [Archive](archive/README.md).\n').length, 0);
+});
+
+test('decisions-log-integrity verifies consecutive decision IDs starting from #1', () => {
+  const okLog = [
+    '---',
+    'description: Decisions log.',
+    '---',
+    '| # | 日期 | 决定 | 原因 |',
+    '| :--- | :--- | :--- | :--- |',
+    '| #1 | 2026-12-31 | A | r1 |',
+    '| #2 | 2026-12-31 | B | r2 |',
+    '| #3 | 2026-12-31 | C | r3 |',
+  ].join('\n');
+  assert.equal(checkDecisionsLogIntegrity('docs/DECISIONS.md', okLog).length, 0);
+
+  // Skipped ID (#1 -> #3)
+  const skipped = okLog.replace('| #2 |', '| #3 |').replace('| #3 | 2026-12-31 | C', '| #4 | 2026-12-31 | C');
+  const skipHits = checkDecisionsLogIntegrity('docs/DECISIONS.md', skipped);
+  assert.ok(skipHits.length >= 1);
+  assert.equal(skipHits[0].rule, 'decisions-log-integrity');
+  assert.match(skipHits[0].message, /expected "#2"/);
+
+  // Duplicate ID (#1 -> #1)
+  const dup = okLog.replace('| #2 |', '| #1 |');
+  const dupHits = checkDecisionsLogIntegrity('docs/DECISIONS.md', dup);
+  assert.equal(dupHits.length, 1);
+  assert.equal(dupHits[0].rule, 'decisions-log-integrity');
+
+  // Out-of-order ID (#2 -> #1)
+  const reversed = okLog
+    .replace('| #1 | 2026-12-31 | A', '| #2 | 2026-12-31 | A')
+    .replace('| #2 | 2026-12-31 | B', '| #1 | 2026-12-31 | B');
+  const revHits = checkDecisionsLogIntegrity('docs/DECISIONS.md', reversed);
+  assert.ok(revHits.length >= 1);
+
+  // Empty / missing table fails
+  assert.equal(checkDecisionsLogIntegrity('docs/DECISIONS.md', '# Empty\n').length, 1);
+
+  // Other files are ignored
+  assert.equal(checkDecisionsLogIntegrity('docs/README.md', '# Not decisions\n').length, 0);
 });
 
 test('openapi-sync-reminder fails when server routes are staged without docs/openapi.json', () => {

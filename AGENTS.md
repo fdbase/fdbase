@@ -1,46 +1,46 @@
 ---
-description: Read first in every session for monorepo routing, architecture model, engineering rules, and quality gates.
+description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、核心架构模型、工程红线与质量门禁。
 ---
 
-# FDBase — Unified 6-in-1 Monorepo Constitution
+# FDBase — 6 合 1 Monorepo 工程宪法（L0）
 
-`ROADMAP.md` is the architectural SSOT. Read the scoped guide before editing:
+> **变更铁律**：修改本文件核心红线前，须先在 [docs/DECISIONS.md](docs/DECISIONS.md) 追加一条决策记录。
+> **架构总纲**：[ROADMAP.md](ROADMAP.md) · **文档总览**：[docs/README.md](docs/README.md) · **当前快照**：[docs/STATUS.md](docs/STATUS.md)
 
-## Monorepo Folder Routing
+## Monorepo 目录路由
 
-| Scope | Read Before Editing |
+| 改动范围 | 动工前必读 |
 | :--- | :--- |
-| `server/` (`Cargo.toml`, `crates/**`, `bins/**`, `migrations/**`) | `server/crates/AGENTS.md` |
-| `plugins/` (`Cargo.toml`, `crates/**`, `plugins/**`, `registry/**`) | `plugins/AGENTS.md` |
-| `apps/web/**` | `apps/web/AGENTS.md` + `docs/design/` (`visual-language.md`, `notification-dots.md`, `desktop-styles.md`) |
+| `server/`（`Cargo.toml`、`crates/**`、`bins/**`、`migrations/**`） | `server/crates/AGENTS.md` |
+| `plugins/`（`Cargo.toml`、`crates/**`、`plugins/**`、`registry/**`） | `plugins/AGENTS.md` |
+| `apps/web/**` | `apps/web/AGENTS.md` + `docs/design/`（`visual-language.md`、`notification-dots.md`、`desktop-styles.md`） |
 | `apps/desktop/**` | `apps/desktop/AGENTS.md` + `apps/desktop/CODEBASE_MAP.md` |
 | `apps/ios/**` | `apps/ios/AGENTS.md` + `apps/ios/CODEBASE_MAP.md` |
 | `apps/android/**` | `apps/android/AGENTS.md` + `apps/android/CODEBASE_MAP.md` |
 | `site/**` | `site/AGENTS.md` + `site/CODEBASE_MAP.md` |
-| Code review & PR triage | `REVIEW.md` |
-| Architecture & wave plan | `ROADMAP.md` |
-| Architecture decisions (`docs/adr/**`) | `docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md` |
-| Contracts, backlog & cutover | `docs/openapi.json`, `docs/PROJECT_TODO.md`, `docs/CUTOVER_CHECKLIST.md` |
-| Lint, gates & commit rules | `tools/repo-lint.mjs`, `tools/smart-test.mjs`, `tools/run-gate.mjs`, `tools/commit-msg.mjs` |
+| 文档体系与运行态快照 | [docs/README.md](docs/README.md)、[docs/STATUS.md](docs/STATUS.md) |
+| 决策流水与重大架构 ADR | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) |
+| 长期路线图、代码评审与契约 | [ROADMAP.md](ROADMAP.md)、[REVIEW.md](REVIEW.md)、`docs/openapi.json` |
+| 门禁、增量测试与提交规范 | `tools/repo-lint.mjs`、`tools/smart-test.mjs`、`tools/run-gate.mjs`、`tools/commit-msg.mjs` |
 
-## Core Engineering Rules
+## 核心工程红线
 
-1. **Obsidian Plugin Model & Multi-Surface Positioning**: Keep L1 microkernel thin and immutable (`server/` + PG17 sole engine, no SQLite dual-engine, no frontend Wasm); ship Core Plugins as toggleable modules; isolate Community Plugins (`plugins/`) behind MCP, Wire v2, Wasmtime, and Skills boundaries. **Desktop (`apps/desktop/`)** is the full-feature flagship & local compute hub (portable PG17 local instance + multi-instance + local CLI Harness + offline STT + audio/folder sync); **Mobile (`apps/ios/`, `apps/android/`)** connects to remote or desktop instances with voice/recorder & approvals (no local harness); **Web (`apps/web/`)** shares the same React UI as every instance's zero-install remote portal within browser boundaries.
-2. **Lint before prose**: Any mistake made twice becomes a deterministic rule in `tools/repo-lint.mjs` (or Clippy / Stylelint / TypeScript) whose message names the exact fix.
-3. **No legacy & whole delivery**: Delete dead code, obsolete shims, and unused abstractions immediately; zero bare `TODO`/`FIXME` in prod (`no-todo-marker`); keep effective code diffs `<= 1,500` lines by splitting multi-phase work into clean mergeable slices (`--diff-base`).
-4. **Evidence & reverse verification**: Never claim "tested" without real command output or screenshot evidence. Every bug fix must be reverse-verified (fail without fix, pass with fix) with a behavior-named regression test.
-5. **Strict safety & isolation**: Rust zero `unwrap`/`expect` in prod (`AppError` via `thiserror`, documented `#[allow(...)]` only); strict TypeScript; one responsibility per file; views contain zero direct I/O or business logic; use enums over scattered booleans or magic strings.
-6. **Fast scoped gates & concise logs**: Run `make smart-fast` (`tools/smart-test.mjs` + `tools/run-gate.mjs` one-line summaries with full failure logs in `/tmp/`) during iteration, `make fast` before merge, and `make hooks` once per clone to enable `.githooks/`.
+1. **Obsidian 插件模型与多端边界**：保持 L1 微核薄且不可变（`server/` + PostgreSQL 17 单引擎，零 SQLite 双引擎、零前端 Wasm）；Core Plugins 按空间可开关且禁止跨模块互引（`no-cross-mod-dep`）；Community Plugins（`plugins/`）隔离在 MCP、Wire v2、Wasmtime v29 与 `SKILL.md` 边界后。**桌面端（`apps/desktop/`）**为全功能旗舰与本机算力中枢（便携 PG17 本机实例 + 多实例 + 本机 CLI Harness + 离线听写 + 录音/目录同步）；**移动端（`apps/ios/`、`apps/android/`）**为原生随身指挥台与采集端（无本地 Harness）；**网页端（`apps/web/`）**与桌面端共享 React 19 UI，作为每实例自带的免安装远程入口。
+2. **Lint before prose**：同一错误犯两次，立即固化为 `tools/repo-lint.mjs`（或 Clippy / Stylelint / TypeScript）确定性规则，并在报错里给出明确修法。
+3. **无历史包袱与整洁交付**：立即清理死代码、废弃垫片与无用抽象；生产源码禁止裸 `TODO`/`FIXME`（`no-todo-marker`）；有效代码改动控制在 `<= 1,500` 行，多阶段任务拆分为可独立合并的小切片（`--diff-base`）。
+4. **证据闭环与反向验证**：没有真实命令输出或截图证据不得宣称「已测通过」；凡修 Bug 必须反向验证（去修复必红、加修复必绿）并沉淀行为命名回归测试。
+5. **严格安全与职责隔离**：Rust 生产代码禁用 `unwrap`/`expect`（统一 `thiserror` `AppError`，豁免须附原因注释）；严格 TypeScript；一文件一职责；视图层零直接 I/O 与重业务逻辑；优先用枚举替代零散布尔与魔法字符串。
+6. **快速增量门禁与简洁日志**：日常迭代跑 `make smart-fast`（`tools/smart-test.mjs` + `tools/run-gate.mjs` 单行摘要，完整失败日志落盘 `/tmp/`），合并前跑 `make fast`，首次克隆执行一次 `make hooks` 启用 `.githooks/`。
 
-## Quality Gates
+## 常用质量门禁
 
 ```bash
-make smart-fast     # Diff-scoped gates across server, plugins, apps/*, site, tools
-make fast           # Full repo-lint + server fmt/clippy/test + apps/web typecheck/lint/build
-make test-plugins   # Run plugins/ workspace fmt, clippy, and unit tests
-make test-desktop   # Run apps/desktop/ fast verification suite
-make test-ios       # Run apps/ios/ fast verification suite
-make test-android   # Run apps/android/ fast verification suite
-make test-site      # Run site/ fast verification suite
-make hooks          # Enable .githooks/ (pre-commit + commit-msg) once per clone
+make smart-fast     # 按 Diff 作用域执行增量门禁（覆盖 server、plugins、apps/*、site、tools）
+make fast           # 全量 repo-lint + server fmt/clippy/test + apps/web typecheck/lint/build
+make test-plugins   # 运行 plugins/ 工作区 fmt、clippy 与单元测试
+make test-desktop   # 运行 apps/desktop/ 桌面端快速验证套件
+make test-ios       # 运行 apps/ios/ 快速验证套件
+make test-android   # 运行 apps/android/ 快速验证套件
+make test-site      # 运行 site/ 快速验证套件
+make hooks          # 首次克隆启用 .githooks/（pre-commit + commit-msg）
 ```
