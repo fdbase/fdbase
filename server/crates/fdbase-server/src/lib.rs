@@ -195,45 +195,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{space_id}/memory/{entry_id}",
             patch(routes::memory::update_memory).delete(routes::memory::forget_memory),
         )
-        // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads & Team MCP)
-        .route(
-            "/api/v1/spaces/{space_id}/bots",
-            get(routes::bots::list_bots).post(routes::bots::create_bot),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/threads",
-            get(routes::bots::list_bot_threads).post(routes::bots::create_bot_thread),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/threads/{thread_id}",
-            get(routes::bots::get_bot_thread).delete(routes::bots::delete_bot_thread),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages",
-            get(routes::bots::list_bot_thread_messages).post(routes::bots::post_bot_thread_message),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/team-tasks",
-            get(routes::bots::list_bot_team_tasks).post(routes::bots::create_bot_team_task),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/team-tasks/{task_id}",
-            patch(routes::bots::update_bot_team_task),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/{bot_id}",
-            get(routes::bots::get_bot)
-                .patch(routes::bots::update_bot)
-                .delete(routes::bots::delete_bot),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
-            get(routes::bots::list_bot_plugin_bindings).put(routes::bots::set_bot_plugin_bindings),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings/evaluate",
-            post(routes::bots::evaluate_bot_plugin_access),
-        )
+        // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
+        .merge(routes::bots::router())
         // LLM gateway & usage
         .route(
             "/api/v1/providers",

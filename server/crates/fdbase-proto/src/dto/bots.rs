@@ -205,3 +205,91 @@ pub struct UpdateBotTeamTaskRequest {
     pub status: Option<String>,
     pub result_text: Option<String>,
 }
+
+/// Autonomous duty trigger attached to a named bot (cron schedule, domain event, or manual run).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotTriggerDto {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub bot_id: Uuid,
+    pub thread_id: Option<Uuid>,
+    pub name: String,
+    pub kind: String,
+    pub cron_expr: Option<String>,
+    pub event_type: Option<String>,
+    pub prompt_template: String,
+    pub enabled: bool,
+    pub require_hitl: bool,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_status: String,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request to create an autonomous duty trigger for a named bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateBotTriggerRequest {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub cron_expr: Option<String>,
+    #[serde(default)]
+    pub event_type: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<Uuid>,
+    pub prompt_template: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub require_hitl: Option<bool>,
+}
+
+/// Request to partially update an existing bot trigger.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBotTriggerRequest {
+    pub name: Option<String>,
+    pub cron_expr: Option<String>,
+    pub event_type: Option<String>,
+    pub thread_id: Option<Uuid>,
+    pub prompt_template: Option<String>,
+    pub enabled: Option<bool>,
+    pub require_hitl: Option<bool>,
+}
+
+/// Execution history record for a bot trigger invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotTriggerRunDto {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub trigger_id: Uuid,
+    pub bot_id: Uuid,
+    pub thread_id: Option<Uuid>,
+    pub status: String,
+    pub trigger_source: String,
+    pub summary: String,
+    pub output_message_id: Option<Uuid>,
+    pub error_message: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// Optional request body when manually or programmatically executing a bot trigger.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct RunBotTriggerRequest {
+    pub input_context: Option<String>,
+    pub source: Option<String>,
+}
+
+/// Response returned after executing a bot trigger, including updated trigger metadata,
+/// the recorded run entry, and all messages persisted to the duty thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RunBotTriggerResponse {
+    pub trigger: BotTriggerDto,
+    pub run: BotTriggerRunDto,
+    pub posted_messages: Vec<BotThreadMessageDto>,
+}

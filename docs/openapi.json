@@ -13053,6 +13053,400 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/bots/triggers": {
+      "get": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Lists autonomous duty triggers in a space, optionally filtered by `bot_id`.",
+        "operationId": "list_bot_triggers",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "bot_id",
+            "in": "query",
+            "description": "Optional bot ID filter.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bot triggers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BotTriggerDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Plugin disabled or space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}": {
+      "delete": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Deletes an autonomous duty trigger and its run history.",
+        "operationId": "delete_bot_trigger",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "description": "Trigger ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Bot trigger deleted"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Trigger not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Partially updates an existing autonomous duty trigger.",
+        "operationId": "update_bot_trigger",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "description": "Trigger ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBotTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bot trigger updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotTriggerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Trigger or thread not found, or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/run": {
+      "post": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Immediately executes an autonomous duty trigger and posts output to its duty thread.",
+        "operationId": "run_bot_trigger",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "description": "Trigger ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RunBotTriggerRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bot trigger executed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunBotTriggerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Trigger or bot not found, or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/runs": {
+      "get": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Lists execution history records for an autonomous duty trigger.",
+        "operationId": "list_bot_trigger_runs",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "description": "Trigger ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of run records to return (default 50, max 200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bot trigger runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BotTriggerRunDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Trigger not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/bots/{bot_id}": {
       "get": {
         "tags": [
@@ -13482,6 +13876,93 @@
           },
           "404": {
             "description": "Bot not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": {
+      "post": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Creates a new autonomous duty trigger for a named bot.",
+        "operationId": "create_bot_trigger",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "bot_id",
+            "in": "path",
+            "description": "Bot ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBotTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Bot trigger created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotTriggerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bot, thread, or space not found, or plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -16927,6 +17408,178 @@
           }
         }
       },
+      "BotTriggerDto": {
+        "type": "object",
+        "description": "Autonomous duty trigger attached to a named bot (cron schedule, domain event, or manual run).",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "bot_id",
+          "name",
+          "kind",
+          "prompt_template",
+          "enabled",
+          "require_hitl",
+          "last_status",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "bot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "cron_expr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "event_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "prompt_template": {
+            "type": "string"
+          },
+          "require_hitl": {
+            "type": "boolean"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BotTriggerRunDto": {
+        "type": "object",
+        "description": "Execution history record for a bot trigger invocation.",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "trigger_id",
+          "bot_id",
+          "status",
+          "trigger_source",
+          "summary",
+          "started_at"
+        ],
+        "properties": {
+          "bot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "output_message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "trigger_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "trigger_source": {
+            "type": "string"
+          }
+        }
+      },
       "BulkImportRecordsRequest": {
         "type": "object",
         "description": "Request payload for atomic bulk record import (up to 500 rows per batch).",
@@ -18547,6 +19200,57 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "CreateBotTriggerRequest": {
+        "type": "object",
+        "description": "Request to create an autonomous duty trigger for a named bot.",
+        "required": [
+          "name",
+          "kind",
+          "prompt_template"
+        ],
+        "properties": {
+          "cron_expr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "event_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt_template": {
+            "type": "string"
+          },
+          "require_hitl": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -24177,6 +24881,49 @@
           "member"
         ]
       },
+      "RunBotTriggerRequest": {
+        "type": "object",
+        "description": "Optional request body when manually or programmatically executing a bot trigger.",
+        "properties": {
+          "input_context": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
+      "RunBotTriggerResponse": {
+        "type": "object",
+        "description": "Response returned after executing a bot trigger, including updated trigger metadata,\nthe recorded run entry, and all messages persisted to the duty thread.",
+        "required": [
+          "trigger",
+          "run",
+          "posted_messages"
+        ],
+        "properties": {
+          "posted_messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BotThreadMessageDto"
+            }
+          },
+          "run": {
+            "$ref": "#/components/schemas/BotTriggerRunDto"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/BotTriggerDto"
+          }
+        }
+      },
       "RunDevStudioProbeRequest": {
         "type": "object",
         "description": "Request payload to execute a DevStudio diagnostic probe (webhook signature, manifest, etc.).",
@@ -25985,6 +26732,55 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateBotTriggerRequest": {
+        "type": "object",
+        "description": "Request to partially update an existing bot trigger.",
+        "properties": {
+          "cron_expr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "event_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "require_hitl": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },

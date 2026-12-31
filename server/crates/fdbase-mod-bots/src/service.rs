@@ -125,6 +125,11 @@ impl BotsService {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn repo(&self) -> &BotsRepo {
+        &self.repo
+    }
+
     // ---- Named Bots CRUD ----
 
     pub async fn list_bots(

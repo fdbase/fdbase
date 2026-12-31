@@ -96,6 +96,11 @@ impl BotsRepo {
         Self { db }
     }
 
+    #[must_use]
+    pub(crate) fn pool(&self) -> &sqlx::PgPool {
+        self.db.pool()
+    }
+
     // ---- Bots ----
 
     pub(crate) async fn list_bots(

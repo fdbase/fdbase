@@ -17,10 +17,11 @@ use fdbase_proto::dto::auth::{
 };
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
-    CreateBotTeamTaskRequest, CreateBotThreadRequest, EvaluateBotPluginAccessRequest,
-    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
-    UpdateBotRequest, UpdateBotTeamTaskRequest,
+    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
+    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
+    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotRequest,
+    UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
 };
 use fdbase_proto::dto::calendar::{
     CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
@@ -163,10 +164,10 @@ use crate::routes::kb::UploadKbFileRequest;
 use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
-    approvals, audit, auth, bots, calendar, channels, chat, collab, compat, connectors, devstudio,
-    events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp, meetings, memory, oidc,
-    ontology, plugins, projects, refinery, settings, setup, shares, skills, spaces, system, tables,
-    tables_projection, updater, wire, workflows,
+    approvals, audit, auth, bot_triggers, bots, calendar, channels, chat, collab, compat,
+    connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
+    meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
+    spaces, system, tables, tables_projection, updater, wire, workflows,
 };
 
 struct BearerSecurityAddon;
@@ -267,6 +268,12 @@ impl Modify for BearerSecurityAddon {
         bots::list_bot_team_tasks,
         bots::create_bot_team_task,
         bots::update_bot_team_task,
+        bot_triggers::list_bot_triggers,
+        bot_triggers::create_bot_trigger,
+        bot_triggers::update_bot_trigger,
+        bot_triggers::delete_bot_trigger,
+        bot_triggers::run_bot_trigger,
+        bot_triggers::list_bot_trigger_runs,
         gateway::list_providers,
         gateway::create_provider,
         gateway::update_provider,
@@ -758,6 +765,12 @@ impl Modify for BearerSecurityAddon {
         BotTeamTaskDto,
         CreateBotTeamTaskRequest,
         UpdateBotTeamTaskRequest,
+        BotTriggerDto,
+        CreateBotTriggerRequest,
+        UpdateBotTriggerRequest,
+        BotTriggerRunDto,
+        RunBotTriggerRequest,
+        RunBotTriggerResponse,
         // Fitout & RFC 7396 Overlays
         FitoutInstallId,
         OverlayRevisionId,

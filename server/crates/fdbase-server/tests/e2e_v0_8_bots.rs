@@ -19,10 +19,11 @@ use common::{
 use fdbase_ext::{ToolAccessLevel, ToolScopeCeiling};
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
-    CreateBotTeamTaskRequest, CreateBotThreadRequest, EvaluateBotPluginAccessRequest,
-    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
-    UpdateBotTeamTaskRequest,
+    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
+    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
+    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest,
+    UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
 };
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_BOTS, PluginSummary, UpdatePluginStateRequest};
 use fdbase_proto::{AppError, Principal, Role, SessionId};
@@ -397,6 +398,148 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
         matches!(denied_res, Err(AppError::Forbidden(_))),
         "unauthorized delegation must return AppError::Forbidden, got {denied_res:?}"
     );
+
+    // 6. Autonomous Duty Triggers: CRUD, invalid input rejection, Run-Now auto-thread, & runs.
+    let create_trigger_url = format!("{bots_base}/{}/triggers", architect.id);
+    let triggers_url = format!("{bots_base}/triggers");
+
+    // Reject invalid cron expression and invalid event_type with 400 Bad Request.
+    let (bad_cron_status, _) = send_status(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "Bad Cron".to_string(),
+            kind: "cron".to_string(),
+            cron_expr: Some("99 * * * *".to_string()),
+            event_type: None,
+            thread_id: None,
+            prompt_template: "Check status".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(true),
+        }),
+    )
+    .await?;
+    assert_eq!(bad_cron_status, StatusCode::BAD_REQUEST);
+
+    let (bad_event_status, _) = send_status(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "Bad Event".to_string(),
+            kind: "event".to_string(),
+            cron_expr: None,
+            event_type: Some("bogus.event".to_string()),
+            thread_id: None,
+            prompt_template: "Check event".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(true),
+        }),
+    )
+    .await?;
+    assert_eq!(bad_event_status, StatusCode::BAD_REQUEST);
+
+    // Create valid cron trigger (without thread_id -> run_trigger_now auto-creates duty thread).
+    let cron_trigger: BotTriggerDto = send_json(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "Morning Duty Digest".to_string(),
+            kind: "cron".to_string(),
+            cron_expr: Some("*/15 * * * *".to_string()),
+            event_type: None,
+            thread_id: None,
+            prompt_template: "Summarize overnight changes: {{input_context}}".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(false),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(cron_trigger.kind, "cron");
+    assert_eq!(cron_trigger.last_status, "idle");
+    assert!(cron_trigger.next_run_at.is_some());
+
+    // List triggers filtered by bot_id.
+    let listed_triggers: Vec<BotTriggerDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{triggers_url}?bot_id={}", architect.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(listed_triggers.len(), 1);
+    assert_eq!(listed_triggers[0].id, cron_trigger.id);
+
+    // Update trigger name & cron_expr.
+    let trigger_item_url = format!("{triggers_url}/{}", cron_trigger.id);
+    let updated_trigger: BotTriggerDto = send_json(
+        &app,
+        Method::PATCH,
+        &trigger_item_url,
+        Some(&owner.token),
+        Some(&UpdateBotTriggerRequest {
+            name: Some("Hourly Duty Digest".to_string()),
+            cron_expr: Some("0 * * * *".to_string()),
+            ..UpdateBotTriggerRequest::default()
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(updated_trigger.name, "Hourly Duty Digest");
+    assert_eq!(updated_trigger.cron_expr.as_deref(), Some("0 * * * *"));
+
+    // Run trigger immediately -> auto-creates duty thread, posts messages, records succeeded run.
+    let run_resp: RunBotTriggerResponse = send_json(
+        &app,
+        Method::POST,
+        &format!("{trigger_item_url}/run"),
+        Some(&owner.token),
+        Some(&RunBotTriggerRequest {
+            input_context: Some("3 PRs merged".to_string()),
+            source: Some("manual".to_string()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(run_resp.trigger.last_status, "succeeded");
+    assert!(run_resp.trigger.thread_id.is_some());
+    assert!(run_resp.trigger.last_run_at.is_some());
+    assert_eq!(run_resp.run.status, "succeeded");
+    assert_eq!(run_resp.run.trigger_source, "manual");
+    assert!(run_resp.run.output_message_id.is_some());
+    assert!(run_resp.posted_messages.len() >= 2);
+
+    // List runs history.
+    let runs: Vec<BotTriggerRunDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{trigger_item_url}/runs?limit=10"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, run_resp.run.id);
+
+    // Delete trigger -> 204 No Content.
+    let (del_status, _) = send_status::<()>(
+        &app,
+        Method::DELETE,
+        &trigger_item_url,
+        Some(&owner.token),
+        None,
+    )
+    .await?;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
 
     state.shutdown.cancel();
     cleanup_tenant(&db, &owner, &tmp_dir).await;

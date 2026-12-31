@@ -5,9 +5,10 @@
 //!   concurrent routing & deterministic final summarizer,
 //! - Built-in `team` collaborative tasks.
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
     BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
@@ -23,6 +24,10 @@ use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+pub use crate::routes::bot_triggers::{
+    ListBotTriggerRunsQuery, ListBotTriggersQuery, create_bot_trigger, delete_bot_trigger,
+    list_bot_trigger_runs, list_bot_triggers, run_bot_trigger, update_bot_trigger,
+};
 use crate::state::{AppState, RuntimeServices};
 
 /// Query parameters for `GET /api/v1/spaces/{space_id}/bots`.
@@ -50,7 +55,69 @@ pub struct ListBotTeamTasksQuery {
     pub thread_id: Option<Uuid>,
 }
 
-async fn authorize_bots_space(
+/// Mounts all Core Plugin `core.bots` HTTP routes (bots, RBAC bindings, threads, team tasks,
+/// and autonomous duty triggers).
+pub(crate) fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/spaces/{space_id}/bots",
+            get(list_bots).post(create_bot),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/threads",
+            get(list_bot_threads).post(create_bot_thread),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/threads/{thread_id}",
+            get(get_bot_thread).delete(delete_bot_thread),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages",
+            get(list_bot_thread_messages).post(post_bot_thread_message),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/team-tasks",
+            get(list_bot_team_tasks).post(create_bot_team_task),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/team-tasks/{task_id}",
+            patch(update_bot_team_task),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/triggers",
+            get(list_bot_triggers),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}",
+            patch(update_bot_trigger).delete(delete_bot_trigger),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/run",
+            post(run_bot_trigger),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/runs",
+            get(list_bot_trigger_runs),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}",
+            get(get_bot).patch(update_bot).delete(delete_bot),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers",
+            post(create_bot_trigger),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
+            get(list_bot_plugin_bindings).put(set_bot_plugin_bindings),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings/evaluate",
+            post(evaluate_bot_plugin_access),
+        )
+}
+
+pub(super) async fn authorize_bots_space(
     services: &RuntimeServices,
     principal: &Principal,
     space_id: SpaceId,
