@@ -18,6 +18,7 @@ pub mod fitout;
 pub mod gateway;
 pub mod gitkb;
 pub mod kb;
+pub mod local;
 pub mod mcp;
 pub mod meetings;
 pub mod memory;

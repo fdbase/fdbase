@@ -164,8 +164,8 @@ use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
     approvals, audit, auth, bots, calendar, channels, chat, collab, compat, connectors, devstudio,
-    events, ext, ext_catalog, fitout, gateway, gitkb, kb, mcp, meetings, memory, oidc, ontology,
-    plugins, projects, refinery, settings, setup, shares, skills, spaces, system, tables,
+    events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp, meetings, memory, oidc,
+    ontology, plugins, projects, refinery, settings, setup, shares, skills, spaces, system, tables,
     tables_projection, updater, wire, workflows,
 };
 
@@ -205,6 +205,7 @@ impl Modify for BearerSecurityAddon {
         system::openapi_json,
         setup::setup_status,
         setup::setup_init,
+        local::bootstrap_session,
         auth::login,
         auth::me,
         auth::logout,

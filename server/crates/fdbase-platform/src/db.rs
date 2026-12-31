@@ -9,6 +9,14 @@ use sqlx::postgres::{PgConnection, PgPoolOptions};
 use sqlx::{PgPool, Row};
 use tracing::{debug, info};
 
+include!(concat!(env!("OUT_DIR"), "/embedded_migrations.rs"));
+
+/// Returns the compile-time embedded `(filename, sql)` migration entries sorted by filename.
+#[must_use]
+pub const fn embedded_migrations() -> &'static [(&'static str, &'static str)] {
+    EMBEDDED_MIGRATIONS
+}
+
 /// Default connection pool cap for short-lived CLI/ops commands so ops bursts never exhaust
 /// PostgreSQL `max_connections`.
 pub const DEFAULT_CLI_DB_MAX_CONNS: u32 = 4;
@@ -111,8 +119,8 @@ impl DbPool {
         // Validate app_version format up front.
         let _ = parse_semver(app_version)?;
 
-        let files = collect_sorted_sql_files(migrations_dir)?;
-        if files.is_empty() {
+        let migrations = load_sorted_migrations(migrations_dir)?;
+        if migrations.is_empty() {
             return Err(AppError::Config(format!(
                 "no .sql migration files found in '{}'",
                 migrations_dir.display()
@@ -131,7 +139,7 @@ impl DbPool {
                 AppError::Internal(format!("failed acquiring migration advisory lock: {err}"))
             })?;
 
-        let result = run_migrations_locked(&mut conn, &files, app_version).await;
+        let result = run_migrations_locked(&mut conn, &migrations, app_version).await;
 
         // Always release the advisory lock before returning the connection to the pool.
         let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
@@ -142,14 +150,15 @@ impl DbPool {
         result
     }
 
-    /// Inspects `schema_meta` and compares it against the sorted `*.sql` files in `migrations_dir`.
+    /// Inspects `schema_meta` and compares it against the sorted `*.sql` files in `migrations_dir`
+    /// (or compile-time embedded migrations when `migrations_dir` does not exist on disk).
     pub async fn migration_status(
         &self,
         migrations_dir: &Path,
         app_version: &str,
     ) -> Result<MigrationStatus, AppError> {
         let _ = parse_semver(app_version)?;
-        let files = collect_sorted_sql_files(migrations_dir)?;
+        let migrations = load_sorted_migrations(migrations_dir)?;
 
         let mut conn = self.pool.acquire().await.map_err(|err| {
             AppError::Internal(format!(
@@ -158,24 +167,18 @@ impl DbPool {
         })?;
         let meta = try_read_schema_meta(&mut conn).await?;
 
-        let total_files = files.len();
+        let total_files = migrations.len();
         let mut applied_files = Vec::new();
         let mut pending_files = Vec::new();
 
         match meta {
             Some((current_version, min_ver)) => {
-                for path in &files {
-                    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-                        AppError::Config(format!(
-                            "non-UTF-8 migration filename '{}'",
-                            path.display()
-                        ))
-                    })?;
+                for (name, _) in &migrations {
                     let prefix = parse_migration_prefix(name)?;
                     if prefix <= current_version {
-                        applied_files.push(name.to_string());
+                        applied_files.push(name.clone());
                     } else {
-                        pending_files.push(name.to_string());
+                        pending_files.push(name.clone());
                     }
                 }
                 let compatible = check_min_compatible_version(app_version, &min_ver).is_ok();
@@ -191,15 +194,9 @@ impl DbPool {
                 })
             }
             None => {
-                for path in &files {
-                    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-                        AppError::Config(format!(
-                            "non-UTF-8 migration filename '{}'",
-                            path.display()
-                        ))
-                    })?;
+                for (name, _) in &migrations {
                     let _ = parse_migration_prefix(name)?;
-                    pending_files.push(name.to_string());
+                    pending_files.push(name.clone());
                 }
                 Ok(MigrationStatus {
                     app_version: app_version.to_string(),
@@ -218,7 +215,7 @@ impl DbPool {
 
 async fn run_migrations_locked(
     conn: &mut PgConnection,
-    files: &[PathBuf],
+    migrations: &[(String, String)],
     app_version: &str,
 ) -> Result<i32, AppError> {
     // Pre-flight anti-downgrade check: if `schema_meta` already exists and requires a newer
@@ -227,29 +224,19 @@ async fn run_migrations_locked(
         check_min_compatible_version(app_version, &min_ver)?;
     }
 
-    for path in files {
-        let sql = fs::read_to_string(path).map_err(|err| {
-            AppError::Config(format!(
-                "failed to read migration file '{}': {err}",
-                path.display()
-            ))
-        })?;
-        debug!(migration = %path.display(), "applying SQL migration");
-        sqlx::raw_sql(&sql)
+    for (name, sql) in migrations {
+        debug!(migration = %name, "applying SQL migration");
+        sqlx::raw_sql(sql)
             .execute(&mut *conn)
             .await
             .map_err(|err| {
-                AppError::Internal(format!(
-                    "failed executing migration '{}': {err}",
-                    path.display()
-                ))
+                AppError::Internal(format!("failed executing migration '{name}': {err}"))
             })?;
     }
 
-    let max_applied_prefix = files
+    let max_applied_prefix = migrations
         .iter()
-        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
-        .filter_map(|name| parse_migration_prefix(name).ok())
+        .filter_map(|(name, _)| parse_migration_prefix(name).ok())
         .max();
     if let Some(max_prefix) = max_applied_prefix {
         sqlx::query(
@@ -277,7 +264,7 @@ async fn run_migrations_locked(
     info!(
         current_schema_version = current_version,
         min_compatible_version = %min_compatible_version,
-        files_applied = files.len(),
+        files_applied = migrations.len(),
         "database migrations verified"
     );
     Ok(current_version)
@@ -317,6 +304,51 @@ pub(crate) async fn try_read_schema_meta(
         }
         None => Ok(None),
     }
+}
+
+/// Loads sorted `(filename, sql)` migrations, preferring on-disk `migrations_dir` when it exists
+/// and seamlessly falling back to compile-time `EMBEDDED_MIGRATIONS` when `migrations_dir` is absent.
+pub(crate) fn load_sorted_migrations(
+    migrations_dir: &Path,
+) -> Result<Vec<(String, String)>, AppError> {
+    if migrations_dir.is_dir() {
+        let files = collect_sorted_sql_files(migrations_dir)?;
+        let mut entries = Vec::with_capacity(files.len());
+        for path in files {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| {
+                    AppError::Config(format!("non-UTF-8 migration filename '{}'", path.display()))
+                })?
+                .to_string();
+            let sql = fs::read_to_string(&path).map_err(|err| {
+                AppError::Config(format!(
+                    "failed to read migration file '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            entries.push((name, sql));
+        }
+        return Ok(entries);
+    }
+
+    if !migrations_dir.exists() {
+        debug!(
+            migrations_dir = %migrations_dir.display(),
+            embedded_count = EMBEDDED_MIGRATIONS.len(),
+            "migrations directory absent on disk; using compile-time embedded SQL migrations"
+        );
+        return Ok(EMBEDDED_MIGRATIONS
+            .iter()
+            .map(|(name, sql)| ((*name).to_string(), (*sql).to_string()))
+            .collect());
+    }
+
+    Err(AppError::Config(format!(
+        "migrations path '{}' is not a directory",
+        migrations_dir.display()
+    )))
 }
 
 pub(crate) fn collect_sorted_sql_files(migrations_dir: &Path) -> Result<Vec<PathBuf>, AppError> {
@@ -498,6 +530,48 @@ mod tests {
         assert!(parse_semver("0.1").is_err());
         assert!(parse_semver("0.1.x").is_err());
         assert!(parse_semver("1.2.3.4").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_migrations_are_non_empty_sorted_and_valid() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let embedded = embedded_migrations();
+        assert!(!embedded.is_empty());
+        assert!(embedded[0].0.starts_with("0001_"));
+        let mut prev_name = "";
+        let mut prev_prefix = 0_i32;
+        for (name, sql) in embedded {
+            assert!(*name > prev_name, "expected sorted migration filenames");
+            let prefix = parse_migration_prefix(name)?;
+            assert!(prefix >= prev_prefix);
+            assert!(!sql.trim().is_empty(), "migration {name} must not be empty");
+            prev_name = name;
+            prev_prefix = prefix;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn load_sorted_migrations_prefers_disk_and_falls_back_to_embedded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "fdbase-missing-mig-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fallback = load_sorted_migrations(&missing_dir)?;
+        assert_eq!(fallback.len(), embedded_migrations().len());
+        assert_eq!(fallback[0].0, embedded_migrations()[0].0);
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("fdbase-disk-mig-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp_dir)?;
+        fs::write(tmp_dir.join("0001_custom.sql"), "SELECT 1;")?;
+        let on_disk = load_sorted_migrations(&tmp_dir)?;
+        assert_eq!(on_disk.len(), 1);
+        assert_eq!(on_disk[0].0, "0001_custom.sql");
+        assert_eq!(on_disk[0].1, "SELECT 1;");
+        fs::remove_dir_all(&tmp_dir)?;
         Ok(())
     }
 

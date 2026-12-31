@@ -9,7 +9,7 @@ SMOKE_URL ?= http://127.0.0.1:8080
 .PHONY: help dev-db dev-db-down dev-server dev-web smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
         test-android test-site eval hooks seed-worktree \
-        build-web build-rust build-all build-desktop docker-build docker-up docker-down \
+        build-web build-rust build-all build-desktop install-desktop docker-build docker-up docker-down \
         smoke soak openapi clean
 
 help:
@@ -33,9 +33,10 @@ help:
 	@echo "  make fast          Full server + web quality gate (repo-lint + fmt + clippy + test + web)"
 	@echo "  make check         Quick server compile and apps/web typecheck + lint check"
 	@echo "  make build-web     Build production frontend bundle (apps/web/dist)"
-	@echo "  make build-rust    Build release Rust binaries (server/)"
+	@echo "  make build-rust    Build release Rust binaries (server/: fdbase, fdbased, updater, cli)"
 	@echo "  make build-all     Build apps/web/dist and embed into release Rust binaries"
-	@echo "  make build-desktop Build apps/web/dist, release fdbase-edge, and apps/desktop/desktop"
+	@echo "  make build-desktop Build apps/web/dist, release fdbase + fdbase-edge, and apps/desktop/desktop"
+	@echo "  make install-desktop Build, package arm64 macOS FDBase.app with portable PG17, and install to /Applications/FDBase.app"
 	@echo "  make docker-build  Build production Docker image ($(DOCKER_IMAGE))"
 	@echo "  make docker-up     Start production Docker Compose stack"
 	@echo "  make docker-down   Stop production Docker Compose stack"
@@ -112,13 +113,20 @@ build-web:
 	pnpm --dir apps/web build
 
 build-rust:
-	cd server && cargo build --release --bin fdbased --bin fdbase-updater-bin --bin fdbase-cli
+	cd server && cargo build --release --bin fdbase --bin fdbased --bin fdbase-updater-bin --bin fdbase-cli
 
 build-all: build-web
-	cd server && cargo build --release -p fdbased --features embed-web && cargo build --release --bin fdbase-updater-bin --bin fdbase-cli
+	cd server && cargo build --release -p fdbased --bin fdbase --bin fdbased --features embed-web && cargo build --release --bin fdbase-updater-bin --bin fdbase-cli
 
 build-desktop:
-	$(MAKE) build-web && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
+	$(MAKE) build-web && (cd server && cargo build --release --bin fdbase) && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
+
+install-desktop: build-desktop
+	@if [ -x apps/desktop/scripts/prepare-pg17.sh ]; then bash apps/desktop/scripts/prepare-pg17.sh; fi
+	pnpm --dir apps/desktop/desktop run package:mac
+	@APP_BUNDLE="$$(find apps/desktop/desktop/release -maxdepth 3 -name 'FDBase.app' -type d | head -n 1)"; \
+	if [ -z "$$APP_BUNDLE" ]; then echo "error: FDBase.app not found under apps/desktop/desktop/release" >&2; exit 1; fi; \
+	rm -rf /Applications/FDBase.app && ditto "$$APP_BUNDLE" /Applications/FDBase.app && echo "Installed /Applications/FDBase.app"
 
 docker-build:
 	docker build -f deploy/Dockerfile -t $(DOCKER_IMAGE) .

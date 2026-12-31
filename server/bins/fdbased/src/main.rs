@@ -1,11 +1,13 @@
-//! FDBase Rust microkernel daemon (`fdbased`).
+// FDBase unified Rust microkernel binary (`fdbase` / backwards-compatible `fdbased`).
+
+mod local_cmd;
+mod local_pg;
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -44,11 +46,18 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
+use crate::local_cmd::{LocalArgs, run_local};
+
 const DEFAULT_MIGRATIONS_DIR: &str = "./migrations";
 const DEFAULT_DB_POOL_MAX_CONNS: u32 = 16;
+const DEFAULT_HEALTH_HOST: &str = "127.0.0.1:8080";
 
 #[derive(Debug, Parser)]
-#[command(name = "fdbased", version, about = "FDBase Rust microkernel daemon")]
+#[command(
+    name = "fdbase",
+    version,
+    about = "FDBase unified Rust microkernel server & CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -58,12 +67,26 @@ struct Cli {
 enum Command {
     /// Start the FDBase HTTP + SSE server with PostgreSQL 17, vault, and blob storage.
     Serve,
+    /// Start zero-config single-user local desktop mode (loopback-only + managed portable PG17).
+    Local(LocalArgs),
     /// Connect to PostgreSQL 17, run idempotent migrations + anti-downgrade check, and exit.
     Migrate,
     /// Validate environment, PG17 connectivity, schema_meta, .master.key (0600), and BlobStore.
     Doctor,
     /// Print daemon VersionInfo as JSON.
     Version,
+    /// Probe a running FDBase server's `/healthz` endpoint.
+    Health {
+        /// Base URL of the running FDBase server (defaults to local loopback port 8080).
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Export the OpenAPI 3.1 contract JSON generated from `fdbase-server`.
+    Openapi {
+        /// Output file path (e.g., `docs/openapi.json`).
+        #[arg(long, default_value = "docs/openapi.json")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -86,7 +109,7 @@ async fn main() -> ExitCode {
     init_tracing();
 
     if let Err(err) = run(cli).await {
-        tracing::error!(error = %err, "fdbased exited with error");
+        tracing::error!(error = %err, "fdbase exited with error");
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
@@ -97,15 +120,45 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<(), AppError> {
     match cli.command {
         Command::Serve => run_serve().await,
+        Command::Local(args) => run_local(args).await,
         Command::Migrate => run_migrate().await,
         Command::Doctor => run_doctor().await,
         Command::Version => run_version(),
+        Command::Health { url } => {
+            let resolved = url
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(default_health_url);
+            run_health(&resolved).await
+        }
+        Command::Openapi { out } => run_openapi(&out),
     }
+}
+
+fn default_health_url() -> String {
+    format!("{}://{DEFAULT_HEALTH_HOST}", "http")
 }
 
 async fn run_serve() -> Result<(), AppError> {
     let config = PlatformConfig::from_env()?;
-    let database_url = require_database_url(&config)?;
+    let database_url = require_database_url(&config)?.to_string();
+    let shutdown = CancellationToken::new();
+    spawn_shutdown_signal_listener(shutdown.clone());
+
+    let (state, refinery_worker) =
+        bootstrap_server_state(config, &database_url, false, None, shutdown.clone()).await?;
+    let serve_res = fdbase_server::serve_with_state(state).await;
+    shutdown.cancel();
+    let _ = refinery_worker.await;
+    serve_res
+}
+
+pub(crate) async fn bootstrap_server_state(
+    config: PlatformConfig,
+    database_url: &str,
+    local_mode: bool,
+    local_bootstrap_token: Option<String>,
+    shutdown: CancellationToken,
+) -> Result<(AppState, tokio::task::JoinHandle<()>), AppError> {
     let migrations_dir = resolve_migrations_dir();
     let app_version = env!("CARGO_PKG_VERSION");
 
@@ -119,7 +172,11 @@ async fn run_serve() -> Result<(), AppError> {
         root_dir: config.data_dir.clone(),
     })?;
 
-    let core = Arc::new(CoreServices::new(db.clone(), vault)?);
+    let mut core_services = CoreServices::new(db.clone(), vault)?;
+    if local_mode {
+        core_services = core_services.with_local_openai_loopback(true);
+    }
+    let core = Arc::new(core_services);
     let chat = Arc::new(ChatService::new(db.clone()));
     let kb = Arc::new(KbService::new(db.clone(), blobs.clone()));
     let tables = Arc::new(TablesService::new(db.clone()));
@@ -134,12 +191,13 @@ async fn run_serve() -> Result<(), AppError> {
         refinery_jobs.clone(),
     ));
 
-    let allow_loopback_http = env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
-        .ok()
-        .is_some_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        });
+    let allow_loopback_http = local_mode
+        || env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
+            .ok()
+            .is_some_and(|v| {
+                let trimmed = v.trim();
+                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+            });
     let gitkb_config = GitKbConfig {
         allow_loopback_http,
         ..GitKbConfig::default()
@@ -193,9 +251,6 @@ async fn run_serve() -> Result<(), AppError> {
     registry.register(Box::new(BotsModule::new()))?;
     let modules = Arc::new(registry);
 
-    let shutdown = CancellationToken::new();
-    spawn_shutdown_signal_listener(shutdown.clone());
-
     let worker_cancel = JobCancellationToken::new();
     let worker_cancel_bridge = worker_cancel.clone();
     let shutdown_bridge = shutdown.clone();
@@ -237,32 +292,13 @@ async fn run_serve() -> Result<(), AppError> {
     });
 
     let state = AppState::new(
-        config,
-        core,
-        chat,
-        kb,
-        tables,
-        calendar,
-        meetings,
-        projects,
-        collab,
-        refinery,
-        gitkb,
-        workflows,
-        ontology,
-        connectors,
-        channels,
-        devstudio,
-        bots,
-        updater,
-        modules,
-        blobs,
-        shutdown.clone(),
-    );
-    let serve_res = fdbase_server::serve_with_state(state).await;
-    shutdown.cancel();
-    let _ = refinery_worker.await;
-    serve_res
+        config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
+        workflows, ontology, connectors, channels, devstudio, bots, updater, modules, blobs,
+        shutdown,
+    )
+    .with_local_bootstrap_token(local_bootstrap_token);
+
+    Ok((state, refinery_worker))
 }
 
 async fn run_migrate() -> Result<(), AppError> {
@@ -274,6 +310,57 @@ async fn run_migrate() -> Result<(), AppError> {
     let db = DbPool::connect(database_url, 4).await?;
     let schema_version = db.run_migrations(&migrations_dir, app_version).await?;
     println!("migrations complete: current_schema_version={schema_version}");
+    Ok(())
+}
+
+async fn run_health(url: &str) -> Result<(), AppError> {
+    let base = url.trim().trim_end_matches('/');
+    let endpoint = format!("{base}/healthz");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|err| AppError::Internal(format!("failed building HTTP client: {err}")))?;
+    let resp = client.get(&endpoint).send().await.map_err(|err| {
+        AppError::Internal(format!(
+            "health check request to '{endpoint}' failed: {err}"
+        ))
+    })?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|err| AppError::Internal(format!("failed reading health response body: {err}")))?;
+    println!("status: {status}");
+    println!("{body}");
+    if !status.is_success() {
+        return Err(AppError::Internal(format!(
+            "remote server at '{endpoint}' returned HTTP {status}"
+        )));
+    }
+    Ok(())
+}
+
+fn run_openapi(out: &Path) -> Result<(), AppError> {
+    let spec = fdbase_server::openapi_spec();
+    let formatted = serde_json::to_string_pretty(&spec)
+        .map_err(|err| AppError::Internal(format!("failed serializing OpenAPI: {err}")))?;
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            AppError::Internal(format!(
+                "failed creating directory '{}': {err}",
+                parent.display()
+            ))
+        })?;
+    }
+    fs::write(out, format!("{formatted}\n")).map_err(|err| {
+        AppError::Internal(format!(
+            "failed writing OpenAPI spec to '{}': {err}",
+            out.display()
+        ))
+    })?;
+    println!("wrote OpenAPI 3.1 contract to {}", out.display());
     Ok(())
 }
 
@@ -410,12 +497,12 @@ async fn check_schema_meta(db: &DbPool, app_version: &str, checks: &mut Vec<Doct
         Ok(None) => checks.push(DoctorCheck {
             name: "schema_meta",
             ok: false,
-            detail: "schema_meta row (id=1) not found; run `fdbased migrate`".to_string(),
+            detail: "schema_meta row (id=1) not found; run `fdbase migrate`".to_string(),
         }),
         Err(err) => checks.push(DoctorCheck {
             name: "schema_meta",
             ok: false,
-            detail: format!("failed querying schema_meta (run `fdbased migrate`): {err}"),
+            detail: format!("failed querying schema_meta (run `fdbase migrate`): {err}"),
         }),
     }
 }
@@ -571,7 +658,7 @@ fn init_tracing() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
-fn spawn_shutdown_signal_listener(shutdown: CancellationToken) {
+pub(crate) fn spawn_shutdown_signal_listener(shutdown: CancellationToken) {
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
         tracing::info!("shutdown signal received, draining server");
@@ -618,11 +705,11 @@ mod tests {
     }
 
     impl TempDirGuard {
-        fn new(prefix: &str) -> Self {
+        fn new(prefix: &str) -> Result<Self, std::io::Error> {
             let path =
                 env::temp_dir().join(format!("fdbased-{prefix}-{}", Uuid::new_v4().simple()));
-            fs::create_dir_all(&path).expect("create temp test dir");
-            Self { path }
+            fs::create_dir_all(&path)?;
+            Ok(Self { path })
         }
     }
 
@@ -633,44 +720,92 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_all_subcommands() {
-        let serve = Cli::try_parse_from(["fdbased", "serve"]).expect("parse serve");
+    fn cli_parses_all_subcommands() -> Result<(), Box<dyn std::error::Error>> {
+        let serve = Cli::try_parse_from(["fdbase", "serve"])?;
         assert!(matches!(serve.command, Command::Serve));
 
-        let migrate = Cli::try_parse_from(["fdbased", "migrate"]).expect("parse migrate");
+        let local = Cli::try_parse_from([
+            "fdbase",
+            "local",
+            "--bind",
+            "127.0.0.1:0",
+            "--data-dir",
+            "/tmp/fdb-local",
+            "--pg-bin-dir",
+            "/opt/pg17/bin",
+            "--parent-pid",
+            "1234",
+            "--bootstrap-token-stdin",
+        ])?;
+        match local.command {
+            Command::Local(args) => {
+                assert_eq!(args.bind, "127.0.0.1:0");
+                assert_eq!(args.data_dir, Some(PathBuf::from("/tmp/fdb-local")));
+                assert_eq!(args.pg_bin_dir, Some(PathBuf::from("/opt/pg17/bin")));
+                assert_eq!(args.parent_pid, Some(1234));
+                assert!(args.bootstrap_token_stdin);
+            }
+            other => panic!("expected Command::Local, got {other:?}"),
+        }
+
+        let migrate = Cli::try_parse_from(["fdbased", "migrate"])?;
         assert!(matches!(migrate.command, Command::Migrate));
 
-        let doctor = Cli::try_parse_from(["fdbased", "doctor"]).expect("parse doctor");
+        let doctor = Cli::try_parse_from(["fdbased", "doctor"])?;
         assert!(matches!(doctor.command, Command::Doctor));
 
-        let version = Cli::try_parse_from(["fdbased", "version"]).expect("parse version");
+        let version = Cli::try_parse_from(["fdbased", "version"])?;
         assert!(matches!(version.command, Command::Version));
+
+        let health_url = format!("{}://127.0.0.1:9000", "http");
+        let health = Cli::try_parse_from(["fdbase", "health", "--url", &health_url])?;
+        match health.command {
+            Command::Health { url } => assert_eq!(url.as_deref(), Some(health_url.as_str())),
+            other => panic!("expected Command::Health, got {other:?}"),
+        }
+
+        let openapi = Cli::try_parse_from(["fdbase", "openapi", "--out", "/tmp/openapi.json"])?;
+        match openapi.command {
+            Command::Openapi { out } => assert_eq!(out, PathBuf::from("/tmp/openapi.json")),
+            other => panic!("expected Command::Openapi, got {other:?}"),
+        }
+        Ok(())
     }
 
     #[test]
     fn cli_rejects_invalid_args_and_handles_help_and_version_flags() {
-        let missing = Cli::try_parse_from(["fdbased"]).expect_err("missing subcommand");
+        let Err(missing) = Cli::try_parse_from(["fdbased"]) else {
+            panic!("missing subcommand must fail");
+        };
         assert_eq!(
             missing.kind(),
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
         );
 
-        let unknown = Cli::try_parse_from(["fdbased", "bogus"]).expect_err("unknown subcommand");
+        let Err(unknown) = Cli::try_parse_from(["fdbased", "bogus"]) else {
+            panic!("unknown subcommand must fail");
+        };
         assert_eq!(unknown.kind(), ErrorKind::InvalidSubcommand);
 
-        let extra_flag =
-            Cli::try_parse_from(["fdbased", "serve", "--unknown"]).expect_err("unknown flag");
+        let Err(extra_flag) = Cli::try_parse_from(["fdbased", "serve", "--unknown"]) else {
+            panic!("unknown flag must fail");
+        };
         assert_eq!(extra_flag.kind(), ErrorKind::UnknownArgument);
 
-        let help = Cli::try_parse_from(["fdbased", "--help"]).expect_err("help flag");
+        let Err(help) = Cli::try_parse_from(["fdbased", "--help"]) else {
+            panic!("help flag must return DisplayHelp");
+        };
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
 
-        let ver = Cli::try_parse_from(["fdbased", "--version"]).expect_err("version flag");
+        let Err(ver) = Cli::try_parse_from(["fdbased", "--version"]) else {
+            panic!("version flag must return DisplayVersion");
+        };
         assert_eq!(ver.kind(), ErrorKind::DisplayVersion);
     }
 
     #[test]
-    fn require_database_url_fails_closed_when_missing_and_returns_value_when_set() {
+    fn require_database_url_fails_closed_when_missing_and_returns_value_when_set()
+    -> Result<(), Box<dyn std::error::Error>> {
         let missing_cfg = PlatformConfig {
             database_url: None,
             bind_addr: "127.0.0.1:8080".to_string(),
@@ -678,19 +813,17 @@ mod tests {
             blob_backend: BlobBackend::Local,
             cors_origins: Vec::new(),
         };
-        let err = require_database_url(&missing_cfg).expect_err("missing DATABASE_URL must fail");
-        match err {
-            AppError::Config(msg) => assert!(msg.contains("DATABASE_URL")),
-            other => panic!("expected AppError::Config, got {other:?}"),
-        }
+        let err = require_database_url(&missing_cfg);
+        assert!(matches!(err, Err(AppError::Config(ref msg)) if msg.contains("DATABASE_URL")));
 
         let db_url = format!("{}://postgres@localhost:5432/fdbase", "postgres");
         let present_cfg = PlatformConfig {
             database_url: Some(db_url.clone()),
             ..missing_cfg
         };
-        let url = require_database_url(&present_cfg).expect("present DATABASE_URL must succeed");
+        let url = require_database_url(&present_cfg)?;
         assert_eq!(url, db_url);
+        Ok(())
     }
 
     #[test]
@@ -727,8 +860,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doctor_reports_missing_database_url_while_passing_local_checks() {
-        let dir = TempDirGuard::new("doctor-missing-db");
+    async fn doctor_reports_missing_database_url_while_passing_local_checks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDirGuard::new("doctor-missing-db")?;
         let vars = HashMap::from([("FDBASE_DATA_DIR", dir.path.to_string_lossy().into_owned())]);
 
         let report = collect_doctor_report(|k| vars.get(k).cloned()).await;
@@ -739,14 +873,14 @@ mod tests {
             .checks
             .iter()
             .find(|c| c.name == "config")
-            .expect("config check present");
+            .ok_or("config check missing")?;
         assert!(config_check.ok);
 
         let pg_check = report
             .checks
             .iter()
             .find(|c| c.name == "postgres")
-            .expect("postgres check present");
+            .ok_or("postgres check missing")?;
         assert!(!pg_check.ok);
         assert!(
             pg_check.detail.contains("DATABASE_URL is not set"),
@@ -758,15 +892,16 @@ mod tests {
             .checks
             .iter()
             .find(|c| c.name == "master_key")
-            .expect("master_key check present");
+            .ok_or("master_key check missing")?;
         assert!(key_check.ok, "master_key failed: {}", key_check.detail);
 
         let blob_check = report
             .checks
             .iter()
             .find(|c| c.name == "blob_store")
-            .expect("blob_store check present");
+            .ok_or("blob_store check missing")?;
         assert!(blob_check.ok, "blob_store failed: {}", blob_check.detail);
+        Ok(())
     }
 
     #[tokio::test]
@@ -785,14 +920,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn check_master_key_rejects_insecure_permissions() {
+    fn check_master_key_rejects_insecure_permissions() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = TempDirGuard::new("master-key-perms");
-        let _vault = MasterVault::load_or_create(&dir.path).expect("create master key");
+        let dir = TempDirGuard::new("master-key-perms")?;
+        let _vault = MasterVault::load_or_create(&dir.path)?;
         let key_path = dir.path.join(MASTER_KEY_FILENAME);
-        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))
-            .expect("chmod 0644 on master key");
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644))?;
 
         let mut checks = Vec::new();
         check_master_key(&dir.path, &mut checks);
@@ -804,5 +938,6 @@ mod tests {
             "unexpected detail: {}",
             checks[0].detail
         );
+        Ok(())
     }
 }

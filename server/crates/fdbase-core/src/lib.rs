@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod audit;
 pub mod auth;
+mod auth_local;
 pub mod events;
 pub mod gateway;
 pub mod oidc;
@@ -79,6 +80,13 @@ impl CoreServices {
             oidc,
             shares,
         })
+    }
+
+    /// Enables loopback `OpenaiCompatible` endpoints on the LLM gateway (for `fdbase local`).
+    #[must_use]
+    pub fn with_local_openai_loopback(mut self, allow: bool) -> Self {
+        self.gateway = self.gateway.with_local_openai_loopback(allow);
+        self
     }
 }
 

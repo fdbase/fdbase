@@ -24,7 +24,7 @@ use super::client::{
 };
 use super::domain::{
     ChatMessage, CompletionUsage, GatewayChatMessage, StreamTurnOutput,
-    estimate_rich_prompt_tokens, is_mock_url, validate_provider_url,
+    estimate_rich_prompt_tokens, is_mock_url, validate_provider_url_with_local_loopback,
 };
 use super::repo::{
     self, InsertProviderParams, ProviderRow, UpdateProviderParams, UsageLedgerEntry,
@@ -38,6 +38,7 @@ pub struct GatewayService {
     audit: AuditService,
     public_http: reqwest::Client,
     private_http: reqwest::Client,
+    allow_local_openai_loopback: bool,
 }
 
 impl GatewayService {
@@ -48,11 +49,21 @@ impl GatewayService {
             audit,
             public_http: build_gateway_http_client(false)?,
             private_http: build_gateway_http_client(true)?,
+            allow_local_openai_loopback: false,
         })
     }
 
+    /// Enables loopback `OpenaiCompatible` endpoints in local desktop mode (IMDS remains blocked).
+    #[must_use]
+    pub const fn with_local_openai_loopback(mut self, allow: bool) -> Self {
+        self.allow_local_openai_loopback = allow;
+        self
+    }
+
     fn http_for_provider(&self, kind: ProviderKind) -> &reqwest::Client {
-        if kind == ProviderKind::Ollama {
+        if kind == ProviderKind::Ollama
+            || (self.allow_local_openai_loopback && kind == ProviderKind::OpenaiCompatible)
+        {
             &self.private_http
         } else {
             &self.public_http
@@ -88,7 +99,11 @@ impl GatewayService {
             ));
         }
 
-        let base_url = validate_provider_url(&req.base_url, req.kind)?;
+        let base_url = validate_provider_url_with_local_loopback(
+            &req.base_url,
+            req.kind,
+            self.allow_local_openai_loopback,
+        )?;
         let provider_id = ProviderId::new();
         let is_default = req.is_default.unwrap_or(false);
         let enabled = req.enabled.unwrap_or(true);
@@ -187,7 +202,11 @@ impl GatewayService {
         };
 
         let new_base_url = match req.base_url {
-            Some(ref u) => validate_provider_url(u, existing.summary.kind)?,
+            Some(ref u) => validate_provider_url_with_local_loopback(
+                u,
+                existing.summary.kind,
+                self.allow_local_openai_loopback,
+            )?,
             None => existing.summary.base_url.clone(),
         };
 

@@ -565,6 +565,18 @@ pub(super) fn is_mock_url(url: &str) -> bool {
 /// Validates a provider `base_url`, allowing `mock://local` and enforcing `netsec` SSRF protection
 /// for all HTTP(S) URLs (permitting private addresses only for `ProviderKind::Ollama`).
 pub fn validate_provider_url(raw_url: &str, kind: ProviderKind) -> Result<String, AppError> {
+    validate_provider_url_with_local_loopback(raw_url, kind, false)
+}
+
+/// Validates a provider `base_url` with an optional local-mode toggle permitting loopback
+/// (`127.0.0.0/8`, `::1`, `localhost`) endpoints for `ProviderKind::OpenaiCompatible` while
+/// preserving unconditional cloud IMDS (`169.254.169.254`, link-local, metadata hosts) and
+/// non-loopback RFC1918 private network blocks.
+pub fn validate_provider_url_with_local_loopback(
+    raw_url: &str,
+    kind: ProviderKind,
+    allow_local_openai_loopback: bool,
+) -> Result<String, AppError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(AppError::BadRequest("base_url must not be empty".into()));
@@ -578,8 +590,27 @@ pub fn validate_provider_url(raw_url: &str, kind: ProviderKind) -> Result<String
         }
         return Ok(trimmed.to_string());
     }
-    let allow_private = kind == ProviderKind::Ollama;
-    let parsed = netsec::validate_outbound_url(trimmed, allow_private)?;
+    if kind == ProviderKind::Ollama {
+        let parsed = netsec::validate_outbound_url(trimmed, true)?;
+        return Ok(parsed.as_str().trim_end_matches('/').to_string());
+    }
+    if allow_local_openai_loopback && kind == ProviderKind::OpenaiCompatible {
+        // First run with allow_private=true so scheme and unconditional IMDS/link-local blocks
+        // always fire; then allow either strict loopback or standard public URLs.
+        let parsed = netsec::validate_outbound_url(trimmed, true)?;
+        let is_loopback = match parsed.host() {
+            Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+            Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+            Some(url::Host::Domain(domain)) => domain
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("localhost"),
+            None => false,
+        };
+        if is_loopback {
+            return Ok(parsed.as_str().trim_end_matches('/').to_string());
+        }
+    }
+    let parsed = netsec::validate_outbound_url(trimmed, false)?;
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
@@ -688,6 +719,31 @@ mod tests {
         ));
         let public_api = test_url("https", "api.openai.com", "/v1");
         assert!(validate_provider_url(&public_api, ProviderKind::OpenaiCompatible).is_ok());
+
+        // Local mode permits loopback OpenaiCompatible endpoints while still hard-blocking IMDS & RFC1918.
+        let local_vllm = test_url("http", "127.0.0.1:11434", "/v1");
+        assert!(
+            validate_provider_url_with_local_loopback(
+                &local_vllm,
+                ProviderKind::OpenaiCompatible,
+                true
+            )
+            .is_ok()
+        );
+        let imds = test_url("http", "169.254.169.254", "/latest/meta-data/");
+        assert!(matches!(
+            validate_provider_url_with_local_loopback(&imds, ProviderKind::OpenaiCompatible, true),
+            Err(AppError::Forbidden(_))
+        ));
+        let rfc1918 = test_url("http", "10.0.0.5:8000", "/v1");
+        assert!(matches!(
+            validate_provider_url_with_local_loopback(
+                &rfc1918,
+                ProviderKind::OpenaiCompatible,
+                true
+            ),
+            Err(AppError::Forbidden(_))
+        ));
     }
 
     #[test]

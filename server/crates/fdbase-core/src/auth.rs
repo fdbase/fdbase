@@ -53,9 +53,9 @@ pub struct JwtClaims {
 /// Core authentication, session lifecycle, scoped API token, and organization member service.
 #[derive(Debug, Clone)]
 pub struct AuthService {
-    db: DbPool,
+    pub(crate) db: DbPool,
     vault: MasterVault,
-    audit: AuditService,
+    pub(crate) audit: AuditService,
 }
 
 impl AuthService {
@@ -1207,7 +1207,7 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
         .is_some_and(|code| code == "23505")
 }
 
-fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
+pub(crate) fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
     move |err| AppError::Internal(format!("failed reading auth column '{col}': {err}"))
 }
 

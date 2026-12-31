@@ -61,6 +61,11 @@ pub fn build_router(state: AppState) -> Router {
         // Setup wizard (public)
         .route("/api/v1/setup/status", get(routes::setup::setup_status))
         .route("/api/v1/setup/init", post(routes::setup::setup_init))
+        // Local desktop zero-config bootstrap (enabled only in `fdbase local`)
+        .route(
+            "/api/v1/local/bootstrap-session",
+            post(routes::local::bootstrap_session),
+        )
         // Auth, sessions, API tokens, OIDC & org members
         .route("/api/v1/auth/login", post(routes::auth::login))
         .route("/api/v1/auth/me", get(routes::auth::me))
@@ -719,14 +724,23 @@ pub fn build_router_stateless(config: PlatformConfig) -> Router {
 /// draining all tracked background stream tasks and executing LIFO module shutdown.
 pub async fn serve_with_state(state: AppState) -> Result<(), AppError> {
     let bind_addr = state.config.bind_addr.clone();
-    let shutdown = state.shutdown.clone();
-    let router = build_router(state.clone());
-
     let listener = TcpListener::bind(&bind_addr)
         .await
         .map_err(|err| AppError::Internal(format!("failed to bind '{bind_addr}': {err}")))?;
+    serve_with_listener(state, listener).await
+}
 
-    tracing::info!(addr = %bind_addr, "fdbase-server listening");
+/// Serves an initialized [`AppState`] on an already-bound [`TcpListener`] (used by `fdbase local`
+/// to bind `127.0.0.1:0` and emit the resolved port before accepting connections).
+pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Result<(), AppError> {
+    let shutdown = state.shutdown.clone();
+    let router = build_router(state.clone());
+    let local_addr = listener
+        .local_addr()
+        .map(|addr| addr.to_string())
+        .unwrap_or_else(|_| state.config.bind_addr.clone());
+
+    tracing::info!(addr = %local_addr, "fdbase-server listening");
 
     let serve_result = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown.clone().cancelled_owned())

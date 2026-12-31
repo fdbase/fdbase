@@ -18,6 +18,8 @@ const LOCAL_EXACT_ORIGINS: &[&str] = &[
     "tauri://localhost",
     "app://localhost",
     "capacitor://localhost",
+    "fdb-app://workbench",
+    "fdb-app://shell",
 ];
 
 const LOCAL_PORT_PREFIXES: &[&str] = &[
@@ -63,6 +65,7 @@ pub fn build_cors_layer(extra_origins: &[String]) -> CorsLayer {
             HeaderName::from_static("last-event-id"),
             HeaderName::from_static("x-request-id"),
             HeaderName::from_static("x-fdbase-plugin-token"),
+            HeaderName::from_static("x-fdbase-bootstrap-token"),
         ])
         .allow_credentials(true)
 }
@@ -222,6 +225,25 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("true")
         );
+
+        for desktop_origin in ["fdb-app://workbench", "fdb-app://shell"] {
+            let desktop_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/healthz")
+                        .header(header::ORIGIN, desktop_origin)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(
+                desktop_resp
+                    .headers()
+                    .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some(desktop_origin)
+            );
+        }
 
         let configured_resp = app
             .oneshot(

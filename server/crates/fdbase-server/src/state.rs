@@ -453,6 +453,9 @@ pub struct AppState {
     pub compat: Arc<CompatRuntimeState>,
     pub tracker: TaskTracker,
     pub shutdown: CancellationToken,
+    /// Optional per-run CSPRNG bootstrap token enabling `POST /api/v1/local/bootstrap-session`
+    /// strictly in `fdbase local` mode.
+    pub local_bootstrap_token: Option<String>,
     active_streams: Arc<RwLock<HashMap<ConversationId, ActiveStreamEntry>>>,
 }
 
@@ -470,6 +473,7 @@ impl AppState {
             compat: Arc::new(CompatRuntimeState::new()),
             tracker: TaskTracker::new(),
             shutdown: CancellationToken::new(),
+            local_bootstrap_token: None,
             active_streams: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -591,6 +595,7 @@ impl AppState {
             compat: Arc::new(CompatRuntimeState::new()),
             tracker: TaskTracker::new(),
             shutdown,
+            local_bootstrap_token: None,
             active_streams: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -599,6 +604,14 @@ impl AppState {
     #[must_use]
     pub fn with_web_dist_dir(mut self, dir: PathBuf) -> Self {
         self.web_dist_dir = dir;
+        self
+    }
+
+    /// Configures the per-run local bootstrap token (enabling `POST /api/v1/local/bootstrap-session`
+    /// exclusively for `fdbase local`).
+    #[must_use]
+    pub fn with_local_bootstrap_token(mut self, token: Option<String>) -> Self {
+        self.local_bootstrap_token = token;
         self
     }
 

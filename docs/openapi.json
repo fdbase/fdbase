@@ -6085,6 +6085,58 @@
         ]
       }
     },
+    "/api/v1/local/bootstrap-session": {
+      "post": {
+        "tags": [
+          "Local"
+        ],
+        "summary": "Exchanges the one-time local desktop bootstrap token for a standard Owner JWT session.",
+        "description": "Only enabled when the server is running in `fdbase local` mode with a configured bootstrap\ntoken. Enforces loopback-only `Host` header validation (anti-DNS-Rebinding) and constant-time\ntoken verification.",
+        "operationId": "bootstrap_session",
+        "responses": {
+          "200": {
+            "description": "Issued local owner JWT session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bootstrap token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Non-loopback Host header rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Local bootstrap endpoint disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mcp": {
       "post": {
         "tags": [
