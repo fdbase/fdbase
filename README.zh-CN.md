@@ -8,7 +8,7 @@
   </picture>
 </a>
 
-**自托管、本地优先的个人与企业双模式 AI 知识与协作底座**
+**All-in-One 可插拔开源 AI 基座，能力自由组装。**
 
 <p>
   <a href="README.md">English</a> &middot;

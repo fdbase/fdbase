@@ -8,7 +8,7 @@
   </picture>
 </a>
 
-**Self-hosted, local-first AI knowledge & collaboration OS.**
+**The all-in-one, pluggable open-source AI base — compose capabilities freely.**
 
 <p>
   <strong>English</strong> &middot;
