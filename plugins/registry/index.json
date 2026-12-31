@@ -7,39 +7,6 @@
   "revoked_key_ids": [],
   "entries": [
     {
-      "id": "channel-feishu",
-      "slug": "channel-feishu",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-feishu-v1.0.0/channel-feishu-1.0.0.fdbpkg",
-      "sha256": "b6a185af470d5938b9ff703f9a8164afbf228fdde641938c615092ca7679f86e",
-      "signature_b64": "dHGr9F8MCTFtwuvmRQZYbsIhOcBWOz2hhtquL1RxNE/NjV91H2N2sWWrxdvNouCzXSlJ58dlBQ/xbJqkMLe7ew==",
-      "size_bytes": 2450000,
-      "key_id": "fdbase-registry-2026"
-    },
-    {
-      "id": "channel-wecom",
-      "slug": "channel-wecom",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-wecom-v1.0.0/channel-wecom-1.0.0.fdbpkg",
-      "sha256": "ad8832e359735bd391f2c9e07c0fa9a341bb49c05c1b6e267d82db360dd2cfc6",
-      "signature_b64": "HgluQIpx6y0DblDMbNJHx6wk4+uasg75/V886Z827T41b2ydkZI+EEYrPMvpsK4UqLPfCpNXf6AoISzFjOCe8w==",
-      "size_bytes": 2380000,
-      "key_id": "fdbase-registry-2026"
-    },
-    {
-      "id": "channel-email",
-      "slug": "channel-email",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-email-v1.0.0/channel-email-1.0.0.fdbpkg",
-      "sha256": "48bd27a42371f727664fd43b9ad0213e1eef271661e40b4cfb7eb21384a0f5b4",
-      "signature_b64": "gFx6yTX2BDi5GoelG174qpFf9tl7C5KeVdHWcPDjlc9NZHN14BweUi8Ql0DwlN/5mzFGSjvRXHuE1YNEu8zCuQ==",
-      "size_bytes": 2610000,
-      "key_id": "fdbase-registry-2026"
-    },
-    {
       "id": "ext-office-refinery",
       "slug": "ext-office-refinery",
       "version": "1.0.0",
@@ -50,17 +17,7 @@
       "size_bytes": 3120000,
       "key_id": "fdbase-registry-2026"
     },
-    {
-      "id": "ext-conn-feishu",
-      "slug": "ext-conn-feishu",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-conn-feishu-v1.0.0/ext-conn-feishu-1.0.0.fdbpkg",
-      "sha256": "8b2013be3f87043149b7059fe3d655bb4fbf1824e931b3c7b445995f0578afc6",
-      "signature_b64": "xvPeWSDPIRCauzWEBzRS+IHUdjQkzOFeSiSUJiBLjgggUeceeYghWsSnNZYgWTxLF4peqJptmb9PWBll/WRLnw==",
-      "size_bytes": 2540000,
-      "key_id": "fdbase-registry-2026"
-    },
+
     {
       "id": "ext-matrix-extractor",
       "slug": "ext-matrix-extractor",

@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-webhook-ingest",
-    "channel-feishu"
+    "ext-webhook-ingest"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -75,7 +74,7 @@
           { "target_field": "title", "source_path": "run.summary", "required": true },
           { "target_field": "priority", "source_path": "run.severity", "required": false, "default_value": "P1" }
         ],
-        "notify_plugin": "channel-feishu"
+        "notify_via": "webhook_or_mcp"
       },
       {
         "id": "wf_release_gate_approval",

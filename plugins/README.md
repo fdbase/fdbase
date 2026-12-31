@@ -1,23 +1,28 @@
 # FDBase Official Plugins (Pure-Rust Wire v2)
 
-Official pure-Rust plugin SDK and curated sidecar plugins for [FDBase](https://github.com/fdbase), built on the canonical **Wire v2 JSON-RPC 2.0** WebSocket protocol and **Manifest v2 (`fdbase.ext/v2`)** schema.
+Official pure-Rust plugin SDK, zero-vendor hard-core sidecar engines, generic declarative templates/themes, and signed registry for [FDBase](https://github.com/fdbase), built on the canonical **Wire v2 JSON-RPC 2.0** WebSocket protocol and **Manifest v2 (`fdbase.ext/v2`)** schema.
 
 > The legacy Go/TS/Python plugin monorepo is archived at Git tag `legacy-go-archive`.
 
 ## Workspace Architecture
 
 ```text
-fdbase-plugins/
+plugins/
 ├── crates/
 │   └── fdbase-plugin-sdk/    # Wire v2 JSON-RPC 2.0 SDK, Manifest v2 validator, fdbase-echo-sidecar
-├── plugins/                  # Curated Stage VI pure-Rust sidecar plugins (7 planned)
-└── registry/                 # Signed plugin registry entries, presets, and public key
+├── plugins/                  # Official zero-vendor hard-core pure-Rust sidecar engines
+│   ├── ext-office-refinery/  # Zero-egress Office (DOCX/XLSX/PPTX/PDF) DocIR refinery
+│   ├── ext-matrix-extractor/ # Concurrent contract/invoice structured matrix extractor
+│   └── ext-webhook-ingest/   # Authenticated signed webhook ingest & workflow trigger
+├── templates/                # Generic declarative workspace templates
+├── themes/                   # Official declarative Tone UI themes
+└── registry/                 # Signed plugin registry index, presets, verification scripts & public key
 ```
 
-### Curated 7-Plugin Roadmap (`plugins/`)
-- **Channels**: `channel-feishu`, `channel-wecom`, `channel-email`
-- **Connectors**: `conn-feishu`, `conn-github`
-- **Extensions**: `ext-office-preview`, `ext-webhook-ingest`
+### Official Monorepo Boundary (ADR-0002)
+Per [ADR-0002](../docs/adr/0002-unified-workspace-and-plugin-constitution.md) (§6), the official monorepo focuses strictly on zero-vendor, long-lived core engines (`ext-office-refinery`, `ext-matrix-extractor`, `ext-webhook-ingest`), `fdbase-plugin-sdk`, generic templates/themes, and the registry.
+
+Third-party SaaS channels and connectors (such as Feishu, WeCom, Email, etc.) live outside the official monorepo and integrate via standard **MCP** servers, declarative **`SKILL.md`** playbooks, or user/community-maintained external plugins.
 
 ## Wire v2 Protocol Highlights
 - **Transport**: WebSocket at `GET /api/v1/ext/wire/ws` authenticated via `X-FDBase-Plugin-Token` (up to `16 MiB` frames).
@@ -33,6 +38,9 @@ make fast
 
 # Build the reference echo sidecar binary
 make build-sidecar
+
+# Run registry verification tests
+python3 -m unittest discover -s registry/scripts
 
 # Run the echo sidecar against a local FDBase host
 FDBASE_WIRE_URL="ws://127.0.0.1:8080/api/v1/ext/wire/ws" \

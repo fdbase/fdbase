@@ -1,16 +1,18 @@
 # FDBase Plugins — Agent Rules (Pure-Rust Wire v2 Workspace)
 
-## Repository Layout
+## Repository Layout & Official Monorepo Boundary (ADR-0002)
+Per [ADR-0002](../docs/adr/0002-unified-workspace-and-plugin-constitution.md) (§6), the official monorepo maintains only zero-vendor, long-lived core engines, the SDK, generic declarative assets, and the signed registry:
+
 - `crates/fdbase-plugin-sdk/`: Canonical Rust Wire v2 JSON-RPC 2.0 sidecar SDK, `ManifestV2` (`fdbase.ext/v2`) schema & validator, and `fdbase-echo-sidecar` reference binary.
-- `plugins/`: Curated Stage VI pure-Rust sidecar plugins (7 planned):
-  1. `channel-feishu` — Feishu/Lark messaging channel
-  2. `channel-wecom` — WeCom (Enterprise WeChat) messaging channel
-  3. `channel-email` — IMAP/SMTP email channel
-  4. `conn-feishu` — Feishu Docs/Drive/Bitable connector
-  5. `conn-github` — GitHub issues/PRs/repos connector
-  6. `ext-office-preview` — Office document preview sidecar
-  7. `ext-webhook-ingest` — Authenticated webhook ingestion sidecar
+- `plugins/`: Official zero-vendor hard-core pure-Rust sidecar engines (3 crates):
+  1. `ext-office-refinery` — Zero-egress Office document (`DOCX`/`XLSX`/`PPTX`/`PDF`) structured DocIR refinery sidecar
+  2. `ext-matrix-extractor` — Concurrent contract/invoice structured matrix field extractor sidecar
+  3. `ext-webhook-ingest` — Authenticated signed webhook ingestion and workflow trigger sidecar
+- `templates/`: Generic declarative workspace templates (`crm-pipeline`, `finance-approval`, `kb-wiki-ops`, `project-sprint`).
+- `themes/`: Official declarative Tone UI themes (`tone-paper-light`, `tone-obsidian-dark`, `tone-slate-pro`).
 - `registry/`: Signed plugin catalog, public key, presets, and verification scripts (preserve intact).
+
+**Out of Official Monorepo Scope**: Third-party SaaS channels and vendor-specific connectors (Feishu, WeCom, Email, etc.) are intentionally retired from the official monorepo and live outside it via standard MCP servers, `SKILL.md` playbooks, or user/community-maintained external plugins.
 
 ## Non-Negotiable Coding Rules
 1. **Zero `.unwrap()` / `.expect()` in production code**: Workspace clippy denies `unwrap_used` and `expect_used` (`allow-*-in-tests = true` in `clippy.toml`). Propagate errors with `?` and `SdkError`.
@@ -31,5 +33,6 @@ Before finishing any change, run:
 ```bash
 make fast
 make build-sidecar
+python3 -m unittest discover -s registry/scripts
 ```
 Legacy Go plugin history is archived at Git tag `legacy-go-archive`.

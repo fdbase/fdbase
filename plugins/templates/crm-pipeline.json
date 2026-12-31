@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-webhook-ingest",
-    "channel-email"
+    "ext-webhook-ingest"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -87,7 +86,7 @@
         },
         "requires_human_approval": true,
         "approver_role": "sales_director",
-        "notify_plugin": "channel-email"
+        "notify_via": "webhook_or_mcp"
       }
     ],
     "ontology": {

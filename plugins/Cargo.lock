@@ -158,78 +158,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "channel-email"
-version = "1.0.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "fdbase-plugin-sdk",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "channel-feishu"
-version = "1.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "cbc",
- "chrono",
- "fdbase-plugin-sdk",
- "hex",
- "hmac",
- "quick-xml",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "channel-wecom"
-version = "1.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "cbc",
- "chrono",
- "fdbase-plugin-sdk",
- "hex",
- "hmac",
- "quick-xml",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zip",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -357,32 +285,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ext-conn-feishu"
-version = "1.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "cbc",
- "chrono",
- "fdbase-plugin-sdk",
- "hex",
- "hmac",
- "quick-xml",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zip",
 ]
 
 [[package]]

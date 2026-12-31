@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-matrix-extractor",
-    "channel-wecom"
+    "ext-matrix-extractor"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -85,7 +84,7 @@
           { "max_amount_cny": 100000, "approver_role": "finance_controller" },
           { "min_amount_cny": 100001, "approver_role": "cfo" }
         ],
-        "notify_plugin": "channel-wecom"
+        "notify_via": "webhook_or_mcp"
       }
     ],
     "ontology": {

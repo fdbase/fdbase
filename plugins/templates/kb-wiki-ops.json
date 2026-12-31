@@ -4,8 +4,7 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-office-refinery",
-    "ext-conn-feishu"
+    "ext-office-refinery"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -13,7 +12,7 @@
       "en": "Living Knowledge Base & Wiki Ops",
       "zh-CN": "活水知识库与文档运营"
     },
-    "summary": "Structured enterprise knowledge governance with Office document refinery, Feishu doc sync, freshness audits, and terminology glossary.",
+    "summary": "Structured enterprise knowledge governance with Office document refinery, external MCP/webhook doc sync, freshness audits, and terminology glossary.",
     "tables": [
       {
         "slug": "doc_catalog",
@@ -65,12 +64,12 @@
         "target_table": "doc_catalog"
       },
       {
-        "id": "wf_kb_feishu_sync",
-        "name": "Feishu Wiki Sync & Attestation",
+        "id": "wf_kb_external_sync",
+        "name": "External Wiki Sync & Attestation",
         "trigger": {
           "schedule": "0 2 * * 1"
         },
-        "connector_plugin": "ext-conn-feishu",
+        "sync_via": "mcp_connector",
         "requires_human_approval": false
       }
     ],
