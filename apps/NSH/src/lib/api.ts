@@ -3,6 +3,11 @@
  * (`/api/v1/kb/folders`, `/api/v1/kb/documents`, `/api/v1/kb/upload`, `/api/v1/tables`,
  * `/api/v1/spaces/{id}/memory`, `/api/v1/conversations`, `/api/v1/approvals`, `/api/v1/search`).
  */
+import {
+  normalizeServerCanvasRecord,
+  normalizeServerResolvedWidget,
+  toServerCanvasLayout,
+} from "./canvasWireAdapter";
 import { nativeBridge } from "./native";
 import { t } from "./i18n";
 import type {
@@ -1525,14 +1530,15 @@ export const apiClient = {
   /* ── Composable Home Canvases & Table Aggregations (ADR-0004) ────── */
   listCanvases: async (spaceId: string, scopeType = "home"): Promise<{ canvases: CanvasRecord[] }> => {
     const qs = new URLSearchParams({ space_id: spaceId, scope_type: scopeType });
-    const raw = await request<CanvasRecord[] | { canvases?: CanvasRecord[] }>(
+    const raw = await request<unknown[] | { canvases?: unknown[] }>(
       "GET",
       `/api/v1/canvases?${qs.toString()}`,
     );
-    return { canvases: Array.isArray(raw) ? raw : raw.canvases ?? [] };
+    const list = Array.isArray(raw) ? raw : raw.canvases ?? [];
+    return { canvases: list.map(normalizeServerCanvasRecord) };
   },
 
-  updateCanvas: (
+  updateCanvas: async (
     canvasId: string,
     body: {
       title?: string;
@@ -1540,13 +1546,27 @@ export const apiClient = {
       expected_revision?: number;
       publish_space_default?: boolean;
     },
-  ) => request<CanvasRecord>("PUT", `/api/v1/canvases/${encodeURIComponent(canvasId)}`, body),
+  ): Promise<CanvasRecord> => {
+    const raw = await request<unknown>("PUT", `/api/v1/canvases/${encodeURIComponent(canvasId)}`, {
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      layout: toServerCanvasLayout(body.layout),
+      ...(body.expected_revision !== undefined ? { expected_revision: body.expected_revision } : {}),
+      ...(body.publish_space_default !== undefined
+        ? { publish_space_default: body.publish_space_default }
+        : {}),
+    });
+    return normalizeServerCanvasRecord(raw);
+  },
 
-  undoCanvas: (canvasId: string) =>
-    request<CanvasRecord>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/undo`),
+  undoCanvas: async (canvasId: string): Promise<CanvasRecord> => {
+    const raw = await request<unknown>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/undo`);
+    return normalizeServerCanvasRecord(raw);
+  },
 
-  resetCanvas: (canvasId: string) =>
-    request<CanvasRecord>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/reset`),
+  resetCanvas: async (canvasId: string): Promise<CanvasRecord> => {
+    const raw = await request<unknown>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/reset`);
+    return normalizeServerCanvasRecord(raw);
+  },
 
   listCanvasSources: async (spaceId: string): Promise<CanvasSourcesResponse> => {
     const raw = await request<Record<string, unknown>>(
@@ -1640,12 +1660,34 @@ export const apiClient = {
     return { builtins, plugins, tables };
   },
 
-  resolveCanvas: (canvasId: string, body?: { layout?: CanvasLayout }) =>
-    request<CanvasResolveResponse>(
-      "POST",
-      `/api/v1/canvases/${encodeURIComponent(canvasId)}/resolve`,
-      body ?? {},
-    ),
+  resolveCanvas: async (
+    canvasId: string,
+    body?: { layout?: CanvasLayout },
+  ): Promise<CanvasResolveResponse> => {
+    const payload = body?.layout ? { layout: toServerCanvasLayout(body.layout) } : {};
+    const raw = await request<{
+      canvas_id?: string;
+      revision?: number;
+      widgets?: unknown[];
+    }>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/resolve`, payload);
+    const configById = new Map<string, Record<string, unknown> | undefined>();
+    for (const w of body?.layout?.widgets ?? []) {
+      configById.set(w.id, w.config);
+    }
+    return {
+      canvas_id: String(raw.canvas_id ?? canvasId),
+      revision: typeof raw.revision === "number" ? raw.revision : Number(raw.revision ?? 1) || 1,
+      widgets: Array.isArray(raw.widgets)
+        ? raw.widgets.map((item) => {
+            const wid =
+              item && typeof item === "object"
+                ? String((item as Record<string, unknown>).widget_id ?? "")
+                : "";
+            return normalizeServerResolvedWidget(item, configById.get(wid));
+          })
+        : [],
+    };
+  },
 
   aggregateTable: (tableId: string, body: TableAggregateRequest) =>
     request<TableAggregateResponse>(

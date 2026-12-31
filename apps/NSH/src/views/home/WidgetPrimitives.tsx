@@ -91,9 +91,15 @@ export function dispatchWidgetAction(
     handlers.onUri(uri);
     return;
   }
-  const clean = uri.replace(/^fdb:\/\/[^/]+\//i, "");
-  const [section, id] = clean.split("/");
+  const clean = uri
+    .replace(/^fdb:\/\/[^/]+\//i, "")
+    .replace(/^\/?spaces\/[^/]+\//i, "")
+    .replace(/^\/+/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const section = parts[0];
+  const id = section === "kb" && parts[1] === "documents" ? parts[2] : parts[1];
   switch (section) {
+    case "kb":
     case "pages":
     case "documents":
     case "workspace":
@@ -108,6 +114,7 @@ export function dispatchWidgetAction(
     case "files":
       navigate("files", id ? { fileId: id } : {});
       break;
+    case "chat":
     case "agent":
     case "conversations":
       navigate("agent", id ? { conversationId: id } : {});
