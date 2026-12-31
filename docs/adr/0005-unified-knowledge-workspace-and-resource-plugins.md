@@ -7,7 +7,7 @@ description: 设计或实现统一知识管理容器插件 core.workspace、知�
 - **状态**：Accepted（演进细化 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) 并与 [ADR-0004](0004-composable-widget-canvas-and-home.md) 形成对称双容器架构）
 - **日期**：2027-01-01
 - **适用范围**：`server/`（`fdbase-core`、`fdbase-ext`、`fdbase-mod-kb`、`fdbase-mod-tables`、`fdbase-mod-meetings`、`fdbase-mod-calendar`、`fdbase-mod-projects`）、`apps/{NSH,web,ios,android}/`、`plugins/`
-- **关联文档**：[DECISIONS.md](../DECISIONS.md)（决策 `#11`、`#16`、`#17`）、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0004](0004-composable-widget-canvas-and-home.md)、[docs/design/visual-language.md](../design/visual-language.md)
+- **关联文档**：[DECISIONS.md](../DECISIONS.md)（决策 `#11`、`#16`、`#17`）、[WORKSPACE_NOTION_POLISH_TASKS.md](../WORKSPACE_NOTION_POLISH_TASKS.md)、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0004](0004-composable-widget-canvas-and-home.md)、[docs/design/visual-language.md](../design/visual-language.md)
 
 ## 1. 核心定位与三层抽象（「借 Notion 组织规范，守 FDBase 开放底座」）
 

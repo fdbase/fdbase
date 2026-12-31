@@ -20,7 +20,7 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 
 ## 当前主线推进焦点（详单见 [ROADMAP.md §7](../ROADMAP.md)）
 
-- **P0（立即收口）**：Bento Home 图表/月历/本地化与持久化打磨；对话基座第二层打磨（文件与图片附件、`@` 工作区资源引用、右侧实时资产/Diff 分屏预览、编辑重发与压缩分割线）；ZeroClaw Phase 2 `Z-01`/`Z-02`/`Z-03`（`SKILL.md` 与 `SopGraph` 注入、本机接通 `MemoryHub`、引擎切换器默认置顶）。
+- **P0（立即收口）**：知识工作区缺陷清零与防复发门禁（[WORKSPACE_NOTION_POLISH_TASKS.md](WORKSPACE_NOTION_POLISH_TASKS.md) `W1`–`W10`：修 `+` Double-Toggle、全界面零 Emoji + 线性 SVG、5 处对齐错位、新建类型与空页起步器）；Bento Home 图表/月历/本地化与持久化打磨；对话基座第二层打磨（文件与图片附件、`@` 工作区资源引用、右侧实时资产/Diff 分屏预览、编辑重发与压缩分割线）；ZeroClaw Phase 2 `Z-01`/`Z-02`/`Z-03`（`SKILL.md` 与 `SopGraph` 注入、本机接通 `MemoryHub`、引擎切换器默认置顶）。
 - **P1（核心护城河）**：云端 Bot → 本机算力受控委托（`Z-04` `node_run_task` + HITL）；NSH Meetings 离线录音纪要闭环与全局 Approvals / UI 槽位；外部认证浏览器按 MCP/插件解耦接入；1–2 个高频 IM 审批通道与 iOS `FeatureBots` 补齐（Android 战略暂缓）。
 - **P2（对外开放准备）**：60 秒开箱引导与本机常见 AI 工具模型配置一键导入；macOS 签名公证 + `fdbase-updater` 应用内自动更新；便携 PG17 加密备份与恢复；`ChatCanvas.tsx` 薄视图瘦身及 `Z-05`/`Z-06`。
 
