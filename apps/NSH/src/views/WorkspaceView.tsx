@@ -308,16 +308,9 @@ export function WorkspaceView(): JSX.Element {
 
   // React to route param changes (e.g., deep links or legacy `pages`/`tables`/`files` navigation)
   effect(() => {
-    const params = activeRouteParams();
+    const _params = activeRouteParams();
     const list = nodes();
     void Promise.resolve().then(() => {
-      if (params.workspaceKind && params.workspaceKind !== "all") {
-        if (params.workspaceKind === "table" && !tablesEnabled()) {
-          kindFilter.set("all");
-        } else {
-          kindFilter.set(params.workspaceKind);
-        }
-      }
       if (list.length > 0) {
         pickInitialSelection(list);
       }
@@ -663,6 +656,7 @@ export function WorkspaceView(): JSX.Element {
                 if (!next) {
                   searchRaw.set("");
                   searchCommitted.set("");
+                  kindFilter.set("all");
                 }
               }}
             >
@@ -685,11 +679,10 @@ export function WorkspaceView(): JSX.Element {
                   accessibilityLabel={t("workspace.newMenu")}
                   tooltip={<ToneTooltip label={t("workspace.newMenu")} shortcut="⌘N" />}
                   style={MOTION.press}
-                  class="h-7 px-2 flex-row items-center gap-1 rounded-full border border-border hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+                  class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => createMenuOpen.update((v) => !v)}
                 >
-                  <ToneIcon name="plus" size={13} class="tint-foreground" />
-                  <Text class="text-xs font-medium text-foreground">{t("workspace.newMenu")}</Text>
+                  <ToneIcon name="plus" size={15} class="tint-foreground" />
                 </Button>
               }
             >
@@ -750,44 +743,9 @@ export function WorkspaceView(): JSX.Element {
           </View>
         </View>
 
-        {/* Lightweight Kind Filter Capsules */}
-        <View
-          class="px-3 pb-2 flex-row items-center gap-1"
-          accessibilityLabel={t("workspace.filterA11y")}
-          testID="workspace-filter-bar"
-        >
-          <Each of={filterCapsules()} key={(c) => c.key}>
-            {(capsule) => {
-              const active = () => kindFilter() === capsule().key;
-              return (
-                <Button
-                  testID={capsule().testID}
-                  selected={active()}
-                  style={MOTION.press}
-                  class={`px-2.5 py-1 rounded-full active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
-                    active() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                  }`}
-                  onPress={() => {
-                    animateLayout(140);
-                    kindFilter.set(capsule().key);
-                  }}
-                >
-                  <Text
-                    class={`text-xs ${
-                      active() ? "font-medium text-foreground" : "text-ink-secondary"
-                    }`}
-                  >
-                    {capsule().label}
-                  </Text>
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-
-        {/* On-demand Search Input */}
+        {/* On-demand Search & Kind Filter (progressive disclosure: clean Notion/Feishu tree by default) */}
         <If when={searchOpen()}>
-          <View class="px-3 pb-2">
+          <View class="px-3 pb-2 gap-1.5">
             <ToneInput
               value={searchRaw()}
               placeholder={t("workspace.searchPlaceholder")}
@@ -796,6 +754,39 @@ export function WorkspaceView(): JSX.Element {
               onChange={(v) => searchRaw.set(v)}
               onCommittedChange={(v) => searchCommitted.set(v)}
             />
+            <View
+              class="flex-row items-center gap-1"
+              accessibilityLabel={t("workspace.filterA11y")}
+              testID="workspace-filter-bar"
+            >
+              <Each of={filterCapsules()} key={(c) => c.key}>
+                {(capsule) => {
+                  const active = () => kindFilter() === capsule().key;
+                  return (
+                    <Button
+                      testID={capsule().testID}
+                      selected={active()}
+                      style={MOTION.press}
+                      class={`px-2 py-0.5 rounded-full active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+                        active() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+                      }`}
+                      onPress={() => {
+                        animateLayout(140);
+                        kindFilter.set(capsule().key);
+                      }}
+                    >
+                      <Text
+                        class={`text-xs ${
+                          active() ? "font-medium text-foreground" : "text-ink-secondary"
+                        }`}
+                      >
+                        {capsule().label}
+                      </Text>
+                    </Button>
+                  );
+                }}
+              </Each>
+            </View>
           </View>
         </If>
 

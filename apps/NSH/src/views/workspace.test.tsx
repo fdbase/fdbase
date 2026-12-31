@@ -668,7 +668,10 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     expect(app.texts()).toContain("桌面端设计");
     expect(app.texts()).toContain("任务表");
 
-    // Filter to tables only & select table node -> renders TableCanvas without duplicate sidebar
+    // Clean default tree: filter pills are hidden until search is toggled open
+    expect(app.accessibility("id:workspace-filter-bar")).toBeNull();
+    await app.press("id:workspace-search-toggle");
+    await app.waitFor("id:workspace-filter-table");
     await app.press("id:workspace-filter-table");
     await app.waitFor("id:workspace-node-tbl:tbl-1");
     await app.press("id:workspace-node-tbl:tbl-1");
@@ -722,10 +725,11 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("id:harness-nav-workspace");
     await app.waitFor("id:workspace-view");
     await app.waitFor("id:workspace-node-wn-1");
+    expect(app.texts()).not.toContain("任务表");
+    // Open search to verify filter pills omit Tables when core.tables is disabled
+    await app.press("id:workspace-search-toggle");
     await app.waitFor("id:workspace-filter-all");
     await app.waitFor("id:workspace-filter-page");
-    expect(app.texts()).not.toContain("任务表");
-    // Workspace filter bar renders only All / Pages / Files (Tables pill is hidden)
     expect(app.accessibility("id:workspace-filter-table")).toBeNull();
 
     await app.press("id:workspace-create-menu-btn");
