@@ -7,7 +7,7 @@ description: 设计或实现可编排小组件画布协议、标准积木原语�
 - **状态**：Accepted（演进补充 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) 前端 UI 槽位与 [ADR-0003](0003-nsh-native-desktop-architecture.md) 原生桌面工作台）
 - **日期**：2027-01-01
 - **适用范围**：`server/`（`fdbase-ext`、`fdbase-mod-tables`、`fdbase-mod-home` / Agent Tools）、`apps/NSH/`、`apps/web/`、`apps/ios/`、`apps/android/`、`plugins/`
-- **关联文档**：[docs/DECISIONS.md](../DECISIONS.md)（决策 `#16`）、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)（统一工作区与插件宪法）、[ADR-0003](0003-nsh-native-desktop-architecture.md)（Longbridge NSH 原生桌面架构）、[docs/design/visual-language.md](../design/visual-language.md)
+- **关联文档**：[docs/DECISIONS.md](../DECISIONS.md)（决策 `#16`）、[主页打磨任务与验收清单](../HOME_CANVAS_POLISH_TASKS.md)（`T1–T10`）、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)（统一工作区与插件宪法）、[ADR-0003](0003-nsh-native-desktop-architecture.md)（Longbridge NSH 原生桌面架构）、[docs/design/visual-language.md](../design/visual-language.md)
 
 ---
 

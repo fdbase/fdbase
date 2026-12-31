@@ -132,7 +132,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 ### P0 · 立刻闭环：把已建好的大件打磨到“每天爱用”
 
-- [ ] **P0-1 · 首屏 Bento Home 商业级视觉与交互收口（关联 [ADR-0004](docs/adr/0004-composable-widget-canvas-and-home.md)）**
+- [ ] **P0-1 · 首屏 Bento Home 商业级视觉与交互收口（关联 [ADR-0004](docs/adr/0004-composable-widget-canvas-and-home.md) & [HOME_CANVAS_POLISH_TASKS.md](docs/HOME_CANVAS_POLISH_TASKS.md) T1–T10）**
   - 图表真实渲染：`bar` / `line` / `area` / `donut` 四类图表在浅/暗双模式下清晰出图，零空白占位；
   - 排版与本地化彻底打磨：月历 7 列像素级对齐与日期联动、小卡中文 Tab 严禁折行、全页清零裸露英文状态枚举与未翻译 `cron:`/`event:` 前缀；
   - 零死按钮与真实持久化：全量首页卡片列表项与操作按钮均有明确导航或反馈；编辑态拖拽换位、改尺寸重启 100% 持久保留；多维表数据变更后切回主页自动无闪烁刷新。
