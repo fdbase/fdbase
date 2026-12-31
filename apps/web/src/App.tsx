@@ -159,6 +159,8 @@ function WorkspaceApp() {
     toggleTheme,
     refreshConversations,
     refreshUpdates,
+    retryLocalWorkspace,
+    openTeamServerLauncher,
     completeSetup,
     completeLogin,
     signOut,
@@ -333,13 +335,49 @@ function WorkspaceApp() {
     [fallbackSection, isSectionEnabled],
   );
 
-  if (bootState === 'loading') {
+  if (bootState === 'loading' || bootState === 'local_starting') {
     return (
       <div className="app-boot-loading" role="status" aria-live="polite">
         <span className="app-boot-mark" aria-hidden="true">
           F
         </span>
-        <p className="app-boot-text">正在连接 FDBase…</p>
+        <p className="app-boot-text">
+          {bootState === 'local_starting'
+            ? '正在准备本机工作区…'
+            : '正在连接 FDBase…'}
+        </p>
+      </div>
+    );
+  }
+
+  if (bootState === 'local_failed') {
+    return (
+      <div className="app-boot-loading" role="alert" aria-live="assertive">
+        <div className="app-boot-retry-card">
+          <span className="app-boot-mark" aria-hidden="true">
+            F
+          </span>
+          <h1 className="app-boot-retry-title">无法启动本机工作区</h1>
+          <p className="app-boot-retry-desc">
+            请稍后重试，或直接连接团队服务器继续工作。
+          </p>
+          <div className="app-boot-retry-actions">
+            <button
+              type="button"
+              className="app-boot-retry-btn is-primary"
+              onClick={() => void retryLocalWorkspace()}
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              className="app-boot-retry-btn"
+              onClick={() => void openTeamServerLauncher()}
+            >
+              连接团队服务器
+            </button>
+          </div>
+        </div>
       </div>
     );
   }

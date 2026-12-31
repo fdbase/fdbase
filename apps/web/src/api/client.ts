@@ -49,18 +49,20 @@ import type {
   UpdateSkillRequest,
   WirePluginInfo,
 } from './types';
-import { getWorkbenchContext } from './desktopBridge';
+import {
+  getLocalInstanceStatus,
+  getWorkbenchContext,
+  isEmbeddedDesktopMode,
+} from './desktopBridge';
 
 const TOKEN_STORAGE_KEY = 'fdbase_token';
 const DEFAULT_DESKTOP_API_BASE_URL = 'http://127.0.0.1:8080';
 
 let desktopApiBaseUrl = DEFAULT_DESKTOP_API_BASE_URL;
+let desktopApiReadyPromise: Promise<void> | null = null;
 
 function isEmbeddedWorkbenchOrigin(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    window.location?.protocol === 'fdb-app:'
-  );
+  return isEmbeddedDesktopMode();
 }
 
 function normalizeApiBaseUrl(raw: string): string {
@@ -81,23 +83,47 @@ export function resolveApiUrl(path: string): string {
   return path;
 }
 
-export async function initDesktopApiBaseUrl(): Promise<void> {
+export async function refreshDesktopApiBaseUrl(): Promise<string> {
   if (!isEmbeddedWorkbenchOrigin()) {
-    return;
+    return '';
   }
   try {
     const ctx = await getWorkbenchContext();
-    const candidate = ctx?.apiBaseUrl ? normalizeApiBaseUrl(ctx.apiBaseUrl) : '';
+    let candidate = ctx?.apiBaseUrl ? normalizeApiBaseUrl(ctx.apiBaseUrl) : '';
+    if (!candidate) {
+      const localStatus = await getLocalInstanceStatus();
+      if (localStatus?.apiBaseUrl) {
+        candidate = normalizeApiBaseUrl(localStatus.apiBaseUrl);
+      } else if (localStatus?.port) {
+        candidate = `http://127.0.0.1:${localStatus.port}`;
+      }
+    }
     if (candidate) {
       desktopApiBaseUrl = candidate;
     }
   } catch {
     // Keep fallback localhost desktop API base URL when bridge query fails.
   }
+  desktopApiReadyPromise = Promise.resolve();
+  return desktopApiBaseUrl;
+}
+
+export function ensureDesktopApiReady(): Promise<void> {
+  if (!isEmbeddedWorkbenchOrigin()) {
+    return Promise.resolve();
+  }
+  if (!desktopApiReadyPromise) {
+    desktopApiReadyPromise = refreshDesktopApiBaseUrl().then(() => undefined);
+  }
+  return desktopApiReadyPromise;
+}
+
+export async function initDesktopApiBaseUrl(): Promise<void> {
+  await ensureDesktopApiReady();
 }
 
 if (isEmbeddedWorkbenchOrigin()) {
-  void initDesktopApiBaseUrl();
+  void ensureDesktopApiReady();
 }
 
 type UnauthorizedListener = () => void;
@@ -293,6 +319,7 @@ export async function apiFetchRaw(
   path: string,
   init?: ApiFetchOptions,
 ): Promise<Response> {
+  await ensureDesktopApiReady();
   const { skipAuth, skipUnauthorizedHandler, headers: rawHeaders, ...rest } =
     init ?? {};
   const headers = new Headers(rawHeaders);
@@ -403,6 +430,7 @@ export async function streamChatMessage(
   onEvent: (ev: ChatStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  await ensureDesktopApiReady();
   const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`;
   const headers = new Headers({
     'Content-Type': 'application/json',
@@ -656,6 +684,10 @@ export function subscribeSystemEvents(
 
     void (async () => {
       try {
+        await ensureDesktopApiReady();
+        if (currentController !== controller || disposed) {
+          return;
+        }
         const res = await fetch(resolveApiUrl(buildUrl()), {
           method: 'GET',
           headers,

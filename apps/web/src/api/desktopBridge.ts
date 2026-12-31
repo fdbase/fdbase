@@ -1,3 +1,5 @@
+import type { OrgSummary, UserSummary } from './types';
+
 /**
  * Typed Desktop Bridge Client for ADR-0001 Phase 1, Phase 2 & Wave 5 IPC methods.
  * Detects `window.fdbaseRemote`, `window.fdbaseDesktop`, or `window.fdbaseShell`
@@ -9,6 +11,43 @@ export interface WorkbenchContext {
   readonly activeServerId: string | null;
   readonly apiBaseUrl: string;
   readonly mode?: string;
+}
+
+export type LocalInstanceState =
+  | 'idle'
+  | 'starting'
+  | 'ready'
+  | 'running'
+  | 'error'
+  | 'failed'
+  | 'stopped'
+  | string;
+
+export interface LocalInstanceStatus {
+  readonly state: LocalInstanceState;
+  readonly apiBaseUrl?: string;
+  readonly port?: number;
+  readonly error?: string | null;
+  readonly message?: string | null;
+}
+
+export interface LocalBootstrapSessionResult {
+  readonly token: string;
+  readonly user?: UserSummary;
+  readonly org?: OrgSummary;
+}
+
+export interface WorkspaceServerEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly kind?: 'local' | 'remote' | string;
+  readonly isLocal?: boolean;
+  readonly status?: string;
+}
+
+export interface WorkspaceListResult {
+  readonly activeServerId: string | null;
+  readonly servers: readonly WorkspaceServerEntry[];
 }
 
 export type FolderTrustLevel = 'read_only' | 'standard' | 'full_agent';
@@ -187,7 +226,20 @@ export interface VoiceDictationStatus {
 }
 
 interface RawDesktopBridge {
+  readonly invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
   readonly getWorkbenchContext?: () => Promise<WorkbenchContext | null>;
+  readonly getLocalInstanceStatus?: () => Promise<unknown>;
+  readonly startLocalInstance?: () => Promise<unknown>;
+  readonly exchangeLocalSession?: () => Promise<unknown>;
+  readonly bootstrapLocalSession?: () => Promise<unknown>;
+  readonly listWorkspaces?: () => Promise<unknown>;
+  readonly listWorkbenchServers?: () => Promise<unknown>;
+  readonly switchWorkspace?: (serverId: string) => Promise<unknown>;
+  readonly switchWorkbenchServer?: (serverId: string) => Promise<unknown>;
+  readonly openEmbeddedWorkbench?: (serverId?: string) => Promise<unknown>;
+  readonly openWorkspaceLauncher?: () => Promise<boolean>;
+  readonly openServerLauncher?: () => Promise<boolean>;
+  readonly showServerSwitcher?: () => Promise<boolean>;
   readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshot>;
   readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntry[]>;
   readonly grantFolderTrust?: (
@@ -258,11 +310,57 @@ export function isDesktopRuntime(): boolean {
   return resolveBridge() !== null;
 }
 
+export function isEmbeddedDesktopMode(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'fdb-app:'
+  );
+}
+
+async function invokeChannel(
+  channel: string,
+  ...args: unknown[]
+): Promise<unknown> {
+  const inv = resolveBridgeMethod('invoke');
+  if (!inv) return null;
+  return inv(channel, ...args);
+}
+
+function normalizeLocalInstanceStatus(raw: unknown): LocalInstanceStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const state =
+    typeof rec.state === 'string'
+      ? rec.state
+      : typeof rec.status === 'string'
+        ? rec.status
+        : '';
+  if (!state) return null;
+  const port =
+    typeof rec.port === 'number' && Number.isFinite(rec.port)
+      ? rec.port
+      : undefined;
+  const apiBaseUrl =
+    typeof rec.apiBaseUrl === 'string' && rec.apiBaseUrl.trim().length > 0
+      ? rec.apiBaseUrl.trim()
+      : port
+        ? `http://127.0.0.1:${port}`
+        : undefined;
+  return {
+    state,
+    apiBaseUrl,
+    port,
+    error: typeof rec.error === 'string' ? rec.error : null,
+    message: typeof rec.message === 'string' ? rec.message : null,
+  };
+}
+
 export async function getWorkbenchContext(): Promise<WorkbenchContext | null> {
   const fn = resolveBridgeMethod('getWorkbenchContext');
-  if (!fn) return null;
   try {
-    const ctx = await fn();
+    const ctx = fn
+      ? await fn()
+      : ((await invokeChannel('fdb:workbench:context')) as WorkbenchContext | null);
     if (!ctx || typeof ctx !== 'object') return null;
     return {
       embeddedWebAvailable: Boolean(ctx.embeddedWebAvailable),
@@ -273,6 +371,128 @@ export async function getWorkbenchContext(): Promise<WorkbenchContext | null> {
     };
   } catch {
     return null;
+  }
+}
+
+export async function getLocalInstanceStatus(): Promise<LocalInstanceStatus | null> {
+  const fn = resolveBridgeMethod('getLocalInstanceStatus');
+  try {
+    const raw = fn ? await fn() : await invokeChannel('fdb:local:status');
+    return normalizeLocalInstanceStatus(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function startLocalInstance(): Promise<LocalInstanceStatus | null> {
+  const fn = resolveBridgeMethod('startLocalInstance');
+  try {
+    const raw = fn ? await fn() : await invokeChannel('fdb:local:start');
+    if (typeof raw === 'boolean') {
+      return raw ? { state: 'starting' } : null;
+    }
+    return normalizeLocalInstanceStatus(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function exchangeLocalSession(): Promise<LocalBootstrapSessionResult | null> {
+  const fn =
+    resolveBridgeMethod('exchangeLocalSession') ??
+    resolveBridgeMethod('bootstrapLocalSession');
+  try {
+    const raw = fn
+      ? await fn()
+      : await invokeChannel('fdb:local:bootstrap-session');
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    const token = typeof rec.token === 'string' ? rec.token.trim() : '';
+    if (!token) return null;
+    return {
+      token,
+      user:
+        rec.user && typeof rec.user === 'object'
+          ? (rec.user as UserSummary)
+          : undefined,
+      org:
+        rec.org && typeof rec.org === 'object'
+          ? (rec.org as OrgSummary)
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function listWorkspaces(): Promise<WorkspaceListResult | null> {
+  const fn =
+    resolveBridgeMethod('listWorkspaces') ??
+    resolveBridgeMethod('listWorkbenchServers');
+  try {
+    const raw = fn ? await fn() : await invokeChannel('fdb:workbench:servers');
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    const activeServerId =
+      typeof rec.activeServerId === 'string' ? rec.activeServerId : null;
+    const rawServers = Array.isArray(rec.servers) ? rec.servers : [];
+    const servers: WorkspaceServerEntry[] = [];
+    for (const item of rawServers) {
+      if (!item || typeof item !== 'object') continue;
+      const s = item as Record<string, unknown>;
+      const id = typeof s.id === 'string' ? s.id.trim() : '';
+      if (!id) continue;
+      const rawName =
+        typeof s.name === 'string' && s.name.trim().length > 0
+          ? s.name.trim()
+          : typeof s.label === 'string' && s.label.trim().length > 0
+            ? s.label.trim()
+            : id === 'local'
+              ? '我的本机'
+              : '团队空间';
+      servers.push({
+        id,
+        name: rawName,
+        kind: typeof s.kind === 'string' ? s.kind : undefined,
+        isLocal: Boolean(s.isLocal) || s.kind === 'local' || id === 'local',
+        status: typeof s.status === 'string' ? s.status : undefined,
+      });
+    }
+    return { activeServerId, servers };
+  } catch {
+    return null;
+  }
+}
+
+export async function switchWorkspace(serverId: string): Promise<boolean> {
+  const trimmed = serverId.trim();
+  if (!trimmed) return false;
+  const fn =
+    resolveBridgeMethod('switchWorkspace') ??
+    resolveBridgeMethod('switchWorkbenchServer') ??
+    resolveBridgeMethod('openEmbeddedWorkbench');
+  try {
+    const raw = fn
+      ? await fn(trimmed)
+      : await invokeChannel('fdb:workbench:switch-server', trimmed);
+    if (typeof raw === 'boolean') return raw;
+    return raw !== null && raw !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export async function openWorkspaceLauncher(): Promise<boolean> {
+  const fn =
+    resolveBridgeMethod('openWorkspaceLauncher') ??
+    resolveBridgeMethod('openServerLauncher') ??
+    resolveBridgeMethod('showServerSwitcher');
+  try {
+    const raw = fn ? await fn() : await invokeChannel('fdb:shell:open-launcher');
+    if (typeof raw === 'boolean') return raw;
+    return raw !== null && raw !== undefined;
+  } catch {
+    return false;
   }
 }
 
@@ -510,7 +730,14 @@ export async function getVoiceDictationStatus(): Promise<VoiceDictationStatus | 
 
 export const desktopBridge = {
   isDesktopRuntime,
+  isEmbeddedDesktopMode,
   getWorkbenchContext,
+  getLocalInstanceStatus,
+  startLocalInstance,
+  exchangeLocalSession,
+  listWorkspaces,
+  switchWorkspace,
+  openWorkspaceLauncher,
   getHarnessRegistry,
   listTrustedFolders,
   grantFolderTrust,
@@ -529,3 +756,5 @@ export const desktopBridge = {
   listSshNodes,
   getVoiceDictationStatus,
 };
+
+export type DesktopBridge = typeof desktopBridge;

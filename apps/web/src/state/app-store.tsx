@@ -13,12 +13,19 @@ import {
   ApiRequestError,
   clearStoredToken,
   closeAllActiveEventStreams,
+  ensureDesktopApiReady,
   getStoredToken,
   humanizeApiError,
   onUnauthorized,
+  refreshDesktopApiBaseUrl,
   setStoredToken,
   subscribeSystemEvents,
 } from '../api/client';
+import {
+  desktopBridge,
+  isEmbeddedDesktopMode,
+  type WorkspaceServerEntry,
+} from '../api/desktopBridge';
 import {
   checkUpdates,
   fetchMe,
@@ -49,9 +56,41 @@ import type {
   VersionInfo,
 } from '../api/types';
 
-export type BootState = 'loading' | 'setup' | 'unauthenticated' | 'ready';
+export type BootState =
+  | 'loading'
+  | 'local_starting'
+  | 'local_failed'
+  | 'setup'
+  | 'unauthenticated'
+  | 'ready';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type PluginScope = 'org' | 'space';
+
+const LOCAL_POLL_INTERVAL_MS = 600;
+const LOCAL_POLL_MAX_ATTEMPTS = 60;
+
+function isLocalReadyState(state: string): boolean {
+  return state === 'ready' || state === 'running';
+}
+
+function isLocalFailedState(state: string): boolean {
+  return state === 'error' || state === 'failed';
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const THEME_STORAGE_KEY = 'fdbase_theme';
 const DEFAULT_ENABLED_CORE_PLUGINS = new Set<string>([
@@ -120,6 +159,9 @@ export interface AppStateContextValue {
   bootState: BootState;
   bootError: string | null;
   sessionExpired: boolean;
+  isEmbeddedDesktop: boolean;
+  activeWorkspaceId: string | null;
+  workspaces: readonly WorkspaceServerEntry[];
   setupStatus: SetupStatusResponse | null;
   versionInfo: VersionInfo | null;
   user: UserSummary | null;
@@ -156,6 +198,10 @@ export interface AppStateContextValue {
   refreshConversations: (spaceId?: SpaceId, q?: string) => Promise<void>;
   refreshApprovals: () => Promise<void>;
   refreshUpdates: () => Promise<void>;
+  refreshWorkspaces: () => Promise<void>;
+  retryLocalWorkspace: () => Promise<void>;
+  switchToWorkspace: (serverId: string) => Promise<boolean>;
+  openTeamServerLauncher: () => Promise<boolean>;
   completeSetup: (res: SetupInitResponse) => void;
   completeLogin: (res: AuthResponse) => void;
   signOut: () => Promise<void>;
@@ -164,9 +210,17 @@ export interface AppStateContextValue {
 const AppStateContext = createContext<AppStateContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const isEmbeddedDesktop = isEmbeddedDesktopMode();
   const [bootState, setBootState] = useState<BootState>('loading');
   const [bootError, setBootError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [bootEpoch, setBootEpoch] = useState<number>(0);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(
+    isEmbeddedDesktop ? 'local' : null,
+  );
+  const [workspaces, setWorkspaces] = useState<readonly WorkspaceServerEntry[]>(
+    [],
+  );
 
   const [setupStatus, setSetupStatus] = useState<SetupStatusResponse | null>(
     null,
@@ -195,6 +249,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const lastEventRevRef = useRef<number>(0);
   const activeSpaceIdRef = useRef<SpaceId | null>(null);
+  const isLocalWorkspaceRef = useRef<boolean>(isEmbeddedDesktop);
 
   const [theme, setThemeState] = useState<ThemePreference>(readStoredTheme);
   const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
@@ -389,38 +444,218 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [activeSpaceId, bootState, token]);
 
+  const refreshWorkspaces = useCallback(async () => {
+    if (!isEmbeddedDesktop) return;
+    const listed = await desktopBridge.listWorkspaces();
+    if (listed) {
+      setWorkspaces(listed.servers);
+      setActiveWorkspaceId(listed.activeServerId ?? 'local');
+      isLocalWorkspaceRef.current =
+        !listed.activeServerId || listed.activeServerId === 'local';
+    }
+  }, [isEmbeddedDesktop]);
+
+  const resetSessionData = useCallback(() => {
+    lastEventRevRef.current = 0;
+    closeAllActiveEventStreams();
+    setToken(null);
+    setUser(null);
+    setOrg(null);
+    setSpaces([]);
+    setSelectedSpaceId(null);
+    setPlugins([]);
+    setTools([]);
+    setConversations([]);
+    setApprovals([]);
+    setAttentionDots({});
+    setCollabEventSeq(0);
+    setLastCollabEvent(null);
+    setResyncEpoch(0);
+    setUpdateCheck(null);
+  }, []);
+
+  const retryLocalWorkspace = useCallback(async () => {
+    setBootError(null);
+    setBootState('local_starting');
+    await desktopBridge.startLocalInstance();
+    setBootEpoch((prev) => prev + 1);
+  }, []);
+
+  const switchToWorkspace = useCallback(
+    async (serverId: string): Promise<boolean> => {
+      const trimmed = serverId.trim();
+      if (!trimmed) return false;
+      const switched = await desktopBridge.switchWorkspace(trimmed);
+      if (!switched) return false;
+      clearStoredToken();
+      resetSessionData();
+      setSessionExpired(false);
+      setBootError(null);
+      setActiveWorkspaceId(trimmed);
+      isLocalWorkspaceRef.current = trimmed === 'local';
+      await refreshDesktopApiBaseUrl();
+      await refreshWorkspaces();
+      setBootState(trimmed === 'local' ? 'local_starting' : 'loading');
+      setBootEpoch((prev) => prev + 1);
+      return true;
+    },
+    [refreshWorkspaces, resetSessionData],
+  );
+
+  const openTeamServerLauncher = useCallback(async (): Promise<boolean> => {
+    return desktopBridge.openWorkspaceLauncher();
+  }, []);
+
   // Listen to global 401 unauthorized events from apiFetch / streamChatMessage.
   useEffect(() => {
     return onUnauthorized(() => {
-      lastEventRevRef.current = 0;
-      closeAllActiveEventStreams();
       clearStoredToken();
-      setToken(null);
-      setUser(null);
-      setOrg(null);
-      setSpaces([]);
-      setSelectedSpaceId(null);
-      setPlugins([]);
-      setTools([]);
-      setConversations([]);
-      setApprovals([]);
-      setAttentionDots({});
-      setCollabEventSeq(0);
-      setLastCollabEvent(null);
-      setResyncEpoch(0);
-      setUpdateCheck(null);
+      resetSessionData();
+      if (isEmbeddedDesktop && isLocalWorkspaceRef.current) {
+        setSessionExpired(false);
+        setBootState('local_starting');
+        setBootEpoch((prev) => prev + 1);
+        return;
+      }
       setSessionExpired(true);
       setBootState((prev) => (prev === 'setup' ? 'setup' : 'unauthenticated'));
     });
-  }, []);
+  }, [isEmbeddedDesktop, resetSessionData]);
 
-  // Initial boot sequence: setup status -> version -> session hydration.
+  // Initial boot sequence: desktop ready -> local zero-login OR standard setup/auth hydration.
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
 
     const bootstrap = async () => {
       setBootError(null);
+      await ensureDesktopApiReady();
+      if (cancelled) return;
+
+      if (isEmbeddedDesktop) {
+        const [wbCtx, listed] = await Promise.all([
+          desktopBridge.getWorkbenchContext(),
+          desktopBridge.listWorkspaces(),
+        ]);
+        if (cancelled) return;
+
+        const resolvedActiveId =
+          wbCtx?.activeServerId ?? listed?.activeServerId ?? 'local';
+        setActiveWorkspaceId(resolvedActiveId);
+        if (listed) {
+          setWorkspaces(listed.servers);
+        }
+        const isLocalInstance =
+          !resolvedActiveId || resolvedActiveId === 'local';
+        isLocalWorkspaceRef.current = isLocalInstance;
+
+        if (isLocalInstance) {
+          let localStatus = await desktopBridge.getLocalInstanceStatus();
+          if (cancelled) return;
+
+          if (
+            localStatus &&
+            (localStatus.state === 'idle' || localStatus.state === 'stopped')
+          ) {
+            setBootState('local_starting');
+            localStatus = (await desktopBridge.startLocalInstance()) ?? localStatus;
+            if (cancelled) return;
+          }
+
+          if (localStatus && isLocalFailedState(localStatus.state)) {
+            setBootState('local_failed');
+            return;
+          }
+
+          if (localStatus && !isLocalReadyState(localStatus.state)) {
+            setBootState('local_starting');
+            let ready = false;
+            for (let attempt = 0; attempt < LOCAL_POLL_MAX_ATTEMPTS; attempt += 1) {
+              await sleepWithSignal(LOCAL_POLL_INTERVAL_MS, controller.signal);
+              if (cancelled) return;
+              const polled = await desktopBridge.getLocalInstanceStatus();
+              if (cancelled) return;
+              if (!polled) {
+                ready = true;
+                break;
+              }
+              if (isLocalReadyState(polled.state)) {
+                ready = true;
+                break;
+              }
+              if (isLocalFailedState(polled.state)) {
+                setBootState('local_failed');
+                return;
+              }
+            }
+            if (!ready) {
+              setBootState('local_failed');
+              return;
+            }
+          }
+
+          await refreshDesktopApiBaseUrl();
+          if (cancelled) return;
+
+          void fetchVersion(controller.signal)
+            .then((v) => {
+              if (!cancelled && v) setVersionInfo(v);
+            })
+            .catch(() => {});
+
+          const hydrateLocalWithExchange = async (): Promise<boolean> => {
+            const session = await desktopBridge.exchangeLocalSession();
+            if (cancelled || !session?.token) return false;
+            setStoredToken(session.token);
+            const me = await fetchMe(controller.signal);
+            if (cancelled) return false;
+            setToken(session.token);
+            setUser(me.user);
+            setOrg(me.org);
+            setSetupStatus({ initialized: true, site_name: me.org.name });
+            setSessionExpired(false);
+            setBootState('ready');
+            void refreshAll();
+            return true;
+          };
+
+          try {
+            const stored = getStoredToken();
+            if (stored) {
+              try {
+                const me = await fetchMe(controller.signal);
+                if (cancelled) return;
+                setToken(stored);
+                setUser(me.user);
+                setOrg(me.org);
+                setSetupStatus({ initialized: true, site_name: me.org.name });
+                setSessionExpired(false);
+                setBootState('ready');
+                void refreshAll();
+                return;
+              } catch (meErr) {
+                if (cancelled) return;
+                if (meErr instanceof ApiRequestError && meErr.status === 401) {
+                  clearStoredToken();
+                } else {
+                  throw meErr;
+                }
+              }
+            }
+
+            const ok = await hydrateLocalWithExchange();
+            if (!cancelled && !ok) {
+              setBootState('local_failed');
+            }
+          } catch {
+            if (!cancelled) {
+              setBootState('local_failed');
+            }
+          }
+          return;
+        }
+      }
+
       try {
         const [statusRes, versionRes] = await Promise.all([
           fetchSetupStatus(controller.signal),
@@ -479,7 +714,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       controller.abort();
     };
-  }, [refreshAll]);
+  }, [bootEpoch, isEmbeddedDesktop, refreshAll]);
 
   // Subscribe to realtime SSE system events while authenticated.
   useEffect(() => {
@@ -690,6 +925,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       bootState,
       bootError,
       sessionExpired,
+      isEmbeddedDesktop,
+      activeWorkspaceId,
+      workspaces,
       setupStatus,
       versionInfo,
       user,
@@ -721,12 +959,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshConversations,
       refreshApprovals,
       refreshUpdates,
+      refreshWorkspaces,
+      retryLocalWorkspace,
+      switchToWorkspace,
+      openTeamServerLauncher,
       completeSetup,
       completeLogin,
       signOut,
     }),
     [
       activeSpaceId,
+      activeWorkspaceId,
       approvals,
       attentionDots,
       bootError,
@@ -736,8 +979,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       completeSetup,
       conversations,
       enabledPlugins,
+      isEmbeddedDesktop,
       isPluginEnabled,
       lastCollabEvent,
+      openTeamServerLauncher,
       org,
       pendingApprovalCount,
       plugins,
@@ -747,8 +992,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshPlugins,
       refreshSpaces,
       refreshUpdates,
+      refreshWorkspaces,
       resolvedTheme,
       resyncEpoch,
+      retryLocalWorkspace,
       sessionExpired,
       setActiveSpaceId,
       setPluginEnabled,
@@ -756,6 +1003,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setupStatus,
       signOut,
       spaces,
+      switchToWorkspace,
       theme,
       toggleTheme,
       token,
@@ -763,6 +1011,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateCheck,
       user,
       versionInfo,
+      workspaces,
     ],
   );
 

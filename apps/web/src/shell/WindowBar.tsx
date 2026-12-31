@@ -1,5 +1,19 @@
-import { Brain, LayoutPanelLeft, Moon, PanelLeft, Search, Sun } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Brain,
+  Check,
+  ChevronDown,
+  Laptop,
+  LayoutPanelLeft,
+  Moon,
+  PanelLeft,
+  Plus,
+  Search,
+  Sun,
+  Users,
+} from 'lucide-react';
 import { ActionTooltip } from '../primitives/BasePrimitives';
+import { useAppState } from '../state/app-store';
 import './window-bar.css';
 
 export interface WindowBarProps {
@@ -37,6 +51,81 @@ export function WindowBar({
   rosterCollapsed = false,
   onToggleRoster,
 }: WindowBarProps) {
+  const {
+    isEmbeddedDesktop,
+    activeWorkspaceId,
+    workspaces,
+    org,
+    refreshWorkspaces,
+    switchToWorkspace,
+    openTeamServerLauncher,
+  } = useAppState();
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  const isLocalActive = !activeWorkspaceId || activeWorkspaceId === 'local';
+
+  const remoteWorkspaces = useMemo(
+    () =>
+      workspaces.filter(
+        (ws) => ws.id !== 'local' && ws.kind !== 'local' && !ws.isLocal,
+      ),
+    [workspaces],
+  );
+
+  const activeWorkspaceLabel = useMemo(() => {
+    if (isLocalActive) return '我的本机';
+    const matched = remoteWorkspaces.find((ws) => ws.id === activeWorkspaceId);
+    return matched?.name || org?.name || siteName || '团队空间';
+  }, [activeWorkspaceId, isLocalActive, org?.name, remoteWorkspaces, siteName]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    void refreshWorkspaces();
+
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        switcherRef.current &&
+        target &&
+        !switcherRef.current.contains(target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen, refreshWorkspaces]);
+
+  const handleSelectWorkspace = (serverId: string) => {
+    setMenuOpen(false);
+    if (
+      (serverId === 'local' && isLocalActive) ||
+      serverId === activeWorkspaceId
+    ) {
+      return;
+    }
+    void switchToWorkspace(serverId);
+  };
+
+  const handleOpenLauncher = () => {
+    setMenuOpen(false);
+    void openTeamServerLauncher();
+  };
+
   return (
     <header className="window-bar" role="banner">
       <div className="window-bar-left">
@@ -56,6 +145,125 @@ export function WindowBar({
           </span>
           <span>{siteName || 'FDBase'}</span>
         </span>
+        {isEmbeddedDesktop ? (
+          <div className="workspace-switcher" ref={switcherRef}>
+            <button
+              type="button"
+              className={`workspace-pill-btn${menuOpen ? ' is-open' : ''}`}
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="切换工作区"
+            >
+              {isLocalActive ? (
+                <Laptop size={13} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Users size={13} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span className="workspace-pill-label">
+                {activeWorkspaceLabel}
+              </span>
+              <ChevronDown
+                size={12}
+                strokeWidth={1.75}
+                className="workspace-pill-chevron"
+                aria-hidden="true"
+              />
+            </button>
+
+            {menuOpen ? (
+              <div
+                className="workspace-menu"
+                role="menu"
+                aria-label="工作区列表"
+              >
+                <div className="workspace-menu-group">
+                  <div className="workspace-menu-group-label">本机</div>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isLocalActive}
+                    className={`workspace-menu-item${isLocalActive ? ' is-selected' : ''}`}
+                    onClick={() => handleSelectWorkspace('local')}
+                  >
+                    <Laptop
+                      size={14}
+                      strokeWidth={1.75}
+                      className="workspace-menu-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="workspace-menu-body">
+                      <span className="workspace-menu-title">我的本机</span>
+                      <span className="workspace-menu-sub">
+                        仅存本机 · 离线可用
+                      </span>
+                    </span>
+                    {isLocalActive ? (
+                      <Check
+                        size={14}
+                        strokeWidth={2}
+                        className="workspace-menu-check"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </button>
+                </div>
+
+                {remoteWorkspaces.length > 0 ? (
+                  <div className="workspace-menu-group">
+                    <div className="workspace-menu-group-label">团队空间</div>
+                    {remoteWorkspaces.map((ws) => {
+                      const selected =
+                        !isLocalActive && activeWorkspaceId === ws.id;
+                      return (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`workspace-menu-item${selected ? ' is-selected' : ''}`}
+                          onClick={() => handleSelectWorkspace(ws.id)}
+                        >
+                          <Users
+                            size={14}
+                            strokeWidth={1.75}
+                            className="workspace-menu-icon"
+                            aria-hidden="true"
+                          />
+                          <span className="workspace-menu-body">
+                            <span className="workspace-menu-title">
+                              {ws.name}
+                            </span>
+                          </span>
+                          {selected ? (
+                            <Check
+                              size={14}
+                              strokeWidth={2}
+                              className="workspace-menu-check"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                <div className="workspace-menu-footer">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="workspace-menu-action"
+                    onClick={handleOpenLauncher}
+                  >
+                    <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>连接团队服务器…</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <span className="window-version-tag tabular-nums">{versionLabel}</span>
       </div>
 

@@ -17,6 +17,7 @@ import {
   FileText,
   Folder,
   GitBranch,
+  Laptop,
   LayoutPanelLeft,
   MessageSquare,
   Moon,
@@ -26,6 +27,7 @@ import {
   ShieldCheck,
   Sun,
   Table2,
+  Users,
 } from 'lucide-react';
 import { globalSearch } from '../api/endpoints';
 import type {
@@ -126,6 +128,9 @@ export function CommandPalette({
     pendingApprovalCount,
     resolvedTheme,
     toggleTheme,
+    isEmbeddedDesktop,
+    switchToWorkspace,
+    openTeamServerLauncher,
   } = useAppState();
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -355,6 +360,30 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(isEmbeddedDesktop
+        ? [
+            {
+              id: 'action-switch-local-workspace',
+              title: '切换到我的本机',
+              subtitle: '打开本机工作区，仅存本机 · 离线可用',
+              keywords: 'local workspace 本机 工作区 切换 我的本机',
+              icon: <Laptop size={15} strokeWidth={1.75} />,
+              run: () => {
+                void switchToWorkspace('local');
+              },
+            },
+            {
+              id: 'action-connect-team-server',
+              title: '连接团队服务器',
+              subtitle: '连接或切换团队工作空间',
+              keywords: 'team server workspace launcher 团队 服务器 连接 切换',
+              icon: <Users size={15} strokeWidth={1.75} />,
+              run: () => {
+                void openTeamServerLauncher();
+              },
+            },
+          ]
+        : []),
       ...(botsEnabled
         ? [
             {
@@ -539,6 +568,7 @@ export function CommandPalette({
     conversationById,
     conversations,
     effectiveQuery,
+    isEmbeddedDesktop,
     onCreateConversation,
     botsEnabled,
     onNavigate,
@@ -550,12 +580,14 @@ export function CommandPalette({
     onSelectSpace,
     onSelectTable,
     onToggleTheme,
+    openTeamServerLauncher,
     pendingApprovalCount,
     pluginActions,
     resolvedTheme,
     searchHits,
     spaceNameMap,
     spaces,
+    switchToWorkspace,
     toggleTheme,
   ]);
 
