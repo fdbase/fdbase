@@ -11,6 +11,11 @@
 **Self-hosted, local-first AI knowledge & collaboration OS.**
 
 <p>
+  <strong>English</strong> &middot;
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
   <a href="https://fdbase.com"><strong>Website</strong></a> &middot;
   <a href="https://box.fdbase.com"><strong>Live Demo</strong></a> &middot;
   <a href="https://learn.fdbase.com"><strong>Learn</strong></a> &middot;
