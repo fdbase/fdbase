@@ -5,6 +5,7 @@
 pub mod fitout;
 pub mod manifest;
 pub mod mcp;
+mod mcp_stdio;
 pub mod overlay;
 pub mod package;
 pub mod registry;

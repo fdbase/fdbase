@@ -19,6 +19,7 @@ use auth::AuthService;
 use events::EventBus;
 use fdbase_platform::db::DbPool;
 use fdbase_platform::vault::{MasterVault, SecretStore};
+use fdbase_proto::AppError;
 use gateway::GatewayService;
 use oidc::OidcService;
 use plugins::PluginService;
@@ -48,8 +49,7 @@ pub struct CoreServices {
 
 impl CoreServices {
     /// Constructs the full L1 core service bundle sharing a single `DbPool`, `MasterVault`, and `EventBus`.
-    #[must_use]
-    pub fn new(db: DbPool, vault: MasterVault) -> Self {
+    pub fn new(db: DbPool, vault: MasterVault) -> Result<Self, AppError> {
         let secrets = SecretStore::new(db.clone(), vault.clone());
         let events = EventBus::new();
         let audit = AuditService::new(db.clone());
@@ -58,12 +58,12 @@ impl CoreServices {
         let setup = SetupService::new(db.clone(), auth.clone(), audit.clone());
         let spaces = SpaceService::new(db.clone(), audit.clone());
         let plugins = PluginService::new(db.clone(), spaces.clone(), audit.clone());
-        let gateway = GatewayService::new(db.clone(), secrets.clone(), audit.clone());
+        let gateway = GatewayService::new(db.clone(), secrets.clone(), audit.clone())?;
         let approvals = ApprovalService::new(db.clone(), audit.clone(), events.clone());
         let oidc = OidcService::new(db.clone(), secrets.clone(), auth.clone(), audit.clone());
         let shares = ShareService::new(db.clone(), spaces.clone(), audit.clone());
 
-        Self {
+        Ok(Self {
             db,
             vault,
             secrets,
@@ -78,7 +78,7 @@ impl CoreServices {
             approvals,
             oidc,
             shares,
-        }
+        })
     }
 }
 
@@ -120,7 +120,7 @@ mod tests {
         db.run_migrations(&migrations_dir, "0.1.0").await?;
 
         let vault = MasterVault::from_bytes([0x5a; MASTER_KEY_LEN]);
-        let core = CoreServices::new(db.clone(), vault);
+        let core = CoreServices::new(db.clone(), vault)?;
 
         // 1. Setup flow (handles both clean DB and pre-initialized DB gracefully).
         let unique = Uuid::new_v4().simple().to_string();

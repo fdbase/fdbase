@@ -558,7 +558,11 @@ impl Drop for SidecarGuard {
     }
 }
 
-fn resolve_plugin_bin(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn require_sidecar_e2e() -> bool {
+    std::env::var("REQUIRE_SIDECAR_E2E").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn resolve_plugin_bin(name: &str) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
     let dir = std::env::var("FDBASE_PLUGINS_BIN_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -566,13 +570,20 @@ fn resolve_plugin_bin(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>>
         .unwrap_or_else(default_plugins_target_dir);
     let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
-        return Err(format!(
-            "compiled pure-Rust plugin binary not found at '{}'",
+        if require_sidecar_e2e() {
+            return Err(format!(
+                "REQUIRE_SIDECAR_E2E is set, but compiled pure-Rust plugin binary '{name}' was not found at '{}'",
+                path.display()
+            )
+            .into());
+        }
+        eprintln!(
+            "skipping sidecar channel E2E: plugin binary '{name}' not found at '{}' (set REQUIRE_SIDECAR_E2E=1 to fail closed)",
             path.display()
-        )
-        .into());
+        );
+        return Ok(None);
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
 async fn wait_for_plugin_registered(
@@ -1012,8 +1023,14 @@ async fn e2e_v0_7_feishu_and_wecom_live_wire_v2_and_card_hitl()
         return Ok(());
     };
 
-    let feishu_bin = resolve_plugin_bin("channel-feishu")?;
-    let wecom_bin = resolve_plugin_bin("channel-wecom")?;
+    let Some(feishu_bin) = resolve_plugin_bin("channel-feishu")? else {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Ok(());
+    };
+    let Some(wecom_bin) = resolve_plugin_bin("channel-wecom")? else {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Ok(());
+    };
 
     let owner = seed_isolated_org_and_login(&app, &db, "t44-fw").await?;
     let rw_pat: CreatedApiTokenResponse = send_json(
@@ -1563,7 +1580,10 @@ async fn e2e_v0_7_email_live_wire_v2_imap_smtp_threading_and_cas()
         return Ok(());
     };
 
-    let email_bin = resolve_plugin_bin("channel-email")?;
+    let Some(email_bin) = resolve_plugin_bin("channel-email")? else {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Ok(());
+    };
     let owner = seed_isolated_org_and_login(&app, &db, "t44-email").await?;
     let rw_pat: CreatedApiTokenResponse = send_json(
         &app,
@@ -1845,8 +1865,14 @@ async fn e2e_v0_7_channel_callback_redteam_blocks_forged_expired_replay_and_over
         return Ok(());
     };
 
-    let feishu_bin = resolve_plugin_bin("channel-feishu")?;
-    let wecom_bin = resolve_plugin_bin("channel-wecom")?;
+    let Some(feishu_bin) = resolve_plugin_bin("channel-feishu")? else {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Ok(());
+    };
+    let Some(wecom_bin) = resolve_plugin_bin("channel-wecom")? else {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Ok(());
+    };
 
     let owner = seed_isolated_org_and_login(&app, &db, "t44-redteam").await?;
     let rw_pat: CreatedApiTokenResponse = send_json(

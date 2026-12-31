@@ -22,7 +22,7 @@ use super::domain::{
 const PROVIDER_TEST_TIMEOUT_SECS: u64 = 10;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
 
-pub(super) fn build_gateway_http_client(allow_private: bool) -> reqwest::Client {
+pub(super) fn build_gateway_http_client(allow_private: bool) -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
         .redirect(netsec::build_safe_redirect_policy(
@@ -30,7 +30,11 @@ pub(super) fn build_gateway_http_client(allow_private: bool) -> reqwest::Client 
             netsec::DEFAULT_MAX_REDIRECTS,
         ))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|err| {
+            AppError::Internal(format!(
+                "failed to build SSRF-safe gateway HTTP client: {err}"
+            ))
+        })
 }
 
 pub(super) async fn probe_provider(

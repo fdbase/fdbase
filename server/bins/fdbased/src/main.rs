@@ -119,7 +119,7 @@ async fn run_serve() -> Result<(), AppError> {
         root_dir: config.data_dir.clone(),
     })?;
 
-    let core = Arc::new(CoreServices::new(db.clone(), vault));
+    let core = Arc::new(CoreServices::new(db.clone(), vault)?);
     let chat = Arc::new(ChatService::new(db.clone()));
     let kb = Arc::new(KbService::new(db.clone(), blobs.clone()));
     let tables = Arc::new(TablesService::new(db.clone()));

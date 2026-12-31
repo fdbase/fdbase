@@ -8,7 +8,7 @@ use fdbase_ext::{MCP_PROTOCOL_VERSION, ToolAccessLevel, ToolScopeCeiling};
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::mcp::{
     CreateMcpServerRequest, InvokeMcpToolRequest, McpJsonRpcError, McpJsonRpcRequest,
-    McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse,
+    McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse, McpTransport,
     UpdateMcpServerRequest,
 };
 use fdbase_proto::dto::plugins::plugin_id_for_module;
@@ -95,6 +95,7 @@ pub async fn create_mcp_server(
 ) -> ApiResult<(StatusCode, Json<McpServerSummary>)> {
     let services = state.require_services()?;
     require_mcp_admin(services, &principal, req.space_id).await?;
+    require_stdio_owner(&principal, req.transport)?;
 
     let created = services
         .mcp
@@ -148,6 +149,7 @@ pub async fn update_mcp_server(
     let services = state.require_services()?;
     let existing = services.mcp.get_server(principal.org_id, id).await?;
     require_mcp_admin(services, &principal, existing.space_id).await?;
+    require_stdio_owner(&principal, existing.transport)?;
 
     let reset_circuit = req.reset_circuit.unwrap_or(false);
     let updated = services
@@ -243,6 +245,7 @@ pub async fn sync_mcp_server(
 ) -> ApiResult<Json<McpSyncResponse>> {
     let services = state.require_services()?;
     let existing = services.mcp.get_server(principal.org_id, id).await?;
+    require_stdio_owner(&principal, existing.transport)?;
     match existing.space_id {
         Some(space_id) => {
             services
@@ -288,6 +291,7 @@ pub async fn invoke_mcp_tool(
 ) -> ApiResult<Json<McpToolCallResponse>> {
     let services = state.require_services()?;
     let existing = services.mcp.get_server(principal.org_id, id).await?;
+    require_stdio_owner(&principal, existing.transport)?;
     let effective_space = existing.space_id.or(req.space_id);
     if let Some(space_id) = existing.space_id {
         services
@@ -665,6 +669,15 @@ fn jsonrpc_err(
     }
 }
 
+fn require_stdio_owner(principal: &Principal, transport: McpTransport) -> Result<(), AppError> {
+    if transport == McpTransport::Stdio && principal.role != Role::Owner {
+        return Err(AppError::Forbidden(
+            "organization owner role is required for Stdio MCP servers".into(),
+        ));
+    }
+    Ok(())
+}
+
 const fn map_app_error_to_rpc_code(err: &AppError) -> i32 {
     match err {
         AppError::BadRequest(_) => -32602,
@@ -674,5 +687,43 @@ const fn map_app_error_to_rpc_code(err: &AppError) -> i32 {
         AppError::Conflict(_) => -32009,
         AppError::RateLimited(_) => -32029,
         AppError::Config(_) | AppError::Internal(_) => -32603,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fdbase_proto::{OrgId, SessionId, UserId};
+
+    use super::*;
+
+    fn test_principal(role: Role) -> Principal {
+        Principal {
+            user_id: UserId::new(),
+            org_id: OrgId::new(),
+            role,
+            email: "user@fdbase.local".to_string(),
+            display_name: "Test User".to_string(),
+            session_id: SessionId::new(),
+        }
+    }
+
+    #[test]
+    fn stdio_mcp_requires_org_owner_role() {
+        let owner = test_principal(Role::Owner);
+        let admin = test_principal(Role::Admin);
+        let member = test_principal(Role::Member);
+
+        assert!(require_stdio_owner(&owner, McpTransport::Stdio).is_ok());
+        assert!(matches!(
+            require_stdio_owner(&admin, McpTransport::Stdio),
+            Err(AppError::Forbidden(_))
+        ));
+        assert!(matches!(
+            require_stdio_owner(&member, McpTransport::Stdio),
+            Err(AppError::Forbidden(_))
+        ));
+
+        assert!(require_stdio_owner(&admin, McpTransport::Http).is_ok());
+        assert!(require_stdio_owner(&member, McpTransport::Http).is_ok());
     }
 }

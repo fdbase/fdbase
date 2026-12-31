@@ -567,7 +567,7 @@ mod tests {
         db.run_migrations(&migrations_dir, "0.1.0").await?;
 
         let vault = MasterVault::from_bytes([0x6b; MASTER_KEY_LEN]);
-        let core = CoreServices::new(db.clone(), vault);
+        let core = CoreServices::new(db.clone(), vault)?;
 
         let unique = Uuid::new_v4().simple().to_string();
         let org_id = OrgId::new();

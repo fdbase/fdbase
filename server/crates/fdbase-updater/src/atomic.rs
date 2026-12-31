@@ -14,6 +14,7 @@ use tokio::process::Command;
 use tokio::time::{Instant, sleep};
 use tracing::{debug, warn};
 
+use crate::archive::{extract_target_binary_from_tar_gz, is_gzip_tar_artifact};
 use crate::crypto::{sha256_hex, verify_ed25519, verify_sha256};
 
 /// Configuration for a pre-upgrade `pg_dump` logical database backup.
@@ -183,6 +184,42 @@ impl BinarySwapConfig {
     }
 }
 
+/// Verifies SHA-256 checksum and Ed25519 signature over `bytes` BEFORE touching the filesystem.
+///
+/// When `artifact_path` / `bytes` represents a gzipped `.tar.gz` archive (detected by gzip magic
+/// `0x1f 0x8b` or `.tar.gz`/`.tgz` filename), safely unpacks the archive in memory and stages the
+/// regular file matching `target_path`'s basename; otherwise stages raw executable `bytes`.
+pub fn stage_and_verify_artifact_for_target(
+    artifact_path: &Path,
+    bytes: &[u8],
+    expected_sha256: &str,
+    public_key_b64: &str,
+    signature_b64: &str,
+    target_path: &Path,
+    staging_path: &Path,
+) -> Result<(), AppError> {
+    // Cryptographic and integrity verification MUST succeed before touching the filesystem.
+    verify_sha256(bytes, expected_sha256)?;
+    verify_ed25519(public_key_b64, bytes, signature_b64)?;
+
+    if is_gzip_tar_artifact(artifact_path, bytes) {
+        let target_basename = target_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "cannot determine target binary basename from '{}'",
+                    target_path.display()
+                ))
+            })?;
+        let extracted = extract_target_binary_from_tar_gz(bytes, target_basename)?;
+        write_verified_staging_file(&extracted, staging_path)
+    } else {
+        write_verified_staging_file(bytes, staging_path)
+    }
+}
+
 /// Verifies both SHA-256 checksum and Ed25519 signature BEFORE writing the artifact to
 /// `staging_path` with executable permissions (`0755` on Unix).
 pub fn stage_and_verify_artifact(
@@ -195,7 +232,10 @@ pub fn stage_and_verify_artifact(
     // Cryptographic and integrity verification MUST succeed before touching the filesystem.
     verify_sha256(bytes, expected_sha256)?;
     verify_ed25519(public_key_b64, bytes, signature_b64)?;
+    write_verified_staging_file(bytes, staging_path)
+}
 
+fn write_verified_staging_file(bytes: &[u8], staging_path: &Path) -> Result<(), AppError> {
     if let Some(parent) = staging_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -633,6 +673,121 @@ printf '%s\n%s\n' '-- fdbase pre-upgrade dump' 'SELECT 1;' > "$out"
 
         rollback_binary(&cfg)?;
         assert_eq!(fs::read(&cfg.target_path)?, b"v1");
+        Ok(())
+    }
+
+    #[test]
+    fn stage_and_swap_valid_tar_gz_and_reject_malicious_archives()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        fn build_tar_gz(entries: &[(&str, tar::EntryType, &[u8], Option<&str>)]) -> Vec<u8> {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            {
+                let mut builder = tar::Builder::new(&mut encoder);
+                for (path, entry_type, content, link_target) in entries {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(*entry_type);
+                    header.set_mode(0o755);
+                    header.set_size(content.len() as u64);
+                    if let Some(link) = link_target {
+                        let _ = header.set_link_name(link);
+                    }
+                    header.set_cksum();
+                    if *entry_type == tar::EntryType::Regular {
+                        let _ = builder.append_data(&mut header, *path, *content);
+                    } else {
+                        let _ = builder.append_link(&mut header, *path, link_target.unwrap_or(""));
+                    }
+                }
+                let _ = builder.finish();
+            }
+            encoder.finish().unwrap_or_default()
+        }
+
+        let tmp = TempDirGuard::new("targz-swap")?;
+        let target = tmp.path().join("fdbased");
+        let cfg = BinarySwapConfig::for_target(&target);
+        fs::write(&target, b"old-v1")?;
+
+        let (secret_b64, public_b64) = generate_keypair();
+
+        // 1. Valid .tar.gz containing nested release/fdbased -> stages & swaps atomically.
+        let new_bin = b"#!/bin/sh\necho fdbased-v2\n";
+        let valid_tgz =
+            build_tar_gz(&[("release/fdbased", tar::EntryType::Regular, new_bin, None)]);
+        let sha = sha256_hex(&valid_tgz);
+        let sig = sign_bytes(&secret_b64, &valid_tgz)?;
+        let artifact_path = tmp.path().join("fdbased-v2.tar.gz");
+
+        stage_and_verify_artifact_for_target(
+            &artifact_path,
+            &valid_tgz,
+            &sha,
+            &public_b64,
+            &sig,
+            &cfg.target_path,
+            &cfg.staging_path,
+        )?;
+        atomic_swap_binary(&cfg)?;
+        assert_eq!(fs::read(&cfg.target_path)?, new_bin);
+        assert_eq!(fs::read(&cfg.backup_path)?, b"old-v1");
+
+        // 2. Signed malicious .tar.gz with path traversal `../evil` -> fail-closed, no staging file.
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut raw_header = [0u8; 512];
+            let name = b"../evil";
+            raw_header[..name.len()].copy_from_slice(name);
+            raw_header[100..108].copy_from_slice(b"0000755\0");
+            raw_header[108..116].copy_from_slice(b"0000000\0");
+            raw_header[116..124].copy_from_slice(b"0000000\0");
+            raw_header[124..136].copy_from_slice(b"00000000004\0");
+            raw_header[136..148].copy_from_slice(b"00000000000\0");
+            raw_header[148..156].copy_from_slice(b"        ");
+            raw_header[156] = b'0';
+            let checksum: u32 = raw_header.iter().map(|&b| u32::from(b)).sum();
+            let cksum_str = format!("{checksum:06o}\0 ");
+            raw_header[148..156].copy_from_slice(cksum_str.as_bytes());
+            enc.write_all(&raw_header)?;
+            let mut data_block = [0u8; 512];
+            data_block[..4].copy_from_slice(b"evil");
+            enc.write_all(&data_block)?;
+            enc.write_all(&[0u8; 1024])?;
+        }
+        let traversal_tgz = enc.finish()?;
+        let t_sha = sha256_hex(&traversal_tgz);
+        let t_sig = sign_bytes(&secret_b64, &traversal_tgz)?;
+        let traversal_res = stage_and_verify_artifact_for_target(
+            &artifact_path,
+            &traversal_tgz,
+            &t_sha,
+            &public_b64,
+            &t_sig,
+            &cfg.target_path,
+            &cfg.staging_path,
+        );
+        assert!(matches!(traversal_res, Err(AppError::Forbidden(_))));
+        assert!(!cfg.staging_path.exists());
+
+        // 3. Signed malicious .tar.gz with symlink -> fail-closed, no staging file.
+        let symlink_tgz =
+            build_tar_gz(&[("fdbased", tar::EntryType::Symlink, b"", Some("/etc/passwd"))]);
+        let s_sha = sha256_hex(&symlink_tgz);
+        let s_sig = sign_bytes(&secret_b64, &symlink_tgz)?;
+        let symlink_res = stage_and_verify_artifact_for_target(
+            &artifact_path,
+            &symlink_tgz,
+            &s_sha,
+            &public_b64,
+            &s_sig,
+            &cfg.target_path,
+            &cfg.staging_path,
+        );
+        assert!(matches!(symlink_res, Err(AppError::Forbidden(_))));
+        assert!(!cfg.staging_path.exists());
+
         Ok(())
     }
 }

@@ -41,15 +41,14 @@ pub struct GatewayService {
 }
 
 impl GatewayService {
-    #[must_use]
-    pub fn new(db: DbPool, secrets: SecretStore, audit: AuditService) -> Self {
-        Self {
+    pub fn new(db: DbPool, secrets: SecretStore, audit: AuditService) -> Result<Self, AppError> {
+        Ok(Self {
             db,
             secrets,
             audit,
-            public_http: build_gateway_http_client(false),
-            private_http: build_gateway_http_client(true),
-        }
+            public_http: build_gateway_http_client(false)?,
+            private_http: build_gateway_http_client(true)?,
+        })
     }
 
     fn http_for_provider(&self, kind: ProviderKind) -> &reqwest::Client {

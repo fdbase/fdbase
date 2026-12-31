@@ -403,7 +403,7 @@ impl AppState {
     pub fn stateless(config: PlatformConfig) -> Self {
         Self {
             config,
-            web_dist_dir: PathBuf::from("./web/dist"),
+            web_dist_dir: resolve_default_web_dist_dir(),
             services: None,
             compat: Arc::new(CompatRuntimeState::new()),
             tracker: TaskTracker::new(),
@@ -510,7 +510,7 @@ impl AppState {
         });
         Self {
             config,
-            web_dist_dir: PathBuf::from("./web/dist"),
+            web_dist_dir: resolve_default_web_dist_dir(),
             services: Some(services),
             compat: Arc::new(CompatRuntimeState::new()),
             tracker: TaskTracker::new(),
@@ -519,7 +519,7 @@ impl AppState {
         }
     }
 
-    /// Overrides the static SPA distribution directory (defaults to `./web/dist`).
+    /// Overrides the static SPA distribution directory (defaults to [`resolve_default_web_dist_dir`]).
     #[must_use]
     pub fn with_web_dist_dir(mut self, dir: PathBuf) -> Self {
         self.web_dist_dir = dir;
@@ -597,5 +597,71 @@ impl AppState {
         for entry in entries {
             entry.cancel.cancel();
         }
+    }
+}
+
+/// Resolves the default SPA distribution directory for the monorepo layout:
+/// 1. `FDBASE_WEB_DIST_DIR` (if set and non-empty),
+/// 2. `./apps/web/dist` (if present as a directory),
+/// 3. `../apps/web/dist` (if present as a directory),
+/// 4. fallback `../apps/web/dist`.
+#[must_use]
+pub fn resolve_default_web_dist_dir() -> PathBuf {
+    resolve_web_dist_dir_with(|key| std::env::var(key).ok(), |path| path.is_dir())
+}
+
+fn resolve_web_dist_dir_with<F, D>(lookup: F, is_dir: D) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+    D: Fn(&std::path::Path) -> bool,
+{
+    if let Some(val) = lookup("FDBASE_WEB_DIST_DIR") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let local = PathBuf::from("./apps/web/dist");
+    if is_dir(&local) {
+        return local;
+    }
+    let parent = PathBuf::from("../apps/web/dist");
+    if is_dir(&parent) {
+        return parent;
+    }
+    parent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_web_dist_dir_prefers_env_then_local_then_parent_fallback() {
+        assert_eq!(
+            resolve_web_dist_dir_with(
+                |k| (k == "FDBASE_WEB_DIST_DIR").then(|| " /custom/web/dist ".to_string()),
+                |_| true,
+            ),
+            PathBuf::from("/custom/web/dist")
+        );
+
+        assert_eq!(
+            resolve_web_dist_dir_with(
+                |_| Some("   ".to_string()),
+                |p| p == std::path::Path::new("./apps/web/dist"),
+            ),
+            PathBuf::from("./apps/web/dist")
+        );
+
+        assert_eq!(
+            resolve_web_dist_dir_with(|_| None, |p| p == std::path::Path::new("../apps/web/dist"),),
+            PathBuf::from("../apps/web/dist")
+        );
+
+        assert_eq!(
+            resolve_web_dist_dir_with(|_| None, |_| false),
+            PathBuf::from("../apps/web/dist")
+        );
     }
 }

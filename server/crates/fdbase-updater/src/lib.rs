@@ -6,14 +6,21 @@
 //! backups, atomic binary swap & rollback with `/healthz` probing, and PostgreSQL 17 release/job
 //! ledger persistence.
 
+pub mod archive;
 pub mod atomic;
 pub mod crypto;
 pub mod manifest;
 pub mod service;
 
+pub use archive::{
+    MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
+    extract_target_binary_from_tar_gz, extract_target_binary_from_tar_gz_with_limits,
+    is_gzip_tar_artifact,
+};
 pub use atomic::{
     BinarySwapConfig, PgDumpBackupConfig, PgDumpBackupReceipt, atomic_swap_binary, probe_healthz,
     rollback_binary, run_pre_upgrade_pg_dump, stage_and_verify_artifact,
+    stage_and_verify_artifact_for_target,
 };
 pub use crypto::{
     KeyRing, TrustedKey, encode_spki_pem, generate_keypair, key_fingerprint_sha256,

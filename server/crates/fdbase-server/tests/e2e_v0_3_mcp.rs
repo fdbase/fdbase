@@ -627,6 +627,64 @@ rl.on('line', (line) => {
 });
 "#;
 
+    // Default-deny verification: without FDBASE_ALLOW_STDIO_MCP=true/1, Stdio creation is blocked.
+    if !fdbase_ext::mcp::is_stdio_mcp_allowed() {
+        let (st_denied, body_denied) = send_status(
+            &app,
+            Method::POST,
+            "/api/v1/mcp/servers",
+            Some(&owner.token),
+            Some(&CreateMcpServerRequest {
+                space_id: Some(owner.space_id),
+                name: "Denied Stdio MCP Fixture".to_string(),
+                transport: McpTransport::Stdio,
+                endpoint_url: None,
+                command: Some("node".to_string()),
+                args: vec!["-e".to_string(), node_script.to_string()],
+                headers_json: None,
+                enabled: Some(true),
+                allow_private: Some(false),
+            }),
+        )
+        .await?;
+        assert_eq!(
+            st_denied,
+            StatusCode::FORBIDDEN,
+            "Stdio MCP must be denied by default with 403 Forbidden, body={}",
+            String::from_utf8_lossy(&body_denied)
+        );
+        cleanup_tenant(&db, &owner, &tmp_dir).await;
+        return Ok(());
+    }
+
+    // Non-owner (Org Admin) must be rejected with 403 Forbidden on Stdio MCP even when enabled.
+    let (_org_admin, org_admin_token) =
+        create_user_and_login(&app, &owner.token, "mcp-stdio-admin", Role::Admin).await?;
+    let (st_admin, body_admin) = send_status(
+        &app,
+        Method::POST,
+        "/api/v1/mcp/servers",
+        Some(&org_admin_token),
+        Some(&CreateMcpServerRequest {
+            space_id: Some(owner.space_id),
+            name: "Admin Denied Stdio MCP".to_string(),
+            transport: McpTransport::Stdio,
+            endpoint_url: None,
+            command: Some("node".to_string()),
+            args: vec!["-e".to_string(), node_script.to_string()],
+            headers_json: None,
+            enabled: Some(true),
+            allow_private: Some(false),
+        }),
+    )
+    .await?;
+    assert_eq!(
+        st_admin,
+        StatusCode::FORBIDDEN,
+        "Non-owner Admin must receive 403 Forbidden for Stdio MCP, body={}",
+        String::from_utf8_lossy(&body_admin)
+    );
+
     let server: McpServerSummary = send_json(
         &app,
         Method::POST,

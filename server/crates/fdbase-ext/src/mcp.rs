@@ -2,7 +2,6 @@
 //! circuit breaker and PG17 persistence.
 
 use std::collections::HashMap;
-use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -17,9 +16,13 @@ use fdbase_proto::{AppError, OrgId, SecretId, SecretScopeType, SpaceId, UserId};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use sqlx::Row;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use uuid::Uuid;
+
+use crate::mcp_stdio::call_stdio_rpc;
+pub use crate::mcp_stdio::{
+    FDBASE_ALLOW_STDIO_MCP_ENV, STDIO_ENV_ALLOWLIST, build_sanitized_stdio_env,
+    ensure_stdio_mcp_allowed, is_sensitive_env_key, is_stdio_mcp_allowed, parse_stdio_mcp_allowed,
+};
 
 /// Number of consecutive failures required to trip the MCP circuit breaker.
 pub const MCP_CIRCUIT_FAILURE_THRESHOLD: i32 = 3;
@@ -459,6 +462,7 @@ impl McpService {
                 .await
             }
             McpTransport::Stdio => {
+                ensure_stdio_mcp_allowed()?;
                 let cmd = server_row.summary.command.as_deref().ok_or_else(|| {
                     AppError::BadRequest("Stdio MCP server missing command".into())
                 })?;
@@ -566,6 +570,7 @@ impl McpService {
                 .await
             }
             McpTransport::Stdio => {
+                ensure_stdio_mcp_allowed()?;
                 let cmd = server_row.summary.command.as_deref().ok_or_else(|| {
                     AppError::BadRequest("Stdio MCP server missing command".into())
                 })?;
@@ -655,13 +660,33 @@ pub struct ValidatedTransportConfig {
     pub args: Vec<String>,
 }
 
-/// Validates HTTP/Stdio transport parameters and enforces SSRF checks on HTTP endpoints.
+/// Validates HTTP/Stdio transport parameters and enforces SSRF checks on HTTP endpoints
+/// as well as default-deny Stdio MCP gating (`FDBASE_ALLOW_STDIO_MCP`).
 pub fn validate_transport_config(
     transport: McpTransport,
     endpoint_url: Option<&str>,
     command: Option<&str>,
     args: &[String],
     allow_private: bool,
+) -> Result<ValidatedTransportConfig, AppError> {
+    validate_transport_config_with_stdio_policy(
+        transport,
+        endpoint_url,
+        command,
+        args,
+        allow_private,
+        is_stdio_mcp_allowed(),
+    )
+}
+
+/// Pure transport validator with explicit `allow_stdio` flag for deterministic unit testing.
+pub fn validate_transport_config_with_stdio_policy(
+    transport: McpTransport,
+    endpoint_url: Option<&str>,
+    command: Option<&str>,
+    args: &[String],
+    allow_private: bool,
+    allow_stdio: bool,
 ) -> Result<ValidatedTransportConfig, AppError> {
     match transport {
         McpTransport::Http => {
@@ -679,6 +704,11 @@ pub fn validate_transport_config(
             })
         }
         McpTransport::Stdio => {
+            if !allow_stdio {
+                return Err(AppError::Forbidden(format!(
+                    "Stdio MCP transport is disabled by default for security; set {FDBASE_ALLOW_STDIO_MCP_ENV}=true to enable"
+                )));
+            }
             let raw_cmd = command
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -822,126 +852,7 @@ fn parse_sse_jsonrpc_response(body: &str) -> Result<Value, AppError> {
     })
 }
 
-/// Executes an `initialize` + `notifications/initialized` + target JSON-RPC 2.0 request against a
-/// stdio MCP child process with a strict 15-second timeout and guaranteed child cleanup.
-async fn call_stdio_rpc(
-    command: &str,
-    args: &[String],
-    method: &str,
-    params: Value,
-) -> Result<Value, AppError> {
-    let mut child = Command::new(command)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| AppError::Internal(format!("failed spawning MCP stdio process: {err}")))?;
-
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AppError::Internal("MCP stdio process stdin unavailable".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::Internal("MCP stdio process stdout unavailable".into()))?;
-
-    let io_future = async {
-        let mut reader = BufReader::new(stdout).lines();
-
-        // 1. initialize (id = 1)
-        let init_req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "fdbase", "version": env!("CARGO_PKG_VERSION") }
-            }
-        });
-        write_ndjson_line(&mut stdin, &init_req).await?;
-        let init_resp = read_jsonrpc_by_id(&mut reader, 1).await?;
-        let _ = extract_jsonrpc_result(init_resp)?;
-
-        // 2. notifications/initialized
-        let notif = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {}
-        });
-        write_ndjson_line(&mut stdin, &notif).await?;
-
-        // 3. target request (id = 2)
-        let target_req = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": method,
-            "params": params,
-        });
-        write_ndjson_line(&mut stdin, &target_req).await?;
-        let target_resp = read_jsonrpc_by_id(&mut reader, 2).await?;
-        extract_jsonrpc_result(target_resp)
-    };
-
-    let result = tokio::time::timeout(Duration::from_secs(MCP_RPC_TIMEOUT_SECS), io_future)
-        .await
-        .map_err(|_| {
-            AppError::Internal(format!(
-                "MCP stdio RPC timed out after {MCP_RPC_TIMEOUT_SECS}s"
-            ))
-        })?;
-
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    result
-}
-
-async fn write_ndjson_line(
-    stdin: &mut tokio::process::ChildStdin,
-    val: &Value,
-) -> Result<(), AppError> {
-    let mut line = serde_json::to_string(val)
-        .map_err(|err| AppError::Internal(format!("failed serializing JSON-RPC request: {err}")))?;
-    line.push('\n');
-    stdin
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed writing to MCP stdio stdin: {err}")))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|err| AppError::Internal(format!("failed flushing MCP stdio stdin: {err}")))?;
-    Ok(())
-}
-
-async fn read_jsonrpc_by_id(
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    expected_id: i64,
-) -> Result<Value, AppError> {
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|err| AppError::Internal(format!("failed reading MCP stdio stdout: {err}")))?
-    {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-            && val.get("id").and_then(Value::as_i64) == Some(expected_id)
-        {
-            return Ok(val);
-        }
-    }
-    Err(AppError::Internal(format!(
-        "MCP stdio server closed stdout before responding to id={expected_id}"
-    )))
-}
-
-fn extract_jsonrpc_result(rpc_value: Value) -> Result<Value, AppError> {
+pub(crate) fn extract_jsonrpc_result(rpc_value: Value) -> Result<Value, AppError> {
     if let Some(err_obj) = rpc_value.get("error") {
         let code = err_obj
             .get("code")
@@ -1141,5 +1052,28 @@ mod tests {
         assert_eq!(tools[0].name, "kb.search");
         assert!(tools[0].read_only);
         Ok(())
+    }
+
+    #[test]
+    fn stdio_transport_is_denied_by_default_and_allowed_when_enabled() {
+        let denied = validate_transport_config_with_stdio_policy(
+            McpTransport::Stdio,
+            None,
+            Some("/usr/bin/env"),
+            &[],
+            false,
+            false,
+        );
+        assert!(matches!(denied, Err(AppError::Forbidden(_))));
+
+        let allowed = validate_transport_config_with_stdio_policy(
+            McpTransport::Stdio,
+            None,
+            Some("/usr/bin/env"),
+            &[],
+            false,
+            true,
+        );
+        assert!(allowed.is_ok());
     }
 }

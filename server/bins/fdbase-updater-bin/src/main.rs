@@ -11,8 +11,9 @@ use fdbase_proto::AppError;
 use fdbase_updater::{
     BinarySwapConfig, KeyRing, ManifestVerifyPolicy, PgDumpBackupConfig, UpdaterService,
     atomic_swap_binary, encode_spki_pem, generate_keypair, key_fingerprint_sha256, probe_healthz,
-    rollback_binary, run_pre_upgrade_pg_dump, sha256_hex, sign_bytes, stage_and_verify_artifact,
-    verify_and_parse_signed_manifest, verify_ed25519, verify_sha256,
+    rollback_binary, run_pre_upgrade_pg_dump, sha256_hex, sign_bytes,
+    stage_and_verify_artifact_for_target, verify_and_parse_signed_manifest, verify_ed25519,
+    verify_sha256,
 };
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
@@ -402,11 +403,13 @@ async fn cmd_apply(
     let bytes = read_binary(artifact, "artifact")?;
     let cfg = BinarySwapConfig::for_target(target);
 
-    stage_and_verify_artifact(
+    stage_and_verify_artifact_for_target(
+        artifact,
         &bytes,
         expected_sha256,
         &public_key,
         signature_b64,
+        &cfg.target_path,
         &cfg.staging_path,
     )?;
 
