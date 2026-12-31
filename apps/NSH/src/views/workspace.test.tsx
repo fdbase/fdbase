@@ -5,18 +5,24 @@
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import { en } from "../lib/i18n/locales/en";
 import { zhCN } from "../lib/i18n/locales/zh-CN";
-import type { KbNode, TableRecord, TableSchema } from "../lib/types";
+import type { KbNode, TableRecord, TableSchema, WorkspaceNode } from "../lib/types";
 import {
   buildKbTreeItems,
   buildRecordMarkdownProjection,
+  buildWorkspaceTreeItems,
+  computeTableAggregations,
   detectCodeLanguage,
   detectFilePreviewKind,
   extractMarkdownHeadings,
   extractWikiLinks,
+  filterWorkspaceNodes,
   findBacklinks,
+  formatCellValue,
   groupRecordsByCalendar,
   groupRecordsByKanban,
+  parseRelationLinks,
   sortAndFilterRecords,
+  synthesizeWorkspaceNodesFromFallback,
 } from "./workspace/workspaceData";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
@@ -143,6 +149,15 @@ function buildTestNetwork(): Record<string, StubResponse> {
         },
         { id: "f-3", key: "due_date", name: "截止日期", field_type: "date", width_px: 140 },
         { id: "f-4", key: "points", name: "工时", field_type: "number", width_px: 110 },
+        { id: "f-5", key: "done", name: "完成", field_type: "boolean", width_px: 90 },
+        {
+          id: "f-6",
+          key: "spec",
+          name: "关联文档",
+          field_type: "text",
+          width_px: 160,
+          options_json: { semantic_type: "relation" },
+        },
       ],
     }),
     "GET */api/v1/tables/tbl-1/records/rec-1/markdown": jsonResp({
@@ -169,14 +184,28 @@ function buildTestNetwork(): Record<string, StubResponse> {
         {
           id: "rec-1",
           table_id: "tbl-1",
-          data: { title: "对齐 Codync 壳层", status: "进行中", due_date: "2026-04-05", points: 4 },
+          data: {
+            title: "对齐 Codync 壳层",
+            status: "进行中",
+            due_date: "2026-04-05",
+            points: 4,
+            done: true,
+            spec: "桌面端设计|fdb://default/page/doc-1",
+          },
           body_markdown: "清理冗余文案并接入真实接口。",
           updated_at: "2026-04-02T09:00:00.000Z",
         },
         {
           id: "rec-2",
           table_id: "tbl-1",
-          data: { title: "验收本地 PG17 自动启动", status: "待办", due_date: "2026-04-06", points: 2 },
+          data: {
+            title: "验收本地 PG17 自动启动",
+            status: "待办",
+            due_date: "2026-04-06",
+            points: 2,
+            done: false,
+            spec: "",
+          },
           body_markdown: "",
           updated_at: "2026-04-02T08:00:00.000Z",
         },
@@ -196,7 +225,14 @@ function buildTestNetwork(): Record<string, StubResponse> {
     "PATCH */api/v1/tables/tbl-1/records/rec-1": jsonResp({
       id: "rec-1",
       table_id: "tbl-1",
-      data: { title: "对齐 Codync 壳层", status: "已完成", due_date: "2026-04-05", points: 4 },
+      data: {
+        title: "对齐 Codync 壳层",
+        status: "已完成",
+        due_date: "2026-04-05",
+        points: 10,
+        done: false,
+        spec: "桌面端设计|fdb://default/page/doc-1",
+      },
       body_markdown: "清理冗余文案并接入真实接口。",
       updated_at: "2026-04-02T10:15:00.000Z",
     }),
@@ -321,6 +357,110 @@ describe("workspaceData pure helpers", () => {
     expect(detectCodeLanguage("main.rs")).toBe("rust");
     expect(detectFilePreviewKind("diagram.png")).toBe("image");
     expect(detectFilePreviewKind("archive.bin")).toBe("binary");
+  });
+
+  test("synthesizes fallback unified workspace tree, filters by kind & disabled plugins, and builds mixed nesting", () => {
+    const kbNodes: KbNode[] = [
+      { id: "fld-1", space_id: "sp-1", parent_id: null, title: "产品规划", kind: "folder", updated_at: "2026-04-02T00:00:00Z" },
+      { id: "doc-1", space_id: "sp-1", parent_id: "fld-1", title: "路线图", kind: "page", updated_at: "2026-04-02T00:00:00Z" },
+      { id: "file-1", space_id: "sp-1", parent_id: null, title: "spec.pdf", kind: "file", updated_at: "2026-04-02T00:00:00Z" },
+    ];
+    const tables: TableSchema[] = [
+      { id: "tbl-1", space_id: "sp-1", name: "任务看板", fields: [], updated_at: "2026-04-02T00:00:00Z" },
+    ];
+
+    const fallback = synthesizeWorkspaceNodesFromFallback("sp-1", kbNodes, tables);
+    expect(fallback.length).toBe(4);
+    expect(fallback.some((n) => n.node_kind === "table" && n.provider_plugin === "core.tables")).toBe(true);
+
+    // Filtering by page preserves ancestor folder
+    const onlyPages = filterWorkspaceNodes(fallback, { kindFilter: "page" });
+    expect(onlyPages.map((n) => n.node_kind).sort()).toEqual(["folder", "page"]);
+
+    // Disabling core.tables hides table nodes completely
+    const withoutTables = filterWorkspaceNodes(fallback, {
+      kindFilter: "all",
+      disabledPlugins: new Set(["core.tables"]),
+    });
+    expect(withoutTables.some((n) => n.node_kind === "table")).toBe(false);
+
+    // Mixed nesting: Table nested under Page
+    const mixed: WorkspaceNode[] = [
+      {
+        id: "wn-page",
+        space_id: "sp-1",
+        parent_id: null,
+        position: 100,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://sp-1/page/doc-1",
+        title_cache: "Q1 总览",
+        is_pinned: true,
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+      {
+        id: "wn-table",
+        space_id: "sp-1",
+        parent_id: "wn-page",
+        position: 200,
+        provider_plugin: "core.tables",
+        node_kind: "table",
+        target_uri: "fdb://sp-1/table/tbl-1",
+        title_cache: "里程碑表",
+        is_pinned: false,
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ];
+    const tree = buildWorkspaceTreeItems(mixed);
+    expect(tree.length).toBe(1);
+    expect(tree[0].id).toBe("wn-page");
+    expect((tree[0].children ?? []).map((c) => c.id)).toEqual(["wn-table"]);
+  });
+
+  test("computes Grid column aggregations and parses Relation cell links", () => {
+    const fields: TableSchema["fields"] = [
+      { key: "title", name: "任务", type: "text" },
+      { key: "points", name: "工时", type: "number" },
+      { key: "done", name: "完成", type: "boolean" },
+      { key: "spec", name: "关联", type: "relation" },
+    ];
+    const recs: TableRecord[] = [
+      {
+        id: "r1",
+        table_id: "t1",
+        cells: { title: "A", points: 4, done: true, spec: "桌面端设计|fdb://default/page/doc-1" },
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+      {
+        id: "r2",
+        table_id: "t1",
+        cells: { title: "B", points: 2, done: false, spec: "[[架构规范]]" },
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ];
+    const aggs = computeTableAggregations(fields, recs);
+    expect(aggs.length).toBe(2);
+    expect(aggs[0]).toEqual({
+      fieldKey: "points",
+      fieldName: "工时",
+      kind: "number",
+      count: 2,
+      sum: 6,
+      avg: 3,
+    });
+    expect(aggs[1]).toEqual({
+      fieldKey: "done",
+      fieldName: "完成",
+      kind: "boolean",
+      checked: 1,
+      total: 2,
+    });
+
+    const parsed1 = parseRelationLinks(recs[0].cells.spec);
+    expect(parsed1).toEqual([
+      { label: "桌面端设计", uri: "fdb://default/page/doc-1", raw: "桌面端设计|fdb://default/page/doc-1" },
+    ]);
+    expect(formatCellValue(fields[3], recs[1].cells.spec)).toBe("架构规范");
   });
 
   test("enforces 100% i18n key and placeholder parity between zh-CN and en", () => {
@@ -497,8 +637,149 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("text:撤销");
     await app.waitFor("id:memory-entry-mem-2");
 
-    // Clicking fdb:// source URI navigates to pages route
+    // Clicking fdb:// source URI navigates to workspace -> pages canvas
     await app.press("id:memory-source-mem-1");
+    await app.waitFor("id:pages-view");
+  });
+
+  test("WorkspaceView falls back to aggregated KB+Tables tree on 404, filters by kind, and embeds hideSidebar TableCanvas", async () => {
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({ error: "not found" }, 404),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: true },
+          ],
+        }),
+      },
+    });
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:workspace-tree");
+    expect(app.texts()).toContain("架构设计");
+    expect(app.texts()).toContain("桌面端设计");
+    expect(app.texts()).toContain("任务表");
+
+    // Filter to tables only & select table node -> renders TableCanvas without duplicate sidebar
+    await app.press("id:workspace-filter-table");
+    await app.waitFor("id:workspace-node-tbl:tbl-1");
+    await app.press("id:workspace-node-tbl:tbl-1");
+    await app.waitFor("id:tables-grid-view");
+    expect(app.texts()).toContain("共 2 行");
+  });
+
+  test("WorkspaceView respects disabled core.tables plugin by hiding table nodes, filter pill, and + New Table", async () => {
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-1",
+              space_id: "default",
+              parent_id: null,
+              position: 100,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "桌面端设计",
+              is_pinned: true,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+            {
+              id: "wn-2",
+              space_id: "default",
+              parent_id: "wn-1",
+              position: 200,
+              provider_plugin: "core.tables",
+              node_kind: "table",
+              target_uri: "fdb://default/table/tbl-1",
+              title_cache: "任务表",
+              is_pinned: false,
+              updated_at: "2026-04-02T09:30:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: false },
+          ],
+        }),
+      },
+    });
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:workspace-node-wn-1");
+    await app.waitFor("id:workspace-filter-all");
+    await app.waitFor("id:workspace-filter-page");
+    expect(app.texts()).not.toContain("任务表");
+    // Workspace filter bar renders only All / Pages / Files (Tables pill is hidden)
+    expect(app.accessibility("id:workspace-filter-table")).toBeNull();
+
+    await app.press("id:workspace-create-menu-btn");
+    await app.waitFor("id:workspace-create-page");
+    expect(app.texts()).not.toContain("新建多维表");
+    expect(app.accessibility("id:workspace-create-table")).toBeNull();
+  });
+
+  test("TablesView supports direct multi-column inline editing, Saved Views, bottom aggregation bar, and Relation jump", async () => {
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildTestNetwork(),
+    });
+    await app.press("id:harness-nav-tables");
+    await app.waitFor("id:tables-grid-view");
+
+    // 1. Bottom aggregation footer bar shows live row count + number sum/avg + boolean checked
+    await app.waitFor("id:tables-aggregation-bar");
+    expect(app.texts()).toContain("共 2 行");
+    expect(app.texts()).toContain("工时 合计 6 · 均值 3");
+    expect(app.texts()).toContain("完成 已勾选 1/2");
+
+    // 2. Direct cell inline editing across non-primary columns (number + boolean)
+    await app.press("id:tables-quick-inline-btn");
+    await app.waitFor("id:tables-inline-edit-bar");
+    await app.press("id:tables-inline-field-points");
+    await app.waitFor("id:tables-inline-edit-input");
+    await app.press("id:tables-inline-save-btn");
+    await app.waitFor("text:工时 合计 12 · 均值 6");
+
+    await app.press("id:tables-inline-field-done");
+    await app.waitFor("id:tables-inline-bool-toggle");
+    await app.press("id:tables-inline-bool-toggle");
+    await app.waitFor("text:完成 已勾选 0/2");
+
+    // 3. Saved Views: save current view in Kanban mode, switch back to Default, restore Saved View, then delete
+    await app.press("id:tables-view-tab-kanban");
+    await app.waitFor("id:tables-kanban-view");
+    await app.press("id:tables-save-view-btn");
+    await app.waitFor("id:tables-save-view-dialog");
+    await app.type("id:tables-save-view-name-input", "进行中看板");
+    await app.press("id:tables-confirm-save-view");
+    await app.waitFor("text:进行中看板");
+
+    await app.press("id:tables-saved-view-default");
+    await app.waitFor("id:tables-grid-view");
+
+    await app.press("text:进行中看板");
+    await app.waitFor("id:tables-kanban-view");
+
+    // 4. Relation chip in Row-as-Page sheet jumps directly to linked document
+    await app.press("id:tables-kanban-card-rec-1");
+    await app.waitFor("id:tables-row-sheet-body");
+    await app.waitFor("id:tables-relation-chip-spec-0");
+    await app.press("id:tables-relation-chip-spec-0");
     await app.waitFor("id:pages-view");
   });
 });

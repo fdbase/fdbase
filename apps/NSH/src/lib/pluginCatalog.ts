@@ -2,7 +2,7 @@
  * Official FDBase Plugin Store catalog & runtime merge utilities for NSH Desktop.
  *
  * Self-contained typed metadata for:
- * - 15 built-in Core modules (`CORE_PLUGIN_META`)
+ * - 16 built-in Core modules (`CORE_PLUGIN_META`, including `core.workspace` host container)
  * - 10 official Registry entries (`OFFICIAL_REGISTRY_ENTRIES`: 3 Sidecars + 4 Templates + 3 Themes)
  * - Live merge with `/api/v1/plugins`, `/api/v1/extensions/catalog`, and local CLI Harnesses.
  */
@@ -209,12 +209,41 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     },
   },
   {
+    id: "core.workspace",
+    moduleId: "workspace",
+    iconKey: "core-workspace",
+    category: "knowledge",
+    marketGroup: "knowledge_docs",
+    openRoute: "workspace",
+    defaultEnabled: true,
+    title: { en: "Unified Knowledge Workspace", "zh-CN": "统一知识库工作区" },
+    tagline: {
+      en: "Unified workspace tree hosting pages, tables, files, meetings, and embedded blocks.",
+      "zh-CN": "统一知识管理宿主容器：混排嵌套文档、多维表、文件、会议与跨类型互嵌。",
+    },
+    summary: {
+      en: "Host container plugin (ADR-0005) managing workspace_nodes hierarchy, aggregated + New creation, breadcrumbs, and workspace_node / editor_embed UI slots while keeping underlying plugin data isolated.",
+      "zh-CN": "知识管理宿主容器插件（ADR-0005），维护 workspace_nodes 极薄树骨架、聚合新建、面包屑与 workspace_node / editor_embed 受控槽位；停用时仅隐藏入口，底层文档与表数据零丢失。",
+    },
+    highlights: [
+      { en: "Single mixed-nesting tree for pages, multidimensional tables, files, and media", "zh-CN": "文档、多维表格与文件混排嵌套于同一棵工作区树" },
+      { en: "Extensible via workspace_node and editor_embed UI slots without cross-module coupling", "zh-CN": "通过 workspace_node 与 editor_embed 槽位扁平挂载知识子插件" },
+      { en: "Non-destructive toggle hides workspace chrome without deleting underlying data", "zh-CN": "按空间随时启停，关闭后退化为纯 AI Agent 工作台且底层数据零损" },
+    ],
+    capabilities: ["data", "ui"],
+    uiSlots: ["workspace_node", "editor_embed", "command-palette"],
+    securityNote: {
+      en: "Stores only space-scoped tree topology (`workspace_nodes`) with zero cross-module foreign keys.",
+      "zh-CN": "仅存储空间级树骨架（workspace_nodes），严守零跨模块外键与 PG17 空间权限隔离。",
+    },
+  },
+  {
     id: "core.kb",
     moduleId: "kb",
     iconKey: "core-kb",
     category: "knowledge",
     marketGroup: "knowledge_docs",
-    openRoute: "pages",
+    openRoute: "workspace",
     defaultEnabled: true,
     title: { en: "Knowledge Base", "zh-CN": "AI 知识馆" },
     tagline: {
@@ -231,7 +260,7 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       { en: "Strict space-scoped RLS & version history tracking", "zh-CN": "严格按空间隔离权限，完整保留版本演进记录" },
     ],
     capabilities: ["data", "memory", "ui"],
-    uiSlots: ["pages-view", "files-view", "command-palette"],
+    uiSlots: ["workspace_node", "editor_embed", "pages-view", "files-view", "command-palette"],
     securityNote: {
       en: "All documents are stored in PostgreSQL 17 with per-space permission enforcement.",
       "zh-CN": "所有文档均存储于 PostgreSQL 17 单真源并按空间执行行级权限控制。",
@@ -243,7 +272,7 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     iconKey: "core-tables",
     category: "data",
     marketGroup: "data_extraction",
-    openRoute: "tables",
+    openRoute: "workspace",
     defaultEnabled: true,
     title: { en: "Multidimensional Tables", "zh-CN": "多维业务表" },
     tagline: {
@@ -260,7 +289,7 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       { en: "OSP/PSP role-based field masking protects sensitive columns", "zh-CN": "支持角色级字段剥敏，保护报价、薪资等敏感业务列" },
     ],
     capabilities: ["data", "tools", "ui"],
-    uiSlots: ["tables-view", "home-recent"],
+    uiSlots: ["workspace_node", "editor_embed", "tables-view", "home-recent"],
     securityNote: {
       en: "Typed schema validation and role-level field masking enforced on the Rust server.",
       "zh-CN": "Rust 服务端强制执行字段类型校验与角色级字段剥敏。",
@@ -288,7 +317,7 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       { en: "Direct jump from calendar events to linked pages or records", "zh-CN": "从日程条目一键跳转至关联文档或业务记录" },
     ],
     capabilities: ["data", "ui"],
-    uiSlots: ["tables-calendar", "notifications"],
+    uiSlots: ["workspace_node", "editor_embed", "tables-calendar", "notifications"],
     securityNote: {
       en: "Schedule visibility strictly follows space membership and personal calendar scope.",
       "zh-CN": "日程可见性严格遵循空间成员权限与个人私密边界。",
@@ -316,7 +345,7 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       { en: "Offline spool queue ensures zero transcript loss on weak networks", "zh-CN": "内置离线缓冲队列，断网重连后自动续传不丢音频" },
     ],
     capabilities: ["agent", "memory", "ui"],
-    uiSlots: ["settings-audio", "pages-view"],
+    uiSlots: ["workspace_node", "editor_embed", "settings-audio", "pages-view"],
     securityNote: {
       en: "Cross-meeting voiceprint is permanently disabled; raw audio stays encrypted locally.",
       "zh-CN": "跨会议声纹永久关闭，原始音频仅在本地安全加密缓冲。",
@@ -328,24 +357,24 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     iconKey: "core-projects",
     category: "workspace",
     marketGroup: "team_collab",
-    openRoute: "tables",
-    defaultEnabled: true,
-    title: { en: "Projects & Milestones", "zh-CN": "项目与里程碑" },
+    openRoute: "workspace",
+    defaultEnabled: false,
+    title: { en: "Engineering Issues & Sprints", "zh-CN": "研发工单 / Issue 追踪" },
     tagline: {
-      en: "Sprint boards, Gantt schedules, dependency tracking, and delivery gates.",
-      "zh-CN": "项目看板、排期追踪、依赖关系与交付门禁管理。",
+      en: "Linear-style issue tracker for engineering teams (use Multidimensional Tables for general tasks).",
+      "zh-CN": "Linear 模式研发工单与迭代追踪（通用任务请走多维表，研发团队按需开启）。",
     },
     summary: {
-      en: "Organize deliverables into sprints and milestones, track blockers across issues, and enforce release gate approvals before shipping.",
-      "zh-CN": "以迭代与里程碑组织研发与业务交付，清晰追踪前置依赖、阻塞风险与发布门禁审批。",
+      en: "Optional Linear-mode issue tracking with KEY-123 identifiers, strict 6-state workflows, and Git/Agent Worktree links. Use Multidimensional Tables for general tasks and lightweight projects; enable on demand for engineering spaces.",
+      "zh-CN": "面向专业研发团队的 Linear 模式工单追踪器，提供 KEY-123 自增工单号、强 6 态状态机与 Git/Agent Worktree 联动。通用任务与轻量项目请统一使用多维业务表，研发团队按需开启。",
     },
     highlights: [
-      { en: "Kanban & milestone views synced with structured tables", "zh-CN": "看板与里程碑视图与多维业务表实时同步" },
-      { en: "Dependency & risk register highlights delivery bottlenecks", "zh-CN": "内置风险台账与依赖追踪，及时暴露交付瓶颈" },
-      { en: "Links directly to Git branches, PR diffs, and Agent runs", "zh-CN": "可关联 Git 分支、代码变更与 Agent 自动化任务" },
+      { en: "KEY-123 issue identifiers and strict 6-state engineering workflow", "zh-CN": "KEY-123 自增工单编号与标准 6 态研发流转" },
+      { en: "General tasks belong in Multidimensional Tables to avoid split mental models", "zh-CN": "通用任务统一走多维表与预设模板，按需启用避免心智分裂" },
+      { en: "Links directly to Git branches, PR diffs, and Agent Worktree runs", "zh-CN": "直连 Git 分支、PR Diff 与 Agent Worktree 自动化执行" },
     ],
     capabilities: ["data", "ui"],
-    uiSlots: ["tables-view", "home-view"],
+    uiSlots: ["workspace_node", "tables-view", "home-view"],
     securityNote: {
       en: "Project boards inherit space ACLs and full change audit trails.",
       "zh-CN": "项目看板继承空间权限体系，所有状态变更留存审计日志。",

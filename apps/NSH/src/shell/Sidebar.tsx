@@ -31,14 +31,24 @@ interface NavItemSpec {
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
   { route: "agent", labelKey: "nav.agent", icon: "message-square", shortcut: "⌘1" },
-  { route: "bots", labelKey: "nav.bots", icon: "users", shortcut: "⌘8" },
   { route: "home", labelKey: "nav.home", icon: "home", shortcut: "⌘2" },
-  { route: "pages", labelKey: "nav.pages", icon: "book-open", shortcut: "⌘3" },
-  { route: "tables", labelKey: "nav.tables", icon: "table-2", shortcut: "⌘4" },
-  { route: "files", labelKey: "nav.files", icon: "folder", shortcut: "⌘5" },
-  { route: "memory", labelKey: "nav.memory", icon: "brain", shortcut: "⌘6" },
-  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", shortcut: "⌘7" },
+  { route: "workspace", labelKey: "nav.workspace", icon: "book-open", shortcut: "⌘3" },
+  { route: "memory", labelKey: "nav.memory", icon: "brain", shortcut: "⌘4" },
+  { route: "bots", labelKey: "nav.bots", icon: "users", shortcut: "⌘5" },
+  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", shortcut: "⌘6" },
 ];
+
+function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
+  if (itemRoute === "workspace") {
+    return (
+      current === "workspace" ||
+      current === "pages" ||
+      current === "tables" ||
+      current === "files"
+    );
+  }
+  return current === itemRoute;
+}
 
 function userInitials(name: string): string {
   const trimmed = name.trim();
@@ -62,7 +72,7 @@ export function Sidebar(): JSX.Element {
       <View class={isExpanded() ? "gap-1" : "items-center gap-1"}>
         <Each of={PRIMARY_ITEMS} key={(item) => item.route}>
           {(item) => {
-            const isSelected = () => activeRoute() === item().route;
+            const isSelected = () => isRouteSelected(item().route, activeRoute());
             const showDot = () =>
               item().route === "agent" &&
               (pendingApprovalsCount() > 0 || notificationDot() !== "none");

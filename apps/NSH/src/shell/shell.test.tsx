@@ -12,8 +12,8 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
   await app.press("id:nav-plugins");
   expect(app.texts()).toContain("route:plugins");
 
-  await app.press("id:nav-pages");
-  expect(app.texts()).toContain("route:pages");
+  await app.press("id:nav-workspace");
+  expect(app.texts()).toContain("route:workspace");
 
   await app.press("id:nav-agent");
   expect(app.texts()).toContain("route:agent");
@@ -24,7 +24,7 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
 
   // Back & Forward history
   await app.press("id:nav-back");
-  await app.waitFor("text:route:pages");
+  await app.waitFor("text:route:workspace");
   await app.press("id:nav-forward");
   await app.waitFor("text:route:agent");
 
@@ -75,23 +75,24 @@ test("commits input text cleanly through ToneInput", async () => {
 
 test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden states", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  // Default expanded: icon + text labels visible
-  expect(app.texts()).toContain("文档");
-  expect(app.texts()).toContain("数据表");
+  // Default expanded: consolidated Knowledge Workspace label visible, legacy split labels absent
+  expect(app.texts()).toContain("知识库");
+  expect(app.texts()).toContain("记忆");
+  expect(app.texts()).not.toContain("数据表");
 
   // 1st click -> rail (icon-only)
   await app.press("id:toggle-sidebar");
-  expect(app.texts()).not.toContain("数据表");
-  await app.press("id:nav-files");
-  await app.waitFor("text:route:files");
+  expect(app.texts()).not.toContain("知识库");
+  await app.press("id:nav-workspace");
+  await app.waitFor("text:route:workspace");
 
   // 2nd click -> hidden
   await app.press("id:toggle-sidebar");
-  expect(app.texts()).not.toContain("数据表");
+  expect(app.texts()).not.toContain("知识库");
 
   // 3rd click -> back to expanded
   await app.press("id:toggle-sidebar");
-  await app.waitFor("text:数据表");
+  await app.waitFor("text:知识库");
 });
 
 test("renders Undo toast button via JS action map and triggers callback", async () => {
@@ -112,11 +113,12 @@ test("updates default server, space, and user labels reactively on locale switch
   expect(app.texts().some((t) => t.startsWith("user:") && t !== "user:我的本机")).toBe(true);
 });
 
-test("handles fdb:// resource deep links, pair links, and OIDC auth-callback via native validator", async () => {
+test("handles fdb:// resource deep links, legacy route mapping, pair links, and OIDC auth-callback via native validator", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
 
   await app.press("id:test-deeplinks");
-  await app.waitFor("text:route:tables");
+  await app.waitFor("text:route:workspace");
+  expect(app.texts().some((t) => t.includes('"workspaceKind":"table"'))).toBe(true);
   expect(app.texts().some((t) => t.includes('"tableId":"tbl-99"'))).toBe(true);
   expect(app.texts().some((t) => t.includes('"anchor":"row1"'))).toBe(true);
 

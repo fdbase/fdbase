@@ -21,12 +21,10 @@ import type { WorkbenchRoute } from "./types";
 const NUMBERED_ROUTES: WorkbenchRoute[] = [
   "agent",
   "home",
-  "pages",
-  "tables",
-  "files",
+  "workspace",
   "memory",
-  "plugins",
   "bots",
+  "plugins",
   "settings",
 ];
 

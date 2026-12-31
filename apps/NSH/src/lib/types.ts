@@ -5,6 +5,7 @@
 
 export type WorkbenchRoute =
   | "home"
+  | "workspace"
   | "pages"
   | "tables"
   | "files"
@@ -14,7 +15,11 @@ export type WorkbenchRoute =
   | "plugins"
   | "settings";
 
+export type WorkspaceFilterKind = "all" | "page" | "table" | "file";
+
 export interface RouteParams {
+  workspaceKind?: WorkspaceFilterKind;
+  nodeId?: string;
   pageId?: string;
   tableId?: string;
   fileId?: string;
@@ -251,6 +256,57 @@ export interface OidcLoginResult {
 
 export type KbNodeKind = "folder" | "page" | "file" | "table";
 
+export type WorkspaceNodeKind =
+  | "folder"
+  | "page"
+  | "table"
+  | "file"
+  | "meeting"
+  | "calendar"
+  | (string & {});
+
+export interface WorkspaceNode {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  parent_id?: string | null;
+  position: number;
+  provider_plugin: string;
+  node_kind: WorkspaceNodeKind;
+  target_uri: string;
+  title_cache: string;
+  icon?: string | null;
+  is_pinned: boolean;
+  archived_at?: string | null;
+  created_by?: string | null;
+  created_at?: string;
+  updated_at: string;
+}
+
+export interface CreateWorkspaceNodeRequest {
+  parent_id?: string | null;
+  position?: number;
+  provider_plugin: string;
+  node_kind: WorkspaceNodeKind;
+  target_uri: string;
+  title_cache?: string;
+  icon?: string | null;
+}
+
+export interface UpdateWorkspaceNodeRequest {
+  parent_id?: string | null;
+  position?: number;
+  title_cache?: string;
+  icon?: string | null;
+  is_pinned?: boolean;
+}
+
+export interface ReorderWorkspaceNodeItem {
+  id: string;
+  parent_id?: string | null;
+  position: number;
+}
+
 export interface KbNode {
   id: string;
   space_id: string;
@@ -280,7 +336,8 @@ export type TableFieldType =
   | "select"
   | "multi_select"
   | "url"
-  | "email";
+  | "email"
+  | "relation";
 
 export interface TableField {
   id?: string;
@@ -290,6 +347,18 @@ export interface TableField {
   width?: number;
   options?: string[];
   required?: boolean;
+  relation_target?: string | null;
+}
+
+export interface TableSavedView {
+  id: string;
+  name: string;
+  viewMode: TableViewMode;
+  filterField: string;
+  filterValue: string;
+  searchQuery?: string;
+  sortKey?: string | null;
+  sortDirection?: "ascending" | "descending" | null;
 }
 
 export interface TableSchema {

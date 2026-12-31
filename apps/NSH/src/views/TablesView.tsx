@@ -7,7 +7,7 @@
  * - Real inline quick-edit strip for selected grid row + Kanban one-click status movement
  * - Full-width virtualized `DataTable` (`grow` columns, `40px` rows) + Row-as-Page `ToneSheet` (`RichEditor`)
  */
-import { cleanup, Clipboard, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type JSX, Scroll, signal, Storage, Text, View } from "nsh";
 import {
   Button,
   CodeBlockHighlight,
@@ -28,7 +28,9 @@ import {
   activeRouteParams,
   activeSpaceId,
   dataRefreshTick,
+  navigate,
   newItemRequest,
+  openDeepLink,
   pushToast,
   toastUndo,
 } from "../lib/store";
@@ -36,6 +38,7 @@ import type {
   TableField,
   TableFieldType,
   TableRecord,
+  TableSavedView,
   TableSchema,
   TableViewMode,
 } from "../lib/types";
@@ -54,15 +57,20 @@ import {
   ToneSheet,
   ToneTooltip,
 } from "../ui";
-import { t } from "../lib/i18n";
+import { resolvedBcp47, t } from "../lib/i18n";
 import { StyledSelect } from "./workspace/StyledSelect";
 import {
   buildRecordMarkdownProjection,
+  type ColumnAggregationSummary,
+  computeTableAggregations,
   formatCellValue,
   getRecordTitle,
   getTableStarterPresets,
   groupRecordsByCalendar,
   groupRecordsByKanban,
+  parseRelationLinks,
+  parseTargetUri,
+  type RelationLinkItem,
   slugifyFieldKey,
   sortAndFilterRecords,
   stripMarkdownSummary,
@@ -85,7 +93,47 @@ const fieldTypeItems = (): SelectItem[] => [
   { value: "multi_select", title: t("tables.fieldType.multi_select") },
   { value: "url", title: t("tables.fieldType.url") },
   { value: "email", title: t("tables.fieldType.email") },
+  { value: "relation", title: t("tables.fieldType.relation") },
 ];
+
+function formatAggNumber(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  const rounded = Math.round(n * 100) / 100;
+  return rounded.toLocaleString(resolvedBcp47());
+}
+
+function savedViewsStorageKey(spaceId: string, tableId: string): string {
+  return `fdbase.table.savedViews.${spaceId}.${tableId}`;
+}
+
+function parseInlineCellInput(
+  field: TableField,
+  rawText: string,
+): string | number | boolean | string[] | null {
+  if (field.type === "number") {
+    const trimmed = rawText.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (field.type === "multi_select") {
+    return rawText
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (field.type === "boolean") {
+    const low = rawText.trim().toLowerCase();
+    return low === "true" || low === "1" || low === "yes" || low === "是";
+  }
+  return rawText;
+}
+
+function rawCellToEditableText(raw: string | number | boolean | string[] | null | undefined): string {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) return raw.join(", ");
+  return String(raw);
+}
 
 function createRowBodySession(initialMarkdown: string): RichEditorSession {
   return createRichEditor({
@@ -110,14 +158,9 @@ function RowPropertyControl(props: {
   field: TableField;
   initialValue: string | number | boolean | string[] | null | undefined;
   onValueChange: (key: string, value: string | number | boolean | string[] | null) => void;
+  onOpenRelation?: (link: RelationLinkItem) => void;
 }): JSX.Element {
-  const textValue = signal<string>(
-    props.initialValue === null || props.initialValue === undefined
-      ? ""
-      : Array.isArray(props.initialValue)
-        ? props.initialValue.join(", ")
-        : String(props.initialValue),
-  );
+  const textValue = signal<string>(rawCellToEditableText(props.initialValue));
   const boolValue = signal<boolean>(Boolean(props.initialValue));
 
   if (props.field.type === "boolean") {
@@ -155,6 +198,41 @@ function RowPropertyControl(props: {
     );
   }
 
+  if (props.field.type === "relation") {
+    const links = computed(() => parseRelationLinks(textValue()));
+    return (
+      <View class="gap-1.5">
+        <ToneInput
+          value={textValue()}
+          placeholder={t("tables.inlineRelationPlaceholder")}
+          accessibilityLabel={props.field.name}
+          onChange={(v) => {
+            textValue.set(v);
+            props.onValueChange(props.field.key, v);
+          }}
+        />
+        <If when={links().length > 0}>
+          <View class="flex-row flex-wrap gap-1.5">
+            <Each of={links()} key={(l, idx) => `${props.field.key}:${idx}:${l.raw}`}>
+              {(link, idx) => (
+                <Button
+                  testID={`tables-relation-chip-${props.field.key}-${idx()}`}
+                  accessibilityLabel={t("tables.relationOpenA11y", { label: link().label })}
+                  style={MOTION.press}
+                  class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.97]"
+                  onPress={() => props.onOpenRelation?.(link())}
+                >
+                  <Text class="text-xs text-foreground">{link().label}</Text>
+                  <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
+                </Button>
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
+    );
+  }
+
   return (
     <ToneInput
       value={textValue()}
@@ -162,27 +240,19 @@ function RowPropertyControl(props: {
       accessibilityLabel={props.field.name}
       onChange={(v) => {
         textValue.set(v);
-        if (props.field.type === "number") {
-          const parsed = v.trim() === "" ? null : Number(v);
-          props.onValueChange(
-            props.field.key,
-            parsed !== null && Number.isFinite(parsed) ? parsed : null,
-          );
-        } else if (props.field.type === "multi_select") {
-          const arr = v
-            .split(/[,，]/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          props.onValueChange(props.field.key, arr);
-        } else {
-          props.onValueChange(props.field.key, v);
-        }
+        props.onValueChange(props.field.key, parseInlineCellInput(props.field, v));
       }}
     />
   );
 }
 
-export function TablesView(): JSX.Element {
+export interface TableCanvasProps {
+  hideSidebar?: boolean;
+  tableId?: string | null;
+  onSelectTableId?: (tableId: string) => void;
+}
+
+export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const tables = signal<TableSchema[]>([]);
   const activeTableId = signal<string | null>(null);
   const records = signal<TableRecord[]>([]);
@@ -200,9 +270,18 @@ export function TablesView(): JSX.Element {
   const tableSelection = signal<DataTableSelection | null>(null);
   const columnWidths = signal<Record<string, number>>({});
 
-  // Inline quick-edit bar for selected DataTable row
+  // Saved Views (named views persisted per space + table)
+  const savedViews = signal<TableSavedView[]>([]);
+  const activeSavedViewId = signal<string | null>(null);
+  const saveViewDialogOpen = signal<boolean>(false);
+  const saveViewName = signal<string>("");
+  const saveViewError = signal<string | null>(null);
+
+  // Direct Cell Inline Editing bar for selected DataTable row/cell
   const selectedRowIndex = signal<number | null>(null);
+  const inlineFieldKey = signal<string>("");
   const inlineEditValue = signal<string>("");
+  const inlineBoolValue = signal<boolean>(false);
   const inlineSaving = signal<boolean>(false);
 
   // Row-as-Page drawer signals
@@ -232,6 +311,7 @@ export function TablesView(): JSX.Element {
   const newFieldName = signal<string>("");
   const newFieldType = signal<TableFieldType>("text");
   const newFieldOptions = signal<string>("");
+  const newFieldRelationTarget = signal<string>("");
   const fieldError = signal<string | null>(null);
   const savingField = signal<boolean>(false);
 
@@ -257,10 +337,37 @@ export function TablesView(): JSX.Element {
     return tables().find((t) => t.id === id) ?? null;
   });
 
+  const loadSavedViewsForTable = async (spaceId: string, tableId: string) => {
+    activeSavedViewId.set(null);
+    try {
+      const raw = await Storage.getItem(savedViewsStorageKey(spaceId, tableId));
+      if (!raw) {
+        savedViews.set([]);
+        return;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        savedViews.set(parsed as TableSavedView[]);
+      } else {
+        savedViews.set([]);
+      }
+    } catch {
+      savedViews.set([]);
+    }
+  };
+
+  const persistSavedViews = (spaceId: string, tableId: string, next: TableSavedView[]) => {
+    savedViews.set(next);
+    void Storage.setItem(savedViewsStorageKey(spaceId, tableId), JSON.stringify(next)).catch(
+      () => undefined,
+    );
+  };
+
   const loadRecordsForTable = async (tableId: string) => {
     loading.set(true);
     tableSelection.set(null);
     selectedRowIndex.set(null);
+    void loadSavedViewsForTable(activeSpaceId(), tableId);
     try {
       const res = await apiClient.listTableRecords(tableId);
       records.set(res.records ?? []);
@@ -281,9 +388,11 @@ export function TablesView(): JSX.Element {
       list = [];
     }
     tables.set(list);
+    const propTableId = props.tableId ?? null;
     const routeTableId = activeRouteParams().tableId;
     const currentId = activeTableId();
     const chosen =
+      (propTableId ? list.find((t) => t.id === propTableId) : null) ??
       (routeTableId ? list.find((t) => t.id === routeTableId) : null) ??
       (currentId ? list.find((t) => t.id === currentId) : null) ??
       list[0] ??
@@ -291,10 +400,12 @@ export function TablesView(): JSX.Element {
     if (chosen) {
       activeTableId.set(chosen.id);
       viewMode.set(chosen.default_view ?? "grid");
+      inlineFieldKey.set(chosen.fields[0]?.key ?? "");
       await loadRecordsForTable(chosen.id);
     } else {
       activeTableId.set(null);
       records.set([]);
+      savedViews.set([]);
       loading.set(false);
     }
   };
@@ -305,12 +416,23 @@ export function TablesView(): JSX.Element {
     void Promise.resolve().then(() => loadTablesForSpace(spaceId));
   });
 
+  // React to controlled `props.tableId` changes when embedded in WorkspaceView
+  effect(() => {
+    const targetId = props.tableId ?? null;
+    if (!targetId) return;
+    if (activeTableId() === targetId) return;
+    const matched = tables().find((tb) => tb.id === targetId);
+    if (matched) {
+      void Promise.resolve().then(() => selectTable(matched, false));
+    }
+  });
+
   let lastNewSeq = newItemRequest().seq;
   effect(() => {
     const req = newItemRequest();
     if (req.seq !== lastNewSeq) {
       lastNewSeq = req.seq;
-      if (req.route === "tables") {
+      if (req.route === "tables" || (req.route === "workspace" && props.hideSidebar)) {
         void Promise.resolve().then(() => {
           if (activeTable()) {
             createRecTitle.set("");
@@ -327,14 +449,19 @@ export function TablesView(): JSX.Element {
     }
   });
 
-  const selectTable = (tbl: TableSchema) => {
+  const selectTable = (tbl: TableSchema, notifyParent = true) => {
     activeTableId.set(tbl.id);
     viewMode.set(tbl.default_view ?? "grid");
     tableSort.set(null);
     selectedRowIndex.set(null);
+    inlineFieldKey.set(tbl.fields[0]?.key ?? "");
     filterFieldKey.set("__all__");
     filterValueRaw.set("");
     filterValueCommitted.set("");
+    searchRaw.set("");
+    searchCommitted.set("");
+    activeSavedViewId.set(null);
+    if (notifyParent) props.onSelectTableId?.(tbl.id);
     void loadRecordsForTable(tbl.id);
   };
 
@@ -419,21 +546,97 @@ export function TablesView(): JSX.Element {
 
   const closeRowDrawer = () => drawerRecord.set(null);
 
-  const handleInlineQuickSave = async () => {
+  const activeInlineField = computed<TableField | null>(() => {
+    const tbl = activeTable();
+    if (!tbl || tbl.fields.length === 0) return null;
+    const key = inlineFieldKey();
+    return tbl.fields.find((f) => f.key === key) ?? tbl.fields[0] ?? null;
+  });
+
+  const columnAggregations = computed<ColumnAggregationSummary[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return computeTableAggregations(tbl.fields, visibleRecords());
+  });
+
+  const syncInlineEditor = (rec: TableRecord, field: TableField | null) => {
+    if (!field) return;
+    inlineFieldKey.set(field.key);
+    const raw = rec.cells[field.key];
+    inlineEditValue.set(rawCellToEditableText(raw));
+    inlineBoolValue.set(Boolean(raw));
+  };
+
+  const selectGridRowForEdit = (rowIndex: number, preferredFieldKey?: string) => {
+    const target = visibleRecords()[rowIndex];
+    const tbl = activeTable();
+    if (!target || !tbl) return;
+    if (selectedRowIndex() === null) animateLayout(160);
+    selectedRowIndex.set(rowIndex);
+    const field =
+      (preferredFieldKey ? tbl.fields.find((f) => f.key === preferredFieldKey) : null) ??
+      activeInlineField() ??
+      tbl.fields[0] ??
+      null;
+    syncInlineEditor(target, field);
+  };
+
+  const openRelationLink = (link: RelationLinkItem) => {
+    if (link.uri && link.uri.startsWith("fdb://")) {
+      const parsed = parseTargetUri(link.uri);
+      if (parsed.kind === "table" || parsed.kind === "tables") {
+        const targetId = parsed.targetId ?? undefined;
+        const localTable = targetId ? tables().find((tb) => tb.id === targetId) : null;
+        if (localTable) {
+          selectTable(localTable);
+          return;
+        }
+        navigate("workspace", { workspaceKind: "table", ...(targetId ? { tableId: targetId } : {}) });
+        return;
+      }
+      if (parsed.kind === "file" || parsed.kind === "files") {
+        navigate("workspace", {
+          workspaceKind: "file",
+          ...(parsed.targetId ? { fileId: parsed.targetId } : {}),
+        });
+        return;
+      }
+      if (parsed.kind === "page" || parsed.kind === "kb" || parsed.kind === "document") {
+        navigate("workspace", {
+          workspaceKind: "page",
+          ...(parsed.targetId ? { pageId: parsed.targetId } : {}),
+        });
+        return;
+      }
+      openDeepLink(link.uri);
+      return;
+    }
+    const matchingTable = tables().find(
+      (tb) => tb.name.toLowerCase() === link.label.toLowerCase() || tb.id === link.label,
+    );
+    if (matchingTable) {
+      selectTable(matchingTable);
+      return;
+    }
+    navigate("workspace", { workspaceKind: "page" });
+  };
+
+  const handleInlineSaveCellValue = async (
+    field: TableField,
+    nextVal: string | number | boolean | string[] | null,
+  ) => {
     const tbl = activeTable();
     const rec = selectedGridRecord();
     if (!tbl || !rec) return;
-    const primaryField = tbl.fields.find((f) => f.type === "text") ?? tbl.fields[0];
-    if (!primaryField) return;
-    const nextVal = inlineEditValue().trim();
-    if (!nextVal) return;
     inlineSaving.set(true);
-    const nextCells = { ...rec.cells, [primaryField.key]: nextVal };
+    const nextCells = { ...rec.cells, [field.key]: nextVal };
     try {
       const updated = await apiClient.updateTableRecord(tbl.id, rec.id, {
         cells: nextCells,
       });
       records.update((list) => list.map((r) => (r.id === rec.id ? updated : r)));
+      inlineEditValue.set(rawCellToEditableText(updated.cells[field.key]));
+      inlineBoolValue.set(Boolean(updated.cells[field.key]));
     } catch (err) {
       pushToast({
         title: err instanceof Error ? err.message : t("common.updateFailed"),
@@ -442,6 +645,83 @@ export function TablesView(): JSX.Element {
     } finally {
       inlineSaving.set(false);
     }
+  };
+
+  const handleInlineQuickSave = async () => {
+    const field = activeInlineField();
+    if (!field) return;
+    const parsed = parseInlineCellInput(field, inlineEditValue());
+    await handleInlineSaveCellValue(field, parsed);
+  };
+
+  const handleApplySavedView = (sv: TableSavedView) => {
+    animateLayout(150);
+    activeSavedViewId.set(sv.id);
+    viewMode.set(sv.viewMode);
+    filterFieldKey.set(sv.filterField || "__all__");
+    filterValueRaw.set(sv.filterValue || "");
+    filterValueCommitted.set(sv.filterValue || "");
+    searchRaw.set(sv.searchQuery || "");
+    searchCommitted.set(sv.searchQuery || "");
+    tableSort.set(
+      sv.sortKey && sv.sortDirection
+        ? { key: sv.sortKey, direction: sv.sortDirection }
+        : null,
+    );
+    if (sv.filterField !== "__all__" || sv.filterValue || sv.searchQuery) {
+      filterBarOpen.set(true);
+    }
+  };
+
+  const handleResetToDefaultView = () => {
+    animateLayout(150);
+    activeSavedViewId.set(null);
+    viewMode.set(activeTable()?.default_view ?? "grid");
+    filterFieldKey.set("__all__");
+    filterValueRaw.set("");
+    filterValueCommitted.set("");
+    searchRaw.set("");
+    searchCommitted.set("");
+    tableSort.set(null);
+  };
+
+  const handleConfirmSaveView = () => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    const name = saveViewName().trim();
+    if (!name) {
+      saveViewError.set(t("tables.savedViews.enterName"));
+      return;
+    }
+    const sort = tableSort();
+    const created: TableSavedView = {
+      id: `sv-${Date.now().toString(36)}`,
+      name,
+      viewMode: viewMode(),
+      filterField: filterFieldKey(),
+      filterValue: filterValueCommitted() || filterValueRaw(),
+      searchQuery: searchCommitted() || searchRaw(),
+      sortKey: sort?.key ?? null,
+      sortDirection: sort?.direction ?? null,
+    };
+    const next = [...savedViews(), created];
+    persistSavedViews(activeSpaceId(), tbl.id, next);
+    activeSavedViewId.set(created.id);
+    saveViewDialogOpen.set(false);
+    saveViewName.set("");
+    saveViewError.set(null);
+    pushToast({ title: t("tables.savedViews.savedToast", { name }), severity: "success" });
+  };
+
+  const handleDeleteSavedView = (sv: TableSavedView) => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    const next = savedViews().filter((v) => v.id !== sv.id);
+    persistSavedViews(activeSpaceId(), tbl.id, next);
+    if (activeSavedViewId() === sv.id) {
+      activeSavedViewId.set(null);
+    }
+    pushToast({ title: t("tables.savedViews.deletedToast", { name: sv.name }), severity: "neutral" });
   };
 
   const handleKanbanMoveStatus = async (rec: TableRecord, nextStatus: string) => {
@@ -576,16 +856,20 @@ export function TablesView(): JSX.Element {
       .split(/[,，]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const relTarget = newFieldRelationTarget().trim();
+    const fieldOptionsJson: Record<string, unknown> | undefined =
+      (type === "select" || type === "multi_select") && opts.length > 0
+        ? { options: opts }
+        : type === "relation"
+          ? { semantic_type: "relation", ...(relTarget ? { relation_target: relTarget } : {}) }
+          : undefined;
     const editId = editingFieldId();
     try {
       if (editId) {
         const updated = await apiClient.updateTableField(tbl.id, editId, {
           name,
           field_type: type,
-          options_json:
-            (type === "select" || type === "multi_select") && opts.length > 0
-              ? { options: opts }
-              : undefined,
+          options_json: fieldOptionsJson,
         });
         tables.update((list) =>
           list.map((tb) =>
@@ -599,10 +883,7 @@ export function TablesView(): JSX.Element {
           key: slugifyFieldKey(name),
           name,
           field_type: type,
-          options_json:
-            (type === "select" || type === "multi_select") && opts.length > 0
-              ? { options: opts }
-              : undefined,
+          options_json: fieldOptionsJson,
         });
         animateLayout(160);
         tables.update((list) =>
@@ -612,6 +893,7 @@ export function TablesView(): JSX.Element {
       editingFieldId.set(null);
       newFieldName.set("");
       newFieldOptions.set("");
+      newFieldRelationTarget.set("");
       fieldDialogOpen.set(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("tables.saveFieldFailed");
@@ -800,59 +1082,61 @@ export function TablesView(): JSX.Element {
 
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="tables-view">
-      {/* Left 272px Codync Table Roster */}
-      <View class="w-[272px] bg-sidebar border-r border-border flex-col">
-        <View class="h-[54px] px-4 flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-foreground">{t("tables.title")}</Text>
-          <Button
-            testID="tables-create-table-btn"
-            accessibilityLabel={t("tables.newTable")}
-            tooltip={<ToneTooltip label={t("tables.newTable")} />}
-            style={MOTION.press}
-            class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-            onPress={() => {
-              createTableName.set("");
-              createTableError.set(null);
-              createTableOpen.set(true);
-            }}
-          >
-            <ToneIcon name="plus" size={14} />
-          </Button>
-        </View>
-        <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
-          <If
-            when={tables().length > 0}
-            else={
-              <View class="px-3 py-6">
-                <Text class="text-xs text-ink-tertiary">{t("tables.emptyList")}</Text>
-              </View>
-            }
-          >
-            <Each of={tables()} key={(tb) => tb.id}>
-              {(tbl) => (
-                <Button
-                  testID={`tables-roster-${tbl().id}`}
-                  accessibilityLabel={t("tables.switchToA11y", { name: tbl().name })}
-                  style={MOTION.press}
-                  class={`flex-row items-center gap-2.5 px-3 py-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${activeTableId() === tbl().id ? "bg-tint-strong" : "hover:bg-tint-field"}`}
-                  onPress={() => selectTable(tbl())}
-                >
-                  <ToneIcon
-                    name="table-2"
-                    size={14}
-                    class={activeTableId() === tbl().id ? "tint-foreground" : "tint-ink-tertiary"}
-                  />
-                  <Text
-                    class={`text-sm truncate flex-1 ${activeTableId() === tbl().id ? "font-medium text-foreground" : "text-foreground"}`}
+      {/* Left 272px Codync Table Roster (hidden when embedded in WorkspaceView) */}
+      <If when={!props.hideSidebar}>
+        <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="tables-sidebar">
+          <View class="h-[54px] px-4 flex-row items-center justify-between gap-2">
+            <Text class="text-base font-semibold text-foreground">{t("tables.title")}</Text>
+            <Button
+              testID="tables-create-table-btn"
+              accessibilityLabel={t("tables.newTable")}
+              tooltip={<ToneTooltip label={t("tables.newTable")} />}
+              style={MOTION.press}
+              class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => {
+                createTableName.set("");
+                createTableError.set(null);
+                createTableOpen.set(true);
+              }}
+            >
+              <ToneIcon name="plus" size={14} />
+            </Button>
+          </View>
+          <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
+            <If
+              when={tables().length > 0}
+              else={
+                <View class="px-3 py-6">
+                  <Text class="text-xs text-ink-tertiary">{t("tables.emptyList")}</Text>
+                </View>
+              }
+            >
+              <Each of={tables()} key={(tb) => tb.id}>
+                {(tbl) => (
+                  <Button
+                    testID={`tables-roster-${tbl().id}`}
+                    accessibilityLabel={t("tables.switchToA11y", { name: tbl().name })}
+                    style={MOTION.press}
+                    class={`flex-row items-center gap-2.5 px-3 py-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${activeTableId() === tbl().id ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+                    onPress={() => selectTable(tbl())}
                   >
-                    {tbl().name}
-                  </Text>
-                </Button>
-              )}
-            </Each>
-          </If>
-        </Scroll>
-      </View>
+                    <ToneIcon
+                      name="table-2"
+                      size={14}
+                      class={activeTableId() === tbl().id ? "tint-foreground" : "tint-ink-tertiary"}
+                    />
+                    <Text
+                      class={`text-sm truncate flex-1 ${activeTableId() === tbl().id ? "font-medium text-foreground" : "text-foreground"}`}
+                    >
+                      {tbl().name}
+                    </Text>
+                  </Button>
+                )}
+              </Each>
+            </If>
+          </Scroll>
+        </View>
+      </If>
 
       {/* Main Table Workspace */}
       <View class="flex-1 flex-col overflow-hidden bg-background">
@@ -959,6 +1243,82 @@ export function TablesView(): JSX.Element {
             </View>
           </View>
 
+          {/* Saved Views Strip (Named Views: mode + filter + sort) */}
+          <View
+            class="h-[36px] flex-row items-center justify-between px-5 border-b border-border bg-background gap-2"
+            testID="tables-saved-views-bar"
+          >
+            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+              <Button
+                testID="tables-saved-view-default"
+                selected={activeSavedViewId() === null}
+                style={MOTION.press}
+                class={`px-2.5 py-0.5 rounded-full active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+                  activeSavedViewId() === null ? "bg-tint-strong" : "hover:bg-tint-field"
+                }`}
+                onPress={handleResetToDefaultView}
+              >
+                <Text
+                  class={`text-xs ${
+                    activeSavedViewId() === null ? "font-medium text-foreground" : "text-ink-secondary"
+                  }`}
+                >
+                  {t("tables.savedViews.default")}
+                </Text>
+              </Button>
+
+              <Each of={savedViews()} key={(sv) => sv.id}>
+                {(sv) => {
+                  const isActive = () => activeSavedViewId() === sv().id;
+                  return (
+                    <View
+                      class={`flex-row items-center rounded-full ${
+                        isActive() ? "bg-tint-strong" : "bg-tint-group"
+                      }`}
+                    >
+                      <Button
+                        testID={`tables-saved-view-${sv().id}`}
+                        selected={isActive()}
+                        style={MOTION.press}
+                        class="pl-2.5 pr-1.5 py-0.5 rounded-l-full hover:bg-tint-field active:scale-[0.97]"
+                        onPress={() => handleApplySavedView(sv())}
+                      >
+                        <Text
+                          class={`text-xs ${
+                            isActive() ? "font-medium text-foreground" : "text-ink-secondary"
+                          }`}
+                        >
+                          {sv().name}
+                        </Text>
+                      </Button>
+                      <Button
+                        testID={`tables-saved-view-delete-${sv().id}`}
+                        accessibilityLabel={t("tables.savedViews.deleteA11y", { name: sv().name })}
+                        style={MOTION.press}
+                        class="h-5 w-5 items-center justify-center rounded-full hover:bg-tint-field active:scale-[0.94] mr-0.5"
+                        onPress={() => handleDeleteSavedView(sv())}
+                      >
+                        <ToneIcon name="x" size={11} class="tint-ink-tertiary" />
+                      </Button>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+
+            <ToneButton
+              label={t("tables.savedViews.saveCurrent")}
+              variant="ghost"
+              size="sm"
+              testID="tables-save-view-btn"
+              onPress={() => {
+                saveViewName.set("");
+                saveViewError.set(null);
+                saveViewDialogOpen.set(true);
+              }}
+            />
+          </View>
+
           {/* On-demand Filter Row */}
           <If when={filterBarOpen()}>
             <View class="flex-row items-center gap-2.5 px-5 py-2 border-b border-border bg-surface">
@@ -1008,44 +1368,170 @@ export function TablesView(): JSX.Element {
             </View>
           </If>
 
-          {/* Inline Quick-Edit Bar (appears when a Grid row is selected) */}
-          <If when={viewMode() === "grid" && Boolean(selectedGridRecord())}>
+          {/* Direct Cell Inline Editor Bar (supports every field type: text/number/select/boolean/date/relation) */}
+          <If when={viewMode() === "grid" && Boolean(selectedGridRecord()) && Boolean(activeInlineField())}>
             <View
-              class="flex-row items-center gap-2 px-5 py-2 border-b border-border bg-surface"
+              class="flex-col gap-1.5 px-5 py-2 border-b border-border bg-surface"
               testID="tables-inline-edit-bar"
             >
-              <ToneInput
-                class="flex-1 max-w-[360px]"
-                value={inlineEditValue()}
-                placeholder={t("tables.quickEditPlaceholder")}
-                testID="tables-inline-edit-input"
-                onChange={(v) => inlineEditValue.set(v)}
-                onSubmit={() => void handleInlineQuickSave()}
-              />
-              <ToneButton
-                label={t("tables.update")}
-                variant="secondary"
-                size="sm"
-                busy={inlineSaving()}
-                testID="tables-inline-save-btn"
-                onPress={() => void handleInlineQuickSave()}
-              />
-              <ToneButton
-                label={t("tables.rowAsPage")}
-                variant="ghost"
-                size="sm"
-                testID="tables-inline-open-sheet-btn"
-                onPress={() => {
-                  const rec = selectedGridRecord();
-                  if (rec) openRowDrawer(rec);
-                }}
-              />
+              <View
+                class="flex-row items-center gap-1 flex-wrap"
+                accessibilityLabel={t("tables.inlineFieldA11y")}
+              >
+                <Each of={activeTable()?.fields ?? []} key={(f) => f.key}>
+                  {(field) => {
+                    const isPicked = () => activeInlineField()?.key === field().key;
+                    return (
+                      <Button
+                        testID={`tables-inline-field-${field().key}`}
+                        selected={isPicked()}
+                        style={MOTION.press}
+                        class={`px-2 py-0.5 rounded-[6px] active:scale-[0.97] ${
+                          isPicked() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+                        }`}
+                        onPress={() => {
+                          const rec = selectedGridRecord();
+                          if (rec) syncInlineEditor(rec, field());
+                        }}
+                      >
+                        <Text
+                          class={`text-xs ${
+                            isPicked() ? "font-medium text-foreground" : "text-ink-secondary"
+                          }`}
+                        >
+                          {field().name}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+
+              <View class="flex-row items-center gap-2">
+                <If when={activeInlineField()?.type === "boolean"}>
+                  <ToneButton
+                    label={inlineBoolValue() ? t("common.yes") : t("common.no")}
+                    variant="secondary"
+                    size="sm"
+                    selected={inlineBoolValue()}
+                    busy={inlineSaving()}
+                    testID="tables-inline-bool-toggle"
+                    onPress={() => {
+                      const field = activeInlineField();
+                      if (!field) return;
+                      const next = !inlineBoolValue();
+                      inlineBoolValue.set(next);
+                      void handleInlineSaveCellValue(field, next);
+                    }}
+                  />
+                </If>
+
+                <If
+                  when={
+                    activeInlineField()?.type === "select" &&
+                    (activeInlineField()?.options?.length ?? 0) > 0
+                  }
+                >
+                  <View class="w-[220px]">
+                    <StyledSelect
+                      items={[
+                        { value: "__empty__", title: t("common.noneSelected") },
+                        ...(activeInlineField()?.options ?? []).map((opt) => ({
+                          value: opt,
+                          title: opt,
+                        })),
+                      ]}
+                      value={inlineEditValue() || "__empty__"}
+                      accessibilityLabel={activeInlineField()?.name ?? ""}
+                      testID="tables-inline-select"
+                      onChange={(value) => {
+                        const field = activeInlineField();
+                        if (!field) return;
+                        const next = !value || value === "__empty__" ? null : value;
+                        inlineEditValue.set(next ?? "");
+                        void handleInlineSaveCellValue(field, next);
+                      }}
+                    />
+                  </View>
+                </If>
+
+                <If
+                  when={
+                    activeInlineField()?.type !== "boolean" &&
+                    !(
+                      activeInlineField()?.type === "select" &&
+                      (activeInlineField()?.options?.length ?? 0) > 0
+                    )
+                  }
+                >
+                  <ToneInput
+                    class="flex-1 max-w-[360px]"
+                    value={inlineEditValue()}
+                    placeholder={
+                      activeInlineField()?.type === "relation"
+                        ? t("tables.inlineRelationPlaceholder")
+                        : activeInlineField()?.type === "date"
+                          ? "YYYY-MM-DD"
+                          : t("tables.quickEditPlaceholder")
+                    }
+                    testID="tables-inline-edit-input"
+                    onChange={(v) => inlineEditValue.set(v)}
+                    onSubmit={() => void handleInlineQuickSave()}
+                  />
+                  <ToneButton
+                    label={t("tables.update")}
+                    variant="secondary"
+                    size="sm"
+                    busy={inlineSaving()}
+                    testID="tables-inline-save-btn"
+                    onPress={() => void handleInlineQuickSave()}
+                  />
+                </If>
+
+                <If
+                  when={
+                    activeInlineField()?.type === "relation" &&
+                    parseRelationLinks(inlineEditValue()).length > 0
+                  }
+                >
+                  <View class="flex-row items-center gap-1">
+                    <Each
+                      of={parseRelationLinks(inlineEditValue())}
+                      key={(l, idx) => `inline-rel:${idx}:${l.raw}`}
+                    >
+                      {(link, idx) => (
+                        <Button
+                          testID={`tables-inline-relation-chip-${idx()}`}
+                          accessibilityLabel={t("tables.relationOpenA11y", { label: link().label })}
+                          style={MOTION.press}
+                          class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.97]"
+                          onPress={() => openRelationLink(link())}
+                        >
+                          <Text class="text-xs text-foreground">{link().label}</Text>
+                          <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
+                        </Button>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+
+                <ToneButton
+                  label={t("tables.rowAsPage")}
+                  variant="ghost"
+                  size="sm"
+                  testID="tables-inline-open-sheet-btn"
+                  onPress={() => {
+                    const rec = selectedGridRecord();
+                    if (rec) openRowDrawer(rec);
+                  }}
+                />
+              </View>
             </View>
           </If>
 
-          {/* View 1: Full-width Virtualized DataTable */}
+          {/* View 1: Full-width Virtualized DataTable + Bottom Aggregation Bar */}
           <If when={viewMode() === "grid"}>
-            <View class="flex-1 w-full overflow-hidden" testID="tables-grid-view">
+            <View class="flex-1 w-full flex-col overflow-hidden" testID="tables-grid-view">
               <DataTable
                 class="flex-1 w-full"
                 columns={dataTableColumns()}
@@ -1083,7 +1569,25 @@ export function TablesView(): JSX.Element {
                   selectionOutline: "border-ring",
                   empty: "bg-background text-ink-secondary",
                 }}
-                onSelectionChange={({ selection }) => tableSelection.set(selection)}
+                onSelectionChange={({ selection }) => {
+                  tableSelection.set(selection);
+                  const selObj = selection as unknown as {
+                    row?: number;
+                    column?: number;
+                    key?: string;
+                    focus?: { row?: number; column?: number };
+                    active?: { row?: number; column?: number };
+                  } | null;
+                  const rowIdx = selObj?.focus?.row ?? selObj?.active?.row ?? selObj?.row;
+                  const colIdx = selObj?.focus?.column ?? selObj?.active?.column ?? selObj?.column;
+                  if (typeof rowIdx === "number" && rowIdx >= 0) {
+                    const tbl = activeTable();
+                    const colKey =
+                      selObj?.key ??
+                      (typeof colIdx === "number" ? tbl?.fields[colIdx]?.key : undefined);
+                    selectGridRowForEdit(rowIdx, colKey);
+                  }
+                }}
                 onSortChange={({ sort }) => tableSort.set(sort)}
                 onColumnResize={({ key, width }) => {
                   const tbl = activeTable();
@@ -1107,12 +1611,7 @@ export function TablesView(): JSX.Element {
                 onRowPress={({ row, clicks }) => {
                   const target = visibleRecords()[row];
                   if (!target) return;
-                  if (selectedRowIndex() === null) animateLayout(160);
-                  selectedRowIndex.set(row);
-                  const tbl = activeTable();
-                  if (tbl) {
-                    inlineEditValue.set(getRecordTitle(target, tbl.fields));
-                  }
+                  selectGridRowForEdit(row);
                   if (clicks >= 2) openRowDrawer(target);
                 }}
                 empty={
@@ -1121,6 +1620,59 @@ export function TablesView(): JSX.Element {
                   </View>
                 }
               />
+
+              {/* Bottom Aggregation Footer Bar (row count + number sum/avg + boolean checked) */}
+              <View
+                class="h-9 flex-row items-center justify-between px-5 border-t border-border bg-surface gap-4 shrink-0"
+                testID="tables-aggregation-bar"
+              >
+                <View class="flex-row items-center gap-4 flex-1 min-w-0">
+                  <Text
+                    class="text-xs font-medium text-ink-secondary tabular-nums"
+                    testID="tables-agg-count"
+                  >
+                    {t("tables.agg.totalRows", { count: visibleRecords().length })}
+                  </Text>
+                  <Each of={columnAggregations()} key={(agg) => agg.fieldKey}>
+                    {(agg) => (
+                      <Text
+                        class="text-xs text-ink-secondary tabular-nums truncate"
+                        testID={`tables-agg-col-${agg().fieldKey}`}
+                      >
+                        {agg().kind === "number"
+                          ? t("tables.agg.sumAvg", {
+                              name: agg().fieldName,
+                              sum: formatAggNumber(
+                                (agg() as Extract<ColumnAggregationSummary, { kind: "number" }>).sum,
+                              ),
+                              avg: formatAggNumber(
+                                (agg() as Extract<ColumnAggregationSummary, { kind: "number" }>).avg,
+                              ),
+                            })
+                          : t("tables.agg.checked", {
+                              name: agg().fieldName,
+                              checked: (
+                                agg() as Extract<ColumnAggregationSummary, { kind: "boolean" }>
+                              ).checked,
+                              total: (
+                                agg() as Extract<ColumnAggregationSummary, { kind: "boolean" }>
+                              ).total,
+                            })}
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+
+                <If when={visibleRecords().length > 0 && selectedRowIndex() === null}>
+                  <ToneButton
+                    label={t("common.edit")}
+                    variant="ghost"
+                    size="sm"
+                    testID="tables-quick-inline-btn"
+                    onPress={() => selectGridRowForEdit(0)}
+                  />
+                </If>
+              </View>
             </View>
           </If>
 
@@ -1338,6 +1890,10 @@ export function TablesView(): JSX.Element {
                   onValueChange={(key, val) => {
                     drawerDraftCells.update((prev) => ({ ...prev, [key]: val }));
                   }}
+                  onOpenRelation={(link) => {
+                    closeRowDrawer();
+                    openRelationLink(link);
+                  }}
                 />
               </View>
             )}
@@ -1478,6 +2034,7 @@ export function TablesView(): JSX.Element {
                           newFieldName.set(field().name);
                           newFieldType.set(field().type);
                           newFieldOptions.set((field().options ?? []).join(", "));
+                          newFieldRelationTarget.set(field().relation_target ?? "");
                         }}
                       />
                       <ToneButton
@@ -1522,6 +2079,15 @@ export function TablesView(): JSX.Element {
             value={newFieldOptions()}
             placeholder={t("tables.optionsPlaceholder")}
             onChange={(v) => newFieldOptions.set(v)}
+          />
+        </If>
+        <If when={newFieldType() === "relation"}>
+          <ToneInput
+            label={t("tables.relationTargetLabel")}
+            value={newFieldRelationTarget()}
+            placeholder={t("tables.relationTargetPlaceholder")}
+            testID="tables-relation-target-input"
+            onChange={(v) => newFieldRelationTarget.set(v)}
           />
         </If>
       </ToneDialog>
@@ -1605,6 +2171,43 @@ export function TablesView(): JSX.Element {
         />
       </ToneDialog>
 
+      {/* Save Named View Dialog */}
+      <ToneDialog
+        open={saveViewDialogOpen()}
+        title={t("tables.savedViews.dialogTitle")}
+        testID="tables-save-view-dialog"
+        onClose={() => saveViewDialogOpen.set(false)}
+        footer={
+          <View class="flex-row items-center gap-2">
+            <ToneButton
+              label={t("common.cancel")}
+              variant="ghost"
+              onPress={() => saveViewDialogOpen.set(false)}
+            />
+            <ToneButton
+              label={t("common.save")}
+              variant="primary"
+              testID="tables-confirm-save-view"
+              onPress={handleConfirmSaveView}
+            />
+          </View>
+        }
+      >
+        <ToneInput
+          label={t("tables.savedViews.nameLabel")}
+          value={saveViewName()}
+          placeholder={t("tables.savedViews.namePlaceholder")}
+          error={saveViewError()}
+          autoFocus={true}
+          testID="tables-save-view-name-input"
+          onChange={(v) => {
+            saveViewName.set(v);
+            if (saveViewError()) saveViewError.set(null);
+          }}
+          onSubmit={handleConfirmSaveView}
+        />
+      </ToneDialog>
+
       {/* Delete Table Confirmation Dialog */}
       <ToneDialog
         open={Boolean(deleteTableTarget())}
@@ -1632,4 +2235,8 @@ export function TablesView(): JSX.Element {
       />
     </View>
   );
+}
+
+export function TablesView(): JSX.Element {
+  return <TableCanvas />;
 }

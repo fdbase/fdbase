@@ -24,6 +24,7 @@ import { G2 } from "../ui";
 function buildStaticActions(): CommandItem[] {
   return [
     { id: "nav:home", label: t("cmd.nav.home"), group: t("cmd.group.nav"), keywords: ["home", "workspace", "主页"] },
+    { id: "nav:workspace", label: t("cmd.nav.workspace"), group: t("cmd.group.nav"), keywords: ["workspace", "knowledge", "kb", "知识库", "文档", "数据表", "文件"] },
     { id: "nav:pages", label: t("cmd.nav.pages"), group: t("cmd.group.nav"), keywords: ["pages", "kb", "markdown", "文档"] },
     { id: "nav:tables", label: t("cmd.nav.tables"), group: t("cmd.group.nav"), keywords: ["tables", "grid", "kanban", "数据表"] },
     { id: "nav:files", label: t("cmd.nav.files"), group: t("cmd.group.nav"), keywords: ["files", "workspace", "文件"] },
@@ -126,6 +127,9 @@ function CommandPaletteInner(): JSX.Element {
     switch (id) {
       case "nav:home":
         navigate("home");
+        break;
+      case "nav:workspace":
+        navigate("workspace");
         break;
       case "nav:pages":
         navigate("pages");
