@@ -4,8 +4,13 @@
 use std::collections::HashSet;
 
 use fdbase_proto::dto::canvases::{
-    BuiltinWidgetSource, CanvasLayout, CanvasWidget, WidgetAppearance, WidgetPosition,
-    WidgetPrimitive, WidgetSize,
+    BuiltinWidgetSource, CanvasLayout, CanvasWidget, PluginWidgetSource, WidgetAppearance,
+    WidgetPosition, WidgetPrimitive, WidgetSize,
+};
+use fdbase_proto::dto::ext_catalog::PluginWidgetQuickActions;
+use fdbase_proto::dto::plugins::{
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_PROJECTS,
+    CORE_PLUGIN_WORKFLOWS,
 };
 use fdbase_proto::{AppError, UserId};
 use serde_json::json;
@@ -25,6 +30,12 @@ pub const DEFAULT_HOME_SLUG: &str = "home";
 /// Default title for a space's primary Home canvas.
 pub const DEFAULT_HOME_TITLE: &str = "我的桌面";
 
+/// Canonical provider identifier for the MemoryHub core widget.
+pub const CORE_PLUGIN_MEMORY: &str = "core.memory";
+
+/// Canonical provider identifier for the L1 team usage core widget.
+pub const CORE_PLUGIN_USAGE: &str = "core.usage";
+
 const BUILTIN_WIDGET_TYPES: &[&str] = &[
     "recent_docs",
     "recent_chats",
@@ -35,6 +46,14 @@ const BUILTIN_WIDGET_TYPES: &[&str] = &[
     "table_chart",
     "table_list",
     "markdown_note",
+    "calendar_schedule",
+    "bot_triggers",
+    "bot_team_tasks",
+    "workflow_runs",
+    "project_progress",
+    "recent_meetings",
+    "pinned_memories",
+    "team_usage",
     "stat",
     "stat_grid",
     "countdown",
@@ -47,6 +66,137 @@ const BUILTIN_WIDGET_TYPES: &[&str] = &[
     "split",
     "tabs",
 ];
+
+/// Static descriptor for a Core Plugin declarative home widget.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CorePluginWidgetSpec {
+    pub plugin_id: &'static str,
+    pub widget_type: &'static str,
+    pub primitive: WidgetPrimitive,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub supported_sizes: &'static [WidgetSize],
+    pub default_size: WidgetSize,
+    pub open_route: Option<&'static str>,
+    pub create_command: Option<&'static str>,
+}
+
+/// Catalog of all 8 Core Plugin declarative home widgets covering 7 high-frequency modules.
+pub(super) const CORE_PLUGIN_WIDGET_SPECS: &[CorePluginWidgetSpec] = &[
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_CALENDAR,
+        widget_type: "calendar_schedule",
+        primitive: WidgetPrimitive::Calendar,
+        title: "日程日历",
+        description: "展示当月日程标记与今明日程安排，宽卡自动切换左列表右月历",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1, WidgetSize::S2x2],
+        default_size: WidgetSize::S2x1,
+        open_route: Some("calendar"),
+        create_command: Some("calendar.create_event"),
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_BOTS,
+        widget_type: "bot_triggers",
+        primitive: WidgetPrimitive::List,
+        title: "Bot 定时触发器",
+        description: "查看当前空间自主值守触发器的启用状态、调度摘要与最近运行状态",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("bots"),
+        create_command: None,
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_BOTS,
+        widget_type: "bot_team_tasks",
+        primitive: WidgetPrimitive::List,
+        title: "Bot 团队任务",
+        description: "追踪当前空间多智能体协作委派任务与团队动态",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("bots"),
+        create_command: None,
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_WORKFLOWS,
+        widget_type: "workflow_runs",
+        primitive: WidgetPrimitive::List,
+        title: "工作流运行记录",
+        description: "展示当前空间工作流近期运行状态、步骤进度与触发时间",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("workflows"),
+        create_command: None,
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_PROJECTS,
+        widget_type: "project_progress",
+        primitive: WidgetPrimitive::Progress,
+        title: "项目进度",
+        description: "汇总当前空间活跃项目及任务完成度，宽卡同步展示项目清单",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1, WidgetSize::S2x2],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("projects"),
+        create_command: Some("projects.create_task"),
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_MEETINGS,
+        widget_type: "recent_meetings",
+        primitive: WidgetPrimitive::List,
+        title: "近期会议",
+        description: "查看当前空间近期会议记录、转写摘要与待办行动项数量",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("meetings"),
+        create_command: None,
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_MEMORY,
+        widget_type: "pinned_memories",
+        primitive: WidgetPrimitive::List,
+        title: "置顶记忆",
+        description: "展示当前空间 MemoryHub 置顶及最新有效记忆条目",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("memory"),
+        create_command: None,
+    },
+    CorePluginWidgetSpec {
+        plugin_id: CORE_PLUGIN_USAGE,
+        widget_type: "team_usage",
+        primitive: WidgetPrimitive::Tabs,
+        title: "团队用量统计",
+        description: "仅管理员可见的组织/空间模型用量排行与活动概览统计",
+        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1, WidgetSize::S2x2],
+        default_size: WidgetSize::S1x1,
+        open_route: Some("settings"),
+        create_command: None,
+    },
+];
+
+/// Builds [`PluginWidgetSource`] entries for all 8 Core Plugin widgets given a per-plugin
+/// enabled resolver closure.
+pub(super) fn core_plugin_widget_sources<F>(mut is_enabled: F) -> Vec<PluginWidgetSource>
+where
+    F: FnMut(&str) -> bool,
+{
+    CORE_PLUGIN_WIDGET_SPECS
+        .iter()
+        .map(|spec| PluginWidgetSource {
+            plugin_id: spec.plugin_id.to_string(),
+            widget_type: spec.widget_type.to_string(),
+            primitive: spec.primitive,
+            title: spec.title.to_string(),
+            description: spec.description.to_string(),
+            supported_sizes: spec.supported_sizes.to_vec(),
+            default_size: spec.default_size,
+            quick_actions: Some(PluginWidgetQuickActions {
+                create_command: spec.create_command.map(str::to_string),
+                open_route: spec.open_route.map(str::to_string),
+            }),
+            enabled: is_enabled(spec.plugin_id),
+        })
+        .collect()
+}
 
 /// Validates a [`CanvasLayout`] against ADR-0004 Phase 1 structural, grid, appearance, and
 /// primitive invariants.
@@ -107,6 +257,17 @@ pub fn validate_canvas_layout(layout: &CanvasLayout) -> Result<(), AppError> {
         if provider == "builtin" && !BUILTIN_WIDGET_TYPES.contains(&wtype) {
             return Err(AppError::BadRequest(format!(
                 "unknown builtin widget_type '{wtype}' on widget '{id}'"
+            )));
+        }
+        if CORE_PLUGIN_WIDGET_SPECS
+            .iter()
+            .any(|spec| spec.plugin_id == provider)
+            && !CORE_PLUGIN_WIDGET_SPECS
+                .iter()
+                .any(|spec| spec.plugin_id == provider && spec.widget_type == wtype)
+        {
+            return Err(AppError::BadRequest(format!(
+                "unknown widget_type '{wtype}' for core plugin '{provider}' on widget '{id}'"
             )));
         }
 
@@ -538,6 +699,71 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn all_eight_core_plugin_widgets_pass_validation_and_appear_in_sources()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sources = core_plugin_widget_sources(|plugin_id| plugin_id != CORE_PLUGIN_MEETINGS);
+        assert_eq!(sources.len(), 8);
+
+        let expected_types = [
+            "calendar_schedule",
+            "bot_triggers",
+            "bot_team_tasks",
+            "workflow_runs",
+            "project_progress",
+            "recent_meetings",
+            "pinned_memories",
+            "team_usage",
+        ];
+        for expected in expected_types {
+            assert!(
+                sources.iter().any(|s| s.widget_type == expected),
+                "missing core plugin widget source '{expected}'"
+            );
+        }
+
+        let meetings_source = sources
+            .iter()
+            .find(|s| s.widget_type == "recent_meetings")
+            .ok_or("recent_meetings source missing")?;
+        assert!(!meetings_source.enabled);
+
+        // All 8 core plugin widgets validate cleanly with their canonical provider.
+        let widgets: Vec<CanvasWidget> = sources
+            .iter()
+            .enumerate()
+            .map(|(idx, src)| CanvasWidget {
+                id: format!("w_core_{idx}"),
+                provider: src.plugin_id.clone(),
+                widget_type: src.widget_type.clone(),
+                size: src.default_size,
+                pos: WidgetPosition {
+                    col: 0,
+                    row: u32::try_from(idx).unwrap_or(0),
+                },
+                title: src.title.clone(),
+                appearance: WidgetAppearance::default(),
+                config: json!({}),
+                spec: json!({ "primitive": src.primitive }),
+            })
+            .collect();
+        let layout = CanvasLayout {
+            schema_version: CANVAS_SCHEMA_VERSION,
+            columns: CANVAS_COLUMNS,
+            widgets,
+        };
+        validate_canvas_layout(&layout)?;
+
+        // Invalid widget_type for a known core plugin provider is rejected.
+        let mut invalid = layout;
+        invalid.widgets[0].widget_type = "nonexistent_calendar_widget".to_string();
+        assert!(matches!(
+            validate_canvas_layout(&invalid),
+            Err(AppError::BadRequest(_))
+        ));
         Ok(())
     }
 }

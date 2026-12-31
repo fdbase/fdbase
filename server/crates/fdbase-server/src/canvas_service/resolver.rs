@@ -16,7 +16,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::CanvasService;
-use super::validation::{builtin_widget_sources, validate_canvas_layout};
+use super::plugin_resolvers::is_core_plugin_widget_route;
+use super::validation::{
+    CORE_PLUGIN_WIDGET_SPECS, builtin_widget_sources, core_plugin_widget_sources,
+    validate_canvas_layout,
+};
 
 impl CanvasService {
     /// Lists available builtin primitives, plugin-declared widgets, and space tables with fields.
@@ -32,8 +36,24 @@ impl CanvasService {
 
         let builtins = builtin_widget_sources();
 
-        // Discover plugin-declared widgets from connected Wire v2 manifests.
-        let mut plugins = Vec::new();
+        // Include all 8 Core Plugin declarative widgets with live per-space enabled status.
+        let mut core_enabled_map: HashMap<&'static str, bool> = HashMap::new();
+        for spec in CORE_PLUGIN_WIDGET_SPECS {
+            if !core_enabled_map.contains_key(spec.plugin_id) {
+                let enabled = self
+                    .core
+                    .plugins
+                    .is_plugin_enabled(principal.org_id, Some(space_id), spec.plugin_id)
+                    .await
+                    .unwrap_or(false);
+                core_enabled_map.insert(spec.plugin_id, enabled);
+            }
+        }
+        let mut plugins = core_plugin_widget_sources(|plugin_id| {
+            core_enabled_map.get(plugin_id).copied().unwrap_or(false)
+        });
+
+        // Append plugin-declared widgets from connected Wire v2 manifests.
         for (info, manifest) in self.wire.list_plugins_with_manifests().await {
             let Some(m) = manifest else {
                 continue;
@@ -161,66 +181,69 @@ impl CanvasService {
         let widget_id = widget.id.clone();
         let title = widget.title.clone();
 
-        if widget.provider != "builtin" {
-            return self.resolve_plugin_widget(widget).await;
-        }
-
-        let res = match widget.widget_type.as_str() {
-            "recent_docs" => self.resolve_recent_docs(principal, space_id, &widget).await,
-            "recent_chats" => {
-                self.resolve_recent_chats(principal, space_id, &widget)
-                    .await
-            }
-            "pending_approvals" => {
-                self.resolve_pending_approvals(principal, space_id, &widget)
-                    .await
-            }
-            "quick_actions" => Ok(ResolvedWidget {
-                widget_id: widget_id.clone(),
-                status: ResolvedWidgetStatus::Ok,
-                title: title.clone(),
-                reason: None,
-                spec: Some(json!({
-                    "primitive": "actions",
-                    "actions": [
-                        { "id": "new_chat", "label": "新建对话", "href": format!("/spaces/{space_id}/chat") },
-                        { "id": "new_doc", "label": "新建文档", "href": format!("/spaces/{space_id}/kb") },
-                        { "id": "open_tables", "label": "多维表", "href": format!("/spaces/{space_id}/tables") }
-                    ]
-                })),
-            }),
-            "checklist" => {
-                let items = widget
-                    .config
-                    .get("items")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                Ok(ResolvedWidget {
+        let res = if is_core_plugin_widget_route(&widget.provider, &widget.widget_type) {
+            self.resolve_core_plugin_widget(principal, space_id, &widget)
+                .await
+        } else if widget.provider != "builtin" {
+            return self.resolve_plugin_widget(space_id, widget).await;
+        } else {
+            match widget.widget_type.as_str() {
+                "recent_docs" => self.resolve_recent_docs(principal, space_id, &widget).await,
+                "recent_chats" => {
+                    self.resolve_recent_chats(principal, space_id, &widget)
+                        .await
+                }
+                "pending_approvals" => {
+                    self.resolve_pending_approvals(principal, space_id, &widget)
+                        .await
+                }
+                "quick_actions" => Ok(ResolvedWidget {
                     widget_id: widget_id.clone(),
                     status: ResolvedWidgetStatus::Ok,
                     title: title.clone(),
                     reason: None,
                     spec: Some(json!({
-                        "primitive": "checklist",
-                        "items": items
+                        "primitive": "actions",
+                        "actions": [
+                            { "id": "new_chat", "label": "新建对话", "href": format!("/spaces/{space_id}/chat") },
+                            { "id": "new_doc", "label": "新建文档", "href": format!("/spaces/{space_id}/kb") },
+                            { "id": "open_tables", "label": "多维表", "href": format!("/spaces/{space_id}/tables") }
+                        ]
                     })),
-                })
-            }
-            "table_metric" | "table_chart" | "table_list" => {
-                self.resolve_table_widget(principal, space_id, &widget)
-                    .await
-            }
-            _ => Ok(ResolvedWidget {
-                widget_id: widget_id.clone(),
-                status: ResolvedWidgetStatus::Ok,
-                title: title.clone(),
-                reason: None,
-                spec: Some(if widget.spec.is_object() {
-                    widget.spec
-                } else {
-                    json!({ "primitive": widget.widget_type })
                 }),
-            }),
+                "checklist" => {
+                    let items = widget
+                        .config
+                        .get("items")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    Ok(ResolvedWidget {
+                        widget_id: widget_id.clone(),
+                        status: ResolvedWidgetStatus::Ok,
+                        title: title.clone(),
+                        reason: None,
+                        spec: Some(json!({
+                            "primitive": "checklist",
+                            "items": items
+                        })),
+                    })
+                }
+                "table_metric" | "table_chart" | "table_list" => {
+                    self.resolve_table_widget(principal, space_id, &widget)
+                        .await
+                }
+                _ => Ok(ResolvedWidget {
+                    widget_id: widget_id.clone(),
+                    status: ResolvedWidgetStatus::Ok,
+                    title: title.clone(),
+                    reason: None,
+                    spec: Some(if widget.spec.is_object() {
+                        widget.spec
+                    } else {
+                        json!({ "primitive": widget.widget_type })
+                    }),
+                }),
+            }
         };
 
         match res {
@@ -485,7 +508,11 @@ impl CanvasService {
         })
     }
 
-    async fn resolve_plugin_widget(&self, widget: CanvasWidget) -> ResolvedWidget {
+    async fn resolve_plugin_widget(
+        &self,
+        space_id: SpaceId,
+        widget: CanvasWidget,
+    ) -> ResolvedWidget {
         let connected = self.wire.list_plugins_with_manifests().await;
         let Some((info, manifest)) = connected
             .into_iter()
@@ -528,20 +555,242 @@ impl CanvasService {
             };
         };
 
-        ResolvedWidget {
-            widget_id: widget.id,
-            status: ResolvedWidgetStatus::Ok,
-            title: widget.title,
-            reason: None,
-            spec: Some(json!({
-                "primitive": "stat",
-                "render_mode": decl.render_mode,
-                "plugin_id": info.plugin_id,
-                "widget_type": decl.id,
-                "data_endpoint": decl.data_endpoint,
-                "quick_actions": decl.quick_actions,
-                "config": widget.config,
-            })),
+        let endpoint = decl
+            .data_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("widget.resolve");
+
+        let params = json!({
+            "space_id": space_id,
+            "widget_id": widget.id,
+            "widget_type": widget.widget_type,
+            "size": widget.size,
+            "config": widget.config,
+        });
+
+        let rpc_result = self
+            .wire
+            .call_plugin(&widget.provider, endpoint, params)
+            .await;
+        validate_wire_widget_response(&widget.id, &widget.title, rpc_result)
+    }
+}
+
+/// Validates a Wire v2 external plugin `widget.resolve` RPC result against the strict
+/// standard [`WidgetPrimitive`] whitelist and isolates errors/locks per widget card.
+pub(super) fn validate_wire_widget_response(
+    widget_id: &str,
+    title: &str,
+    rpc_result: Result<Value, AppError>,
+) -> ResolvedWidget {
+    let raw = match rpc_result {
+        Ok(val) => val,
+        Err(err) => {
+            return ResolvedWidget {
+                widget_id: widget_id.to_string(),
+                status: ResolvedWidgetStatus::Error,
+                title: title.to_string(),
+                reason: Some(format!("wire widget RPC failed: {err}")),
+                spec: None,
+            };
         }
+    };
+
+    let Some(obj) = raw.as_object() else {
+        return ResolvedWidget {
+            widget_id: widget_id.to_string(),
+            status: ResolvedWidgetStatus::Error,
+            title: title.to_string(),
+            reason: Some("plugin returned non-object widget payload".to_string()),
+            spec: None,
+        };
+    };
+
+    if let Some(status) = obj.get("status").and_then(Value::as_str) {
+        let reason = obj
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match status {
+            "locked" => {
+                return ResolvedWidget {
+                    widget_id: widget_id.to_string(),
+                    status: ResolvedWidgetStatus::Locked,
+                    title: title.to_string(),
+                    reason: reason.or_else(|| Some("plugin denied access to widget".to_string())),
+                    spec: None,
+                };
+            }
+            "unavailable" => {
+                return ResolvedWidget {
+                    widget_id: widget_id.to_string(),
+                    status: ResolvedWidgetStatus::Unavailable,
+                    title: title.to_string(),
+                    reason: reason.or_else(|| Some("plugin widget is unavailable".to_string())),
+                    spec: None,
+                };
+            }
+            "error" => {
+                return ResolvedWidget {
+                    widget_id: widget_id.to_string(),
+                    status: ResolvedWidgetStatus::Error,
+                    title: title.to_string(),
+                    reason: reason.or_else(|| Some("plugin reported widget error".to_string())),
+                    spec: None,
+                };
+            }
+            "ok" => {}
+            other => {
+                return ResolvedWidget {
+                    widget_id: widget_id.to_string(),
+                    status: ResolvedWidgetStatus::Error,
+                    title: title.to_string(),
+                    reason: Some(format!("plugin returned unknown widget status '{other}'")),
+                    spec: None,
+                };
+            }
+        }
+    }
+
+    let spec = obj.get("spec").cloned().unwrap_or(raw);
+    if let Err(reason) = validate_primitive_spec(&spec, 0) {
+        return ResolvedWidget {
+            widget_id: widget_id.to_string(),
+            status: ResolvedWidgetStatus::Error,
+            title: title.to_string(),
+            reason: Some(reason),
+            spec: None,
+        };
+    }
+
+    ResolvedWidget {
+        widget_id: widget_id.to_string(),
+        status: ResolvedWidgetStatus::Ok,
+        title: title.to_string(),
+        reason: None,
+        spec: Some(spec),
+    }
+}
+
+fn validate_primitive_spec(spec: &Value, depth: u8) -> Result<(), String> {
+    if depth > 4 {
+        return Err("widget spec nesting depth exceeds limit".to_string());
+    }
+    let Some(obj) = spec.as_object() else {
+        return Err("widget spec must be a JSON object".to_string());
+    };
+    let Some(prim_val) = obj.get("primitive") else {
+        return Err("widget spec is missing required 'primitive' field".to_string());
+    };
+    let primitive: WidgetPrimitive = serde_json::from_value(prim_val.clone())
+        .map_err(|_| format!("widget spec has disallowed primitive '{prim_val}'"))?;
+
+    match primitive {
+        WidgetPrimitive::Split => {
+            let left = obj
+                .get("left")
+                .ok_or_else(|| "split spec missing 'left'".to_string())?;
+            let right = obj
+                .get("right")
+                .ok_or_else(|| "split spec missing 'right'".to_string())?;
+            validate_primitive_spec(left, depth + 1)?;
+            validate_primitive_spec(right, depth + 1)?;
+        }
+        WidgetPrimitive::Tabs => {
+            let tabs = obj
+                .get("tabs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "tabs spec missing 'tabs' array".to_string())?;
+            for tab in tabs {
+                let tab_spec = tab
+                    .get("spec")
+                    .ok_or_else(|| "tab entry missing 'spec'".to_string())?;
+                validate_primitive_spec(tab_spec, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_widget_response_accepts_valid_primitive_and_nested_containers() {
+        let ok = validate_wire_widget_response(
+            "w_ext_1",
+            "External Stat",
+            Ok(json!({ "primitive": "stat", "value": 99, "label": "Active" })),
+        );
+        assert_eq!(ok.status, ResolvedWidgetStatus::Ok);
+        assert_eq!(
+            ok.spec.as_ref().and_then(|s| s.get("primitive")),
+            Some(&json!("stat"))
+        );
+
+        let wrapped = validate_wire_widget_response(
+            "w_ext_2",
+            "External Split",
+            Ok(json!({
+                "status": "ok",
+                "spec": {
+                    "primitive": "split",
+                    "left": { "primitive": "list", "items": [] },
+                    "right": { "primitive": "calendar", "month": "2027-01", "markers": [] }
+                }
+            })),
+        );
+        assert_eq!(wrapped.status, ResolvedWidgetStatus::Ok);
+    }
+
+    #[test]
+    fn wire_widget_response_passes_through_locked_and_isolates_invalid_or_failed_rpc() {
+        let locked = validate_wire_widget_response(
+            "w_ext_lock",
+            "Sensitive KPI",
+            Ok(json!({ "status": "locked", "reason": "CRM admin only" })),
+        );
+        assert_eq!(locked.status, ResolvedWidgetStatus::Locked);
+        assert_eq!(locked.reason.as_deref(), Some("CRM admin only"));
+        assert!(locked.spec.is_none());
+
+        let disallowed = validate_wire_widget_response(
+            "w_ext_bad",
+            "Malicious",
+            Ok(json!({ "primitive": "raw_html_iframe", "html": "<script>" })),
+        );
+        assert_eq!(disallowed.status, ResolvedWidgetStatus::Error);
+        assert!(disallowed.spec.is_none());
+
+        let nested_bad = validate_wire_widget_response(
+            "w_ext_nested_bad",
+            "Nested Malicious",
+            Ok(json!({
+                "primitive": "split",
+                "left": { "primitive": "list", "items": [] },
+                "right": { "primitive": "eval_js" }
+            })),
+        );
+        assert_eq!(nested_bad.status, ResolvedWidgetStatus::Error);
+        assert!(nested_bad.spec.is_none());
+
+        let rpc_err = validate_wire_widget_response(
+            "w_ext_timeout",
+            "Slow Plugin",
+            Err(AppError::Internal("wire plugin timed out after 30s".into())),
+        );
+        assert_eq!(rpc_err.status, ResolvedWidgetStatus::Error);
+        assert!(
+            rpc_err
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("timed out"))
+        );
+        assert!(rpc_err.spec.is_none());
     }
 }

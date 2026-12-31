@@ -35,7 +35,7 @@ use uuid::Uuid;
 pub use crate::bot_executor::GatewayBotReplyExecutor;
 pub use crate::chat_bridge::{CoreChatBridge, SessionNonceCache};
 
-use crate::canvas_service::CanvasService;
+use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
 use crate::search::build_default_search_hub;
 use crate::tools::{build_default_tool_registry, register_canvas_tools};
@@ -218,14 +218,20 @@ impl AppState {
             }
         };
         let wire = Arc::new(WireHub::new(Arc::clone(&tools)));
-        let canvases = Arc::new(CanvasService::new(
-            core.db.clone(),
-            Arc::clone(&core),
-            Arc::clone(&kb),
-            Arc::clone(&chat),
-            Arc::clone(&tables),
-            Arc::clone(&wire),
-        ));
+        let canvases = Arc::new(CanvasService::new(CanvasServiceDeps {
+            db: core.db.clone(),
+            core: Arc::clone(&core),
+            kb: Arc::clone(&kb),
+            chat: Arc::clone(&chat),
+            tables: Arc::clone(&tables),
+            calendar: Arc::clone(&calendar),
+            bots: Arc::clone(&bots),
+            workflows: Arc::clone(&workflows),
+            projects: Arc::clone(&projects),
+            meetings: Arc::clone(&meetings),
+            memory: Arc::clone(&memory),
+            wire: Arc::clone(&wire),
+        }));
         if let Err(err) = register_canvas_tools(&tools, Arc::clone(&canvases)) {
             tracing::error!(error = %err, "failed registering canvas agent tools");
         }

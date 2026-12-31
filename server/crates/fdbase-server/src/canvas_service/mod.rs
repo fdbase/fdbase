@@ -4,6 +4,7 @@
 //! space-baseline-to-personal-override editing, single-step Undo/Reset, data source discovery,
 //! and concurrent per-widget data resolution with isolated error boundaries.
 
+mod plugin_resolvers;
 mod resolver;
 mod store;
 mod validation;
@@ -12,10 +13,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
-use fdbase_ext::WireHub;
+use fdbase_ext::{MemoryHub, WireHub};
+use fdbase_mod_bots::BotsService;
+use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_chat::ChatService;
 use fdbase_mod_kb::KbService;
+use fdbase_mod_meetings::MeetingsService;
+use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_tables::TablesService;
+use fdbase_mod_workflows::WorkflowService;
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::canvases::{
     CanvasScopeType, CanvasSummary, ListCanvasesResponse, UpdateCanvasRequest,
@@ -30,6 +36,22 @@ pub use validation::{
     compute_update_transition, default_home_layout, validate_canvas_layout,
 };
 
+/// Read-only service dependencies injected into [`CanvasService`] at server bootstrap.
+pub struct CanvasServiceDeps {
+    pub db: DbPool,
+    pub core: Arc<CoreServices>,
+    pub kb: Arc<KbService>,
+    pub chat: Arc<ChatService>,
+    pub tables: Arc<TablesService>,
+    pub calendar: Arc<CalendarService>,
+    pub bots: Arc<BotsService>,
+    pub workflows: Arc<WorkflowService>,
+    pub projects: Arc<ProjectsService>,
+    pub meetings: Arc<MeetingsService>,
+    pub memory: Arc<MemoryHub>,
+    pub wire: Arc<WireHub>,
+}
+
 /// PG17-backed Composable Widget Canvas service.
 #[derive(Clone)]
 pub struct CanvasService {
@@ -38,6 +60,12 @@ pub struct CanvasService {
     kb: Arc<KbService>,
     chat: Arc<ChatService>,
     tables: Arc<TablesService>,
+    calendar: Arc<CalendarService>,
+    bots: Arc<BotsService>,
+    workflows: Arc<WorkflowService>,
+    projects: Arc<ProjectsService>,
+    meetings: Arc<MeetingsService>,
+    memory: Arc<MemoryHub>,
     wire: Arc<WireHub>,
 }
 
@@ -49,21 +77,20 @@ impl std::fmt::Debug for CanvasService {
 
 impl CanvasService {
     #[must_use]
-    pub const fn new(
-        db: DbPool,
-        core: Arc<CoreServices>,
-        kb: Arc<KbService>,
-        chat: Arc<ChatService>,
-        tables: Arc<TablesService>,
-        wire: Arc<WireHub>,
-    ) -> Self {
+    pub fn new(deps: CanvasServiceDeps) -> Self {
         Self {
-            db,
-            core,
-            kb,
-            chat,
-            tables,
-            wire,
+            db: deps.db,
+            core: deps.core,
+            kb: deps.kb,
+            chat: deps.chat,
+            tables: deps.tables,
+            calendar: deps.calendar,
+            bots: deps.bots,
+            workflows: deps.workflows,
+            projects: deps.projects,
+            meetings: deps.meetings,
+            memory: deps.memory,
+            wire: deps.wire,
         }
     }
 
@@ -481,7 +508,7 @@ impl CanvasService {
         ))
     }
 
-    async fn is_space_admin(
+    pub(super) async fn is_space_admin(
         &self,
         principal: &Principal,
         space_id: SpaceId,
