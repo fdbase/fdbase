@@ -9,7 +9,7 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, computed, effect, type InputRef, type JSX, keymap, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, Storage, Text, View } from "nsh";
 import {
   Button,
   CodeBlockHighlight,
@@ -67,11 +67,14 @@ import {
 } from "../ui";
 import {
   applyWikiLinkCompletion,
+  type BlockTurnIntoTarget,
   type BreadcrumbSegment,
   buildNodeBreadcrumbs,
   buildPastedFileMarkdown,
+  deleteBlock,
   detectWikiLinkInSession,
   type DocHeadingPosition,
+  duplicateBlock,
   EMPTY_SELECTION_FORMAT,
   executeSlashCommand,
   extractFdbEmbeds,
@@ -80,17 +83,31 @@ import {
   filterSlashCommands,
   filterWikiLinkCandidates,
   getSessionMarkdown,
+  insertBlockBelowWithSlash,
   isImageMime,
   jumpToHeadingPosition,
+  listTopLevelBlocks,
+  moveBlockDown,
+  moveBlockUp,
   parseLocalFileUri,
   readSelectionFormatState,
+  resolveActiveTopLevelBlock,
   type SelectionFormatState,
   shouldShowBubbleMenu,
   type SlashCommandDef,
   type SlashCommandId,
+  type TopLevelBlockInfo,
+  turnBlockInto,
   type WikiLinkCandidate,
   type WikiLinkTriggerMatch,
 } from "./workspace/editor/editorHelpers";
+import { chromeCopy } from "./workspace/chrome/chromeI18n";
+import {
+  type ChromeBreadcrumb,
+  type PageChromeMeta,
+  WorkspacePageChrome,
+} from "./workspace/chrome/WorkspacePageChrome";
+import { BlockSideHandles } from "./workspace/editor/BlockSideHandles";
 import { editorCopy, formatEditorText } from "./workspace/editor/editorI18n";
 import { SelectionBubbleBar } from "./workspace/editor/SelectionBubbleBar";
 import { SlashMenu } from "./workspace/editor/SlashMenu";
@@ -111,6 +128,24 @@ export interface PageEditorCanvasProps {
   hideSidebar?: boolean;
   onSelectPageId?: (id: string) => void;
   onOpenEmbedUri?: (uri: string) => void;
+  /** Optional external node chrome metadata (passed by unified WorkspaceView). */
+  nodeMeta?: PageChromeMeta | null;
+  /** Optional external breadcrumbs (passed by unified WorkspaceView). */
+  externalBreadcrumbs?: ChromeBreadcrumb[] | null;
+  onExternalBreadcrumbPress?: (id: string) => void;
+  /** Fires whenever icon, cover, cover position, or pin state changes. */
+  onUpdateNodeMeta?: (patch: {
+    icon?: string | null;
+    cover_url?: string | null;
+    cover_position?: number;
+    is_pinned?: boolean;
+  }) => void;
+  onDuplicatePage?: () => void;
+  onDeletePage?: () => void;
+}
+
+function pageChromeStorageKey(pageId: string): string {
+  return `fdbase.page.chrome.${pageId}`;
 }
 
 const SLASH_SUGGESTION_KEY = "slash";
@@ -182,6 +217,18 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
 
   // Selection bubble bar format state
   const selectionFormat = signal<SelectionFormatState>(EMPTY_SELECTION_FORMAT);
+
+  // Notion block side handles (`+` / `⋮⋮`) tracking in `RichEditor.contentLayer`
+  const activeBlock = signal<TopLevelBlockInfo | null>(null);
+  const totalBlocks = signal<number>(1);
+  const blockHandleTop = signal<number>(4);
+  const hoveredBlockPos = signal<number | null>(null);
+
+  // Local fallback chrome state when `PagesView` runs standalone without external `nodeMeta`
+  const localIcon = signal<string | null>(null);
+  const localCoverUrl = signal<string | null>(null);
+  const localCoverPosition = signal<number>(0.5);
+  const localIsPinned = signal<boolean>(false);
 
   // Scroll viewport tracking for floating menus
   const editorScrollY = signal<number>(0);
@@ -290,6 +337,113 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     buildNodeBreadcrumbs(allNodes(), selectedPage(), pageTitle()),
   );
 
+  const effectiveIcon = computed<string | null>(() => {
+    if (props.nodeMeta && props.nodeMeta.icon !== undefined) return props.nodeMeta.icon ?? null;
+    return localIcon();
+  });
+
+  const effectiveCoverUrl = computed<string | null>(() => {
+    if (props.nodeMeta && props.nodeMeta.coverUrl !== undefined) {
+      return props.nodeMeta.coverUrl ?? null;
+    }
+    return localCoverUrl();
+  });
+
+  const effectiveCoverPosition = computed<number>(() => {
+    if (props.nodeMeta && typeof props.nodeMeta.coverPosition === "number") {
+      return props.nodeMeta.coverPosition;
+    }
+    return localCoverPosition();
+  });
+
+  const effectiveIsPinned = computed<boolean>(() => {
+    if (props.nodeMeta && typeof props.nodeMeta.isPinned === "boolean") {
+      return props.nodeMeta.isPinned;
+    }
+    return localIsPinned();
+  });
+
+  const chromeBreadcrumbs = computed<ChromeBreadcrumb[]>(() => {
+    if (props.externalBreadcrumbs && props.externalBreadcrumbs.length > 0) {
+      return props.externalBreadcrumbs;
+    }
+    const segs = breadcrumbs();
+    return segs.map((seg, idx) => ({
+      id: seg.id,
+      title: seg.title,
+      icon: idx === segs.length - 1 ? effectiveIcon() : null,
+    }));
+  });
+
+  const loadLocalChromeMeta = async (pageId: string | null) => {
+    if (!pageId) {
+      localIcon.set(null);
+      localCoverUrl.set(null);
+      localCoverPosition.set(0.5);
+      localIsPinned.set(false);
+      return;
+    }
+    try {
+      const raw = await Storage.getItem(pageChromeStorageKey(pageId));
+      if (!raw) {
+        localIcon.set(null);
+        localCoverUrl.set(null);
+        localCoverPosition.set(0.5);
+        localIsPinned.set(false);
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        icon?: string | null;
+        coverUrl?: string | null;
+        coverPosition?: number;
+        isPinned?: boolean;
+      };
+      if (selectedPageId() !== pageId) return;
+      localIcon.set(parsed.icon ?? null);
+      localCoverUrl.set(parsed.coverUrl ?? null);
+      localCoverPosition.set(typeof parsed.coverPosition === "number" ? parsed.coverPosition : 0.5);
+      localIsPinned.set(Boolean(parsed.isPinned));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const persistLocalChromeMeta = (
+    pageId: string,
+    next: { icon: string | null; coverUrl: string | null; coverPosition: number; isPinned: boolean },
+  ) => {
+    void Storage.setItem(pageChromeStorageKey(pageId), JSON.stringify(next)).catch(() => undefined);
+  };
+
+  const updatePageChromeMeta = (patch: {
+    icon?: string | null;
+    cover_url?: string | null;
+    cover_position?: number;
+    is_pinned?: boolean;
+  }) => {
+    const nextIcon = patch.icon !== undefined ? patch.icon : effectiveIcon();
+    const nextCoverUrl = patch.cover_url !== undefined ? patch.cover_url : effectiveCoverUrl();
+    const nextCoverPos =
+      patch.cover_position !== undefined ? patch.cover_position : effectiveCoverPosition();
+    const nextPinned = patch.is_pinned !== undefined ? patch.is_pinned : effectiveIsPinned();
+
+    localIcon.set(nextIcon);
+    localCoverUrl.set(nextCoverUrl);
+    localCoverPosition.set(nextCoverPos);
+    localIsPinned.set(nextPinned);
+
+    const pid = selectedPageId();
+    if (pid) {
+      persistLocalChromeMeta(pid, {
+        icon: nextIcon,
+        coverUrl: nextCoverUrl,
+        coverPosition: nextCoverPos,
+        isPinned: nextPinned,
+      });
+    }
+    props.onUpdateNodeMeta?.(patch);
+  };
+
   const filteredTreeItems = computed<TreeItem[]>(() => {
     const q = treeSearchCommitted().trim().toLowerCase();
     const list = allNodes().filter((n) => n.kind === "folder" || n.kind === "page");
@@ -368,6 +522,73 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     }
   };
 
+  const syncActiveBlockHandle = (preferredPos?: number | null) => {
+    if (disposed) return;
+    try {
+      const doc = editorSession.getJSON();
+      const blocks = listTopLevelBlocks(doc);
+      totalBlocks.set(blocks.length);
+      const target = resolveActiveTopLevelBlock(
+        editorSession,
+        preferredPos !== undefined ? preferredPos : hoveredBlockPos(),
+      );
+      activeBlock.set(target);
+      if (!target) return;
+
+      let y: number | null = null;
+      try {
+        const rect = editorSession.nodeRect(target.pos) as { y?: number } | null;
+        if (rect && typeof rect.y === "number" && Number.isFinite(rect.y)) {
+          y = rect.y + 2;
+        }
+      } catch {
+        // Fallback below
+      }
+      if (y === null) {
+        try {
+          const coords = editorSession.coordsAtPos(Math.max(1, target.pos + 1)) as {
+            y?: number;
+          } | null;
+          if (coords && typeof coords.y === "number" && Number.isFinite(coords.y)) {
+            y = coords.y;
+          }
+        } catch {
+          // Fallback below
+        }
+      }
+      blockHandleTop.set(y !== null ? Math.max(0, Math.round(y)) : target.index * 28 + 2);
+    } catch {
+      // ignore if session disposed
+    }
+  };
+
+  const handleBlockAddBelow = (block: TopLevelBlockInfo) => {
+    const res = insertBlockBelowWithSlash(editorSession, block, true);
+    if (!res.applied) return;
+    refreshDocMirrors();
+    syncSelectionFormat();
+    syncActiveBlockHandle();
+    scheduleAutoSave();
+    if (res.slashRange) {
+      slashQuery.set("");
+      slashRange.set(res.slashRange);
+      slashActiveIndex.set(0);
+      slashPosition.set(computeFloatingCoords(res.slashRange.from));
+      slashActive.set(true);
+    }
+    editorRef?.focus();
+  };
+
+  const runBlockOperation = (op: () => boolean) => {
+    if (!op()) return;
+    hoveredBlockPos.set(null);
+    refreshDocMirrors();
+    syncSelectionFormat();
+    syncActiveBlockHandle(null);
+    scheduleAutoSave();
+    editorRef?.focus();
+  };
+
   const closeSlashMenu = () => {
     slashActive.set(false);
     slashQuery.set("");
@@ -396,6 +617,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     executeSlashCommand(editorSession, cmdId, range, { spaceId: activeSpaceId() });
     refreshDocMirrors();
     syncSelectionFormat();
+    syncActiveBlockHandle();
     scheduleAutoSave();
     editorRef?.focus();
   };
@@ -408,6 +630,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     applyWikiLinkCompletion(editorSession, trigger, candidate.title);
     refreshDocMirrors();
     syncSelectionFormat();
+    syncActiveBlockHandle();
     scheduleAutoSave();
     editorRef?.focus();
   };
@@ -418,6 +641,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     }
 
     syncSelectionFormat();
+    syncActiveBlockHandle();
 
     // 1. Sync `/` slash command suggestion state
     const slashState = editorSession.suggestion(SLASH_SUGGESTION_KEY);
@@ -539,6 +763,9 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
       markdownMirror.set(normalized);
       docSnapshot.set(editorSession.getJSON());
       selectionFormat.set(EMPTY_SELECTION_FORMAT);
+      hoveredBlockPos.set(null);
+      syncActiveBlockHandle(null);
+      void loadLocalChromeMeta(page.id);
       saveStatus.set("saved");
     } finally {
       setTimeout(() => {
@@ -1008,6 +1235,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     fn();
     refreshDocMirrors();
     syncSelectionFormat();
+    syncActiveBlockHandle();
     scheduleAutoSave();
     editorRef?.focus();
   };
@@ -1041,11 +1269,43 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     </View>
   );
 
-  const saveLabel = () => {
-    const s = saveStatus();
-    if (s === "saving") return t("pages.statusSaving");
-    if (s === "dirty") return t("pages.statusDirty");
-    return t("pages.statusSaved");
+  const handleDuplicateCurrentPage = async () => {
+    if (props.onDuplicatePage) {
+      props.onDuplicatePage();
+      return;
+    }
+    const current = selectedPage();
+    if (!current) return;
+    const nextTitle = `${pageTitle().trim() || current.title} (副本)`;
+    const nextMd = getSessionMarkdown(editorSession);
+    try {
+      const created = await apiClient.createKbNode(activeSpaceId(), {
+        title: nextTitle,
+        kind: "page",
+        parent_id: current.parent_id ?? current.folder_id ?? null,
+        content_markdown: nextMd,
+      });
+      animateLayout(160);
+      allNodes.update((list) => [created, ...list]);
+      selectPageById(created.id, { notifyParent: true });
+      pushToast({ title: chromeCopy().duplicate, severity: "success", timeout: 2200 });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : editorCopy().createDocFailed,
+        severity: "danger",
+      });
+    }
+  };
+
+  const handleExportCurrentMarkdown = async () => {
+    const title = pageTitle().trim() || selectedPage()?.title || editorCopy().untitledDoc;
+    const md = `# ${title}\n\n${getSessionMarkdown(editorSession)}`;
+    try {
+      await Clipboard.writeText(md);
+      pushToast({ title: chromeCopy().exportMarkdown, severity: "success", timeout: 2200 });
+    } catch {
+      pushToast({ title: chromeCopy().copyLinkFailed, severity: "danger" });
+    }
   };
 
   return (
@@ -1210,293 +1470,313 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
             </View>
           }
         >
-          {/* Single Minimal 46px Top Bar: Breadcrumbs + Width-locked save status + Actions */}
-          <View class="h-[46px] flex-row items-center justify-between px-6 border-b border-border gap-3">
-            <View class="flex-1 flex-row items-center gap-1.5 min-w-0" testID="pages-breadcrumbs">
-              <Each of={breadcrumbs()} key={(seg) => seg.id}>
-                {(seg, index) => (
-                  <View class="flex-row items-center gap-1 min-w-0">
-                    <If when={index() > 0}>
-                      <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
-                    </If>
-                    <If
-                      when={seg().kind === "folder"}
-                      else={
-                        <Text
-                          class="text-xs font-medium text-foreground truncate max-w-[260px]"
-                          testID="pages-breadcrumb-current"
-                        >
-                          {seg().title}
-                        </Text>
-                      }
-                    >
-                      <Button
-                        testID={`pages-breadcrumb-folder-${seg().id}`}
-                        accessibilityLabel={seg().title}
-                        style={MOTION.hover}
-                        class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field"
-                        onPress={() => {
-                          selectedFolderId.set(seg().id);
-                          if (!expandedIds().includes(seg().id)) {
-                            expandedIds.update((ids) => [...ids, seg().id]);
-                          }
-                        }}
-                      >
-                        <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">
-                          {seg().title}
-                        </Text>
-                      </Button>
-                    </If>
-                  </View>
-                )}
-              </Each>
-            </View>
-
-            <View class="flex-row items-center gap-2 shrink-0">
-              <View class="w-[72px] flex-row items-center justify-end gap-1.5">
-                <View
-                  class={`h-1.5 w-1.5 rounded-full transition-colors duration-150 ${saveStatus() === "dirty" ? "bg-warning" : "bg-added"}`}
-                />
-                <Text class="text-xs text-ink-tertiary tabular-nums" testID="pages-save-status">
-                  {saveLabel()}
-                </Text>
-              </View>
-
-              <ToneButton
-                label={editorCopy().renameDocBtn}
-                variant="ghost"
-                size="sm"
-                testID="pages-rename-doc-btn"
-                onPress={() => {
+          {/* Unified Notion Page Chrome: 45px minimal top bar + 200px Cover + Floating Icon + Centered Reading Column */}
+          <WorkspacePageChrome
+            breadcrumbs={chromeBreadcrumbs()}
+            breadcrumbsTestID="pages-breadcrumbs"
+            outlineBtnTestID="pages-outline-btn"
+            deleteBtnTestID="pages-delete-btn"
+            contentMaxWidthClass="max-w-[808px]"
+            headerPaddingClass="px-8"
+            icon={effectiveIcon()}
+            coverUrl={effectiveCoverUrl()}
+            coverPosition={effectiveCoverPosition()}
+            isPinned={effectiveIsPinned()}
+            saveStatus={saveStatus()}
+            updatedAt={props.nodeMeta?.updatedAt ?? selectedPage()?.updated_at ?? null}
+            shareUri={
+              props.nodeMeta?.shareUri ??
+              (selectedPage() ? `fdb://${activeSpaceId()}/page/${selectedPage()!.id}` : null)
+            }
+            onBreadcrumbPress={(id) => {
+              if (props.onExternalBreadcrumbPress) {
+                props.onExternalBreadcrumbPress(id);
+                return;
+              }
+              selectedFolderId.set(id);
+              if (!expandedIds().includes(id)) {
+                expandedIds.update((ids) => [...ids, id]);
+              }
+            }}
+            onChangeIcon={(icon) => updatePageChromeMeta({ icon })}
+            onChangeCover={(coverUrl, coverPosition) =>
+              updatePageChromeMeta({
+                cover_url: coverUrl,
+                ...(coverPosition !== undefined ? { cover_position: coverPosition } : {}),
+              })
+            }
+            onTogglePin={() => updatePageChromeMeta({ is_pinned: !effectiveIsPinned() })}
+            onOpenOutline={() => {
+              animateLayout(180);
+              outlineDrawerOpen.set(true);
+            }}
+            onDuplicate={() => void handleDuplicateCurrentPage()}
+            onDelete={() => {
+              if (props.onDeletePage) {
+                props.onDeletePage();
+                return;
+              }
+              const p = selectedPage();
+              if (p) handleDeleteNode(p);
+            }}
+            extraMoreActions={[
+              {
+                id: "rename",
+                label: editorCopy().renameDocBtn,
+                testID: "pages-rename-doc-btn",
+                onPress: () => {
                   const p = selectedPage();
                   if (!p) return;
                   renameTarget.set(p);
                   renameName.set(pageTitle() || p.title);
                   renameError.set(null);
-                }}
-              />
-              <ToneButton
-                label={t("pages.outline")}
-                variant="ghost"
-                size="sm"
-                testID="pages-outline-btn"
-                onPress={() => {
-                  animateLayout(180);
-                  outlineDrawerOpen.set(true);
-                }}
-              />
-              <ToneButton
-                label={t("common.delete")}
-                variant="ghost"
-                size="sm"
-                testID="pages-delete-btn"
-                onPress={() => {
-                  const p = selectedPage();
-                  if (p) handleDeleteNode(p);
-                }}
-              />
-              <ToneButton
-                label={t("common.save")}
-                variant="primary"
-                size="sm"
-                class="min-w-[60px]"
-                busy={saveStatus() === "saving"}
-                testID="pages-save-btn"
-                onPress={() => void handleSaveCurrentPage(false)}
-              />
-            </View>
-          </View>
-
-          {/* Centered Reading Column: Inline Title + Native RichEditor + Floating Command/Wiki Popups */}
-          <View class="flex-1 px-10 pt-6 pb-4 max-w-[820px] w-full self-center flex-col gap-3 overflow-hidden">
-            <Input
-              ref={(ref) => {
-                titleInputRef = ref;
-              }}
-              value={pageTitle()}
-              placeholder={t("pages.untitled")}
-              accessibilityLabel={t("pages.docTitleA11y")}
-              testID="pages-title-input"
-              style={{ fontWeight: typographyPrefs().headingFontWeight }}
-              class="text-2xl font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
-              onCompositionChange={({ composing }) => {
-                titleComposing = composing;
-                if (!composing) scheduleAutoSave();
-              }}
-              onChange={({ value }) => {
-                pageTitle.set(value);
-                if (!titleComposing) scheduleAutoSave();
-              }}
-              onSubmit={() => {
-                if (titleComposing) return;
-                editorRef?.focus();
-              }}
-            />
-
-            <View class="flex-1 relative overflow-hidden">
-              <RichEditor
-                ref={(ref) => {
-                  editorRef = ref;
-                }}
-                class="flex-1"
-                editor={editorSession}
-                editable={true}
-                pasteMaxSize={20 * 1024 * 1024}
-                placeholder={editorCopy().slashPlaceholderHint}
-                accessibilityLabel={t("pages.editorA11y")}
-                testID="pages-rich-editor"
-                bubbleMenuPlacement="top"
-                bubbleMenuOffset={8}
-                bubbleMenu={
-                  <If when={bubbleMenuVisible()}>
-                    <SelectionBubbleBar
-                      format={selectionFormat()}
-                      onToggleBold={() => runBubbleCommand(() => editorSession.run(toggleMark("bold")))}
-                      onToggleItalic={() => runBubbleCommand(() => editorSession.run(toggleMark("italic")))}
-                      onToggleStrike={() => runBubbleCommand(() => editorSession.run(toggleMark("strike")))}
-                      onToggleCode={() => runBubbleCommand(() => editorSession.run(toggleMark("code")))}
-                      onSetLink={(href) => runBubbleCommand(() => editorSession.run(setLink({ href })))}
-                      onUnsetLink={() => runBubbleCommand(() => editorSession.run(unsetLink()))}
-                      onTurnIntoH1={() =>
-                        runBubbleCommand(() =>
-                          editorSession.run(toggleNode("heading", "paragraph", { level: 1 })),
-                        )
+                },
+              },
+              {
+                id: "export-md",
+                label: chromeCopy().exportMarkdown,
+                testID: "pages-export-md-btn",
+                onPress: () => void handleExportCurrentMarkdown(),
+              },
+            ]}
+            headerSlot={
+              <View class="pl-12 pr-2 pb-2">
+                <Input
+                  ref={(ref) => {
+                    titleInputRef = ref;
+                  }}
+                  value={pageTitle()}
+                  placeholder={t("pages.untitled")}
+                  accessibilityLabel={t("pages.docTitleA11y")}
+                  testID="pages-title-input"
+                  style={{
+                    fontSize: 32,
+                    lineHeight: 40,
+                    fontWeight: typographyPrefs().headingFontWeight,
+                  }}
+                  class="text-3xl font-bold text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
+                  onCompositionChange={({ composing }) => {
+                    titleComposing = composing;
+                    if (!composing) scheduleAutoSave();
+                  }}
+                  onChange={({ value }) => {
+                    pageTitle.set(value);
+                    if (!titleComposing) scheduleAutoSave();
+                  }}
+                  onSubmit={() => {
+                    if (titleComposing) return;
+                    editorRef?.focus();
+                  }}
+                />
+              </View>
+            }
+          >
+            {/* Centered 760px Reading Column (+ 48px left gutter for `+` / `⋮⋮` block handles) */}
+            <View class="flex-1 px-8 pb-4 max-w-[808px] w-full self-center flex-col overflow-hidden">
+              <View class="flex-1 relative overflow-hidden">
+                <RichEditor
+                  ref={(ref) => {
+                    editorRef = ref;
+                  }}
+                  class="flex-1"
+                  editor={editorSession}
+                  editable={true}
+                  pasteMaxSize={20 * 1024 * 1024}
+                  placeholder={editorCopy().slashPlaceholderHint}
+                  accessibilityLabel={t("pages.editorA11y")}
+                  testID="pages-rich-editor"
+                  bubbleMenuPlacement="top"
+                  bubbleMenuOffset={8}
+                  contentLayer={
+                    <BlockSideHandles
+                      visible={Boolean(selectedPage()) && !editorComposing()}
+                      block={activeBlock()}
+                      totalBlocks={totalBlocks()}
+                      top={blockHandleTop()}
+                      onAddBlockBelow={(blk) => handleBlockAddBelow(blk)}
+                      onTurnInto={(blk, target: BlockTurnIntoTarget) =>
+                        runBlockOperation(() => turnBlockInto(editorSession, blk, target))
                       }
-                      onTurnIntoH2={() =>
-                        runBubbleCommand(() =>
-                          editorSession.run(toggleNode("heading", "paragraph", { level: 2 })),
-                        )
+                      onDuplicate={(blk) =>
+                        runBlockOperation(() => duplicateBlock(editorSession, blk))
                       }
-                      onTurnIntoParagraph={() =>
-                        runBubbleCommand(() => editorSession.run(setNode("paragraph")))
+                      onMoveUp={(blk) =>
+                        runBlockOperation(() => moveBlockUp(editorSession, blk))
+                      }
+                      onMoveDown={(blk) =>
+                        runBlockOperation(() => moveBlockDown(editorSession, blk))
+                      }
+                      onDelete={(blk) =>
+                        runBlockOperation(() => deleteBlock(editorSession, blk))
                       }
                     />
-                  </If>
-                }
-                classes={{
-                  root: "text-foreground",
-                  content: "text-foreground pb-24",
-                  caret: "bg-foreground",
-                  placeholder: "text-ink-tertiary",
-                  selection: "bg-tint-strong",
-                  gapCursor: "bg-foreground",
-                  dropCursor: "bg-cobalt",
-                  bulletMarker: "text-ink-tertiary",
-                  orderedMarker: "text-ink-tertiary tabular-nums",
-                  taskCheckbox:
-                    "h-4 w-4 rounded-[4px] border border-outline bg-background checked:bg-primary checked:border-primary mr-2 mt-0.5",
-                  taskCheckmark: "text-primary-foreground",
-                  selectedCell: "bg-tint-strong",
-                  tableGrip: "bg-tint-strong rounded-xs",
-                  tableResizeHandle: "bg-cobalt",
-                  tableDropIndicator: "bg-cobalt",
-                  nodes: {
-                    "heading[level=1]": "text-2xl font-semibold text-foreground mt-5 mb-2",
-                    "heading[level=2]": "text-xl font-semibold text-foreground mt-4 mb-1.5",
-                    "heading[level=3]": "text-lg font-medium text-foreground mt-3 mb-1",
-                    paragraph: "text-base text-foreground my-1",
-                    blockquote: "border-l-2 border-outline pl-3.5 py-0.5 my-2 text-ink-secondary",
-                    bulletList: "pl-5 my-1.5 gap-0.5",
-                    orderedList: "pl-5 my-1.5 gap-0.5",
-                    listItem: "my-0.5",
-                    taskList: "pl-1 my-1.5 gap-1",
-                    taskItem: "my-0.5",
-                    codeBlock:
-                      "bg-code-bg border border-border rounded-[8px] px-3.5 py-2.5 my-2 font-mono text-sm text-foreground",
-                    horizontalRule: "h-[1px] bg-border my-4",
-                    table: "my-3 border border-border rounded-[8px] overflow-hidden",
-                    tableRow: "border-b border-border",
-                    tableHeader:
-                      "bg-surface px-3 py-2 text-xs font-medium text-ink-secondary border-r border-border",
-                    tableCell: "px-3 py-2 text-sm text-foreground border-r border-border",
-                    image: "rounded-[8px] my-2 max-w-full",
-                  },
-                  marks: {
-                    bold: "font-semibold text-foreground",
-                    italic: "italic text-foreground",
-                    strike: "line-through text-ink-tertiary",
-                    underline: "underline text-foreground",
-                    code: "bg-code-bg px-1.5 py-0.5 rounded-[4px] font-mono text-sm text-foreground",
-                    link: "text-cobalt underline",
-                  },
-                }}
-                styles={{
-                  root: { fontWeight: typographyPrefs().uiFontWeight },
-                  content: { fontWeight: typographyPrefs().uiFontWeight },
-                  nodes: {
-                    "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
-                    "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
-                    "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
-                    codeBlock: {
-                      fontSize: typographyPrefs().codeFontSize,
-                      fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                    },
-                  },
-                }}
-                onScroll={({ offset, size }) => {
-                  editorScrollY.set(offset.y);
-                  if (size.height > 0) {
-                    editorViewportHeight.set(size.height);
                   }
-                }}
-                onSelectionChange={({ selection }) => {
-                  if (suppressSessionSync) return;
-                  syncSelectionFormat(selection);
-                  syncOverlaysFromSession();
-                }}
-                onPasteFiles={({ paste }) => {
-                  void handlePasteFiles(paste);
-                }}
-                onCompositionChange={({ composing }) => {
-                  editorComposing.set(composing);
-                  if (!composing && !suppressSessionSync) {
+                  bubbleMenu={
+                    <If when={bubbleMenuVisible()}>
+                      <SelectionBubbleBar
+                        format={selectionFormat()}
+                        onToggleBold={() => runBubbleCommand(() => editorSession.run(toggleMark("bold")))}
+                        onToggleItalic={() => runBubbleCommand(() => editorSession.run(toggleMark("italic")))}
+                        onToggleStrike={() => runBubbleCommand(() => editorSession.run(toggleMark("strike")))}
+                        onToggleCode={() => runBubbleCommand(() => editorSession.run(toggleMark("code")))}
+                        onSetLink={(href) => runBubbleCommand(() => editorSession.run(setLink({ href })))}
+                        onUnsetLink={() => runBubbleCommand(() => editorSession.run(unsetLink()))}
+                        onTurnIntoH1={() =>
+                          runBubbleCommand(() =>
+                            editorSession.run(toggleNode("heading", "paragraph", { level: 1 })),
+                          )
+                        }
+                        onTurnIntoH2={() =>
+                          runBubbleCommand(() =>
+                            editorSession.run(toggleNode("heading", "paragraph", { level: 2 })),
+                          )
+                        }
+                        onTurnIntoParagraph={() =>
+                          runBubbleCommand(() => editorSession.run(setNode("paragraph")))
+                        }
+                      />
+                    </If>
+                  }
+                  classes={{
+                    root: "text-foreground",
+                    content: "text-foreground pl-12 pr-2 pb-24",
+                    caret: "bg-foreground",
+                    placeholder: "text-ink-tertiary",
+                    selection: "bg-tint-strong",
+                    gapCursor: "bg-foreground",
+                    dropCursor: "bg-cobalt",
+                    bulletMarker: "text-ink-tertiary",
+                    orderedMarker: "text-ink-tertiary tabular-nums",
+                    taskCheckbox:
+                      "h-4 w-4 rounded-[4px] border border-outline bg-background checked:bg-primary checked:border-primary mr-2 mt-0.5",
+                    taskCheckmark: "text-primary-foreground",
+                    selectedCell: "bg-tint-strong",
+                    tableGrip: "bg-tint-strong rounded-xs",
+                    tableResizeHandle: "bg-cobalt",
+                    tableDropIndicator: "bg-cobalt",
+                    nodes: {
+                      "heading[level=1]": "text-2xl font-semibold text-foreground mt-5 mb-2",
+                      "heading[level=2]": "text-xl font-semibold text-foreground mt-4 mb-1.5",
+                      "heading[level=3]": "text-lg font-medium text-foreground mt-3 mb-1",
+                      paragraph: "text-base text-foreground my-1",
+                      blockquote: "border-l-2 border-outline pl-3.5 py-0.5 my-2 text-ink-secondary",
+                      bulletList: "pl-5 my-1.5 gap-0.5",
+                      orderedList: "pl-5 my-1.5 gap-0.5",
+                      listItem: "my-0.5",
+                      taskList: "pl-1 my-1.5 gap-1",
+                      taskItem: "my-0.5",
+                      codeBlock:
+                        "bg-code-bg border border-border rounded-[8px] px-3.5 py-2.5 my-2 font-mono text-sm text-foreground",
+                      horizontalRule: "h-[1px] bg-border my-4",
+                      table: "my-3 border border-border rounded-[8px] overflow-hidden",
+                      tableRow: "border-b border-border",
+                      tableHeader:
+                        "bg-surface px-3 py-2 text-xs font-medium text-ink-secondary border-r border-border",
+                      tableCell: "px-3 py-2 text-sm text-foreground border-r border-border",
+                      image: "rounded-[8px] my-2 max-w-full",
+                    },
+                    marks: {
+                      bold: "font-semibold text-foreground",
+                      italic: "italic text-foreground",
+                      strike: "line-through text-ink-tertiary",
+                      underline: "underline text-foreground",
+                      code: "bg-code-bg px-1.5 py-0.5 rounded-[4px] font-mono text-sm text-foreground",
+                      link: "text-cobalt underline",
+                    },
+                  }}
+                  styles={{
+                    root: { fontWeight: typographyPrefs().uiFontWeight },
+                    content: { fontWeight: typographyPrefs().uiFontWeight },
+                    nodes: {
+                      "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
+                      "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
+                      "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
+                      codeBlock: {
+                        fontSize: typographyPrefs().codeFontSize,
+                        fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                      },
+                    },
+                  }}
+                  onMouseMove={(e) => {
+                    try {
+                      const pos = editorSession.posAtPageCoords(e.pagePosition);
+                      if (typeof pos === "number") {
+                        hoveredBlockPos.set(pos);
+                        syncActiveBlockHandle(pos);
+                      }
+                    } catch {
+                      // ignore before mount
+                    }
+                  }}
+                  onScroll={({ offset, size }) => {
+                    editorScrollY.set(offset.y);
+                    if (size.height > 0) {
+                      editorViewportHeight.set(size.height);
+                    }
+                  }}
+                  onSelectionChange={({ selection }) => {
+                    if (suppressSessionSync) return;
+                    hoveredBlockPos.set(null);
+                    syncSelectionFormat(selection);
+                    syncActiveBlockHandle(null);
+                    syncOverlaysFromSession();
+                  }}
+                  onPasteFiles={({ paste }) => {
+                    void handlePasteFiles(paste);
+                  }}
+                  onCompositionChange={({ composing }) => {
+                    editorComposing.set(composing);
+                    if (!composing && !suppressSessionSync) {
+                      refreshDocMirrors();
+                      syncActiveBlockHandle();
+                      syncOverlaysFromSession();
+                      scheduleAutoSave();
+                    }
+                  }}
+                  onChange={() => {
+                    if (suppressSessionSync || editorComposing()) return;
                     refreshDocMirrors();
+                    syncActiveBlockHandle();
                     syncOverlaysFromSession();
                     scheduleAutoSave();
-                  }
-                }}
-                onChange={() => {
-                  if (suppressSessionSync || editorComposing()) return;
-                  refreshDocMirrors();
-                  syncOverlaysFromSession();
-                  scheduleAutoSave();
-                }}
-              />
-
-              {/* `/` Slash Command Floating Menu */}
-              <If when={slashActive()}>
-                <SlashMenu
-                  commands={slashCommands()}
-                  activeIndex={slashActiveIndex()}
-                  query={slashQuery()}
-                  position={slashPosition()}
-                  onSelect={handleExecuteSlashCommand}
-                  onDismiss={() => {
-                    closeSlashMenu();
-                    editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
                   }}
                 />
-              </If>
 
-              {/* `[[` WikiLink Autocomplete Floating Popup */}
-              <If when={Boolean(wikiTrigger())}>
-                <WikiLinkPopup
-                  candidates={wikiCandidates()}
-                  activeIndex={wikiActiveIndex()}
-                  query={wikiTrigger()?.query ?? ""}
-                  position={wikiPosition()}
-                  onSelect={handleSelectWikiCandidate}
-                  onDismiss={() => {
-                    const trigger = wikiTrigger();
-                    if (trigger) {
-                      wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
-                    }
-                    closeWikiPopup();
-                  }}
-                />
-              </If>
+                {/* `/` Slash Command Floating Menu */}
+                <If when={slashActive()}>
+                  <SlashMenu
+                    commands={slashCommands()}
+                    activeIndex={slashActiveIndex()}
+                    query={slashQuery()}
+                    position={slashPosition()}
+                    onSelect={handleExecuteSlashCommand}
+                    onDismiss={() => {
+                      closeSlashMenu();
+                      editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
+                    }}
+                  />
+                </If>
+
+                {/* `[[` WikiLink Autocomplete Floating Popup */}
+                <If when={Boolean(wikiTrigger())}>
+                  <WikiLinkPopup
+                    candidates={wikiCandidates()}
+                    activeIndex={wikiActiveIndex()}
+                    query={wikiTrigger()?.query ?? ""}
+                    position={wikiPosition()}
+                    onSelect={handleSelectWikiCandidate}
+                    onDismiss={() => {
+                      const trigger = wikiTrigger();
+                      if (trigger) {
+                        wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
+                      }
+                      closeWikiPopup();
+                    }}
+                  />
+                </If>
+              </View>
             </View>
-          </View>
+          </WorkspacePageChrome>
         </If>
       </View>
 

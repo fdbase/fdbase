@@ -1,0 +1,147 @@
+/**
+ * BlockActionMenu — Notion-grade block context popover opened from the `⋮⋮` drag/block handle:
+ * - Turn into: Paragraph / H1 / H2 / H3 / Bullet / Ordered / Task / Quote / Code
+ * - Actions: Duplicate block / Move up / Move down / Delete block
+ */
+import { type JSX, Scroll, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { MOTION } from "../../../ui";
+import { chromeCopy, type ChromeCopy } from "../chrome/chromeI18n";
+import type { BlockTurnIntoTarget } from "./editorHelpers";
+
+interface TurnIntoOption {
+  id: BlockTurnIntoTarget;
+  badge: string;
+  labelKey: keyof ChromeCopy;
+}
+
+const TURN_INTO_OPTIONS: readonly TurnIntoOption[] = [
+  { id: "paragraph", badge: "T", labelKey: "blockParagraph" },
+  { id: "h1", badge: "H1", labelKey: "blockH1" },
+  { id: "h2", badge: "H2", labelKey: "blockH2" },
+  { id: "h3", badge: "H3", labelKey: "blockH3" },
+  { id: "bullet", badge: "•", labelKey: "blockBullet" },
+  { id: "ordered", badge: "1.", labelKey: "blockOrdered" },
+  { id: "task", badge: "☐", labelKey: "blockTask" },
+  { id: "quote", badge: "❝", labelKey: "blockQuote" },
+  { id: "code", badge: "</>", labelKey: "blockCode" },
+] as const;
+
+export interface BlockActionMenuProps {
+  currentKind: BlockTurnIntoTarget | null;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onTurnInto: (target: BlockTurnIntoTarget) => void;
+  onDuplicate: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onDelete: () => void;
+}
+
+export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
+  return (
+    <View
+      testID="block-action-menu"
+      class="w-[218px] bg-popover rounded-[12px] overflow-hidden flex-col"
+    >
+      <View class="px-3 pt-2 pb-1">
+        <Text class="text-xs font-medium text-ink-tertiary">{chromeCopy().blockTurnInto}</Text>
+      </View>
+
+      <Scroll class="max-h-[240px]" contentClass="px-1.5 pb-1 gap-0.5">
+        <Each of={TURN_INTO_OPTIONS} key={(opt) => opt.id}>
+          {(opt) => {
+            const isCurrent = () => props.currentKind === opt().id;
+            return (
+              <Button
+                testID={`block-action-turn-${opt().id}`}
+                accessibilityLabel={chromeCopy()[opt().labelKey]}
+                selected={isCurrent()}
+                style={MOTION.hover}
+                class={`w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] focus-visible:outline-2 focus-visible:outline-ring ${
+                  isCurrent() ? "bg-tint-strong" : "hover:bg-tint-field"
+                }`}
+                onPress={() => props.onTurnInto(opt().id)}
+              >
+                <View class="w-6 items-center justify-center shrink-0">
+                  <Text class="text-xs font-mono text-ink-secondary">{opt().badge}</Text>
+                </View>
+                <Text
+                  class={`text-sm flex-1 truncate ${
+                    isCurrent() ? "font-medium text-foreground" : "text-foreground"
+                  }`}
+                >
+                  {chromeCopy()[opt().labelKey]}
+                </Text>
+              </Button>
+            );
+          }}
+        </Each>
+      </Scroll>
+
+      <View class="h-[1px] bg-border mx-1.5 my-1" />
+
+      <View class="px-1.5 pb-1.5 gap-0.5">
+        <Button
+          testID="block-action-duplicate"
+          accessibilityLabel={chromeCopy().blockDuplicate}
+          style={MOTION.hover}
+          class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+          onPress={() => props.onDuplicate()}
+        >
+          <View class="w-6 items-center justify-center shrink-0">
+            <Text class="text-xs text-ink-secondary">⧉</Text>
+          </View>
+          <Text class="text-sm text-foreground">{chromeCopy().blockDuplicate}</Text>
+        </Button>
+
+        <Button
+          testID="block-action-move-up"
+          accessibilityLabel={chromeCopy().blockMoveUp}
+          disabled={!props.canMoveUp}
+          style={MOTION.hover}
+          class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-ring"
+          onPress={() => {
+            if (props.canMoveUp) props.onMoveUp();
+          }}
+        >
+          <View class="w-6 items-center justify-center shrink-0">
+            <Text class="text-xs text-ink-secondary">↑</Text>
+          </View>
+          <Text class="text-sm text-foreground">{chromeCopy().blockMoveUp}</Text>
+        </Button>
+
+        <Button
+          testID="block-action-move-down"
+          accessibilityLabel={chromeCopy().blockMoveDown}
+          disabled={!props.canMoveDown}
+          style={MOTION.hover}
+          class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-ring"
+          onPress={() => {
+            if (props.canMoveDown) props.onMoveDown();
+          }}
+        >
+          <View class="w-6 items-center justify-center shrink-0">
+            <Text class="text-xs text-ink-secondary">↓</Text>
+          </View>
+          <Text class="text-sm text-foreground">{chromeCopy().blockMoveDown}</Text>
+        </Button>
+
+        <View class="h-[1px] bg-border my-1" />
+
+        <Button
+          testID="block-action-delete"
+          accessibilityLabel={chromeCopy().blockDelete}
+          style={MOTION.hover}
+          class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+          onPress={() => props.onDelete()}
+        >
+          <View class="w-6 items-center justify-center shrink-0">
+            <Text class="text-xs text-destructive">✕</Text>
+          </View>
+          <Text class="text-sm text-destructive">{chromeCopy().blockDelete}</Text>
+        </Button>
+      </View>
+    </View>
+  );
+}

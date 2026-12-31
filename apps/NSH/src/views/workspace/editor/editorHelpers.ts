@@ -688,3 +688,297 @@ export function normalizeWikiLinksMarkdown(markdown: string): string {
 export function getSessionMarkdown(session: RichEditorSession): string {
   return normalizeWikiLinksMarkdown(session.getMarkdown());
 }
+
+/* ── Top-Level Block Indexing & Notion Side-Handle Operations ─────────── */
+
+export type BlockTurnIntoTarget =
+  | "paragraph"
+  | "h1"
+  | "h2"
+  | "h3"
+  | "bullet"
+  | "ordered"
+  | "task"
+  | "quote"
+  | "code";
+
+export interface TopLevelBlockInfo {
+  index: number;
+  /** Document position right before this top-level node. */
+  pos: number;
+  /** Document position right after this top-level node (`pos + size`). */
+  endPos: number;
+  /** ProseMirror nodeSize of this top-level node. */
+  size: number;
+  node: RichNodeJSON;
+  type: string;
+  headingLevel?: 1 | 2 | 3;
+}
+
+/** Enumerates every top-level block in a ProseMirror document with exact `[pos, endPos]` offsets. */
+export function listTopLevelBlocks(doc: RichNodeJSON | null | undefined): TopLevelBlockInfo[] {
+  if (!doc || !Array.isArray(doc.content)) return [];
+  const blocks: TopLevelBlockInfo[] = [];
+  let offset = 0;
+
+  for (let i = 0; i < doc.content.length; i += 1) {
+    const child = doc.content[i];
+    const size = proseMirrorNodeSize(child);
+    const rawLevel = child.type === "heading" ? Number(child.attrs?.level ?? 1) : 0;
+    const headingLevel =
+      rawLevel === 1 || rawLevel === 2 || rawLevel === 3 ? (rawLevel as 1 | 2 | 3) : undefined;
+    blocks.push({
+      index: i,
+      pos: offset,
+      endPos: offset + size,
+      size,
+      node: child,
+      type: child.type,
+      headingLevel,
+    });
+    offset += size;
+  }
+
+  return blocks;
+}
+
+/** Finds the top-level block containing `pos` (clamping cleanly to boundary blocks). */
+export function findTopLevelBlockAtPos(
+  doc: RichNodeJSON | null | undefined,
+  pos: number,
+): TopLevelBlockInfo | null {
+  const blocks = listTopLevelBlocks(doc);
+  if (blocks.length === 0) return null;
+  if (pos <= 0) return blocks[0];
+  for (const block of blocks) {
+    if (pos >= block.pos && pos < block.endPos) {
+      return block;
+    }
+  }
+  return blocks[blocks.length - 1];
+}
+
+/** Resolves the active top-level block for either a hovered pointer position or current selection. */
+export function resolveActiveTopLevelBlock(
+  session: RichEditorSession,
+  preferredPos?: number | null,
+): TopLevelBlockInfo | null {
+  try {
+    const doc = session.getJSON();
+    if (typeof preferredPos === "number" && Number.isFinite(preferredPos) && preferredPos >= 0) {
+      return findTopLevelBlockAtPos(doc, preferredPos);
+    }
+    const sel = session.selection;
+    const anchor = typeof sel.anchor === "number" ? sel.anchor : 0;
+    return findTopLevelBlockAtPos(doc, anchor);
+  } catch {
+    return null;
+  }
+}
+
+/** Maps a top-level block to its active `BlockTurnIntoTarget` kind (if applicable). */
+export function getBlockTurnIntoKind(block: TopLevelBlockInfo | null): BlockTurnIntoTarget | null {
+  if (!block) return null;
+  switch (block.type) {
+    case "paragraph":
+      return "paragraph";
+    case "heading":
+      if (block.headingLevel === 1) return "h1";
+      if (block.headingLevel === 2) return "h2";
+      if (block.headingLevel === 3) return "h3";
+      return "h1";
+    case "bulletList":
+      return "bullet";
+    case "orderedList":
+      return "ordered";
+    case "taskList":
+      return "task";
+    case "blockquote":
+      return "quote";
+    case "codeBlock":
+      return "code";
+    default:
+      return null;
+  }
+}
+
+function cloneNodeJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function extractInlineContentFromBlock(node: RichNodeJSON): RichNodeJSON[] {
+  if (node.type === "codeBlock") {
+    const plain = collectPlainText(node);
+    return plain ? [{ type: "text", text: plain }] : [];
+  }
+  if (node.type === "paragraph" || node.type === "heading") {
+    return Array.isArray(node.content) ? cloneNodeJson(node.content) : [];
+  }
+  if (Array.isArray(node.content)) {
+    const collected: RichNodeJSON[] = [];
+    for (const child of node.content) {
+      const inner = extractInlineContentFromBlock(child);
+      if (inner.length > 0) {
+        if (collected.length > 0) {
+          collected.push({ type: "text", text: " " });
+        }
+        collected.push(...inner);
+      }
+    }
+    return collected;
+  }
+  return [];
+}
+
+function buildTargetBlockNode(source: RichNodeJSON, target: BlockTurnIntoTarget): RichNodeJSON {
+  if (target === "code") {
+    const text = collectPlainText(source);
+    return text
+      ? { type: "codeBlock", content: [{ type: "text", text }] }
+      : { type: "codeBlock" };
+  }
+
+  const inline = extractInlineContentFromBlock(source);
+  const para: RichNodeJSON =
+    inline.length > 0 ? { type: "paragraph", content: inline } : { type: "paragraph" };
+
+  switch (target) {
+    case "paragraph":
+      return para;
+    case "h1":
+      return inline.length > 0
+        ? { type: "heading", attrs: { level: 1 }, content: inline }
+        : { type: "heading", attrs: { level: 1 } };
+    case "h2":
+      return inline.length > 0
+        ? { type: "heading", attrs: { level: 2 }, content: inline }
+        : { type: "heading", attrs: { level: 2 } };
+    case "h3":
+      return inline.length > 0
+        ? { type: "heading", attrs: { level: 3 }, content: inline }
+        : { type: "heading", attrs: { level: 3 } };
+    case "bullet":
+      return {
+        type: "bulletList",
+        content: [{ type: "listItem", content: [para] }],
+      };
+    case "ordered":
+      return {
+        type: "orderedList",
+        content: [{ type: "listItem", content: [para] }],
+      };
+    case "task":
+      return {
+        type: "taskList",
+        content: [{ type: "taskItem", attrs: { checked: false }, content: [para] }],
+      };
+    case "quote":
+      return {
+        type: "blockquote",
+        content: [para],
+      };
+  }
+}
+
+function replaceTopLevelBlocks(
+  session: RichEditorSession,
+  nextContent: RichNodeJSON[],
+  caretPos?: number,
+): boolean {
+  const safeContent = nextContent.length > 0 ? nextContent : [{ type: "paragraph" }];
+  session.setContent({ type: "doc", content: safeContent }, "json");
+  if (typeof caretPos === "number" && Number.isFinite(caretPos)) {
+    const blocks = listTopLevelBlocks(session.getJSON());
+    const maxPos = blocks.length > 0 ? Math.max(1, blocks[blocks.length - 1].endPos - 1) : 1;
+    const clamped = Math.max(1, Math.min(caretPos, maxPos));
+    try {
+      session.run(setTextSelection(clamped));
+    } catch {
+      // Ignore non-textblock target positions
+    }
+  }
+  return true;
+}
+
+/** Inserts a new paragraph directly below `block` (optionally pre-filled with `/` to invoke the slash menu). */
+export function insertBlockBelowWithSlash(
+  session: RichEditorSession,
+  block: TopLevelBlockInfo,
+  insertSlash = true,
+): { applied: boolean; slashRange: RichRange | null } {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  const idx = Math.max(0, Math.min(block.index, blocks.length - 1));
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  const newBlock: RichNodeJSON = insertSlash
+    ? { type: "paragraph", content: [{ type: "text", text: "/" }] }
+    : { type: "paragraph" };
+  nextNodes.splice(idx + 1, 0, newBlock);
+
+  const insertedPos = (blocks[idx]?.endPos ?? 0);
+  const caretPos = insertSlash ? insertedPos + 2 : insertedPos + 1;
+  const applied = replaceTopLevelBlocks(session, nextNodes, caretPos);
+  return {
+    applied,
+    slashRange: insertSlash ? { from: insertedPos + 1, to: insertedPos + 2 } : null,
+  };
+}
+
+/** Converts the top-level block at `block.index` into `target` while preserving inline text & marks. */
+export function turnBlockInto(
+  session: RichEditorSession,
+  block: TopLevelBlockInfo,
+  target: BlockTurnIntoTarget,
+): boolean {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  if (block.index < 0 || block.index >= blocks.length) return false;
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  nextNodes[block.index] = buildTargetBlockNode(blocks[block.index].node, target);
+  const caretOffset =
+    target === "bullet" || target === "ordered" || target === "task"
+      ? 3
+      : target === "quote"
+        ? 2
+        : 1;
+  return replaceTopLevelBlocks(session, nextNodes, blocks[block.index].pos + caretOffset);
+}
+
+/** Duplicates the top-level block immediately below itself. */
+export function duplicateBlock(session: RichEditorSession, block: TopLevelBlockInfo): boolean {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  if (block.index < 0 || block.index >= blocks.length) return false;
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  const clone = cloneNodeJson(blocks[block.index].node);
+  nextNodes.splice(block.index + 1, 0, clone);
+  return replaceTopLevelBlocks(session, nextNodes, blocks[block.index].endPos + 1);
+}
+
+/** Moves the top-level block one slot up. Returns `false` when already the first block. */
+export function moveBlockUp(session: RichEditorSession, block: TopLevelBlockInfo): boolean {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  if (block.index <= 0 || block.index >= blocks.length) return false;
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  const [moved] = nextNodes.splice(block.index, 1);
+  nextNodes.splice(block.index - 1, 0, moved);
+  return replaceTopLevelBlocks(session, nextNodes, blocks[block.index - 1].pos + 1);
+}
+
+/** Moves the top-level block one slot down. Returns `false` when already the last block. */
+export function moveBlockDown(session: RichEditorSession, block: TopLevelBlockInfo): boolean {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  if (block.index < 0 || block.index >= blocks.length - 1) return false;
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  const [moved] = nextNodes.splice(block.index, 1);
+  nextNodes.splice(block.index + 1, 0, moved);
+  const newCaret = blocks[block.index].pos + blocks[block.index + 1].size + 1;
+  return replaceTopLevelBlocks(session, nextNodes, newCaret);
+}
+
+/** Deletes the top-level block (leaving a single empty paragraph if it was the only block). */
+export function deleteBlock(session: RichEditorSession, block: TopLevelBlockInfo): boolean {
+  const blocks = listTopLevelBlocks(session.getJSON());
+  if (block.index < 0 || block.index >= blocks.length) return false;
+  const nextNodes = blocks.map((b) => cloneNodeJson(b.node));
+  nextNodes.splice(block.index, 1);
+  const caretPos = block.index > 0 ? blocks[block.index - 1].pos + 1 : 1;
+  return replaceTopLevelBlocks(session, nextNodes, caretPos);
+}
