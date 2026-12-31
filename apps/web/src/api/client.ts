@@ -49,8 +49,56 @@ import type {
   UpdateSkillRequest,
   WirePluginInfo,
 } from './types';
+import { getWorkbenchContext } from './desktopBridge';
 
 const TOKEN_STORAGE_KEY = 'fdbase_token';
+const DEFAULT_DESKTOP_API_BASE_URL = 'http://127.0.0.1:8080';
+
+let desktopApiBaseUrl = DEFAULT_DESKTOP_API_BASE_URL;
+
+function isEmbeddedWorkbenchOrigin(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'fdb-app:'
+  );
+}
+
+function normalizeApiBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!isEmbeddedWorkbenchOrigin()) {
+    return path;
+  }
+  if (
+    path.startsWith('/api/') ||
+    path === '/api' ||
+    path.startsWith('/healthz')
+  ) {
+    return `${desktopApiBaseUrl}${path}`;
+  }
+  return path;
+}
+
+export async function initDesktopApiBaseUrl(): Promise<void> {
+  if (!isEmbeddedWorkbenchOrigin()) {
+    return;
+  }
+  try {
+    const ctx = await getWorkbenchContext();
+    const candidate = ctx?.apiBaseUrl ? normalizeApiBaseUrl(ctx.apiBaseUrl) : '';
+    if (candidate) {
+      desktopApiBaseUrl = candidate;
+    }
+  } catch {
+    // Keep fallback localhost desktop API base URL when bridge query fails.
+  }
+}
+
+if (isEmbeddedWorkbenchOrigin()) {
+  void initDesktopApiBaseUrl();
+}
 
 type UnauthorizedListener = () => void;
 
@@ -256,7 +304,7 @@ export async function apiFetchRaw(
     }
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     ...rest,
     headers,
   });
@@ -366,7 +414,7 @@ export async function streamChatMessage(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -608,7 +656,7 @@ export function subscribeSystemEvents(
 
     void (async () => {
       try {
-        const res = await fetch(buildUrl(), {
+        const res = await fetch(resolveApiUrl(buildUrl()), {
           method: 'GET',
           headers,
           signal: controller.signal,

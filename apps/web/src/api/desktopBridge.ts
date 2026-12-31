@@ -1,8 +1,63 @@
 /**
- * Typed Desktop Bridge Client for ADR-0001 Phase 1 & Phase 2 IPC methods.
+ * Typed Desktop Bridge Client for ADR-0001 Phase 1, Phase 2 & Wave 5 IPC methods.
  * Detects `window.fdbaseRemote`, `window.fdbaseDesktop`, or `window.fdbaseShell`
  * safely and degrades cleanly when running in a standard browser outside Electron.
  */
+
+export interface WorkbenchContext {
+  readonly embeddedWebAvailable: boolean;
+  readonly activeServerId: string | null;
+  readonly apiBaseUrl: string;
+  readonly mode?: string;
+}
+
+export type FolderTrustLevel = 'read_only' | 'standard' | 'full_agent';
+
+export interface TrustedFolderEntry {
+  readonly path: string;
+  readonly trustLevel: FolderTrustLevel;
+  readonly grantedAt?: string;
+  readonly updatedAt?: string;
+  readonly label?: string;
+  readonly note?: string;
+}
+
+export interface GrantFolderTrustInput {
+  readonly path: string;
+  readonly trustLevel: FolderTrustLevel;
+  readonly label?: string;
+  readonly note?: string;
+}
+
+export interface PtySessionInfo {
+  readonly sessionId: string;
+  readonly pid?: number;
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly cols: number;
+  readonly rows: number;
+  readonly status: 'running' | 'exited' | 'closed' | string;
+  readonly exitCode?: number | null;
+  readonly createdAt?: string;
+}
+
+export interface PtySpawnInput {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly sessionId?: string;
+}
+
+export interface DesktopEdgeEvent {
+  readonly eventSeq?: number;
+  readonly kind: string;
+  readonly timestamp?: string;
+  readonly payload?: unknown;
+}
 
 export interface AcpRegistryAgent {
   readonly id: string;
@@ -132,9 +187,32 @@ export interface VoiceDictationStatus {
 }
 
 interface RawDesktopBridge {
+  readonly getWorkbenchContext?: () => Promise<WorkbenchContext | null>;
   readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshot>;
-  readonly listWorktrees?: (repoRoot: string) => Promise<readonly WorktreeThreadInfo[]>;
-  readonly diffWorktree?: (repoRoot: string, threadId: string) => Promise<WorktreeDiffSummary>;
+  readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntry[]>;
+  readonly grantFolderTrust?: (
+    input: GrantFolderTrustInput,
+  ) => Promise<TrustedFolderEntry>;
+  readonly revokeFolderTrust?: (path: string) => Promise<boolean>;
+  readonly listWorktrees?: (
+    repoRoot: string,
+  ) => Promise<readonly WorktreeThreadInfo[]>;
+  readonly diffWorktree?: (
+    repoRoot: string,
+    threadId: string,
+  ) => Promise<WorktreeDiffSummary>;
+  readonly listPtySessions?: () => Promise<readonly PtySessionInfo[]>;
+  readonly spawnPty?: (input: PtySpawnInput) => Promise<PtySessionInfo>;
+  readonly writePtyInput?: (sessionId: string, input: string) => Promise<boolean>;
+  readonly resizePty?: (
+    sessionId: string,
+    cols: number,
+    rows: number,
+  ) => Promise<boolean>;
+  readonly closePty?: (sessionId: string) => Promise<boolean>;
+  readonly onEdgeEvent?: (
+    listener: (ev: DesktopEdgeEvent) => void,
+  ) => (() => void) | void;
   readonly getFallbackStatus?: () => Promise<FallbackStatus>;
   readonly clearFallbackHealth?: (profileId: string) => Promise<boolean>;
   readonly getUsageLimits?: () => Promise<UsageLimitsResponse>;
@@ -148,38 +226,116 @@ interface DesktopWindowGlobals {
   fdbaseShell?: RawDesktopBridge;
 }
 
-function resolveBridge(): RawDesktopBridge | null {
-  if (typeof window === 'undefined') return null;
+function listCandidateBridges(): readonly RawDesktopBridge[] {
+  if (typeof window === 'undefined') return [];
   const g = window as unknown as DesktopWindowGlobals;
-  const candidate = g.fdbaseRemote ?? g.fdbaseDesktop ?? g.fdbaseShell;
-  if (!candidate || typeof candidate !== 'object') {
-    return null;
+  const bridges: RawDesktopBridge[] = [];
+  for (const candidate of [g.fdbaseRemote, g.fdbaseDesktop, g.fdbaseShell]) {
+    if (candidate && typeof candidate === 'object') {
+      bridges.push(candidate);
+    }
   }
-  return candidate;
+  return bridges;
+}
+
+function resolveBridge(): RawDesktopBridge | null {
+  return listCandidateBridges()[0] ?? null;
+}
+
+function resolveBridgeMethod<K extends keyof RawDesktopBridge>(
+  key: K,
+): RawDesktopBridge[K] | undefined {
+  for (const bridge of listCandidateBridges()) {
+    const fn = bridge[key];
+    if (typeof fn === 'function') {
+      return fn;
+    }
+  }
+  return undefined;
 }
 
 export function isDesktopRuntime(): boolean {
   return resolveBridge() !== null;
 }
 
-export async function getHarnessRegistry(): Promise<HarnessRegistrySnapshot | null> {
-  const bridge = resolveBridge();
-  if (!bridge?.getHarnessRegistry) return null;
+export async function getWorkbenchContext(): Promise<WorkbenchContext | null> {
+  const fn = resolveBridgeMethod('getWorkbenchContext');
+  if (!fn) return null;
   try {
-    return (await bridge.getHarnessRegistry()) ?? null;
+    const ctx = await fn();
+    if (!ctx || typeof ctx !== 'object') return null;
+    return {
+      embeddedWebAvailable: Boolean(ctx.embeddedWebAvailable),
+      activeServerId:
+        typeof ctx.activeServerId === 'string' ? ctx.activeServerId : null,
+      apiBaseUrl: typeof ctx.apiBaseUrl === 'string' ? ctx.apiBaseUrl : '',
+      mode: typeof ctx.mode === 'string' ? ctx.mode : undefined,
+    };
   } catch {
     return null;
+  }
+}
+
+export async function getHarnessRegistry(): Promise<HarnessRegistrySnapshot | null> {
+  const fn = resolveBridgeMethod('getHarnessRegistry');
+  if (!fn) return null;
+  try {
+    return (await fn()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listTrustedFolders(): Promise<
+  readonly TrustedFolderEntry[]
+> {
+  const fn = resolveBridgeMethod('listTrustedFolders');
+  if (!fn) return [];
+  try {
+    const res = await fn();
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function grantFolderTrust(
+  input: GrantFolderTrustInput,
+): Promise<TrustedFolderEntry | null> {
+  const fn = resolveBridgeMethod('grantFolderTrust');
+  const trimmedPath = input.path.trim();
+  if (!fn || !trimmedPath) return null;
+  try {
+    return (
+      (await fn({
+        ...input,
+        path: trimmedPath,
+      })) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function revokeFolderTrust(path: string): Promise<boolean> {
+  const fn = resolveBridgeMethod('revokeFolderTrust');
+  const trimmed = path.trim();
+  if (!fn || !trimmed) return false;
+  try {
+    return Boolean(await fn(trimmed));
+  } catch {
+    return false;
   }
 }
 
 export async function listWorktrees(
   repoRoot: string,
 ): Promise<readonly WorktreeThreadInfo[]> {
-  const bridge = resolveBridge();
+  const fn = resolveBridgeMethod('listWorktrees');
   const trimmed = repoRoot.trim();
-  if (!bridge?.listWorktrees || !trimmed) return [];
+  if (!fn || !trimmed) return [];
   try {
-    const res = await bridge.listWorktrees(trimmed);
+    const res = await fn(trimmed);
     return Array.isArray(res) ? res : [];
   } catch {
     return [];
@@ -190,53 +346,152 @@ export async function diffWorktree(
   repoRoot: string,
   threadId: string,
 ): Promise<WorktreeDiffSummary | null> {
-  const bridge = resolveBridge();
+  const fn = resolveBridgeMethod('diffWorktree');
   const trimmedRoot = repoRoot.trim();
   const trimmedId = threadId.trim();
-  if (!bridge?.diffWorktree || !trimmedRoot || !trimmedId) return null;
+  if (!fn || !trimmedRoot || !trimmedId) return null;
   try {
-    return (await bridge.diffWorktree(trimmedRoot, trimmedId)) ?? null;
+    return (await fn(trimmedRoot, trimmedId)) ?? null;
   } catch {
     return null;
   }
 }
 
-export async function getFallbackStatus(): Promise<FallbackStatus | null> {
-  const bridge = resolveBridge();
-  if (!bridge?.getFallbackStatus) return null;
+export async function listPtySessions(): Promise<readonly PtySessionInfo[]> {
+  const fn = resolveBridgeMethod('listPtySessions');
+  if (!fn) return [];
   try {
-    return (await bridge.getFallbackStatus()) ?? null;
+    const res = await fn();
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function spawnPty(
+  input: PtySpawnInput,
+): Promise<PtySessionInfo | null> {
+  const fn = resolveBridgeMethod('spawnPty');
+  const trimmedCmd = input.command.trim();
+  if (!fn || !trimmedCmd) return null;
+  try {
+    return (
+      (await fn({
+        ...input,
+        command: trimmedCmd,
+        cwd: input.cwd?.trim() || undefined,
+      })) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function writePtyInput(
+  sessionId: string,
+  input: string,
+): Promise<boolean> {
+  const fn = resolveBridgeMethod('writePtyInput');
+  const trimmedId = sessionId.trim();
+  if (!fn || !trimmedId) return false;
+  try {
+    return Boolean(await fn(trimmedId, input));
+  } catch {
+    return false;
+  }
+}
+
+export async function resizePty(
+  sessionId: string,
+  cols: number,
+  rows: number,
+): Promise<boolean> {
+  const fn = resolveBridgeMethod('resizePty');
+  const trimmedId = sessionId.trim();
+  if (
+    !fn ||
+    !trimmedId ||
+    !Number.isFinite(cols) ||
+    !Number.isFinite(rows) ||
+    cols <= 0 ||
+    rows <= 0
+  ) {
+    return false;
+  }
+  try {
+    return Boolean(await fn(trimmedId, Math.floor(cols), Math.floor(rows)));
+  } catch {
+    return false;
+  }
+}
+
+export async function closePty(sessionId: string): Promise<boolean> {
+  const fn = resolveBridgeMethod('closePty');
+  const trimmedId = sessionId.trim();
+  if (!fn || !trimmedId) return false;
+  try {
+    return Boolean(await fn(trimmedId));
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeEdgeEvents(
+  listener: (ev: DesktopEdgeEvent) => void,
+): () => void {
+  const fn = resolveBridgeMethod('onEdgeEvent');
+  if (!fn || typeof listener !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = fn((ev) => {
+      if (!ev || typeof ev !== 'object' || typeof ev.kind !== 'string') {
+        return;
+      }
+      listener(ev);
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getFallbackStatus(): Promise<FallbackStatus | null> {
+  const fn = resolveBridgeMethod('getFallbackStatus');
+  if (!fn) return null;
+  try {
+    return (await fn()) ?? null;
   } catch {
     return null;
   }
 }
 
 export async function clearFallbackHealth(profileId: string): Promise<boolean> {
-  const bridge = resolveBridge();
+  const fn = resolveBridgeMethod('clearFallbackHealth');
   const trimmed = profileId.trim();
-  if (!bridge?.clearFallbackHealth || !trimmed) return false;
+  if (!fn || !trimmed) return false;
   try {
-    return Boolean(await bridge.clearFallbackHealth(trimmed));
+    return Boolean(await fn(trimmed));
   } catch {
     return false;
   }
 }
 
 export async function getUsageLimits(): Promise<UsageLimitsResponse | null> {
-  const bridge = resolveBridge();
-  if (!bridge?.getUsageLimits) return null;
+  const fn = resolveBridgeMethod('getUsageLimits');
+  if (!fn) return null;
   try {
-    return (await bridge.getUsageLimits()) ?? null;
+    return (await fn()) ?? null;
   } catch {
     return null;
   }
 }
 
 export async function listSshNodes(): Promise<readonly SshNodeTarget[]> {
-  const bridge = resolveBridge();
-  if (!bridge?.listSshNodes) return [];
+  const fn = resolveBridgeMethod('listSshNodes');
+  if (!fn) return [];
   try {
-    const res = await bridge.listSshNodes();
+    const res = await fn();
     return Array.isArray(res) ? res : [];
   } catch {
     return [];
@@ -244,10 +499,10 @@ export async function listSshNodes(): Promise<readonly SshNodeTarget[]> {
 }
 
 export async function getVoiceDictationStatus(): Promise<VoiceDictationStatus | null> {
-  const bridge = resolveBridge();
-  if (!bridge?.getVoiceDictationStatus) return null;
+  const fn = resolveBridgeMethod('getVoiceDictationStatus');
+  if (!fn) return null;
   try {
-    return (await bridge.getVoiceDictationStatus()) ?? null;
+    return (await fn()) ?? null;
   } catch {
     return null;
   }
@@ -255,9 +510,19 @@ export async function getVoiceDictationStatus(): Promise<VoiceDictationStatus | 
 
 export const desktopBridge = {
   isDesktopRuntime,
+  getWorkbenchContext,
   getHarnessRegistry,
+  listTrustedFolders,
+  grantFolderTrust,
+  revokeFolderTrust,
   listWorktrees,
   diffWorktree,
+  listPtySessions,
+  spawnPty,
+  writePtyInput,
+  resizePty,
+  closePty,
+  subscribeEdgeEvents,
   getFallbackStatus,
   clearFallbackHealth,
   getUsageLimits,
