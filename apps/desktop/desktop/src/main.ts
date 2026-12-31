@@ -273,8 +273,10 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         ?.setTitleBarOverlay?.(winOverlay(dark));
       this.pushChr(); });
     this.ensureBaseWindow(); const active = this.getActiveServer();
-    const autoLocal = active?.id === "local" && this.localInst
-      && (Boolean(this.opts.localInstanceSupervisor) || Boolean(this.el.app.isPackaged));
+    const bundledLocal = Boolean(this.localInst && this.el.app.isPackaged);
+    const autoLocal = Boolean(this.localInst) && (
+      (active?.id === "local" && (Boolean(this.opts.localInstanceSupervisor) || bundledLocal))
+      || (!active && bundledLocal));
     const initialViewReady = autoLocal ? this.startLocalInstanceAndOpen().then(() => true)
       : process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1" && this.hasEmbeddedWebBundle()
       ? this.openEmbeddedWorkbench(active?.id)
@@ -646,7 +648,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       if (idx >= 0) this.st.servers[idx] = entry; else this.st.servers.unshift(entry);
       this.st.activeServerId = "local"; this.saveState();
       if (this.hasEmbeddedWebBundle()) await this.openEmbeddedWorkbench("local");
-      else await this.activateServerView(entry); }
+      else await this.activateServerView(entry);
+    } else if (this.hasEmbeddedWebBundle()) { await this.openEmbeddedWorkbench(); }
     return st; }
   async bootstrapLocalSession(): Promise<T.LocalBootstrapSessionResultIPC> {
     if (!this.localInst) return { ok: false, error: "LOCAL_INSTANCE_DISABLED" };

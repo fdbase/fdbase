@@ -287,3 +287,46 @@ test("after-pack.mjs: Inside-Out signs Helpers/fdbase & Resources/pg17 shared li
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("packaged app: first launch skips onboarding launcher and opens local workbench directly", async () => {
+  const userDataDir = makeTmpDir("fdbase-packaged-autolocal-");
+  const webDir = makeTmpDir("fdbase-packaged-web-");
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><html><body>OK</body></html>");
+  let startCalls = 0;
+  let state: "idle" | "ready" = "idle";
+  let url: string | null = null;
+  const mockSupervisor = {
+    getStatus: () => ({ state, url, dataDir: path.join(userDataDir, "local-data"), bundledAvailable: true }),
+    start: async () => {
+      startCalls++;
+      state = "ready";
+      url = "http://127.0.0.1:44123";
+      return mockSupervisor.getStatus();
+    },
+    stop: async () => {},
+    exchangeSessionToken: async () => ({ token: "jwt-auto-local" }),
+  };
+
+  const { runtime } = createFakeElectronRuntime({ userDataDir });
+  (runtime.app as { isPackaged: boolean }).isPackaged = true;
+  const app = new FDBaseDesktopApp(runtime, {
+    userDataDir,
+    embeddedWebDir: webDir,
+    disableEdgeSidecar: true,
+    localInstanceSupervisor: mockSupervisor,
+  });
+
+  try {
+    app.start();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(startCalls, 1, "Packaged app with no saved servers must auto-start local instance");
+    const ctx = app.getWorkbenchContext();
+    assert.equal(ctx.mode, "embedded");
+    assert.equal(ctx.activeServerId, "local");
+    assert.equal(ctx.apiBaseUrl, "http://127.0.0.1:44123");
+  } finally {
+    await app.shutdown();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
