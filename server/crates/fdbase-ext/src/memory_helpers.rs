@@ -1,0 +1,318 @@
+//! Pure validation, tag normalization, relevance scoring, and external MCP hit parsing
+//! helpers for [`crate::memory::MemoryHub`].
+
+use std::collections::HashSet;
+
+use chrono::Utc;
+use fdbase_proto::dto::memory::{
+    MemoryDriverKind, MemoryEntryView, MemoryKind, MemoryRecallHit,
+    UpdateMemoryProviderConfigRequest,
+};
+use fdbase_proto::{AppError, OrgId, SpaceId};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::uri::FdbUri;
+
+/// Maximum permitted number of tags attached to a single memory entry.
+pub const MAX_MEMORY_TAGS: usize = 32;
+/// Maximum permitted character length of an individual tag.
+pub const MAX_MEMORY_TAG_CHARS: usize = 64;
+
+const EXTERNAL_PROVENANCE_SCHEMES: &[&str] = &["mcp://", "https://", "http://", "external://"];
+
+/// Validates a memory entry's provenance URI according to ADR-0002 Redline #2.
+///
+/// Accepts either:
+/// - a canonical `fdb://` URI (`FdbUri::parse` 4-segment form or canonical 3-segment
+///   `fdb://<space>/<kind>/<id>[#<anchor>]`), or
+/// - an explicit external provenance URI starting with `mcp://`, `https://`, `http://`,
+///   or `external://`.
+///
+/// Rejects blank strings, whitespace/control characters, or unrecognized schemes.
+pub fn validate_memory_source_uri(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(
+            "memory source_uri must not be empty (ADR-0002 provenance redline)".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(AppError::BadRequest(format!(
+            "invalid memory source_uri '{trimmed}': must not contain whitespace or control characters"
+        )));
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("fdb://") {
+        if FdbUri::parse(trimmed).is_ok() {
+            return Ok(trimmed.to_string());
+        }
+        return validate_canonical_three_segment_fdb_uri(trimmed, rest);
+    }
+
+    for scheme in EXTERNAL_PROVENANCE_SCHEMES {
+        if let Some(rest) = trimmed.strip_prefix(scheme) {
+            let authority = rest.split('/').next().unwrap_or("");
+            if authority.is_empty() {
+                return Err(AppError::BadRequest(format!(
+                    "invalid memory source_uri '{trimmed}': missing host or source identifier after '{scheme}'"
+                )));
+            }
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    Err(AppError::BadRequest(format!(
+        "invalid memory source_uri '{trimmed}': must use fdb://, mcp://, https://, http://, or external://"
+    )))
+}
+
+fn validate_canonical_three_segment_fdb_uri(full: &str, rest: &str) -> Result<String, AppError> {
+    let (path, anchor) = match rest.split_once('#') {
+        Some((p, anc)) => {
+            if anc.is_empty() || anc.contains('#') {
+                return Err(AppError::BadRequest(format!(
+                    "invalid fdb:// memory source_uri '{full}': invalid anchor"
+                )));
+            }
+            (p, Some(anc))
+        }
+        None => (rest, None),
+    };
+
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() != 3 || segments.iter().any(|seg| seg.is_empty()) {
+        return Err(AppError::BadRequest(format!(
+            "invalid fdb:// memory source_uri '{full}': expected fdb://<space>/<kind>/<id> or canonical fdb://<space_id>/<module>/<kind>/<id>"
+        )));
+    }
+
+    let _ = anchor;
+    Ok(full.to_string())
+}
+
+/// Normalizes, trims, lowercases, deduplicates, and caps memory tags.
+#[must_use]
+pub fn normalize_memory_tags(tags: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in tags {
+        let normalized: String = raw
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(MAX_MEMORY_TAG_CHARS)
+            .collect();
+        if normalized.is_empty() {
+            continue;
+        }
+        if seen.insert(normalized.clone()) {
+            out.push(normalized);
+            if out.len() >= MAX_MEMORY_TAGS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Validates a Space's memory provider configuration update request.
+pub fn validate_provider_config(
+    req: &UpdateMemoryProviderConfigRequest,
+) -> Result<(MemoryDriverKind, Option<Uuid>, String), AppError> {
+    if req.active_driver == MemoryDriverKind::Mcp && req.mcp_server_id.is_none() {
+        return Err(AppError::BadRequest(
+            "active_driver 'mcp' requires a non-empty mcp_server_id".into(),
+        ));
+    }
+    let strategy_skill_slug = req
+        .strategy_skill_slug
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    Ok((req.active_driver, req.mcp_server_id, strategy_skill_slug))
+}
+
+/// Computes a deterministic relevance score combining PG17 FTS rank, substring/token overlap,
+/// and tag hits.
+#[must_use]
+pub fn score_memory_match(
+    query: &str,
+    content: &str,
+    tags: &[String],
+    fts_rank: f64,
+) -> (f64, &'static str) {
+    let q_lower = query.trim().to_ascii_lowercase();
+    let c_lower = content.to_ascii_lowercase();
+
+    let mut score = if fts_rank.is_finite() && fts_rank > 0.0 {
+        (fts_rank * 2.0).min(1.0)
+    } else {
+        0.0
+    };
+    let has_fts = score > 0.0;
+
+    let has_exact_substring = !q_lower.is_empty() && c_lower.contains(&q_lower);
+    if has_exact_substring {
+        score += 0.55;
+    }
+
+    let query_tokens: Vec<&str> = q_lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|tok| !tok.is_empty())
+        .collect();
+
+    let mut tag_hits = 0usize;
+    let mut token_hits = 0usize;
+    for tok in &query_tokens {
+        if c_lower.contains(tok) {
+            token_hits += 1;
+        }
+        if tags.iter().any(|t| t == tok || t.contains(tok)) {
+            tag_hits += 1;
+        }
+    }
+
+    if !query_tokens.is_empty() {
+        let ratio = token_hits as f64 / query_tokens.len() as f64;
+        score += ratio * 0.35;
+    }
+    if tag_hits > 0 {
+        score += (tag_hits as f64 * 0.25).min(0.5);
+    }
+
+    let matched_via = match (has_fts, has_exact_substring, tag_hits > 0) {
+        (true, _, true) => "fts+tag",
+        (true, _, false) => "fts",
+        (false, true, true) => "substring+tag",
+        (false, true, false) => "substring",
+        (false, false, true) => "tag",
+        (false, false, false) => "token",
+    };
+
+    let rounded = (score * 1000.0).round() / 1000.0;
+    (rounded, matched_via)
+}
+
+pub(crate) fn escape_ilike(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_external_mcp_hits(
+    content: &Value,
+    org_id: OrgId,
+    space_id: SpaceId,
+    server_id: Uuid,
+    strategy_skill_slug: &str,
+) -> Vec<MemoryRecallHit> {
+    let mut raw_items: Vec<Value> = Vec::new();
+    if let Some(arr) = content.as_array() {
+        for block in arr {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    if let Some(hits_arr) = parsed.get("hits").and_then(Value::as_array) {
+                        raw_items.extend(hits_arr.iter().cloned());
+                    } else if let Some(items_arr) = parsed.as_array() {
+                        raw_items.extend(items_arr.iter().cloned());
+                    } else if parsed.is_object() {
+                        raw_items.push(parsed);
+                    }
+                } else if !text.trim().is_empty() {
+                    raw_items.push(json!({ "content": text.trim() }));
+                }
+            } else if block.is_object() && block.get("content").is_some() {
+                raw_items.push(block.clone());
+            }
+        }
+    } else if let Some(hits_arr) = content.get("hits").and_then(Value::as_array) {
+        raw_items.extend(hits_arr.iter().cloned());
+    }
+
+    let now = Utc::now();
+    let mut out = Vec::with_capacity(raw_items.len());
+    for (idx, item) in raw_items.into_iter().enumerate() {
+        let Some(text) = item
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let source_uri = item
+            .get("source_uri")
+            .and_then(Value::as_str)
+            .and_then(|raw| validate_memory_source_uri(raw).ok())
+            .unwrap_or_else(|| format!("mcp://{server_id}/memory/{idx}"));
+
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(|k| MemoryKind::parse(k).ok())
+            .unwrap_or_default();
+
+        let tags = item
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                normalize_memory_tags(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .unwrap_or_else(Uuid::new_v4);
+
+        let score = item
+            .get("score")
+            .and_then(Value::as_f64)
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .unwrap_or(0.5);
+
+        let source_label = item
+            .get("source_label")
+            .and_then(Value::as_str)
+            .unwrap_or("External MCP Memory")
+            .to_string();
+
+        out.push(MemoryRecallHit {
+            entry: MemoryEntryView {
+                id,
+                org_id,
+                space_id,
+                provider_id: format!("mcp:{server_id}"),
+                strategy_skill_slug: strategy_skill_slug.to_string(),
+                kind,
+                content: text.to_string(),
+                source_uri,
+                source_label,
+                tags,
+                created_by: None,
+                created_at: now,
+                updated_at: now,
+            },
+            score,
+            matched_via: "mcp".to_string(),
+        });
+    }
+    out
+}

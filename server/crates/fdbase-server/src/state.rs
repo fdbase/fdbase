@@ -8,7 +8,7 @@ use fdbase_core::CoreServices;
 use fdbase_core::gateway::{ChatMessage, GatewayChatMessage, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
 use fdbase_ext::{
-    FitoutService, McpService, ModuleRegistry, SearchHub, SkillStore, ToolAccessLevel,
+    FitoutService, McpService, MemoryHub, ModuleRegistry, SearchHub, SkillStore, ToolAccessLevel,
     ToolRegistry, ToolScopeCeiling, WireHub,
 };
 use fdbase_mod_calendar::CalendarService;
@@ -341,6 +341,7 @@ pub struct RuntimeServices {
     pub tools: Arc<ToolRegistry>,
     pub wire: Arc<WireHub>,
     pub mcp: Arc<McpService>,
+    pub memory: Arc<MemoryHub>,
     pub skills: Arc<SkillStore>,
     pub search: Arc<SearchHub>,
     pub blobs: BlobStore,
@@ -435,6 +436,11 @@ impl AppState {
         blobs: BlobStore,
         shutdown: CancellationToken,
     ) -> Self {
+        let mcp = Arc::new(McpService::new(core.db.clone(), core.secrets.clone()));
+        let memory = Arc::new(MemoryHub::new(
+            core.db.pool().clone(),
+            Some(Arc::clone(&mcp)),
+        ));
         let tools = match build_default_tool_registry(
             Arc::clone(&kb),
             Arc::clone(&tables),
@@ -446,6 +452,7 @@ impl AppState {
             Arc::clone(&gitkb),
             Arc::clone(&workflows),
             Arc::clone(&ontology),
+            Arc::clone(&memory),
         ) {
             Ok(reg) => reg,
             Err(err) => {
@@ -470,7 +477,6 @@ impl AppState {
             }
         };
         let wire = Arc::new(WireHub::new(Arc::clone(&tools)));
-        let mcp = Arc::new(McpService::new(core.db.clone(), core.secrets.clone()));
         let skills = Arc::new(SkillStore::new(core.db.clone()));
         let fitout = Arc::new(FitoutService::new(core.db.clone()));
         let chat_bridge = Arc::new(CoreChatBridge::new(Arc::clone(&core), Arc::clone(&tools)));
@@ -496,6 +502,7 @@ impl AppState {
             tools,
             wire,
             mcp,
+            memory,
             skills,
             search,
             blobs,

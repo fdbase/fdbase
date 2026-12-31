@@ -70,6 +70,11 @@ use fdbase_proto::dto::meetings::{
     CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
     MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
 };
+use fdbase_proto::dto::memory::{
+    MemoryDriverKind, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
+    MemoryProviderConfigView, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
+    MemoryUpdateRequest, UpdateMemoryProviderConfigRequest,
+};
 use fdbase_proto::dto::oidc::{
     CreateOidcProviderRequest, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
     OidcStartResponse, PublicOidcProvider,
@@ -150,9 +155,9 @@ use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
     approvals, audit, auth, calendar, channels, chat, collab, compat, connectors, devstudio,
-    events, ext, fitout, gateway, gitkb, kb, mcp, meetings, oidc, ontology, plugins, projects,
-    refinery, settings, setup, shares, skills, spaces, system, tables, tables_projection, updater,
-    wire, workflows,
+    events, ext, fitout, gateway, gitkb, kb, mcp, meetings, memory, oidc, ontology, plugins,
+    projects, refinery, settings, setup, shares, skills, spaces, system, tables, tables_projection,
+    updater, wire, workflows,
 };
 
 struct BearerSecurityAddon;
@@ -228,6 +233,13 @@ impl Modify for BearerSecurityAddon {
         spaces::list_space_members,
         spaces::upsert_space_member,
         spaces::remove_space_member,
+        memory::list_memory,
+        memory::ingest_memory,
+        memory::recall_memory,
+        memory::update_memory,
+        memory::forget_memory,
+        memory::get_memory_config,
+        memory::update_memory_config,
         gateway::list_providers,
         gateway::create_provider,
         gateway::update_provider,
@@ -748,6 +760,18 @@ impl Modify for BearerSecurityAddon {
         McpJsonRpcRequest,
         McpJsonRpcError,
         McpJsonRpcResponse,
+        // Pluggable MemoryHub
+        MemoryKind,
+        MemoryDriverKind,
+        MemoryEntryView,
+        MemoryIngestRequest,
+        MemoryRecallRequest,
+        MemoryRecallHit,
+        MemoryRecallResponse,
+        MemoryUpdateRequest,
+        MemoryForgetResponse,
+        MemoryProviderConfigView,
+        UpdateMemoryProviderConfigRequest,
         // Space SKILL.md
         SkillFindingSeverity,
         SkillSecurityFinding,

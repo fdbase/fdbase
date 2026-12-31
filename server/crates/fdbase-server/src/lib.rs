@@ -167,6 +167,27 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{id}/members/{user_id}",
             delete(routes::spaces::remove_space_member),
         )
+        // Pluggable MemoryHub (ADR-0002 Step 3)
+        .route(
+            "/api/v1/spaces/{space_id}/memory",
+            get(routes::memory::list_memory),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/ingest",
+            post(routes::memory::ingest_memory),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/recall",
+            post(routes::memory::recall_memory),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/config",
+            get(routes::memory::get_memory_config).put(routes::memory::update_memory_config),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/memory/{entry_id}",
+            patch(routes::memory::update_memory).delete(routes::memory::forget_memory),
+        )
         // LLM gateway & usage
         .route(
             "/api/v1/providers",

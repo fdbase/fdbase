@@ -18,6 +18,7 @@ pub mod gitkb;
 pub mod kb;
 pub mod mcp;
 pub mod meetings;
+pub mod memory;
 pub mod oidc;
 pub mod ontology;
 pub mod plugins;

@@ -8,6 +8,7 @@
 mod calendar_meetings;
 mod collab_refinery;
 mod gitkb;
+mod memory;
 mod ontology;
 mod projects;
 mod workflows;
@@ -15,7 +16,7 @@ mod workflows;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use fdbase_ext::{BoxFuture, FdbUri, ToolHandler, ToolRegistry};
+use fdbase_ext::{BoxFuture, FdbUri, MemoryHub, ToolHandler, ToolRegistry};
 use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_collab::CollabService;
 use fdbase_mod_gitkb::GitKbService;
@@ -39,6 +40,7 @@ use self::calendar_meetings::{
 };
 use self::collab_refinery::{CollabListThreadsTool, RefinerySearchChunksTool};
 use self::gitkb::{GitKbStatusTool, GitKbSyncPushTool};
+use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
 use self::ontology::{OntologyExecuteActionTool, OntologyQueryTool};
 use self::projects::{
     ProjectsBatchTransitionTasksTool, ProjectsCreateTaskTool, ProjectsListTasksTool,
@@ -47,8 +49,8 @@ use self::workflows::WorkflowTriggerTool;
 
 pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 
-/// Builds the default [`ToolRegistry`] containing all 19 built-in KB, Tables, Calendar,
-/// Meetings, Projects, Collab, Refinery, GitKB, Workflows, and Ontology tools.
+/// Builds the default [`ToolRegistry`] containing all 22 built-in KB, Tables, Calendar,
+/// Meetings, Projects, Collab, Refinery, GitKB, Workflows, Ontology, and MemoryHub tools.
 // reason: wires all L3 module services into the single server tool registry
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_tool_registry(
@@ -62,6 +64,7 @@ pub fn build_default_tool_registry(
     gitkb: Arc<GitKbService>,
     workflows: Arc<WorkflowService>,
     ontology: Arc<OntologyService>,
+    memory: Arc<MemoryHub>,
 ) -> Result<Arc<ToolRegistry>, AppError> {
     let registry = ToolRegistry::new();
     registry.register(Arc::new(KbSearchTool {
@@ -91,6 +94,9 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
     registry.register(Arc::new(OntologyQueryTool::new(Arc::clone(&ontology))))?;
     registry.register(Arc::new(OntologyExecuteActionTool::new(ontology)))?;
+    registry.register(Arc::new(MemoryRecallTool::new(Arc::clone(&memory))))?;
+    registry.register(Arc::new(MemoryIngestTool::new(Arc::clone(&memory))))?;
+    registry.register(Arc::new(MemoryForgetTool::new(memory)))?;
     Ok(Arc::new(registry))
 }
 

@@ -12081,6 +12081,503 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/memory": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Lists active (non-forgotten) memory entries in a Space.",
+        "operationId": "list_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Optional memory kind filter.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MemoryKind"
+                }
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of entries to return (default 50, max 200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active memory entries in the space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryEntryView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/config": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Reads the Space's active memory provider binding configuration.",
+        "operationId": "get_memory_config",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective memory provider binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderConfigView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Updates the Space's active memory provider driver and `SKILL.md` strategy binding.",
+        "operationId": "update_memory_config",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemoryProviderConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated memory provider binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryProviderConfigView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid driver configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/ingest": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Ingests a new provenance-tracked memory entry into a Space.",
+        "operationId": "ingest_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryIngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Memory entry ingested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid content or source_uri",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/recall": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Recalls ranked memory entries strictly scoped to a Space.",
+        "operationId": "recall_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryRecallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked memory recall hits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRecallResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/{entry_id}": {
+      "delete": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Soft-forgets a memory entry within a Space.",
+        "operationId": "forget_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "description": "Memory Entry ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Memory entry forgotten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryForgetResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Memory entry not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Updates/corrects an active memory entry within a Space.",
+        "operationId": "update_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "description": "Memory Entry ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Memory entry updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Memory entry not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/system/version": {
       "get": {
         "tags": [
@@ -19258,6 +19755,307 @@
           }
         }
       },
+      "MemoryDriverKind": {
+        "type": "string",
+        "description": "Active backing driver for a Space's `MemoryHub` binding.",
+        "enum": [
+          "builtin.space",
+          "mcp"
+        ]
+      },
+      "MemoryEntryView": {
+        "type": "object",
+        "description": "Read view of a single Space-scoped memory entry with mandatory provenance URI.",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "provider_id",
+          "strategy_skill_slug",
+          "kind",
+          "content",
+          "source_uri",
+          "source_label",
+          "tags",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "strategy_skill_slug": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MemoryForgetResponse": {
+        "type": "object",
+        "description": "Confirmation payload returned when a memory entry is forgotten.",
+        "required": [
+          "forgotten",
+          "entry_id",
+          "provider_id"
+        ],
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "forgotten": {
+            "type": "boolean"
+          },
+          "provider_id": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryIngestRequest": {
+        "type": "object",
+        "description": "Request payload to ingest a new memory entry into a Space.",
+        "required": [
+          "content",
+          "source_uri"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          "source_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "strategy_skill_slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "MemoryKind": {
+        "type": "string",
+        "description": "Semantic category of a persisted memory entry.",
+        "enum": [
+          "fact",
+          "preference",
+          "decision",
+          "procedure",
+          "episode"
+        ]
+      },
+      "MemoryProviderConfigView": {
+        "type": "object",
+        "description": "Effective per-Space memory provider binding configuration.",
+        "required": [
+          "space_id",
+          "active_driver",
+          "strategy_skill_slug"
+        ],
+        "properties": {
+          "active_driver": {
+            "$ref": "#/components/schemas/MemoryDriverKind"
+          },
+          "mcp_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "strategy_skill_slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "MemoryRecallHit": {
+        "type": "object",
+        "description": "Ranked memory recall hit with relevance score and match channel metadata.",
+        "required": [
+          "entry",
+          "score",
+          "matched_via"
+        ],
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/MemoryEntryView"
+          },
+          "matched_via": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "MemoryRecallRequest": {
+        "type": "object",
+        "description": "Request payload to recall relevant memories within a Space.",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "include_external_mcp": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryKind"
+              }
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "query": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryRecallResponse": {
+        "type": "object",
+        "description": "Response returned by `MemoryHub::recall`.",
+        "required": [
+          "hits",
+          "active_driver"
+        ],
+        "properties": {
+          "active_driver": {
+            "$ref": "#/components/schemas/MemoryDriverKind"
+          },
+          "external_fallback_notice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryRecallHit"
+            }
+          }
+        }
+      },
+      "MemoryUpdateRequest": {
+        "type": "object",
+        "description": "Request payload to correct or refine an existing memory entry.",
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryKind"
+              }
+            ]
+          },
+          "source_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "MessageId": {
         "type": "string",
         "format": "uuid",
@@ -23555,6 +24353,31 @@
               {
                 "$ref": "#/components/schemas/UserStatus"
               }
+            ]
+          }
+        }
+      },
+      "UpdateMemoryProviderConfigRequest": {
+        "type": "object",
+        "description": "Request payload to update a Space's active memory driver and strategy skill binding.",
+        "required": [
+          "active_driver"
+        ],
+        "properties": {
+          "active_driver": {
+            "$ref": "#/components/schemas/MemoryDriverKind"
+          },
+          "mcp_server_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "strategy_skill_slug": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }

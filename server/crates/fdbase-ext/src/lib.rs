@@ -6,6 +6,8 @@ pub mod fitout;
 pub mod manifest;
 pub mod mcp;
 mod mcp_stdio;
+pub mod memory;
+mod memory_helpers;
 pub mod overlay;
 pub mod package;
 pub mod registry;
@@ -29,6 +31,11 @@ pub use manifest::{
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,
     MCP_RPC_TIMEOUT_SECS, McpService, is_circuit_open,
+};
+pub use memory::{
+    DEFAULT_MEMORY_LIST_LIMIT, DEFAULT_MEMORY_RECALL_LIMIT, MAX_MEMORY_CONTENT_CHARS,
+    MAX_MEMORY_LIST_LIMIT, MemoryHub, MemoryProvider, normalize_memory_tags, score_memory_match,
+    validate_memory_source_uri, validate_provider_config,
 };
 pub use overlay::{
     MAX_OVERLAY_DEPTH, collect_leaf_key_paths, compute_effective_fitout, rfc7396_merge,
