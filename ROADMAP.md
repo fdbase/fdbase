@@ -86,6 +86,15 @@ flowchart TB
   - 落地 `MemoryHub` 插件化记忆窄腰（`ingest / recall / forget`），支持 `SKILL.md` 策略、Space Table/Page 落点与外部 MCP 记忆库；
   - 完善 Bot × Plugin 声明式权限矩阵、6 大受控 UI 槽位（声明式 UI + `@fdbase/ui-bridge` 沙箱画布、G0–G3 自由度）与克制版 Extensions Center UI；
   - 持续推进大视图薄化拆分、Headless `text-fit` 双主题溢出巡检、Agent 离线/在线评测基线，并按可选插件形态评估重 OS 外设能力。
+- [ ] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
+  - **Phase 1（已完成）**：Monorepo 收编去 SQLite 精简版 ZeroClaw（`fdbase-agent-zeroclaw`）并固化 `no-sqlite-dep` 门禁，统一接管云端 `core.chat`/`core.bots`（Workspace Sandbox，零宿主机 Shell）与本机 `apps/NSH`/`edge-core`（零外部 CLI 依赖默认本地 Coding Harness，6 个 `cap-std` 受控工具）；
+  - **Phase 2 优化任务（见 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md) 详细验收标准）**：
+    - `Z-01`（P0）：Space `SKILL.md` 注入与 `core.bots` SOP 图编排闭环；
+    - `Z-02`（P0）：本机 `zeroclaw_local` 接通 Space `MemoryHub`（热层开场 + `<warm_patch>` + 离线降级）；
+    - `Z-03`（P0）：桌面端与 Web 对话切换器默认内置 ZeroClaw 展示与 `fdbase.svg` 图标打磨；
+    - `Z-04`（P1）：云端 ZeroClaw → 本机在线节点受控委托工具（`node_run_task` + RBAC + HITL）；
+    - `Z-05`（P1）：长上下文压缩接入真实 LLM `summarize()` 与失败平滑回退；
+    - `Z-06`（P2）：`zeroclaw_local.rs` 按职责拆分为 `< 600` 行子模块并固化 `fdbased` Release 体积基线。
 
 ---
 
