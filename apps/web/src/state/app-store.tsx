@@ -197,6 +197,7 @@ export interface AppStateContextValue {
   refreshSpaces: () => Promise<void>;
   refreshConversations: (spaceId?: SpaceId, q?: string) => Promise<void>;
   refreshApprovals: () => Promise<void>;
+  clearConversationPendingApproval: (conversationId: string) => void;
   refreshUpdates: () => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
   retryLocalWorkspace: () => Promise<void>;
@@ -395,6 +396,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const next = await listApprovals();
     setApprovals(next);
   }, []);
+
+  const clearConversationPendingApproval = useCallback(
+    (conversationId: string) => {
+      setConversations((prev) =>
+        prev.map((item) =>
+          item.id === conversationId
+            ? {
+                ...item,
+                pending_approval_count: 0,
+                pending_approval_title: null,
+              }
+            : item,
+        ),
+      );
+      setAttentionDots((prev) => {
+        if (prev[conversationId] !== 'pending_approval') return prev;
+        const next = { ...prev };
+        delete next[conversationId];
+        return next;
+      });
+    },
+    [],
+  );
 
   const refreshUpdates = useCallback(async () => {
     try {
@@ -958,6 +982,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshSpaces,
       refreshConversations,
       refreshApprovals,
+      clearConversationPendingApproval,
       refreshUpdates,
       refreshWorkspaces,
       retryLocalWorkspace,
@@ -974,6 +999,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       attentionDots,
       bootError,
       bootState,
+      clearConversationPendingApproval,
       collabEventSeq,
       completeLogin,
       completeSetup,

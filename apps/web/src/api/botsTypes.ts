@@ -192,6 +192,7 @@ export interface BotTrigger {
   readonly cron_expr: string | null;
   readonly event_type: BotTriggerEventType | null;
   readonly prompt_template: string;
+  readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled: boolean;
   readonly require_hitl: boolean;
   readonly last_run_at: string | null;
@@ -222,6 +223,7 @@ export interface CreateBotTriggerRequest {
   readonly cron_expr?: string | null;
   readonly event_type?: BotTriggerEventType | null;
   readonly prompt_template: string;
+  readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled?: boolean;
   readonly require_hitl?: boolean;
 }
@@ -233,6 +235,7 @@ export interface UpdateBotTriggerRequest {
   readonly cron_expr?: string | null;
   readonly event_type?: BotTriggerEventType | null;
   readonly prompt_template?: string;
+  readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled?: boolean;
   readonly require_hitl?: boolean;
 }

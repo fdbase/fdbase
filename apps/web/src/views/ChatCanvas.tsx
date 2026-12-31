@@ -77,6 +77,7 @@ import {
   type LocalRunPermissionItem,
   type LocalRunTurn,
 } from './chat-local-harness';
+import { formatApprovalCopy } from './chat/approvalCopy';
 import { MarkdownText } from './chat/MarkdownText';
 import { ReasoningBlock } from './chat/ReasoningBlock';
 import type { ToolTraceStep } from './chat/ThinkingRow';
@@ -221,21 +222,29 @@ function InlineApprovalCard({
   onJumpToApprovals,
 }: InlineApprovalCardProps) {
   const isPending = approval.status === 'pending';
+  const copy = formatApprovalCopy({
+    title: approval.title,
+    summary: approval.summary,
+    actionKind: approval.action_kind,
+  });
 
   if (!isPending) {
     return (
       <div
         className={`chat-inline-approval is-settled is-${approval.status}`}
         role="region"
-        aria-label={`审批结果：${approval.title}`}
+        aria-label={`审批结果：${copy.title}`}
       >
         <span className="chat-inline-approval-badge">
           <span className="chat-approval-dot" aria-hidden="true" />
           <span>{approvalStatusLabel(approval.status)}</span>
         </span>
         <span className="chat-inline-approval-settled-title truncate">
-          {approval.title}
+          {copy.title}
         </span>
+        {copy.toolName ? (
+          <code className="chat-approval-tool-code">{copy.toolName}</code>
+        ) : null}
         {onJumpToApprovals ? (
           <button
             type="button"
@@ -253,7 +262,7 @@ function InlineApprovalCard({
     <div
       className="chat-inline-approval is-pending"
       role="region"
-      aria-label={`审批请求：${approval.title}`}
+      aria-label={`审批请求：${copy.title}`}
     >
       <div className="chat-inline-approval-head">
         <span className="chat-inline-approval-badge">
@@ -265,9 +274,14 @@ function InlineApprovalCard({
         </span>
       </div>
 
-      <div className="chat-inline-approval-title">{approval.title}</div>
-      {approval.summary ? (
-        <div className="chat-inline-approval-well">{approval.summary}</div>
+      <div className="chat-inline-approval-title-row">
+        <span className="chat-inline-approval-title">{copy.title}</span>
+        {copy.toolName ? (
+          <code className="chat-approval-tool-code">{copy.toolName}</code>
+        ) : null}
+      </div>
+      {copy.summary ? (
+        <div className="chat-inline-approval-well">{copy.summary}</div>
       ) : null}
 
       {error ? (
@@ -1137,27 +1151,38 @@ export function LiveChatCanvas({
         onScroll={handleStreamScroll}
       >
         <div className="chat-stream-inner">
-          {conversation.pending_approval_count > 0 ? (
-            <div className="chat-approval-banner" role="status">
-              <span className="chat-approval-banner-left">
-                <span className="chat-approval-dot" aria-hidden="true" />
-                <span className="truncate">
-                  待审批：
-                  {conversation.pending_approval_title ||
-                    `${conversation.pending_approval_count} 项操作等待确认`}
+          {conversation.pending_approval_count > 0 ? (() => {
+            const bannerCopy = conversation.pending_approval_title
+              ? formatApprovalCopy({ title: conversation.pending_approval_title })
+              : null;
+            return (
+              <div className="chat-approval-banner" role="status">
+                <span className="chat-approval-banner-left">
+                  <span className="chat-approval-dot" aria-hidden="true" />
+                  <span className="truncate">
+                    待审批：
+                    {bannerCopy
+                      ? bannerCopy.title
+                      : `${conversation.pending_approval_count} 项操作等待确认`}
+                  </span>
+                  {bannerCopy?.toolName ? (
+                    <code className="chat-approval-tool-code">
+                      {bannerCopy.toolName}
+                    </code>
+                  ) : null}
                 </span>
-              </span>
-              {onJumpToApprovals ? (
-                <button
-                  type="button"
-                  className="chat-approval-link"
-                  onClick={() => onJumpToApprovals()}
-                >
-                  前往审批
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+                {onJumpToApprovals ? (
+                  <button
+                    type="button"
+                    className="chat-approval-link"
+                    onClick={() => onJumpToApprovals()}
+                  >
+                    前往审批
+                  </button>
+                ) : null}
+              </div>
+            );
+          })() : null}
 
           {loadingMessages &&
           messages.length === 0 &&

@@ -267,8 +267,13 @@ function detectMentionTrigger(text: string, caret: number): MentionTrigger | nul
    ========================================================================== */
 
 export function useChatCanvas(conversation: ConversationSummary | null) {
-  const { user, approvals, refreshApprovals, refreshConversations } =
-    useAppState();
+  const {
+    user,
+    approvals,
+    refreshApprovals,
+    refreshConversations,
+    clearConversationPendingApproval,
+  } = useAppState();
 
   const [messages, setMessages] = useState<MessageView[]>([]);
   const [historyPhase, setHistoryPhase] = useState<ChatHistoryPhase>({
@@ -322,6 +327,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const activeStreamAbortRef = useRef<AbortController | null>(null);
+  const approvalResyncTimerRef = useRef<number | null>(null);
   const manualStopRef = useRef(false);
   const conversationIdRef = useRef<string | null>(conversation?.id ?? null);
 
@@ -420,18 +426,22 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
 
   // Load messages when active conversation changes.
   const loadHistory = useCallback(
-    async (convId: string, signal?: AbortSignal) => {
-      setHistoryPhase({ kind: 'loading' });
+    async (convId: string, signal?: AbortSignal, silent = false) => {
+      if (!silent) {
+        setHistoryPhase({ kind: 'loading' });
+      }
       try {
         const list = await listMessages(convId, { limit: 100 }, signal);
-        if (signal?.aborted) return;
+        if (signal?.aborted || conversationIdRef.current !== convId) return;
         setMessages(list);
         setHistoryPhase({ kind: 'idle' });
         pinToBottom();
         requestAnimationFrame(() => scrollToBottom('auto'));
       } catch (err) {
         if (signal?.aborted) return;
-        setHistoryPhase({ kind: 'error', message: humanizeApiError(err) });
+        if (!silent) {
+          setHistoryPhase({ kind: 'error', message: humanizeApiError(err) });
+        }
       }
     },
     [pinToBottom, scrollToBottom],
@@ -469,10 +479,23 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     };
   }, [conversation, loadHistory]);
 
-  // Cleanup active stream on unmount.
+  // Cleanup active stream & follow-up timers on unmount or conversation switch.
+  useEffect(() => {
+    return () => {
+      if (approvalResyncTimerRef.current !== null) {
+        window.clearTimeout(approvalResyncTimerRef.current);
+        approvalResyncTimerRef.current = null;
+      }
+    };
+  }, [conversation?.id]);
+
   useEffect(() => {
     return () => {
       activeStreamAbortRef.current?.abort();
+      if (approvalResyncTimerRef.current !== null) {
+        window.clearTimeout(approvalResyncTimerRef.current);
+        approvalResyncTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -515,6 +538,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
 
   const handleDecideInline = useCallback(
     async (id: ApprovalId, decision: 'approve' | 'reject') => {
+      const targetConvId = conversation?.id ?? null;
       setDecidingId(id);
       setDecideErrors((prev) => {
         const next = { ...prev };
@@ -524,7 +548,31 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
       try {
         const updated = await decideApproval(id, { decision });
         setStreamedApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-        await Promise.all([refreshApprovals(), refreshConversations()]);
+        const resolvedConvId = updated.conversation_id ?? targetConvId;
+        if (resolvedConvId) {
+          clearConversationPendingApproval(resolvedConvId);
+        }
+        const refreshTasks: Promise<unknown>[] = [
+          refreshApprovals(),
+          refreshConversations(),
+        ];
+        if (targetConvId) {
+          refreshTasks.push(loadHistory(targetConvId, undefined, true));
+        }
+        await Promise.all(refreshTasks);
+        if (targetConvId && decision === 'approve') {
+          if (approvalResyncTimerRef.current !== null) {
+            window.clearTimeout(approvalResyncTimerRef.current);
+          }
+          approvalResyncTimerRef.current = window.setTimeout(() => {
+            approvalResyncTimerRef.current = null;
+            if (conversationIdRef.current !== targetConvId) return;
+            void Promise.all([
+              loadHistory(targetConvId, undefined, true),
+              refreshConversations(),
+            ]);
+          }, 1500);
+        }
       } catch (err) {
         setDecideErrors((prev) => ({
           ...prev,
@@ -534,7 +582,13 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
         setDecidingId(null);
       }
     },
-    [refreshApprovals, refreshConversations],
+    [
+      clearConversationPendingApproval,
+      conversation?.id,
+      loadHistory,
+      refreshApprovals,
+      refreshConversations,
+    ],
   );
 
   const currentModelSelectValue = encodeModelKey(

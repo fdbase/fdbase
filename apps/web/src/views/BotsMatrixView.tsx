@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   Clock,
   ListTodo,
@@ -18,6 +18,13 @@ import './bots-matrix-view.css';
 
 export function BotsMatrixView() {
   const wb = useBotsWorkbench();
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const focusComposer = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      composerTextareaRef.current?.focus();
+    });
+  }, []);
 
   const participantBots = useMemo(() => {
     if (wb.activeThread) {
@@ -36,6 +43,10 @@ export function BotsMatrixView() {
     );
   }
 
+  const isDirectMode =
+    (!wb.activeThread && Boolean(wb.activeBot)) ||
+    (Boolean(wb.activeThread) && wb.activeThread!.participant_bot_ids.length === 1);
+
   const headerTitle = wb.activeThread
     ? wb.activeThread.title
     : wb.activeBot
@@ -51,10 +62,10 @@ export function BotsMatrixView() {
   const headerVariant = wb.activeThread ? 'room' : 'bot';
 
   const composerDisabled = !wb.activeThread && !wb.activeBot;
-  const composerPlaceholder = wb.activeThread
-    ? '输入消息，键入 @ 提及同事，Enter 发送、Shift+Enter 换行…'
-    : wb.activeBot
-      ? `直接发消息给 ${wb.activeBot.display_name}，Enter 发送…`
+  const composerPlaceholder = isDirectMode
+    ? `直接发消息给 ${wb.activeBot?.display_name ?? headerTitle}，Enter 发送…`
+    : wb.activeThread
+      ? '输入消息，键入 @ 提及同事，Enter 发送、Shift+Enter 换行…'
       : '请先选择或创建协作房间 / AI 同事…';
 
   return (
@@ -162,7 +173,7 @@ export function BotsMatrixView() {
               messages={wb.messages}
               streamingDrafts={wb.streamingDrafts}
               sending={wb.phase === 'sending'}
-              onStartDirectChat={(botId) => void wb.startDirectChat(botId)}
+              onStartDirectChat={focusComposer}
               onOpenCreateRoom={() => wb.setDialogMode('create-room')}
               onOpenCreateBot={() => wb.setDialogMode('create-bot')}
               onQuoteMessage={wb.setQuotedMessage}
@@ -171,6 +182,8 @@ export function BotsMatrixView() {
 
             <BotComposer
               bots={participantBots.length > 0 ? participantBots : wb.bots}
+              isDirectMode={isDirectMode}
+              textareaRef={composerTextareaRef}
               disabled={composerDisabled}
               sending={wb.phase === 'sending' || wb.streamingDrafts.length > 0}
               placeholder={composerPlaceholder}
@@ -203,6 +216,8 @@ export function BotsMatrixView() {
             runsByTriggerId={wb.runsByTriggerId}
             loadingRunsId={wb.loadingRunsId}
             runningTriggerId={wb.runningTriggerId}
+            triggerError={wb.triggerError}
+            onClearTriggerError={wb.clearTriggerError}
             engineOptions={wb.botEngineOptions}
             saving={wb.phase === 'saving' || wb.savingTrigger}
             onClose={() => wb.setInspectorMode('closed')}

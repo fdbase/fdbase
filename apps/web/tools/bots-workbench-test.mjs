@@ -28,11 +28,13 @@ import {
   buildQuoteExcerpt,
   deriveBotHandle,
   extractMentions,
+  extractSopGraphPreview,
   findDirectThreadForBot,
   formatQuotedReply,
   getActiveMentionQuery,
   isImeComposing,
   parseBotMessageTrace,
+  parseSopGraphJsonInput,
   validateCronExpr,
 } from '../src/hooks/botsWorkbenchHelpers.ts';
 import {
@@ -86,6 +88,10 @@ test('@mention query detection, filtering, and insertion work accurately', () =>
   const allCandidates = buildMentionCandidates(sampleBots, '');
   assert.equal(allCandidates.length, 3);
   assert.equal(allCandidates[0].handle, 'all');
+
+  const directCandidates = buildMentionCandidates(sampleBots, '', { includeAll: false });
+  assert.equal(directCandidates.some((c) => c.handle === 'all'), false);
+  assert.equal(directCandidates.length, 2);
 
   const filtered = buildMentionCandidates(sampleBots, 'rev');
   assert.deepEqual(
@@ -330,6 +336,24 @@ test('trigger presets, event labels, and Cron expression validation', () => {
   assert.equal(validateCronExpr('').valid, false);
   assert.equal(validateCronExpr('0 9 * *').valid, false);
   assert.equal(validateCronExpr('0 9 * * MON').valid, false);
+
+  const sopPreview = extractSopGraphPreview({
+    nodes: [
+      { step: 0, title: '每日触发', kind: 'trigger' },
+      { step: 2, title: '推送总结', kind: 'action' },
+      { step: 1, title: '读取昨日进展', kind: 'action' },
+    ],
+    wires: [{ from_step: 1, to_step: 2 }],
+  });
+  assert.deepEqual(sopPreview, {
+    stepCount: 2,
+    stepTitles: ['读取昨日进展', '推送总结'],
+  });
+  assert.equal(extractSopGraphPreview(null), null);
+  assert.deepEqual(parseSopGraphJsonInput('   '), { ok: true, value: null });
+  assert.equal(parseSopGraphJsonInput('not json').ok, false);
+  assert.equal(parseSopGraphJsonInput('[]').ok, false);
+  assert.equal(parseSopGraphJsonInput('{"nodes":[{"step":1,"title":"巡检"}]}').ok, true);
 });
 
 test('presets and 8 capability plugin copy entries are complete', () => {

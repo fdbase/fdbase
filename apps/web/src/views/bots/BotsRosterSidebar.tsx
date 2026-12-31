@@ -248,13 +248,11 @@ export function BotsRosterSidebar({
                       </span>
                       <span className="bots-item-sub-row">
                         <span className="bots-item-preview truncate">
-                          {thread.last_message_preview ||
-                            (participants.length > 0
-                              ? participants
-                                  .slice(0, 3)
-                                  .map((p) => `@${p.handle}`)
-                                  .join(' ')
-                              : '点击进入协作对话')}
+                          {thread.last_message_preview?.trim() ||
+                            (typeof thread.message_count === 'number' &&
+                            thread.message_count > 0
+                              ? `共 ${thread.message_count} 条消息`
+                              : '暂无消息')}
                         </span>
                         {participants.length > 0 ? (
                           <span

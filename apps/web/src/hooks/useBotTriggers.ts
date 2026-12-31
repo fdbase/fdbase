@@ -32,6 +32,7 @@ export function useBotTriggers({
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
   const [runningTriggerId, setRunningTriggerId] = useState<string | null>(null);
   const [savingTrigger, setSavingTrigger] = useState(false);
+  const [triggerError, setTriggerError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!spaceId) {
@@ -66,13 +67,16 @@ export function useBotTriggers({
     async (botId: string, req: CreateBotTriggerRequest): Promise<boolean> => {
       if (!spaceId) return false;
       setSavingTrigger(true);
+      setTriggerError(null);
       onError(null);
       try {
         const created = await createBotTrigger(spaceId, botId, req);
         setTriggers((prev) => [created, ...prev]);
         return true;
       } catch (err) {
-        onError(humanizeApiError(err));
+        const msg = humanizeApiError(err);
+        setTriggerError(msg);
+        onError(msg);
         return false;
       } finally {
         setSavingTrigger(false);
@@ -163,6 +167,8 @@ export function useBotTriggers({
     loadingRunsId,
     runningTriggerId,
     savingTrigger,
+    triggerError,
+    clearTriggerError: () => setTriggerError(null),
     onDutyBotIds,
     handleCreateTrigger,
     handleToggleTrigger,

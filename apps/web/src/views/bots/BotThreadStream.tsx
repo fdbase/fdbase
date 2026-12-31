@@ -122,7 +122,7 @@ export function BotThreadStream({
           @{activeBot.handle}{activeBot.model_hint ? ` · ${activeBot.model_hint}` : ''}
         </p>
         <p className="bots-empty-desc">
-          {activeBot.description || '在下方直接输入消息，或点击按钮开启与这位同事的专属直聊。'}
+          {activeBot.description || '在下方输入框直接发送消息，即可开始与这位同事的专属直聊。'}
         </p>
         <div className="bots-empty-actions">
           <button type="button" className="bots-primary-btn" onClick={() => onStartDirectChat(activeBot.id)}>
@@ -133,13 +133,23 @@ export function BotThreadStream({
     );
   }
 
+  const isDirectThread = Boolean(
+    activeThread && activeThread.participant_bot_ids.length === 1,
+  );
+
   return (
     <div className="bots-stream-shell">
       <div ref={scrollRef} className="bots-messages-scroll" aria-live="polite" onScroll={handleScroll}>
         <div className="bots-messages-inner">
           {messages.length === 0 && streamingDrafts.length === 0 ? (
             <div className="bots-empty-note">
-              房间已就绪，输入 <code>@all</code> 或 <code>@同事标识</code> 发起协作讨论。
+              {isDirectThread ? (
+                '直聊已就绪，在下方输入消息即可开始对话。'
+              ) : (
+                <>
+                  房间已就绪，输入 <code>@all</code> 或 <code>@同事标识</code> 发起协作讨论。
+                </>
+              )}
             </div>
           ) : null}
 

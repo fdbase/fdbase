@@ -610,11 +610,29 @@
   color: var(--attention);
 }
 
+.chat-inline-approval-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
 .chat-inline-approval-title {
   font-size: var(--text-title3);
   font-weight: 600;
   line-height: var(--leading-tight);
   color: var(--text);
+}
+
+.chat-approval-tool-code {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  font-weight: 400;
+  flex-shrink: 0;
 }
 
 .chat-inline-approval-well {

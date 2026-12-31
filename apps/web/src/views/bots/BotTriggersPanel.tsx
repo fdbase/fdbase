@@ -10,7 +10,10 @@ import type {
 } from '../../api/bots';
 import {
   BOT_TRIGGER_EVENT_LABELS,
+  BOT_TRIGGER_PRESETS,
+  extractSopGraphPreview,
   formatTriggerDateTime,
+  type BotTriggerPreset,
 } from '../../hooks/botsWorkbenchHelpers';
 import { ActionTooltip, BaseSwitch, Select, type SelectOption } from '../../primitives';
 import { BotTriggerCreateForm } from './BotTriggerCreateForm';
@@ -22,6 +25,8 @@ export interface BotTriggersPanelProps {
   readonly runsByTriggerId: Readonly<Record<string, readonly BotTriggerRun[]>>;
   readonly loadingRunsId: string | null;
   readonly runningTriggerId: string | null;
+  readonly triggerError?: string | null;
+  readonly onClearTriggerError?: () => void;
   readonly saving: boolean;
   readonly onSelectInspectedBot: (botId: string) => void;
   readonly onCreateTrigger: (botId: string, req: CreateBotTriggerRequest) => Promise<boolean>;
@@ -58,6 +63,8 @@ export function BotTriggersPanel({
   runsByTriggerId,
   loadingRunsId,
   runningTriggerId,
+  triggerError,
+  onClearTriggerError,
   saving,
   onSelectInspectedBot,
   onCreateTrigger,
@@ -67,6 +74,7 @@ export function BotTriggersPanel({
   onLoadRuns,
 }: BotTriggersPanelProps) {
   const [formOpen, setFormOpen] = useState(false);
+  const [initialPreset, setInitialPreset] = useState<BotTriggerPreset | null>(null);
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
   const [feedbackById, setFeedbackById] = useState<Readonly<Record<string, string>>>({});
 
@@ -127,7 +135,11 @@ export function BotTriggersPanel({
           type="button"
           className="bots-ghost-btn"
           aria-expanded={formOpen}
-          onClick={() => setFormOpen((prev) => !prev)}
+          onClick={() => {
+            onClearTriggerError?.();
+            setInitialPreset(null);
+            setFormOpen((prev) => !prev);
+          }}
         >
           <Plus size={13} strokeWidth={1.75} />
           <span>{formOpen ? '收起表单' : '新建触发器'}</span>
@@ -136,16 +148,42 @@ export function BotTriggersPanel({
 
       {formOpen ? (
         <BotTriggerCreateForm
+          key={initialPreset?.id ?? 'custom'}
           botId={inspectedBot.id}
+          initialPreset={initialPreset}
+          submitError={triggerError}
+          onClearSubmitError={onClearTriggerError}
           saving={saving}
-          onCancel={() => setFormOpen(false)}
+          onCancel={() => {
+            onClearTriggerError?.();
+            setInitialPreset(null);
+            setFormOpen(false);
+          }}
           onSubmit={onCreateTrigger}
         />
       ) : null}
 
       {botTriggers.length === 0 ? (
         <div className="bots-empty-note">
-          尚未配置值班触发器，点击上方按钮或选择预设即可让 {inspectedBot.display_name} 自动值班。
+          <span>尚未配置值班触发器，点击上方「新建触发器」或直接选用预设，让{inspectedBot.display_name}自动值班。</span>
+          {!formOpen ? (
+            <div className="bots-empty-presets" aria-label="快捷值班预设">
+              {BOT_TRIGGER_PRESETS.slice(0, 2).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="bots-preset-chip"
+                  onClick={() => {
+                    onClearTriggerError?.();
+                    setInitialPreset(preset);
+                    setFormOpen(true);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="bots-task-list">
@@ -155,6 +193,7 @@ export function BotTriggersPanel({
             const runs = runsByTriggerId[trig.id] ?? [];
             const loadingRuns = loadingRunsId === trig.id;
             const feedback = feedbackById[trig.id];
+            const sopPreview = extractSopGraphPreview(trig.sop_graph_json);
             const scheduleText =
               trig.kind === 'cron'
                 ? trig.cron_expr || '未设置 Cron'
@@ -186,6 +225,17 @@ export function BotTriggersPanel({
                     {scheduleText}
                   </span>
                 </div>
+
+                {sopPreview ? (
+                  <div className="bots-trigger-sop" title={sopPreview.stepTitles.join(' → ')}>
+                    <span className="bots-trigger-sop-badge tabular-nums">
+                      SOP · {sopPreview.stepCount} 步
+                    </span>
+                    <span className="bots-trigger-sop-steps truncate">
+                      {sopPreview.stepTitles.join(' → ')}
+                    </span>
+                  </div>
+                ) : null}
 
                 <div className="bots-trigger-times tabular-nums">
                   <span>上次：{formatTriggerDateTime(trig.last_run_at)}</span>

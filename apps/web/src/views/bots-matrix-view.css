@@ -1069,7 +1069,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-14);
-  padding: var(--space-14);
+  padding: var(--space-14) var(--space-14) var(--space-24);
 }
 
 .bots-inspector-card {
@@ -1233,7 +1233,11 @@
 
 .bots-pill-toggle:disabled {
   background-color: var(--field);
-  color: var(--tertiary);
+  border: 1px solid var(--stroke);
+  color: var(--secondary);
+  font-weight: 400;
+  opacity: 0.8;
+  cursor: not-allowed;
 }
 
 /* ==========================================================================
@@ -1265,6 +1269,14 @@
   min-width: 80px;
   height: 28px;
   font-size: var(--text-caption);
+}
+
+.bots-role-select[data-disabled] {
+  opacity: 1;
+  background-color: var(--field);
+  border-color: var(--stroke-strong);
+  color: var(--secondary);
+  font-weight: 400;
 }
 
 .bots-form-actions {
@@ -1426,11 +1438,42 @@
   flex: 1;
 }
 
+.bots-empty-presets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-6);
+  margin-top: var(--space-10);
+}
+
 .bots-trigger-meta {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   font-size: var(--text-caption);
+  color: var(--secondary);
+  min-width: 0;
+}
+
+.bots-trigger-sop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+
+.bots-trigger-sop-badge {
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bots-trigger-sop-steps {
   color: var(--secondary);
   min-width: 0;
 }

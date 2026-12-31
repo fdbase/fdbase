@@ -1,4 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import type {
   BotTriggerEventType,
   BotTriggerKind,
@@ -8,6 +9,7 @@ import {
   BOT_TRIGGER_EVENT_LABELS,
   BOT_TRIGGER_PRESETS,
   isImeComposing,
+  parseSopGraphJsonInput,
   validateCronExpr,
   type BotTriggerPreset,
 } from '../../hooks/botsWorkbenchHelpers';
@@ -15,6 +17,9 @@ import { BaseSwitch, Select, type SelectOption } from '../../primitives';
 
 export interface BotTriggerCreateFormProps {
   readonly botId: string;
+  readonly initialPreset?: BotTriggerPreset | null;
+  readonly submitError?: string | null;
+  readonly onClearSubmitError?: () => void;
   readonly saving: boolean;
   readonly onCancel: () => void;
   readonly onSubmit: (botId: string, req: CreateBotTriggerRequest) => Promise<boolean>;
@@ -35,27 +40,46 @@ const EVENT_OPTIONS: SelectOption[] = [
 
 export function BotTriggerCreateForm({
   botId,
+  initialPreset = null,
+  submitError = null,
+  onClearSubmitError,
   saving,
   onCancel,
   onSubmit,
 }: BotTriggerCreateFormProps) {
-  const [activePresetId, setActivePresetId] = useState('');
-  const [name, setName] = useState('');
-  const [kind, setKind] = useState<BotTriggerKind>('cron');
-  const [cronExpr, setCronExpr] = useState('0 9 * * *');
-  const [eventType, setEventType] = useState<BotTriggerEventType>('file.ingested');
-  const [promptTemplate, setPromptTemplate] = useState('');
+  const [activePresetId, setActivePresetId] = useState(initialPreset?.id ?? '');
+  const [name, setName] = useState(initialPreset?.name ?? '');
+  const [kind, setKind] = useState<BotTriggerKind>(initialPreset?.kind ?? 'cron');
+  const [cronExpr, setCronExpr] = useState(
+    initialPreset?.kind === 'cron' ? initialPreset.cronExpr : '0 9 * * *',
+  );
+  const [eventType, setEventType] = useState<BotTriggerEventType>(
+    initialPreset?.eventType ?? 'file.ingested',
+  );
+  const [promptTemplate, setPromptTemplate] = useState(initialPreset?.promptTemplate ?? '');
   const [requireHitl, setRequireHitl] = useState(false);
+  const [sopOpen, setSopOpen] = useState(false);
+  const [sopGraphText, setSopGraphText] = useState('');
 
   const cronCheck = useMemo(
     () => (kind === 'cron' ? validateCronExpr(cronExpr) : { valid: true }),
     [kind, cronExpr],
   );
 
+  const sopCheck = useMemo(
+    () => parseSopGraphJsonInput(sopGraphText),
+    [sopGraphText],
+  );
+
   const canSubmit =
-    Boolean(name.trim()) && Boolean(promptTemplate.trim()) && cronCheck.valid && !saving;
+    Boolean(name.trim()) &&
+    Boolean(promptTemplate.trim()) &&
+    cronCheck.valid &&
+    sopCheck.ok &&
+    !saving;
 
   const applyPreset = (preset: BotTriggerPreset) => {
+    onClearSubmitError?.();
     setActivePresetId(preset.id);
     setName(preset.name);
     setKind(preset.kind);
@@ -65,7 +89,7 @@ export function BotTriggerCreateForm({
   };
 
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || !sopCheck.ok) return;
     const ok = await onSubmit(botId, {
       name: name.trim(),
       kind,
@@ -74,6 +98,7 @@ export function BotTriggerCreateForm({
       prompt_template: promptTemplate.trim(),
       enabled: true,
       require_hitl: requireHitl,
+      ...(sopCheck.value ? { sop_graph_json: sopCheck.value } : {}),
     });
     if (ok) onCancel();
   };
@@ -184,6 +209,43 @@ export function BotTriggerCreateForm({
           onCheckedChange={setRequireHitl}
         />
       </div>
+
+      <div className="bots-field-group">
+        <button
+          type="button"
+          className="bots-disclosure-btn"
+          aria-expanded={sopOpen}
+          onClick={() => setSopOpen((prev) => !prev)}
+        >
+          <span>高级设置 · SOP 编排（可选）</span>
+          {sopOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+        </button>
+        {sopOpen ? (
+          <>
+            <textarea
+              className="bots-trigger-textarea bots-mono-input"
+              rows={4}
+              value={sopGraphText}
+              onChange={(e) => {
+                onClearSubmitError?.();
+                setSopGraphText(e.target.value);
+              }}
+              placeholder='{"nodes":[{"step":1,"title":"巡检汇总"}],"wires":[]}'
+              aria-label="SOP 编排 JSON"
+              disabled={saving}
+            />
+            {!sopCheck.ok ? (
+              <span className="bots-field-error" role="alert">{sopCheck.error}</span>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+
+      {submitError ? (
+        <div className="bots-field-error" role="alert">
+          {submitError}
+        </div>
+      ) : null}
 
       <div className="bots-form-actions">
         <button type="button" className="bots-ghost-btn" onClick={onCancel}>

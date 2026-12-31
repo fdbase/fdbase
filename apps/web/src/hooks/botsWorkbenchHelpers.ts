@@ -133,6 +133,53 @@ export function validateCronExpr(expr: string): {
   return { valid: true };
 }
 
+export interface SopGraphPreview {
+  readonly stepCount: number;
+  readonly stepTitles: readonly string[];
+}
+
+export function extractSopGraphPreview(
+  sopGraph: Record<string, unknown> | null | undefined,
+): SopGraphPreview | null {
+  if (!sopGraph || typeof sopGraph !== 'object' || Array.isArray(sopGraph)) {
+    return null;
+  }
+  const rawNodes = sopGraph.nodes;
+  if (!Array.isArray(rawNodes) || rawNodes.length === 0) return null;
+  const steps: Array<{ step: number; title: string }> = [];
+  for (let i = 0; i < rawNodes.length; i += 1) {
+    const node = rawNodes[i];
+    if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+    const rec = node as Record<string, unknown>;
+    if (rec.kind === 'trigger') continue;
+    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+    const step = typeof rec.step === 'number' && Number.isFinite(rec.step) ? rec.step : i + 1;
+    steps.push({ step, title: title || `步骤 ${step}` });
+  }
+  if (steps.length === 0) return null;
+  steps.sort((a, b) => a.step - b.step);
+  return {
+    stepCount: steps.length,
+    stepTitles: steps.map((s) => s.title),
+  };
+}
+
+export function parseSopGraphJsonInput(
+  raw: string,
+): { readonly ok: true; readonly value: Record<string, unknown> | null } | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'SOP 编排 JSON 必须为 JSON 对象（包含 nodes 数组）' };
+    }
+    return { ok: true, value: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false, error: 'SOP 编排 JSON 格式无效，请检查括号与引号' };
+  }
+}
+
 export function formatTriggerDateTime(iso?: string | null): string {
   if (!iso) return '未记录';
   const d = new Date(iso);
@@ -180,48 +227,28 @@ export interface MentionCandidate {
   readonly seed: string;
 }
 
-export function getActiveMentionQuery(
-  text: string,
-  cursorPos: number,
-): MentionRange | null {
+export function getActiveMentionQuery(text: string, cursorPos: number): MentionRange | null {
   const safeCursor = Math.max(0, Math.min(cursorPos, text.length));
   const before = text.slice(0, safeCursor);
   const match = before.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
   if (!match) return null;
-  const query = match[1] ?? '';
   const atIndex = before.lastIndexOf('@');
-  if (atIndex < 0) return null;
-  return {
-    start: atIndex,
-    end: safeCursor,
-    query,
-  };
+  return atIndex < 0 ? null : { start: atIndex, end: safeCursor, query: match[1] ?? '' };
 }
 
 export function buildMentionCandidates(
   bots: readonly BotSummary[],
   query: string,
+  options?: { readonly includeAll?: boolean },
 ): MentionCandidate[] {
   const q = query.trim().toLowerCase();
   const candidates: MentionCandidate[] = [];
-
-  const allEntry: MentionCandidate = {
-    handle: 'all',
-    label: '全体同事',
-    subtitle: '通知房间内所有已启用同事',
-    isAll: true,
-    seed: 'all-room',
-  };
-
-  if (!q || 'all'.includes(q) || '全体'.includes(q)) {
-    candidates.push(allEntry);
+  if ((options?.includeAll ?? true) && (!q || 'all'.includes(q) || '全体'.includes(q))) {
+    candidates.push({ handle: 'all', label: '全体同事', subtitle: '通知房间内所有已启用同事', isAll: true, seed: 'all-room' });
   }
-
   for (const bot of bots) {
     if (!bot.enabled) continue;
-    const matchHandle = bot.handle.toLowerCase().includes(q);
-    const matchName = bot.display_name.toLowerCase().includes(q);
-    if (!q || matchHandle || matchName) {
+    if (!q || bot.handle.toLowerCase().includes(q) || bot.display_name.toLowerCase().includes(q)) {
       candidates.push({
         handle: bot.handle,
         label: bot.display_name,
@@ -231,7 +258,6 @@ export function buildMentionCandidates(
       });
     }
   }
-
   return candidates;
 }
 
@@ -241,24 +267,14 @@ export function applyMentionCandidate(
   handle: string,
 ): { readonly nextText: string; readonly nextCursor: number } {
   const inserted = `@${handle} `;
-  const nextText = text.slice(0, range.start) + inserted + text.slice(range.end);
   return {
-    nextText,
+    nextText: text.slice(0, range.start) + inserted + text.slice(range.end),
     nextCursor: range.start + inserted.length,
   };
 }
 
-export function findDirectThreadForBot(
-  threads: readonly BotThreadSummary[],
-  botId: string,
-): BotThreadSummary | null {
-  return (
-    threads.find(
-      (t) =>
-        t.participant_bot_ids.length === 1 &&
-        t.participant_bot_ids[0] === botId,
-    ) ?? null
-  );
+export function findDirectThreadForBot(threads: readonly BotThreadSummary[], botId: string): BotThreadSummary | null {
+  return threads.find((t) => t.participant_bot_ids.length === 1 && t.participant_bot_ids[0] === botId) ?? null;
 }
 
 export function formatMessageTime(iso?: string): string {
@@ -315,55 +331,31 @@ export function parseBotMessageTrace(raw: string): ParsedBotMessage {
   }
 
   const match = working.match(TRACE_FENCE_RE);
-  if (!match) {
-    return thinking
-      ? { cleanContent: working, steps: [], thinking }
-      : { cleanContent: raw, steps: [] };
-  }
-
-  const blockBody = match[1]?.trim() ?? '';
+  if (!match) return thinking ? { cleanContent: working, steps: [], thinking } : { cleanContent: raw, steps: [] };
   let steps: ToolTraceStep[] = [];
   try {
-    const parsed: unknown = JSON.parse(blockBody);
+    const parsed: unknown = JSON.parse(match[1]?.trim() ?? '');
     const list = Array.isArray(parsed) ? parsed : [parsed];
     steps = list
-      .filter(
-        (item): item is Record<string, unknown> =>
-          typeof item === 'object' && item !== null,
-      )
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
       .map((item, idx) => {
         const rawStatus = String(item.status ?? 'completed');
         const status: ToolTraceStep['status'] =
-          rawStatus === 'running' ||
-          rawStatus === 'failed' ||
-          rawStatus === 'pending_approval'
-            ? rawStatus
-            : 'completed';
-        const approvalId =
-          typeof item.approval_id === 'string' && item.approval_id.trim()
-            ? item.approval_id.trim()
-            : undefined;
+          rawStatus === 'running' || rawStatus === 'failed' || rawStatus === 'pending_approval' ? rawStatus : 'completed';
         return {
           id: typeof item.id === 'string' ? item.id : `trace-${idx}`,
           tool_name: String(item.tool_name ?? item.tool ?? '协作步骤'),
           status,
-          summary:
-            typeof item.summary === 'string' ? item.summary : undefined,
-          duration_ms:
-            typeof item.duration_ms === 'number' ? item.duration_ms : undefined,
+          summary: typeof item.summary === 'string' ? item.summary : undefined,
+          duration_ms: typeof item.duration_ms === 'number' ? item.duration_ms : undefined,
           arguments: item.arguments,
           output: item.output,
-          approval_id: approvalId,
+          approval_id: typeof item.approval_id === 'string' && item.approval_id.trim() ? item.approval_id.trim() : undefined,
         };
       });
   } catch {
-    return thinking
-      ? { cleanContent: working, steps: [], thinking }
-      : { cleanContent: raw, steps: [] };
+    return thinking ? { cleanContent: working, steps: [], thinking } : { cleanContent: raw, steps: [] };
   }
-
   const cleanContent = working.replace(TRACE_FENCE_RE, '').trim();
-  return thinking
-    ? { cleanContent, steps, thinking }
-    : { cleanContent, steps };
+  return thinking ? { cleanContent, steps, thinking } : { cleanContent, steps };
 }

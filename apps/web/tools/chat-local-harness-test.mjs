@@ -10,6 +10,11 @@ import {
   resolveEnabledLocalHarnesses,
   saveLocalHarnessDefaultEngine,
 } from '../src/views/chat-local-harness.ts';
+import {
+  formatApprovalCopy,
+  getToolActionLabel,
+  stripSpaceUuidSuffix,
+} from '../src/views/chat/approvalCopy.ts';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -117,4 +122,33 @@ test('external CLI installed allows one-click switch with persisted preference a
   assert.equal(fallback.agents.length, 1);
   assert.equal(fallback.agents[0].id, 'zeroclaw');
   assert.equal(fallback.agents[0].isDefault, true);
+});
+
+test('approval copy cleans English debug strings and strips raw space UUIDs', () => {
+  assert.equal(getToolActionLabel('calendar_create_event'), '创建日程');
+  assert.equal(getToolActionLabel('memory_ingest'), '写入空间记忆');
+  assert.equal(getToolActionLabel('unknown_custom_tool'), '执行工具');
+  assert.equal(
+    stripSpaceUuidSuffix('创建明日周会 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab'),
+    '创建明日周会',
+  );
+
+  const copy = formatApprovalCopy({
+    title: 'Execute tool: calendar_create_event',
+    summary:
+      'Agent requested write tool `calendar_create_event` (Create calendar event) in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
+    actionKind: 'calendar_create_event',
+  });
+  assert.equal(copy.title, '创建日程');
+  assert.equal(copy.toolName, 'calendar_create_event');
+  assert.equal(copy.summary, '助手请求执行「创建日程」操作，确认后将继续执行。');
+
+  const withDetail = formatApprovalCopy({
+    title: '新增需求评审任务 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
+    summary: '请确认是否创建需求评审任务 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
+    actionKind: 'projects_create_task',
+  });
+  assert.equal(withDetail.title, '新增需求评审任务');
+  assert.equal(withDetail.toolName, 'projects_create_task');
+  assert.equal(withDetail.summary, '请确认是否创建需求评审任务');
 });

@@ -24,6 +24,8 @@ export interface BotInspectorDrawerProps {
   readonly runsByTriggerId: Readonly<Record<string, readonly BotTriggerRun[]>>;
   readonly loadingRunsId: string | null;
   readonly runningTriggerId: string | null;
+  readonly triggerError?: string | null;
+  readonly onClearTriggerError?: () => void;
   readonly engineOptions: SelectOption[];
   readonly saving: boolean;
   readonly onClose: () => void;
@@ -72,7 +74,8 @@ function taskStatusLabel(status: string): string {
 export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
   const {
     mode, bots, inspectedBot, bindings, teamTasks, triggers, runsByTriggerId,
-    loadingRunsId, runningTriggerId, engineOptions, saving, onClose, onSwitchMode,
+    loadingRunsId, runningTriggerId, triggerError, onClearTriggerError,
+    engineOptions, saving, onClose, onSwitchMode,
     onSelectInspectedBot, onUpdateBot, onUpsertBinding, onCreateTeamTask,
     onCreateTrigger, onToggleTrigger, onDeleteTrigger, onRunTrigger, onLoadRuns,
   } = props;
@@ -271,6 +274,8 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
               runsByTriggerId={runsByTriggerId}
               loadingRunsId={loadingRunsId}
               runningTriggerId={runningTriggerId}
+              triggerError={triggerError}
+              onClearTriggerError={onClearTriggerError}
               saving={saving}
               onSelectInspectedBot={onSelectInspectedBot}
               onCreateTrigger={onCreateTrigger}

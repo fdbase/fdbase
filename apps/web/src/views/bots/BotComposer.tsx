@@ -4,6 +4,7 @@ import {
   useState,
   type ChangeEvent,
   type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { CornerDownRight, X } from 'lucide-react';
 import type { BotSummary } from '../../api/bots';
@@ -22,6 +23,8 @@ import { ZCodeComposer } from '../chat/ZCodeComposer';
 
 export interface BotComposerProps {
   readonly bots: readonly BotSummary[];
+  readonly isDirectMode?: boolean;
+  readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
   readonly disabled: boolean;
   readonly sending: boolean;
   readonly placeholder: string;
@@ -45,6 +48,8 @@ export interface BotComposerProps {
 
 export function BotComposer({
   bots,
+  isDirectMode = false,
+  textareaRef: externalTextareaRef,
   disabled,
   sending,
   placeholder,
@@ -68,14 +73,17 @@ export function BotComposer({
   const [text, setText] = useState('');
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
   const [highlightIndex, setHighlightIndex] = useState(0);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = externalTextareaRef ?? internalTextareaRef;
 
   const enabledBots = useMemo(() => bots.filter((b) => b.enabled), [bots]);
 
   const mentionCandidates = useMemo(() => {
     if (!mentionRange) return [];
-    return buildMentionCandidates(enabledBots, mentionRange.query);
-  }, [enabledBots, mentionRange]);
+    return buildMentionCandidates(enabledBots, mentionRange.query, {
+      includeAll: !isDirectMode,
+    });
+  }, [enabledBots, isDirectMode, mentionRange]);
 
   const activeHighlight =
     mentionCandidates.length > 0
@@ -239,27 +247,29 @@ export function BotComposer({
         </div>
       ) : null}
 
-      <div className="bots-mention-bar">
-        <button
-          type="button"
-          className="bots-mention-chip"
-          disabled={disabled}
-          onClick={() => insertQuickMention('all')}
-        >
-          @all
-        </button>
-        {enabledBots.slice(0, 6).map((bot) => (
+      {!isDirectMode ? (
+        <div className="bots-mention-bar">
           <button
-            key={bot.id}
             type="button"
             className="bots-mention-chip"
             disabled={disabled}
-            onClick={() => insertQuickMention(bot.handle)}
+            onClick={() => insertQuickMention('all')}
           >
-            @{bot.handle}
+            @all
           </button>
-        ))}
-      </div>
+          {enabledBots.slice(0, 6).map((bot) => (
+            <button
+              key={bot.id}
+              type="button"
+              className="bots-mention-chip"
+              disabled={disabled}
+              onClick={() => insertQuickMention(bot.handle)}
+            >
+              @{bot.handle}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </>
   );
 

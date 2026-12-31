@@ -235,7 +235,9 @@ export function normalizeBotThreadSummary(raw: RawRecord): BotThreadSummary {
     rev: typeof raw.rev === 'number' ? raw.rev : undefined,
     message_count: typeof raw.message_count === 'number' ? raw.message_count : undefined,
     last_message_preview:
-      typeof raw.last_message_preview === 'string' ? raw.last_message_preview : undefined,
+      typeof raw.last_message_preview === 'string' && raw.last_message_preview.trim()
+        ? raw.last_message_preview.trim()
+        : undefined,
     created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
   };
