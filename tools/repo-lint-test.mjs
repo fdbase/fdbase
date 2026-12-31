@@ -527,3 +527,19 @@ test('lintRepo full-repo mode catches cross-module SQL and bare DROP COLUMN migr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('lintRepo full-repo mode enforces ADR-0002 official-plugin-boundary', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(dir, 'plugins/plugins/ext-office-refinery/Cargo.toml', '[package]\nname = "ext-office-refinery"\n');
+    writeFile(dir, 'plugins/plugins/channel-feishu/Cargo.toml', '[package]\nname = "channel-feishu"\n');
+
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const hit = findings.find((f) => f.rule === 'official-plugin-boundary');
+    assert.ok(hit, `expected official-plugin-boundary finding, got: ${JSON.stringify(findings)}`);
+    assert.equal(hit.file, 'plugins/plugins/channel-feishu');
+    assert.match(hit.message, /ADR-0002/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

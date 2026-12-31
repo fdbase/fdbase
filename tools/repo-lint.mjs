@@ -918,6 +918,30 @@ export function checkDiffSize({
   ];
 }
 
+export const ALLOWED_OFFICIAL_PLUGIN_DIRS = new Set([
+  'ext-office-refinery',
+  'ext-matrix-extractor',
+  'ext-webhook-ingest',
+]);
+
+export function checkOfficialPluginBoundary(rootDir = process.cwd()) {
+  const pluginsDir = path.join(rootDir, 'plugins', 'plugins');
+  if (!fs.existsSync(pluginsDir)) return [];
+  const findings = [];
+  for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    if (!ALLOWED_OFFICIAL_PLUGIN_DIRS.has(entry.name)) {
+      findings.push({
+        rule: 'official-plugin-boundary',
+        file: `plugins/plugins/${entry.name}`,
+        line: 1,
+        message: `Plugin directory "${entry.name}" violates ADR-0002 official monorepo boundary (allowed zero-vendor engines: ${[...ALLOWED_OFFICIAL_PLUGIN_DIRS].join(', ')}). Fix: move third-party SaaS channels/connectors to MCP, SKILL.md, or an external community plugin (see docs/adr/0002-unified-workspace-and-plugin-constitution.md §6).`,
+      });
+    }
+  }
+  return findings;
+}
+
 export function lintRepo({
   rootDir = process.cwd(),
   staged = false,
@@ -1012,6 +1036,7 @@ export function lintRepo({
     findings.push(...lintSqlOwnership({ rootDir }));
     findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
     findings.push(...lintFileSizeRatchet({ rootDir }));
+    findings.push(...checkOfficialPluginBoundary(rootDir));
   }
 
   if (diffBase) {
