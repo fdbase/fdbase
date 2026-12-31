@@ -11,14 +11,17 @@ pub mod desktop_ops;
 pub mod diagnostics;
 pub mod discovery;
 pub mod error;
+pub mod fallback;
 pub mod folder_trust;
 pub mod harness;
 pub mod ipc;
 pub mod lifecycle;
 pub mod pty;
 pub mod quick_ask;
+pub mod ssh_node;
 pub mod task_executor;
 pub mod tls;
+pub mod usage_limits;
 pub mod watch_folder;
 pub mod worktree;
 
