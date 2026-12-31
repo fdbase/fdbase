@@ -13,16 +13,16 @@ description: ADR-0004 可编排 Bento 主页与小组件画布的真机走查优
 
 | 任务 | 优先级 | 主题 | 涉及路径（`owned_paths`） | 状态 |
 | :--- | :---: | :--- | :--- | :---: |
-| **T1** | **P0** | 修复原生统计图表（`ChartPrimitive`）空白不绘柱子与轴/值标签缺失 | `apps/NSH/src/views/home/WidgetPrimitives.tsx` | 待办 |
-| **T2** | **P0** | 重构小组件紧凑月历（`CalendarPrimitive` + `split` 日程宽卡）消除错位裁切 | `apps/NSH/src/views/home/WidgetPrimitives.tsx`、`server/.../plugin_resolvers.rs` | 待办 |
-| **T3** | **P0** | 修复窄卡分段控件（`TabsPrimitive`）中文折行与纵向空间挤压 | `apps/NSH/src/views/home/WidgetPrimitives.tsx`、`apps/NSH/src/ui/ToneSegmented.tsx` | 待办 |
-| **T4** | **P1** | 人话化定时任务 Cron、事件名与状态徽章（消灭原始英文/机器码） | `apps/NSH/src/lib/canvasWireAdapter.ts`、`apps/NSH/src/lib/i18n/**` | 待办 |
-| **T5** | **P1** | 升级列表可读性、项目进度卡信息密度、反色倒计时卡对比度与网格行高 | `apps/NSH/src/views/home/{WidgetPrimitives,WidgetCardShell,BentoGrid}.tsx`、`server/.../plugin_resolvers.rs` | 待办 |
-| **T6** | **P1** | 精修顶部问候区、全局 AI 输入框焦点感与桌面编排即时撤销反馈 | `apps/NSH/src/views/HomeView.tsx` | 待办 |
-| **T7** | **P1** | 卡片深链点击跳转与右上角 `+`/`↗` 微动作全量端到端验真（零死按钮） | `apps/NSH/src/views/home/{WidgetPrimitives,WidgetCardShell,BentoGrid}.tsx`、`HomeView.tsx` | 待办 |
-| **T8** | **P1** | 编辑态拖拽浮层层级、持久化防抖与组件库抽屉多维表配置器精修 | `apps/NSH/src/views/home/{BentoGrid,WidgetGallerySheet}.tsx` | 待办 |
-| **T9** | **P2** | SSE 局部节流刷新与亮/暗双模式全量 WCAG AA 对比度走查 | `apps/NSH/src/views/HomeView.tsx`、`apps/NSH/src/views/home/*` | 待办 |
-| **T10** | **P2** | Phase 2 承接：多维表格第 5 视图「仪表盘」复用同一画布引擎 | `apps/NSH/src/views/TablesView.tsx`、`apps/NSH/src/views/home/*` | 待办 |
+| **T1** | **P0** | 修复原生统计图表（`ChartPrimitive`）空白不绘柱子与轴/值标签缺失 | `apps/NSH/src/views/home/WidgetPrimitives.tsx`、`primitives/ChartPrimitive.tsx` | 已完成 |
+| **T2** | **P0** | 重构小组件紧凑月历（`CalendarPrimitive` + `split` 日程宽卡）消除错位裁切 | `apps/NSH/src/views/home/primitives/CalendarPrimitive.tsx`、`server/.../plugin_resolvers.rs` | 已完成 |
+| **T3** | **P0** | 修复窄卡分段控件（`TabsPrimitive`）中文折行与纵向空间挤压 | `apps/NSH/src/views/home/WidgetPrimitives.tsx`、`apps/NSH/src/ui/ToneSegmented.tsx` | 已完成 |
+| **T4** | **P1** | 人话化定时任务 Cron、事件名与状态徽章（消灭原始英文/机器码） | `apps/NSH/src/views/home/formatters.ts`、`canvasWireAdapter.ts`、`i18n/**` | 已完成 |
+| **T5** | **P1** | 升级列表可读性、项目进度卡信息密度、反色倒计时卡对比度与网格行高 | `apps/NSH/src/views/home/{WidgetPrimitives,WidgetCardShell,BentoGrid}.tsx`、`server/.../plugin_resolvers.rs` | 已完成 |
+| **T6** | **P1** | 精修顶部问候区、全局 AI 输入框焦点感与桌面编排即时撤销反馈 | `apps/NSH/src/views/HomeView.tsx` | 已完成 |
+| **T7** | **P1** | 卡片深链点击跳转与右上角 `+`/`↗` 微动作全量端到端验真（零死按钮） | `apps/NSH/src/views/home/{WidgetPrimitives,WidgetCardShell,BentoGrid}.tsx`、`HomeView.tsx` | 已完成 |
+| **T8** | **P1** | 编辑态拖拽浮层层级、持久化防抖与组件库抽屉多维表配置器精修 | `apps/NSH/src/views/home/{BentoGrid,WidgetGallerySheet}.tsx` | 已完成 |
+| **T9** | **P2** | SSE 局部节流刷新与亮/暗双模式全量 WCAG AA 对比度走查 | `apps/NSH/src/views/HomeView.tsx`、`apps/NSH/src/views/home/*` | 已完成 |
+| **T10** | **P2** | Phase 2 承接：多维表格第 5 视图「仪表盘」复用同一画布引擎 | `apps/NSH/src/views/TablesView.tsx`、`apps/NSH/src/views/tables/TableDashboardView.tsx` | 已完成 |
 
 ---
 
@@ -150,9 +150,9 @@ description: ADR-0004 可编排 Bento 主页与小组件画布的真机走查优
 
 ## 全局交付与回归门禁清单（全部任务合并前必绿）
 
-- [ ] `make lint-repo`（全仓 0 违规，含 `file-size-ratchet`、`doc-budget`、`no-cross-mod-dep`）
-- [ ] `cargo fmt --manifest-path server/Cargo.toml --all -- --check`
-- [ ] `cargo clippy --manifest-path server/Cargo.toml -p fdbase-server --all-targets -- -D warnings`
-- [ ] `cargo test --manifest-path server/Cargo.toml -p fdbase-server`（全部单测 + `arch_boundary` + E2E 零失败）
-- [ ] `cd apps/NSH && nsh check && nsh test`（0 类型错误，含 `home.test.tsx`、`canvasWireAdapter.test.ts`、`workspace.test.tsx`、`i18n.test.tsx` 全绿）
+- [x] `make lint-repo`（全仓 0 违规，含 `file-size-ratchet`、`doc-budget`、`no-cross-mod-dep`）
+- [x] `cargo fmt --manifest-path server/Cargo.toml --all -- --check`
+- [x] `cargo clippy --manifest-path server/Cargo.toml -p fdbase-server --all-targets -- -D warnings`
+- [x] `cargo test --manifest-path server/Cargo.toml -p fdbase-server`（全部单测 + `arch_boundary` + E2E 零失败）
+- [x] `cd apps/NSH && nsh check && nsh test`（0 类型错误，全量 148 项测试通过，含 `home.test.tsx`、`canvasWireAdapter.test.ts`、`workspace.test.tsx`、`i18n.test.tsx` 全绿）
 - [ ] 真机热更新 `/Applications/FDBase.app` 肉眼核验浅色 + 深色两套主题下的全部 P0/P1 项
