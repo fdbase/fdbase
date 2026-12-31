@@ -207,7 +207,7 @@ function isInsideFDBaseMark(x, y) {
   const py = y + 96;
 
   // Outer rounded square [106..406] with corner radius 54 (clips all 4 corners cleanly).
-  const outer = sdRoundedBox(px, py, 256, 256, 150, 150, 54);
+  const outer = Math.pow(Math.abs(px - 256) / 150, 3.47) + Math.pow(Math.abs(py - 256) / 150, 3.47) - 1;
   if (outer > 0) {
     return false;
   }

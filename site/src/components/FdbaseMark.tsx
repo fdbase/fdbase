@@ -19,7 +19,7 @@ export function FdbaseMark({ size = 28, className = "" }: FdbaseMarkProps) {
       className={className}
     >
       <path
-        d="M 106 160 C 106 130.18 130.18 106 160 106 L 352 106 C 381.82 106 406 130.18 406 160 L 406 224 L 352 224 A 128 128 0 0 0 224 352 L 224 406 L 160 406 C 130.18 406 106 381.82 106 352 Z"
+        d="M 106 256 C 106 128.5 128.5 106 256 106 C 372 106 401.09 124.62 405.39 224 L 352 224 A 128 128 0 0 0 224 352 L 224 405.39 C 124.62 401.09 106 372 106 256 Z"
         fill="var(--tone-ink)"
       />
       <circle cx="340" cy="340" r="66" fill="var(--tone-ink)" />
