@@ -690,16 +690,18 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     try { const res = await this.probeServer(server.id, { timeoutMs: 4_000 });
       if (res.versionSkew === "hard_blocked" && this.st.activeServerId === server.id &&
           this.activeViewMode === "server") this.openShell("/"); } catch { /* non-blocking */ } }
+  private canUseBundledLocal(): boolean {
+    return Boolean(this.localInst) && (Boolean(this.opts.localInstanceSupervisor) || Boolean(this.el.app.isPackaged)); }
   private shouldUseEmbeddedWorkbench(srv: T.ServerSummary): boolean {
     if (!this.hasEmbeddedWebBundle()) return false;
     if (this.workbenchView && this.liveWc(this.workbenchView) && this.workbenchServerId === srv.id) return true;
-    if (srv.id === "local" && (Boolean(this.localInst) || process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1")) {
+    if (srv.id === "local" && (this.canUseBundledLocal() || process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1")) {
       return true; }
     return process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1"; }
   private async activateActiveServer(forceReload = false): Promise<boolean> {
     const a = this.getActiveServer(); if (!a) return false;
-    if (a.id === "local" && this.localInst && this.hasEmbeddedWebBundle()) {
-      const st = this.localInst.getStatus();
+    if (a.id === "local" && this.canUseBundledLocal() && this.hasEmbeddedWebBundle()) {
+      const st = this.localInst!.getStatus();
       if (!forceReload && (st.state === "ready" || st.state === "running") && st.url) {
         await this.openEmbeddedWorkbench("local"); return true; }
       await this.startLocalInstanceAndOpen(); return true; }
