@@ -20,6 +20,7 @@ export interface SandboxCanvasFrameProps {
     params: Record<string, unknown>,
   ) => Promise<{ accepted: boolean; target?: string }> | { accepted: boolean; target?: string };
   onApproveWriteProposal?: (proposal: UiBridgeWriteProposal) => void;
+  onOpenApprovals?: () => void;
 }
 
 type ProposalResolution = 'pending' | 'submitted' | 'dismissed';
@@ -37,6 +38,7 @@ export function SandboxCanvasFrame({
   onReadonlyQuery,
   onNavRequest,
   onApproveWriteProposal,
+  onOpenApprovals,
 }: SandboxCanvasFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const hostRef = useRef<UiBridgeHostHandle | null>(null);
@@ -180,11 +182,31 @@ export function SandboxCanvasFrame({
                 >
                   转入 HITL 审批队列
                 </button>
+                {onOpenApprovals ? (
+                  <button
+                    type="button"
+                    className="ext-action-btn"
+                    onClick={onOpenApprovals}
+                  >
+                    前往审批中心
+                  </button>
+                ) : null}
               </>
             ) : trackedProposal.resolution === 'submitted' ? (
-              <span className="sbox-hitl-status">
-                已登记至宿主 HITL 审批队列（插件未直接执行写入）
-              </span>
+              <>
+                <span className="sbox-hitl-status">
+                  已登记至宿主 HITL 审批队列（插件未直接执行写入）
+                </span>
+                {onOpenApprovals ? (
+                  <button
+                    type="button"
+                    className="ext-action-btn is-primary"
+                    onClick={onOpenApprovals}
+                  >
+                    前往审批中心
+                  </button>
+                ) : null}
+              </>
             ) : (
               <span className="sbox-hitl-status is-rejected">
                 已由宿主驳回该写提案

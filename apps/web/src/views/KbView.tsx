@@ -24,9 +24,15 @@ import {
   X,
 } from 'lucide-react';
 import { submitRefineryText } from '../api/refinery';
-import type { DocumentId, DocumentSummary, FolderId } from '../api/types';
+import type {
+  DocumentId,
+  DocumentSummary,
+  FolderId,
+  TableId,
+} from '../api/types';
 import { CollabDrawer } from '../components/CollabDrawer';
 import { GitKbSyncDrawer } from '../components/GitKbSyncDrawer';
+import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
 import { Dialog, Popover } from '../primitives';
@@ -41,12 +47,14 @@ import './kb-view.css';
 export interface KbViewProps {
   selectedDocumentId: DocumentId | null;
   onSelectDocument: (id: DocumentId | null) => void;
+  onSelectTable?: (tableId: TableId) => void;
   rosterCollapsed?: boolean;
 }
 
 export function KbView({
   selectedDocumentId,
   onSelectDocument,
+  onSelectTable,
   rosterCollapsed = false,
 }: KbViewProps) {
   const { isPluginEnabled } = useAppState();
@@ -468,16 +476,26 @@ export function KbView({
                   })}
                 </>
               )
-            ) : kb.loadingTree &&
-              kb.folders.length === 0 &&
-              kb.documents.length === 0 ? (
-              <div className="kb-roster-empty">正在加载知识库…</div>
-            ) : kb.folders.length === 0 && kb.documents.length === 0 ? (
-              <div className="kb-roster-empty">
-                当前空间暂无文档，点击右上角 + 新建 Markdown 或上传文件
-              </div>
             ) : (
-              renderFolderTree('root', 0)
+              <>
+                {kb.loadingTree &&
+                kb.folders.length === 0 &&
+                kb.documents.length === 0 ? (
+                  <div className="kb-roster-empty">正在加载知识库…</div>
+                ) : kb.folders.length === 0 && kb.documents.length === 0 ? (
+                  <div className="kb-roster-empty">
+                    当前空间暂无文档，点击右上角 + 新建 Markdown 或上传文件
+                  </div>
+                ) : (
+                  renderFolderTree('root', 0)
+                )}
+                {onSelectTable && isPluginEnabled('core.tables') ? (
+                  <WorkspaceTablesTreeSection
+                    spaceId={kb.effectiveSpaceId}
+                    onSelectTable={onSelectTable}
+                  />
+                ) : null}
+              </>
             )}
           </div>
         </aside>

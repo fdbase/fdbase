@@ -1,10 +1,20 @@
 import { Fragment, useCallback, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { DiffPatchArtifactCard } from '../../components/DiffPatchArtifactCard';
+import { parseChatArtifacts } from '../../plugins/chatArtifactParser';
+import { DeclarativeCardRenderer } from '../../plugins/DeclarativeCardRenderer';
+import type {
+  DeclarativeCardAction,
+  DeclarativeCardSpec,
+} from '../../plugins/types';
 
 interface MarkdownTextProps {
   content: string;
   className?: string;
+  onArtifactAction?: (
+    action: DeclarativeCardAction,
+    spec: DeclarativeCardSpec,
+  ) => void;
 }
 
 type Block =
@@ -282,17 +292,34 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
-export function MarkdownText({ content, className }: MarkdownTextProps) {
-  const blocks = parseBlocks(content);
+export function MarkdownText({
+  content,
+  className,
+  onArtifactAction,
+}: MarkdownTextProps) {
+  const segments = parseChatArtifacts(content);
 
-  if (blocks.length === 0) {
+  if (segments.length === 0) {
     return null;
   }
 
   return (
     <div className={className ? `md-root ${className}` : 'md-root'}>
-      {blocks.map((block, index) => {
-        const key = `b-${index}`;
+      {segments.map((segment, segIdx) => {
+        if (segment.type === 'card') {
+          return (
+            <div key={`card-${segIdx}-${segment.spec.id}`} className="dcard-chat-slot">
+              <DeclarativeCardRenderer
+                spec={segment.spec}
+                onAction={onArtifactAction}
+              />
+            </div>
+          );
+        }
+
+        const blocks = parseBlocks(segment.content);
+        return blocks.map((block, index) => {
+        const key = `s-${segIdx}-b-${index}`;
         switch (block.type) {
           case 'code': {
             const normalizedLang = block.language.trim().toLowerCase();
@@ -387,6 +414,7 @@ export function MarkdownText({ content, className }: MarkdownTextProps) {
               </p>
             );
         }
+        });
       })}
     </div>
   );

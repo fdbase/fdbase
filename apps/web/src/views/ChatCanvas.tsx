@@ -31,6 +31,11 @@ import {
   extractPersistedToolSteps,
   useChatCanvas,
 } from '../hooks/useChatCanvas';
+import type {
+  DeclarativeCardAction,
+  DeclarativeCardSpec,
+} from '../plugins/types';
+import type { NavSection } from '../shell/NavRail';
 import { useAppState } from '../state/app-store';
 import { MarkdownText } from './chat/MarkdownText';
 import { ThinkingRow, type ToolTraceStep } from './chat/ThinkingRow';
@@ -179,11 +184,26 @@ function InlineApprovalCard({
    Live Real-API ChatCanvas
    ========================================================================== */
 
+const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set([
+  'chat',
+  'approvals',
+  'kb',
+  'tables',
+  'calendar',
+  'meetings',
+  'projects',
+  'workflows',
+  'devstudio',
+  'extensions',
+  'settings',
+]);
+
 export interface LiveChatCanvasProps {
   conversation: ConversationSummary | null;
   onCreateConversation?: () => void;
   onJumpToApprovals?: (approvalId?: ApprovalId) => void;
   onOpenDocument?: (documentId: DocumentId) => void;
+  onNavigateSection?: (section: NavSection) => void;
 }
 
 export function LiveChatCanvas({
@@ -191,10 +211,36 @@ export function LiveChatCanvas({
   onCreateConversation,
   onJumpToApprovals,
   onOpenDocument,
+  onNavigateSection,
 }: LiveChatCanvasProps) {
   const { isPluginEnabled } = useAppState();
   const [previewCitation, setPreviewCitation] =
     useState<DocumentCitation | null>(null);
+
+  const handleArtifactAction = (
+    action: DeclarativeCardAction,
+    spec: DeclarativeCardSpec,
+  ) => {
+    if (action.intent === 'hitl_write' || action.id.startsWith('hitl:')) {
+      onJumpToApprovals?.();
+      return;
+    }
+    if (action.id.startsWith('nav:')) {
+      const target = action.id.slice('nav:'.length) as NavSection;
+      if (target === 'approvals') {
+        onJumpToApprovals?.();
+      } else if (VALID_NAV_SECTIONS.has(target)) {
+        onNavigateSection?.(target);
+      }
+      return;
+    }
+    const payloadUri =
+      typeof action.payload?.uri === 'string' ? action.payload.uri : undefined;
+    const candidateUri = payloadUri ?? spec.sourceUri;
+    if (candidateUri && candidateUri.startsWith('fdb://')) {
+      void navigator.clipboard?.writeText(candidateUri).catch(() => {});
+    }
+  };
 
   const {
     streamContainerRef,
@@ -427,7 +473,10 @@ export function LiveChatCanvas({
                     isUser ? (
                       <p className="chat-text">{msg.content}</p>
                     ) : (
-                      <MarkdownText content={msg.content} />
+                      <MarkdownText
+                        content={msg.content}
+                        onArtifactAction={handleArtifactAction}
+                      />
                     )
                   ) : msg.status === 'streaming' &&
                     msgToolSteps.length === 0 ? (

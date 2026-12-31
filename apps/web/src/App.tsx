@@ -10,9 +10,7 @@ import {
   DesktopInspectorDrawer,
   type DesktopInspectorTab,
 } from './components/DesktopInspectorDrawer';
-import { MemoryInspectorDrawer } from './components/MemoryInspectorDrawer';
 import { TooltipProvider } from './primitives';
-import { CommandPalette } from './shell/CommandPalette';
 import { NavRail, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
@@ -59,6 +57,16 @@ const SettingsView = lazy(() =>
 const PublicShareView = lazy(() =>
   import('./views/PublicShareView').then((m) => ({
     default: m.PublicShareView,
+  })),
+);
+const CommandPalette = lazy(() =>
+  import('./shell/CommandPalette').then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+const MemoryInspectorDrawer = lazy(() =>
+  import('./components/MemoryInspectorDrawer').then((m) => ({
+    default: m.MemoryInspectorDrawer,
   })),
 );
 
@@ -548,6 +556,7 @@ function WorkspaceApp() {
                     setActiveSection('approvals');
                   }}
                   onOpenDocument={handleOpenDocument}
+                  onNavigateSection={handleNavigateSection}
                 />
               ) : (
                 <Suspense
@@ -576,6 +585,7 @@ function WorkspaceApp() {
                     <KbView
                       selectedDocumentId={selectedDocumentId}
                       onSelectDocument={setSelectedDocumentId}
+                      onSelectTable={handleOpenTable}
                       rosterCollapsed={rosterCollapsed}
                     />
                   ) : effectiveSection === 'tables' ? (
@@ -595,7 +605,9 @@ function WorkspaceApp() {
                   ) : effectiveSection === 'devstudio' ? (
                     <DevStudioView rosterCollapsed={rosterCollapsed} />
                   ) : effectiveSection === 'extensions' ? (
-                    <ExtensionsView />
+                    <ExtensionsView
+                      onOpenApprovals={() => handleNavigateSection('approvals')}
+                    />
                   ) : (
                     <SettingsView
                       onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
@@ -607,66 +619,80 @@ function WorkspaceApp() {
           />
         </div>
 
-        <CommandPalette
-          open={overlay.kind === 'command_palette'}
-          onOpenChange={(open) =>
-            setOverlay((prev) =>
+        {overlay.kind === 'command_palette' ? (
+          <Suspense fallback={null}>
+            <CommandPalette
               open
-                ? { kind: 'command_palette' }
-                : prev.kind === 'command_palette'
-                  ? { kind: 'none' }
-                  : prev,
-            )
-          }
-          onSelectConversation={(conv) => {
-            if (!isSectionEnabled('chat')) {
-              setActiveSection(fallbackSection);
-              return;
-            }
-            setSelectedConversationId(conv.id);
-            setActiveSpaceId(conv.space_id);
-            setActiveSection('chat');
-          }}
-          onSelectConversationId={(convId) => {
-            if (!isSectionEnabled('chat')) {
-              setActiveSection(fallbackSection);
-              return;
-            }
-            setSelectedConversationId(convId);
-            setActiveSection('chat');
-          }}
-          onSelectSpace={(space) => {
-            setFilterSpaceId(space.id);
-            setActiveSpaceId(space.id);
-            handleNavigateSection('chat');
-            setRosterLayout('expanded');
-          }}
-          onSelectDocument={handleOpenDocument}
-          onSelectTable={handleOpenTable}
-          onCreateConversation={(spaceId) => handleOpenNewConversation(spaceId)}
-          onNavigate={handleNavigateSection}
-          onToggleTheme={toggleTheme}
-          onOpenMemoryInspector={() => setOverlay({ kind: 'memory_inspector' })}
-          onOpenDesktopInspector={(tab = 'worktree') =>
-            setOverlay({ kind: 'desktop_inspector', tab })
-          }
-          botsEnabled={isSectionEnabled('bots')}
-        />
+              onOpenChange={(open) =>
+                setOverlay((prev) =>
+                  open
+                    ? { kind: 'command_palette' }
+                    : prev.kind === 'command_palette'
+                      ? { kind: 'none' }
+                      : prev,
+                )
+              }
+              onSelectConversation={(conv) => {
+                if (!isSectionEnabled('chat')) {
+                  setActiveSection(fallbackSection);
+                  return;
+                }
+                setSelectedConversationId(conv.id);
+                setActiveSpaceId(conv.space_id);
+                setActiveSection('chat');
+              }}
+              onSelectConversationId={(convId) => {
+                if (!isSectionEnabled('chat')) {
+                  setActiveSection(fallbackSection);
+                  return;
+                }
+                setSelectedConversationId(convId);
+                setActiveSection('chat');
+              }}
+              onSelectSpace={(space) => {
+                setFilterSpaceId(space.id);
+                setActiveSpaceId(space.id);
+                handleNavigateSection('chat');
+                setRosterLayout('expanded');
+              }}
+              onSelectDocument={handleOpenDocument}
+              onSelectTable={handleOpenTable}
+              onCreateConversation={(spaceId) =>
+                handleOpenNewConversation(spaceId)
+              }
+              onNavigate={handleNavigateSection}
+              onToggleTheme={toggleTheme}
+              onOpenMemoryInspector={() =>
+                setOverlay({ kind: 'memory_inspector' })
+              }
+              onOpenDesktopInspector={(tab = 'worktree') =>
+                setOverlay({ kind: 'desktop_inspector', tab })
+              }
+              botsEnabled={isSectionEnabled('bots')}
+            />
+          </Suspense>
+        ) : null}
 
-        <MemoryInspectorDrawer
-          open={overlay.kind === 'memory_inspector'}
-          onOpenChange={(open) =>
-            setOverlay((prev) =>
+        {overlay.kind === 'memory_inspector' ? (
+          <Suspense fallback={null}>
+            <MemoryInspectorDrawer
               open
-                ? { kind: 'memory_inspector' }
-                : prev.kind === 'memory_inspector'
-                  ? { kind: 'none' }
-                  : prev,
-            )
-          }
-          spaceId={activeSpaceId}
-          spaceName={activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined}
-        />
+              onOpenChange={(open) =>
+                setOverlay((prev) =>
+                  open
+                    ? { kind: 'memory_inspector' }
+                    : prev.kind === 'memory_inspector'
+                      ? { kind: 'none' }
+                      : prev,
+                )
+              }
+              spaceId={activeSpaceId}
+              spaceName={
+                activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined
+              }
+            />
+          </Suspense>
+        ) : null}
 
         <DesktopInspectorDrawer
           open={overlay.kind === 'desktop_inspector'}

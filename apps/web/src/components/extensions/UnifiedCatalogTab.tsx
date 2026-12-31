@@ -47,7 +47,13 @@ type CatalogLoadState =
 
 const GRADE_FILTERS: readonly GradeFilter[] = ['all', 'G0', 'G1', 'G2', 'G3'];
 
-export function UnifiedCatalogTab() {
+export interface UnifiedCatalogTabProps {
+  onOpenApprovals?: () => void;
+}
+
+export function UnifiedCatalogTab({
+  onOpenApprovals,
+}: UnifiedCatalogTabProps) {
   const { spaces, activeSpaceId, user, resolvedTheme } = useAppState();
   const [selectedSpaceId, setSelectedSpaceId] = useState<SpaceId>(
     activeSpaceId ?? spaces[0]?.id ?? '',
@@ -408,6 +414,7 @@ export function UnifiedCatalogTab() {
                 srcDoc={SANDBOX_BRIDGE_DEMO_SRCDOC}
                 context={sandboxContext}
                 resolvedTheme={resolvedTheme}
+                onOpenApprovals={onOpenApprovals}
               />
             </div>
           </div>

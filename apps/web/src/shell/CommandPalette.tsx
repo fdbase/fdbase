@@ -10,6 +10,7 @@ import {
 import { Dialog } from '../primitives';
 import {
   Activity,
+  Blocks,
   BookOpen,
   Bot,
   Brain,
@@ -37,6 +38,11 @@ import type {
   TableId,
 } from '../api/types';
 import type { DesktopInspectorTab } from '../components/DesktopInspectorDrawer';
+import { PLUGIN_DRIVER_LABELS } from '../plugins/slotRegistry';
+import {
+  resolvePluginPaletteTarget,
+  useCommandPalettePlugins,
+} from '../plugins/useCommandPalettePlugins';
 import { useAppState } from '../state/app-store';
 import type { NavSection } from './NavRail';
 import './command-palette.css';
@@ -59,10 +65,17 @@ export interface CommandPaletteProps {
 
 interface PaletteEntry {
   id: string;
-  group: 'actions' | 'conversations' | 'documents' | 'tables' | 'spaces';
+  group:
+    | 'actions'
+    | 'plugins'
+    | 'conversations'
+    | 'documents'
+    | 'tables'
+    | 'spaces';
   title: string;
   subtitle?: string;
   badge?: string;
+  gradeBadge?: string;
   uriBadge?: string;
   hasAttention?: boolean;
   icon: ReactNode;
@@ -71,6 +84,7 @@ interface PaletteEntry {
 
 const GROUP_LABELS: Record<PaletteEntry['group'], string> = {
   actions: '快捷操作',
+  plugins: '插件动作',
   conversations: '对话',
   documents: '知识库',
   tables: '数据表',
@@ -107,6 +121,8 @@ export function CommandPalette({
   const {
     conversations,
     spaces,
+    activeSpaceId,
+    user,
     pendingApprovalCount,
     resolvedTheme,
     toggleTheme,
@@ -133,6 +149,11 @@ export function CommandPalette({
   const isComposingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const pluginActions = useCommandPalettePlugins(
+    isOpen,
+    activeSpaceId,
+    user?.role,
+  );
 
   // Global Cmd+K / Ctrl+K shortcut when uncontrolled (IME-safe).
   useEffect(() => {
@@ -390,6 +411,32 @@ export function CommandPalette({
       }
     }
 
+    for (const plugin of pluginActions) {
+      const driverLabel = PLUGIN_DRIVER_LABELS[plugin.driver] ?? plugin.driver;
+      const matches =
+        !q ||
+        plugin.name.toLowerCase().includes(q) ||
+        plugin.id.toLowerCase().includes(q) ||
+        (plugin.description ?? '').toLowerCase().includes(q) ||
+        plugin.grade.toLowerCase().includes(q) ||
+        driverLabel.toLowerCase().includes(q);
+      if (!matches) continue;
+
+      const targetSection = resolvePluginPaletteTarget(plugin);
+      result.push({
+        id: `plugin-${plugin.id}`,
+        group: 'plugins',
+        title: plugin.name,
+        subtitle: plugin.description || plugin.id,
+        gradeBadge: plugin.grade,
+        badge: driverLabel,
+        icon: <Blocks size={15} strokeWidth={1.75} />,
+        onSelect: () => {
+          onNavigate?.(targetSection);
+        },
+      });
+    }
+
     if (trimmed) {
       // Unified GET /api/v1/search hits grouped by 对话 / 知识库 / 数据表
       for (const hit of searchHits) {
@@ -504,6 +551,7 @@ export function CommandPalette({
     onSelectTable,
     onToggleTheme,
     pendingApprovalCount,
+    pluginActions,
     resolvedTheme,
     searchHits,
     spaceNameMap,
@@ -576,8 +624,8 @@ export function CommandPalette({
   // Group entries in display order while preserving flat index for keyboard nav.
   const groupedSections = useMemo(() => {
     const order: PaletteEntry['group'][] = effectiveQuery.trim()
-      ? ['conversations', 'documents', 'tables', 'actions', 'spaces']
-      : ['actions', 'conversations', 'documents', 'tables', 'spaces'];
+      ? ['conversations', 'documents', 'tables', 'plugins', 'actions', 'spaces']
+      : ['actions', 'plugins', 'conversations', 'documents', 'tables', 'spaces'];
     const sections: Array<{
       group: PaletteEntry['group'];
       label: string;
@@ -701,9 +749,18 @@ export function CommandPalette({
                           >
                             {entry.uriBadge}
                           </span>
-                        ) : entry.badge ? (
-                          <span className="cmd-palette-item-badge">
-                            {entry.badge}
+                        ) : entry.gradeBadge || entry.badge ? (
+                          <span className="cmd-palette-badges">
+                            {entry.gradeBadge ? (
+                              <span className="cmd-palette-grade-badge">
+                                {entry.gradeBadge}
+                              </span>
+                            ) : null}
+                            {entry.badge ? (
+                              <span className="cmd-palette-item-badge">
+                                {entry.badge}
+                              </span>
+                            ) : null}
                           </span>
                         ) : null}
                       </button>

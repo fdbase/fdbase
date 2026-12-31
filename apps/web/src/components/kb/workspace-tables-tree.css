@@ -1,0 +1,109 @@
+/* ==========================================================================
+   WorkspaceTablesTreeSection — Unified Space Tree (Tables alongside Pages/Files)
+   Strictly Tone UI theme.css tokens; zero raw colors; explicit transitions only.
+   ========================================================================== */
+
+.wst-section {
+  margin-top: var(--space-10);
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.wst-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-s);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+  font-weight: 600;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.wst-header:hover {
+  background-color: var(--bubble-agent);
+  color: var(--secondary);
+}
+
+.wst-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.wst-chevron {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wst-title {
+  line-height: 1;
+}
+
+.wst-total {
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+}
+
+.wst-empty {
+  padding: var(--space-6) var(--space-10);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.wst-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.wst-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-m);
+  text-align: left;
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.wst-row:hover {
+  background-color: var(--bubble-agent);
+}
+
+.wst-row-icon {
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wst-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wst-row-count {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  flex-shrink: 0;
+  margin-left: var(--space-4);
+}

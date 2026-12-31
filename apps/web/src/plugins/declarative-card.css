@@ -3,6 +3,10 @@
    Zero raw hex/rgb/hsl colors; fill OR border, never both.
    ========================================================================== */
 
+.dcard-chat-slot {
+  margin: var(--space-8) 0;
+}
+
 .dcard {
   display: flex;
   flex-direction: column;

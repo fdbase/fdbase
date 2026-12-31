@@ -1407,7 +1407,11 @@ const EXT_NAV_ITEMS: Array<{
   { id: 'wire', label: 'Wire 插件与反向 MCP', icon: Radio },
 ];
 
-export function ExtensionsView() {
+export interface ExtensionsViewProps {
+  onOpenApprovals?: () => void;
+}
+
+export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
   const [activeTab, setActiveTab] = useState<ExtensionsTab>('catalog');
 
   return (
@@ -1434,7 +1438,9 @@ export function ExtensionsView() {
 
       <div className="ext-content">
         <div className="ext-inner">
-          {activeTab === 'catalog' ? <UnifiedCatalogTab /> : null}
+          {activeTab === 'catalog' ? (
+            <UnifiedCatalogTab onOpenApprovals={onOpenApprovals} />
+          ) : null}
           {activeTab === 'mcp' ? <McpConnectorsTab /> : null}
           {activeTab === 'skills' ? <SpaceSkillsTab /> : null}
           {activeTab === 'wire' ? <WirePluginsTab /> : null}
