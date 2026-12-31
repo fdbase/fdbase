@@ -2,15 +2,17 @@
 
 use std::sync::Arc;
 
+use fdbase_core::plugins::PluginService;
 use fdbase_ext::{BoxFuture, ToolHandler};
 use fdbase_mod_gitkb::GitKbService;
 use fdbase_mod_kb::KbService;
+use fdbase_mod_tables::TablesService;
 use fdbase_proto::{
     AppError, Principal, SpaceId, ToolDescriptor, ToolExecutionOutput, ToolRiskLevel,
 };
 use serde_json::{Value, json};
 
-use crate::routes::gitkb::export_space_kb_snapshots;
+use crate::routes::gitkb::export_space_obsidian_snapshots;
 
 // ============================================================================
 // 16. gitkb_status (ReadOnly)
@@ -83,11 +85,23 @@ impl ToolHandler for GitKbStatusTool {
 pub(super) struct GitKbSyncPushTool {
     gitkb: Arc<GitKbService>,
     kb: Arc<KbService>,
+    tables: Arc<TablesService>,
+    plugins: PluginService,
 }
 
 impl GitKbSyncPushTool {
-    pub(super) const fn new(gitkb: Arc<GitKbService>, kb: Arc<KbService>) -> Self {
-        Self { gitkb, kb }
+    pub(super) const fn new(
+        gitkb: Arc<GitKbService>,
+        kb: Arc<KbService>,
+        tables: Arc<TablesService>,
+        plugins: PluginService,
+    ) -> Self {
+        Self {
+            gitkb,
+            kb,
+            tables,
+            plugins,
+        }
     }
 }
 
@@ -96,7 +110,7 @@ impl ToolHandler for GitKbSyncPushTool {
         ToolDescriptor {
             name: "gitkb_sync_push".to_string(),
             module_id: "gitkb".to_string(),
-            description: "Export Markdown documents from the current space KB and push them to the configured remote Git repository (fast-forward only; requires HITL approval)."
+            description: "Export Markdown KB documents and enabled structured table Obsidian projections from the current space and push them to the configured remote Git repository (fast-forward only; requires HITL approval)."
                 .to_string(),
             risk_level: ToolRiskLevel::WriteRequiresApproval,
             parameters_schema: json!({
@@ -123,6 +137,8 @@ impl ToolHandler for GitKbSyncPushTool {
     ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
         let gitkb = Arc::clone(&self.gitkb);
         let kb = Arc::clone(&self.kb);
+        let tables = Arc::clone(&self.tables);
+        let plugins = self.plugins.clone();
         Box::pin(async move {
             let commit_message = args
                 .get("commit_message")
@@ -135,7 +151,9 @@ impl ToolHandler for GitKbSyncPushTool {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            let snapshots = export_space_kb_snapshots(&kb, principal, space_id).await?;
+            let snapshots =
+                export_space_obsidian_snapshots(&kb, Some(&tables), &plugins, principal, space_id)
+                    .await?;
             let result = gitkb
                 .execute_push(
                     principal,

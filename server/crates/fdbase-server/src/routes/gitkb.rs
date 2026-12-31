@@ -7,8 +7,10 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use chrono::Utc;
+use fdbase_core::plugins::PluginService;
 use fdbase_mod_gitkb::{GitKbAppliedPullChange, GitKbFileMapping, compute_sha256_hex};
 use fdbase_mod_kb::KbService;
+use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::gitkb::{
     GitKbFileSnapshot, GitKbPullRequest, GitKbPushRequest, GitKbRemoteCheckRequest,
@@ -16,7 +18,8 @@ use fdbase_proto::dto::gitkb::{
     UpsertGitKbRepoRequest,
 };
 use fdbase_proto::dto::kb::{CreateDocumentRequest, UpdateDocumentRequest};
-use fdbase_proto::dto::plugins::CORE_PLUGIN_GITKB;
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_GITKB, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::tables::RecordMarkdownProjection;
 use fdbase_proto::{
     AppError, ApprovalRiskLevel, DocumentKind, ErrorBody, GitKbSyncDirection, GitKbSyncRunId,
     GitKbSyncStatus, Principal, SpaceId, SpaceRole,
@@ -45,9 +48,23 @@ pub struct ListGitKbRunsQuery {
     pub limit: Option<usize>,
 }
 
+/// Builds a deterministic [`GitKbFileSnapshot`] for a projected `core.tables` record under
+/// `tables/<table_slug>/<filename>`.
+pub(crate) fn table_record_to_gitkb_snapshot(
+    table_slug: &str,
+    file: RecordMarkdownProjection,
+) -> GitKbFileSnapshot {
+    let content_sha256 = compute_sha256_hex(&file.markdown);
+    GitKbFileSnapshot {
+        rel_path: format!("tables/{table_slug}/{}", file.filename),
+        title: file.filename,
+        content_md: file.markdown,
+        kb_doc_id: None,
+        content_sha256,
+    }
+}
+
 /// Exports all Markdown documents in `space_id` as deterministic [`GitKbFileSnapshot`] entries.
-///
-/// Reused by both `POST /api/v1/gitkb/push` and the `gitkb_sync_push` Agent Tool.
 pub(crate) async fn export_space_kb_snapshots(
     kb: &KbService,
     principal: &Principal,
@@ -69,6 +86,38 @@ pub(crate) async fn export_space_kb_snapshots(
             content_sha256,
         });
     }
+    Ok(snapshots)
+}
+
+/// Exports all Markdown KB documents plus (when `core.tables` is enabled for the space)
+/// Obsidian Markdown + YAML Frontmatter projections for every structured table row in `space_id`.
+///
+/// Reused by both `POST /api/v1/gitkb/push` and the `gitkb_sync_push` Agent Tool.
+pub(crate) async fn export_space_obsidian_snapshots(
+    kb: &KbService,
+    tables: Option<&TablesService>,
+    plugins: &PluginService,
+    principal: &Principal,
+    space_id: SpaceId,
+) -> Result<Vec<GitKbFileSnapshot>, AppError> {
+    let mut snapshots = export_space_kb_snapshots(kb, principal, space_id).await?;
+
+    if let Some(tables_svc) = tables
+        && plugins
+            .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_TABLES)
+            .await?
+    {
+        let space_tables = tables_svc.list_tables(principal, Some(space_id)).await?;
+        for table in space_tables {
+            let export = tables_svc
+                .export_obsidian_markdown(principal, table.id)
+                .await?;
+            for file in export.files {
+                snapshots.push(table_record_to_gitkb_snapshot(&export.table_slug, file));
+            }
+        }
+    }
+
     Ok(snapshots)
 }
 
@@ -507,7 +556,7 @@ pub async fn pull(
     Ok(Json(result))
 }
 
-/// Pushes space Markdown knowledge documents to the configured remote Git repository
+/// Pushes space Markdown knowledge documents and enabled structured table Obsidian Markdown projections to the configured remote Git repository
 /// (fast-forward only, with optional HITL approval gating).
 #[utoipa::path(
     post,
@@ -608,7 +657,14 @@ pub async fn push(
         return Ok(Json(result));
     }
 
-    let snapshots = export_space_kb_snapshots(&services.kb, &principal, space_id).await?;
+    let snapshots = export_space_obsidian_snapshots(
+        &services.kb,
+        Some(&services.tables),
+        &services.core.plugins,
+        &principal,
+        space_id,
+    )
+    .await?;
     let result = services
         .gitkb
         .execute_push(
@@ -648,4 +704,31 @@ pub async fn push(
         .await;
 
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use fdbase_proto::RecordId;
+
+    use super::*;
+
+    #[test]
+    fn table_record_to_gitkb_snapshot_formats_deterministic_path_and_hash() {
+        let markdown = "---\ntitle: Acme Corp\n---\n\nEnterprise account notes.\n".to_string();
+        let expected_sha = compute_sha256_hex(&markdown);
+        let projection = RecordMarkdownProjection {
+            record_id: RecordId::new(),
+            filename: "acme-corp.md".to_string(),
+            source_uri: "fdb://space/tables/record/1".to_string(),
+            markdown: markdown.clone(),
+        };
+
+        let snapshot = table_record_to_gitkb_snapshot("crm_accounts", projection);
+
+        assert_eq!(snapshot.rel_path, "tables/crm_accounts/acme-corp.md");
+        assert_eq!(snapshot.title, "acme-corp.md");
+        assert_eq!(snapshot.content_md, markdown);
+        assert_eq!(snapshot.kb_doc_id, None);
+        assert_eq!(snapshot.content_sha256, expected_sha);
+    }
 }

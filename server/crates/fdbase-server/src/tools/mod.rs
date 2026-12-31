@@ -17,6 +17,7 @@ mod workflows;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use fdbase_core::plugins::PluginService;
 use fdbase_ext::{BoxFuture, FdbUri, MemoryHub, ToolHandler, ToolRegistry};
 use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
@@ -69,6 +70,7 @@ pub fn build_default_tool_registry(
     ontology: Arc<OntologyService>,
     bots: Arc<BotsService>,
     memory: Arc<MemoryHub>,
+    plugins: PluginService,
 ) -> Result<Arc<ToolRegistry>, AppError> {
     let registry = ToolRegistry::new();
     registry.register(Arc::new(KbSearchTool {
@@ -83,7 +85,9 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(TableQueryTool {
         tables: Arc::clone(&tables),
     }))?;
-    registry.register(Arc::new(TableCreateRecordTool { tables }))?;
+    registry.register(Arc::new(TableCreateRecordTool {
+        tables: Arc::clone(&tables),
+    }))?;
     registry.register(Arc::new(CalendarListEventsTool::new(Arc::clone(&calendar))))?;
     registry.register(Arc::new(CalendarCreateEventTool::new(calendar)))?;
     registry.register(Arc::new(MeetingsSearchTool::new(Arc::clone(&meetings))))?;
@@ -94,7 +98,7 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(CollabListThreadsTool::new(collab)))?;
     registry.register(Arc::new(RefinerySearchChunksTool::new(refinery)))?;
     registry.register(Arc::new(GitKbStatusTool::new(Arc::clone(&gitkb))))?;
-    registry.register(Arc::new(GitKbSyncPushTool::new(gitkb, kb)))?;
+    registry.register(Arc::new(GitKbSyncPushTool::new(gitkb, kb, tables, plugins)))?;
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
     registry.register(Arc::new(OntologyQueryTool::new(Arc::clone(&ontology))))?;
     registry.register(Arc::new(OntologyExecuteActionTool::new(ontology)))?;

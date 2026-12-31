@@ -5207,7 +5207,7 @@
         "tags": [
           "GitKB"
         ],
-        "summary": "Pushes space Markdown knowledge documents to the configured remote Git repository\n(fast-forward only, with optional HITL approval gating).",
+        "summary": "Pushes space Markdown knowledge documents and enabled structured table Obsidian Markdown projections to the configured remote Git repository\n(fast-forward only, with optional HITL approval gating).",
         "operationId": "push",
         "requestBody": {
           "content": {
