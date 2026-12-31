@@ -790,3 +790,623 @@ async fn zeroclaw_engine_repairs_xml_tool_calls_and_caches_session_approval() {
     );
     assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "beta\n");
 }
+
+fn mock_memory_entry_json(
+    id: &str,
+    kind: &str,
+    content: &str,
+    updated_at: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "org_id": "00000000-0000-0000-0000-000000000001",
+        "space_id": "00000000-0000-0000-0000-000000000002",
+        "provider_id": "builtin",
+        "strategy_skill_slug": "default",
+        "kind": kind,
+        "content": content,
+        "source_uri": "memory://test",
+        "source_label": "space-hub",
+        "tags": ["coding"],
+        "created_by": "00000000-0000-0000-0000-000000000003",
+        "created_at": updated_at,
+        "updated_at": updated_at,
+    })
+}
+
+#[tokio::test]
+async fn space_memory_hub_injects_frozen_opening_memory_on_first_turn() {
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use tokio::sync::Mutex;
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("mem-open-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let captured_auth = Arc::new(Mutex::new(None::<String>));
+    let captured_llm_bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let auth_clone = captured_auth.clone();
+    let bodies_clone = captured_llm_bodies.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/v1/spaces/{space_id}/memory",
+            get(move |headers: HeaderMap| {
+                let auth_slot = auth_clone.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    *auth_slot.lock().await = auth;
+                    axum::Json(vec![mock_memory_entry_json(
+                        "11111111-1111-1111-1111-111111111111",
+                        "decision",
+                        "Always keep edge-core pure-Rust ring TLS.",
+                        "2026-06-01T10:00:00Z",
+                    )])
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let bodies = bodies_clone.clone();
+                async move {
+                    bodies.lock().await.push(body);
+                    axum::Json(serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "Acknowledged memory." },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 18, "completion_tokens": 4 }
+                    }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut env = HashMap::new();
+    env.insert("FDBASE_SERVER_URL".to_string(), format!("http://{addr}"));
+    env.insert("FDBASE_TOKEN".to_string(), "space-bearer-token".to_string());
+    env.insert(
+        "FDBASE_SPACE_ID".to_string(),
+        "00000000-0000-0000-0000-000000000002".to_string(),
+    );
+    env.insert(
+        "FDBASE_LLM_BASE_URL".to_string(),
+        format!("http://{addr}/v1"),
+    );
+    env.insert("FDBASE_LLM_API_KEY".to_string(), "mock-key".to_string());
+
+    let req = LocalHarnessRunRequest {
+        run_id: "run-zc-mem-open".to_string(),
+        server_id: Some("srv-1".to_string()),
+        conversation_id: Some("conv-mem-1".to_string()),
+        lease_epoch: None,
+        external_message_id: None,
+        engine: "zeroclaw".to_string(),
+        prompt: "What is our TLS rule?".to_string(),
+        cwd: ws.to_string_lossy().to_string(),
+        model: Some("mock-mem".to_string()),
+        external_session_id: Some("sess-mem-open".to_string()),
+        args: vec![],
+        env,
+        mcp_servers: vec![],
+        billing_mode: None,
+        allow_personal_cli_opt_in: false,
+        timeout_ms: Some(15_000),
+    };
+
+    let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(64);
+    let session = start_harness_session(req, &[PathBuf::from(&ws)], ev_tx)
+        .await
+        .unwrap();
+
+    let mut saw_done = false;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), ev_rx.recv())
+        .await
+        .expect("event stream must not hang")
+    {
+        match ev.payload {
+            LocalHarnessEventPayload::Done { .. } => {
+                saw_done = true;
+                break;
+            }
+            LocalHarnessEventPayload::Error { code, message, .. } => {
+                panic!("unexpected error {code}: {message}");
+            }
+            _ => {}
+        }
+    }
+    session.wait_for_exit().await;
+    server_handle.abort();
+
+    assert!(saw_done);
+    assert_eq!(
+        captured_auth.lock().await.as_deref(),
+        Some("Bearer space-bearer-token")
+    );
+    let bodies = captured_llm_bodies.lock().await;
+    assert_eq!(bodies.len(), 1);
+    let msgs = bodies[0]["messages"].as_array().expect("messages array");
+    assert_eq!(msgs[0]["role"], "system");
+    let sys_content = msgs[0]["content"].as_str().expect("system content");
+    assert!(
+        sys_content.contains("<memory rev="),
+        "opening memory must be injected into leading system block: {sys_content}"
+    );
+    assert!(
+        sys_content.contains("Always keep edge-core pure-Rust ring TLS."),
+        "opening memory content must appear in system prompt: {sys_content}"
+    );
+}
+
+#[tokio::test]
+async fn space_memory_hub_emits_incremental_warm_patch_without_mutating_frozen_system_prefix() {
+    use axum::routing::get;
+    use edge_core::harness::zeroclaw_local::{
+        EdgeHttpModelProvider, EdgeLlmBackend, LocalWorkspaceToolRegistry, SpaceMemoryConfig,
+        SpaceMemoryHubProvider,
+    };
+    use fdbase_agent_zeroclaw::{
+        AgentEventSink, AgentMemoryProvider, AgentModelProvider, AgentRunConfig, AgentToolRegistry,
+        FdbZeroClawEngine, NoopEventSink,
+    };
+    use tokio::sync::Mutex;
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("mem-warm-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let remote_entries = Arc::new(Mutex::new(vec![mock_memory_entry_json(
+        "11111111-1111-1111-1111-111111111111",
+        "fact",
+        "Baseline rule: use cap-std for workspace access.",
+        "2026-06-01T10:00:00Z",
+    )]));
+    let captured_llm_bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let entries_clone = remote_entries.clone();
+    let bodies_clone = captured_llm_bodies.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/v1/spaces/{space_id}/memory",
+            get(move || {
+                let entries = entries_clone.clone();
+                async move { axum::Json(entries.lock().await.clone()) }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let bodies = bodies_clone.clone();
+                async move {
+                    bodies.lock().await.push(body);
+                    axum::Json(serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "OK" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 2 }
+                    }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let llm_cfg = EdgeLlmConfig {
+        backend: EdgeLlmBackend::OpenAiCompatible,
+        base_url: format!("http://{addr}/v1"),
+        api_key: Some("mock-key".to_string()),
+        model: "mock-warm".to_string(),
+        summary_model: None,
+        summarize_timeout_ms: None,
+        billing_mode: "server_proxy",
+        pinned_spki_sha256: None,
+    };
+    let provider: Arc<dyn AgentModelProvider> =
+        Arc::new(EdgeHttpModelProvider::new(llm_cfg).unwrap());
+    let sandbox = Arc::new(
+        LocalWorkspaceSandbox::open(
+            &ws.to_string_lossy(),
+            std::slice::from_ref(&ws),
+            None,
+            None,
+            &HashMap::new(),
+            Duration::from_millis(100),
+        )
+        .unwrap(),
+    );
+    let tools: Arc<dyn AgentToolRegistry> = Arc::new(LocalWorkspaceToolRegistry::new(sandbox));
+    let memory: Arc<dyn AgentMemoryProvider> = Arc::new(
+        SpaceMemoryHubProvider::new(SpaceMemoryConfig {
+            server_url: format!("http://{addr}"),
+            auth_token: "tok".to_string(),
+            space_id: "00000000-0000-0000-0000-000000000002".to_string(),
+            limit: 50,
+            timeout_ms: 5_000,
+            pinned_spki_sha256: None,
+        })
+        .unwrap(),
+    );
+
+    let engine = FdbZeroClawEngine::new(provider, tools).with_memory(memory);
+    let sink: Arc<dyn AgentEventSink> = Arc::new(NoopEventSink);
+    let cfg = AgentRunConfig {
+        session_id: Some("sess-warm-1".to_string()),
+        system_prompt: Some("You are ZeroClaw.".to_string()),
+        max_steps: 4,
+        ..Default::default()
+    };
+
+    // Turn 1: freezes opening memory inside leading <system>.
+    engine
+        .run_turn(
+            Some("Turn one".to_string()),
+            cfg.clone(),
+            sink.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    // Remote Space MemoryHub gains a new memory entry after Turn 1.
+    remote_entries.lock().await.push(mock_memory_entry_json(
+        "22222222-2222-2222-2222-222222222222",
+        "preference",
+        "Incremental rule: prefer concise rustdoc comments.",
+        "2026-06-01T10:05:00Z",
+    ));
+
+    // Turn 2 on the same session: MUST NOT mutate leading <system> bytes,
+    // and MUST emit the newly added memory as <warm_patch kind="memory"> outside <system>.
+    engine
+        .run_turn(
+            Some("Turn two".to_string()),
+            cfg,
+            sink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    server_handle.abort();
+
+    let bodies = captured_llm_bodies.lock().await;
+    assert_eq!(bodies.len(), 2);
+
+    let turn1_msgs = bodies[0]["messages"].as_array().unwrap();
+    let turn2_msgs = bodies[1]["messages"].as_array().unwrap();
+
+    let turn1_sys = turn1_msgs[0]["content"].as_str().unwrap();
+    let turn2_sys = turn2_msgs[0]["content"].as_str().unwrap();
+    assert_eq!(
+        turn1_sys, turn2_sys,
+        "ADR-0006 prompt-cache invariant: leading <system> bytes MUST stay 100% frozen"
+    );
+    assert!(turn1_sys.contains("Baseline rule: use cap-std for workspace access."));
+    assert!(
+        !turn2_sys.contains("Incremental rule: prefer concise rustdoc comments."),
+        "new remote memory MUST NOT mutate frozen system prompt"
+    );
+
+    let warm_patch_msg = turn2_msgs
+        .iter()
+        .skip(1)
+        .find(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("<warm_patch kind=\"memory\""))
+        })
+        .expect("turn 2 must include a <warm_patch kind=\"memory\"> user message");
+    let patch_text = warm_patch_msg["content"].as_str().unwrap();
+    assert!(
+        patch_text.contains("Incremental rule: prefer concise rustdoc comments."),
+        "warm_patch must contain newly added remote memory: {patch_text}"
+    );
+    assert!(
+        !patch_text.contains("Baseline rule: use cap-std for workspace access."),
+        "warm_patch must be incremental and omit already-frozen opening memory: {patch_text}"
+    );
+}
+
+#[tokio::test]
+async fn space_memory_hub_degrades_smoothly_on_401_503_and_offline_network() {
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("mem-degrade-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("note.txt"), "degrade-ok\n").unwrap();
+
+    // Reserve an unused loopback port to simulate an offline Space MemoryHub endpoint.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let offline_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    // Mock server with /s401 and /s503 memory routes + OpenAI mock performing 1 file_read tool call.
+    let turn_counter = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/s401/api/v1/spaces/{space_id}/memory",
+            get(|| async { (StatusCode::UNAUTHORIZED, "expired token") }),
+        )
+        .route(
+            "/s503/api/v1/spaces/{space_id}/memory",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "hub unavailable") }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(
+                |State(counter): State<Arc<AtomicUsize>>, _body: String| async move {
+                    let step = counter.fetch_add(1, Ordering::SeqCst) % 2;
+                    let body = if step == 0 {
+                        serde_json::json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": [{
+                                        "id": "call_read_degrade",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "file_read",
+                                            "arguments": "{\"path\":\"note.txt\"}"
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "choices": [{
+                                "message": { "role": "assistant", "content": "Read note.txt despite offline memory." },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 14, "completion_tokens": 6 }
+                        })
+                    };
+                    axum::Json(body)
+                },
+            ),
+        )
+        .with_state(turn_counter);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let scenarios = [
+        ("401", format!("http://{addr}/s401")),
+        ("503", format!("http://{addr}/s503")),
+        ("offline", format!("http://{offline_addr}")),
+    ];
+
+    for (label, server_url) in scenarios {
+        let mut env = HashMap::new();
+        env.insert("FDBASE_SERVER_URL".to_string(), server_url);
+        env.insert("FDBASE_TOKEN".to_string(), "tok".to_string());
+        env.insert(
+            "FDBASE_SPACE_ID".to_string(),
+            "00000000-0000-0000-0000-000000000002".to_string(),
+        );
+        env.insert("FDBASE_MEMORY_TIMEOUT_MS".to_string(), "500".to_string());
+        env.insert(
+            "FDBASE_LLM_BASE_URL".to_string(),
+            format!("http://{addr}/v1"),
+        );
+        env.insert("FDBASE_LLM_API_KEY".to_string(), "mock-key".to_string());
+
+        let req = LocalHarnessRunRequest {
+            run_id: format!("run-degrade-{label}"),
+            server_id: Some("local".to_string()),
+            conversation_id: None,
+            lease_epoch: None,
+            external_message_id: None,
+            engine: "zeroclaw".to_string(),
+            prompt: "Read note.txt".to_string(),
+            cwd: ws.to_string_lossy().to_string(),
+            model: Some("mock-degrade".to_string()),
+            external_session_id: Some(format!("sess-degrade-{label}")),
+            args: vec![],
+            env,
+            mcp_servers: vec![],
+            billing_mode: None,
+            allow_personal_cli_opt_in: false,
+            timeout_ms: Some(15_000),
+        };
+
+        let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(64);
+        let session = start_harness_session(req, &[PathBuf::from(&ws)], ev_tx)
+            .await
+            .unwrap();
+
+        let mut saw_tool_ok = false;
+        let mut saw_done = false;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), ev_rx.recv())
+            .await
+            .expect("degraded session must not hang")
+        {
+            match ev.payload {
+                LocalHarnessEventPayload::ToolResult {
+                    tool_name,
+                    is_error,
+                    ..
+                } => {
+                    if tool_name.as_deref() == Some("file_read") && is_error == Some(false) {
+                        saw_tool_ok = true;
+                    }
+                }
+                LocalHarnessEventPayload::Done { stop_reason, .. } => {
+                    assert_eq!(stop_reason.as_deref(), Some("end_turn"));
+                    saw_done = true;
+                    break;
+                }
+                LocalHarnessEventPayload::Error { code, message, .. } => {
+                    panic!("scenario '{label}' must degrade smoothly, got error {code}: {message}");
+                }
+                _ => {}
+            }
+        }
+        session.wait_for_exit().await;
+        assert!(saw_tool_ok, "scenario '{label}' must complete file_read");
+        assert!(saw_done, "scenario '{label}' must emit Done");
+    }
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_on_error_and_timeout()
+ {
+    use axum::http::StatusCode;
+    use edge_core::harness::zeroclaw_local::{EdgeHttpModelProvider, EdgeLlmBackend};
+    use fdbase_agent_zeroclaw::AgentModelProvider;
+    use tokio::sync::Mutex;
+
+    let captured_ok_body = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let ok_slot = captured_ok_body.clone();
+
+    let app = Router::new()
+        .route(
+            "/ok/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let slot = ok_slot.clone();
+                async move {
+                    *slot.lock().await = Some(body);
+                    axum::Json(serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "Key decisions: keep pure-Rust TLS." },
+                            "finish_reason": "stop"
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/err/v1/chat/completions",
+            post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "upstream overloaded") }),
+        )
+        .route(
+            "/slow/v1/chat/completions",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                axum::Json(serde_json::json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": "too late" }
+                    }]
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // 1. Successful tools-free, low-temperature summary with summary_model override.
+    let ok_provider = EdgeHttpModelProvider::new(EdgeLlmConfig {
+        backend: EdgeLlmBackend::OpenAiCompatible,
+        base_url: format!("http://{addr}/ok/v1"),
+        api_key: Some("k".to_string()),
+        model: "primary-model".to_string(),
+        summary_model: Some("mini-summarizer".to_string()),
+        summarize_timeout_ms: Some(5_000),
+        billing_mode: "server_proxy",
+        pinned_spki_sha256: None,
+    })
+    .unwrap();
+    let summary = ok_provider
+        .summarize(
+            "Summarize concisely.".to_string(),
+            "User: hi\nAssistant: hello".to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("summarize must succeed");
+    assert_eq!(summary, "Key decisions: keep pure-Rust TLS.");
+
+    let sent = captured_ok_body
+        .lock()
+        .await
+        .clone()
+        .expect("summary request body captured");
+    assert_eq!(sent["model"], "mini-summarizer");
+    assert!(sent.get("tools").is_none(), "summarize must be tools-free");
+    assert_eq!(sent["stream"], false);
+    let temp = sent["temperature"].as_f64().unwrap_or(1.0);
+    assert!(
+        temp <= 0.15,
+        "summarize must use low temperature, got {temp}"
+    );
+
+    // 2. HTTP 503 error falls back smoothly to Ok("") so engine uses deterministic trimming.
+    let err_provider = EdgeHttpModelProvider::new(EdgeLlmConfig {
+        backend: EdgeLlmBackend::OpenAiCompatible,
+        base_url: format!("http://{addr}/err/v1"),
+        api_key: Some("k".to_string()),
+        model: "primary-model".to_string(),
+        summary_model: None,
+        summarize_timeout_ms: Some(2_000),
+        billing_mode: "server_proxy",
+        pinned_spki_sha256: None,
+    })
+    .unwrap();
+    let err_fallback = err_provider
+        .summarize(
+            "Summarize concisely.".to_string(),
+            "transcript".to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("HTTP error must degrade to Ok(\"\")");
+    assert!(err_fallback.is_empty());
+
+    // 3. Timeout falls back smoothly to Ok("") promptly without hanging.
+    let slow_provider = EdgeHttpModelProvider::new(EdgeLlmConfig {
+        backend: EdgeLlmBackend::OpenAiCompatible,
+        base_url: format!("http://{addr}/slow/v1"),
+        api_key: Some("k".to_string()),
+        model: "primary-model".to_string(),
+        summary_model: None,
+        summarize_timeout_ms: Some(120),
+        billing_mode: "server_proxy",
+        pinned_spki_sha256: None,
+    })
+    .unwrap();
+    let started = std::time::Instant::now();
+    let timeout_fallback = slow_provider
+        .summarize(
+            "Summarize concisely.".to_string(),
+            "transcript".to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("timeout must degrade to Ok(\"\")");
+    assert!(timeout_fallback.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "summarize timeout must trigger promptly"
+    );
+
+    server_handle.abort();
+}
