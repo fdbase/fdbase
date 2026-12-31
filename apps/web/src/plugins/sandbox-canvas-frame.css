@@ -1,0 +1,169 @@
+/* ==========================================================================
+   G2 SandboxCanvasFrame — Isolated iframe + @fdbase/ui-bridge Host Chrome
+   Zero raw hex/rgb/hsl colors; explicit transitions only.
+   ========================================================================== */
+
+.sbox-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.sbox-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+}
+
+.sbox-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.sbox-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.sbox-frame-wrap {
+  border-radius: var(--radius-m);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background-color: var(--background);
+}
+
+.sbox-iframe {
+  display: block;
+  width: 100%;
+  height: 292px;
+  border: none;
+  background-color: transparent;
+}
+
+.sbox-hitl-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--background);
+  border: 1px solid var(--outline);
+}
+
+.sbox-hitl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.sbox-hitl-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--attention);
+}
+
+.sbox-hitl-summary {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--text);
+}
+
+.sbox-hitl-payload {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sbox-hitl-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.sbox-hitl-status {
+  font-size: var(--text-caption);
+  color: var(--added);
+}
+
+.sbox-hitl-status.is-rejected {
+  color: var(--secondary);
+}
+
+.sbox-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.sbox-audit-title {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.sbox-audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  flex-wrap: wrap;
+}
+
+.sbox-audit-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.sbox-audit-method {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.sbox-audit-detail {
+  color: var(--secondary);
+}
+
+.sbox-audit-detail.is-forbidden {
+  color: var(--danger);
+}
+
+.sbox-audit-detail.is-pending {
+  color: var(--attention);
+}
+
+.sbox-audit-time {
+  font-family: var(--mono);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+}

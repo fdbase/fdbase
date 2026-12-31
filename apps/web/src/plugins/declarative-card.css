@@ -1,0 +1,207 @@
+/* ==========================================================================
+   G1 DeclarativeCardRenderer — Pure Native Tone UI Card Surface
+   Zero raw hex/rgb/hsl colors; fill OR border, never both.
+   ========================================================================== */
+
+.dcard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  border-radius: var(--radius-l);
+  background-color: var(--background);
+}
+
+.dcard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+
+.dcard-titles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  flex: 1;
+}
+
+.dcard-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dcard-subtitle {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--secondary);
+}
+
+.dcard-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.dcard-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.dcard-badge.is-mono {
+  font-family: var(--mono);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  color: var(--text);
+}
+
+.dcard-badge.is-ok {
+  color: var(--added);
+}
+
+.dcard-badge.is-attention {
+  color: var(--attention);
+  background-color: var(--attention-tint);
+}
+
+.dcard-badge.is-danger {
+  color: var(--danger);
+  background-color: var(--danger-tint);
+}
+
+.dcard-uri {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  align-self: flex-start;
+  word-break: break-all;
+}
+
+.dcard-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-8);
+}
+
+.dcard-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.dcard-metric-label {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.dcard-metric-value {
+  font-size: var(--text-title2);
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcard-metric-hint {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.dcard-rows {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.dcard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: 36px;
+  padding: var(--space-8) var(--space-12);
+  border-bottom: 1px solid var(--border);
+}
+
+.dcard-row:last-child {
+  border-bottom: none;
+}
+
+.dcard-row-label {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.dcard-row-value {
+  font-size: var(--text-callout);
+  color: var(--text);
+  text-align: right;
+  word-break: break-word;
+}
+
+.dcard-row-value.is-mono {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+}
+
+.dcard-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.dcard-btn {
+  min-height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.dcard-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.dcard-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.dcard-btn.is-primary {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.dcard-btn.is-hitl {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}

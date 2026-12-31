@@ -44,6 +44,7 @@ import type {
   TableObsidianExportResponse,
   UpdateMcpServerRequest,
   UpdateMemoryProviderConfigRequest,
+  UnifiedExtensionCatalogResponse,
   UpdatePluginStateRequest,
   UpdateSkillRequest,
   WirePluginInfo,
@@ -1062,6 +1063,23 @@ export function listWirePlugins(
   });
 }
 
+export function getUnifiedExtensionCatalog(
+  spaceId?: SpaceId,
+  signal?: AbortSignal,
+): Promise<UnifiedExtensionCatalogResponse> {
+  const qs =
+    spaceId && spaceId.trim().length > 0
+      ? `?space_id=${encodeURIComponent(spaceId)}`
+      : '';
+  return apiFetch<UnifiedExtensionCatalogResponse>(
+    `/api/v1/extensions/catalog${qs}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
 export function listSkills(
   spaceId?: SpaceId,
   signal?: AbortSignal,
@@ -1283,6 +1301,7 @@ export const apiClient = {
   deleteMcpServer,
   syncMcpServer,
   listWirePlugins,
+  getUnifiedExtensionCatalog,
   listSkills,
   createSkill,
   updateSkill,

@@ -1,0 +1,209 @@
+/* ==========================================================================
+   UnifiedCatalogTab — Unified Extension Catalog & UI Slots Verification Bench
+   Zero raw hex/rgb/hsl colors; fill OR border, never both.
+   ========================================================================== */
+
+.ucat-filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.ucat-filter-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.ucat-filter-label {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--tertiary);
+  min-width: 56px;
+}
+
+.ucat-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.ucat-chip {
+  min-height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.ucat-chip:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.ucat-chip.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.ucat-chip-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.ucat-slot-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-8);
+}
+
+.ucat-slot-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+}
+
+.ucat-slot-name {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.ucat-slot-count {
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ucat-meta-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.ucat-meta-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.ucat-meta-key {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  min-width: 60px;
+}
+
+.ucat-grade-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field-strong);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.ucat-grade-pill.is-admin {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.ucat-slot-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+/* Collapsible UI Slots Sandbox Verification Bench */
+.ucat-bench {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.ucat-bench-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  width: 100%;
+  padding: var(--space-14) var(--space-16);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.ucat-bench-toggle:hover {
+  background-color: var(--field);
+}
+
+.ucat-bench-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ucat-bench-sub {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.ucat-bench-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  padding: 0 var(--space-16) var(--space-16);
+}
+
+.ucat-bench-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.ucat-bench-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.ucat-bench-label {
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ucat-bench-feedback {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--background);
+  font-size: var(--text-caption);
+  color: var(--attention);
+}

@@ -1738,3 +1738,11 @@ export * from './gitkb';
 export * from './workflows';
 export * from './ontology';
 export * from './devstudio';
+export type {
+  PluginCapabilitySlot,
+  PluginDriver,
+  PluginGrade,
+  UiSlot,
+  UnifiedExtensionCatalogResponse,
+  UnifiedExtensionEntry,
+} from '../plugins/types';

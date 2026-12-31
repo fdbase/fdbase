@@ -9,6 +9,7 @@ import {
 import {
   Check,
   Copy,
+  Layers,
   Pencil,
   Plug,
   Plus,
@@ -44,6 +45,7 @@ import type {
   SpaceId,
   WirePluginInfo,
 } from '../api/types';
+import { UnifiedCatalogTab } from '../components/extensions/UnifiedCatalogTab';
 import { BaseSwitch } from '../primitives/BasePrimitives';
 import { useAppState } from '../state/app-store';
 import './extensions-view.css';
@@ -52,7 +54,7 @@ import './extensions-view.css';
    Shared Types & Helpers
    ========================================================================== */
 
-type ExtensionsTab = 'mcp' | 'skills' | 'wire';
+type ExtensionsTab = 'catalog' | 'mcp' | 'skills' | 'wire';
 
 type AsyncStatus =
   | { kind: 'idle' }
@@ -1399,13 +1401,14 @@ const EXT_NAV_ITEMS: Array<{
   label: string;
   icon: typeof Plug;
 }> = [
+  { id: 'catalog', label: '统一插件目录', icon: Layers },
   { id: 'mcp', label: 'MCP 连接器', icon: Plug },
   { id: 'skills', label: '空间技能', icon: Sparkles },
   { id: 'wire', label: 'Wire 插件与反向 MCP', icon: Radio },
 ];
 
 export function ExtensionsView() {
-  const [activeTab, setActiveTab] = useState<ExtensionsTab>('mcp');
+  const [activeTab, setActiveTab] = useState<ExtensionsTab>('catalog');
 
   return (
     <div className="ext-shell">
@@ -1431,6 +1434,7 @@ export function ExtensionsView() {
 
       <div className="ext-content">
         <div className="ext-inner">
+          {activeTab === 'catalog' ? <UnifiedCatalogTab /> : null}
           {activeTab === 'mcp' ? <McpConnectorsTab /> : null}
           {activeTab === 'skills' ? <SpaceSkillsTab /> : null}
           {activeTab === 'wire' ? <WirePluginsTab /> : null}
