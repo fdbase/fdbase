@@ -594,6 +594,7 @@ mod tests {
             description: "ADR-0002 tasks".to_string(),
             icon: "table".to_string(),
             views: Vec::new(),
+            views_json: json!([]),
             record_count: 1,
             field_count: 8,
             created_by: None,

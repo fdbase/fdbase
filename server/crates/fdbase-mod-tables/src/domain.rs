@@ -140,6 +140,21 @@ pub(crate) fn validate_views(
     Ok(normalized)
 }
 
+/// Validates raw JSON saved view configurations persisted to `data_tables.views_json`.
+///
+/// Must be a JSON array with at most [`MAX_VIEWS_PER_TABLE`] entries.
+pub(crate) fn validate_views_json(views: Value) -> Result<Value, AppError> {
+    let Some(arr) = views.as_array() else {
+        return Err(AppError::BadRequest("views must be a JSON array".into()));
+    };
+    if arr.len() > MAX_VIEWS_PER_TABLE {
+        return Err(AppError::BadRequest(format!(
+            "table cannot define more than {MAX_VIEWS_PER_TABLE} views"
+        )));
+    }
+    Ok(views)
+}
+
 fn clean_opt_str(raw: Option<String>) -> Option<String> {
     raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -832,6 +847,34 @@ mod tests {
                     ..Default::default()
                 },
             ),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn validate_views_json_enforces_array_and_max_limit() {
+        assert!(validate_views_json(json!([])).is_ok());
+        assert!(
+            validate_views_json(json!([
+                { "id": "v1", "name": "All", "kind": "grid", "filters": [] }
+            ]))
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_views_json(json!({ "not": "an array" })),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_views_json(json!("string")),
+            Err(AppError::BadRequest(_))
+        ));
+
+        let fifty: Vec<Value> = (0..50).map(|i| json!({ "id": format!("v{i}") })).collect();
+        assert!(validate_views_json(Value::Array(fifty)).is_ok());
+
+        let fifty_one: Vec<Value> = (0..51).map(|i| json!({ "id": format!("v{i}") })).collect();
+        assert!(matches!(
+            validate_views_json(Value::Array(fifty_one)),
             Err(AppError::BadRequest(_))
         ));
     }

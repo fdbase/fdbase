@@ -4,9 +4,11 @@
 //! and lightweight sidebar display caches (`title_cache`, `icon`, `is_pinned`) in `workspace_nodes`
 //! without any cross-module SQL foreign keys.
 
+#[path = "workspace_validation.rs"]
+mod validation;
+
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
@@ -14,7 +16,7 @@ use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
     UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse,
 };
-use fdbase_proto::{AppError, OrgId, Principal, SpaceId, SpaceRole, UserId, WorkspaceNodeId};
+use fdbase_proto::{AppError, OrgId, Principal, SpaceId, SpaceRole, WorkspaceNodeId};
 use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
@@ -23,13 +25,16 @@ use crate::audit::AuditService;
 use crate::events::EventBus;
 use crate::plugins::PluginService;
 use crate::spaces::SpaceService;
+use validation::{
+    DEFAULT_COVER_POSITION, DEFAULT_POSITION_STEP, MAX_NODE_KIND_LEN, MAX_PROVIDER_PLUGIN_LEN,
+    MAX_TARGET_URI_LEN, ensure_acyclic, is_unique_violation, map_col_err, row_to_workspace_node,
+    validate_cover_position, validate_non_empty_field, validate_optional_cover_url,
+    validate_optional_icon, validate_position, validate_title_cache,
+};
 
-const DEFAULT_POSITION_STEP: f64 = 1000.0;
-const MAX_PROVIDER_PLUGIN_LEN: usize = 128;
-const MAX_NODE_KIND_LEN: usize = 64;
-const MAX_TARGET_URI_LEN: usize = 512;
-const MAX_TITLE_CACHE_LEN: usize = 512;
-const MAX_ICON_LEN: usize = 128;
+const NODE_COLS: &str = "id, org_id, space_id, parent_id, position, provider_plugin, node_kind, \
+    target_uri, title_cache, icon, cover_url, cover_position, is_pinned, archived_at, \
+    created_by, created_at, updated_at";
 
 /// Service managing `workspace_nodes` CRUD, soft-archival, atomic reordering, RBAC, and SSE sync.
 #[derive(Debug, Clone)]
@@ -76,6 +81,38 @@ impl WorkspaceService {
         Ok(WorkspaceNodeListResponse { nodes })
     }
 
+    /// Fetches an active workspace node and verifies `core.workspace` enablement and Editor+ RBAC.
+    pub async fn get_node_for_write(
+        &self,
+        principal: &Principal,
+        node_id: WorkspaceNodeId,
+    ) -> Result<WorkspaceNode, AppError> {
+        self.plugins
+            .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
+            .await?;
+
+        let sql = format!(
+            "SELECT {NODE_COLS} FROM workspace_nodes \
+             WHERE id = $1 AND org_id = $2 AND archived_at IS NULL"
+        );
+        let row = sqlx::query(&sql)
+            .bind(node_id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed loading workspace node: {err}")))?
+            .ok_or_else(|| AppError::NotFound(format!("workspace node '{node_id}' not found")))?;
+
+        let node = row_to_workspace_node(row)?;
+        self.plugins
+            .require_plugin_enabled(principal.org_id, Some(node.space_id), CORE_PLUGIN_WORKSPACE)
+            .await?;
+        self.spaces
+            .require_space_access(principal, node.space_id, SpaceRole::Editor)
+            .await?;
+        Ok(node)
+    }
+
     /// Creates a new active workspace node in `space_id` and emits a `WorkspaceTreeUpdated` SSE event.
     pub async fn create_node(
         &self,
@@ -100,6 +137,11 @@ impl WorkspaceService {
             validate_non_empty_field("target_uri", &req.target_uri, MAX_TARGET_URI_LEN)?;
         let title_cache = validate_title_cache(req.title_cache.as_deref().unwrap_or(""))?;
         let icon = validate_optional_icon(req.icon.as_deref())?;
+        let cover_url = validate_optional_cover_url(req.cover_url.as_deref())?;
+        let cover_position = match req.cover_position {
+            Some(pos) => validate_cover_position(pos)?,
+            None => DEFAULT_COVER_POSITION,
+        };
 
         if let Some(pos) = req.position {
             validate_position(pos)?;
@@ -159,39 +201,37 @@ impl WorkspaceService {
             }
         };
 
-        let row = sqlx::query(
-            r#"
-            INSERT INTO workspace_nodes (
-                org_id, space_id, parent_id, position, provider_plugin,
-                node_kind, target_uri, title_cache, icon, created_by
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            RETURNING id, org_id, space_id, parent_id, position, provider_plugin, node_kind,
-                      target_uri, title_cache, icon, is_pinned, archived_at,
-                      created_by, created_at, updated_at
-            "#,
-        )
-        .bind(principal.org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .bind(req.parent_id.map(|id| id.as_uuid()))
-        .bind(position)
-        .bind(&provider_plugin)
-        .bind(&node_kind)
-        .bind(&target_uri)
-        .bind(&title_cache)
-        .bind(icon.as_deref())
-        .bind(principal.user_id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| {
-            if is_unique_violation(&err) {
-                AppError::Conflict(format!(
-                    "workspace node for target_uri '{target_uri}' already exists in space '{space_id}'"
-                ))
-            } else {
-                AppError::Internal(format!("failed creating workspace node: {err}"))
-            }
-        })?;
+        let insert_sql = format!(
+            "INSERT INTO workspace_nodes ( \
+                 org_id, space_id, parent_id, position, provider_plugin, \
+                 node_kind, target_uri, title_cache, icon, cover_url, cover_position, created_by \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             RETURNING {NODE_COLS}"
+        );
+        let row = sqlx::query(&insert_sql)
+            .bind(principal.org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .bind(req.parent_id.map(|id| id.as_uuid()))
+            .bind(position)
+            .bind(&provider_plugin)
+            .bind(&node_kind)
+            .bind(&target_uri)
+            .bind(&title_cache)
+            .bind(icon.as_deref())
+            .bind(cover_url.as_deref())
+            .bind(cover_position)
+            .bind(principal.user_id.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|err| {
+                if is_unique_violation(&err) {
+                    AppError::Conflict(format!(
+                        "workspace node for target_uri '{target_uri}' already exists in space '{space_id}'"
+                    ))
+                } else {
+                    AppError::Internal(format!("failed creating workspace node: {err}"))
+                }
+            })?;
 
         let node = row_to_workspace_node(row)?;
 
@@ -251,27 +291,31 @@ impl WorkspaceService {
             Some(None) => Some(None),
             None => None,
         };
+        let validated_cover_url = match req.cover_url {
+            Some(Some(ref raw)) => Some(validate_optional_cover_url(Some(raw.as_str()))?),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let validated_cover_position = match req.cover_position {
+            Some(pos) => Some(validate_cover_position(pos)?),
+            None => None,
+        };
 
         let mut tx = self.db.pool().begin().await.map_err(|err| {
             AppError::Internal(format!("failed starting update workspace node tx: {err}"))
         })?;
 
-        let existing_row = sqlx::query(
-            r#"
-            SELECT id, org_id, space_id, parent_id, position, provider_plugin, node_kind,
-                   target_uri, title_cache, icon, is_pinned, archived_at,
-                   created_by, created_at, updated_at
-            FROM workspace_nodes
-            WHERE id = $1 AND org_id = $2 AND archived_at IS NULL
-            FOR UPDATE
-            "#,
-        )
-        .bind(node_id.as_uuid())
-        .bind(principal.org_id.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|err| AppError::Internal(format!("failed loading workspace node: {err}")))?
-        .ok_or_else(|| AppError::NotFound(format!("workspace node '{node_id}' not found")))?;
+        let select_sql = format!(
+            "SELECT {NODE_COLS} FROM workspace_nodes \
+             WHERE id = $1 AND org_id = $2 AND archived_at IS NULL FOR UPDATE"
+        );
+        let existing_row = sqlx::query(&select_sql)
+            .bind(node_id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|err| AppError::Internal(format!("failed loading workspace node: {err}")))?
+            .ok_or_else(|| AppError::NotFound(format!("workspace node '{node_id}' not found")))?;
 
         let existing = row_to_workspace_node(existing_row)?;
 
@@ -314,33 +358,30 @@ impl WorkspaceService {
         let new_position = req.position.unwrap_or(existing.position);
         let new_title_cache = validated_title.unwrap_or_else(|| existing.title_cache.clone());
         let new_icon = validated_icon.unwrap_or_else(|| existing.icon.clone());
+        let new_cover_url = validated_cover_url.unwrap_or_else(|| existing.cover_url.clone());
+        let new_cover_position = validated_cover_position.unwrap_or(existing.cover_position);
         let new_is_pinned = req.is_pinned.unwrap_or(existing.is_pinned);
 
-        let updated_row = sqlx::query(
-            r#"
-            UPDATE workspace_nodes
-            SET parent_id = $1,
-                position = $2,
-                title_cache = $3,
-                icon = $4,
-                is_pinned = $5,
-                updated_at = now()
-            WHERE id = $6 AND org_id = $7 AND archived_at IS NULL
-            RETURNING id, org_id, space_id, parent_id, position, provider_plugin, node_kind,
-                      target_uri, title_cache, icon, is_pinned, archived_at,
-                      created_by, created_at, updated_at
-            "#,
-        )
-        .bind(new_parent_id.map(|id| id.as_uuid()))
-        .bind(new_position)
-        .bind(&new_title_cache)
-        .bind(new_icon.as_deref())
-        .bind(new_is_pinned)
-        .bind(existing.id.as_uuid())
-        .bind(principal.org_id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| AppError::Internal(format!("failed updating workspace node: {err}")))?;
+        let update_sql = format!(
+            "UPDATE workspace_nodes \
+             SET parent_id = $1, position = $2, title_cache = $3, icon = $4, \
+                 cover_url = $5, cover_position = $6, is_pinned = $7, updated_at = now() \
+             WHERE id = $8 AND org_id = $9 AND archived_at IS NULL \
+             RETURNING {NODE_COLS}"
+        );
+        let updated_row = sqlx::query(&update_sql)
+            .bind(new_parent_id.map(|id| id.as_uuid()))
+            .bind(new_position)
+            .bind(&new_title_cache)
+            .bind(new_icon.as_deref())
+            .bind(new_cover_url.as_deref())
+            .bind(new_cover_position)
+            .bind(new_is_pinned)
+            .bind(existing.id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|err| AppError::Internal(format!("failed updating workspace node: {err}")))?;
 
         let updated = row_to_workspace_node(updated_row)?;
 
@@ -565,23 +606,19 @@ impl WorkspaceService {
             })?;
         }
 
-        let rows = sqlx::query(
-            r#"
-            SELECT id, org_id, space_id, parent_id, position, provider_plugin, node_kind,
-                   target_uri, title_cache, icon, is_pinned, archived_at,
-                   created_by, created_at, updated_at
-            FROM workspace_nodes
-            WHERE org_id = $1 AND space_id = $2 AND archived_at IS NULL
-            ORDER BY position ASC, created_at ASC, id ASC
-            "#,
-        )
-        .bind(principal.org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|err| {
-            AppError::Internal(format!("failed fetching reordered workspace nodes: {err}"))
-        })?;
+        let list_sql = format!(
+            "SELECT {NODE_COLS} FROM workspace_nodes \
+             WHERE org_id = $1 AND space_id = $2 AND archived_at IS NULL \
+             ORDER BY position ASC, created_at ASC, id ASC"
+        );
+        let rows = sqlx::query(&list_sql)
+            .bind(principal.org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|err| {
+                AppError::Internal(format!("failed fetching reordered workspace nodes: {err}"))
+            })?;
 
         let nodes = rows
             .into_iter()
@@ -621,21 +658,17 @@ impl WorkspaceService {
         org_id: OrgId,
         space_id: SpaceId,
     ) -> Result<Vec<WorkspaceNode>, AppError> {
-        let rows = sqlx::query(
-            r#"
-            SELECT id, org_id, space_id, parent_id, position, provider_plugin, node_kind,
-                   target_uri, title_cache, icon, is_pinned, archived_at,
-                   created_by, created_at, updated_at
-            FROM workspace_nodes
-            WHERE org_id = $1 AND space_id = $2 AND archived_at IS NULL
-            ORDER BY position ASC, created_at ASC, id ASC
-            "#,
-        )
-        .bind(org_id.as_uuid())
-        .bind(space_id.as_uuid())
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed listing workspace nodes: {err}")))?;
+        let sql = format!(
+            "SELECT {NODE_COLS} FROM workspace_nodes \
+             WHERE org_id = $1 AND space_id = $2 AND archived_at IS NULL \
+             ORDER BY position ASC, created_at ASC, id ASC"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed listing workspace nodes: {err}")))?;
 
         rows.into_iter().map(row_to_workspace_node).collect()
     }
@@ -671,187 +704,4 @@ async fn load_space_parent_map(
         map.insert(id, parent_id);
     }
     Ok(map)
-}
-
-/// Validates that no node in `parent_map` participates in a parent-pointer cycle.
-fn ensure_acyclic(
-    parent_map: &HashMap<WorkspaceNodeId, Option<WorkspaceNodeId>>,
-) -> Result<(), AppError> {
-    let mut verified_safe: HashSet<WorkspaceNodeId> = HashSet::with_capacity(parent_map.len());
-    for &start in parent_map.keys() {
-        if verified_safe.contains(&start) {
-            continue;
-        }
-        let mut path: Vec<WorkspaceNodeId> = Vec::new();
-        let mut in_path: HashSet<WorkspaceNodeId> = HashSet::new();
-        let mut cursor = Some(start);
-        while let Some(curr) = cursor {
-            if verified_safe.contains(&curr) {
-                break;
-            }
-            if !in_path.insert(curr) {
-                return Err(AppError::BadRequest(format!(
-                    "workspace node hierarchy cycle detected involving '{curr}'"
-                )));
-            }
-            path.push(curr);
-            cursor = parent_map.get(&curr).copied().flatten();
-        }
-        for node in path {
-            verified_safe.insert(node);
-        }
-    }
-    Ok(())
-}
-
-fn validate_non_empty_field(
-    field: &'static str,
-    raw: &str,
-    max_len: usize,
-) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::BadRequest(format!("{field} must not be empty")));
-    }
-    if trimmed.len() > max_len {
-        return Err(AppError::BadRequest(format!(
-            "{field} must not exceed {max_len} bytes"
-        )));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn validate_title_cache(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.len() > MAX_TITLE_CACHE_LEN {
-        return Err(AppError::BadRequest(format!(
-            "title_cache must not exceed {MAX_TITLE_CACHE_LEN} bytes"
-        )));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn validate_optional_icon(raw: Option<&str>) -> Result<Option<String>, AppError> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(icon) if icon.len() > MAX_ICON_LEN => Err(AppError::BadRequest(format!(
-            "icon must not exceed {MAX_ICON_LEN} bytes"
-        ))),
-        Some(icon) => Ok(Some(icon.to_string())),
-        None => Ok(None),
-    }
-}
-
-fn validate_position(pos: f64) -> Result<(), AppError> {
-    if !pos.is_finite() {
-        return Err(AppError::BadRequest(
-            "position must be a finite floating-point number".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn row_to_workspace_node(row: sqlx::postgres::PgRow) -> Result<WorkspaceNode, AppError> {
-    let id = WorkspaceNodeId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_col_err("id"))?);
-    let org_id = OrgId::from_uuid(
-        row.try_get::<Uuid, _>("org_id")
-            .map_err(map_col_err("org_id"))?,
-    );
-    let space_id = SpaceId::from_uuid(
-        row.try_get::<Uuid, _>("space_id")
-            .map_err(map_col_err("space_id"))?,
-    );
-    let parent_id = row
-        .try_get::<Option<Uuid>, _>("parent_id")
-        .map_err(map_col_err("parent_id"))?
-        .map(WorkspaceNodeId::from_uuid);
-    let position: f64 = row.try_get("position").map_err(map_col_err("position"))?;
-    let provider_plugin: String = row
-        .try_get("provider_plugin")
-        .map_err(map_col_err("provider_plugin"))?;
-    let node_kind: String = row.try_get("node_kind").map_err(map_col_err("node_kind"))?;
-    let target_uri: String = row
-        .try_get("target_uri")
-        .map_err(map_col_err("target_uri"))?;
-    let title_cache: String = row
-        .try_get("title_cache")
-        .map_err(map_col_err("title_cache"))?;
-    let icon: Option<String> = row.try_get("icon").map_err(map_col_err("icon"))?;
-    let is_pinned: bool = row.try_get("is_pinned").map_err(map_col_err("is_pinned"))?;
-    let archived_at: Option<DateTime<Utc>> = row
-        .try_get("archived_at")
-        .map_err(map_col_err("archived_at"))?;
-    let created_by = row
-        .try_get::<Option<Uuid>, _>("created_by")
-        .map_err(map_col_err("created_by"))?
-        .map(UserId::from_uuid);
-    let created_at: DateTime<Utc> = row
-        .try_get("created_at")
-        .map_err(map_col_err("created_at"))?;
-    let updated_at: DateTime<Utc> = row
-        .try_get("updated_at")
-        .map_err(map_col_err("updated_at"))?;
-
-    Ok(WorkspaceNode {
-        id,
-        org_id,
-        space_id,
-        parent_id,
-        position,
-        provider_plugin,
-        node_kind,
-        target_uri,
-        title_cache,
-        icon,
-        is_pinned,
-        archived_at,
-        created_by,
-        created_at,
-        updated_at,
-    })
-}
-
-fn is_unique_violation(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .and_then(|db_err| db_err.code())
-        .is_some_and(|code| code == "23505")
-}
-
-fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
-    move |err| AppError::Internal(format!("failed reading workspace_nodes.{col}: {err}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ensure_acyclic_accepts_tree_and_rejects_cycles() {
-        let a = WorkspaceNodeId::new();
-        let b = WorkspaceNodeId::new();
-        let c = WorkspaceNodeId::new();
-
-        let valid = HashMap::from([(a, None), (b, Some(a)), (c, Some(b))]);
-        assert!(ensure_acyclic(&valid).is_ok());
-
-        let self_loop = HashMap::from([(a, Some(a))]);
-        assert!(matches!(
-            ensure_acyclic(&self_loop),
-            Err(AppError::BadRequest(_))
-        ));
-
-        let cycle = HashMap::from([(a, Some(c)), (b, Some(a)), (c, Some(b))]);
-        assert!(matches!(
-            ensure_acyclic(&cycle),
-            Err(AppError::BadRequest(_))
-        ));
-    }
-
-    #[test]
-    fn validate_position_rejects_non_finite_values() {
-        assert!(validate_position(0.0).is_ok());
-        assert!(validate_position(123.5).is_ok());
-        assert!(validate_position(f64::NAN).is_err());
-        assert!(validate_position(f64::INFINITY).is_err());
-        assert!(validate_position(f64::NEG_INFINITY).is_err());
-    }
 }

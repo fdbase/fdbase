@@ -16,6 +16,10 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
+const fn default_cover_position() -> f64 {
+    0.5
+}
+
 /// Thin tree skeleton node in `workspace_nodes` referencing a plugin-owned resource via `target_uri`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceNode {
@@ -29,6 +33,10 @@ pub struct WorkspaceNode {
     pub target_uri: String,
     pub title_cache: String,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default = "default_cover_position")]
+    pub cover_position: f64,
     pub is_pinned: bool,
     pub archived_at: Option<DateTime<Utc>>,
     pub created_by: Option<UserId>,
@@ -56,9 +64,13 @@ pub struct CreateWorkspaceNodeRequest {
     pub title_cache: Option<String>,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub cover_position: Option<f64>,
 }
 
-/// Request payload to update a workspace node's placement, cached title/icon, or pin state.
+/// Request payload to update a workspace node's placement, cached title/icon/cover, or pin state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateWorkspaceNodeRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -71,6 +83,11 @@ pub struct UpdateWorkspaceNodeRequest {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schema(value_type = Option<String>, nullable = true)]
     pub icon: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub cover_url: Option<Option<String>>,
+    #[serde(default)]
+    pub cover_position: Option<f64>,
     #[serde(default)]
     pub is_pinned: Option<bool>,
 }

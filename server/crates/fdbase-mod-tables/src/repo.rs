@@ -179,6 +179,29 @@ impl TablesRepo {
             .ok_or_else(|| AppError::NotFound(format!("table '{table_id}' not found")))
     }
 
+    pub(crate) async fn update_table_views(
+        &self,
+        org_id: OrgId,
+        table_id: TableId,
+        views_json: &Value,
+    ) -> Result<Value, AppError> {
+        let row = sqlx::query(
+            "UPDATE data_tables SET views_json = $1, updated_at = now() \
+             WHERE id = $2 AND org_id = $3 RETURNING views_json",
+        )
+        .bind(views_json)
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(internal_err("failed updating data table views"))?;
+
+        let Some(row) = row else {
+            return Err(AppError::NotFound(format!("table '{table_id}' not found")));
+        };
+        get_col(&row, "views_json", "data_tables")
+    }
+
     pub(crate) async fn delete_table(
         &self,
         org_id: OrgId,
@@ -691,8 +714,13 @@ fn row_to_table_summary_with_counts(
     field_count: i64,
 ) -> Result<TableSummary, AppError> {
     let views_raw: Value = get_col(row, "views_json", "data_tables")?;
-    let views: Vec<TableViewConfig> = serde_json::from_value(views_raw)
-        .map_err(|err| AppError::Internal(format!("invalid data_tables.views_json: {err}")))?;
+    let views: Vec<TableViewConfig> = match &views_raw {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| serde_json::from_value::<TableViewConfig>(item.clone()).ok())
+            .collect(),
+        _ => Vec::new(),
+    };
     Ok(TableSummary {
         id: TableId::from_uuid(get_col(row, "id", "data_tables")?),
         org_id: OrgId::from_uuid(get_col(row, "org_id", "data_tables")?),
@@ -702,6 +730,7 @@ fn row_to_table_summary_with_counts(
         description: get_col(row, "description", "data_tables")?,
         icon: get_col(row, "icon", "data_tables")?,
         views,
+        views_json: views_raw,
         record_count,
         field_count,
         created_by: get_col::<Option<Uuid>>(row, "created_by", "data_tables")?

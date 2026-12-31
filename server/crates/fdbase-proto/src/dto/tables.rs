@@ -38,6 +38,10 @@ pub struct TableViewConfig {
     pub filter_value: Option<String>,
 }
 
+fn default_views_json() -> serde_json::Value {
+    serde_json::Value::Array(Vec::new())
+}
+
 /// Summary view of a structured data table within a space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TableSummary {
@@ -50,6 +54,8 @@ pub struct TableSummary {
     pub icon: String,
     #[serde(default)]
     pub views: Vec<TableViewConfig>,
+    #[serde(default = "default_views_json")]
+    pub views_json: serde_json::Value,
     pub record_count: i64,
     pub field_count: i64,
     pub created_by: Option<UserId>,
@@ -124,6 +130,19 @@ pub struct UpdateTableRequest {
     pub icon: Option<String>,
     #[serde(default)]
     pub views: Option<Vec<TableViewConfig>>,
+}
+
+/// Request payload for `PATCH /api/v1/tables/{id}/views` to persist saved view configs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateTableViewsRequest {
+    pub views: serde_json::Value,
+}
+
+/// Response payload for `PATCH /api/v1/tables/{id}/views`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateTableViewsResponse {
+    pub table_id: TableId,
+    pub views: serde_json::Value,
 }
 
 /// Single persisted record (row) in a structured table.

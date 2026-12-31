@@ -14979,6 +14979,76 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/tables": {
+      "get": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Lists all structured tables within a specific space (including `views` and `views_json`).",
+        "operationId": "list_space_tables",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Structured tables list for space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TableSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or core.tables plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/workspace/nodes": {
       "get": {
         "tags": [
@@ -16481,6 +16551,93 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/views": {
+      "patch": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Persists saved view configurations (`views_json` array, up to 50 entries) on a structured table.",
+        "operationId": "update_table_views",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTableViewsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Table saved views updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateTableViewsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid views payload or exceeds 50 views",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table not found or core.tables plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/tools": {
       "get": {
         "tags": [
@@ -17588,6 +17745,83 @@
           },
           "404": {
             "description": "Workspace node not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspace/nodes/{id}/duplicate": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Duplicates a workspace node (`page` or `table`), cloning the backing KB document or table\nschema and inserting a sibling workspace node at `src.position + 0.5`.",
+        "operationId": "duplicate_workspace_node",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Source workspace node ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceNodeId"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Duplicated workspace node created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported node kind or invalid target_uri",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace node/resource not found or plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -21899,6 +22133,19 @@
           "target_uri"
         ],
         "properties": {
+          "cover_position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "icon": {
             "type": [
               "string",
@@ -28312,7 +28559,8 @@
             "items": {
               "$ref": "#/components/schemas/TableViewConfig"
             }
-          }
+          },
+          "views_json": {}
         }
       },
       "TableViewConfig": {
@@ -29987,6 +30235,30 @@
           }
         }
       },
+      "UpdateTableViewsRequest": {
+        "type": "object",
+        "description": "Request payload for `PATCH /api/v1/tables/{id}/views` to persist saved view configs.",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "views": {}
+        }
+      },
+      "UpdateTableViewsResponse": {
+        "type": "object",
+        "description": "Response payload for `PATCH /api/v1/tables/{id}/views`.",
+        "required": [
+          "table_id",
+          "views"
+        ],
+        "properties": {
+          "table_id": {
+            "$ref": "#/components/schemas/TableId"
+          },
+          "views": {}
+        }
+      },
       "UpdateTaskRequest": {
         "type": "object",
         "description": "Request payload to partially update a project task.",
@@ -30125,8 +30397,21 @@
       },
       "UpdateWorkspaceNodeRequest": {
         "type": "object",
-        "description": "Request payload to update a workspace node's placement, cached title/icon, or pin state.",
+        "description": "Request payload to update a workspace node's placement, cached title/icon/cover, or pin state.",
         "properties": {
+          "cover_position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "icon": {
             "type": [
               "string",
@@ -31176,6 +31461,16 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "cover_position": {
+            "type": "number",
+            "format": "double"
+          },
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string",
