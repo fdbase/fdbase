@@ -7,7 +7,7 @@ Versioning follows Semantic Versioning (`SemVer 2.0.0`), with `Cargo.toml` (`[wo
 
 ### Architecture & Platform
 - Unified 6-in-1 pure-Rust monorepo consolidating `server/`, `plugins/`, `apps/{web,desktop,ios,android}/`, `site/`, `deploy/`, `docs/`, and `tools/`, with monochrome S1 brand identity and the unified FDBase Open Source License stack.
-- Pure-Rust 4-layer microkernel (`fdbase-proto` -> `fdbase-platform` -> `fdbase-core` / `fdbase-ext` / `fdbase-updater` -> 15 toggleable Obsidian-style Core Plugins -> `fdbase-server`), with single PostgreSQL 17 SSOT and embedded `web/dist` asset support (`--features embed-web`).
+- Pure-Rust 4-layer microkernel (`fdbase-proto` -> `fdbase-platform` -> `fdbase-core` / `fdbase-ext` / `fdbase-updater` -> 14 toggleable Obsidian-style Core Plugins -> `fdbase-server`), with single PostgreSQL 17 SSOT and embedded `web/dist` asset support (`--features embed-web`).
 - Strict L3 SQL ownership isolation (`sql-ownership-lint`), idempotent expand-and-contract migrations (`migrate-lint`), poison-safe locking (`LockExt::locked()`), and `<= 900` production line ratchet (`file-size-ratchet`).
 - OpenAPI 3.1 contract SSOT (`docs/openapi.json`, 159 paths, 348 schemas) verified offline by `arch_boundary` and `fdbase-conformance openapi`.
 
@@ -29,7 +29,7 @@ Versioning follows Semantic Versioning (`SemVer 2.0.0`), with `Cargo.toml` (`[wo
 - Completed durable Workflows, Enterprise Ontology (OSP/PSP), Connectors/Channels/DevStudio, Fitout/Overlay RFC 7396, `fdbase-conformance`, 7 pure-Rust plugins, and 4 commercial Fit-Outs.
 
 ## [0.6.0] — 2026-12-31
-- Completed Core Workbench Plugins: Calendar, Meetings, Projects, Collab, Refinery, Hybrid RAG (`pgvector` optional fallback), and GitKB bidirectional sync.
+- Completed Core Workbench Plugins: Calendar, Meetings, Projects, Collab, Refinery, and GitKB bidirectional sync.
 
 ## [0.4.0] — 2026-12-31
 - Completed zero-debt frontend/backend refactor (zero ESLint allowlists, thin `domain/repo/service`), `fdbase-cli` DR (`backup`/`restore`/`migrate`/`ops doctor`), and 15-minute mixed SSE soak verification.

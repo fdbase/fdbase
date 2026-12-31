@@ -8,7 +8,7 @@ SMOKE_URL ?= http://127.0.0.1:8080
 
 .PHONY: help dev-db dev-db-down dev-server dev-web smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
-        test-android test-site eval eval-rag hooks seed-worktree \
+        test-android test-site eval hooks seed-worktree \
         build-web build-rust build-all docker-build docker-up docker-down \
         smoke soak openapi clean
 
@@ -27,7 +27,6 @@ help:
 	@echo "  make test-android  Run apps/android/ fast verification suite"
 	@echo "  make test-site     Run site/ fast verification suite"
 	@echo "  make eval          Run deterministic 10/10 Mock LLM state-assertion eval suite"
-	@echo "  make eval-rag      Run deterministic 15/15 bilingual RAG/Memory golden eval suite"
 	@echo "  make hooks         Configure git core.hooksPath to .githooks"
 	@echo "  make seed-worktree Seed a fresh git worktree (python3 tools/seed-worktree.py)"
 	@echo "  make smart-fast    Diff-scoped quality gate via tools/smart-test.mjs (1 line per check)"
@@ -70,7 +69,7 @@ test-tools:
 		js_tests+=("$$f"); \
 	done; \
 	if [ $${#js_tests[@]} -gt 0 ]; then node --test "$${js_tests[@]}" || exit 1; fi; \
-	py_tests=(tools/*-test.py tools/agent-eval/*_test.py); \
+	py_tests=(tools/*-test.py); \
 	for f in "$${py_tests[@]}"; do PYTHONDONTWRITEBYTECODE=1 python3 "$$f" || exit 1; done
 
 test-plugins:
@@ -90,9 +89,6 @@ test-site:
 
 eval:
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/eval/run_eval.py
-
-eval-rag:
-	PYTHONDONTWRITEBYTECODE=1 python3 tools/agent-eval/run_rag_eval.py
 
 hooks:
 	git config core.hooksPath .githooks

@@ -43,7 +43,6 @@ KNOWN_BUILTIN_MODULES = {
     "git-kb",
     "kb-connectors",
     "ext-refinery",
-    "rag-pgvector",
     "channels",
 }
 RETIRED_BUILTIN_MODULE_REPLACEMENTS = {

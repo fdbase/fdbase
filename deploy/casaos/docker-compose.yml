@@ -11,7 +11,7 @@ name: fdbase
 
 services:
   postgres:
-    image: ${FDBASE_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
+    image: ${FDBASE_POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -49,8 +49,8 @@ services:
       volumes:
         - container: /var/lib/postgresql/data
           description:
-            en_us: PostgreSQL 17 + pgvector persistent data directory
-            zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
+            en_us: PostgreSQL 17 persistent data directory
+            zh_cn: PostgreSQL 17 数据库持久化目录
 
   fdbased:
     image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
@@ -150,11 +150,11 @@ x-casaos:
     zh_cn: 开源私有 AI 工作台：空间网盘 × AI 多维表格 × 原生 AI 员工
   description:
     en_us: >-
-      FDBase is a self-hosted Rust AI workspace backed by PostgreSQL 17 + pgvector,
+      FDBase is a self-hosted Rust AI workspace backed by PostgreSQL 17,
       combining a Space File Vault, Multi-Dimensional Tables, Unified Conversations,
       and hardened non-root execution.
     zh_cn: >-
-      FDBase 是基于 Rust 与 PostgreSQL 17 + pgvector 构建的私有 AI 工作台，
+      FDBase 是基于 Rust 与 PostgreSQL 17 构建的私有 AI 工作台，
       融合空间网盘、AI 多维表格、统一会话与非 root 安全隔离。
   tips:
     before_install:

@@ -2,7 +2,7 @@
 # Release automation fills in the version and the four SHA-256 digests
 # (darwin-arm64, darwin-amd64, linux-arm64, linux-amd64) on publish.
 class Fdbase < Formula
-  desc "Self-hosted Rust AI workspace microkernel backed by PostgreSQL 17 + pgvector"
+  desc "Self-hosted Rust AI workspace microkernel backed by PostgreSQL 17"
   homepage "https://fdbase.com"
   version "1.0.0"
   license "Apache-2.0"

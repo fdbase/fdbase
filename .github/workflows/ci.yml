@@ -75,7 +75,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: postgres:17-alpine
         env:
           POSTGRES_USER: fdbase
           POSTGRES_PASSWORD: fdbase_dev

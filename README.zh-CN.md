@@ -32,16 +32,16 @@
 
 </div>
 
-**FDBase**（*Forward-Deployed Base*，前线部署基座）专为把真实 AI 能力直接部署到业务现场而生——既可在个人电脑上即装即用，也是 **FDE（前线部署工程师）** 交付垂直行业 AI 方案的标准可插拔基座。它以单个约 **19 MiB** 的纯 Rust 静态二进制（`fdbased`）交付，内嵌工作台界面、**15 个可自由开关的核心插件**与 **20 个内置 Agent 工具**，以 **PostgreSQL 17** 作为唯一数据真源——零 Redis、零消息队列、零外部搜索引擎集群依赖。
+**FDBase**（*Forward-Deployed Base*，前线部署基座）专为把真实 AI 能力直接部署到业务现场而生——既可在个人电脑上即装即用，也是 **FDE（前线部署工程师）** 交付垂直行业 AI 方案的标准可插拔基座。它以单个约 **19 MiB** 的纯 Rust 静态二进制（`fdbased`）交付，内嵌工作台界面、**14 个可自由开关的核心插件**与 **20 个内置 Agent 工具**，以 **PostgreSQL 17** 作为唯一数据真源——零 Redis、零消息队列、零外部搜索引擎集群依赖。
 
 ---
 
 ## 核心特性
 
-- **单二进制、单数据库**：一个静态 Rust 守护进程（`fdbased --features embed-web`）即可提供完整 HTTP/SSE API 与内嵌 React 19 界面，仅依赖标准 PostgreSQL 17（支持可选 `pgvector`，缺省自动降级 `tsvector` 检索）。
+- **单二进制、单数据库**：一个静态 Rust 守护进程（`fdbased --features embed-web`）即可提供完整 HTTP/SSE API 与内嵌 React 19 界面，仅依赖标准 PostgreSQL 17。
 - **不可变微核 × Obsidian 插件模型**：
   - **L1 不可变安全微核**：身份认证（Argon2id、HS256 JWT、OIDC PKCE、Scoped PAT、配对码）、RBAC、Space 空间隔离、AES-256-GCM 密钥库、SSRF 防护 `netsec`、LLM 网关、HITL 审批闸门、审计日志、单调递增 `?since=<rev>` SSE 事件总线与 Ed25519 验签原子热更新。
-  - **15 个内置核心插件**（按组织/空间自由开关，严格 SQL 归属隔离）：`core.chat`、`core.kb`、`core.tables`、`core.calendar`、`core.meetings`、`core.projects`、`core.collab`、`core.refinery`、`core.rag`、`core.gitkb`、`core.workflows`、`core.ontology`、`core.connectors`、`core.channels`、`core.devstudio`。
+  - **14 个内置核心插件**（按组织/空间自由开关，严格 SQL 归属隔离）：`core.chat`、`core.kb`、`core.tables`、`core.calendar`、`core.meetings`、`core.projects`、`core.collab`、`core.refinery`、`core.gitkb`、`core.workflows`、`core.ontology`、`core.connectors`、`core.channels`、`core.devstudio`。
   - **20 个内置 Agent 工具与开放扩展**：多步 ReAct 执行配合 `ToolScopeCeiling` 权限天花板与写操作 HITL 审批门；支持双向 MCP（消费外部 MCP + 对外暴露 `POST /api/v1/mcp`）、Wire v2 JSON-RPC 2.0 侧车（`plugins/`）、Wasmtime 沙箱以及空间 `SKILL.md` 指令胶囊。
 - **OpenAPI 3.1 多端统一契约**：单一权威契约（`docs/openapi.json` — 159 条路径、348 个 Schema），驱动桌面端、原生 SwiftUI iOS、原生 Jetpack Compose Android 以及各实例自带的网页远程访问。
 - **构造级安全基线**：生产 Rust 代码零 `unwrap`/`expect`、防毒锁、随机 Nonce 隔离的 XML `PromptBuilder`、写入前凭据脱敏记忆、非 root（UID `10001`）容器、生产密钥 fail-closed 以及阻断云元数据 IMDS 的 Helm `NetworkPolicy`。
@@ -64,7 +64,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态共用 **同�
 
 ```text
 fdbase/
-├── server/          # 纯 Rust 四层微核、15 个核心插件、PG17 迁移与二进制
+├── server/          # 纯 Rust 四层微核、14 个核心插件、PG17 迁移与二进制
 │                    # （fdbased、fdbase-cli、fdbase-updater-bin、fdbase-conformance）
 ├── plugins/         # 纯 Rust fdbase-plugin-sdk + 7 款精选开源插件、模板、主题与 TUF-Lite 签名索引
 ├── apps/

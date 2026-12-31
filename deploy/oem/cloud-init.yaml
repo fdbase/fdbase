@@ -3,7 +3,7 @@
 # FDBase Rust OEM Hardware Appliance — Debian 12 / Ubuntu 24.04 LTS cloud-init
 # ==============================================================================
 # Architecture & Security Baseline:
-#   - Runs native PostgreSQL 17 + pgvector and native `fdbased serve` as UID 10001.
+#   - Runs native PostgreSQL 17 and native `fdbased serve` as UID 10001.
 #   - NEVER bakes `/var/lib/fdbase/.master.key` or static DB passwords into golden
 #     images; unique secrets are generated on first boot via `openssl rand -hex`.
 #   - Avahi mDNS advertises `_fdbase._tcp` on LAN for zero-config discovery.
@@ -157,12 +157,12 @@ runcmd:
     [ "$(getent group fdbased | cut -d: -f3)" = "10001" ] || groupmod -g 10001 fdbased
     usermod -u 10001 -g 10001 fdbased
 
-  # 2. Configure official PostgreSQL PGDG APT repository and install PG17 + pgvector
+  # 2. Configure official PostgreSQL PGDG APT repository and install PG17
   - install -d /usr/share/postgresql-common/pgdg
   - curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
   - sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
   - apt-get update
-  - DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-17 postgresql-17-pgvector
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-17
 
   # 3. Initialize database with unique random per-device password (zero hardcoded secrets)
   - |
@@ -171,7 +171,6 @@ runcmd:
     HOST_FQDN="$(hostname -f 2>/dev/null || hostname)"
     su - postgres -c "psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='fdbase'\" | grep -q 1 || psql -c \"CREATE USER fdbase WITH PASSWORD '${PG_PASS}';\""
     su - postgres -c "psql -tc \"SELECT 1 FROM pg_database WHERE datname='fdbase'\" | grep -q 1 || psql -c \"CREATE DATABASE fdbase OWNER fdbase;\""
-    su - postgres -c "psql -d fdbase -c \"CREATE EXTENSION IF NOT EXISTS vector;\""
     install -d -m 0750 -o fdbased -g fdbased /var/lib/fdbase /var/lib/fdbase/backups /var/lib/fdbase/cache/updates
     install -d -m 0755 -o root -g root /opt/fdbase /opt/fdbase/migrations
     install -d -m 0750 -o root -g fdbased /etc/fdbase

@@ -1,5 +1,5 @@
 # ==============================================================================
-# FDBase Rust — Team Workspace Stack (PG17 + pgvector + Apache-2.0 RustFS S3)
+# FDBase Rust — Team Workspace Stack (PG17 + Apache-2.0 RustFS S3)
 # ==============================================================================
 # Full multi-tenant workspace topology with S3-compatible object storage:
 #   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
@@ -17,7 +17,7 @@ name: fdbase-workspace
 
 services:
   postgres:
-    image: ${FDBASE_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
+    image: ${FDBASE_POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

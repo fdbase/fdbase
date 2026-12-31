@@ -62,7 +62,7 @@ x-fdbased-env: &fdbased-env
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: postgres:17-alpine
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

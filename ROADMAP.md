@@ -22,7 +22,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 ### `v1.0.0` 已完成里程碑
 
 - [x] **L0/L1 不可变微核与安全底座**：`fdbase-proto`、`fdbase-platform`（PG17 双 DSN、`schema_meta` 防降级锁、`object_store`、AES-256-GCM Vault、SSRF 硬化 `netsec`）、`fdbase-core`（Argon2id + HS256 JWT、OIDC PKCE、RBAC、Spaces、LLM Gateway、HITL Approvals、Audit、Settings）、`fdbase-updater`（Ed25519 验签 + `pg_dump` + 原子回滚）。
-- [x] **15 个可开关 Core Plugins 与核心闭环**：`core.chat`、`core.kb`、`core.tables`、Calendar、Meetings、Projects、Collab、Refinery、Hybrid RAG（无 `pgvector` 自动降级）、GitKB、Workflows、Enterprise Ontology（OSP/PSP）、Connectors/Channels/DevStudio 等按空间动态开关。
+- [x] **14 个可开关 Core Plugins 与核心闭环**：`core.chat`、`core.kb`、`core.tables`、Calendar、Meetings、Projects、Collab、Refinery、GitKB、Workflows、Enterprise Ontology（OSP/PSP）、Connectors/Channels/DevStudio 等按空间动态开关。
 - [x] **增量同步、Agent 循环与扩展生态**：单调 `?since=<rev>` SSE 事件总线、随机 `Nonce` 隔离的 XML `PromptBuilder` 与多步 ReAct + HITL 持久化、PG17 `SKIP LOCKED` 队列、双向 MCP（3 次失败 1h 熔断）、Wire v2 外部插件总线、Wasmtime v29 沙箱、Space `SKILL.md` 胶囊与 RFC 7396 `fitout`/`overlay`。
 - [x] **视觉 SSOT 与前端工程化**：`docs/design/` 90/9/1 灰阶与 Three Dots 通知纪律、React 19 + `@base-ui/react` + 纯 CSS 工作台、ESLint 白名单归零、中文 IME `isComposing` 全量防护、15 分钟混合 SSE 长稳压测。
 - [x] **多端协议与生产部署**：`GET /api/v1/capabilities` 与 `shell/bootstrap` 握手、7 份移动端黄金契约、8 种生产部署拓扑（Docker Compose、HA + Caddy、Personal、Workspace + RustFS、1Panel、CasaOS、systemd、Helm、OEM cloud-init）与 `deploy/install.sh`。
@@ -45,7 +45,7 @@ flowchart TB
 
     subgraph CorePlugins["可开关 Core Plugins（内置按空间启停，彼此零互引）"]
         P1["core.chat / core.kb / core.tables"]
-        P2["core.projects / core.rag / core.gitkb / core.workflows ..."]
+        P2["core.projects / core.gitkb / core.workflows ..."]
         P3["v1.x 新增：core.bots（Named Bots · 群聊 · team MCP）"]
     end
 

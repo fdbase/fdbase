@@ -32,16 +32,16 @@
 
 </div>
 
-**FDBase** (*Forward-Deployed Base*) is built to deploy real AI workflows directly where work happens—from a solo laptop to an entire organization—and to serve as the standard composable base for **Forward Deployed Engineers (FDEs)** delivering vertical AI solutions. It ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded Web UI, **15 toggleable Core Plugins**, **20 built-in Agent Tools**, and **PostgreSQL 17** as its sole state store—zero Redis, message brokers, or external search clusters required.
+**FDBase** (*Forward-Deployed Base*) is built to deploy real AI workflows directly where work happens—from a solo laptop to an entire organization—and to serve as the standard composable base for **Forward Deployed Engineers (FDEs)** delivering vertical AI solutions. It ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded Web UI, **14 toggleable Core Plugins**, **20 built-in Agent Tools**, and **PostgreSQL 17** as its sole state store—zero Redis, message brokers, or external search clusters required.
 
 ---
 
 ## Highlights
 
-- **Single Binary, Single Database**: One static Rust daemon (`fdbased --features embed-web`) serving the HTTP/SSE API and embedded React 19 UI against PostgreSQL 17 (with optional `pgvector` and automatic `tsvector` fallback).
+- **Single Binary, Single Database**: One static Rust daemon (`fdbased --features embed-web`) serving the HTTP/SSE API and embedded React 19 UI against standard PostgreSQL 17.
 - **Immutable Microkernel + Obsidian Plugin Model**:
   - **L1 Microkernel**: Auth (Argon2id, HS256 JWT, OIDC PKCE, Scoped PATs, Pairing Codes), RBAC, Spaces, AES-256-GCM Vault, SSRF-hardened `netsec`, LLM Gateway, HITL Approvals, Audit, Monotonic `?since=<rev>` SSE event bus, and Ed25519-signed atomic updater.
-  - **15 Core Plugins** (toggleable per org/space with strict SQL table ownership isolation): `core.chat`, `core.kb`, `core.tables`, `core.calendar`, `core.meetings`, `core.projects`, `core.collab`, `core.refinery`, `core.rag`, `core.gitkb`, `core.workflows`, `core.ontology`, `core.connectors`, `core.channels`, `core.devstudio`.
+  - **14 Core Plugins** (toggleable per org/space with strict SQL table ownership isolation): `core.chat`, `core.kb`, `core.tables`, `core.calendar`, `core.meetings`, `core.projects`, `core.collab`, `core.refinery`, `core.gitkb`, `core.workflows`, `core.ontology`, `core.connectors`, `core.channels`, `core.devstudio`.
   - **20 Built-in Agent Tools & Open Extensions**: Multi-step ReAct execution with `ToolScopeCeiling` and HITL approval gates for mutations, plus bidirectional MCP (client + `POST /api/v1/mcp` server), Wire v2 JSON-RPC 2.0 sidecars (`plugins/`), Wasmtime v36 sandboxes, and Space `SKILL.md` capsules.
 - **OpenAPI 3.1 Multi-Client Core**: One authoritative contract (`docs/openapi.json` — 159 paths, 348 schemas) shared across Desktop, native SwiftUI iOS, native Jetpack Compose Android, and per-instance Web access.
 - **Security by Construction**: Zero `unwrap`/`expect` in production Rust, poison-safe locks, nonce-fenced XML `PromptBuilder`, secret-redacting memory, non-root UID `10001` containers, fail-closed production secrets, and IMDS-blocking Helm `NetworkPolicy`.
@@ -66,7 +66,7 @@ FDBase is organized as a unified 6-in-1 monorepo:
 
 ```text
 fdbase/
-├── server/          # Pure-Rust 4-layer microkernel, 15 Core Plugins, PG17 migrations,
+├── server/          # Pure-Rust 4-layer microkernel, 14 Core Plugins, PG17 migrations,
 │                    # and binaries (fdbased, fdbase-cli, fdbase-updater-bin, fdbase-conformance)
 ├── plugins/         # Pure-Rust fdbase-plugin-sdk + 7 curated community plugins,
 │                    # templates, themes, and TUF-Lite signed registry

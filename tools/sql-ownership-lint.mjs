@@ -22,7 +22,6 @@ export const MODULE_TABLE_OWNERSHIP = Object.freeze({
   'fdbase-mod-projects': Object.freeze(['project_*']),
   'fdbase-mod-collab': Object.freeze(['collab_*']),
   'fdbase-mod-refinery': Object.freeze(['refinery_*']),
-  'fdbase-mod-rag': Object.freeze(['rag_*']),
   'fdbase-mod-gitkb': Object.freeze(['gitkb_*']),
   'fdbase-mod-workflows': Object.freeze(['workflow_*']),
   'fdbase-mod-ontology': Object.freeze(['ontology_*']),

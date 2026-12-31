@@ -27,7 +27,7 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
-# PostgreSQL 17 + pgvector connection secret (fail-closed in production)
+# PostgreSQL 17 connection secret (fail-closed in production)
 database:
   existingSecret: "fdbase-db-secret"
   urlKey: DATABASE_URL

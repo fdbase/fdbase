@@ -9,7 +9,7 @@
 
 services:
   fdbase-postgres:
-    image: ${FDBASE_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
+    image: ${FDBASE_POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

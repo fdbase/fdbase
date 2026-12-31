@@ -129,12 +129,8 @@ description: Read before starting or verifying any task in the 72-hour FDBase Ru
   - **参考**：`Codync` `docs/design/notification-dots.md`, `apps/desktop/e2e/{codex-citations,file-preview}.spec.ts` ｜ `OldCore` `server/internal/modules/{collab,refinery}/`, `web/src/components/{CollabDrawer,SourceBboxViewer}.tsx`。
 - [x] **`T34 [VERIFY]` 协同批注 `rev` 同步、提炼队列幂等防 OOM 与溯源抽屉 Playwright 校验**
   - **校验**：双端批注 `rev` 实时一致且跨空间隔离；重复/重试提炼切片幂等零重行；畸形大文件提前拒止防 OOM；Playwright 批注与引用溯源通过。
-- [x] **`T35 [DEV]` 混合语义检索核心插件（`core.rag`，可选 `pgvector` 无缝降级）**
-  - **落点**：`fdbase` → `migrations/0017_rag.sql`, `crates/fdbase-mod-rag`（自动探测 `pgvector` 缺失时回退 `tsvector` BM25 + 分块重排、RRF 融合、**SQL 前置绑定 `space_id`/ACL 防越权召回**）。
-  - **参考**：`Codync` `host/crates/memory/`, `tools/memory-eval/` ｜ `OldCore` `server/internal/modules/ragpgvector/`, `server/internal/api/search/`。
-- [x] **`T36 [VERIFY]` 有/无 `pgvector` 双态降级实测、跨空间向量零泄露与 15 条 RAG 黄金评测**
-  - **校验**：裸 `postgres:17-alpine` 无 `pgvector` 零报错运行；Space B 查 Space A 高相似机密向量 **0 命中**；跑通 `tools/agent-eval/` 15 条 RAG/引用/防注入黄金用例。
-  - **参考**：`Codync` `tools/memory-eval/` ｜ `OldCore` `server/internal/server/search_resolve_security_test.go`。
+- [x] **`T35 [DEV]`（已移除）传统 RAG / `pgvector` 插件（`core.rag`）已彻底退役，全面回归纯净标准 PostgreSQL 17（`postgres:17-alpine`）**
+- [x] **`T36 [VERIFY]`（已移除）对应传统 RAG / `pgvector` 专项评测已随功能退役清理**
 - [x] **`T37 [DEV]` Git 知识库双向同步核心插件（`core.gitkb`）**
   - **落点**：`fdbase` → `migrations/0018_gitkb.sql`, `crates/fdbase-mod-gitkb`（Vault 存凭据、协议白名单禁 `file://`/`ext::` 过 `netsec`、增量 Pull/Push 与冲突保护）, 前端同步抽屉。
   - **参考**：`Codync` `host/src/git.rs` ｜ `OldCore` `server/internal/modules/{gitkb,kbconnectors}/`。
