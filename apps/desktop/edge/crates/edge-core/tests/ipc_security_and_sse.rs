@@ -1261,6 +1261,7 @@ mod unix_ipc_tests {
             process: spawned.process,
             steer_tx,
             cancel_tx,
+            control_tx: None,
             exit_handle: Mutex::new(None),
         });
         state.active_runs.lock().await.insert(

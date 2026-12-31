@@ -1450,6 +1450,32 @@ impl ComputeNodeClient {
                                     serde_json::json!({ "name": name, "mime_type": mime_type, "path": path, "content": content }),
                                     false,
                                 ),
+                                LocalHarnessEventPayload::DiffPatch {
+                                    path,
+                                    diff,
+                                    worktree_id,
+                                    language,
+                                } => (
+                                    "diff_patch",
+                                    serde_json::json!({
+                                        "path": path,
+                                        "diff": diff,
+                                        "worktree_id": worktree_id,
+                                        "language": language,
+                                    }),
+                                    false,
+                                ),
+                                LocalHarnessEventPayload::Usage {
+                                    usage,
+                                    billing_mode,
+                                } => (
+                                    "usage",
+                                    serde_json::json!({
+                                        "usage": usage,
+                                        "billing_mode": billing_mode,
+                                    }),
+                                    false,
+                                ),
                                 LocalHarnessEventPayload::PermissionRequest {
                                     request_id,
                                     tool_name,

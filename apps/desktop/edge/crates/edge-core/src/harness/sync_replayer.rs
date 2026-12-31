@@ -258,11 +258,37 @@ impl RunAccumulator {
                     self.status = "completed".to_string();
                 }
             }
+            LocalHarnessEventPayload::Usage {
+                usage,
+                billing_mode,
+            } => {
+                let merged = self.usage.get_or_insert_with(LocalHarnessUsage::default);
+                if usage.input_tokens.is_some() {
+                    merged.input_tokens = usage.input_tokens;
+                }
+                if usage.output_tokens.is_some() {
+                    merged.output_tokens = usage.output_tokens;
+                }
+                if usage.cache_read_tokens.is_some() {
+                    merged.cache_read_tokens = usage.cache_read_tokens;
+                }
+                if usage.cache_write_tokens.is_some() {
+                    merged.cache_write_tokens = usage.cache_write_tokens;
+                }
+                if self.billing_mode.is_none()
+                    && let Some(bm) = billing_mode
+                {
+                    self.billing_mode = map_billing_mode(bm);
+                }
+            }
+            LocalHarnessEventPayload::DiffPatch { .. } => {}
             LocalHarnessEventPayload::Error { message, .. } => {
                 self.error = Some(message.clone());
                 self.status = "failed".to_string();
             }
-            _ => {}
+            LocalHarnessEventPayload::ThinkingDelta { .. }
+            | LocalHarnessEventPayload::PermissionRequest { .. }
+            | LocalHarnessEventPayload::Artifact { .. } => {}
         }
     }
 

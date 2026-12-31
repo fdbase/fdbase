@@ -15,11 +15,12 @@ use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env};
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::types::{
     AdapterStartContext, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessProtocol,
-    LocalHarnessSession, MAX_ACCUMULATED_OUTPUT_BYTES, ManagedProcess, POST_EOF_EXIT_WAIT,
-    PermissionDecision, PermissionOption, RunLifecycleState, RunRaceStateMachine,
-    append_bounded_text, format_unexpected_exit, read_ndjson_lines_to_channel,
-    sanitize_cli_option_value, sanitize_extra_args, spawn_stderr_collector,
-    spawn_stdin_json_writer_with_shutdown,
+    LocalHarnessSession, LocalHarnessUsage, MAX_ACCUMULATED_OUTPUT_BYTES, MAX_DIFF_PATCH_BYTES,
+    ManagedProcess, POST_EOF_EXIT_WAIT, PermissionDecision, PermissionOption, RunLifecycleState,
+    RunRaceStateMachine, append_bounded_text, cap_diff_bytes, format_unexpected_exit,
+    infer_language_from_path, read_ndjson_lines_to_channel, sanitize_cli_option_value,
+    sanitize_extra_args, spawn_stderr_collector, spawn_stdin_json_writer_with_shutdown,
+    synthesize_unified_diff,
 };
 
 /// Enforces ADR-08 Claude Code compliance rules before spawning any child process.
@@ -50,6 +51,194 @@ pub fn build_claude_byok_env(
             "byos_local"
         },
     ))
+}
+
+/// Extracts a `LocalHarnessUsage` snapshot from a Claude `stream-json` usage object
+/// (`message_start`, `message_delta`, or `result`).
+pub fn parse_claude_usage(val: &serde_json::Value) -> Option<LocalHarnessUsage> {
+    let obj = val.as_object()?;
+    let input_tokens = obj
+        .get("input_tokens")
+        .or_else(|| obj.get("inputTokens"))
+        .and_then(|v| v.as_u64());
+    let output_tokens = obj
+        .get("output_tokens")
+        .or_else(|| obj.get("outputTokens"))
+        .and_then(|v| v.as_u64());
+    let cache_read_tokens = obj
+        .get("cache_read_input_tokens")
+        .or_else(|| obj.get("cache_read_tokens"))
+        .or_else(|| obj.get("cacheReadInputTokens"))
+        .or_else(|| obj.get("cacheReadTokens"))
+        .and_then(|v| v.as_u64());
+    let cache_write_tokens = obj
+        .get("cache_creation_input_tokens")
+        .or_else(|| obj.get("cache_write_tokens"))
+        .or_else(|| obj.get("cacheCreationInputTokens"))
+        .or_else(|| obj.get("cacheWriteTokens"))
+        .and_then(|v| v.as_u64());
+    if input_tokens.is_none()
+        && output_tokens.is_none()
+        && cache_read_tokens.is_none()
+        && cache_write_tokens.is_none()
+    {
+        return None;
+    }
+    Some(LocalHarnessUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+    })
+}
+
+fn merge_usage(dst: &mut Option<LocalHarnessUsage>, incoming: &LocalHarnessUsage) {
+    let target = dst.get_or_insert_with(LocalHarnessUsage::default);
+    if incoming.input_tokens.is_some() {
+        target.input_tokens = incoming.input_tokens;
+    }
+    if incoming.output_tokens.is_some() {
+        target.output_tokens = incoming.output_tokens;
+    }
+    if incoming.cache_read_tokens.is_some() {
+        target.cache_read_tokens = incoming.cache_read_tokens;
+    }
+    if incoming.cache_write_tokens.is_some() {
+        target.cache_write_tokens = incoming.cache_write_tokens;
+    }
+}
+
+/// Synthesizes a bounded unified diff (capped at `MAX_DIFF_PATCH_BYTES`) when Claude invokes
+/// `Edit`, `Write`, or `MultiEdit` with file content arguments.
+pub fn synthesize_claude_tool_diff(
+    tool_name: &str,
+    input: &serde_json::Value,
+) -> Option<(String, String)> {
+    let obj = input.as_object()?;
+    let path = obj
+        .get("file_path")
+        .or_else(|| obj.get("path"))
+        .or_else(|| obj.get("file"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    match tool_name {
+        "Edit" | "edit" => {
+            let old_s = obj.get("old_string").and_then(|v| v.as_str())?;
+            let new_s = obj.get("new_string").and_then(|v| v.as_str())?;
+            Some((
+                path.to_string(),
+                synthesize_unified_diff(path, old_s, new_s, MAX_DIFF_PATCH_BYTES),
+            ))
+        }
+        "Write" | "write" => {
+            let content = obj.get("content").and_then(|v| v.as_str())?;
+            Some((
+                path.to_string(),
+                synthesize_unified_diff(path, "", content, MAX_DIFF_PATCH_BYTES),
+            ))
+        }
+        "MultiEdit" | "multi_edit" => {
+            let edits = obj.get("edits").and_then(|v| v.as_array())?;
+            let mut combined = String::new();
+            for edit in edits {
+                let Some(old_s) = edit.get("old_string").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(new_s) = edit.get("new_string").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&synthesize_unified_diff(
+                    path,
+                    old_s,
+                    new_s,
+                    MAX_DIFF_PATCH_BYTES,
+                ));
+                if combined.len() >= MAX_DIFF_PATCH_BYTES {
+                    break;
+                }
+            }
+            if combined.is_empty() {
+                None
+            } else {
+                Some((
+                    path.to_string(),
+                    cap_diff_bytes(&combined, MAX_DIFF_PATCH_BYTES),
+                ))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extracts bounded unified diff patches from Claude Code structured patch tool results
+/// (`tool_use_result.structuredPatch`, `structured_patch`, or direct `diff`/`patch` fields).
+pub fn extract_claude_structured_patches(val: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(obj) = val.as_object() else {
+        return Vec::new();
+    };
+    let path = obj
+        .get("filePath")
+        .or_else(|| obj.get("file_path"))
+        .or_else(|| obj.get("path"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut patches = Vec::new();
+    if let Some(hunks) = obj
+        .get("structuredPatch")
+        .or_else(|| obj.get("structured_patch"))
+        .and_then(|v| v.as_array())
+        && !hunks.is_empty()
+    {
+        let target_path = path.unwrap_or("patch");
+        let mut diff = format!("--- a/{target_path}\n+++ b/{target_path}\n");
+        for hunk in hunks {
+            let old_start = hunk.get("oldStart").and_then(|v| v.as_u64()).unwrap_or(1);
+            let old_lines = hunk.get("oldLines").and_then(|v| v.as_u64()).unwrap_or(0);
+            let new_start = hunk.get("newStart").and_then(|v| v.as_u64()).unwrap_or(1);
+            let new_lines = hunk.get("newLines").and_then(|v| v.as_u64()).unwrap_or(0);
+            diff.push_str(&format!(
+                "@@ -{old_start},{old_lines} +{new_start},{new_lines} @@\n"
+            ));
+            if let Some(lines) = hunk.get("lines").and_then(|v| v.as_array()) {
+                for line in lines {
+                    if let Some(s) = line.as_str() {
+                        diff.push_str(s);
+                        diff.push('\n');
+                    }
+                }
+            }
+            if diff.len() >= MAX_DIFF_PATCH_BYTES {
+                break;
+            }
+        }
+        patches.push((
+            target_path.to_string(),
+            cap_diff_bytes(&diff, MAX_DIFF_PATCH_BYTES),
+        ));
+        return patches;
+    }
+
+    if let Some(raw_diff) = obj
+        .get("diff")
+        .or_else(|| obj.get("patch"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let target_path = path.unwrap_or("patch");
+        patches.push((
+            target_path.to_string(),
+            cap_diff_bytes(raw_diff, MAX_DIFF_PATCH_BYTES),
+        ));
+    }
+    patches
 }
 
 pub struct ClaudeByokAdapter;
@@ -196,6 +385,7 @@ impl ClaudeByokAdapter {
         let exit_handle = tokio::spawn(async move {
             let mut session_id = initial_sid;
             let mut accumulated_text = String::new();
+            let mut last_usage: Option<LocalHarnessUsage> = None;
             let mut saw_stream_delta = false;
             let stdout = spawned.stdout;
             let mut broke_on_turn_end = false;
@@ -255,20 +445,69 @@ impl ClaudeByokAdapter {
                 let msg_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 match msg_type {
                     "stream_event" => {
-                        if let Some(ev) = obj.get("event").and_then(|v| v.as_object())
-                            && ev.get("type").and_then(|v| v.as_str())
-                                == Some("content_block_delta")
-                            && let Some(delta) = ev.get("delta").and_then(|v| v.as_object())
-                        {
-                            match delta.get("type").and_then(|v| v.as_str()) {
-                                Some("text_delta") => {
-                                    if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                                        saw_stream_delta = true;
-                                        append_bounded_text(
-                                            &mut accumulated_text,
-                                            text,
-                                            MAX_ACCUMULATED_OUTPUT_BYTES,
-                                        );
+                        if let Some(ev) = obj.get("event").and_then(|v| v.as_object()) {
+                            match ev.get("type").and_then(|v| v.as_str()) {
+                                Some("content_block_delta") => {
+                                    if let Some(delta) = ev.get("delta").and_then(|v| v.as_object())
+                                    {
+                                        match delta.get("type").and_then(|v| v.as_str()) {
+                                            Some("text_delta") => {
+                                                if let Some(text) =
+                                                    delta.get("text").and_then(|v| v.as_str())
+                                                {
+                                                    saw_stream_delta = true;
+                                                    append_bounded_text(
+                                                        &mut accumulated_text,
+                                                        text,
+                                                        MAX_ACCUMULATED_OUTPUT_BYTES,
+                                                    );
+                                                    let seq = sm_loop.lock().await.next_seq();
+                                                    let _ = event_tx
+                                                        .send(LocalHarnessEvent::new(
+                                                            run_id.clone(),
+                                                            server_id.clone(),
+                                                            conversation_id.clone(),
+                                                            seq,
+                                                            LocalHarnessEventPayload::TextDelta {
+                                                                text: text.to_string(),
+                                                                message_id: None,
+                                                            },
+                                                        ))
+                                                        .await;
+                                                }
+                                            }
+                                            Some("thinking_delta") => {
+                                                if let Some(thinking) = delta
+                                                    .get("thinking")
+                                                    .or_else(|| delta.get("text"))
+                                                    .and_then(|v| v.as_str())
+                                                {
+                                                    let seq = sm_loop.lock().await.next_seq();
+                                                    let _ = event_tx
+                                                        .send(LocalHarnessEvent::new(
+                                                            run_id.clone(),
+                                                            server_id.clone(),
+                                                            conversation_id.clone(),
+                                                            seq,
+                                                            LocalHarnessEventPayload::ThinkingDelta {
+                                                                text: thinking.to_string(),
+                                                                message_id: None,
+                                                            },
+                                                        ))
+                                                        .await;
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                Some("message_start") => {
+                                    if let Some(usage) = ev
+                                        .get("message")
+                                        .and_then(|m| m.get("usage"))
+                                        .and_then(parse_claude_usage)
+                                    {
+                                        merge_usage(&mut last_usage, &usage);
                                         let seq = sm_loop.lock().await.next_seq();
                                         let _ = event_tx
                                             .send(LocalHarnessEvent::new(
@@ -276,20 +515,21 @@ impl ClaudeByokAdapter {
                                                 server_id.clone(),
                                                 conversation_id.clone(),
                                                 seq,
-                                                LocalHarnessEventPayload::TextDelta {
-                                                    text: text.to_string(),
-                                                    message_id: None,
+                                                LocalHarnessEventPayload::Usage {
+                                                    usage,
+                                                    billing_mode: Some(
+                                                        effective_billing.to_string(),
+                                                    ),
                                                 },
                                             ))
                                             .await;
                                     }
                                 }
-                                Some("thinking_delta") => {
-                                    if let Some(thinking) = delta
-                                        .get("thinking")
-                                        .or_else(|| delta.get("text"))
-                                        .and_then(|v| v.as_str())
+                                Some("message_delta") => {
+                                    if let Some(usage) =
+                                        ev.get("usage").and_then(parse_claude_usage)
                                     {
+                                        merge_usage(&mut last_usage, &usage);
                                         let seq = sm_loop.lock().await.next_seq();
                                         let _ = event_tx
                                             .send(LocalHarnessEvent::new(
@@ -297,9 +537,11 @@ impl ClaudeByokAdapter {
                                                 server_id.clone(),
                                                 conversation_id.clone(),
                                                 seq,
-                                                LocalHarnessEventPayload::ThinkingDelta {
-                                                    text: thinking.to_string(),
-                                                    message_id: None,
+                                                LocalHarnessEventPayload::Usage {
+                                                    usage,
+                                                    billing_mode: Some(
+                                                        effective_billing.to_string(),
+                                                    ),
                                                 },
                                             ))
                                             .await;
@@ -352,6 +594,10 @@ impl ClaudeByokAdapter {
                                         .and_then(|v| v.as_str())
                                         .unwrap_or("tool")
                                         .to_string();
+                                    let input_val = b.get("input").cloned();
+                                    let synthesized_diff = input_val.as_ref().and_then(|inp| {
+                                        synthesize_claude_tool_diff(&tool_name, inp)
+                                    });
                                     let seq = sm_loop.lock().await.next_seq();
                                     let _ = event_tx
                                         .send(LocalHarnessEvent::new(
@@ -362,11 +608,29 @@ impl ClaudeByokAdapter {
                                             LocalHarnessEventPayload::ToolCall {
                                                 tool_call_id,
                                                 tool_name,
-                                                input: b.get("input").cloned(),
+                                                input: input_val,
                                                 status: Some("running".to_string()),
                                             },
                                         ))
                                         .await;
+                                    if let Some((path, diff)) = synthesized_diff {
+                                        let language = infer_language_from_path(&path);
+                                        let seq = sm_loop.lock().await.next_seq();
+                                        let _ = event_tx
+                                            .send(LocalHarnessEvent::new(
+                                                run_id.clone(),
+                                                server_id.clone(),
+                                                conversation_id.clone(),
+                                                seq,
+                                                LocalHarnessEventPayload::DiffPatch {
+                                                    path,
+                                                    diff,
+                                                    worktree_id: None,
+                                                    language,
+                                                },
+                                            ))
+                                            .await;
+                                    }
                                 }
                             }
                         }
@@ -382,6 +646,7 @@ impl ClaudeByokAdapter {
                                         .and_then(|v| v.as_str())
                                         .unwrap_or("claude-tool")
                                         .to_string();
+                                    let content_val = b.get("content").cloned();
                                     let seq = sm_loop.lock().await.next_seq();
                                     let _ = event_tx
                                         .send(LocalHarnessEvent::new(
@@ -392,14 +657,54 @@ impl ClaudeByokAdapter {
                                             LocalHarnessEventPayload::ToolResult {
                                                 tool_call_id,
                                                 tool_name: None,
-                                                output: b.get("content").cloned(),
+                                                output: content_val.clone(),
                                                 is_error: b
                                                     .get("is_error")
                                                     .and_then(|v| v.as_bool()),
                                             },
                                         ))
                                         .await;
+                                    if let Some(ref c) = content_val {
+                                        for (path, diff) in extract_claude_structured_patches(c) {
+                                            let language = infer_language_from_path(&path);
+                                            let seq = sm_loop.lock().await.next_seq();
+                                            let _ = event_tx
+                                                .send(LocalHarnessEvent::new(
+                                                    run_id.clone(),
+                                                    server_id.clone(),
+                                                    conversation_id.clone(),
+                                                    seq,
+                                                    LocalHarnessEventPayload::DiffPatch {
+                                                        path,
+                                                        diff,
+                                                        worktree_id: None,
+                                                        language,
+                                                    },
+                                                ))
+                                                .await;
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                        if let Some(res_obj) = obj.get("tool_use_result") {
+                            for (path, diff) in extract_claude_structured_patches(res_obj) {
+                                let language = infer_language_from_path(&path);
+                                let seq = sm_loop.lock().await.next_seq();
+                                let _ = event_tx
+                                    .send(LocalHarnessEvent::new(
+                                        run_id.clone(),
+                                        server_id.clone(),
+                                        conversation_id.clone(),
+                                        seq,
+                                        LocalHarnessEventPayload::DiffPatch {
+                                            path,
+                                            diff,
+                                            worktree_id: None,
+                                            language,
+                                        },
+                                    ))
+                                    .await;
                             }
                         }
                     }
@@ -497,6 +802,22 @@ impl ClaudeByokAdapter {
                         }
                     }
                     "result" => {
+                        if let Some(usage) = obj.get("usage").and_then(parse_claude_usage) {
+                            merge_usage(&mut last_usage, &usage);
+                            let seq = sm_loop.lock().await.next_seq();
+                            let _ = event_tx
+                                .send(LocalHarnessEvent::new(
+                                    run_id.clone(),
+                                    server_id.clone(),
+                                    conversation_id.clone(),
+                                    seq,
+                                    LocalHarnessEventPayload::Usage {
+                                        usage,
+                                        billing_mode: Some(effective_billing.to_string()),
+                                    },
+                                ))
+                                .await;
+                        }
                         let is_error = obj
                             .get("is_error")
                             .and_then(|v| v.as_bool())
@@ -551,7 +872,7 @@ impl ClaudeByokAdapter {
                                         } else {
                                             Some(accumulated_text.clone())
                                         },
-                                        usage: None,
+                                        usage: last_usage.clone(),
                                         billing_mode: Some(effective_billing.to_string()),
                                     },
                                 ))
@@ -689,6 +1010,7 @@ impl ClaudeByokAdapter {
             process: spawned.process,
             steer_tx,
             cancel_tx,
+            control_tx: None,
             exit_handle: Mutex::new(Some(exit_handle)),
         })
     }
@@ -718,5 +1040,80 @@ mod tests {
             env2.get("ANTHROPIC_API_KEY").map(String::as_str),
             Some("sk-ant-test")
         );
+    }
+
+    #[test]
+    fn claude_diff_synthesis_and_256kib_cap() {
+        let edit_in = serde_json::json!({
+            "file_path": "src/main.rs",
+            "old_string": "fn main() {\n    println!(\"old\");\n}",
+            "new_string": "fn main() {\n    println!(\"new\");\n}"
+        });
+        let (path, diff) = synthesize_claude_tool_diff("Edit", &edit_in).unwrap();
+        assert_eq!(path, "src/main.rs");
+        assert!(diff.contains("--- a/src/main.rs"));
+        assert!(diff.contains("-    println!(\"old\");"));
+        assert!(diff.contains("+    println!(\"new\");"));
+
+        let write_in = serde_json::json!({
+            "file_path": "hello.py",
+            "content": "print('hi')\n"
+        });
+        let (wpath, wdiff) = synthesize_claude_tool_diff("Write", &write_in).unwrap();
+        assert_eq!(wpath, "hello.py");
+        assert!(wdiff.contains("--- /dev/null"));
+        assert!(wdiff.contains("+print('hi')"));
+
+        let multi_in = serde_json::json!({
+            "file_path": "lib.ts",
+            "edits": [
+                {"old_string": "a = 1", "new_string": "a = 2"},
+                {"old_string": "b = 3", "new_string": "b = 4"}
+            ]
+        });
+        let (mpath, mdiff) = synthesize_claude_tool_diff("MultiEdit", &multi_in).unwrap();
+        assert_eq!(mpath, "lib.ts");
+        assert!(mdiff.contains("+a = 2"));
+        assert!(mdiff.contains("+b = 4"));
+
+        // Huge Write content is strictly capped at 256 KiB
+        let huge_in = serde_json::json!({
+            "file_path": "big.txt",
+            "content": "x\n".repeat(200_000)
+        });
+        let (_, huge_diff) = synthesize_claude_tool_diff("Write", &huge_in).unwrap();
+        assert!(huge_diff.len() <= MAX_DIFF_PATCH_BYTES);
+        assert!(huge_diff.contains("[diff truncated]"));
+    }
+
+    #[test]
+    fn claude_structured_patch_and_usage_parsing() {
+        let structured = serde_json::json!({
+            "filePath": "src/app.rs",
+            "structuredPatch": [{
+                "oldStart": 10,
+                "oldLines": 1,
+                "newStart": 10,
+                "newLines": 1,
+                "lines": ["-let x = 1;", "+let x = 2;"]
+            }]
+        });
+        let patches = extract_claude_structured_patches(&structured);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].0, "src/app.rs");
+        assert!(patches[0].1.contains("@@ -10,1 +10,1 @@"));
+        assert!(patches[0].1.contains("+let x = 2;"));
+
+        let usage = parse_claude_usage(&serde_json::json!({
+            "input_tokens": 120,
+            "output_tokens": 45,
+            "cache_read_input_tokens": 80,
+            "cache_creation_input_tokens": 10
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(120));
+        assert_eq!(usage.output_tokens, Some(45));
+        assert_eq!(usage.cache_read_tokens, Some(80));
+        assert_eq!(usage.cache_write_tokens, Some(10));
     }
 }

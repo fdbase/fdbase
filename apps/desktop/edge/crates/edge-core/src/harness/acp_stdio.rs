@@ -949,6 +949,7 @@ impl AcpStdioAdapter {
             process: spawned.process,
             steer_tx,
             cancel_tx,
+            control_tx: None,
             exit_handle: Mutex::new(Some(exit_handle)),
         })
     }

@@ -24,6 +24,8 @@ pub const MAX_NDJSON_LINE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ACCUMULATED_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Hard ceiling for captured child stderr output per harness run.
 pub const MAX_STDERR_CAPTURE_BYTES: usize = 16_384;
+/// Hard ceiling for a single synthesized or forwarded unified diff patch (256 KiB).
+pub const MAX_DIFF_PATCH_BYTES: usize = 256 * 1024;
 /// Hard ceiling for queued steers while awaiting permission or starting.
 pub const MAX_QUEUED_STEERS: usize = 64;
 /// Maximum time to wait for child exit after stdout EOF before killing the process tree.
@@ -37,6 +39,145 @@ pub fn append_bounded_text(dst: &mut String, chunk: &str, max_bytes: usize) {
     let remaining = max_bytes - dst.len();
     let slice = crate::compute_node::truncate_utf8_bytes(chunk, remaining);
     dst.push_str(slice);
+}
+
+/// Caps a unified diff payload at `max_bytes` (char-boundary safe), appending a concise
+/// truncation notice when the input exceeds the budget.
+pub fn cap_diff_bytes(diff: &str, max_bytes: usize) -> String {
+    if diff.len() <= max_bytes {
+        return diff.to_string();
+    }
+    const NOTICE: &str = "\n... [diff truncated]\n";
+    if max_bytes <= NOTICE.len() {
+        return crate::compute_node::truncate_utf8_bytes(diff, max_bytes).to_string();
+    }
+    let prefix = crate::compute_node::truncate_utf8_bytes(diff, max_bytes - NOTICE.len());
+    let mut out = String::with_capacity(prefix.len() + NOTICE.len());
+    out.push_str(prefix);
+    out.push_str(NOTICE);
+    out
+}
+
+/// Infers a syntax-highlighting language tag from a file path extension.
+pub fn infer_language_from_path(path: &str) -> Option<String> {
+    let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    let lang = match ext.as_str() {
+        "rs" => "rust",
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "py" => "python",
+        "go" => "go",
+        "json" | "jsonc" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "md" | "mdx" => "markdown",
+        "sh" | "bash" | "zsh" => "bash",
+        "sql" => "sql",
+        "html" | "htm" => "html",
+        "css" | "scss" => "css",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" => "cpp",
+        "java" => "java",
+        "rb" => "ruby",
+        "kt" | "kts" => "kotlin",
+        "swift" => "swift",
+        "xml" => "xml",
+        _ => return None,
+    };
+    Some(lang.to_string())
+}
+
+/// Pure-Rust unified diff synthesizer for single-hunk file edits or creations, bounded to
+/// `max_bytes` (e.g. `MAX_DIFF_PATCH_BYTES`).
+pub fn synthesize_unified_diff(
+    path: &str,
+    old_text: &str,
+    new_text: &str,
+    max_bytes: usize,
+) -> String {
+    let old_lines: Vec<&str> = if old_text.is_empty() {
+        Vec::new()
+    } else {
+        old_text.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new_text.is_empty() {
+        Vec::new()
+    } else {
+        new_text.lines().collect()
+    };
+
+    let mut out = String::new();
+    if old_lines.is_empty() {
+        out.push_str("--- /dev/null\n");
+        out.push_str(&format!("+++ b/{path}\n"));
+        out.push_str(&format!("@@ -0,0 +1,{} @@\n", new_lines.len()));
+        for line in &new_lines {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+            if out.len() > max_bytes {
+                return cap_diff_bytes(&out, max_bytes);
+            }
+        }
+        return cap_diff_bytes(&out, max_bytes);
+    }
+
+    // Trim common prefix and suffix with up to 3 lines of surrounding context.
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (old_lines.len() - prefix)
+        && suffix < (new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let ctx_before = prefix.saturating_sub(3);
+    let old_end = (old_lines.len() - suffix + 3).min(old_lines.len());
+    let new_end = (new_lines.len() - suffix + 3).min(new_lines.len());
+    let old_count = old_end.saturating_sub(ctx_before);
+    let new_count = new_end.saturating_sub(ctx_before);
+    let start_line = ctx_before + 1;
+
+    out.push_str(&format!("--- a/{path}\n"));
+    out.push_str(&format!("+++ b/{path}\n"));
+    out.push_str(&format!(
+        "@@ -{start_line},{old_count} +{start_line},{new_count} @@\n"
+    ));
+
+    for line in &old_lines[ctx_before..prefix] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &old_lines[prefix..old_lines.len() - suffix] {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+        if out.len() > max_bytes {
+            return cap_diff_bytes(&out, max_bytes);
+        }
+    }
+    for line in &new_lines[prefix..new_lines.len() - suffix] {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+        if out.len() > max_bytes {
+            return cap_diff_bytes(&out, max_bytes);
+        }
+    }
+    for line in &old_lines[old_lines.len() - suffix..old_end] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    cap_diff_bytes(&out, max_bytes)
 }
 
 /// Formats a non-zero exit code or Unix signal termination along with optional stderr detail.
@@ -250,6 +391,19 @@ pub enum LocalHarnessEventPayload {
         path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<String>,
+    },
+    DiffPatch {
+        path: String,
+        diff: String,
+        #[serde(rename = "worktreeId", skip_serializing_if = "Option::is_none")]
+        worktree_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+    Usage {
+        usage: LocalHarnessUsage,
+        #[serde(rename = "billingMode", skip_serializing_if = "Option::is_none")]
+        billing_mode: Option<String>,
     },
     Done {
         #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
@@ -1129,6 +1283,17 @@ impl AdapterStartContext {
     }
 }
 
+/// Optional session-level thread control commands supported by capable L1 adapters
+/// (e.g. Codex `app-server` `thread/fork` and `thread/compact/start`).
+pub enum SessionControlCommand {
+    ForkThread {
+        reply: oneshot::Sender<EdgeResult<String>>,
+    },
+    CompactThread {
+        reply: oneshot::Sender<EdgeResult<()>>,
+    },
+}
+
 /// Running local harness session handle returned by adapters.
 pub struct LocalHarnessSession {
     pub run_id: String,
@@ -1139,6 +1304,7 @@ pub struct LocalHarnessSession {
     pub process: Arc<ManagedProcess>,
     pub steer_tx: mpsc::Sender<(String, String)>,
     pub cancel_tx: mpsc::Sender<String>,
+    pub control_tx: Option<mpsc::Sender<SessionControlCommand>>,
     pub exit_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1156,6 +1322,57 @@ impl LocalHarnessSession {
     pub async fn respond_permission(&self, decision: PermissionDecision) -> bool {
         let mut sm = self.state_machine.lock().await;
         sm.resolve_permission(decision)
+    }
+
+    /// Requests the underlying harness session to fork the active thread, returning the newly
+    /// created external thread/session ID. Returns `UNSUPPORTED` for adapters that do not
+    /// implement thread forking.
+    pub async fn fork_thread(&self) -> EdgeResult<String> {
+        let Some(ref tx) = self.control_tx else {
+            return Err(EdgeError::Harness {
+                code: "UNSUPPORTED",
+                message: format!(
+                    "fork_thread is not supported by protocol {:?}",
+                    self.protocol
+                ),
+            });
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(SessionControlCommand::ForkThread { reply: reply_tx })
+            .await
+            .map_err(|_| EdgeError::Harness {
+                code: "INVALID_STATE",
+                message: "session control channel closed".to_string(),
+            })?;
+        reply_rx.await.map_err(|_| EdgeError::Harness {
+            code: "PROTOCOL_ERROR",
+            message: "fork_thread response channel dropped".to_string(),
+        })?
+    }
+
+    /// Requests the underlying harness session to compact the active thread context.
+    /// Returns `UNSUPPORTED` for adapters that do not implement thread compaction.
+    pub async fn compact_thread(&self) -> EdgeResult<()> {
+        let Some(ref tx) = self.control_tx else {
+            return Err(EdgeError::Harness {
+                code: "UNSUPPORTED",
+                message: format!(
+                    "compact_thread is not supported by protocol {:?}",
+                    self.protocol
+                ),
+            });
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(SessionControlCommand::CompactThread { reply: reply_tx })
+            .await
+            .map_err(|_| EdgeError::Harness {
+                code: "INVALID_STATE",
+                message: "session control channel closed".to_string(),
+            })?;
+        reply_rx.await.map_err(|_| EdgeError::Harness {
+            code: "PROTOCOL_ERROR",
+            message: "compact_thread response channel dropped".to_string(),
+        })?
     }
 
     pub async fn cancel(&self, reason: &str) {

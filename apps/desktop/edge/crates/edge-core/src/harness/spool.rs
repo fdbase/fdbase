@@ -60,7 +60,7 @@ impl PendingDelta {
 
 /// Async DeltaCoalescer task batching high-frequency text/thinking deltas by 300ms or 8 KiB
 /// while immediately flushing structural events (`tool_call`, `tool_result`, `permission_request`,
-/// `artifact`, `done`, `error`) in strict causal order.
+/// `artifact`, `diff_patch`, `usage`, `done`, `error`) in strict causal order.
 pub struct DeltaCoalescer {
     in_tx: mpsc::Sender<LocalHarnessEvent>,
 }

@@ -16,11 +16,12 @@ use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env};
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::types::{
     AdapterStartContext, LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload,
-    LocalHarnessProtocol, LocalHarnessSession, MAX_ACCUMULATED_OUTPUT_BYTES, ManagedProcess,
-    POST_EOF_EXIT_WAIT, PermissionDecision, PermissionOption, RunLifecycleState,
-    RunRaceStateMachine, append_bounded_text, read_ndjson_lines_to_channel,
+    LocalHarnessProtocol, LocalHarnessSession, LocalHarnessUsage, MAX_ACCUMULATED_OUTPUT_BYTES,
+    MAX_DIFF_PATCH_BYTES, ManagedProcess, POST_EOF_EXIT_WAIT, PermissionDecision, PermissionOption,
+    RunLifecycleState, RunRaceStateMachine, SessionControlCommand, append_bounded_text,
+    cap_diff_bytes, infer_language_from_path, read_ndjson_lines_to_channel,
     sanitize_cli_option_value, sanitize_extra_args, spawn_stderr_collector,
-    spawn_stdin_json_writer_with_shutdown,
+    spawn_stdin_json_writer_with_shutdown, synthesize_unified_diff,
 };
 
 /// Non-secret existence check for `~/.codex/auth.json` (NEVER reads file contents).
@@ -90,6 +91,201 @@ pub async fn build_codex_child_env_async(
     )
 }
 
+/// Parses Codex app-server token usage payloads (`thread/tokenUsage/updated`, `turn/completed`, etc.).
+pub(crate) fn parse_codex_usage(val: &serde_json::Value) -> Option<LocalHarnessUsage> {
+    let obj = val.as_object()?;
+    let nested = obj
+        .get("tokenUsage")
+        .or_else(|| obj.get("token_usage"))
+        .or_else(|| obj.get("usage"))
+        .and_then(|v| v.as_object());
+    let source = nested
+        .and_then(|n| {
+            n.get("total")
+                .or_else(|| n.get("last"))
+                .and_then(|v| v.as_object())
+                .or(Some(n))
+        })
+        .unwrap_or(obj);
+
+    let input = source
+        .get("inputTokens")
+        .or_else(|| source.get("input_tokens"))
+        .or_else(|| source.get("promptTokens"))
+        .and_then(|v| v.as_u64());
+    let output = source
+        .get("outputTokens")
+        .or_else(|| source.get("output_tokens"))
+        .or_else(|| source.get("completionTokens"))
+        .and_then(|v| v.as_u64());
+    let cache_read = source
+        .get("cachedInputTokens")
+        .or_else(|| source.get("cached_input_tokens"))
+        .or_else(|| source.get("cacheReadTokens"))
+        .or_else(|| source.get("cache_read_tokens"))
+        .and_then(|v| v.as_u64());
+    let cache_write = source
+        .get("cacheWriteTokens")
+        .or_else(|| source.get("cache_write_tokens"))
+        .and_then(|v| v.as_u64());
+
+    if input.is_none() && output.is_none() && cache_read.is_none() && cache_write.is_none() {
+        return None;
+    }
+    Some(LocalHarnessUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+    })
+}
+
+fn merge_codex_usage(target: &mut Option<LocalHarnessUsage>, incoming: LocalHarnessUsage) {
+    match target {
+        Some(acc) => {
+            if incoming.input_tokens.is_some() {
+                acc.input_tokens = incoming.input_tokens;
+            }
+            if incoming.output_tokens.is_some() {
+                acc.output_tokens = incoming.output_tokens;
+            }
+            if incoming.cache_read_tokens.is_some() {
+                acc.cache_read_tokens = incoming.cache_read_tokens;
+            }
+            if incoming.cache_write_tokens.is_some() {
+                acc.cache_write_tokens = incoming.cache_write_tokens;
+            }
+        }
+        None => *target = Some(incoming),
+    }
+}
+
+/// Extracts bounded unified diff patches from Codex file-change / diff notifications or items.
+pub(crate) fn extract_codex_diff_patches(
+    params: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, String, Option<String>)> {
+    let mut out = Vec::new();
+
+    let push_entry =
+        |out: &mut Vec<(String, String, Option<String>)>, path: &str, raw_diff: &str| {
+            if raw_diff.is_empty() {
+                return;
+            }
+            let clean_path = if path.is_empty() {
+                "workspace.patch"
+            } else {
+                path
+            };
+            out.push((
+                clean_path.to_string(),
+                cap_diff_bytes(raw_diff, MAX_DIFF_PATCH_BYTES),
+                infer_language_from_path(clean_path),
+            ));
+        };
+
+    if let Some(changes) = params.get("changes").and_then(|v| v.as_array()) {
+        for change in changes {
+            let Some(cobj) = change.as_object() else {
+                continue;
+            };
+            let path = cobj
+                .get("path")
+                .or_else(|| cobj.get("filePath"))
+                .or_else(|| cobj.get("file_path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Some(diff) = cobj
+                .get("diff")
+                .or_else(|| cobj.get("patch"))
+                .or_else(|| cobj.get("unifiedDiff"))
+                .and_then(|v| v.as_str())
+            {
+                push_entry(&mut out, path, diff);
+            } else if let (Some(old), Some(new)) = (
+                cobj.get("oldText")
+                    .or_else(|| cobj.get("before"))
+                    .and_then(|v| v.as_str()),
+                cobj.get("newText")
+                    .or_else(|| cobj.get("after"))
+                    .and_then(|v| v.as_str()),
+            ) {
+                let diff = synthesize_unified_diff(path, old, new, MAX_DIFF_PATCH_BYTES);
+                push_entry(&mut out, path, &diff);
+            }
+        }
+    }
+
+    if out.is_empty()
+        && let Some(diff) = params
+            .get("diff")
+            .or_else(|| params.get("patch"))
+            .or_else(|| params.get("unifiedDiff"))
+            .or_else(|| params.get("delta"))
+            .and_then(|v| v.as_str())
+    {
+        let path = params
+            .get("path")
+            .or_else(|| params.get("filePath"))
+            .or_else(|| params.get("file_path"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                diff.lines()
+                    .find_map(|l| l.strip_prefix("+++ b/").or_else(|| l.strip_prefix("+++ ")))
+            })
+            .unwrap_or("workspace.patch");
+        push_entry(&mut out, path, diff);
+    }
+
+    out
+}
+
+type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<EdgeResult<serde_json::Value>>>>>;
+
+async fn send_codex_rpc(
+    pending: &PendingRpcMap,
+    stdin: &mpsc::Sender<serde_json::Value>,
+    seq: &Arc<AtomicU64>,
+    method: &str,
+    params: serde_json::Value,
+) -> EdgeResult<serde_json::Value> {
+    let id = seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = oneshot::channel();
+    pending.lock().await.insert(id, tx);
+    if stdin
+        .send(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .await
+        .is_err()
+    {
+        pending.lock().await.remove(&id);
+        return Err(EdgeError::Harness {
+            code: "PROTOCOL_ERROR",
+            message: format!("failed writing Codex RPC '{method}'"),
+        });
+    }
+    match tokio::time::timeout(Duration::from_secs(15), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => {
+            pending.lock().await.remove(&id);
+            Err(EdgeError::Harness {
+                code: "PROTOCOL_ERROR",
+                message: format!("Codex RPC '{method}' channel dropped"),
+            })
+        }
+        Err(_) => {
+            pending.lock().await.remove(&id);
+            Err(EdgeError::Harness {
+                code: "PROTOCOL_ERROR",
+                message: format!("Codex RPC '{method}' timed out"),
+            })
+        }
+    }
+}
+
 pub struct CodexAppServerAdapter;
 
 impl CodexAppServerAdapter {
@@ -146,6 +342,78 @@ impl CodexAppServerAdapter {
 
         let (steer_tx, mut steer_rx) = mpsc::channel::<(String, String)>(16);
         let (cancel_tx, mut cancel_rx) = mpsc::channel::<String>(4);
+        let (control_tx, mut control_rx) = mpsc::channel::<SessionControlCommand>(8);
+
+        // Session control task (`thread/fork`, `thread/compact/start`)
+        {
+            let pending = pending_rpc.clone();
+            let stdin = stdin_tx.clone();
+            let seq = rpc_seq.clone();
+            let tid = thread_id_slot.clone();
+            let done = done_token.clone();
+            tokio::spawn(async move {
+                loop {
+                    let maybe_cmd = tokio::select! {
+                        _ = done.cancelled() => None,
+                        cmd = control_rx.recv() => cmd,
+                    };
+                    let Some(cmd) = maybe_cmd else {
+                        break;
+                    };
+                    let current_tid = tid.lock().await.clone();
+                    match cmd {
+                        SessionControlCommand::ForkThread { reply } => {
+                            let Some(thread_id) = current_tid else {
+                                let _ = reply.send(Err(EdgeError::Harness {
+                                    code: "THREAD_NOT_READY",
+                                    message: "Codex thread ID is not yet initialized".to_string(),
+                                }));
+                                continue;
+                            };
+                            let res = send_codex_rpc(
+                                &pending,
+                                &stdin,
+                                &seq,
+                                "thread/fork",
+                                serde_json::json!({ "threadId": thread_id }),
+                            )
+                            .await
+                            .and_then(|v| {
+                                v.pointer("/thread/id")
+                                    .or_else(|| v.get("threadId"))
+                                    .and_then(|id| id.as_str())
+                                    .map(ToString::to_string)
+                                    .ok_or_else(|| EdgeError::Harness {
+                                        code: "PROTOCOL_ERROR",
+                                        message: "Codex thread/fork response missing thread id"
+                                            .to_string(),
+                                    })
+                            });
+                            let _ = reply.send(res);
+                        }
+                        SessionControlCommand::CompactThread { reply } => {
+                            let Some(thread_id) = current_tid else {
+                                let _ = reply.send(Err(EdgeError::Harness {
+                                    code: "THREAD_NOT_READY",
+                                    message: "Codex thread ID is not yet initialized".to_string(),
+                                }));
+                                continue;
+                            };
+                            let res = send_codex_rpc(
+                                &pending,
+                                &stdin,
+                                &seq,
+                                "thread/compact/start",
+                                serde_json::json!({ "threadId": thread_id }),
+                            )
+                            .await
+                            .map(|_| ());
+                            let _ = reply.send(res);
+                        }
+                    }
+                }
+            });
+        }
 
         // Steer task
         {
@@ -256,44 +524,7 @@ impl CodexAppServerAdapter {
             let pending = pending_hs.clone();
             let stdin = stdin_hs.clone();
             let seq = seq_hs.clone();
-            async move {
-                let id = seq.fetch_add(1, Ordering::Relaxed) + 1;
-                let (tx, rx) = oneshot::channel();
-                pending.lock().await.insert(id, tx);
-                if stdin
-                    .send(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "method": method,
-                        "params": params,
-                    }))
-                    .await
-                    .is_err()
-                {
-                    pending.lock().await.remove(&id);
-                    return Err(EdgeError::Harness {
-                        code: "PROTOCOL_ERROR",
-                        message: format!("failed writing Codex RPC '{method}'"),
-                    });
-                }
-                match tokio::time::timeout(Duration::from_secs(15), rx).await {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(_)) => {
-                        pending.lock().await.remove(&id);
-                        Err(EdgeError::Harness {
-                            code: "PROTOCOL_ERROR",
-                            message: format!("Codex RPC '{method}' channel dropped"),
-                        })
-                    }
-                    Err(_) => {
-                        pending.lock().await.remove(&id);
-                        Err(EdgeError::Harness {
-                            code: "PROTOCOL_ERROR",
-                            message: format!("Codex RPC '{method}' timed out"),
-                        })
-                    }
-                }
-            }
+            async move { send_codex_rpc(&pending, &stdin, &seq, &method, params).await }
         };
 
         let stdin_notif = stdin_tx.clone();
@@ -363,6 +594,7 @@ impl CodexAppServerAdapter {
         let done_for_loop = done_token;
         let exit_handle = tokio::spawn(async move {
             let mut accumulated_text = String::new();
+            let mut latest_usage: Option<LocalHarnessUsage> = None;
             let mut saw_delta = false;
             let stdout = spawned.stdout;
             let mut broke_on_turn_end = false;
@@ -695,6 +927,8 @@ impl CodexAppServerAdapter {
                                 let is_error =
                                     matches!(status, Some("failed" | "declined")) || exit_code != 0;
                                 let seq = sm_loop.lock().await.next_seq();
+                                let is_file_change =
+                                    item_type == "fileChange" || tool_name == "apply_patch";
                                 let _ = event_tx
                                     .send(LocalHarnessEvent::new(
                                         run_id.clone(),
@@ -713,6 +947,70 @@ impl CodexAppServerAdapter {
                                         },
                                     ))
                                     .await;
+                                if is_file_change {
+                                    for (path, diff, language) in extract_codex_diff_patches(item) {
+                                        let diff_seq = sm_loop.lock().await.next_seq();
+                                        let _ = event_tx
+                                            .send(LocalHarnessEvent::new(
+                                                run_id.clone(),
+                                                server_id.clone(),
+                                                conversation_id.clone(),
+                                                diff_seq,
+                                                LocalHarnessEventPayload::DiffPatch {
+                                                    path,
+                                                    diff,
+                                                    worktree_id: None,
+                                                    language,
+                                                },
+                                            ))
+                                            .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "turn/diff/updated"
+                    | "item/fileChange/outputDelta"
+                    | "item/fileChange/updated"
+                    | "fileChange/updated" => {
+                        for (path, diff, language) in extract_codex_diff_patches(&params) {
+                            let seq = sm_loop.lock().await.next_seq();
+                            let _ = event_tx
+                                .send(LocalHarnessEvent::new(
+                                    run_id.clone(),
+                                    server_id.clone(),
+                                    conversation_id.clone(),
+                                    seq,
+                                    LocalHarnessEventPayload::DiffPatch {
+                                        path,
+                                        diff,
+                                        worktree_id: None,
+                                        language,
+                                    },
+                                ))
+                                .await;
+                        }
+                    }
+                    "thread/tokenUsage/updated"
+                    | "turn/tokenUsage/updated"
+                    | "tokenUsage/updated" => {
+                        let params_val = serde_json::Value::Object(params);
+                        if let Some(u) = parse_codex_usage(&params_val) {
+                            merge_codex_usage(&mut latest_usage, u);
+                            if let Some(snapshot) = latest_usage.clone() {
+                                let seq = sm_loop.lock().await.next_seq();
+                                let _ = event_tx
+                                    .send(LocalHarnessEvent::new(
+                                        run_id.clone(),
+                                        server_id.clone(),
+                                        conversation_id.clone(),
+                                        seq,
+                                        LocalHarnessEventPayload::Usage {
+                                            usage: snapshot,
+                                            billing_mode: Some(effective_billing.to_string()),
+                                        },
+                                    ))
+                                    .await;
                             }
                         }
                     }
@@ -727,6 +1025,28 @@ impl CodexAppServerAdapter {
                         }
                     }
                     "turn/completed" => {
+                        if let Some(u) =
+                            params.get("turn").and_then(parse_codex_usage).or_else(|| {
+                                parse_codex_usage(&serde_json::Value::Object(params.clone()))
+                            })
+                        {
+                            merge_codex_usage(&mut latest_usage, u);
+                            if let Some(snapshot) = latest_usage.clone() {
+                                let seq = sm_loop.lock().await.next_seq();
+                                let _ = event_tx
+                                    .send(LocalHarnessEvent::new(
+                                        run_id.clone(),
+                                        server_id.clone(),
+                                        conversation_id.clone(),
+                                        seq,
+                                        LocalHarnessEventPayload::Usage {
+                                            usage: snapshot,
+                                            billing_mode: Some(effective_billing.to_string()),
+                                        },
+                                    ))
+                                    .await;
+                            }
+                        }
                         let status = params
                             .get("turn")
                             .and_then(|t| t.get("status"))
@@ -768,7 +1088,7 @@ impl CodexAppServerAdapter {
                                         } else {
                                             Some(accumulated_text.clone())
                                         },
-                                        usage: None,
+                                        usage: latest_usage.clone(),
                                         billing_mode: Some(effective_billing.to_string()),
                                     },
                                 ))
@@ -873,7 +1193,7 @@ impl CodexAppServerAdapter {
                                 } else {
                                     Some(accumulated_text)
                                 },
-                                usage: None,
+                                usage: latest_usage,
                                 billing_mode: Some(effective_billing.to_string()),
                             },
                         ))
@@ -912,7 +1232,41 @@ impl CodexAppServerAdapter {
             process: spawned.process,
             steer_tx,
             cancel_tx,
+            control_tx: Some(control_tx),
             exit_handle: Mutex::new(Some(exit_handle)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_usage_and_diff_patch_parsing_with_256kib_cap() {
+        let usage_val = serde_json::json!({
+            "tokenUsage": {
+                "total": {
+                    "inputTokens": 400,
+                    "outputTokens": 90,
+                    "cachedInputTokens": 120
+                }
+            }
+        });
+        let usage = parse_codex_usage(&usage_val).expect("usage should parse");
+        assert_eq!(usage.input_tokens, Some(400));
+        assert_eq!(usage.output_tokens, Some(90));
+        assert_eq!(usage.cache_read_tokens, Some(120));
+
+        let huge_diff = format!("--- a/big.rs\n+++ b/big.rs\n+{}\n", "x".repeat(300 * 1024));
+        let mut params = serde_json::Map::new();
+        params.insert("path".into(), serde_json::json!("big.rs"));
+        params.insert("diff".into(), serde_json::json!(huge_diff));
+        let patches = extract_codex_diff_patches(&params);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].0, "big.rs");
+        assert_eq!(patches[0].2.as_deref(), Some("rust"));
+        assert!(patches[0].1.len() <= MAX_DIFF_PATCH_BYTES);
+        assert!(patches[0].1.contains("truncated"));
     }
 }

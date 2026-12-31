@@ -1480,3 +1480,215 @@ async fn seal35_acp_adr08_env_scrubbing_and_spool_torn_utf8_recovery() {
         "torn trailing UTF-8 must not break recovery of prior valid events"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_byok_emits_diff_patches_usage_snapshots_and_rejects_unsupported_thread_controls() {
+    let dir = tempdir().unwrap();
+    let script = write_exec_script(
+        dir.path(),
+        "mock-claude-l1.sh",
+        r##"
+IFS= read -r _user_msg
+printf '{"type":"stream_event","session_id":"cl-l1-1","event":{"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":40}}}}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-edit","name":"Edit","input":{"file_path":"src/lib.rs","old_string":"let a = 1;","new_string":"let a = 2;"}}]}}\n'
+printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-edit","content":"ok","is_error":false}]},"tool_use_result":{"filePath":"src/extra.rs","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]}}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-write","name":"Write","input":{"file_path":"notes.md","content":"# Hello\\n"}}]}}\n'
+printf '{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":35}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"All patched","usage":{"input_tokens":100,"output_tokens":35,"cache_read_input_tokens":40}}\n'
+"##,
+    );
+
+    let mut extra_env = HashMap::new();
+    extra_env.insert("ANTHROPIC_API_KEY".into(), "sk-ant-l1-test".into());
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let sess = ClaudeByokAdapter::start(AdapterStartContext {
+        request: base_run_request("run-claude-l1", "claude", dir.path()),
+        resolved_cwd: dir.path().to_path_buf(),
+        allowed_roots: vec![dir.path().to_path_buf()],
+        binary_path: script,
+        env: extra_env,
+        home_dir: Some(dir.path().to_path_buf()),
+        kill_grace: Duration::from_millis(80),
+        event_tx: tx,
+    })
+    .await
+    .unwrap();
+
+    // Non-Codex adapter returns UNSUPPORTED for fork_thread / compact_thread
+    let fork_err = sess.fork_thread().await.unwrap_err();
+    assert!(fork_err.to_string().contains("not supported"));
+    let compact_err = sess.compact_thread().await.unwrap_err();
+    assert!(compact_err.to_string().contains("not supported"));
+
+    let mut events = Vec::new();
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for Claude L1 events")
+    {
+        let done = matches!(ev.payload, LocalHarnessEventPayload::Done { .. });
+        events.push(ev);
+        if done {
+            break;
+        }
+    }
+    sess.wait_for_exit().await;
+
+    let diffs: Vec<(&str, &str, Option<&str>)> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            LocalHarnessEventPayload::DiffPatch {
+                path,
+                diff,
+                language,
+                ..
+            } => Some((path.as_str(), diff.as_str(), language.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        diffs.len(),
+        3,
+        "expected Edit + structuredPatch + Write diffs"
+    );
+    assert_eq!(diffs[0].0, "src/lib.rs");
+    assert_eq!(diffs[0].2, Some("rust"));
+    assert!(diffs[0].1.contains("+let a = 2;"));
+    assert_eq!(diffs[1].0, "src/extra.rs");
+    assert!(diffs[1].1.contains("+new"));
+    assert_eq!(diffs[2].0, "notes.md");
+    assert_eq!(diffs[2].2, Some("markdown"));
+    assert!(diffs[2].1.contains("+# Hello"));
+
+    let usage_events: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e.payload, LocalHarnessEventPayload::Usage { .. }))
+        .collect();
+    assert_eq!(
+        usage_events.len(),
+        3,
+        "expected message_start + message_delta + result Usage events"
+    );
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        LocalHarnessEventPayload::Done {
+            usage: Some(u),
+            billing_mode: Some(bm),
+            ..
+        } if u.input_tokens == Some(100) && u.output_tokens == Some(35) && bm == "byok_api"
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_app_server_supports_resume_fork_compact_diff_patches_and_usage() {
+    let dir = tempdir().unwrap();
+    let stdin_log = dir.path().join("codex_l1_stdin.log");
+    let script = write_exec_script(
+        dir.path(),
+        "mock-codex-l1.sh",
+        &format!(
+            r#"
+# 1. initialize (id=1)
+IFS= read -r l1; printf '%s\n' "$l1" >> '{log}'
+printf '{{"jsonrpc":"2.0","id":1,"result":{{"serverInfo":{{"name":"mock-codex-v2"}}}}}}\n'
+# 2. initialized notification
+IFS= read -r l2; printf '%s\n' "$l2" >> '{log}'
+# 3. thread/resume (id=2) because external_session_id was provided
+IFS= read -r l3; printf '%s\n' "$l3" >> '{log}'
+printf '{{"jsonrpc":"2.0","id":2,"result":{{"thread":{{"id":"thr-resumed-99"}}}}}}\n'
+# 4. turn/start (id=3)
+IFS= read -r l4; printf '%s\n' "$l4" >> '{log}'
+printf '{{"jsonrpc":"2.0","id":3,"result":{{"turn":{{"id":"turn-1"}}}}}}\n'
+# Emit diff notifications + usage update
+printf '{{"jsonrpc":"2.0","method":"turn/diff/updated","params":{{"path":"src/main.rs","diff":"--- a/src/main.rs\\n+++ b/src/main.rs\\n@@ -1,1 +1,1 @@\\n-old\\n+new\\n"}}}}\n'
+printf '{{"jsonrpc":"2.0","method":"item/fileChange/outputDelta","params":{{"changes":[{{"path":"Cargo.toml","diff":"--- a/Cargo.toml\\n+++ b/Cargo.toml\\n@@ -1,1 +1,1 @@\\n-0.1\\n+0.2\\n"}}]}}}}\n'
+printf '{{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{{"tokenUsage":{{"total":{{"inputTokens":250,"outputTokens":75,"cachedInputTokens":50}}}}}}}}\n'
+# 5. Wait for thread/fork (id=4) and thread/compact/start (id=5) from session control methods
+IFS= read -r l5; printf '%s\n' "$l5" >> '{log}'
+printf '{{"jsonrpc":"2.0","id":4,"result":{{"thread":{{"id":"thr-forked-100"}}}}}}\n'
+IFS= read -r l6; printf '%s\n' "$l6" >> '{log}'
+printf '{{"jsonrpc":"2.0","id":5,"result":{{"ok":true}}}}\n'
+printf '{{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{{"itemId":"m-1","delta":"Resumed and compacted."}}}}\n'
+printf '{{"jsonrpc":"2.0","method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}\n'
+"#,
+            log = stdin_log.to_string_lossy()
+        ),
+    );
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut req = base_run_request("run-codex-l1", "codex", dir.path());
+    req.external_session_id = Some("thr-resumed-99".into());
+
+    let sess = CodexAppServerAdapter::start(AdapterStartContext {
+        request: req,
+        resolved_cwd: dir.path().to_path_buf(),
+        allowed_roots: vec![dir.path().to_path_buf()],
+        binary_path: script,
+        env: HashMap::new(),
+        home_dir: Some(dir.path().to_path_buf()),
+        kill_grace: Duration::from_millis(80),
+        event_tx: tx,
+    })
+    .await
+    .unwrap();
+
+    let mut events = Vec::new();
+    let mut controls_invoked = false;
+    let mut forked_id = String::new();
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for Codex L1 events")
+    {
+        let is_usage = matches!(ev.payload, LocalHarnessEventPayload::Usage { .. });
+        let done = matches!(ev.payload, LocalHarnessEventPayload::Done { .. });
+        events.push(ev);
+        if is_usage && !controls_invoked {
+            controls_invoked = true;
+            forked_id = sess.fork_thread().await.expect("fork_thread must succeed");
+            sess.compact_thread()
+                .await
+                .expect("compact_thread must succeed");
+        }
+        if done {
+            break;
+        }
+    }
+    sess.wait_for_exit().await;
+
+    assert_eq!(forked_id, "thr-forked-100");
+    let diffs: Vec<(&str, Option<&str>)> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            LocalHarnessEventPayload::DiffPatch { path, language, .. } => {
+                Some((path.as_str(), language.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        diffs,
+        vec![("src/main.rs", Some("rust")), ("Cargo.toml", Some("toml"))]
+    );
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        LocalHarnessEventPayload::Usage { usage, .. }
+            if usage.input_tokens == Some(250)
+                && usage.output_tokens == Some(75)
+                && usage.cache_read_tokens == Some(50)
+    )));
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        LocalHarnessEventPayload::Done {
+            external_session_id: Some(tid),
+            usage: Some(u),
+            ..
+        } if tid == "thr-resumed-99" && u.input_tokens == Some(250)
+    )));
+
+    let logged = std::fs::read_to_string(&stdin_log).unwrap();
+    assert!(logged.contains(r#""method":"thread/resume""#));
+    assert!(logged.contains(r#""method":"thread/fork""#));
+    assert!(logged.contains(r#""method":"thread/compact/start""#));
+}
