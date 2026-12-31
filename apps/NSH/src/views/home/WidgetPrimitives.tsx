@@ -7,15 +7,16 @@
  * reactive signals for local state, monochrome Tone UI surfaces).
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button, Calendar, Checkbox } from "nsh/base";
-import { Arc, Area, Bar, Grid, Line, Pie, Plot, PlotAxis } from "nsh/base/plot";
+import { Button, Checkbox } from "nsh/base";
+import { Arc, Line, Plot } from "nsh/base/plot";
 import { t } from "../../lib/i18n";
-import { navigate, quickCaptureOpen } from "../../lib/store";
-import type {
-  WidgetChartSeries,
-  WidgetPrimitiveSpec,
-} from "../../lib/types";
+import type { WidgetListItem, WidgetPrimitiveSpec } from "../../lib/types";
 import { G2, MOTION, ToneBadge, ToneIcon, type ToneIconName, ToneSegmented } from "../../ui";
+import { navigate, quickCaptureOpen } from "../../lib/store";
+import { CalendarPrimitive, filterCalendarSplitItems } from "./primitives/CalendarPrimitive";
+import { ChartPrimitive } from "./primitives/ChartPrimitive";
+
+export { CalendarPrimitive, ChartPrimitive };
 
 const VALID_ICONS: ReadonlySet<string> = new Set<ToneIconName>([
   "home",
@@ -159,22 +160,48 @@ function formatCountdown(targetAt: string, unit: "days" | "hours" | "auto" = "au
   return { value: String(days), unitLabel: t("widget.countdown.daysLeft") };
 }
 
-function flattenSeries(series: WidgetChartSeries[]): { x: string; y: number }[] {
-  const first = series[0];
-  if (!first || !Array.isArray(first.data)) return [];
-  return first.data.map((pt) => ({ x: String(pt.x), y: Number(pt.y) || 0 }));
+interface NormalizedProgressSegment {
+  id: string;
+  label: string;
+  current: number;
+  total: number;
+}
+
+function extractProgressSegments(
+  spec: Extract<WidgetPrimitiveSpec, { kind: "progress" }>,
+): NormalizedProgressSegment[] {
+  const raw = (spec as { segments?: unknown }).segments;
+  if (!Array.isArray(raw)) return [];
+  const out: NormalizedProgressSegment[] = [];
+  raw.forEach((entry, idx) => {
+    if (typeof entry !== "object" || entry === null) return;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    if (!label) return;
+    const current = Number(obj.current ?? obj.value ?? 0) || 0;
+    const total = Number(obj.total ?? obj.target ?? 0) || 0;
+    out.push({
+      id: typeof obj.id === "string" && obj.id ? obj.id : `seg-${idx}`,
+      label,
+      current,
+      total,
+    });
+  });
+  return out.slice(0, 3);
 }
 
 export interface WidgetPrimitiveRendererProps {
   spec: WidgetPrimitiveSpec;
   inverted?: boolean;
+  compact?: boolean;
   handlers?: WidgetInteractionHandlers;
 }
 
 export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JSX.Element {
   const primaryText = () => (props.inverted ? "text-background" : "text-foreground");
-  const mutedText = () => (props.inverted ? "text-background/70" : "text-ink-tertiary");
-  const subtleBg = () => (props.inverted ? "bg-background/10" : "bg-tint-group");
+  const secondaryText = () => (props.inverted ? "text-background/85" : "text-ink-secondary");
+  const mutedText = () => (props.inverted ? "text-background/75" : "text-ink-tertiary");
+  const subtleBg = () => (props.inverted ? "bg-background/12" : "bg-tint-group");
   const hoverRow = () =>
     props.inverted
       ? "hover:bg-background/15 active:bg-background/20"
@@ -198,7 +225,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   {spec.value}
                 </Text>
                 <If when={Boolean(spec.unit)}>
-                  <Text class={`text-sm font-medium ${mutedText()}`}>{spec.unit ?? ""}</Text>
+                  <Text class={`text-sm font-medium ${secondaryText()}`}>{spec.unit ?? ""}</Text>
                 </If>
               </View>
               <If when={Boolean(spec.label)}>
@@ -207,8 +234,12 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
             </View>
             <If when={sparkData.length >= 2}>
               <View class="h-[40px] w-full">
-                <Plot data={sparkData} x={(_, i) => i} y={(d) => d.y}>
-                  <Line y={(d) => d.y} curve="natural" />
+                <Plot data={sparkData} x={(_, i) => i} y={(d) => d.y} class="w-full h-[40px]">
+                  <Line
+                    y={(d) => d.y}
+                    curve="natural"
+                    class={props.inverted ? "stroke-background" : "stroke-foreground"}
+                  />
                 </Plot>
               </View>
             </If>
@@ -236,7 +267,12 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   class={`flex-1 min-w-[92px] rounded-[12px] px-3 py-2.5 gap-1 ${subtleBg()} ${hoverRow()}`}
                   onPress={() => dispatchWidgetAction(item().uri, undefined, props.handlers)}
                 >
-                  <Text class={`text-xs truncate ${mutedText()}`}>{item().label}</Text>
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                  >
+                    {item().label}
+                  </Text>
                   <View class="flex-row items-baseline gap-1.5">
                     <Text class={`text-xl font-semibold tabular-nums ${primaryText()}`}>
                       {item().value}
@@ -257,16 +293,26 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
       case "countdown": {
         const info = formatCountdown(spec.target_at, spec.unit ?? "auto");
         return (
-          <View class="flex-1 justify-between gap-2" testID="primitive-countdown">
-            <Text class={`text-xs ${mutedText()}`}>{spec.label}</Text>
+          <View class="flex-1 justify-center gap-2 py-1" testID="primitive-countdown">
+            <Text
+              style={{ numberOfLines: 1 }}
+              class={`text-xs font-medium line-clamp-1 truncate ${secondaryText()}`}
+            >
+              {spec.label}
+            </Text>
             <View class="flex-row items-baseline gap-1.5">
               <Text class={`text-4xl font-semibold tabular-nums ${primaryText()}`}>
                 {info.value}
               </Text>
-              <Text class={`text-sm font-medium ${mutedText()}`}>{info.unitLabel}</Text>
+              <Text class={`text-sm font-medium ${secondaryText()}`}>{info.unitLabel}</Text>
             </View>
             <If when={Boolean(spec.sublabel)}>
-              <Text class={`text-xs truncate ${mutedText()}`}>{spec.sublabel ?? ""}</Text>
+              <Text
+                style={{ numberOfLines: 1 }}
+                class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+              >
+                {spec.sublabel ?? ""}
+              </Text>
             </If>
           </View>
         );
@@ -278,144 +324,108 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
             ? Math.max(0, Math.min(100, Math.round((spec.current / spec.total) * 100)))
             : 0;
         const ringEndAngle = -Math.PI / 2 + (pct / 100) * Math.PI * 2;
+        const segments = extractProgressSegments(spec);
         return (
           <View class="flex-1 min-h-0 justify-between gap-2 overflow-hidden" testID="primitive-progress">
-            <View class="flex-row items-center justify-between gap-2 min-w-0">
-              <Text class={`text-xs truncate flex-1 ${mutedText()}`}>{spec.label}</Text>
-              <Text class={`text-xs font-semibold tabular-nums ${primaryText()}`}>{pct}%</Text>
-            </View>
-            <If
-              when={spec.variant === "ring"}
-              else={
-                <View class={`h-[8px] w-full rounded-full overflow-hidden ${subtleBg()}`}>
-                  <View
-                    style={{ width: `${pct}%` }}
-                    class={`h-full rounded-full ${props.inverted ? "bg-background" : "bg-foreground"}`}
-                  />
+            <View class="gap-1.5">
+              <View class="flex-row items-baseline justify-between gap-2 min-w-0">
+                <Text class={`text-3xl font-semibold tabular-nums ${primaryText()}`}>{pct}%</Text>
+                <Text
+                  style={{ numberOfLines: 1 }}
+                  class={`text-xs tabular-nums line-clamp-1 truncate ${mutedText()}`}
+                >
+                  {spec.caption ??
+                    `${spec.current} / ${spec.total}${spec.unit ? ` ${spec.unit}` : ""}`}
+                </Text>
+              </View>
+              <If
+                when={spec.variant === "ring"}
+                else={
+                  <View class={`h-[6px] w-full rounded-full overflow-hidden ${subtleBg()}`}>
+                    <View
+                      style={{ width: `${pct}%` }}
+                      class={`h-full rounded-full ${props.inverted ? "bg-background" : "bg-foreground"}`}
+                    />
+                  </View>
+                }
+              >
+                <View class="h-[68px] w-full items-center justify-center overflow-hidden">
+                  <Plot data={[{ x: 0, y: pct }]} x={(d) => d.x} y={(d) => d.y} class="w-[68px] h-[68px]">
+                    <Arc
+                      startAngle={-Math.PI / 2}
+                      endAngle={ringEndAngle}
+                      innerRadius={0.68}
+                      outerRadius={0.95}
+                      cornerRadius={4}
+                      class={props.inverted ? "fill-background" : "fill-foreground"}
+                    />
+                  </Plot>
                 </View>
+              </If>
+            </View>
+
+            <If
+              when={segments.length > 0}
+              else={
+                <Text
+                  style={{ numberOfLines: 1 }}
+                  class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                >
+                  {spec.label}
+                </Text>
               }
             >
-              <View class="h-[68px] w-full items-center justify-center overflow-hidden">
-                <Plot data={[{ x: 0, y: pct }]} x={(d) => d.x} y={(d) => d.y}>
-                  <Arc
-                    startAngle={-Math.PI / 2}
-                    endAngle={ringEndAngle}
-                    innerRadius={0.68}
-                    outerRadius={0.95}
-                    cornerRadius={4}
-                  />
-                </Plot>
+              <View class="gap-1 pt-0.5" testID="progress-segments">
+                <Each of={segments} key={(seg) => seg.id}>
+                  {(seg) => (
+                    <View class="flex-row items-center justify-between gap-2 min-w-0">
+                      <Text
+                        style={{ numberOfLines: 1 }}
+                        class={`text-xs line-clamp-1 truncate flex-1 ${secondaryText()}`}
+                      >
+                        {seg().label}
+                      </Text>
+                      <Text class={`text-xs font-medium tabular-nums shrink-0 ${primaryText()}`}>
+                        {`${seg().current}/${seg().total}`}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </If>
-            <Text class={`text-xs tabular-nums truncate ${mutedText()}`}>
-              {spec.caption ?? `${spec.current} / ${spec.total}${spec.unit ? ` ${spec.unit}` : ""}`}
-            </Text>
           </View>
         );
       }
 
       case "chart": {
-        const pts = flattenSeries(spec.series);
         return (
-          <View class="flex-1 min-h-[96px] justify-center overflow-hidden" testID="primitive-chart">
-            <If
-              when={pts.length > 0}
-              else={
-                <Text class={`text-xs text-center ${mutedText()}`}>
-                  {spec.empty_text ?? t("widget.chart.empty")}
-                </Text>
-              }
-            >
-              <View class="flex-1 min-h-[92px] w-full overflow-hidden">
-                <Plot data={pts} x={(_, i) => i} y={(d) => d.y}>
-                  <If when={spec.chart_type !== "donut"}>
-                    <Grid ticks={3} />
-                    <PlotAxis placement="bottom" />
-                  </If>
-                  <If when={spec.chart_type === "bar"}>
-                    <Bar value={(d) => d.y} cornerRadii={{ topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 }} />
-                  </If>
-                  <If when={spec.chart_type === "line"}>
-                    <Line y={(d) => d.y} curve="natural" dot={true} />
-                  </If>
-                  <If when={spec.chart_type === "area"}>
-                    <Area y1={(d) => d.y} curve="natural" />
-                  </If>
-                  <If when={spec.chart_type === "donut"}>
-                    <Pie
-                      value={(d) => d.y}
-                      innerRadius={0.58}
-                      outerRadius={0.92}
-                      padAngle={0.03}
-                      cornerRadius={4}
-                    />
-                  </If>
-                </Plot>
-              </View>
-            </If>
-          </View>
+          <ChartPrimitive
+            spec={spec}
+            inverted={props.inverted}
+            compact={props.compact}
+          />
         );
       }
 
       case "calendar": {
-        return <CalendarPrimitive spec={spec} inverted={props.inverted} handlers={props.handlers} />;
+        return (
+          <CalendarPrimitive
+            spec={spec}
+            inverted={props.inverted}
+            onEventPress={(uri) => dispatchWidgetAction(uri, undefined, props.handlers)}
+          />
+        );
       }
 
       case "list": {
         const visible = spec.max_items ? spec.items.slice(0, spec.max_items) : spec.items;
         return (
-          <View class="flex-1 gap-0.5" testID="primitive-list">
-            <If
-              when={visible.length > 0}
-              else={
-                <View class="flex-1 items-center justify-center py-3">
-                  <Text class={`text-xs ${mutedText()}`}>
-                    {spec.empty_text ?? t("widget.list.empty")}
-                  </Text>
-                </View>
-              }
-            >
-              <Scroll class="flex-1" contentClass="gap-0.5">
-                <Each of={visible} key={(item, idx) => item.id ?? `${item.title}-${idx}`}>
-                  {(item) => (
-                    <Button
-                      testID={item().id}
-                      style={MOTION.press}
-                      class={`flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-[10px] ${hoverRow()}`}
-                      onPress={() => dispatchWidgetAction(item().uri, undefined, props.handlers)}
-                    >
-                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                        <If when={Boolean(item().icon)}>
-                          <ToneIcon name={resolveIconName(item().icon, "file-text")} size={14} />
-                        </If>
-                        <View class="flex-1 min-w-0">
-                          <Text class={`text-sm truncate ${primaryText()}`}>{item().title}</Text>
-                          <If when={Boolean(item().subtitle)}>
-                            <Text class={`text-xs truncate ${mutedText()}`}>
-                              {item().subtitle ?? ""}
-                            </Text>
-                          </If>
-                        </View>
-                      </View>
-                      <View class="flex-row items-center gap-1.5">
-                        <If when={Boolean(item().badge)}>
-                          <ToneBadge
-                            label={item().badge?.label ?? ""}
-                            tone={item().badge?.tone ?? "neutral"}
-                          />
-                        </If>
-                        <If when={Boolean(item().meta)}>
-                          <Text class={`text-xs tabular-nums ${mutedText()}`}>
-                            {item().meta ?? ""}
-                          </Text>
-                        </If>
-                      </View>
-                    </Button>
-                  )}
-                </Each>
-              </Scroll>
-            </If>
-          </View>
+          <ReactiveListPrimitive
+            items={() => visible}
+            emptyText={spec.empty_text}
+            inverted={props.inverted}
+            handlers={props.handlers}
+          />
         );
       }
 
@@ -445,7 +455,8 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                         indicatorClass="w-4 h-4 rounded-[5px] border border-border items-center justify-center"
                       />
                       <Text
-                        class={`text-sm flex-1 truncate ${
+                        style={{ numberOfLines: 1 }}
+                        class={`text-sm flex-1 line-clamp-1 truncate ${
                           item().checked ? `line-through ${mutedText()}` : primaryText()
                         }`}
                       >
@@ -479,7 +490,10 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   }
                 >
                   <ToneIcon name={resolveIconName(item().icon, "plus")} size={14} />
-                  <Text class={`text-xs font-medium truncate flex-1 ${primaryText()}`}>
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class={`text-xs font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
+                  >
                     {item().label}
                   </Text>
                 </Button>
@@ -516,26 +530,12 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
       }
 
       case "split": {
-        const leftWeight = Math.max(0.25, Math.min(0.75, spec.ratio ?? 0.5));
-        const rightWeight = 1 - leftWeight;
         return (
-          <View class="flex-1 flex-row gap-3 min-h-0 overflow-hidden" testID="primitive-split">
-            <View style={{ flex: leftWeight }} class="min-w-0 min-h-0 overflow-hidden">
-              <WidgetPrimitiveRenderer
-                spec={spec.left}
-                inverted={props.inverted}
-                handlers={props.handlers}
-              />
-            </View>
-            <View class={`w-[1px] ${props.inverted ? "bg-background/15" : "bg-border/60"}`} />
-            <View style={{ flex: rightWeight }} class="min-w-0 min-h-0 overflow-hidden">
-              <WidgetPrimitiveRenderer
-                spec={spec.right}
-                inverted={props.inverted}
-                handlers={props.handlers}
-              />
-            </View>
-          </View>
+          <SplitPrimitive
+            spec={spec}
+            inverted={props.inverted}
+            handlers={props.handlers}
+          />
         );
       }
 
@@ -548,75 +548,211 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
   return renderInner(props.spec);
 }
 
-function CalendarPrimitive(props: {
-  spec: Extract<WidgetPrimitiveSpec, { kind: "calendar" }>;
+function ReactiveListPrimitive(props: {
+  items: () => readonly WidgetListItem[];
+  emptyText?: string;
   inverted?: boolean;
   handlers?: WidgetInteractionHandlers;
 }): JSX.Element {
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const initialIso = props.spec.selected_date || todayIso;
-  const selected = signal<string>(initialIso);
-  const eventDateCount = computed<number>(() => {
-    const dates = new Set((props.spec.events ?? []).map((e) => e.date));
-    return dates.size;
-  });
-  const dayEvents = computed(() => {
-    const all = props.spec.events ?? [];
-    const matching = all.filter((e) => e.date === selected());
-    return matching.length > 0 ? matching : all.slice(0, 2);
-  });
-
-  const mutedText = () => (props.inverted ? "text-background/70" : "text-ink-tertiary");
   const primaryText = () => (props.inverted ? "text-background" : "text-foreground");
-  const pillBg = () => (props.inverted ? "bg-background/15" : "bg-tint-group");
-  const dotColor = () => (props.inverted ? "bg-background" : "bg-foreground");
+  const mutedText = () => (props.inverted ? "text-background/75" : "text-ink-tertiary");
+  const hoverRow = () =>
+    props.inverted
+      ? "hover:bg-background/15 active:bg-background/20"
+      : "hover:bg-tint-field active:bg-tint-strong";
 
   return (
-    <View class="flex-1 gap-1.5 min-h-0 overflow-hidden" testID="primitive-calendar">
-      <View class="flex-row items-center justify-between gap-1.5">
-        <View class={`flex-row items-center gap-1 px-1.5 py-0.5 rounded-[6px] ${pillBg()}`}>
-          <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
-          <Text class={`text-[10px] font-medium tabular-nums ${primaryText()}`}>
-            {selected() === todayIso ? `${t("widget.calendar.today")} · ${todayIso.slice(5)}` : selected()}
-          </Text>
-        </View>
-        <If when={eventDateCount() > 0}>
-          <View class="flex-row items-center gap-1" testID="calendar-event-markers">
-            <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
-            <Text class={`text-[10px] tabular-nums ${mutedText()}`}>{eventDateCount()}</Text>
+    <View class="flex-1 min-h-0 gap-0.5" testID="primitive-list">
+      <If
+        when={props.items().length > 0}
+        else={
+          <View class="flex-1 items-center justify-center py-3">
+            <Text class={`text-xs ${mutedText()}`}>
+              {props.emptyText ?? t("widget.list.empty")}
+            </Text>
           </View>
+        }
+      >
+        <Scroll class="flex-1" contentClass="gap-1">
+          <Each of={props.items()} key={(item, idx) => item.id ?? `${item.title}-${idx}`}>
+            {(item) => {
+              const hasSubtitle = () => Boolean(item().subtitle);
+              return (
+                <Button
+                  testID={item().id}
+                  style={MOTION.press}
+                  class={`flex-row items-start justify-between gap-2 px-2 py-1.5 rounded-[10px] ${hoverRow()}`}
+                  onPress={() => dispatchWidgetAction(item().uri, undefined, props.handlers)}
+                >
+                  <View class="flex-row items-start gap-2 flex-1 min-w-0">
+                    <If when={Boolean(item().icon)}>
+                      <View class="pt-0.5 shrink-0">
+                        <ToneIcon name={resolveIconName(item().icon, "file-text")} size={14} />
+                      </View>
+                    </If>
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <Text
+                        style={{ numberOfLines: hasSubtitle() ? 1 : 2 }}
+                        class={
+                          hasSubtitle()
+                            ? `text-sm line-clamp-1 truncate ${primaryText()}`
+                            : `text-sm line-clamp-2 leading-snug ${primaryText()}`
+                        }
+                      >
+                        {item().title}
+                      </Text>
+                      <If when={hasSubtitle()}>
+                        <Text
+                          style={{ numberOfLines: 1 }}
+                          class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                        >
+                          {item().subtitle ?? ""}
+                        </Text>
+                      </If>
+                    </View>
+                  </View>
+                  <View class="flex-row items-center gap-1.5 shrink-0 pt-0.5">
+                    <If when={Boolean(item().badge)}>
+                      <ToneBadge
+                        label={item().badge?.label ?? ""}
+                        tone={item().badge?.tone ?? "neutral"}
+                      />
+                    </If>
+                    <If when={Boolean(item().meta)}>
+                      <Text class={`text-xs tabular-nums ${mutedText()}`}>
+                        {item().meta ?? ""}
+                      </Text>
+                    </If>
+                  </View>
+                </Button>
+              );
+            }}
+          </Each>
+        </Scroll>
+      </If>
+    </View>
+  );
+}
+
+function SplitPrimitive(props: {
+  spec: Extract<WidgetPrimitiveSpec, { kind: "split" }>;
+  inverted?: boolean;
+  handlers?: WidgetInteractionHandlers;
+}): JSX.Element {
+  const isRightCalendar = props.spec.right.kind === "calendar";
+  const isLeftCalendar = props.spec.left.kind === "calendar";
+  const isCalendarListPair =
+    (isRightCalendar && props.spec.left.kind === "list") ||
+    (isLeftCalendar && props.spec.right.kind === "list");
+
+  // ADR-0004 T2: Calendar split wide cards enforce 45% / 55% so the 7-column calendar never clips
+  const leftWeight = isCalendarListPair
+    ? isRightCalendar
+      ? 0.45
+      : 0.55
+    : Math.max(0.25, Math.min(0.75, props.spec.ratio ?? 0.5));
+  const rightWeight = 1 - leftWeight;
+
+  const selectedDate = signal<string | null>(null);
+  const toggleDate = (iso: string) => {
+    selectedDate.set(selectedDate() === iso ? null : iso);
+  };
+
+  const linkedLeftItems = computed<readonly WidgetListItem[]>(() => {
+    if (props.spec.left.kind !== "list") return [];
+    const base = props.spec.left.max_items
+      ? props.spec.left.items.slice(0, props.spec.left.max_items)
+      : props.spec.left.items;
+    if (props.spec.right.kind === "calendar") {
+      return filterCalendarSplitItems(base, props.spec.right.events ?? [], selectedDate());
+    }
+    return base;
+  });
+
+  const linkedRightItems = computed<readonly WidgetListItem[]>(() => {
+    if (props.spec.right.kind !== "list") return [];
+    const base = props.spec.right.max_items
+      ? props.spec.right.items.slice(0, props.spec.right.max_items)
+      : props.spec.right.items;
+    if (props.spec.left.kind === "calendar") {
+      return filterCalendarSplitItems(base, props.spec.left.events ?? [], selectedDate());
+    }
+    return base;
+  });
+
+  return (
+    <View class="flex-1 flex-row gap-3 min-h-0 overflow-hidden" testID="primitive-split">
+      <View style={{ flex: leftWeight }} class="min-w-0 min-h-0 overflow-hidden">
+        <If
+          when={props.spec.left.kind === "calendar"}
+          else={
+            <If
+              when={props.spec.left.kind === "list" && isRightCalendar}
+              else={
+                <WidgetPrimitiveRenderer
+                  spec={props.spec.left}
+                  inverted={props.inverted}
+                  compact={true}
+                  handlers={props.handlers}
+                />
+              }
+            >
+              <ReactiveListPrimitive
+                items={linkedLeftItems}
+                emptyText={t("widget.calendar.noEvents")}
+                inverted={props.inverted}
+                handlers={props.handlers}
+              />
+            </If>
+          }
+        >
+          <CalendarPrimitive
+            spec={props.spec.left as Extract<WidgetPrimitiveSpec, { kind: "calendar" }>}
+            inverted={props.inverted}
+            selectedDate={selectedDate}
+            onSelectDate={toggleDate}
+            testIdPrefix="split-calendar"
+            onEventPress={(uri) => dispatchWidgetAction(uri, undefined, props.handlers)}
+          />
         </If>
       </View>
-      <Calendar
-        value={selected()}
-        onChange={(ev) => {
-          if (typeof ev.value === "string") selected.set(ev.value);
-        }}
-        headerClass="flex-row items-center justify-between pb-0.5"
-        bodyClass="gap-0.5"
-        rowClass="flex-row justify-between"
-        itemClass={`w-6 h-5 items-center justify-center rounded-[6px] text-[11px] tabular-nums ${primaryText()}`}
-      />
-      <If when={dayEvents().length > 0}>
-        <View class="gap-0.5 pt-1 border-t border-border/40">
-          <Each of={dayEvents().slice(0, 2)} key={(ev, idx) => `${ev.date}-${ev.title}-${idx}`}>
-            {(ev) => (
-              <Button
-                class="flex-row items-center justify-between gap-1.5 px-1 py-0.5 rounded-[6px] hover:bg-tint-field"
-                onPress={() => dispatchWidgetAction(ev().uri, undefined, props.handlers)}
-              >
-                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                  <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
-                  <Text class={`text-[11px] truncate flex-1 ${primaryText()}`}>{ev().title}</Text>
-                </View>
-                <If when={Boolean(ev().time)}>
-                  <Text class={`text-[10px] tabular-nums ${mutedText()}`}>{ev().time ?? ""}</Text>
-                </If>
-              </Button>
-            )}
-          </Each>
-        </View>
-      </If>
+
+      <View class={`w-[1px] ${props.inverted ? "bg-background/15" : "bg-border/60"}`} />
+
+      <View style={{ flex: rightWeight }} class="min-w-0 min-h-0 overflow-hidden">
+        <If
+          when={props.spec.right.kind === "calendar"}
+          else={
+            <If
+              when={props.spec.right.kind === "list" && isLeftCalendar}
+              else={
+                <WidgetPrimitiveRenderer
+                  spec={props.spec.right}
+                  inverted={props.inverted}
+                  compact={true}
+                  handlers={props.handlers}
+                />
+              }
+            >
+              <ReactiveListPrimitive
+                items={linkedRightItems}
+                emptyText={t("widget.calendar.noEvents")}
+                inverted={props.inverted}
+                handlers={props.handlers}
+              />
+            </If>
+          }
+        >
+          <CalendarPrimitive
+            spec={props.spec.right as Extract<WidgetPrimitiveSpec, { kind: "calendar" }>}
+            inverted={props.inverted}
+            selectedDate={selectedDate}
+            onSelectDate={toggleDate}
+            testIdPrefix="split-calendar"
+            onEventPress={(uri) => dispatchWidgetAction(uri, undefined, props.handlers)}
+          />
+        </If>
+      </View>
     </View>
   );
 }
@@ -629,28 +765,33 @@ function TabsPrimitive(props: {
   const activeTab = signal<string>(
     props.spec.default_tab || props.spec.tabs[0]?.id || "",
   );
-  const currentContent = computed<WidgetPrimitiveSpec | null>(() => {
-    const found =
-      props.spec.tabs.find((tab) => tab.id === activeTab()) ?? props.spec.tabs[0];
-    return found ? found.content : null;
-  });
 
   return (
     <View class="flex-1 gap-2 min-h-0 overflow-hidden" testID="primitive-tabs">
       <ToneSegmented
+        size="sm"
         value={activeTab}
-        items={props.spec.tabs.map((tab) => ({ value: tab.id, label: tab.label }))}
+        items={props.spec.tabs.map((tab) => ({
+          value: tab.id,
+          label: tab.label,
+          testID: `primitive-tab-${tab.id}`,
+        }))}
         onChange={(v) => activeTab.set(v)}
       />
-      <If when={Boolean(currentContent())}>
-        <View class="flex-1 min-h-0 overflow-hidden">
-          <WidgetPrimitiveRenderer
-            spec={currentContent()!}
-            inverted={props.inverted}
-            handlers={props.handlers}
-          />
-        </View>
-      </If>
+      <View class="flex-1 min-h-[120px] overflow-hidden">
+        <Each of={props.spec.tabs} key={(tab) => tab.id}>
+          {(tab) => (
+            <If when={activeTab() === tab().id}>
+              <WidgetPrimitiveRenderer
+                spec={tab().content}
+                inverted={props.inverted}
+                compact={true}
+                handlers={props.handlers}
+              />
+            </If>
+          )}
+        </Each>
+      </View>
     </View>
   );
 }

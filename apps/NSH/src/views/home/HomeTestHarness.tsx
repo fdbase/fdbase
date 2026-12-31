@@ -197,10 +197,94 @@ const SHOWCASE_SPECS: ShowcaseItem[] = [
         kind: "tabs",
         default_tab: "t1",
         tabs: [
-          { id: "t1", label: "Overview", content: { kind: "markdown", content: "Tab One Content" } },
-          { id: "t2", label: "Details", content: { kind: "markdown", content: "Tab Two Content" } },
+          { id: "t1", label: "用量排行", content: { kind: "markdown", content: "Tab One Content" } },
+          { id: "t2", label: "概览统计", content: { kind: "markdown", content: "Tab Two Content" } },
         ],
       },
+    },
+  },
+  {
+    widget: { id: "s-chart-empty", source_id: "test.chart.empty", title: "Empty Chart", size: "1x1", x: 0, y: 0 },
+    resolved: {
+      widget_id: "s-chart-empty",
+      status: "ok",
+      title: "Empty Chart",
+      spec: {
+        kind: "chart",
+        chart_type: "bar",
+        series: [{ name: "Empty", data: [] }],
+      },
+    },
+  },
+  {
+    widget: { id: "s-chart-donut", source_id: "test.chart.donut", title: "Donut", size: "2x1", x: 0, y: 0 },
+    resolved: {
+      widget_id: "s-chart-donut",
+      status: "ok",
+      title: "Donut",
+      spec: {
+        kind: "chart",
+        chart_type: "donut",
+        series: [
+          {
+            name: "Stage",
+            data: [
+              { x: "需求调研", y: 19 },
+              { x: "方案设计", y: 38 },
+              { x: "实施交付", y: 58 },
+              { x: "已验收", y: 48 },
+            ],
+          },
+        ],
+      },
+    },
+  },
+  {
+    widget: { id: "s-cal-split", source_id: "test.cal.split", title: "日程日历", size: "2x1", x: 0, y: 0 },
+    resolved: {
+      widget_id: "s-cal-split",
+      status: "ok",
+      title: "日程日历",
+      spec: {
+        kind: "split",
+        left: {
+          kind: "list",
+          items: [
+            { id: "ev-1", title: "新年规划会", meta: "01-01 10:00" },
+            { id: "ev-2", title: "客户方案评审", meta: "01-02 14:30" },
+            { id: "ev-3", title: "架构周会", meta: "01-08 16:00" },
+          ],
+        },
+        right: {
+          kind: "calendar",
+          month: "2027-01",
+          selected_date: "2027-01-01",
+          events: [
+            { date: "2027-01-01", title: "新年规划会", time: "10:00" },
+            { date: "2027-01-02", title: "客户方案评审", time: "14:30" },
+            { date: "2027-01-08", title: "架构周会", time: "16:00" },
+          ],
+        },
+      },
+    },
+  },
+  {
+    widget: { id: "s-progress-seg", source_id: "test.prog.seg", title: "项目进度", size: "1x1", x: 0, y: 0 },
+    resolved: {
+      widget_id: "s-progress-seg",
+      status: "ok",
+      title: "项目进度",
+      spec: {
+        kind: "progress",
+        label: "项目里程碑",
+        current: 5,
+        total: 8,
+        variant: "bar",
+        segments: [
+          { id: "p1", label: "核心网关升级", value: 3, target: 5 },
+          { id: "p2", label: "桌面端打磨", value: 2, target: 3 },
+        ],
+      } as WidgetPrimitiveSpec,
     },
   },
   {

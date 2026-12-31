@@ -20,6 +20,8 @@ import {
   shiftWidgetOrder,
   sizeToSpan,
 } from "./defaults";
+import { buildMonthGrid, filterCalendarSplitItems } from "./primitives/CalendarPrimitive";
+import { flattenChartSeries, formatChartValue, truncateChartLabel } from "./primitives/ChartPrimitive";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -160,15 +162,80 @@ describe("Widget Primitives & Card States", () => {
     await app.waitFor("id:widget-locked-s-locked");
     await app.waitFor("id:widget-unavailable-s-unavail");
 
+    await app.waitFor("id:primitive-chart-plot");
+    await app.waitFor("id:primitive-chart-empty");
+    await app.waitFor("id:calendar-weekdays");
+    await app.waitFor("id:progress-segments");
+
     const texts = app.texts().join(" | ");
     expect(texts).toContain("128K");
     expect(texts).toContain("Release v1.0");
     expect(texts).toContain("70%");
+    expect(texts).toContain("63%");
+    expect(texts).toContain("核心网关升级");
+    expect(texts).toContain("3/5");
     expect(texts).toContain("ADR-0004 Spec");
     expect(texts).toContain("Ship Bento Grid");
     expect(texts).toContain("Tab One Content");
+    expect(texts).toContain("暂无图表数据");
+    expect(texts).toContain("163");
+    expect(texts).toContain("2027年1月");
+    expect(texts).toContain("31");
     expect(texts).toContain("需要财务空间只读权限");
     expect(texts).toContain("插件已停用");
+
+    // Compact ToneSegmented tab switching inside TabsPrimitive
+    await app.press("id:primitive-tab-t2");
+    await app.waitFor("text:Tab Two Content");
+
+    // Split calendar click filters left agenda list & clicking same date restores all
+    await app.press("id:split-calendar-day-2027-01-02");
+    expect(app.texts().join(" | ")).toContain("客户方案评审");
+    expect(app.texts().join(" | ")).not.toContain("新年规划会");
+    await app.press("id:split-calendar-day-2027-01-02");
+    await app.waitFor("text:新年规划会");
+  });
+
+  test("pure chart and calendar primitive helpers produce aligned 7-col grid, split filtering, and chart labels", () => {
+    const grid = buildMonthGrid(2027, 0);
+    expect(grid.length).toBeGreaterThanOrEqual(5);
+    expect(grid.length).toBeLessThanOrEqual(6);
+    for (const row of grid) {
+      expect(row.length).toBe(7);
+    }
+    expect(grid[0][4].iso).toBe("2027-01-01");
+
+    const allItems = [
+      { id: "1", title: "新年规划会", meta: "01-01 10:00" },
+      { id: "2", title: "客户方案评审", meta: "01-02 14:30" },
+    ];
+    const calEvents = [
+      { date: "2027-01-01", title: "新年规划会", time: "10:00" },
+      { date: "2027-01-02", title: "客户方案评审", time: "14:30" },
+      { date: "2027-01-08", title: "架构周会", time: "16:00" },
+    ];
+    expect(filterCalendarSplitItems(allItems, calEvents, "2027-01-02").map((i) => i.title)).toEqual([
+      "客户方案评审",
+    ]);
+    expect(filterCalendarSplitItems(allItems, calEvents, "2027-01-08").map((i) => i.title)).toEqual([
+      "架构周会",
+    ]);
+    expect(filterCalendarSplitItems(allItems, calEvents, null).length).toBe(2);
+
+    const pts = flattenChartSeries([
+      {
+        name: "金额",
+        data: [
+          { x: "需求调研", y: 19 },
+          { x: "方案设计", y: 38 },
+          { x: "实施交付", y: 58 },
+          { x: "已验收", y: 48 },
+        ],
+      },
+    ]);
+    expect(pts.length).toBe(4);
+    expect(formatChartValue(12500)).toBe("12.5K");
+    expect(truncateChartLabel("超长中文分组名称", 5)).toBe("超长中…");
   });
 });
 

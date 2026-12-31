@@ -18,7 +18,7 @@ export interface ToneSegmentedProps<T extends string = string> {
   items: readonly ToneSegmentedItem<T>[];
   value: () => T;
   onChange: (value: T) => void;
-  size?: "sm" | "md";
+  size?: "md" | "sm";
   accessibilityLabel?: string;
   testID?: string;
   class?: string;
@@ -27,9 +27,11 @@ export interface ToneSegmentedProps<T extends string = string> {
 export function ToneSegmented<T extends string = string>(
   props: ToneSegmentedProps<T>,
 ): JSX.Element {
-  const size = () => props.size ?? "sm";
-  const tabPad = () => (size() === "md" ? "h-7 px-3" : "h-[26px] px-2.5");
-  const textSize = () => (size() === "md" ? "text-sm" : "text-xs");
+  const size = () => props.size ?? "md";
+  const isCompact = () => size() === "sm";
+  const containerWidth = () => (isCompact() ? "w-full" : "self-start");
+  const tabPad = () => (isCompact() ? "h-7 px-2 flex-1 min-w-0" : "h-7 px-3");
+  const textSize = () => (isCompact() ? "text-xs" : "text-sm");
 
   return (
     <Tabs
@@ -39,7 +41,7 @@ export function ToneSegmented<T extends string = string>(
       style={G2}
       indicatorStyle={G2}
       indicatorClass="inset-y-0.5 rounded-[8px] bg-panel shadow-tone-s"
-      class={`flex-row items-center self-start bg-tint-group p-0.5 rounded-[10px] ${props.class ?? ""}`}
+      class={`flex-row items-center bg-tint-group p-0.5 rounded-[10px] ${containerWidth()} ${props.class ?? ""}`}
     >
       <Each of={props.items} key={(item) => item.value}>
         {(item) => {
@@ -53,10 +55,11 @@ export function ToneSegmented<T extends string = string>(
                 if (!item().disabled) props.onChange(item().value);
               }}
               style={MOTION.hover}
-              class={`flex-row items-center justify-center rounded-[8px] select-none ${tabPad()} focus-visible:outline-2 focus-visible:outline-ring`}
+              class={`flex-row items-center justify-center rounded-[8px] select-none overflow-hidden ${tabPad()} focus-visible:outline-2 focus-visible:outline-ring`}
             >
               <Text
-                class={`${textSize()} ${
+                style={{ numberOfLines: 1 }}
+                class={`line-clamp-1 truncate text-center ${textSize()} ${
                   isSelected()
                     ? "font-medium text-foreground"
                     : "font-normal text-ink-secondary hover:text-foreground"
