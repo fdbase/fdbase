@@ -24,7 +24,8 @@ import { WidgetCardShell } from "./WidgetCardShell";
 import type { WidgetInteractionHandlers } from "./WidgetPrimitives";
 
 const GRID_GAP = 14;
-const ROW_HEIGHT = 204;
+export const BENTO_ROW_HEIGHT = 244;
+const ROW_HEIGHT = BENTO_ROW_HEIGHT;
 
 export interface BentoGridProps {
   widgets: CanvasWidgetItem[];
@@ -32,13 +33,17 @@ export interface BentoGridProps {
   loading?: boolean;
   editMode: boolean;
   handlers?: WidgetInteractionHandlers;
-  onMoveWidget: (widgetId: string, x: number, y: number) => void;
-  onResizeWidget: (widgetId: string, size: WidgetSize) => void;
+  onMoveWidget: (widgetId: string, x: number, y: number) => void | Promise<void>;
+  onResizeWidget: (widgetId: string, size: WidgetSize) => void | Promise<void>;
   onSurfaceChange: (widgetId: string, surface: WidgetSurface) => void;
   onRemoveWidget: (widgetId: string) => void;
   onShiftOrder: (widgetId: string, delta: -1 | 1) => void;
   onRetry?: () => void;
   onQuickAddForWidget?: (widget: CanvasWidgetItem) => void;
+  /** Optional error callback invoked when an async layout persistence fails and rolls back. */
+  onPersistError?: (error: unknown) => void;
+  /** Optional rollback callback invoked with the pre-drag widget layout when persistence fails. */
+  onRollbackLayout?: (previousWidgets: CanvasWidgetItem[]) => void;
 }
 
 interface DragState {
@@ -66,6 +71,7 @@ function triggerReflowAnimation(): void {
 export function BentoGrid(props: BentoGridProps): JSX.Element {
   const measuredWidth = signal<number>(0);
   const drag = signal<DragState | null>(null);
+  const optimisticWidgets = signal<CanvasWidgetItem[] | null>(null);
 
   const columns = computed<number>(() => {
     const w = measuredWidth() > 0 ? measuredWidth() : Math.max(320, windowSize().width - 260);
@@ -82,7 +88,19 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
     return Math.max(140, (effectiveWidth() - GRID_GAP * (cols - 1)) / cols);
   });
 
-  const packedWidgets = computed<CanvasWidgetItem[]>(() => packGrid(props.widgets, columns()));
+  const activeWidgets = computed<CanvasWidgetItem[]>(() => optimisticWidgets() ?? props.widgets);
+
+  const packedWidgets = computed<CanvasWidgetItem[]>(() => packGrid(activeWidgets(), columns()));
+
+  // Paint the actively dragged card last so it always floats above sibling cards
+  const renderOrderedWidgets = computed<CanvasWidgetItem[]>(() => {
+    const list = packedWidgets();
+    const draggingId = drag()?.widgetId;
+    if (!draggingId) return list;
+    const dragged = list.find((w) => w.id === draggingId);
+    if (!dragged) return list;
+    return [...list.filter((w) => w.id !== draggingId), dragged];
+  });
 
   const totalRows = computed<number>(() => {
     const base = computeGridRows(packedWidgets(), columns());
@@ -94,6 +112,35 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
     const rows = totalRows();
     return rows * ROW_HEIGHT + Math.max(0, rows - 1) * GRID_GAP;
   });
+
+  const commitWithRollback = (
+    previousWidgets: CanvasWidgetItem[],
+    nextWidgets: CanvasWidgetItem[],
+    persistFn: () => void | Promise<void>,
+  ) => {
+    triggerReflowAnimation();
+    try {
+      const maybePromise = persistFn();
+      if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
+        optimisticWidgets.set(nextWidgets);
+        void (maybePromise as Promise<void>)
+          .then(() => {
+            optimisticWidgets.set(null);
+          })
+          .catch((err) => {
+            triggerReflowAnimation();
+            optimisticWidgets.set(null);
+            props.onRollbackLayout?.(previousWidgets);
+            props.onPersistError?.(err);
+          });
+      }
+    } catch (err) {
+      triggerReflowAnimation();
+      optimisticWidgets.set(null);
+      props.onRollbackLayout?.(previousWidgets);
+      props.onPersistError?.(err);
+    }
+  };
 
   const createPanHandlers = (item: CanvasWidgetItem) => {
     if (!props.editMode) return {};
@@ -136,8 +183,15 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
         const d = drag();
         drag.set(null);
         if (d && (d.targetX !== item.x || d.targetY !== item.y)) {
-          triggerReflowAnimation();
-          props.onMoveWidget(item.id, d.targetX, d.targetY);
+          const prevWidgets = packedWidgets().map((w) => ({ ...w }));
+          const nextWidgets = packGrid(
+            prevWidgets.map((w) => (w.id === item.id ? { ...w, x: d.targetX, y: d.targetY } : w)),
+            columns(),
+            item.id,
+          );
+          commitWithRollback(prevWidgets, nextWidgets, () =>
+            props.onMoveWidget(item.id, d.targetX, d.targetY),
+          );
         }
       },
       onPanResponderTerminate: () => {
@@ -171,14 +225,14 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
           return (
             <View
               testID="bento-drop-preview"
-              style={{ ...G2, position: "absolute", left, top, width, height }}
+              style={{ ...G2, position: "absolute", left, top, width, height, zIndex: 0 }}
               class="rounded-[20px] border-2 border-dashed border-ring bg-tint-group/40"
             />
           );
         }}
       </If>
 
-      <Each of={packedWidgets()} key={(w) => w.id}>
+      <Each of={renderOrderedWidgets()} key={(w) => w.id}>
         {(widget) => {
           const item = widget();
           const cols = columns();
@@ -195,13 +249,14 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
 
           return (
             <View
+              class={isDragging ? "z-50" : "z-0"}
               style={{
                 position: "absolute",
                 left,
                 top,
                 width,
                 height,
-                zIndex: isDragging ? 30 : 1,
+                zIndex: isDragging ? 50 : 1,
               }}
               {...createPanHandlers(item)}
             >
@@ -218,8 +273,15 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
                     : undefined
                 }
                 onResize={(sz) => {
-                  triggerReflowAnimation();
-                  props.onResizeWidget(item.id, sz);
+                  const prevWidgets = packedWidgets().map((w) => ({ ...w }));
+                  const nextWidgets = packGrid(
+                    prevWidgets.map((w) => (w.id === item.id ? { ...w, size: sz } : w)),
+                    columns(),
+                    item.id,
+                  );
+                  commitWithRollback(prevWidgets, nextWidgets, () =>
+                    props.onResizeWidget(item.id, sz),
+                  );
                 }}
                 onSurfaceChange={(surface) => props.onSurfaceChange(item.id, surface)}
                 onRemove={() => {

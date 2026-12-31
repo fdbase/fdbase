@@ -308,7 +308,10 @@ export type WidgetQuickAddRoute =
   | "plugins"
   | "pages";
 
-/** Maps a widget source to its header `+` quick-add action, or `null` if read-only/metric. */
+/**
+ * Maps a widget source to its header `+` quick-add action, or `null` when
+ * the widget has no direct quick-create flow (Occam's razor — zero dead/redundant `+` buttons).
+ */
 export function resolveWidgetQuickAddRoute(sourceId: string): WidgetQuickAddRoute | null {
   const key = normalizeWidgetSourceKey(sourceId);
   switch (key) {
@@ -320,18 +323,12 @@ export function resolveWidgetQuickAddRoute(sourceId: string): WidgetQuickAddRout
     case "recent_chats":
       return "agent";
     case "builtin.tables_overview":
-    case "project_progress":
       return "tables";
     case "bot_triggers":
     case "bot_team_tasks":
       return "bots";
     case "pinned_memories":
       return "memory";
-    case "workflow_runs":
-      return "plugins";
-    case "calendar_schedule":
-    case "recent_meetings":
-      return "pages";
     default:
       if (sourceId.startsWith("table.")) return "tables";
       return null;
@@ -674,25 +671,38 @@ export function getBuiltinWidgetSources(
     },
   ];
 
-  const tableSources: CanvasWidgetSourceItem[] = tables.map((tbl) => ({
-    source_id: `table.${tbl.id}`,
-    category: "table",
-    title: tbl.name,
-    description: tbl.description ?? undefined,
-    icon: "table-2",
-    default_size: "2x1",
-    supported_sizes: ["1x1", "2x1", "2x2"],
-    default_appearance: { surface: "default" },
-    table_id: tbl.id,
-    uri: `fdb://space/tables/${tbl.id}`,
-    fields: tbl.fields,
-    default_config: {
+  const groupableTypes = new Set(["select", "multi_select", "date", "text", "boolean"]);
+  const tableSources: CanvasWidgetSourceItem[] = tables.map((tbl) => {
+    const defaultGroupBy =
+      tbl.fields.find((f) => f.type === "select")?.key ??
+      tbl.fields.find((f) => groupableTypes.has(f.type))?.key ??
+      null;
+    return {
+      source_id: `table.${tbl.id}`,
+      category: "table",
+      title: tbl.name,
+      description: tbl.description ?? undefined,
+      icon: "table-2",
+      default_size: "2x1",
+      supported_sizes: ["1x1", "2x1", "2x2"],
+      default_appearance: { surface: "default" },
       table_id: tbl.id,
-      chart_type: "bar",
-      agg_op: "count",
-      group_by: tbl.fields.find((f) => f.type === "select")?.key ?? "",
-    },
-  }));
+      uri: `fdb://space/tables/${tbl.id}`,
+      fields: tbl.fields,
+      default_config: {
+        table_id: tbl.id,
+        chart_type: "bar",
+        agg_op: "count",
+        agg_field: null,
+        group_by: defaultGroupBy,
+        aggregate: {
+          group_by: defaultGroupBy ? { field: defaultGroupBy } : null,
+          metrics: [{ alias: "value", op: "count", field: null }],
+          limit: 12,
+        },
+      },
+    };
+  });
 
   const plugins = getCorePluginWidgetSources(enabledPlugins);
 
@@ -957,7 +967,7 @@ export function resolveWidgetsLocally(
             ? calendarSpec
             : {
                 kind: "split",
-                ratio: 0.48,
+                ratio: 0.45,
                 left: agendaListSpec,
                 right: calendarSpec,
               },

@@ -11,12 +11,16 @@ import type {
   CanvasSourcesResponse,
   CanvasWidgetItem,
   CanvasWidgetSourceItem,
+  TableField,
   TableSchema,
   WidgetSize,
+  WidgetSurface,
 } from "../../lib/types";
 import { G2, MOTION, ToneBadge, ToneButton, ToneEmpty, ToneIcon, ToneSegmented, ToneSheet } from "../../ui";
 import { getPluginDisplayLabel } from "./defaults";
 import { resolveIconName } from "./WidgetPrimitives";
+
+export type GalleryTab = "builtin" | "table" | "plugin";
 
 export interface WidgetGallerySheetProps {
   open: boolean;
@@ -25,30 +29,86 @@ export interface WidgetGallerySheetProps {
   onClose: () => void;
   onAddWidget: (widget: Omit<CanvasWidgetItem, "id" | "x" | "y">) => void;
   onOpenPlugins?: () => void;
+  /** Optional pre-selected table ID (e.g. for single-table Dashboard view reuse). */
+  defaultTableId?: string;
+  /** Optional initial category tab when opening the gallery. */
+  defaultTab?: GalleryTab;
 }
 
-type GalleryTab = "builtin" | "table" | "plugin";
 type ChartKind = "bar" | "line" | "area" | "donut";
 type AggOp = "count" | "sum" | "avg" | "min" | "max";
 
+const GROUPABLE_FIELD_TYPES = new Set([
+  "select",
+  "multi_select",
+  "date",
+  "text",
+  "boolean",
+]);
+
+function resolveTableFieldType(field: TableField): string {
+  const raw = (field as TableField & { field_type?: string }).field_type ?? field.type;
+  return String(raw || "text").toLowerCase();
+}
+
+export function filterNumericTableFields(fields: readonly TableField[]): TableField[] {
+  return fields.filter((f) => resolveTableFieldType(f) === "number");
+}
+
+export function filterGroupableTableFields(fields: readonly TableField[]): TableField[] {
+  return fields.filter((f) => GROUPABLE_FIELD_TYPES.has(resolveTableFieldType(f)));
+}
+
 export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element {
-  const activeTab = signal<GalleryTab>("builtin");
+  const activeTab = signal<GalleryTab>(
+    props.defaultTab ?? (props.defaultTableId ? "table" : "builtin"),
+  );
   const selectedSizeMap = signal<Record<string, WidgetSize>>({});
 
   // Table widget configurator state
-  const selectedTableId = signal<string>("");
+  const selectedTableId = signal<string>(props.defaultTableId ?? "");
   const tableChartType = signal<ChartKind>("bar");
   const tableAggOp = signal<AggOp>("count");
+  const tableMetricField = signal<string>("");
   const tableGroupBy = signal<string>("");
   const tableSize = signal<WidgetSize>("2x1");
+  const tableSurface = signal<WidgetSurface>("default");
 
   const activeTable = computed<TableSchema | null>(() => {
-    const id = selectedTableId();
+    const id = selectedTableId() || props.defaultTableId || "";
     if (id) {
       const found = props.tables.find((tb) => tb.id === id);
       if (found) return found;
     }
     return props.tables[0] ?? null;
+  });
+
+  // Strict field-type guards: numeric-only for metric aggregation, categorical/date/text/bool for grouping
+  const numericFields = computed<TableField[]>(() =>
+    filterNumericTableFields(activeTable()?.fields ?? []),
+  );
+  const groupableFields = computed<TableField[]>(() =>
+    filterGroupableTableFields(activeTable()?.fields ?? []),
+  );
+
+  const effectiveAggOp = computed<AggOp>(() => {
+    const op = tableAggOp();
+    if (op !== "count" && numericFields().length === 0) return "count";
+    return op;
+  });
+
+  const effectiveMetricField = computed<string>(() => {
+    if (effectiveAggOp() === "count") return "";
+    const nums = numericFields();
+    if (nums.length === 0) return "";
+    const current = tableMetricField();
+    return nums.some((f) => f.key === current) ? current : nums[0].key;
+  });
+
+  const effectiveGroupBy = computed<string>(() => {
+    const current = tableGroupBy();
+    if (!current) return "";
+    return groupableFields().some((f) => f.key === current) ? current : "";
   });
 
   const getSelectedSize = (src: CanvasWidgetSourceItem): WidgetSize => {
@@ -84,19 +144,34 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
   const handleAddTableWidget = () => {
     const tbl = activeTable();
     if (!tbl) return;
+    const op = effectiveAggOp();
+    const metricField = effectiveMetricField() || null;
+    const groupBy = effectiveGroupBy() || null;
     props.onAddWidget({
       source_id: `table.${tbl.id}`,
       title: tbl.name,
       icon: "table-2",
       size: tableSize(),
       supported_sizes: ["1x1", "2x1", "2x2"],
-      appearance: { surface: "default" },
+      appearance: { surface: tableSurface() },
       uri: `fdb://space/tables/${tbl.id}`,
       config: {
         table_id: tbl.id,
         chart_type: tableChartType(),
-        agg_op: tableAggOp(),
-        group_by: tableGroupBy() || null,
+        agg_op: op,
+        agg_field: metricField,
+        group_by: groupBy,
+        aggregate: {
+          group_by: groupBy ? { field: groupBy } : null,
+          metrics: [
+            {
+              alias: "value",
+              op,
+              field: op === "count" ? null : metricField,
+            },
+          ],
+          limit: 12,
+        },
       },
     });
     props.onClose();
@@ -207,7 +282,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View style={G2} class="rounded-[16px] bg-surface border border-border/60 p-4 gap-3.5">
               {/* Table Selector */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-xs font-medium text-ink-secondary">
                   {t("widget.tableSelectLabel")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -217,6 +292,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                       return (
                         <Button
                           testID={`gallery-table-pick-${tb().id}`}
+                          accessibilityLabel={tb().name}
                           style={MOTION.press}
                           class={`px-2.5 py-1.5 rounded-[10px] ${
                             isSelected ? "bg-foreground" : "bg-tint-group hover:bg-tint-field"
@@ -224,6 +300,10 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           onPress={() => {
                             selectedTableId.set(tb().id);
                             tableGroupBy.set("");
+                            tableMetricField.set("");
+                            if (filterNumericTableFields(tb().fields).length === 0) {
+                              tableAggOp.set("count");
+                            }
                           }}
                         >
                           <Text
@@ -242,7 +322,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Chart Style */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-xs font-medium text-ink-secondary">
                   {t("widget.tableChartType")}
                 </Text>
                 <ToneSegmented
@@ -257,32 +337,80 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                 />
               </View>
 
-              {/* Aggregation Operator */}
+              {/* Aggregation Operator (always allows count; numeric ops require numeric columns) */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-xs font-medium text-ink-secondary">
                   {t("widget.tableAggOp")}
                 </Text>
                 <ToneSegmented
-                  value={tableAggOp}
-                  items={[
-                    { value: "count", label: t("widget.agg.count") },
-                    { value: "sum", label: t("widget.agg.sum") },
-                    { value: "avg", label: t("widget.agg.avg") },
-                  ]}
-                  onChange={(v) => tableAggOp.set(v as AggOp)}
+                  value={effectiveAggOp}
+                  items={
+                    numericFields().length > 0
+                      ? [
+                          { value: "count", label: t("widget.agg.count") },
+                          { value: "sum", label: t("widget.agg.sum") },
+                          { value: "avg", label: t("widget.agg.avg") },
+                          { value: "min", label: t("widget.agg.min") },
+                          { value: "max", label: t("widget.agg.max") },
+                        ]
+                      : [{ value: "count", label: t("widget.agg.count") }]
+                  }
+                  onChange={(v) => {
+                    const nextOp = v as AggOp;
+                    tableAggOp.set(nextOp);
+                    if (nextOp !== "count" && !effectiveMetricField() && numericFields().length > 0) {
+                      tableMetricField.set(numericFields()[0].key);
+                    }
+                  }}
                 />
               </View>
 
-              {/* Group-by Field */}
-              <If when={(activeTable()?.fields.length ?? 0) > 0}>
-                <View class="gap-1.5">
-                  <Text class="text-xs font-medium text-ink-tertiary">
+              {/* Numeric Metric Field Selector (strictly field_type === "number") */}
+              <If when={effectiveAggOp() !== "count" && numericFields().length > 0}>
+                <View class="gap-1.5" testID="gallery-table-metric-fields">
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each of={numericFields()} key={(f) => f.key}>
+                      {(field) => {
+                        const active = effectiveMetricField() === field().key;
+                        return (
+                          <Button
+                            testID={`gallery-table-metric-${field().key}`}
+                            accessibilityLabel={field().name}
+                            style={MOTION.press}
+                            class={`px-2 py-1 rounded-[8px] ${
+                              active
+                                ? "bg-foreground"
+                                : "bg-tint-group hover:bg-tint-field"
+                            }`}
+                            onPress={() => tableMetricField.set(field().key)}
+                          >
+                            <Text
+                              class={`text-xs ${
+                                active ? "text-background" : "text-foreground"
+                              }`}
+                            >
+                              {field().name}
+                            </Text>
+                          </Button>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </View>
+              </If>
+
+              {/* Group-by Field (strictly select / multi_select / date / text / boolean) */}
+              <If when={groupableFields().length > 0}>
+                <View class="gap-1.5" testID="gallery-table-group-fields">
+                  <Text class="text-xs font-medium text-ink-secondary">
                     {t("widget.tableGroupBy")}
                   </Text>
                   <View class="flex-row flex-wrap gap-1.5">
                     <Button
+                      testID="gallery-table-group-none"
+                      accessibilityLabel={t("widget.tableGroupNone")}
                       class={`px-2 py-1 rounded-[8px] ${
-                        tableGroupBy() === ""
+                        effectiveGroupBy() === ""
                           ? "bg-foreground"
                           : "bg-tint-group hover:bg-tint-field"
                       }`}
@@ -290,17 +418,19 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                     >
                       <Text
                         class={`text-xs ${
-                          tableGroupBy() === "" ? "text-background" : "text-foreground"
+                          effectiveGroupBy() === "" ? "text-background" : "text-foreground"
                         }`}
                       >
                         {t("widget.tableGroupNone")}
                       </Text>
                     </Button>
-                    <Each of={activeTable()?.fields ?? []} key={(f) => f.key}>
+                    <Each of={groupableFields()} key={(f) => f.key}>
                       {(field) => {
-                        const active = tableGroupBy() === field().key;
+                        const active = effectiveGroupBy() === field().key;
                         return (
                           <Button
+                            testID={`gallery-table-group-${field().key}`}
+                            accessibilityLabel={field().name}
                             class={`px-2 py-1 rounded-[8px] ${
                               active
                                 ? "bg-foreground"
@@ -325,7 +455,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Size Picker */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-xs font-medium text-ink-secondary">
                   {t("widget.sizeLabel")}
                 </Text>
                 <ToneSegmented
@@ -336,6 +466,18 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                     { value: "2x2", label: "2×2" },
                   ]}
                   onChange={(v) => tableSize.set(v as WidgetSize)}
+                />
+              </View>
+
+              {/* Surface Style Picker (default vs inverted) */}
+              <View class="gap-1.5" testID="gallery-table-surface">
+                <ToneSegmented
+                  value={tableSurface}
+                  items={[
+                    { value: "default", label: t("widget.menu.surfaceDefault") },
+                    { value: "inverted", label: t("widget.menu.surfaceInverted") },
+                  ]}
+                  onChange={(v) => tableSurface.set(v as WidgetSurface)}
                 />
               </View>
 
