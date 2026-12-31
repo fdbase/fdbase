@@ -32,7 +32,7 @@ export function getToneButtonVariantClass(
     case "destructive":
       return "tone-pressable tone-bevel-cta border-transparent bg-[var(--tone-danger-solid)] text-[var(--tone-ink-on-danger)] shadow-[var(--tone-bevel-solid)] hover:bg-[var(--tone-danger-solid-hover)] active:shadow-[var(--tone-bevel-pressed)]";
     case "link":
-      return "tone-link tone-color-transition bg-transparent text-[var(--tone-accent-ink)] border-transparent px-1";
+      return "tone-link tone-color-transition bg-transparent text-[var(--tone-ink)] underline decoration-[var(--tone-border-strong)] underline-offset-4 hover:text-[var(--tone-accent-ink)] hover:decoration-[var(--tone-ink)] border-transparent px-1";
   }
 }
 

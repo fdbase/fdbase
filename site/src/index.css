@@ -42,8 +42,8 @@
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 /* ==========================================================================
-   Tone UI v1.3 (TN-BRAND-111)
-   90% Pure Neutral Canvas · 9% Monochrome Ink Ladder · <=1% FDBase Cobalt
+   Tone UI v1.3 (TN-BRAND-111) — Pure Monochrome Edition
+   Neutral Paper & Obsidian Canvas · 4-Tier Ink Ladder · Semantic-Only Color
    ========================================================================== */
 
 :root {
@@ -76,9 +76,9 @@
   --tone-primary-active: #18181b;
   --tone-ink-on-primary: #ffffff;
 
-  /* <=1% Functional Accent: FDBase Cobalt (brand mark & focus ring only) */
-  --tone-accent: #006fca;
-  --tone-accent-ink: #005eb0;
+  /* Monochrome Functional Accent (aligned with S1 G2 pure B&W brand mark) */
+  --tone-accent: #09090b;
+  --tone-accent-ink: #505056;
   --tone-accent-solid: #09090b;
   --tone-accent-solid-hover: #27272a;
   --tone-ink-on-accent: #ffffff;
@@ -220,8 +220,8 @@
   --tone-primary-active: #d4d4d8;
   --tone-ink-on-primary: #0a0a0b;
 
-  --tone-accent: #1d86df;
-  --tone-accent-ink: #70b8ff;
+  --tone-accent: #fafafa;
+  --tone-accent-ink: #d4d4d8;
   --tone-accent-solid: #fafafa;
   --tone-accent-solid-hover: #e4e4e7;
   --tone-ink-on-accent: #0a0a0b;
