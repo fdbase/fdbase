@@ -1,0 +1,163 @@
+/* ==========================================================================
+   DiffPatchArtifactCard — ADR-0001 UI Slot 3 (Chat Artifact Diff Renderer)
+   Strictly theme.css tokens only: zero raw hex, explicit transitions only, >= 12px text.
+   ========================================================================== */
+
+.diff-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-m);
+  background-color: var(--code-background);
+  overflow: hidden;
+}
+
+.diff-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  background-color: var(--group);
+}
+
+.diff-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.diff-card-icon {
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.diff-card-path {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-card-meta {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.diff-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.diff-card-stat {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.diff-card-stat.is-add {
+  color: var(--added);
+}
+
+.diff-card-stat.is-del {
+  color: var(--removed);
+}
+
+.diff-card-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.diff-card-icon-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.diff-card-body {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-6) 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 38px 38px minmax(0, 1fr);
+  padding: 0 var(--space-10);
+  white-space: pre;
+}
+
+.diff-line-no {
+  padding-right: var(--space-8);
+  text-align: right;
+  color: var(--tertiary);
+  user-select: none;
+}
+
+.diff-line-text {
+  color: var(--text);
+}
+
+.diff-line.is-add {
+  background-color: var(--field);
+}
+
+.diff-line.is-add .diff-line-text {
+  color: var(--added);
+}
+
+.diff-line.is-del {
+  background-color: var(--danger-tint);
+}
+
+.diff-line.is-del .diff-line-text {
+  color: var(--removed);
+}
+
+.diff-line.is-hunk {
+  background-color: var(--group);
+}
+
+.diff-line.is-hunk .diff-line-text {
+  color: var(--secondary);
+}
+
+.diff-line.is-meta .diff-line-text {
+  color: var(--tertiary);
+}
+
+.diff-card-expand-btn {
+  width: 100%;
+  padding: var(--space-8) var(--space-12);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  text-align: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.diff-card-expand-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Blocks,
   BookOpen,
+  Bot,
   CalendarDays,
   FolderKanban,
   LogOut,
@@ -27,6 +28,7 @@ import './nav-rail.css';
 export type NavSection =
   | 'chat'
   | 'approvals'
+  | 'bots'
   | 'kb'
   | 'tables'
   | 'calendar'
@@ -124,6 +126,20 @@ export function NavRail({
             ) : null}
           </button>
         </ActionTooltip>
+
+        {isEnabled('core.bots') ? (
+          <ActionTooltip label="多 Bot 协作">
+            <button
+              type="button"
+              className={`nav-rail-btn${activeSection === 'bots' ? ' is-active' : ''}`}
+              onClick={() => onSelectSection('bots')}
+              aria-label="多 Bot 协作"
+              aria-current={activeSection === 'bots' ? 'page' : undefined}
+            >
+              <Bot size={19} strokeWidth={1.75} />
+            </button>
+          </ActionTooltip>
+        ) : null}
 
         {isEnabled('core.kb') ? (
           <ActionTooltip label="知识库">

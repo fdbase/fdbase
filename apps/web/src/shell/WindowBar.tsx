@@ -1,4 +1,4 @@
-import { Brain, Moon, PanelLeft, Search, Sun } from 'lucide-react';
+import { Brain, LayoutPanelLeft, Moon, PanelLeft, Search, Sun } from 'lucide-react';
 import { ActionTooltip } from '../primitives/BasePrimitives';
 import './window-bar.css';
 
@@ -13,6 +13,8 @@ export interface WindowBarProps {
   onOpenCommandPalette: () => void;
   onOpenMemoryInspector?: () => void;
   memoryInspectorOpen?: boolean;
+  onOpenDesktopInspector?: () => void;
+  desktopInspectorOpen?: boolean;
   showRosterToggle?: boolean;
   rosterCollapsed?: boolean;
   onToggleRoster?: () => void;
@@ -29,6 +31,8 @@ export function WindowBar({
   onOpenCommandPalette,
   onOpenMemoryInspector,
   memoryInspectorOpen = false,
+  onOpenDesktopInspector,
+  desktopInspectorOpen = false,
   showRosterToggle = false,
   rosterCollapsed = false,
   onToggleRoster,
@@ -78,6 +82,20 @@ export function WindowBar({
             <kbd className="window-cmd-kbd">⌘K</kbd>
           </button>
         </ActionTooltip>
+
+        {onOpenDesktopInspector ? (
+          <ActionTooltip label="桌面工作台" side="bottom">
+            <button
+              type="button"
+              className={`window-icon-btn${desktopInspectorOpen ? ' is-active' : ''}`}
+              onClick={onOpenDesktopInspector}
+              aria-label="打开桌面工作台 Inspector"
+              aria-pressed={desktopInspectorOpen}
+            >
+              <LayoutPanelLeft size={16} strokeWidth={1.75} />
+            </button>
+          </ActionTooltip>
+        ) : null}
 
         {onOpenMemoryInspector ? (
           <ActionTooltip label="空间记忆" side="bottom">

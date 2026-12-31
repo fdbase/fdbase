@@ -9,10 +9,14 @@ import {
 } from 'react';
 import { Dialog } from '../primitives';
 import {
+  Activity,
   BookOpen,
+  Bot,
   Brain,
   FileText,
   Folder,
+  GitBranch,
+  LayoutPanelLeft,
   MessageSquare,
   Moon,
   Plus,
@@ -32,6 +36,7 @@ import type {
   SpaceSummary,
   TableId,
 } from '../api/types';
+import type { DesktopInspectorTab } from '../components/DesktopInspectorDrawer';
 import { useAppState } from '../state/app-store';
 import type { NavSection } from './NavRail';
 import './command-palette.css';
@@ -48,6 +53,8 @@ export interface CommandPaletteProps {
   onNavigate?: (section: NavSection) => void;
   onToggleTheme?: () => void;
   onOpenMemoryInspector?: () => void;
+  onOpenDesktopInspector?: (tab?: DesktopInspectorTab) => void;
+  botsEnabled?: boolean;
 }
 
 interface PaletteEntry {
@@ -94,6 +101,8 @@ export function CommandPalette({
   onNavigate,
   onToggleTheme,
   onOpenMemoryInspector,
+  onOpenDesktopInspector,
+  botsEnabled = false,
 }: CommandPaletteProps) {
   const {
     conversations,
@@ -289,6 +298,56 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenDesktopInspector
+        ? [
+            {
+              id: 'action-desktop-inspector',
+              title: '打开桌面工作台 Inspector',
+              subtitle: '查看 Worktree Diff、额度降级与 Bot 权限矩阵',
+              keywords:
+                'desktop inspector workbench harness 桌面 工作台 检查器 抽屉',
+              icon: <LayoutPanelLeft size={15} strokeWidth={1.75} />,
+              run: () => {
+                onOpenDesktopInspector('worktree');
+              },
+            },
+            {
+              id: 'action-worktree-diff',
+              title: '查看 Worktree Diff',
+              subtitle: '检查本地并发 Git Worktree 线程的代码变更',
+              keywords: 'worktree git diff patch 代码 变更 分支 差异',
+              icon: <GitBranch size={15} strokeWidth={1.75} />,
+              run: () => {
+                onOpenDesktopInspector('worktree');
+              },
+            },
+            {
+              id: 'action-usage-fallback',
+              title: '查看额度与 Fallback 状态',
+              subtitle: '查看无调用 Usage Limits、Fallback 降级链与 SSH 节点',
+              keywords:
+                'usage limits fallback health cooldown ssh 额度 降级 冷却 健康',
+              icon: <Activity size={15} strokeWidth={1.75} />,
+              run: () => {
+                onOpenDesktopInspector('limits');
+              },
+            },
+          ]
+        : []),
+      ...(botsEnabled
+        ? [
+            {
+              id: 'action-bots-matrix',
+              title: '打开多 Bot 协作矩阵',
+              subtitle: '管理 Named Bots、插件 RBAC 绑定与群聊 @mention 协作',
+              keywords: 'bots matrix team mention rbac 机器人 协作 权限 群聊',
+              icon: <Bot size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('bots');
+              },
+            },
+          ]
+        : []),
       {
         id: 'action-theme',
         title:
@@ -434,7 +493,9 @@ export function CommandPalette({
     conversations,
     effectiveQuery,
     onCreateConversation,
+    botsEnabled,
     onNavigate,
+    onOpenDesktopInspector,
     onOpenMemoryInspector,
     onSelectConversation,
     onSelectConversationId,

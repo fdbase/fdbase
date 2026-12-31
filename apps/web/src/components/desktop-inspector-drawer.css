@@ -1,0 +1,323 @@
+/* ==========================================================================
+   DesktopInspectorDrawer — ADR-0001 UI Slot 2 (Right-side Inspector Drawer)
+   Strictly theme.css tokens only: fill OR border, never both; >= 12px text.
+   ========================================================================== */
+
+.desk-insp-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+/* 3-Tab Segmented Switcher (top-aligned, locked equal width) */
+.desk-insp-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--bubble-user);
+}
+
+.desk-insp-tab {
+  height: 28px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.desk-insp-tab:hover {
+  color: var(--text);
+}
+
+.desk-insp-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.desk-insp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.desk-insp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.desk-insp-section-title {
+  margin: 0;
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.desk-insp-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.desk-insp-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  transition: background-color var(--hover);
+}
+
+.desk-insp-input:focus {
+  background-color: var(--field-strong);
+}
+
+.desk-insp-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.desk-insp-icon-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.desk-insp-icon-btn:disabled {
+  color: var(--tertiary);
+}
+
+.desk-insp-chip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.desk-insp-chip {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.desk-insp-chip:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.desk-insp-chip.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.desk-insp-diff-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.desk-insp-summary-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.desk-insp-summary-row .is-add {
+  color: var(--added);
+}
+
+.desk-insp-summary-row .is-del {
+  color: var(--removed);
+}
+
+.desk-insp-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.desk-insp-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.desk-insp-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.desk-insp-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.desk-insp-card-title {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-insp-muted-icon {
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.desk-insp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.desk-insp-dot.is-ok {
+  background-color: var(--dot-update);
+}
+
+.desk-insp-dot.is-warn {
+  background-color: var(--warning);
+}
+
+.desk-insp-tag {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field-strong);
+  color: var(--text);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.desk-insp-action-btn {
+  height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  transition: transform var(--press);
+}
+
+.desk-insp-action-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.desk-insp-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.desk-insp-meta {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.desk-insp-runtime-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.desk-insp-runtime-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.desk-insp-binding-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.desk-insp-binding-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.desk-insp-binding-cell.is-granted {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.desk-insp-binding-role {
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.desk-insp-empty {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  line-height: var(--leading-body);
+}
+
+.desk-insp-error {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}

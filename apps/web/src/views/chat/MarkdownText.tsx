@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { DiffPatchArtifactCard } from '../../components/DiffPatchArtifactCard';
 
 interface MarkdownTextProps {
   content: string;
@@ -293,7 +294,20 @@ export function MarkdownText({ content, className }: MarkdownTextProps) {
       {blocks.map((block, index) => {
         const key = `b-${index}`;
         switch (block.type) {
-          case 'code':
+          case 'code': {
+            const normalizedLang = block.language.trim().toLowerCase();
+            if (normalizedLang === 'diff' || normalizedLang === 'patch') {
+              const headerMatch = block.code.match(/^(?:\+\+\+|diff --git a\/.+? b\/)\s*(.+)$/m);
+              const inferredPath = headerMatch?.[1]?.replace(/^b\//, '').trim() || 'diff.patch';
+              return (
+                <DiffPatchArtifactCard
+                  key={key}
+                  path={inferredPath}
+                  language={normalizedLang}
+                  diff={block.code}
+                />
+              );
+            }
             return (
               <CodeBlock
                 key={key}
@@ -301,6 +315,7 @@ export function MarkdownText({ content, className }: MarkdownTextProps) {
                 code={block.code}
               />
             );
+          }
           case 'heading': {
             const inner = renderInline(block.text, key);
             if (block.level === 1) {

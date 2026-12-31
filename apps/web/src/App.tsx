@@ -6,6 +6,10 @@ import type {
   SpaceId,
   TableId,
 } from './api/types';
+import {
+  DesktopInspectorDrawer,
+  type DesktopInspectorTab,
+} from './components/DesktopInspectorDrawer';
 import { MemoryInspectorDrawer } from './components/MemoryInspectorDrawer';
 import { TooltipProvider } from './primitives';
 import { CommandPalette } from './shell/CommandPalette';
@@ -21,6 +25,9 @@ import './styles/app.css';
 
 const ApprovalsView = lazy(() =>
   import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })),
+);
+const BotsMatrixView = lazy(() =>
+  import('./views/BotsMatrixView').then((m) => ({ default: m.BotsMatrixView })),
 );
 const KbView = lazy(() =>
   import('./views/KbView').then((m) => ({ default: m.KbView })),
@@ -69,6 +76,7 @@ function matchPublicShareToken(pathname: string): string | null {
 
 const SECTION_PLUGIN_MAP: Partial<Record<NavSection, string>> = {
   chat: 'core.chat',
+  bots: 'core.bots',
   kb: 'core.kb',
   tables: 'core.tables',
   calendar: 'core.calendar',
@@ -80,6 +88,7 @@ const SECTION_PLUGIN_MAP: Partial<Record<NavSection, string>> = {
 
 const CORE_PLUGIN_SECTIONS: NavSection[] = [
   'chat',
+  'bots',
   'kb',
   'tables',
   'calendar',
@@ -93,6 +102,7 @@ type OverlayState =
   | { kind: 'none' }
   | { kind: 'command_palette' }
   | { kind: 'memory_inspector' }
+  | { kind: 'desktop_inspector'; tab: DesktopInspectorTab }
   | { kind: 'whats_new' }
   | { kind: 'new_conversation'; defaultSpaceId: SpaceId | null };
 
@@ -364,7 +374,9 @@ function WorkspaceApp() {
       ? selectedConversation?.title || '对话工作台'
       : effectiveSection === 'approvals'
         ? '审批中心'
-        : effectiveSection === 'kb'
+        : effectiveSection === 'bots'
+          ? '多 Bot 协作'
+          : effectiveSection === 'kb'
           ? '知识库'
           : effectiveSection === 'tables'
             ? '数据表'
@@ -422,6 +434,14 @@ function WorkspaceApp() {
               prev.kind === 'memory_inspector'
                 ? { kind: 'none' }
                 : { kind: 'memory_inspector' },
+            )
+          }
+          desktopInspectorOpen={overlay.kind === 'desktop_inspector'}
+          onOpenDesktopInspector={() =>
+            setOverlay((prev) =>
+              prev.kind === 'desktop_inspector'
+                ? { kind: 'none' }
+                : { kind: 'desktop_inspector', tab: 'worktree' },
             )
           }
           showRosterToggle={
@@ -550,6 +570,8 @@ function WorkspaceApp() {
                         setActiveSection('chat');
                       }}
                     />
+                  ) : effectiveSection === 'bots' ? (
+                    <BotsMatrixView />
                   ) : effectiveSection === 'kb' ? (
                     <KbView
                       selectedDocumentId={selectedDocumentId}
@@ -625,6 +647,10 @@ function WorkspaceApp() {
           onNavigate={handleNavigateSection}
           onToggleTheme={toggleTheme}
           onOpenMemoryInspector={() => setOverlay({ kind: 'memory_inspector' })}
+          onOpenDesktopInspector={(tab = 'worktree') =>
+            setOverlay({ kind: 'desktop_inspector', tab })
+          }
+          botsEnabled={isSectionEnabled('bots')}
         />
 
         <MemoryInspectorDrawer
@@ -640,6 +666,31 @@ function WorkspaceApp() {
           }
           spaceId={activeSpaceId}
           spaceName={activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined}
+        />
+
+        <DesktopInspectorDrawer
+          open={overlay.kind === 'desktop_inspector'}
+          onOpenChange={(open) =>
+            setOverlay((prev) =>
+              open
+                ? {
+                    kind: 'desktop_inspector',
+                    tab:
+                      prev.kind === 'desktop_inspector'
+                        ? prev.tab
+                        : 'worktree',
+                  }
+                : prev.kind === 'desktop_inspector'
+                  ? { kind: 'none' }
+                  : prev,
+            )
+          }
+          initialTab={
+            overlay.kind === 'desktop_inspector' ? overlay.tab : 'worktree'
+          }
+          spaceId={activeSpaceId}
+          spaceName={activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined}
+          botsEnabled={isSectionEnabled('bots')}
         />
 
         <WhatsNewSheet
