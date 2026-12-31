@@ -978,7 +978,7 @@ export function lintRepo({
 
     if (isBinaryPath(relPath)) continue;
     const fullPath = path.join(rootDir, relPath);
-    if (!fs.existsSync(fullPath)) continue;
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
 
     const buf = fs.readFileSync(fullPath);
     if (buf.includes(0)) continue; // skip binary blobs

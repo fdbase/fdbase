@@ -1,12 +1,8 @@
 //! Contract-first OpenAPI 3.1 specification generated via `utoipa`.
 
-use fdbase_ext::{
-    EventHooksSpec, ManifestV2, NetworkPolicy, PermissionsSpec, PgIsolationMode,
-    PluginCapabilitySlot, PluginDriver, PluginGrade, ResourceQuotaSpec, RuntimeSpec, RuntimeTier,
-    TransportType, UiSlot, VaultSecretDecl, WireChannelAck, WireChannelCardActionParams,
-    WireChannelInboundParams, WireChannelOutboundParams, WireHttpInvokeParams,
-    WireHttpInvokeResult, WirePluginInfo,
-};
+#[path = "openapi_schemas.rs"]
+mod openapi_schemas;
+
 use fdbase_mod_projects::TaskSortOrder;
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, DecideApprovalRequest};
 use fdbase_proto::dto::audit::AuditLogEntry;
@@ -15,29 +11,10 @@ use fdbase_proto::dto::auth::{
     CreatedApiTokenResponse, LoginRequest, OrgSummary, SessionSummary, UpdateMemberRequest,
     UserSummary,
 };
-use fdbase_proto::dto::bots::{
-    BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
-    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
-    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotRequest,
-    UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
-};
 use fdbase_proto::dto::calendar::{
     CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
     CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
-};
-use fdbase_proto::dto::canvases::{
-    BuiltinWidgetSource, CanvasLayout, CanvasScopeType, CanvasSourcesResponse, CanvasSummary,
-    CanvasWidget, ListCanvasesResponse, PluginWidgetSource, ResolveCanvasRequest,
-    ResolveCanvasResponse, ResolvedWidget, ResolvedWidgetStatus, TableFieldSource,
-    TableWidgetSource, UpdateCanvasRequest, WidgetAccent, WidgetAppearance, WidgetDensity,
-    WidgetPosition, WidgetPrimitive, WidgetSize, WidgetSurface,
-};
-use fdbase_proto::dto::channels::{
-    ChannelBindingSummary, ChannelImCardCallbackRequest, ChannelImCardCallbackResponse,
-    ChannelImCardSummary, CreateChannelBindingRequest, SendChannelImCardRequest,
 };
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
@@ -47,26 +24,6 @@ use fdbase_proto::dto::collab::{
     CollabAnchor, CollabCommentView, CollabPresenceHeartbeatRequest, CollabPresenceMember,
     CollabThreadSummary, CreateCollabCommentRequest, CreateCollabThreadRequest,
     UpdateCollabThreadStatusRequest,
-};
-use fdbase_proto::dto::compat::{
-    ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
-    MinClientVersion, PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse,
-    ShellBootstrapResponse, WebTicketCreateResponse, WebTicketRedeemRequest,
-    WebTicketRedeemResponse,
-};
-use fdbase_proto::dto::connectors::{
-    ConnectorInboundSyncRequest, ConnectorSummary, ConnectorSyncResult, ConnectorSyncRunSummary,
-    ConnectorWritebackRequest, CreateConnectorRequest, UpdateConnectorRequest,
-};
-use fdbase_proto::dto::devstudio::{DevStudioProbeSummary, RunDevStudioProbeRequest};
-use fdbase_proto::dto::events::{AttentionDot, SequencedEvent, SystemEvent};
-use fdbase_proto::dto::ext::{
-    GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
-    ToolRiskLevel,
-};
-use fdbase_proto::dto::ext_catalog::{
-    PluginWidgetDecl, PluginWidgetQuickActions, UnifiedExtensionCatalogResponse,
-    UnifiedExtensionEntry,
 };
 use fdbase_proto::dto::gateway::{
     CreateProviderRequest, ModelUsageBreakdown, ProviderSummary, ProviderTestResponse,
@@ -81,19 +38,9 @@ use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentCitation, DocumentDetail, DocumentSummary,
     FolderSummary, KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
-use fdbase_proto::dto::mcp::{
-    CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpJsonRpcError,
-    McpJsonRpcRequest, McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse,
-    McpTransport, UpdateMcpServerRequest,
-};
 use fdbase_proto::dto::meetings::{
     CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
     MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
-};
-use fdbase_proto::dto::memory::{
-    MemoryDriverKind, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
-    MemoryProviderConfigView, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    MemoryUpdateRequest, UpdateMemoryProviderConfigRequest,
 };
 use fdbase_proto::dto::oidc::{
     CreateOidcProviderRequest, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
@@ -124,10 +71,6 @@ use fdbase_proto::dto::shares::{
     AccessPublicShareRequest, CreateShareLinkRequest, CreatedShareLinkResponse, PublicShareContent,
     PublicSharedDocument, PublicSharedTable, ShareLinkSummary, ShareResourceKind,
 };
-use fdbase_proto::dto::skills::{
-    CreateSkillRequest, ScanSkillRequest, SkillFindingSeverity, SkillScanReport,
-    SkillSecurityFinding, SkillSummary, UpdateSkillRequest,
-};
 use fdbase_proto::dto::spaces::{
     CreateSpaceRequest, SpaceMemberSummary, SpaceSummary, UpdateSpaceRequest,
     UpsertSpaceMemberRequest,
@@ -141,7 +84,6 @@ use fdbase_proto::dto::tables::{
     TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
     UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
-use fdbase_proto::dto::updater::{TriggerUpdateRequest, UpdateCheckResponse, UpdateJobSummary};
 use fdbase_proto::dto::workflows::{
     CreateWorkflowRequest, ResumeWorkflowRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
     WorkflowDefinitionSummary, WorkflowRunDetail, WorkflowRunSummary, WorkflowStepRunSummary,
@@ -152,26 +94,21 @@ use fdbase_proto::dto::workspace::{
     UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
 };
 use fdbase_proto::{
-    ApplyOverlayPatchRequest, ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,
-    CalendarEventId, CalendarEventStatus, CalendarId, ChannelBindingId, ChannelCardId,
-    ChannelCardStatus, ChannelProviderKind, CollabCommentId, CollabThreadId, CollabThreadStatus,
-    ConnectorDirection, ConnectorId, ConnectorStatus, ConnectorSyncRunId, ConnectorSyncStatus,
-    ConversationId, DevStudioProbeId, DocumentId, DocumentKind, ErrorBody, FieldId, FieldType,
-    FitoutAssetKind, FitoutInstallId, FitoutInstallStatus, FitoutInstallSummary,
-    FitoutManifestSpec, FolderId, GitKbAuthKind, GitKbRepoId, GitKbSyncDirection, GitKbSyncRunId,
-    GitKbSyncStatus, HealthResponse, ImportFitoutRequest, MeetingActionItemId,
-    MeetingActionPriority, MeetingActionStatus, MeetingId, MeetingStatus, MessageId, MessageRole,
-    MessageStatus, MilestoneId, MilestoneStatus, ModuleMeta, OntologyActionRunId,
-    OntologyActionStatus, OntologyActionTypeId, OntologyLinkId, OntologyLinkTypeId,
-    OntologyObjectId, OntologyObjectTypeId, OntologyPspMaskKind, OrgId, OverlayLayerKind,
-    OverlayRevisionId, OverlayRevisionSummary, OverlayUpgradeResult, Principal, ProjectId,
-    ProjectStatus, ProviderId, ProviderKind, RecordId, RefineryChunkId, RefineryDocumentId,
-    RefineryJobStatus, RefineryParserKind, Role, SecretId, SecretScopeType, SessionId, SpaceId,
-    SpaceRole, TableId, TaskId, TaskPriority, TaskStatus, UpdateJobId, UpdateJobStatus, UpdateMode,
-    UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId, WorkflowRunStatus,
-    WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus, WorkflowTriggerKind, WorkspaceNodeId,
+    ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus, CalendarEventId,
+    CalendarEventStatus, CalendarId, CollabCommentId, CollabThreadId, CollabThreadStatus,
+    ConversationId, DocumentId, DocumentKind, ErrorBody, FieldId, FieldType, FolderId,
+    GitKbAuthKind, GitKbRepoId, GitKbSyncDirection, GitKbSyncRunId, GitKbSyncStatus,
+    HealthResponse, MeetingActionItemId, MeetingActionPriority, MeetingActionStatus, MeetingId,
+    MeetingStatus, MessageId, MessageRole, MessageStatus, MilestoneId, MilestoneStatus, ModuleMeta,
+    OntologyActionRunId, OntologyActionStatus, OntologyActionTypeId, OntologyLinkId,
+    OntologyLinkTypeId, OntologyObjectId, OntologyObjectTypeId, OntologyPspMaskKind, OrgId,
+    Principal, ProjectId, ProjectStatus, ProviderId, ProviderKind, RecordId, RefineryChunkId,
+    RefineryDocumentId, RefineryJobStatus, RefineryParserKind, Role, SecretId, SecretScopeType,
+    SessionId, SpaceId, SpaceRole, TableId, TaskId, TaskPriority, TaskStatus, UpdateJobId,
+    UpdateJobStatus, UpdateMode, UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId,
+    WorkflowRunStatus, WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus,
+    WorkflowTriggerKind, WorkspaceNodeId,
 };
-use fdbase_updater::{ReleaseArtifact, SignedReleaseManifest};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
@@ -184,8 +121,10 @@ use crate::routes::{
     approvals, audit, auth, bot_triggers, bots, calendar, canvases, channels, chat, collab, compat,
     connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
     meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
-    spaces, system, tables, tables_projection, updater, wire, workflows, workspace,
+    spaces, system, tables, tables_aggregate, tables_projection, updater, wire, workflows,
+    workspace,
 };
+use openapi_schemas::ExtraSchemasAddon;
 
 struct BearerSecurityAddon;
 
@@ -216,7 +155,7 @@ impl Modify for BearerSecurityAddon {
         description = "FDBase Rust microkernel HTTP & SSE API",
         license(name = "Apache-2.0", identifier = "Apache-2.0")
     ),
-    modifiers(&BearerSecurityAddon),
+    modifiers(&BearerSecurityAddon, &ExtraSchemasAddon),
     paths(
         system::healthz,
         system::system_version,
@@ -344,7 +283,7 @@ impl Modify for BearerSecurityAddon {
         tables::update_record,
         tables::delete_record,
         tables::bulk_import_records,
-        tables::aggregate_table,
+        tables_aggregate::aggregate_table,
         tables::export_csv,
         tables_projection::export_obsidian_markdown,
         tables_projection::export_record_markdown,
@@ -678,29 +617,6 @@ impl Modify for BearerSecurityAddon {
         TableAggregateRequest,
         TableAggregateRow,
         TableAggregateResponse,
-        // Composable Widget Canvases
-        CanvasScopeType,
-        WidgetSize,
-        WidgetSurface,
-        WidgetAccent,
-        WidgetDensity,
-        WidgetAppearance,
-        WidgetPosition,
-        WidgetPrimitive,
-        CanvasWidget,
-        CanvasLayout,
-        CanvasSummary,
-        ListCanvasesResponse,
-        UpdateCanvasRequest,
-        BuiltinWidgetSource,
-        PluginWidgetSource,
-        TableFieldSource,
-        TableWidgetSource,
-        CanvasSourcesResponse,
-        ResolveCanvasRequest,
-        ResolvedWidgetStatus,
-        ResolvedWidget,
-        ResolveCanvasResponse,
         // Team Calendar & ICS
         CalendarSummary,
         CreateCalendarRequest,
@@ -793,154 +709,6 @@ impl Modify for BearerSecurityAddon {
         CreateOntologyLinkRequest,
         ExecuteOntologyActionRequest,
         OntologyActionRunSummary,
-        // Connectors (core.connectors)
-        ConnectorId,
-        ConnectorSyncRunId,
-        ConnectorStatus,
-        ConnectorDirection,
-        ConnectorSyncStatus,
-        ConnectorSummary,
-        CreateConnectorRequest,
-        UpdateConnectorRequest,
-        ConnectorInboundSyncRequest,
-        ConnectorWritebackRequest,
-        ConnectorSyncRunSummary,
-        ConnectorSyncResult,
-        // Channels (core.channels)
-        ChannelBindingId,
-        ChannelCardId,
-        ChannelProviderKind,
-        ChannelCardStatus,
-        ChannelBindingSummary,
-        CreateChannelBindingRequest,
-        ChannelImCardSummary,
-        SendChannelImCardRequest,
-        ChannelImCardCallbackRequest,
-        ChannelImCardCallbackResponse,
-        // DevStudio (core.devstudio)
-        DevStudioProbeId,
-        DevStudioProbeSummary,
-        RunDevStudioProbeRequest,
-        // Core Bots (core.bots)
-        BotSummary,
-        CreateBotRequest,
-        UpdateBotRequest,
-        BotPluginBindingDto,
-        BotPluginBindingInput,
-        SetBotPluginBindingsRequest,
-        EvaluateBotPluginAccessRequest,
-        BotPluginAccessDecision,
-        BotThreadSummary,
-        CreateBotThreadRequest,
-        BotThreadMessageDto,
-        PostBotThreadMessageRequest,
-        PostBotThreadMessageResponse,
-        BotTeamTaskDto,
-        CreateBotTeamTaskRequest,
-        UpdateBotTeamTaskRequest,
-        BotTriggerDto,
-        CreateBotTriggerRequest,
-        UpdateBotTriggerRequest,
-        BotTriggerRunDto,
-        RunBotTriggerRequest,
-        RunBotTriggerResponse,
-        // Fitout & RFC 7396 Overlays
-        FitoutInstallId,
-        OverlayRevisionId,
-        FitoutAssetKind,
-        FitoutInstallStatus,
-        OverlayLayerKind,
-        FitoutManifestSpec,
-        FitoutInstallSummary,
-        ImportFitoutRequest,
-        ApplyOverlayPatchRequest,
-        OverlayUpgradeResult,
-        OverlayRevisionSummary,
-        // Extensions (Tools, Global Search & Wire v2 Plugins)
-        ToolRiskLevel,
-        ToolDescriptor,
-        ToolInvocation,
-        ToolExecutionOutput,
-        GlobalSearchHit,
-        GlobalSearchResponse,
-        WirePluginInfo,
-        WireHttpInvokeParams,
-        WireHttpInvokeResult,
-        WireChannelInboundParams,
-        WireChannelOutboundParams,
-        WireChannelCardActionParams,
-        WireChannelAck,
-        ManifestV2,
-        PluginGrade,
-        PluginDriver,
-        PluginCapabilitySlot,
-        UiSlot,
-        NetworkPolicy,
-        PluginWidgetQuickActions,
-        PluginWidgetDecl,
-        UnifiedExtensionEntry,
-        UnifiedExtensionCatalogResponse,
-        RuntimeTier,
-        TransportType,
-        PgIsolationMode,
-        RuntimeSpec,
-        VaultSecretDecl,
-        PermissionsSpec,
-        EventHooksSpec,
-        ResourceQuotaSpec,
-        // Bidirectional MCP
-        McpTransport,
-        McpDiscoveredTool,
-        McpServerSummary,
-        CreateMcpServerRequest,
-        UpdateMcpServerRequest,
-        McpSyncResponse,
-        InvokeMcpToolRequest,
-        McpToolCallResponse,
-        McpJsonRpcRequest,
-        McpJsonRpcError,
-        McpJsonRpcResponse,
-        // Pluggable MemoryHub
-        MemoryKind,
-        MemoryDriverKind,
-        MemoryEntryView,
-        MemoryIngestRequest,
-        MemoryRecallRequest,
-        MemoryRecallHit,
-        MemoryRecallResponse,
-        MemoryUpdateRequest,
-        MemoryForgetResponse,
-        MemoryProviderConfigView,
-        UpdateMemoryProviderConfigRequest,
-        // Space SKILL.md
-        SkillFindingSeverity,
-        SkillSecurityFinding,
-        SkillScanReport,
-        ScanSkillRequest,
-        SkillSummary,
-        CreateSkillRequest,
-        UpdateSkillRequest,
-        // Events & Updater
-        AttentionDot,
-        SequencedEvent,
-        SystemEvent,
-        UpdateCheckResponse,
-        UpdateJobSummary,
-        TriggerUpdateRequest,
-        ReleaseArtifact,
-        SignedReleaseManifest,
-        // Multi-client compatibility, bootstrap, pairing & compute nodes
-        MinClientVersion,
-        ClientCapabilitiesResponse,
-        ShellBootstrapResponse,
-        PairCodeCreateResponse,
-        PairCodeRedeemRequest,
-        PairCodeRedeemResponse,
-        WebTicketCreateResponse,
-        WebTicketRedeemRequest,
-        WebTicketRedeemResponse,
-        ComputeNodeHeartbeatRequest,
-        ComputeNodeHeartbeatResponse,
     ))
 )]
 pub struct ApiDoc;

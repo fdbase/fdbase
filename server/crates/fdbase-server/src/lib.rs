@@ -339,7 +339,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/tables/{id}/aggregate",
-            post(routes::tables::aggregate_table),
+            post(routes::tables_aggregate::aggregate_table),
         )
         .route(
             "/api/v1/tables/{id}/export.csv",
