@@ -13,3 +13,9 @@ and FDBase Contributors (https://github.com/fdbase/fdbase).
 This product acknowledges architectural and visual-language inspiration
 from Codync (https://github.com/leepokai/Codync), licensed under the
 Apache License, Version 2.0. See THIRD_PARTY_NOTICES.md for details.
+
+This product includes trimmed and adapted pure-Rust agent execution components
+in `server/crates/fdbase-agent-zeroclaw/` derived from ZeroClaw
+(https://github.com/zeroclaw-labs/zeroclaw), Copyright 2025 ZeroClaw Labs,
+dual-licensed under the MIT License and Apache License 2.0. See
+`server/crates/fdbase-agent-zeroclaw/NOTICE` for details.

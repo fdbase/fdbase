@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/fdbase-proto",
     "crates/fdbase-platform",
+    "crates/fdbase-agent-zeroclaw",
     "crates/fdbase-core",
     "crates/fdbase-updater",
     "crates/fdbase-ext",
@@ -41,6 +42,7 @@ expect_used = "deny"
 # Internal workspace crates
 fdbase-proto = { path = "crates/fdbase-proto" }
 fdbase-platform = { path = "crates/fdbase-platform" }
+fdbase-agent-zeroclaw = { path = "crates/fdbase-agent-zeroclaw" }
 fdbase-core = { path = "crates/fdbase-core" }
 fdbase-updater = { path = "crates/fdbase-updater" }
 fdbase-ext = { path = "crates/fdbase-ext" }

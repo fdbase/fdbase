@@ -1,0 +1,30 @@
+fdbase-agent-zeroclaw
+Copyright (c) 2026 FDBase Authors
+
+This crate incorporates and adapts core agent-execution components derived from
+ZeroClaw (https://github.com/zeroclaw-labs/zeroclaw), Copyright 2025 ZeroClaw Labs,
+dual-licensed under the MIT License (LICENSE-MIT) and Apache License 2.0 (LICENSE-APACHE).
+
+Upstream Reference
+==================
+- Repository: https://github.com/zeroclaw-labs/zeroclaw
+- Commit:     5e85e58
+- License:    MIT OR Apache-2.0
+
+Summary of FDBase Modifications (ADR-0007)
+==========================================
+1. Surgically removed all SQLite dependencies (`rusqlite`, `libsqlite3-sys`),
+   bundled providers, IM channels, tunnels, hardware peripherals, relays,
+   prometheus/opentelemetry exporters, and interactive CLI dependencies.
+2. Extracted and adapted pure-Rust core components under `src/upstream/`:
+   - Turn stop taxonomy (`turn_stop.rs`)
+   - SOP Blueprint graph types, layout, validation, and in-memory execution (`sop_graph.rs`)
+   - Multi-model tool-call parser and streaming protocol guards (`tool_call_parser/`)
+   - Loop detector & repetition safety-net guard (`loop_detector.rs`, `repetition.rs`)
+   - Thinking directive & `<think>` extraction (`thinking.rs`)
+   - Execution-tree & step/token budget control (`budget.rs`)
+   - Whole-turn history trimming, orphan tool-message pruning, and summary compaction (`history.rs`)
+3. Added the FDBase four-slot bridge facade under `src/bridge/` (`FdbZeroClawEngine`,
+   `AgentModelProvider`, `AgentToolRegistry`, `AgentMemoryProvider` with ADR-0006
+   session-frozen `<system>` prefix + `<warm_patch>`, `AgentApprovalHandler` with
+   Allow/Deny/Suspend HITL semantics, and `AgentEventSink`).

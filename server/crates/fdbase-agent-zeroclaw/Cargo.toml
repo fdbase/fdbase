@@ -1,0 +1,22 @@
+[package]
+name = "fdbase-agent-zeroclaw"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85.0"
+license = "MIT OR Apache-2.0"
+description = "Trimmed pure-Rust ZeroClaw agent execution engine embedded in FDBase (zero SQLite, zero aws-lc-rs)."
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[dependencies]
+futures-util = "0.3"
+regex = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+tokio-util = "0.7"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
