@@ -34,6 +34,8 @@ pub const CORE_PLUGIN_CONNECTORS: &str = "core.connectors";
 pub const CORE_PLUGIN_CHANNELS: &str = "core.channels";
 /// Canonical plugin identifier for the built-in Developer Studio module.
 pub const CORE_PLUGIN_DEVSTUDIO: &str = "core.devstudio";
+/// Canonical plugin identifier for the built-in Bots & multi-agent collaboration module.
+pub const CORE_PLUGIN_BOTS: &str = "core.bots";
 
 /// Maps a built-in module ID (`"chat"`, `"kb"`, `"tables"`, `"calendar"`, `"meetings"`,
 /// `"projects"`, `"collab"`, `"refinery"`, `"gitkb"`, `"workflows"`, `"ontology"`,
@@ -55,6 +57,7 @@ pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
         "connectors" => Some(CORE_PLUGIN_CONNECTORS),
         "channels" => Some(CORE_PLUGIN_CHANNELS),
         "devstudio" => Some(CORE_PLUGIN_DEVSTUDIO),
+        "bots" => Some(CORE_PLUGIN_BOTS),
         _ => None,
     }
 }
@@ -80,6 +83,7 @@ pub fn module_id_for_plugin(plugin_id: &str) -> Option<&'static str> {
         CORE_PLUGIN_CONNECTORS => Some("connectors"),
         CORE_PLUGIN_CHANNELS => Some("channels"),
         CORE_PLUGIN_DEVSTUDIO => Some("devstudio"),
+        CORE_PLUGIN_BOTS => Some("bots"),
         _ => None,
     }
 }

@@ -11,6 +11,7 @@ use fdbase_ext::{
     FitoutService, McpService, MemoryHub, ModuleRegistry, SearchHub, SkillStore, ToolAccessLevel,
     ToolRegistry, ToolScopeCeiling, WireHub,
 };
+use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_channels::ChannelsService;
 use fdbase_mod_chat::{
@@ -335,6 +336,7 @@ pub struct RuntimeServices {
     pub connectors: Arc<ConnectorsService>,
     pub channels: Arc<ChannelsService>,
     pub devstudio: Arc<DevStudioService>,
+    pub bots: Arc<BotsService>,
     pub fitout: Arc<FitoutService>,
     pub updater: Arc<fdbase_updater::UpdaterService>,
     pub modules: Arc<ModuleRegistry>,
@@ -366,6 +368,7 @@ impl std::fmt::Debug for RuntimeServices {
             .field("connectors", &self.connectors)
             .field("channels", &self.channels)
             .field("devstudio", &self.devstudio)
+            .field("bots", &self.bots)
             .field("fitout", &self.fitout)
             .field("updater", &self.updater)
             .field("blobs", &self.blobs)
@@ -431,6 +434,7 @@ impl AppState {
         connectors: Arc<ConnectorsService>,
         channels: Arc<ChannelsService>,
         devstudio: Arc<DevStudioService>,
+        bots: Arc<BotsService>,
         updater: Arc<fdbase_updater::UpdaterService>,
         modules: Arc<ModuleRegistry>,
         blobs: BlobStore,
@@ -452,6 +456,7 @@ impl AppState {
             Arc::clone(&gitkb),
             Arc::clone(&workflows),
             Arc::clone(&ontology),
+            Arc::clone(&bots),
             Arc::clone(&memory),
         ) {
             Ok(reg) => reg,
@@ -496,6 +501,7 @@ impl AppState {
             connectors,
             channels,
             devstudio,
+            bots,
             fitout,
             updater,
             modules,

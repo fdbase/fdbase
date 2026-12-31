@@ -20,6 +20,7 @@ members = [
     "crates/fdbase-mod-connectors",
     "crates/fdbase-mod-channels",
     "crates/fdbase-mod-devstudio",
+    "crates/fdbase-mod-bots",
     "crates/fdbase-server",
     "bins/fdbased",
     "bins/fdbase-updater-bin",
@@ -57,6 +58,7 @@ fdbase-mod-ontology = { path = "crates/fdbase-mod-ontology" }
 fdbase-mod-connectors = { path = "crates/fdbase-mod-connectors" }
 fdbase-mod-channels = { path = "crates/fdbase-mod-channels" }
 fdbase-mod-devstudio = { path = "crates/fdbase-mod-devstudio" }
+fdbase-mod-bots = { path = "crates/fdbase-mod-bots" }
 fdbase-server = { path = "crates/fdbase-server" }
 
 # Async runtime & concurrency

@@ -4,6 +4,13 @@ pub mod sync;
 
 pub use ids::*;
 
+pub use dto::bots::{
+    BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
+    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
+    CreateBotTeamTaskRequest, CreateBotThreadRequest, EvaluateBotPluginAccessRequest,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest,
+};
 pub use dto::calendar::{
     CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
     CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,

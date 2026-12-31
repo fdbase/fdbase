@@ -1,0 +1,671 @@
+//! Pure domain logic for `fdbase-mod-bots`:
+//! - Strict bot slug validation (`^[a-z0-9][a-z0-9_-]{0,47}$`),
+//! - `@slug` multi-mention & `@all` concurrent fanout + deterministic final summarizer planning,
+//! - Phase 3 Bot x Plugin RBAC matrix evaluation (`owner > admin > member`, HITL enforcement),
+//! - Built-in `team` task state machine transition validation.
+
+use std::collections::{HashMap, HashSet};
+
+use fdbase_proto::dto::bots::{BotPluginAccessDecision, BotPluginBindingDto, BotSummary};
+use fdbase_proto::{AppError, Role};
+use uuid::Uuid;
+
+pub const MAX_SLUG_LEN: usize = 48;
+pub const MAX_NAME_CHARS: usize = 120;
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_DESCRIPTION_CHARS: usize = 2000;
+pub const MAX_SYSTEM_PROMPT_CHARS: usize = 16_000;
+pub const MAX_MESSAGE_CHARS: usize = 32_000;
+pub const MAX_RESULT_CHARS: usize = 32_000;
+pub const MAX_BINDINGS_PER_BOT: usize = 64;
+pub const MAX_CAPABILITIES_PER_BINDING: usize = 64;
+
+/// Allowed harness engines for named bots.
+pub const ALLOWED_HARNESS_ENGINES: &[&str] = &["react", "claude", "codex", "pi", "acp", "pty"];
+
+/// Allowed plugin drivers for Phase 3 Bot x Plugin RBAC bindings.
+pub const ALLOWED_PLUGIN_DRIVERS: &[&str] =
+    &["core", "builtin", "wire", "sidecar", "wasm", "mcp", "skill"];
+
+/// Canonical team task statuses.
+pub const TEAM_TASK_STATUS_PENDING: &str = "pending";
+pub const TEAM_TASK_STATUS_IN_PROGRESS: &str = "in_progress";
+pub const TEAM_TASK_STATUS_COMPLETED: &str = "completed";
+pub const TEAM_TASK_STATUS_FAILED: &str = "failed";
+pub const TEAM_TASK_STATUS_CANCELLED: &str = "cancelled";
+
+/// Validates and normalizes a bot slug against `^[a-z0-9][a-z0-9_-]{0,47}$`.
+pub fn validate_bot_slug(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SLUG_LEN {
+        return Err(AppError::BadRequest(format!(
+            "bot slug must be 1..={MAX_SLUG_LEN} characters matching ^[a-z0-9][a-z0-9_-]{{0,47}}$"
+        )));
+    }
+    if trimmed == "all" {
+        return Err(AppError::BadRequest(
+            "bot slug 'all' is reserved for @all broadcast mentions".into(),
+        ));
+    }
+    let bytes = trimmed.as_bytes();
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(AppError::BadRequest(format!(
+            "bot slug '{trimmed}' must start with a lowercase ASCII letter or digit"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    {
+        return Err(AppError::BadRequest(format!(
+            "bot slug '{trimmed}' must match ^[a-z0-9][a-z0-9_-]{{0,47}}$"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a non-empty bounded text field.
+pub fn validate_non_empty_text(
+    raw: &str,
+    field: &str,
+    max_chars: usize,
+) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(format!("{field} cannot be empty")));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(AppError::BadRequest(format!(
+            "{field} exceeds maximum length of {max_chars} characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates an optional bounded text field.
+pub fn validate_optional_text(
+    raw: Option<String>,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, AppError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(AppError::BadRequest(format!(
+            "{field} exceeds maximum length of {max_chars} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Validates and normalizes a harness engine identifier.
+pub fn validate_harness_engine(raw: Option<String>) -> Result<String, AppError> {
+    let engine = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("react")
+        .to_ascii_lowercase();
+    if !ALLOWED_HARNESS_ENGINES.contains(&engine.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "unsupported harness_engine '{engine}'; allowed: {}",
+            ALLOWED_HARNESS_ENGINES.join(", ")
+        )));
+    }
+    Ok(engine)
+}
+
+/// Validates and normalizes a plugin driver identifier for Bot x Plugin bindings.
+pub fn validate_plugin_driver(raw: &str) -> Result<String, AppError> {
+    let driver = raw.trim().to_ascii_lowercase();
+    if !ALLOWED_PLUGIN_DRIVERS.contains(&driver.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "unsupported plugin_driver '{driver}'; allowed: {}",
+            ALLOWED_PLUGIN_DRIVERS.join(", ")
+        )));
+    }
+    Ok(driver)
+}
+
+/// Validates and normalizes a required role string (`owner`, `admin`, `member`).
+pub fn validate_required_role(raw: Option<String>) -> Result<String, AppError> {
+    let role_str = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("member")
+        .to_ascii_lowercase();
+    let parsed: Role = role_str.parse()?;
+    Ok(parsed.as_str().to_string())
+}
+
+/// Sanitizes and deduplicates capability identifiers.
+pub fn sanitize_capabilities(raw: &[String]) -> Result<Vec<String>, AppError> {
+    if raw.len() > MAX_CAPABILITIES_PER_BINDING {
+        return Err(AppError::BadRequest(format!(
+            "allowed_capabilities cannot exceed {MAX_CAPABILITIES_PER_BINDING} entries"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let cap = item.trim().to_ascii_lowercase();
+        if cap.is_empty() || cap.len() > 128 {
+            return Err(AppError::BadRequest(
+                "each capability must be 1..=128 non-empty characters".into(),
+            ));
+        }
+        if seen.insert(cap.clone()) {
+            out.push(cap);
+        }
+    }
+    Ok(out)
+}
+
+/// Resolved `@mention` / `@all` routing plan for a thread message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionPlan {
+    /// Deduplicated normalized mention tokens extracted from the message (`"all"` or bot slugs).
+    pub mentioned_slugs: Vec<String>,
+    /// Enabled bots targeted for concurrent reply generation, in deterministic order.
+    pub target_bots: Vec<BotSummary>,
+    /// Whether `@all` was present in the message.
+    pub broadcast_all: bool,
+    /// Deterministic final summarizer bot selected when 2+ bots respond.
+    pub summarizer_bot: Option<BotSummary>,
+}
+
+/// Extracts `@slug` and `@all` mentions from `content`, resolves them against `enabled_bots`,
+/// and deterministically picks a final summarizer when 2 or more bots are targeted.
+#[must_use]
+pub fn extract_mentions(
+    content: &str,
+    enabled_bots: &[BotSummary],
+    preferred_summarizer_id: Option<Uuid>,
+) -> MentionPlan {
+    let active_bots: Vec<BotSummary> = enabled_bots.iter().filter(|b| b.enabled).cloned().collect();
+
+    let by_slug: HashMap<String, BotSummary> = active_bots
+        .iter()
+        .map(|b| (b.slug.to_ascii_lowercase(), b.clone()))
+        .collect();
+
+    let raw_tokens = scan_at_tokens(content);
+    let mut mentioned_slugs: Vec<String> = Vec::new();
+    let mut seen_slugs: HashSet<String> = HashSet::new();
+    let mut target_bots: Vec<BotSummary> = Vec::new();
+    let mut seen_bot_ids: HashSet<Uuid> = HashSet::new();
+    let mut broadcast_all = false;
+
+    for token in raw_tokens {
+        if token == "all" {
+            broadcast_all = true;
+            if seen_slugs.insert("all".to_string()) {
+                mentioned_slugs.push("all".to_string());
+            }
+            continue;
+        }
+        if let Some(bot) = by_slug.get(&token) {
+            if seen_slugs.insert(bot.slug.clone()) {
+                mentioned_slugs.push(bot.slug.clone());
+            }
+            if seen_bot_ids.insert(bot.id) {
+                target_bots.push(bot.clone());
+            }
+        }
+    }
+
+    if broadcast_all {
+        let mut sorted_active = active_bots.clone();
+        sorted_active.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
+        for bot in sorted_active {
+            if seen_bot_ids.insert(bot.id) {
+                target_bots.push(bot);
+            }
+        }
+    }
+
+    let summarizer_bot =
+        select_final_summarizer(&target_bots, &active_bots, preferred_summarizer_id);
+
+    MentionPlan {
+        mentioned_slugs,
+        target_bots,
+        broadcast_all,
+        summarizer_bot,
+    }
+}
+
+fn select_final_summarizer(
+    target_bots: &[BotSummary],
+    active_bots: &[BotSummary],
+    preferred_summarizer_id: Option<Uuid>,
+) -> Option<BotSummary> {
+    if target_bots.len() < 2 {
+        return None;
+    }
+    if let Some(pref_id) = preferred_summarizer_id
+        && let Some(bot) = active_bots.iter().find(|b| b.id == pref_id)
+    {
+        return Some(bot.clone());
+    }
+    // Deterministic fallback: pick the last responding bot in canonical slug order.
+    let mut ordered: Vec<&BotSummary> = target_bots.iter().collect();
+    ordered.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
+    ordered.last().map(|b| (*b).clone())
+}
+
+fn scan_at_tokens(content: &str) -> Vec<String> {
+    let bytes = content.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            // Ignore email addresses like `alice@example.com`: require start-of-string or
+            // non-alphanumeric/underscore/hyphen boundary before `@`.
+            let preceded_by_ident = i > 0 && is_slug_char(bytes[i - 1]);
+            if !preceded_by_ident {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && is_slug_char(bytes[end]) {
+                    end += 1;
+                }
+                if end > start {
+                    let raw = &content[start..end];
+                    tokens.push(raw.to_ascii_lowercase());
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    tokens
+}
+
+const fn is_slug_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+const fn role_rank(role: Role) -> u8 {
+    match role {
+        Role::Member => 1,
+        Role::Admin => 2,
+        Role::Owner => 3,
+    }
+}
+
+/// Evaluates the Phase 3 Bot x Plugin RBAC declarative capability matrix.
+///
+/// Enforces:
+/// 1. Binding exists for `plugin_id`.
+/// 2. Binding is `enabled`.
+/// 3. Caller's `principal_role` satisfies `binding.required_role` (`owner > admin > member`).
+/// 4. Requested `capability` is explicitly permitted in `binding.allowed_capabilities` (or `*`).
+#[must_use]
+pub fn evaluate_bot_plugin_access(
+    bindings: &[BotPluginBindingDto],
+    principal_role: Role,
+    plugin_id: &str,
+    capability: &str,
+) -> BotPluginAccessDecision {
+    let target_plugin = plugin_id.trim();
+    let target_cap = capability.trim().to_ascii_lowercase();
+
+    if target_plugin.is_empty() || target_cap.is_empty() {
+        return BotPluginAccessDecision {
+            allowed: false,
+            hitl_required: true,
+            reason: "plugin_id and capability must be non-empty".to_string(),
+        };
+    }
+
+    let Some(binding) = bindings.iter().find(|b| b.plugin_id == target_plugin) else {
+        return BotPluginAccessDecision {
+            allowed: false,
+            hitl_required: true,
+            reason: format!("no plugin binding configured for '{target_plugin}'"),
+        };
+    };
+
+    if !binding.enabled {
+        return BotPluginAccessDecision {
+            allowed: false,
+            hitl_required: binding.hitl_required,
+            reason: format!("plugin binding for '{target_plugin}' is disabled"),
+        };
+    }
+
+    let required_role = match binding.required_role.parse::<Role>() {
+        Ok(r) => r,
+        Err(_) => {
+            return BotPluginAccessDecision {
+                allowed: false,
+                hitl_required: true,
+                reason: format!(
+                    "invalid required_role '{}' on plugin binding '{target_plugin}'",
+                    binding.required_role
+                ),
+            };
+        }
+    };
+
+    if role_rank(principal_role) < role_rank(required_role) {
+        return BotPluginAccessDecision {
+            allowed: false,
+            hitl_required: binding.hitl_required,
+            reason: format!(
+                "role '{}' does not satisfy required_role '{}' for plugin '{target_plugin}'",
+                principal_role.as_str(),
+                required_role.as_str()
+            ),
+        };
+    }
+
+    let cap_allowed = binding.allowed_capabilities.iter().any(|c| {
+        let norm = c.trim().to_ascii_lowercase();
+        norm == "*" || norm == target_cap
+    });
+
+    if !cap_allowed {
+        return BotPluginAccessDecision {
+            allowed: false,
+            hitl_required: binding.hitl_required,
+            reason: format!(
+                "capability '{target_cap}' is not in allowed_capabilities for plugin '{target_plugin}'"
+            ),
+        };
+    }
+
+    BotPluginAccessDecision {
+        allowed: true,
+        hitl_required: binding.hitl_required,
+        reason: if binding.hitl_required {
+            format!(
+                "allowed for role '{}' on '{target_plugin}:{target_cap}' (HITL approval required)",
+                principal_role.as_str()
+            )
+        } else {
+            format!(
+                "allowed for role '{}' on '{target_plugin}:{target_cap}' (auto-approved)",
+                principal_role.as_str()
+            )
+        },
+    }
+}
+
+/// Validates a `bot_team_tasks` status transition.
+///
+/// Allowed state machine:
+/// - `pending` -> `in_progress` | `completed` | `failed` | `cancelled`
+/// - `in_progress` -> `completed` | `failed` | `cancelled`
+/// - `failed` -> `pending` (retry)
+/// - `completed` / `cancelled` -> terminal (only idempotent self-transition)
+pub fn validate_team_task_transition(from: &str, to: &str) -> Result<String, AppError> {
+    let from_norm = normalize_team_task_status(from)?;
+    let to_norm = normalize_team_task_status(to)?;
+
+    if from_norm == to_norm {
+        return Ok(to_norm.to_string());
+    }
+
+    let valid = matches!(
+        (from_norm, to_norm),
+        (
+            TEAM_TASK_STATUS_PENDING,
+            TEAM_TASK_STATUS_IN_PROGRESS
+                | TEAM_TASK_STATUS_COMPLETED
+                | TEAM_TASK_STATUS_FAILED
+                | TEAM_TASK_STATUS_CANCELLED
+        ) | (
+            TEAM_TASK_STATUS_IN_PROGRESS,
+            TEAM_TASK_STATUS_COMPLETED | TEAM_TASK_STATUS_FAILED | TEAM_TASK_STATUS_CANCELLED
+        ) | (TEAM_TASK_STATUS_FAILED, TEAM_TASK_STATUS_PENDING)
+    );
+
+    if !valid {
+        return Err(AppError::BadRequest(format!(
+            "forbidden team task status transition: '{from_norm}' -> '{to_norm}'"
+        )));
+    }
+
+    Ok(to_norm.to_string())
+}
+
+fn normalize_team_task_status(raw: &str) -> Result<&'static str, AppError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        TEAM_TASK_STATUS_PENDING => Ok(TEAM_TASK_STATUS_PENDING),
+        TEAM_TASK_STATUS_IN_PROGRESS => Ok(TEAM_TASK_STATUS_IN_PROGRESS),
+        TEAM_TASK_STATUS_COMPLETED => Ok(TEAM_TASK_STATUS_COMPLETED),
+        TEAM_TASK_STATUS_FAILED => Ok(TEAM_TASK_STATUS_FAILED),
+        TEAM_TASK_STATUS_CANCELLED => Ok(TEAM_TASK_STATUS_CANCELLED),
+        other => Err(AppError::BadRequest(format!(
+            "invalid team task status '{other}'; expected pending, in_progress, completed, failed, or cancelled"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use fdbase_proto::{OrgId, SpaceId, UserId};
+
+    use super::*;
+
+    fn sample_bot(slug: &str, name: &str, enabled: bool) -> BotSummary {
+        let now = Utc::now();
+        BotSummary {
+            id: Uuid::new_v4(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            slug: slug.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            avatar_emoji: None,
+            system_prompt: String::new(),
+            harness_engine: "react".to_string(),
+            model: None,
+            enabled,
+            created_by: UserId::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn sample_binding(
+        plugin_id: &str,
+        caps: &[&str],
+        required_role: &str,
+        hitl_required: bool,
+        enabled: bool,
+    ) -> BotPluginBindingDto {
+        let now = Utc::now();
+        BotPluginBindingDto {
+            id: Uuid::new_v4(),
+            org_id: OrgId::new(),
+            bot_id: Uuid::new_v4(),
+            plugin_id: plugin_id.to_string(),
+            plugin_driver: "core".to_string(),
+            allowed_capabilities: caps.iter().map(|s| (*s).to_string()).collect(),
+            required_role: required_role.to_string(),
+            hitl_required,
+            enabled,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn slug_validation_enforces_strict_pattern_and_reserved_all() {
+        assert_eq!(
+            validate_bot_slug("architect").ok(),
+            Some("architect".to_string())
+        );
+        assert_eq!(
+            validate_bot_slug("qa_bot-01").ok(),
+            Some("qa_bot-01".to_string())
+        );
+        assert_eq!(validate_bot_slug("0bot").ok(), Some("0bot".to_string()));
+        assert!(validate_bot_slug(&"a".repeat(48)).is_ok());
+
+        // Invalid cases
+        assert!(validate_bot_slug("").is_err());
+        assert!(validate_bot_slug("all").is_err());
+        assert!(validate_bot_slug("Architect").is_err());
+        assert!(validate_bot_slug("-leading-dash").is_err());
+        assert!(validate_bot_slug("_leading_under").is_err());
+        assert!(validate_bot_slug("has space").is_err());
+        assert!(validate_bot_slug("dot.slug").is_err());
+        assert!(validate_bot_slug(&"a".repeat(49)).is_err());
+    }
+
+    #[test]
+    fn mention_extraction_handles_multi_mention_all_emails_and_summarizer() {
+        let arch = sample_bot("architect", "Architect", true);
+        let qa = sample_bot("qa", "QA Reviewer", true);
+        let disabled = sample_bot("legacy", "Legacy Bot", false);
+        let bots = vec![arch.clone(), qa.clone(), disabled];
+
+        // Single mention -> no summarizer
+        let single = extract_mentions(
+            "Hi @architect please review alice@qa.example.com",
+            &bots,
+            None,
+        );
+        assert_eq!(single.mentioned_slugs, vec!["architect"]);
+        assert_eq!(single.target_bots.len(), 1);
+        assert_eq!(single.target_bots[0].slug, "architect");
+        assert!(!single.broadcast_all);
+        assert!(single.summarizer_bot.is_none());
+
+        // Multi-mention -> deduplicated + deterministic summarizer (preferred or last in slug order)
+        let multi = extract_mentions(
+            "@qa and @architect and @QA please check @legacy",
+            &bots,
+            None,
+        );
+        assert_eq!(multi.mentioned_slugs, vec!["qa", "architect"]);
+        assert_eq!(multi.target_bots.len(), 2);
+        assert_eq!(multi.target_bots[0].slug, "qa");
+        assert_eq!(multi.target_bots[1].slug, "architect");
+        assert_eq!(
+            multi.summarizer_bot.as_ref().map(|b| b.slug.as_str()),
+            Some("qa")
+        );
+
+        // Preferred summarizer overrides fallback
+        let multi_pref = extract_mentions("@qa @architect", &bots, Some(arch.id));
+        assert_eq!(
+            multi_pref.summarizer_bot.as_ref().map(|b| b.id),
+            Some(arch.id)
+        );
+
+        // @all broadcasts to all enabled bots only, excluding disabled bots
+        let all_plan = extract_mentions("Status update @all!", &bots, None);
+        assert!(all_plan.broadcast_all);
+        assert_eq!(all_plan.mentioned_slugs, vec!["all"]);
+        let slugs: Vec<&str> = all_plan
+            .target_bots
+            .iter()
+            .map(|b| b.slug.as_str())
+            .collect();
+        assert_eq!(slugs, vec!["architect", "qa"]);
+        assert_eq!(
+            all_plan.summarizer_bot.as_ref().map(|b| b.slug.as_str()),
+            Some("qa")
+        );
+    }
+
+    #[test]
+    fn rbac_matrix_enforces_roles_capabilities_hitl_and_disabled_bindings() {
+        let bindings = vec![
+            sample_binding("core.kb", &["read", "search"], "member", false, true),
+            sample_binding("core.gitkb", &["push", "pull"], "admin", true, true),
+            sample_binding("core.ontology", &["*"], "owner", true, true),
+            sample_binding("core.tables", &["read"], "member", false, false),
+        ];
+
+        // Member allowed on core.kb:read without HITL
+        let d1 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.kb", "read");
+        assert!(d1.allowed);
+        assert!(!d1.hitl_required);
+
+        // Member denied ungranted capability on core.kb:write
+        let d2 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.kb", "write");
+        assert!(!d2.allowed);
+
+        // Member denied admin-only core.gitkb:push
+        let d3 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.gitkb", "push");
+        assert!(!d3.allowed);
+        assert!(d3.hitl_required);
+
+        // Admin allowed on core.gitkb:push WITH HITL
+        let d4 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.gitkb", "push");
+        assert!(d4.allowed);
+        assert!(d4.hitl_required);
+
+        // Owner allowed on admin & owner plugins (wildcard capability)
+        let d5 = evaluate_bot_plugin_access(&bindings, Role::Owner, "core.ontology", "execute");
+        assert!(d5.allowed);
+        assert!(d5.hitl_required);
+
+        // Admin denied owner-only core.ontology
+        let d6 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.ontology", "execute");
+        assert!(!d6.allowed);
+
+        // Disabled binding always rejected
+        let d7 = evaluate_bot_plugin_access(&bindings, Role::Owner, "core.tables", "read");
+        assert!(!d7.allowed);
+
+        // Missing binding rejected
+        let d8 = evaluate_bot_plugin_access(&bindings, Role::Owner, "core.unknown", "read");
+        assert!(!d8.allowed);
+    }
+
+    #[test]
+    fn team_task_state_machine_transitions() {
+        // Valid transitions
+        assert_eq!(
+            validate_team_task_transition("pending", "in_progress").ok(),
+            Some("in_progress".to_string())
+        );
+        assert_eq!(
+            validate_team_task_transition("pending", "completed").ok(),
+            Some("completed".to_string())
+        );
+        assert_eq!(
+            validate_team_task_transition("pending", "cancelled").ok(),
+            Some("cancelled".to_string())
+        );
+        assert_eq!(
+            validate_team_task_transition("in_progress", "completed").ok(),
+            Some("completed".to_string())
+        );
+        assert_eq!(
+            validate_team_task_transition("in_progress", "failed").ok(),
+            Some("failed".to_string())
+        );
+        assert_eq!(
+            validate_team_task_transition("failed", "pending").ok(),
+            Some("pending".to_string())
+        );
+        // Idempotent self-transition
+        assert_eq!(
+            validate_team_task_transition("completed", "completed").ok(),
+            Some("completed".to_string())
+        );
+
+        // Invalid transitions
+        assert!(validate_team_task_transition("completed", "in_progress").is_err());
+        assert!(validate_team_task_transition("completed", "pending").is_err());
+        assert!(validate_team_task_transition("cancelled", "pending").is_err());
+        assert!(validate_team_task_transition("failed", "completed").is_err());
+        assert!(validate_team_task_transition("pending", "bogus").is_err());
+    }
+}

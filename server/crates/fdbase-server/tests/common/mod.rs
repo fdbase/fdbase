@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use fdbase_core::CoreServices;
 use fdbase_core::auth::AuthService;
 use fdbase_ext::ModuleRegistry;
+use fdbase_mod_bots::{BotsModule, BotsService};
 use fdbase_mod_calendar::{CalendarModule, CalendarService};
 use fdbase_mod_channels::{ChannelsModule, ChannelsService};
 use fdbase_mod_chat::{ChatModule, ChatService};
@@ -77,6 +78,7 @@ pub fn default_module_registry() -> Result<ModuleRegistry, Box<dyn std::error::E
     registry.register(Box::new(ConnectorsModule::new()))?;
     registry.register(Box::new(ChannelsModule::new()))?;
     registry.register(Box::new(DevStudioModule::new()))?;
+    registry.register(Box::new(BotsModule::new()))?;
     Ok(registry)
 }
 
@@ -184,12 +186,14 @@ async fn build_pg_app_inner(
     let connectors = Arc::new(ConnectorsService::new(db.clone()));
     let channels = Arc::new(ChannelsService::new(db.clone(), core.secrets.clone()));
     let devstudio = Arc::new(DevStudioService::new(db.clone()));
+    let bots = Arc::new(BotsService::new(db.clone()));
     let updater = Arc::new(UpdaterService::new("0.1.0")?.with_db(db.clone()));
     let modules = Arc::new(registry);
 
     let state = AppState::new(
         config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
-        workflows, ontology, connectors, channels, devstudio, updater, modules, blobs, shutdown,
+        workflows, ontology, connectors, channels, devstudio, bots, updater, modules, blobs,
+        shutdown,
     )
     .with_web_dist_dir(PathBuf::from("./nonexistent-dist"));
 

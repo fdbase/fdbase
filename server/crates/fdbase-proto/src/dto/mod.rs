@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod audit;
 pub mod auth;
+pub mod bots;
 pub mod calendar;
 pub mod channels;
 pub mod chat;
@@ -393,6 +394,10 @@ mod tests {
             plugins::plugin_id_for_module("devstudio"),
             Some(plugins::CORE_PLUGIN_DEVSTUDIO)
         );
+        assert_eq!(
+            plugins::plugin_id_for_module("bots"),
+            Some(plugins::CORE_PLUGIN_BOTS)
+        );
         assert_eq!(plugins::plugin_id_for_module("unknown"), None);
 
         assert_eq!(
@@ -450,6 +455,10 @@ mod tests {
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_DEVSTUDIO),
             Some("devstudio")
+        );
+        assert_eq!(
+            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_BOTS),
+            Some("bots")
         );
         assert_eq!(plugins::module_id_for_plugin("ext.custom"), None);
 

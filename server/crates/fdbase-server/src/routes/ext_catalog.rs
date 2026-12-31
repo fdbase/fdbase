@@ -8,10 +8,10 @@ use fdbase_ext::{ManifestV2, WirePluginInfo};
 use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::mcp::McpTransport;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
-    CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginSummary,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginSummary,
 };
 use fdbase_proto::{ErrorBody, Role, SpaceId, SpaceRole};
 use serde::Deserialize;
@@ -221,6 +221,12 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
             "G1",
             vec!["tools", "ui"],
             vec!["standalone_page", "inspector"],
+            "none",
+        ),
+        CORE_PLUGIN_BOTS => (
+            "G0",
+            vec!["agent", "tools", "ui"],
+            vec!["standalone_page", "inspector", "chat_artifact"],
             "none",
         ),
         _ => ("G1", vec!["tools"], vec![], "none"),

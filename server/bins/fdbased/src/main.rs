@@ -11,6 +11,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use fdbase_core::CoreServices;
 use fdbase_ext::ModuleRegistry;
+use fdbase_mod_bots::{BotsModule, BotsService};
 use fdbase_mod_calendar::{CalendarModule, CalendarService};
 use fdbase_mod_channels::{ChannelsModule, ChannelsService};
 use fdbase_mod_chat::{ChatModule, ChatService};
@@ -154,6 +155,7 @@ async fn run_serve() -> Result<(), AppError> {
     let connectors = Arc::new(ConnectorsService::new(db.clone()));
     let channels = Arc::new(ChannelsService::new(db.clone(), core.secrets.clone()));
     let devstudio = Arc::new(DevStudioService::new(db.clone()));
+    let bots = Arc::new(BotsService::new(db.clone()));
 
     let mut updater = UpdaterService::new(app_version)?.with_db(db);
     if let Ok(channel) = env::var("FDBASE_UPDATE_CHANNEL")
@@ -188,6 +190,7 @@ async fn run_serve() -> Result<(), AppError> {
     registry.register(Box::new(ConnectorsModule::new()))?;
     registry.register(Box::new(ChannelsModule::new()))?;
     registry.register(Box::new(DevStudioModule::new()))?;
+    registry.register(Box::new(BotsModule::new()))?;
     let modules = Arc::new(registry);
 
     let shutdown = CancellationToken::new();
@@ -250,6 +253,7 @@ async fn run_serve() -> Result<(), AppError> {
         connectors,
         channels,
         devstudio,
+        bots,
         updater,
         modules,
         blobs,

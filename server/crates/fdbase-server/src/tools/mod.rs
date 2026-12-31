@@ -5,6 +5,7 @@
 //! `fdbase-mod-meetings`, `fdbase-mod-projects`, `fdbase-mod-collab`, `fdbase-mod-refinery`,
 //! `fdbase-mod-gitkb`) completely decoupled from each other.
 
+mod bots;
 mod calendar_meetings;
 mod collab_refinery;
 mod gitkb;
@@ -17,6 +18,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use fdbase_ext::{BoxFuture, FdbUri, MemoryHub, ToolHandler, ToolRegistry};
+use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_collab::CollabService;
 use fdbase_mod_gitkb::GitKbService;
@@ -34,6 +36,7 @@ use fdbase_proto::{
 };
 use serde_json::{Value, json};
 
+use self::bots::{TeamDelegateTaskTool, TeamListBotsTool, TeamListTasksTool};
 use self::calendar_meetings::{
     CalendarCreateEventTool, CalendarListEventsTool, MeetingsCreateActionItemTool,
     MeetingsSearchTool,
@@ -64,6 +67,7 @@ pub fn build_default_tool_registry(
     gitkb: Arc<GitKbService>,
     workflows: Arc<WorkflowService>,
     ontology: Arc<OntologyService>,
+    bots: Arc<BotsService>,
     memory: Arc<MemoryHub>,
 ) -> Result<Arc<ToolRegistry>, AppError> {
     let registry = ToolRegistry::new();
@@ -94,6 +98,9 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
     registry.register(Arc::new(OntologyQueryTool::new(Arc::clone(&ontology))))?;
     registry.register(Arc::new(OntologyExecuteActionTool::new(ontology)))?;
+    registry.register(Arc::new(TeamListBotsTool::new(Arc::clone(&bots))))?;
+    registry.register(Arc::new(TeamDelegateTaskTool::new(Arc::clone(&bots))))?;
+    registry.register(Arc::new(TeamListTasksTool::new(bots)))?;
     registry.register(Arc::new(MemoryRecallTool::new(Arc::clone(&memory))))?;
     registry.register(Arc::new(MemoryIngestTool::new(Arc::clone(&memory))))?;
     registry.register(Arc::new(MemoryForgetTool::new(memory)))?;

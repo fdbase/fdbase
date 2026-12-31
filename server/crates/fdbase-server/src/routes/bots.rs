@@ -1,0 +1,668 @@
+//! Core Plugin `core.bots` HTTP routes mounted under `/api/v1/spaces/{space_id}/bots*`:
+//! - Named Bots CRUD,
+//! - Phase 3 Bot x Plugin RBAC matrix bindings & evaluation,
+//! - Persistent multi-bot threads & `?since_rev=` incremental message sync + `@mention`/`@all`
+//!   concurrent routing & deterministic final summarizer,
+//! - Built-in `team` collaborative tasks.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use fdbase_proto::dto::bots::{
+    BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
+    BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
+    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
+};
+use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
+use fdbase_proto::{AppError, ErrorBody, Principal, SpaceId, SpaceRole};
+use serde::Deserialize;
+use serde_json::json;
+use utoipa::IntoParams;
+use uuid::Uuid;
+
+use crate::auth::AuthPrincipal;
+use crate::error::ApiResult;
+use crate::state::{AppState, RuntimeServices};
+
+/// Query parameters for `GET /api/v1/spaces/{space_id}/bots`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListBotsQuery {
+    /// When `true`, only return enabled bots.
+    pub enabled_only: Option<bool>,
+}
+
+/// Query parameters for `GET /api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListBotThreadMessagesQuery {
+    /// Return only messages with `rev > since_rev` for incremental sync.
+    pub since_rev: Option<i64>,
+}
+
+/// Query parameters for `GET /api/v1/spaces/{space_id}/bots/team-tasks`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListBotTeamTasksQuery {
+    /// Optional status filter (`pending`, `in_progress`, `completed`, `failed`, `cancelled`).
+    pub status: Option<String>,
+    /// Optional target bot ID filter.
+    pub to_bot_id: Option<Uuid>,
+    /// Optional thread ID filter.
+    pub thread_id: Option<Uuid>,
+}
+
+async fn authorize_bots_space(
+    services: &RuntimeServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    required_role: SpaceRole,
+) -> Result<(), AppError> {
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_BOTS)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(principal, space_id, required_role)
+        .await?;
+    Ok(())
+}
+
+// ============================================================================
+// Named Bots CRUD
+// ============================================================================
+
+/// Lists named bots in a space.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ListBotsQuery
+    ),
+    responses(
+        (status = 200, description = "Space bots", body = [BotSummary]),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled or space not found", body = ErrorBody)
+    )
+)]
+pub async fn list_bots(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+    Query(query): Query<ListBotsQuery>,
+) -> ApiResult<Json<Vec<BotSummary>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let bots = services
+        .bots
+        .list_bots(&principal, space_id, query.enabled_only.unwrap_or(false))
+        .await?;
+    Ok(Json(bots))
+}
+
+/// Creates a new named bot in a space.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    request_body = CreateBotRequest,
+    responses(
+        (status = 201, description = "Bot created", body = BotSummary),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled or space not found", body = ErrorBody),
+        (status = 409, description = "Duplicate bot slug in space", body = ErrorBody)
+    )
+)]
+pub async fn create_bot(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+    Json(req): Json<CreateBotRequest>,
+) -> ApiResult<(StatusCode, Json<BotSummary>)> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let bot = services.bots.create_bot(&principal, space_id, req).await?;
+
+    let target_id = bot.id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            "bots.create",
+            "bot",
+            Some(&target_id),
+            json!({ "slug": bot.slug, "name": bot.name, "harness_engine": bot.harness_engine }),
+            None,
+        )
+        .await;
+
+    Ok((StatusCode::CREATED, Json(bot)))
+}
+
+/// Fetches a single named bot by ID.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    responses(
+        (status = 200, description = "Bot summary", body = BotSummary),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn get_bot(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<Json<BotSummary>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let bot = services.bots.get_bot(&principal, space_id, bot_id).await?;
+    Ok(Json(bot))
+}
+
+/// Partially updates an existing named bot.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    request_body = UpdateBotRequest,
+    responses(
+        (status = 200, description = "Bot updated", body = BotSummary),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn update_bot(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<UpdateBotRequest>,
+) -> ApiResult<Json<BotSummary>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let updated = services
+        .bots
+        .update_bot(&principal, space_id, bot_id, req)
+        .await?;
+    Ok(Json(updated))
+}
+
+/// Deletes a named bot and its plugin bindings.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    responses(
+        (status = 204, description = "Bot deleted"),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn delete_bot(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    services
+        .bots
+        .delete_bot(&principal, space_id, bot_id)
+        .await?;
+
+    let target_id = bot_id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            "bots.delete",
+            "bot",
+            Some(&target_id),
+            json!({ "bot_id": bot_id }),
+            None,
+        )
+        .await;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ============================================================================
+// Phase 3 Bot x Plugin RBAC Matrix
+// ============================================================================
+
+/// Lists declarative plugin capability bindings for a bot.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    responses(
+        (status = 200, description = "Bot plugin bindings", body = [BotPluginBindingDto]),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn list_bot_plugin_bindings(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<Json<Vec<BotPluginBindingDto>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let bindings = services
+        .bots
+        .list_plugin_bindings(&principal, space_id, bot_id)
+        .await?;
+    Ok(Json(bindings))
+}
+
+/// Atomically replaces all plugin capability bindings for a bot (requires Space Admin).
+#[utoipa::path(
+    put,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    request_body = SetBotPluginBindingsRequest,
+    responses(
+        (status = 200, description = "Updated bot plugin bindings", body = [BotPluginBindingDto]),
+        (status = 400, description = "Invalid binding specification", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn set_bot_plugin_bindings(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<SetBotPluginBindingsRequest>,
+) -> ApiResult<Json<Vec<BotPluginBindingDto>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Admin).await?;
+    let bindings = services
+        .bots
+        .set_plugin_bindings(&principal, space_id, bot_id, req)
+        .await?;
+
+    let target_id = bot_id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            "bots.bindings.updated",
+            "bot",
+            Some(&target_id),
+            json!({ "binding_count": bindings.len() }),
+            None,
+        )
+        .await;
+
+    Ok(Json(bindings))
+}
+
+/// Evaluates whether the caller can invoke a plugin capability through the specified bot.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings/evaluate",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    request_body = EvaluateBotPluginAccessRequest,
+    responses(
+        (status = 200, description = "RBAC access decision", body = BotPluginAccessDecision),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn evaluate_bot_plugin_access(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<EvaluateBotPluginAccessRequest>,
+) -> ApiResult<Json<BotPluginAccessDecision>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let decision = services
+        .bots
+        .evaluate_plugin_access(
+            &principal,
+            space_id,
+            bot_id,
+            &req.plugin_id,
+            &req.capability,
+        )
+        .await?;
+    Ok(Json(decision))
+}
+
+// ============================================================================
+// Persistent Multi-Bot Threads & Messages (?since_rev=)
+// ============================================================================
+
+/// Lists persistent multi-bot threads in a space.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/threads",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    responses(
+        (status = 200, description = "Bot threads", body = [BotThreadSummary]),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled or space not found", body = ErrorBody)
+    )
+)]
+pub async fn list_bot_threads(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+) -> ApiResult<Json<Vec<BotThreadSummary>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let threads = services.bots.list_threads(&principal, space_id).await?;
+    Ok(Json(threads))
+}
+
+/// Creates a persistent multi-bot thread in a space.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots/threads",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    request_body = CreateBotThreadRequest,
+    responses(
+        (status = 201, description = "Bot thread created", body = BotThreadSummary),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled or space not found", body = ErrorBody)
+    )
+)]
+pub async fn create_bot_thread(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+    Json(req): Json<CreateBotThreadRequest>,
+) -> ApiResult<(StatusCode, Json<BotThreadSummary>)> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let thread = services
+        .bots
+        .create_thread(&principal, space_id, req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(thread)))
+}
+
+/// Fetches a persistent multi-bot thread by ID.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/threads/{thread_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("thread_id" = Uuid, Path, description = "Thread ID")
+    ),
+    responses(
+        (status = 200, description = "Bot thread summary", body = BotThreadSummary),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Thread not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn get_bot_thread(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, thread_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<Json<BotThreadSummary>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let thread = services
+        .bots
+        .get_thread(&principal, space_id, thread_id)
+        .await?;
+    Ok(Json(thread))
+}
+
+/// Deletes a persistent multi-bot thread and all its messages.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/spaces/{space_id}/bots/threads/{thread_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("thread_id" = Uuid, Path, description = "Thread ID")
+    ),
+    responses(
+        (status = 204, description = "Bot thread deleted"),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Thread not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn delete_bot_thread(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, thread_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    services
+        .bots
+        .delete_thread(&principal, space_id, thread_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Lists messages in a bot thread, optionally filtered by `?since_rev=` for incremental sync.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("thread_id" = Uuid, Path, description = "Thread ID"),
+        ListBotThreadMessagesQuery
+    ),
+    responses(
+        (status = 200, description = "Ordered thread messages", body = [BotThreadMessageDto]),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Thread not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn list_bot_thread_messages(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, thread_id)): Path<(SpaceId, Uuid)>,
+    Query(query): Query<ListBotThreadMessagesQuery>,
+) -> ApiResult<Json<Vec<BotThreadMessageDto>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let messages = services
+        .bots
+        .list_thread_messages(&principal, space_id, thread_id, query.since_rev)
+        .await?;
+    Ok(Json(messages))
+}
+
+/// Posts a user message to a bot thread, concurrently dispatching `@mention`/`@all` bot replies
+/// and generating a final summarizer message when 2+ bots respond.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("thread_id" = Uuid, Path, description = "Thread ID")
+    ),
+    request_body = PostBotThreadMessageRequest,
+    responses(
+        (status = 201, description = "Message posted and bot replies dispatched", body = PostBotThreadMessageResponse),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Thread not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn post_bot_thread_message(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, thread_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<PostBotThreadMessageRequest>,
+) -> ApiResult<(StatusCode, Json<PostBotThreadMessageResponse>)> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let resp = services
+        .bots
+        .post_thread_message(&principal, space_id, thread_id, req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+// ============================================================================
+// Built-in `team` MCP Tasks
+// ============================================================================
+
+/// Lists collaborative team tasks in a space.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/team-tasks",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ListBotTeamTasksQuery
+    ),
+    responses(
+        (status = 200, description = "Bot team tasks", body = [BotTeamTaskDto]),
+        (status = 400, description = "Invalid status filter", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled or space not found", body = ErrorBody)
+    )
+)]
+pub async fn list_bot_team_tasks(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+    Query(query): Query<ListBotTeamTasksQuery>,
+) -> ApiResult<Json<Vec<BotTeamTaskDto>>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let tasks = services
+        .bots
+        .list_team_tasks(
+            &principal,
+            space_id,
+            query.status.as_deref(),
+            query.to_bot_id,
+            query.thread_id,
+        )
+        .await?;
+    Ok(Json(tasks))
+}
+
+/// Delegates a new collaborative team task to a bot in the space.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots/team-tasks",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    request_body = CreateBotTeamTaskRequest,
+    responses(
+        (status = 201, description = "Team task created", body = BotTeamTaskDto),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot, thread, or space not found, or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn create_bot_team_task(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+    Json(req): Json<CreateBotTeamTaskRequest>,
+) -> ApiResult<(StatusCode, Json<BotTeamTaskDto>)> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let task = services
+        .bots
+        .create_team_task(&principal, space_id, req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+/// Updates the status or result text of a collaborative team task.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/spaces/{space_id}/bots/team-tasks/{task_id}",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("task_id" = Uuid, Path, description = "Team Task ID")
+    ),
+    request_body = UpdateBotTeamTaskRequest,
+    responses(
+        (status = 200, description = "Team task updated", body = BotTeamTaskDto),
+        (status = 400, description = "Invalid input or forbidden status transition", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Team task not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn update_bot_team_task(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, task_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<UpdateBotTeamTaskRequest>,
+) -> ApiResult<Json<BotTeamTaskDto>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let updated = services
+        .bots
+        .update_team_task(&principal, space_id, task_id, req)
+        .await?;
+    Ok(Json(updated))
+}

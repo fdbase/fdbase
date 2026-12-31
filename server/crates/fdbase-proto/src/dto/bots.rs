@@ -1,0 +1,207 @@
+//! DTOs for Core Plugin `core.bots` (`fdbase-mod-bots`): Named Bots, Phase 3 Bot x Plugin
+//! RBAC matrix bindings, Persistent Threads & Messages (`?since_rev=`), and `team` MCP tasks.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{OrgId, SpaceId, UserId};
+
+/// Summary view of a named bot within a space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotSummary {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub avatar_emoji: Option<String>,
+    pub system_prompt: String,
+    pub harness_engine: String,
+    pub model: Option<String>,
+    pub enabled: bool,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request to create a named bot inside a space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateBotRequest {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub avatar_emoji: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub harness_engine: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Request to partially update an existing named bot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBotRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub avatar_emoji: Option<String>,
+    pub system_prompt: Option<String>,
+    pub harness_engine: Option<String>,
+    pub model: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+/// Declarative Bot x Plugin RBAC binding entry (Phase 3 capability matrix).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotPluginBindingDto {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub bot_id: Uuid,
+    pub plugin_id: String,
+    pub plugin_driver: String,
+    pub allowed_capabilities: Vec<String>,
+    pub required_role: String,
+    pub hitl_required: bool,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Input item for replacing a bot's declarative plugin capability bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotPluginBindingInput {
+    pub plugin_id: String,
+    pub plugin_driver: String,
+    #[serde(default)]
+    pub allowed_capabilities: Vec<String>,
+    #[serde(default)]
+    pub required_role: Option<String>,
+    #[serde(default)]
+    pub hitl_required: Option<bool>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// Request to atomically replace all plugin capability bindings for a bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetBotPluginBindingsRequest {
+    pub bindings: Vec<BotPluginBindingInput>,
+}
+
+/// Request to evaluate whether a principal can invoke a plugin capability through a bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EvaluateBotPluginAccessRequest {
+    pub plugin_id: String,
+    pub capability: String,
+}
+
+/// Result of evaluating a Bot x Plugin RBAC matrix rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotPluginAccessDecision {
+    pub allowed: bool,
+    pub hitl_required: bool,
+    pub reason: String,
+}
+
+/// Summary view of a persistent multi-bot collaboration thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotThreadSummary {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub title: String,
+    pub participant_bot_ids: Vec<Uuid>,
+    pub summarizer_bot_id: Option<Uuid>,
+    pub rev: i64,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request to create a persistent multi-bot thread inside a space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateBotThreadRequest {
+    pub title: String,
+    #[serde(default)]
+    pub participant_bot_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub summarizer_bot_id: Option<Uuid>,
+}
+
+/// Persisted message inside a bot collaboration thread, ordered by monotonic `rev`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotThreadMessageDto {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub thread_id: Uuid,
+    pub sender_type: String,
+    pub sender_user_id: Option<UserId>,
+    pub sender_bot_id: Option<Uuid>,
+    pub content: String,
+    pub mentioned_bot_slugs: Vec<String>,
+    pub is_summary: bool,
+    pub rev: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Request to post a user message into a bot thread (triggering `@mention`/`@all` routing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PostBotThreadMessageRequest {
+    pub content: String,
+}
+
+/// Response returned after posting a message to a bot thread, including concurrent bot replies
+/// and any deterministic final summarizer message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PostBotThreadMessageResponse {
+    pub user_message: BotThreadMessageDto,
+    pub dispatched_bot_replies: Vec<BotThreadMessageDto>,
+    pub summary_message: Option<BotThreadMessageDto>,
+    pub rev: i64,
+}
+
+/// Collaborative task delegated between bots via the built-in `team` MCP toolset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotTeamTaskDto {
+    pub id: Uuid,
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub thread_id: Option<Uuid>,
+    pub from_bot_id: Option<Uuid>,
+    pub to_bot_id: Uuid,
+    pub title: String,
+    pub payload: Value,
+    pub status: String,
+    pub result_text: Option<String>,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request to delegate a new collaborative team task to a target bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateBotTeamTaskRequest {
+    #[serde(default)]
+    pub thread_id: Option<Uuid>,
+    #[serde(default)]
+    pub from_bot_id: Option<Uuid>,
+    pub to_bot_id: Uuid,
+    pub title: String,
+    #[serde(default)]
+    pub payload: Option<Value>,
+}
+
+/// Request to update the status or result of a collaborative team task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBotTeamTaskRequest {
+    pub status: Option<String>,
+    pub result_text: Option<String>,
+}

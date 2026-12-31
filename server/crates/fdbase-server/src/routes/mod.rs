@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod audit;
 pub mod auth;
+pub mod bots;
 pub mod calendar;
 pub mod channels;
 pub mod chat;

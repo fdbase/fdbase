@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
-    CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
-    UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse,
+    PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, SpaceRole};
 use serde_json::json;
@@ -140,6 +140,14 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         module_id: "devstudio",
         name: "开发者工作台",
         description: "Webhook 验签、契约清单与扩展诊断探针",
+        category: "core",
+        default_enabled: true,
+    },
+    CorePluginSpec {
+        id: CORE_PLUGIN_BOTS,
+        module_id: "bots",
+        name: "多 Bot 协作",
+        description: "命名 Bot、群聊 @mention/@all 并发路由与汇总、team MCP 与插件权限矩阵",
         category: "core",
         default_enabled: true,
     },
@@ -633,9 +641,9 @@ mod tests {
             )
             .await?;
 
-        // 1. All 14 core plugins default to enabled.
+        // 1. All 15 core plugins default to enabled.
         let initial = core.plugins.list_plugins(&owner, Some(space.id)).await?;
-        assert_eq!(initial.plugins.len(), 14);
+        assert_eq!(initial.plugins.len(), 15);
         assert!(initial.plugins.iter().all(|p| p.enabled && p.org_enabled));
 
         // 2. Non-admin member cannot toggle org or space plugin states.

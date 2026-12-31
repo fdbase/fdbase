@@ -17,6 +17,7 @@ base64.workspace = true
 chrono.workspace = true
 fdbase-core.workspace = true
 fdbase-ext.workspace = true
+fdbase-mod-bots.workspace = true
 fdbase-mod-calendar.workspace = true
 fdbase-mod-channels.workspace = true
 fdbase-mod-chat.workspace = true
