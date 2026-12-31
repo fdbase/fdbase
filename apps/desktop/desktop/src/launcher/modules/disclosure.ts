@@ -396,3 +396,144 @@ export function createPaneHeader(titleText: string, descText?: string, rightEl?:
   if (rightEl) hdr.appendChild(rightEl);
   return hdr;
 }
+
+export interface ToneSelectOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+export interface ToneSelectControl {
+  readonly root: HTMLDivElement;
+  readonly trigger: HTMLButtonElement;
+  getValue(): string;
+  setValue(next: string): void;
+}
+
+export function createToneSelect(opts: {
+  readonly id?: string;
+  readonly ariaLabel: string;
+  readonly options: readonly ToneSelectOption[];
+  readonly value: string;
+  readonly className?: string;
+  readonly onChange?: (next: string) => void | Promise<void>;
+}): ToneSelectControl {
+  let current = opts.options.some((o) => o.value === opts.value)
+    ? opts.value
+    : (opts.options[0]?.value ?? "");
+  let open = false;
+
+  const root = document.createElement("div");
+  root.className = opts.className ? `tone-select ${opts.className}` : "tone-select";
+  root.setAttribute("data-tone-select", "true");
+  if (opts.id) root.id = opts.id;
+
+  const labelSpan = document.createElement("span");
+  labelSpan.className = "tone-select-label";
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "tone-select-trigger tone-focus";
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-label", opts.ariaLabel);
+  trigger.appendChild(labelSpan);
+  trigger.appendChild(createSvgIcon("chevron-down", "sm tone-select-chevron"));
+
+  const menu = document.createElement("div");
+  menu.className = "tone-select-menu hidden";
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", opts.ariaLabel);
+
+  const optionBtns: HTMLButtonElement[] = [];
+
+  const syncDisplay = () => {
+    const matched = opts.options.find((o) => o.value === current) ?? opts.options[0];
+    labelSpan.textContent = matched ? matched.label : "";
+    for (const btn of optionBtns) {
+      const selected = btn.getAttribute("data-value") === current;
+      btn.setAttribute("aria-selected", String(selected));
+      btn.classList.toggle("is-selected", selected);
+    }
+  };
+
+  const setOpen = (next: boolean) => {
+    if (open === next) return;
+    open = next;
+    trigger.setAttribute("aria-expanded", String(open));
+    menu.classList.toggle("hidden", !open);
+    if (open && typeof document.addEventListener === "function") {
+      document.addEventListener("mousedown", onOutsideClick);
+      document.addEventListener("keydown", onDocKeyDown);
+    } else if (!open && typeof document.removeEventListener === "function") {
+      document.removeEventListener("mousedown", onOutsideClick);
+      document.removeEventListener("keydown", onDocKeyDown);
+    }
+  };
+
+  const onOutsideClick = (ev: MouseEvent) => {
+    const target = ev.target as Node | null;
+    if (target && !root.contains(target)) setOpen(false);
+  };
+
+  const onDocKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setOpen(false);
+      trigger.focus();
+    }
+  };
+
+  for (const opt of opts.options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tone-select-option";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("data-value", opt.value);
+    btn.appendChild(el("span", { className: "tone-select-option-label", text: opt.label }));
+    btn.addEventListener("click", () => {
+      const changed = current !== opt.value;
+      current = opt.value;
+      syncDisplay();
+      setOpen(false);
+      trigger.focus();
+      if (changed && opts.onChange) void opts.onChange(current);
+    });
+    optionBtns.push(btn);
+    menu.appendChild(btn);
+  }
+
+  trigger.addEventListener("click", () => setOpen(!open));
+  trigger.addEventListener("keydown", (ev: KeyboardEvent) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (!open) setOpen(true);
+      const idx = Math.max(0, opts.options.findIndex((o) => o.value === current));
+      const delta = ev.key === "ArrowDown" ? 1 : -1;
+      const nextIdx = (idx + delta + opts.options.length) % opts.options.length;
+      const nextOpt = opts.options[nextIdx];
+      if (nextOpt && nextOpt.value !== current) {
+        current = nextOpt.value;
+        syncDisplay();
+        if (opts.onChange) void opts.onChange(current);
+      }
+    }
+  });
+
+  syncDisplay();
+  root.appendChild(trigger);
+  root.appendChild(menu);
+
+  return {
+    root,
+    trigger,
+    getValue: () => current,
+    setValue: (next: string) => {
+      if (opts.options.some((o) => o.value === next)) {
+        current = next;
+        syncDisplay();
+      }
+    },
+  };
+}

@@ -388,3 +388,176 @@ test("Phase 1 main IPC handlers enforce sender-origin checks, input validation, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Round 2: workbench local-run IPC, streaming event routing, harness plugin CRUD, and native folder picker", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-r2-harness-"));
+  const webDir = path.join(tmpDir, "web");
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><html><body>OK</body></html>");
+
+  const runCalls: Array<{ method: string; args: unknown[] }> = [];
+  const wbSent: Array<{ ch: string; payload: unknown }> = [];
+  const cbs: { localRun?: (ev: any) => void; edgeEvent?: (ev: any) => void } = {};
+  const handlers = new Map<string, (ev: IpcMainInvokeEventLike, ...args: unknown[]) => unknown>();
+  let readyResolve!: () => void;
+
+  class RichView {
+    readonly webContents: any;
+    private url = `${SHELL_APP_ORIGIN}/`;
+    constructor() {
+      this.webContents = {
+        id: Math.floor(Math.random() * 10000) + 100,
+        loadURL: async (u: string) => { this.url = u; },
+        getURL: () => this.url,
+        send: (ch: string, payload: unknown) => {
+          if (this.url.startsWith(WORKBENCH_APP_ORIGIN)) wbSent.push({ ch, payload });
+        },
+        setWindowOpenHandler: () => {},
+        on: () => this.webContents,
+        isDestroyed: () => false,
+        close: () => {},
+      };
+    }
+    setBounds() {}
+  }
+
+  class RichBaseWindow {
+    readonly contentView = { addChildView() {}, removeChildView() {} };
+    getContentBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+    show() {} hide() {} focus() {} restore() {} isMinimized() { return false; } isDestroyed() { return false; }
+    setTitle() {} setBackgroundColor() {} on() { return this; }
+  }
+
+  const runtime: ElectronRuntimeLike = {
+    app: {
+      isPackaged: true, requestSingleInstanceLock: () => true, setAsDefaultProtocolClient: () => true,
+      whenReady: () => new Promise<void>((r) => { readyResolve = r; }),
+      getPath: () => tmpDir, getVersion: () => "0.3.0", getLocale: () => "zh-CN",
+      setName: () => {}, quit: () => {}, on: () => {},
+    },
+    BrowserWindow: class {} as never,
+    BaseWindow: RichBaseWindow as never,
+    WebContentsView: RichView as never,
+    protocol: { handle: () => {} },
+    session: { defaultSession: {}, fromPartition: () => ({ protocol: { handle: () => {} } }) },
+    Menu: { buildFromTemplate: (items) => ({ items }) },
+    Tray: class { setToolTip() {} setContextMenu() {} on() { return this; } destroy() {} } as never,
+    nativeImage: { createEmpty: () => ({ isEmpty: () => true }) },
+    nativeTheme: { shouldUseDarkColors: true },
+    shell: { openExternal: async () => {} },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [tmpDir] }),
+      showMessageBox: async () => ({ response: 1 }),
+    },
+    ipcMain: { handle: (ch, fn) => { handlers.set(ch, fn); } },
+  };
+
+  const mockEdge = {
+    isRunning: true,
+    start: async () => ({
+      status: "ok", protocol_version: 1, app_version: "0.3.0", sidecar_version: "0.3.0",
+      tls_provider: "ring", credential_backend: "file",
+    }),
+    onEvent: (fn: (ev: any) => void) => { cbs.edgeEvent = fn; return () => {}; },
+    onAudioLevel: () => () => {},
+    onLocalRunEvent: (fn: (ev: any) => void) => { cbs.localRun = fn; return () => {}; },
+    addServer: async () => ({}),
+    setLocalCapabilities: async () => ({ ok: true, localCapabilities: {} }),
+    updateDiagnosticsPreferences: async () => ({}),
+    shutdown: async () => {},
+    upsertHarnessAgent: async (inp: unknown) => {
+      runCalls.push({ method: "upsertHarnessAgent", args: [inp] });
+      return { ...(inp as Record<string, unknown>), builtin: false, available: false, protocol: "acp" };
+    },
+    removeHarnessAgent: async (id: string) => {
+      runCalls.push({ method: "removeHarnessAgent", args: [id] });
+      return { deleted: true };
+    },
+    checkFolderTrust: async (p: string) => ({ path: p, trusted: p === tmpDir, allowed: p === tmpDir }),
+    startLocalRun: async (inp: unknown) => {
+      runCalls.push({ method: "startLocalRun", args: [inp] });
+      return { ok: true, runId: (inp as { runId: string }).runId };
+    },
+    steerLocalRun: async (id: string, p: string, mode: string, sid?: string) => {
+      runCalls.push({ method: "steerLocalRun", args: [id, p, mode, sid] });
+      return { ok: true };
+    },
+    cancelLocalRun: async (id: string, reason?: string, sid?: string) => {
+      runCalls.push({ method: "cancelLocalRun", args: [id, reason, sid] });
+      return { ok: true };
+    },
+    respondLocalPermission: async (inp: unknown, sid?: string) => {
+      runCalls.push({ method: "respondLocalPermission", args: [inp, sid] });
+      return { ok: true };
+    },
+  };
+
+  const mockLocal = {
+    getStatus: () => ({ state: "ready" as const, url: "http://127.0.0.1:45123", dataDir: tmpDir, bundledAvailable: true }),
+    start: async () => mockLocal.getStatus(),
+    stop: async () => {},
+    exchangeSessionToken: async () => ({ token: "jwt-local" }),
+  };
+
+  try {
+    const app = new FDBaseDesktopApp(runtime, {
+      userDataDir: tmpDir,
+      embeddedWebDir: webDir,
+      edgeSupervisor: mockEdge as never,
+      localInstanceSupervisor: mockLocal,
+      autoUpdater: { quitAndInstall: () => {} },
+    });
+    app.start();
+    readyResolve();
+    await new Promise((r) => setTimeout(r, 40));
+
+    const wbFrame = { url: `${WORKBENCH_APP_ORIGIN}/` };
+    const wbEv: IpcMainInvokeEventLike = { senderFrame: wbFrame, sender: { id: 1, mainFrame: wbFrame } };
+    const C = REMOTE_IPC_CHANNELS;
+
+    // 1. Native folder picker works from embedded workbench
+    const picked = await handlers.get(C.TRUST_PICK_DIRECTORY)!(wbEv);
+    assert.equal(picked, tmpDir);
+
+    // 2. Harness custom agent upsert & remove work and reject bad input
+    const saved = await handlers.get(C.HARNESS_UPSERT_AGENT)!(wbEv, {
+      id: "my-cli", name: "My CLI", command: "my-cli", args: ["--acp"],
+    }) as { id: string; builtin: boolean };
+    assert.equal(saved.id, "my-cli");
+    assert.equal(saved.builtin, false);
+    assert.equal(await handlers.get(C.HARNESS_REMOVE_AGENT)!(wbEv, "my-cli"), true);
+    await assert.rejects(
+      async () => await handlers.get(C.HARNESS_UPSERT_AGENT)!(wbEv, { id: "../evil", command: "sh" }),
+      /INVALID_INPUT/,
+    );
+
+    // 3. Embedded workbench can start/steer/respond/cancel local runs on trusted folder
+    const started = await handlers.get(C.START_LOCAL_RUN)!(wbEv, {
+      runId: "run-wb-1", engine: "claude", prompt: "hello", cwd: tmpDir, allowPersonalCliOptIn: true,
+    }) as { ok: boolean };
+    assert.equal(started.ok, true);
+    assert.equal(await handlers.get(C.STEER_LOCAL_RUN)!(wbEv, "run-wb-1", "continue"), true);
+    assert.equal(await handlers.get(C.RESPOND_LOCAL_PERMISSION)!(wbEv, {
+      runId: "run-wb-1", requestId: "perm-1", decision: "allow_once",
+    }), true);
+    assert.equal(await handlers.get(C.CANCEL_LOCAL_RUN)!(wbEv, "run-wb-1", "user"), true);
+
+    // Reject untrusted directory even from workbench
+    await assert.rejects(
+      async () => await handlers.get(C.START_LOCAL_RUN)!(wbEv, {
+        runId: "run-wb-2", engine: "claude", prompt: "hello", cwd: "/untrusted/path",
+      }),
+      /INVALID_INPUT/,
+    );
+
+    // 4. Streaming local_run_event & local_run_fallback route directly into embedded workbenchView
+    wbSent.length = 0;
+    cbs.localRun?.({ serverId: "local", runId: "run-wb-1", kind: "TextDelta", delta: "hi" });
+    cbs.edgeEvent?.({ kind: "local_run_fallback", timestamp: "", payload: { serverId: "local", runId: "run-wb-1", toEngine: "codex" } });
+    assert.equal(wbSent.filter((m) => m.ch === C.EVENT_LOCAL_RUN_EVENT).length, 2);
+
+    await app.shutdown();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

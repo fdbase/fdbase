@@ -185,6 +185,79 @@ async fn harness_registry_returns_l1_engines_and_acp_catalog_and_resolves_dynami
         acp_agents.len()
     );
 
+    let agents = body["agents"].as_array().expect("unified agents array");
+    assert!(
+        agents.len() >= acp_agents.len() + 3,
+        "unified agents must include L1 + L2 agents"
+    );
+    let claude = agents
+        .iter()
+        .find(|a| a["id"] == "claude")
+        .expect("claude L1 entry");
+    assert_eq!(claude["protocol"], json!("native-l1"));
+    assert_eq!(claude["tier"], json!("l1"));
+    assert_eq!(claude["builtin"], json!(true));
+
+    // Upsert a custom local CLI agent via POST /v1/harness/registry/agents
+    let (upsert_status, saved) = send_json_request(
+        &router,
+        Method::POST,
+        "/v1/harness/registry/agents",
+        Some(&token),
+        Some(json!({
+            "id": "custom-e2e-cli",
+            "name": "Custom E2E CLI",
+            "command": "custom-e2e-cli",
+            "args": ["--acp"]
+        })),
+    )
+    .await;
+    assert_eq!(upsert_status, StatusCode::CREATED);
+    assert_eq!(saved["id"], json!("custom-e2e-cli"));
+    assert_eq!(saved["builtin"], json!(false));
+    assert_eq!(saved["protocol"], json!("acp"));
+
+    // GET /v1/harness/registry now surfaces the custom agent
+    let (status2, body2) = send_json_request(
+        &router,
+        Method::GET,
+        "/v1/harness/registry",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert!(
+        body2["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "custom-e2e-cli")
+    );
+
+    // Deleting built-in entries MUST be rejected with 400 Bad Request
+    let (del_builtin_status, _) = send_json_request(
+        &router,
+        Method::DELETE,
+        "/v1/harness/registry/agents/claude",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(del_builtin_status, StatusCode::BAD_REQUEST);
+
+    // Deleting custom entry succeeds
+    let (del_custom_status, del_body) = send_json_request(
+        &router,
+        Method::DELETE,
+        "/v1/harness/registry/agents/custom-e2e-cli",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(del_custom_status, StatusCode::OK);
+    assert_eq!(del_body["deleted"], json!(true));
+
     // Verify dynamic ACP resolution works for both L1 and catalog entries beyond the legacy static list.
     let (proto, bin) = resolve_engine_protocol_and_binary_owned("claude").unwrap();
     assert_eq!(proto, LocalHarnessProtocol::ClaudeByok);

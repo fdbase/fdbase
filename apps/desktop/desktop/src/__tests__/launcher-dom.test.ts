@@ -1097,7 +1097,8 @@ test("Preferences Redesign DOM E2E: live search, compact L0 workspaces, visual t
     capNavBtn.click();
     await waitUntil(() => !capPanel.classList.contains("hidden") && capPanel.querySelector(".watch-folder-toggle-btn") !== null);
     assert.equal(doc.body.classList.contains("has-scroll"), false, "Switching tabs must reset has-scroll");
-    assert.equal(capPanel.querySelectorAll("select").length, 1, "Multi-server Capabilities tab must show target workspace selector");
+    assert.equal(capPanel.querySelectorAll("select").length, 0, "Capabilities tab must not render native <select>");
+    assert.equal(capPanel.querySelectorAll(".tone-select").length, 1, "Multi-server Capabilities tab must show target workspace selector");
     assert.equal(capPanel.querySelector(".watch-folder-drawer"), null, "watchFolders add form must be collapsed on first paint (P0-05)");
     capPanel.querySelector(".watch-folder-toggle-btn")!.click();
     await waitUntil(() => capPanel.querySelector(".watch-folder-drawer") !== null);
@@ -1112,7 +1113,7 @@ test("Preferences Redesign DOM E2E: live search, compact L0 workspaces, visual t
     capResponseOverride = { bound: false, wsState: "disconnected", computeEnabled: false, computeError: "NODE_UNBOUND" };
     capNavBtn.click();
     await waitUntil(() => capPanel.querySelector(".notice-action-btn") !== null);
-    assert.equal(capPanel.querySelectorAll("select").length, 0, "Single-server Capabilities tab must omit redundant target workspace selector (Issue #17)");
+    assert.equal(capPanel.querySelectorAll(".tone-select").length, 0, "Single-server Capabilities tab must omit redundant target workspace selector (Issue #17)");
     const signInBtn = capPanel.querySelector(".notice-action-btn")!;
     assert.equal(signInBtn.textContent, "Sign in");
     calls.length = 0;

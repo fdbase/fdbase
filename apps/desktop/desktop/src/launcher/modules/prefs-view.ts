@@ -1,6 +1,6 @@
 import {
   appendKvRow, createL2Disclosure, createPaneHeader, createSegmentedControl,
-  createSettingsToggleRow, createSvgIcon, createToneSwitch, el,
+  createSettingsToggleRow, createSvgIcon, createToneSelect, createToneSwitch, el,
 } from "./disclosure.js";
 import { formatProbeDiagnostic, humanizeError } from "./error-humanizer.js";
 import {
@@ -653,19 +653,20 @@ export function createPrefsController(deps: PrefsControllerDeps) {
     panel.textContent = "";
     panel.appendChild(createPaneHeader(t.paneCapTitle, ""));
     if (servers.length > 1) {
-      const srvSelect = el("select", { attrs: { "aria-label": t.targetServer } });
-      srvSelect.style.maxWidth = "320px";
-      for (const srv of servers) {
-        const opt = el("option", { value: srv.id, text: resolveFriendlyHostLabel(srv.url, displayServerTitle(srv)) });
-        opt.selected = srv.id === targetServerId;
-        srvSelect.appendChild(opt);
-      }
-      srvSelect.addEventListener("change", () => {
-        selectedCapServerId = srvSelect.value;
-        watchFolderAddOpen = false;
-        void renderPrefsCapabilitiesPanel();
+      const srvSelect = createToneSelect({
+        ariaLabel: t.targetServer,
+        value: targetServerId,
+        options: servers.map((srv) => ({
+          value: srv.id,
+          label: resolveFriendlyHostLabel(srv.url, displayServerTitle(srv)),
+        })),
+        onChange: (nextVal) => {
+          selectedCapServerId = nextVal;
+          watchFolderAddOpen = false;
+          void renderPrefsCapabilitiesPanel();
+        },
       });
-      panel.appendChild(el("div", { className: "settings-group", attrs: { "data-cap-server-selector": "true" } }, el("div", { className: "settings-row" }, el("span", { className: "row-label", text: t.targetServer }), srvSelect)));
+      panel.appendChild(el("div", { className: "settings-group", attrs: { "data-cap-server-selector": "true" } }, el("div", { className: "settings-row" }, el("span", { className: "row-label", text: t.targetServer }), srvSelect.root)));
     }
     if (!cfg) return;
 
@@ -1081,18 +1082,19 @@ export function createPrefsController(deps: PrefsControllerDeps) {
     polGrp.appendChild(el("div", { className: "settings-row" }, el("div", { className: "row-copy" }, el("div", { className: "row-label", text: t.companionMode }), el("div", { className: "row-sub", text: t.companionModeDesc })), modeSeg));
 
     if (companionCfg.mode === "locked" && servers.length > 0) {
-      const lockSelect = el("select", { attrs: { "aria-label": t.targetServer } });
-      lockSelect.style.maxWidth = "320px";
-      for (const srv of servers) {
-        const opt = el("option", { value: srv.id, text: resolveFriendlyHostLabel(srv.url, displayServerTitle(srv)) });
-        opt.selected = srv.id === companionCfg.lockedServerId;
-        lockSelect.appendChild(opt);
-      }
-      lockSelect.addEventListener("change", async () => {
-        try { await shellApi.setCompanionPolicy("locked", lockSelect.value); showToast(tr().saved, { kind: "ok" }); await renderPrefsCompanionPanel(); }
-        catch (err) { showToast(humanizeError(err), { kind: "err" }); }
+      const lockSelect = createToneSelect({
+        ariaLabel: t.targetServer,
+        value: companionCfg.lockedServerId || servers[0]?.id || "",
+        options: servers.map((srv) => ({
+          value: srv.id,
+          label: resolveFriendlyHostLabel(srv.url, displayServerTitle(srv)),
+        })),
+        onChange: async (nextVal) => {
+          try { await shellApi.setCompanionPolicy("locked", nextVal); showToast(tr().saved, { kind: "ok" }); await renderPrefsCompanionPanel(); }
+          catch (err) { showToast(humanizeError(err), { kind: "err" }); }
+        },
       });
-      polGrp.appendChild(el("div", { className: "settings-row" }, el("span", { className: "row-label", text: t.targetServer }), lockSelect));
+      polGrp.appendChild(el("div", { className: "settings-row" }, el("span", { className: "row-label", text: t.targetServer }), lockSelect.root));
     }
 
     const activeServerId = getActiveServerId();

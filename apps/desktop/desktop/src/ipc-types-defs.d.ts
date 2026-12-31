@@ -787,9 +787,14 @@ export interface DesktopDropProgressEvent {
 export type FolderTrustLevelIPC = "read_only" | "standard" | "full_agent";
 export interface AcpRegistryAgentIPC {
   readonly id: string; readonly name: string; readonly version?: string; readonly description?: string;
-  readonly command?: string; readonly args?: readonly string[]; readonly env?: Readonly<Record<string, string>>;
-  readonly installed?: boolean; readonly available?: boolean; readonly protocol?: string;
+  readonly command?: string; readonly binary?: string; readonly binaryPath?: string; readonly args?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>; readonly installed?: boolean; readonly available?: boolean;
+  readonly protocol?: string; readonly tier?: string; readonly builtin?: boolean;
   readonly homepage?: string; readonly capabilities?: readonly string[];
+}
+export interface UpsertHarnessAgentInputIPC {
+  readonly id: string; readonly name?: string; readonly command?: string; readonly binary?: string;
+  readonly args?: readonly string[]; readonly homepage?: string;
 }
 export interface HarnessRegistrySnapshotIPC {
   readonly updatedAt?: string; readonly source?: string; readonly agents: readonly AcpRegistryAgentIPC[];
@@ -863,6 +868,9 @@ export interface FDBaseHarnessBridgeMethods {
   readonly getWorkbenchContext?: () => Promise<WorkbenchContextIPC>;
   readonly spawnShimSession?: (input: ShimSpawnInputIPC) => Promise<ShimSessionInfoIPC>;
   readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshotIPC>;
+  readonly upsertHarnessAgent?: (input: UpsertHarnessAgentInputIPC) => Promise<AcpRegistryAgentIPC>;
+  readonly removeHarnessAgent?: (id: string) => Promise<boolean>;
+  readonly pickLocalDirectory?: () => Promise<string | null>;
   readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntryIPC[]>;
   readonly grantFolderTrust?: (input: GrantFolderTrustInputIPC) => Promise<TrustedFolderEntryIPC>;
   readonly revokeFolderTrust?: (folderPath: string) => Promise<boolean>;

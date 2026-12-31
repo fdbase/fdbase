@@ -3848,3 +3848,124 @@ select.fdb-diag-input {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* --- Tone UI Custom Select (zero native OS dropdown) --- */
+
+.tone-select {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 320px;
+  min-width: 180px;
+  max-width: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.tone-select.fdb-diag-select {
+  width: 100%;
+  flex: 0 0 auto;
+}
+
+.tone-select-trigger {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-md);
+  background: var(--tone-bg-card);
+  color: var(--tone-ink);
+  font-family: inherit;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.tone-select-trigger:hover:not(:disabled) {
+  border-color: var(--tone-border-control);
+  background: var(--tone-bg-hover);
+}
+
+.tone-select-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.tone-select-chevron {
+  flex-shrink: 0;
+  color: var(--tone-ink-muted);
+  transition: transform 140ms var(--ease-out);
+}
+
+.tone-select-trigger[aria-expanded="true"] .tone-select-chevron {
+  transform: rotate(180deg);
+}
+
+.tone-select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 980;
+  padding: 4px;
+  border-radius: var(--tone-radius-md);
+  border: 1px solid var(--tone-border-strong);
+  background: var(--tone-bg-popover);
+  box-shadow: var(--tone-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.tone-select-menu.hidden {
+  display: none;
+}
+
+.tone-select-option {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--tone-radius-sm);
+  background: transparent;
+  color: var(--tone-ink);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 110ms var(--ease-out);
+}
+
+.tone-select-option:hover {
+  background: var(--tone-bg-hover);
+}
+
+.tone-select-option.is-selected {
+  background: var(--tone-bg-selected);
+  font-weight: 500;
+}
+
+.tone-select-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@supports (corner-shape: squircle) {
+  .tone-select-trigger,
+  .tone-select-menu {
+    corner-shape: superellipse(1.75);
+  }
+}

@@ -40,6 +40,41 @@ pub enum AcpRegistrySource {
     UserRegistry,
 }
 
+/// Static built-in L1 native flagship harness specification.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltInL1HarnessSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub binary: &'static str,
+    pub args: &'static [&'static str],
+    pub homepage: Option<&'static str>,
+}
+
+/// Built-in flagship L1 native harnesses (dedicated protocol adapters).
+pub const BUILTIN_L1_HARNESS_CATALOG: &[BuiltInL1HarnessSpec] = &[
+    BuiltInL1HarnessSpec {
+        id: "claude",
+        name: "Claude Code",
+        binary: "claude",
+        args: &[],
+        homepage: Some("https://docs.anthropic.com/en/docs/claude-code"),
+    },
+    BuiltInL1HarnessSpec {
+        id: "codex",
+        name: "Codex",
+        binary: "codex",
+        args: &[],
+        homepage: Some("https://github.com/openai/codex"),
+    },
+    BuiltInL1HarnessSpec {
+        id: "pi",
+        name: "Pi Agent",
+        binary: "pi",
+        args: &[],
+        homepage: None,
+    },
+];
+
 /// Static built-in ACP coding agent specification.
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltInAcpAgentSpec {
@@ -335,6 +370,63 @@ pub struct DiscoveredAcpAgent {
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_path: Option<String>,
+}
+
+/// Unified local harness plugin entry returned by `GET /harness/registry` (`agents`).
+/// Covers L1 native harnesses, L2 built-in ACP agents, and user-managed custom agents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedHarnessAgent {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub binary: String,
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    pub protocol: String,
+    pub tier: String,
+    pub builtin: bool,
+    pub source: AcpRegistrySource,
+    pub installed: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+}
+
+/// Input payload for upserting a user-managed custom local CLI harness agent.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertCustomHarnessRequest {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, alias = "command")]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct PersistedAcpRegistryFile<'a> {
+    agents: &'a [AcpRegistryEntry],
+}
+
+/// Returns `true` if `id` belongs to a built-in L1 flagship harness or L2 built-in ACP agent.
+pub fn is_builtin_harness_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    BUILTIN_L1_HARNESS_CATALOG.iter().any(|s| s.id == trimmed)
+        || BUILTIN_ACP_AGENT_CATALOG.iter().any(|s| s.id == trimmed)
+}
+
+/// Resolves the `acp-registry.json` file path inside `data_dir` (or `default_edge_data_dir()`).
+pub fn acp_registry_path_for(data_dir: Option<&Path>) -> PathBuf {
+    data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_edge_data_dir)
+        .join(DEFAULT_ACP_REGISTRY_FILENAME)
 }
 
 #[derive(Debug, Deserialize)]
@@ -639,10 +731,10 @@ pub fn load_acp_registry_from_path(path: &Path) -> EdgeResult<Vec<AcpRegistryEnt
     Ok(validated)
 }
 
-/// Loads the optional default user ACP registry from `default_edge_data_dir().join("acp-registry.json")`.
+/// Loads the optional user ACP registry from `data_dir` (falling back to `default_edge_data_dir()`).
 /// Returns an empty list if the file does not exist or fails validation (logging a warning on error).
-pub fn load_default_acp_registry() -> Vec<AcpRegistryEntry> {
-    let path = default_edge_data_dir().join(DEFAULT_ACP_REGISTRY_FILENAME);
+pub fn load_acp_registry_for_data_dir(data_dir: Option<&Path>) -> Vec<AcpRegistryEntry> {
+    let path = acp_registry_path_for(data_dir);
     if !path.exists() {
         return Vec::new();
     }
@@ -657,6 +749,159 @@ pub fn load_default_acp_registry() -> Vec<AcpRegistryEntry> {
             Vec::new()
         }
     }
+}
+
+/// Loads the optional default user ACP registry from `default_edge_data_dir().join("acp-registry.json")`.
+/// Returns an empty list if the file does not exist or fails validation (logging a warning on error).
+pub fn load_default_acp_registry() -> Vec<AcpRegistryEntry> {
+    load_acp_registry_for_data_dir(None)
+}
+
+fn write_registry_file_atomic_0600(path: &Path, entries: &[AcpRegistryEntry]) -> EdgeResult<()> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| EdgeError::Harness {
+            code: "REGISTRY_IO_ERROR",
+            message: format!("failed creating registry dir '{}': {e}", parent.display()),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let payload = serde_json::to_vec_pretty(&PersistedAcpRegistryFile { agents: entries })
+        .map_err(|e| EdgeError::Harness {
+            code: "REGISTRY_IO_ERROR",
+            message: format!("failed serializing ACP registry: {e}"),
+        })?;
+
+    let tmp_name = format!(
+        ".{}.tmp-{}-{}",
+        DEFAULT_ACP_REGISTRY_FILENAME,
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path
+        .parent()
+        .map_or_else(|| PathBuf::from(&tmp_name), |p| p.join(&tmp_name));
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+
+    let mut file = open_opts.open(&tmp_path).map_err(|e| EdgeError::Harness {
+        code: "REGISTRY_IO_ERROR",
+        message: format!("failed creating temp registry file: {e}"),
+    })?;
+    if let Err(e) = file.write_all(&payload).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(EdgeError::Harness {
+            code: "REGISTRY_IO_ERROR",
+            message: format!("failed writing temp registry file: {e}"),
+        });
+    }
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(EdgeError::Harness {
+                code: "REGISTRY_IO_ERROR",
+                message: format!("failed setting 0600 permissions on registry file: {e}"),
+            });
+        }
+    }
+
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        EdgeError::Harness {
+            code: "REGISTRY_IO_ERROR",
+            message: format!("failed replacing ACP registry '{}': {e}", path.display()),
+        }
+    })?;
+    Ok(())
+}
+
+/// Validates and upserts a user-managed custom local CLI agent entry into `path` (`0600`).
+/// Rejects collisions with built-in L1 or L2 harness IDs.
+pub fn upsert_custom_acp_agent_in_path(
+    path: &Path,
+    input: UpsertCustomHarnessRequest,
+) -> EdgeResult<AcpRegistryEntry> {
+    let raw_binary = input.binary.unwrap_or_default();
+    let entry = validate_raw_entry(RawAcpRegistryEntry {
+        id: input.id,
+        name: input.name,
+        binary: raw_binary,
+        args: input.args,
+        homepage: input.homepage,
+    })?;
+
+    if is_builtin_harness_id(&entry.id) {
+        return Err(EdgeError::Harness {
+            code: "BUILTIN_IMMUTABLE",
+            message: format!(
+                "cannot override built-in harness engine '{}'; choose a custom id",
+                entry.id
+            ),
+        });
+    }
+
+    let mut entries = if path.exists() {
+        load_acp_registry_from_path(path)?
+    } else {
+        Vec::new()
+    };
+
+    if let Some(slot) = entries.iter_mut().find(|existing| existing.id == entry.id) {
+        *slot = entry.clone();
+    } else {
+        if entries.len() >= MAX_ACP_REGISTRY_ENTRIES {
+            return Err(EdgeError::Harness {
+                code: "INVALID_REGISTRY",
+                message: format!(
+                    "ACP registry exceeds maximum entry count ({MAX_ACP_REGISTRY_ENTRIES})"
+                ),
+            });
+        }
+        entries.push(entry.clone());
+    }
+
+    write_registry_file_atomic_0600(path, &entries)?;
+    Ok(entry)
+}
+
+/// Removes a user-managed custom local CLI agent entry from `path` (`0600`).
+/// Rejects attempts to delete built-in L1 or L2 harness IDs with `BUILTIN_IMMUTABLE`.
+pub fn remove_custom_acp_agent_in_path(path: &Path, raw_id: &str) -> EdgeResult<bool> {
+    let id = validate_acp_engine_id(raw_id)?;
+    if is_builtin_harness_id(&id) {
+        return Err(EdgeError::Harness {
+            code: "BUILTIN_IMMUTABLE",
+            message: format!("cannot delete built-in harness engine '{id}'"),
+        });
+    }
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut entries = load_acp_registry_from_path(path)?;
+    let before = entries.len();
+    entries.retain(|e| e.id != id);
+    let removed = entries.len() < before;
+    if removed {
+        write_registry_file_atomic_0600(path, &entries)?;
+    }
+    Ok(removed)
 }
 
 /// Resolves an ACP engine ID against the built-in catalog and the provided custom entries.
@@ -730,6 +975,95 @@ pub fn discover_acp_registry_agents() -> Vec<DiscoveredAcpAgent> {
     let search_dirs = collect_path_search_dirs(home.as_deref());
     let custom = load_default_acp_registry();
     discover_acp_registry_agents_in_dirs(&search_dirs, &custom)
+}
+
+/// Probes `search_dirs` for L1 native flagship harnesses, L2 built-in ACP agents, and user
+/// custom registry agents, returning the unified list plus legacy ACP agent list.
+pub fn discover_unified_harness_agents_in_dirs(
+    search_dirs: &[PathBuf],
+    custom_entries: &[AcpRegistryEntry],
+) -> (Vec<UnifiedHarnessAgent>, Vec<DiscoveredAcpAgent>) {
+    let acp_agents = discover_acp_registry_agents_in_dirs(search_dirs, custom_entries);
+    let mut unified = Vec::with_capacity(BUILTIN_L1_HARNESS_CATALOG.len() + acp_agents.len());
+    let mut seen_ids = HashSet::new();
+
+    for spec in BUILTIN_L1_HARNESS_CATALOG {
+        seen_ids.insert(spec.id.to_string());
+        let resolved = resolve_binary_in_dirs(spec.binary, search_dirs);
+        let available = resolved.is_some();
+        unified.push(UnifiedHarnessAgent {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            command: spec.binary.to_string(),
+            binary: spec.binary.to_string(),
+            args: spec.args.iter().map(|s| (*s).to_string()).collect(),
+            homepage: spec.homepage.map(ToString::to_string),
+            protocol: "native-l1".to_string(),
+            tier: "l1".to_string(),
+            builtin: true,
+            source: AcpRegistrySource::BuiltIn,
+            installed: available,
+            available,
+            binary_path: resolved.map(|p| p.to_string_lossy().to_string()),
+        });
+    }
+
+    for agent in &acp_agents {
+        if !seen_ids.insert(agent.id.clone()) {
+            continue;
+        }
+        let is_builtin = agent.source == AcpRegistrySource::BuiltIn;
+        unified.push(UnifiedHarnessAgent {
+            id: agent.id.clone(),
+            name: agent.name.clone(),
+            command: agent.binary.clone(),
+            binary: agent.binary.clone(),
+            args: agent.args.clone(),
+            homepage: agent.homepage.clone(),
+            protocol: "acp".to_string(),
+            tier: "l2".to_string(),
+            builtin: is_builtin,
+            source: agent.source,
+            installed: agent.available,
+            available: agent.available,
+            binary_path: agent.binary_path.clone(),
+        });
+    }
+
+    (unified, acp_agents)
+}
+
+/// Discovers all L1 + L2 + custom harness agents for `data_dir` (or `default_edge_data_dir()`).
+pub fn discover_unified_harness_agents_for_data_dir(
+    data_dir: Option<&Path>,
+) -> (Vec<UnifiedHarnessAgent>, Vec<DiscoveredAcpAgent>) {
+    let home = home_dir_fallback();
+    let search_dirs = collect_path_search_dirs(home.as_deref());
+    let custom = load_acp_registry_for_data_dir(data_dir);
+    discover_unified_harness_agents_in_dirs(&search_dirs, &custom)
+}
+
+/// Converts a single user custom `AcpRegistryEntry` into a probed `UnifiedHarnessAgent`.
+pub fn probe_custom_harness_agent(entry: AcpRegistryEntry) -> UnifiedHarnessAgent {
+    let home = home_dir_fallback();
+    let search_dirs = collect_path_search_dirs(home.as_deref());
+    let resolved = resolve_binary_in_dirs(&entry.binary, &search_dirs);
+    let available = resolved.is_some();
+    UnifiedHarnessAgent {
+        id: entry.id,
+        name: entry.name,
+        command: entry.binary.clone(),
+        binary: entry.binary,
+        args: entry.args,
+        homepage: entry.homepage,
+        protocol: "acp".to_string(),
+        tier: "l2".to_string(),
+        builtin: false,
+        source: AcpRegistrySource::UserRegistry,
+        installed: available,
+        available,
+        binary_path: resolved.map(|p| p.to_string_lossy().to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -984,5 +1318,104 @@ mod tests {
             assert!(!found_amp.available);
             assert!(found_amp.binary_path.is_none());
         }
+    }
+
+    #[test]
+    fn unified_discovery_includes_l1_l2_and_custom_and_crud_enforces_builtin_protection() {
+        let dir = tempdir().unwrap();
+        let reg_path = dir.path().join(DEFAULT_ACP_REGISTRY_FILENAME);
+
+        // 1. Upsert custom agent succeeds and writes 0600 file.
+        let saved = upsert_custom_acp_agent_in_path(
+            &reg_path,
+            UpsertCustomHarnessRequest {
+                id: "my-local-cli".to_string(),
+                name: Some("My Local CLI".to_string()),
+                binary: Some("my-local-cli".to_string()),
+                args: vec!["--acp".to_string()],
+                homepage: Some("https://example.com/cli".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.id, "my-local-cli");
+        assert_eq!(saved.source, AcpRegistrySource::UserRegistry);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&reg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "acp-registry.json must be 0600");
+        }
+
+        // 2. Rejects overriding built-in L1 or L2 IDs.
+        for builtin_id in ["claude", "codex", "pi", "gemini", "opencode"] {
+            let err = upsert_custom_acp_agent_in_path(
+                &reg_path,
+                UpsertCustomHarnessRequest {
+                    id: builtin_id.to_string(),
+                    name: Some("Spoof".to_string()),
+                    binary: Some("spoof".to_string()),
+                    args: vec![],
+                    homepage: None,
+                },
+            );
+            assert!(
+                err.is_err(),
+                "must reject overriding built-in '{builtin_id}'"
+            );
+
+            let del_err = remove_custom_acp_agent_in_path(&reg_path, builtin_id);
+            assert!(
+                del_err.is_err(),
+                "must reject deleting built-in '{builtin_id}'"
+            );
+        }
+
+        // 3. Unified discovery includes L1 (claude/codex/pi) + L2 + custom with tier/protocol/builtin.
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        #[cfg(unix)]
+        let (claude_name, custom_name) = ("claude", "my-local-cli");
+        #[cfg(windows)]
+        let (claude_name, custom_name) = ("claude.cmd", "my-local-cli.cmd");
+        std::fs::write(bin_dir.join(claude_name), "#!/bin/sh\n").unwrap();
+        std::fs::write(bin_dir.join(custom_name), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                bin_dir.join(claude_name),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            std::fs::set_permissions(
+                bin_dir.join(custom_name),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+
+        let loaded = load_acp_registry_from_path(&reg_path).unwrap();
+        let (unified, _acp) = discover_unified_harness_agents_in_dirs(&[bin_dir], &loaded);
+        let claude = unified.iter().find(|a| a.id == "claude").unwrap();
+        assert_eq!(claude.protocol, "native-l1");
+        assert_eq!(claude.tier, "l1");
+        assert!(claude.builtin);
+        assert!(claude.installed && claude.available);
+
+        let gemini = unified.iter().find(|a| a.id == "gemini").unwrap();
+        assert_eq!(gemini.protocol, "acp");
+        assert_eq!(gemini.tier, "l2");
+        assert!(gemini.builtin);
+
+        let custom = unified.iter().find(|a| a.id == "my-local-cli").unwrap();
+        assert_eq!(custom.protocol, "acp");
+        assert_eq!(custom.tier, "l2");
+        assert!(!custom.builtin);
+        assert!(custom.installed && custom.available);
+
+        // 4. Delete custom entry succeeds.
+        assert!(remove_custom_acp_agent_in_path(&reg_path, "my-local-cli").unwrap());
+        assert!(!remove_custom_acp_agent_in_path(&reg_path, "my-local-cli").unwrap());
     }
 }

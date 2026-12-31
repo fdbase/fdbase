@@ -1,5 +1,5 @@
 // FDBase Desktop Launcher — Crash Recovery Banner & Help/Feedback Modal (ADR-0009, Tone UI TONE-MOT-010)
-import { createToneSwitch, el, type ShowToastFn } from "./disclosure.js";
+import { createToneSelect, createToneSwitch, el, type ShowToastFn } from "./disclosure.js";
 
 type ShellBridge = FDBaseShellBridge | undefined;
 
@@ -72,10 +72,17 @@ export function openFeedbackDialog(
   let imeComposing = false;
   let includeDiagnostics = true;
 
-  const cat = el("select", { className: "fdb-diag-input", attrs: { id: "fdb-fb-category" } },
-    el("option", { value: "bug", text: isZh ? "遇到问题 / Bug" : "Report a bug" }),
-    el("option", { value: "help", text: isZh ? "使用求助" : "Get help" }),
-    el("option", { value: "feature", text: isZh ? "功能建议" : "Feature suggestion" })) as HTMLSelectElement;
+  const cat = createToneSelect({
+    id: "fdb-fb-category",
+    className: "fdb-diag-select",
+    ariaLabel: isZh ? "反馈类型" : "Feedback category",
+    value: "bug",
+    options: [
+      { value: "bug", label: isZh ? "遇到问题 / Bug" : "Report a bug" },
+      { value: "help", label: isZh ? "使用求助" : "Get help" },
+      { value: "feature", label: isZh ? "功能建议" : "Feature suggestion" },
+    ],
+  });
   const desc = el("textarea", {
     className: "fdb-diag-textarea",
     placeholder: isZh ? "请简述现象或复现步骤（密钥与本机路径会自动脱敏）" : "Describe what happened (secrets & home paths auto-redacted)",
@@ -115,7 +122,7 @@ export function openFeedbackDialog(
       status.classList.remove("is-err");
       status.textContent = isZh ? "正在脱敏并提交…" : "Redacting & sending…";
       try {
-        const res = await shellApi.submitFeedback({ category: cat.value, message: msg, contact: contact.value.trim() || undefined, includeDiagnostics });
+        const res = await shellApi.submitFeedback({ category: cat.getValue(), message: msg, contact: contact.value.trim() || undefined, includeDiagnostics });
         if (res && res.ok) {
           showToast(res.offlineExported ? (isZh ? `已导出离线包：${res.exportedPath || ""}` : `Offline exported: ${res.exportedPath || ""}`) : (isZh ? `反馈已送达（编号 ${res.ticketCode || "OK"}）` : `Feedback submitted (${res.ticketCode || "OK"})`), { kind: "ok" });
           close();
@@ -136,7 +143,7 @@ export function openFeedbackDialog(
     },
   }) as HTMLButtonElement;
 
-  const focusables: Array<{ disabled?: boolean; focus(): void }> = [cat, desc, contact, diagSwitch, cancelBtn, submit];
+  const focusables: Array<{ disabled?: boolean; focus(): void }> = [cat.trigger, desc, contact, diagSwitch, cancelBtn, submit];
   const onCompStart = () => { imeComposing = true; };
   const onCompEnd = () => { imeComposing = false; };
   const onKeyDown = (e: KeyboardEvent) => {
@@ -157,7 +164,7 @@ export function openFeedbackDialog(
 
   const modal = el("div", { className: "fdb-feedback-modal", attrs: { role: "dialog", "aria-modal": "true", "aria-labelledby": "fdb-fb-dialog-title" } },
     el("h2", { className: "fdb-diag-title", text: isZh ? "帮助与问题反馈" : "Help & Feedback", attrs: { id: "fdb-fb-dialog-title" } }),
-    el("div", { className: "fdb-diag-field" }, el("label", { className: "fdb-diag-label", text: isZh ? "反馈类型" : "Category", attrs: { for: "fdb-fb-category" } }), cat),
+    el("div", { className: "fdb-diag-field" }, el("label", { className: "fdb-diag-label", text: isZh ? "反馈类型" : "Category", attrs: { for: "fdb-fb-category" } }), cat.root),
     el("div", { className: "fdb-diag-field" }, el("label", { className: "fdb-diag-label", text: isZh ? "问题描述" : "Description", attrs: { for: "fdb-fb-desc" } }), desc),
     el("div", { className: "fdb-diag-field" }, el("label", { className: "fdb-diag-label", text: isZh ? "联系方式（选填）" : "Contact (optional)", attrs: { for: "fdb-fb-contact" } }), contact),
     el("div", { className: "fdb-diag-switch-row" }, el("span", { className: "fdb-diag-switch-copy", text: diagLabelText }), diagSwitch),
