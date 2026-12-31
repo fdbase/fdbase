@@ -54,7 +54,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态共用 **同�
 
 | 端侧 | 核心定位 | 能力与职责范围 |
 | :--- | :--- | :--- |
-| **桌面端** (`apps/desktop/`) | **全功能旗舰 & 本机算力中枢（核心主力）** | 本地打包的真桌面客户端（零网页套壳感）；支持自己开启**免 Docker 便携 PostgreSQL 17 本机实例**，并可在一个窗口里同时连接**多个远端实例**；充分复用本机 **Agent / CLI Harness**、重度本地计算、**本机离线语音转文字**、系统双轨会议录音与本地目录同步。 |
+| **桌面端** (`apps/desktop/`) | **全功能旗舰 & 本机算力中枢（核心主力）** | 本地打包的原生体验桌面客户端；支持开启**免 Docker 便携 PostgreSQL 17 本机实例**，并可在一个窗口中同时连接**多个远端实例**；充分复用本机 **Agent / CLI Harness**、重度本地计算、**本机离线语音转文字**、系统双轨会议录音与本地目录同步。 |
 | **移动端** (`apps/ios/`, `apps/android/`) | **随身指挥台 & 采集终端** | 原生 SwiftUI 与 Jetpack Compose 应用，专注**语音转文字 / AI 录音笔**、随手拍传、即时 HITL 审批与多实例切换——既可连接**远端企业服务端**，也可直连**桌面端开启的本机实例**（无需本地 Harness）。 |
 | **网页端** (`apps/web/`，内嵌于每个 `fdbased`) | **每个实例自带的免安装远程入口** | 每一个运行中的实例（云端服务器或桌面端本机实例）均自带浏览器远程访问入口，与桌面端共享同一套高品质 React 19 界面，在浏览器物理能力边界内完整覆盖工作台、运维后台与外部只读分享。 |
 
@@ -170,13 +170,11 @@ make test-site      # site/ 快速校验套件
 
 ---
 
-## 开源协议与商业授权
+## 开源协议
 
-FDBase 由 **FDBase**研发并享有版权，采用清晰克制的分层许可模型：
+FDBase 采用分层许可模型：
 
-- **核心与多端客户端（`server/`、`apps/{web,desktop,ios,android}/`）**：采用 **FDBase Open Source License**（[`LICENSE`](LICENSE)）——以标准 Apache License 2.0 为底座，仅附加 2 条反白嫖商业护栏：
-  - **永久免费**：个人本机单机、单企业无限人数私有化自用、一端连多单租户实例、FDE/垂直行业 ISV 单客户交付全部永久免费；**前台主界面零强制 `Powered by` 水印**，仅在「关于 / 帮助（About）」弹窗与 `NOTICE` 保留克制出处；
-  - **仅以下场景需商业授权**：多租户 SaaS/PaaS 商业托管、换皮包装为通用 AI/低代码竞品平台、标准化硬件 OEM 一体机批量预装，或移除“关于/`NOTICE`”出处做深度白标。详见 [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) 与 [`TRADEMARK.md`](TRADEMARK.md)。
-- **SDK、协议与插件生态（`server/crates/fdbase-proto/`、`plugins/`、`docs/openapi.json`、`.fdbpkg` 规范）**：**100% 纯 Apache License 2.0**（零附加条件、永久零传染，支持任意开源或闭源商用）。
-- **官网（`site/`）**：保留所有权利（见 [`site/LICENSE`](site/LICENSE)）。
-- **贡献者条款**：主动提交 PR 适用独立 [`CLA.md`](CLA.md)（仅使用或开发插件/行业方案无需签署）。版权与第三方致谢见 [`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- **核心与多端客户端**（`server/`、`apps/{web,desktop,ios,android}/`）：适用 **FDBase Open Source License**（[`LICENSE`](LICENSE)），基于 Apache License 2.0 并附带多租户商业托管、通用竞品包装与硬件 OEM 预装的商业授权条款。个人使用、单一组织内部私有化部署、单客户交付及垂直行业单租户方案均免费使用，详见 [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)。
+- **协议、SDK 与插件生态**（`server/crates/fdbase-proto/`、`plugins/`、`docs/openapi.json`、`.fdbpkg` 规范）：适用纯 **Apache License 2.0**。
+- **官网与分发网关**（`site/`）：保留所有权利（见 [`site/LICENSE`](site/LICENSE)）。
+- **贡献与署名**：主动提交 Pull Request 适用 [`CLA.md`](CLA.md)；商标与第三方致谢见 [`TRADEMARK.md`](TRADEMARK.md)、[`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

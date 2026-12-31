@@ -54,7 +54,7 @@ FDBase runs **one unified Rust + PostgreSQL 17 engine** for both **Personal** an
 
 | Surface | Role | Capabilities & Scope |
 | :--- | :--- | :--- |
-| **Desktop** (`apps/desktop/`) | **Full-feature flagship & local compute hub** | Local-bundled Electron client (zero URL-wrapper feel); can spin up its own **Docker-free portable PostgreSQL 17 local instance** alongside connecting to **multiple remote instances** in one window; reuses local **Agent / CLI Harnesses**, heavy local compute, **offline speech-to-text**, system audio capture, and folder sync. |
+| **Desktop** (`apps/desktop/`) | **Full-feature flagship & local compute hub** | Local-bundled Electron client; can run its own **Docker-free portable PostgreSQL 17 local instance** alongside connecting to **multiple remote instances** in one window; reuses local **Agent / CLI Harnesses**, heavy local compute, **offline speech-to-text**, system audio capture, and folder sync. |
 | **Mobile** (`apps/ios/`, `apps/android/`) | **Pocket command & capture client** | Native SwiftUI & Jetpack Compose apps with **voice-to-text / audio recorder**, instant approvals, and multi-instance support—connects to **remote enterprise servers or your local desktop instance** (no local CLI harness needed). |
 | **Web** (`apps/web/`, embedded in `fdbased`) | **Zero-install remote portal per instance** | Every running instance (cloud server or local desktop instance) ships a built-in browser portal sharing the same high-craft React 19 UI—covering full server workspace, admin, and public sharing within browser capabilities. |
 
@@ -177,9 +177,9 @@ Read the repository guides before opening a pull request:
 
 ## License
 
-FDBase uses a clean, developer-friendly layered license model maintained by **FDBase**:
+FDBase uses a layered licensing model:
 
-- **Core & Clients (`server/`, `apps/{web,desktop,ios,android}/`)**: **FDBase Open Source License** ([`LICENSE`](LICENSE)) — Apache License 2.0 with only 2 anti-free-rider commercial guardrails (single-tenant & vertical ISV delivery permanently free; **zero front-end `Powered by` watermark**, only quiet attribution in About / `NOTICE`; commercial license required only for multi-tenant SaaS, general-purpose platform repackaging, mass hardware OEM pre-installation, or removing About/`NOTICE` attribution). See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) and [`TRADEMARK.md`](TRADEMARK.md).
-- **SDK, Contracts & Plugin Ecosystem (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec)**: **Pure Apache License 2.0** (zero additional conditions, zero copyleft/contagion).
-- **Website (`site/`)**: All Rights Reserved (see [`site/LICENSE`](site/LICENSE)).
-- **Contributions**: Pull requests submitted to official repositories are covered by [`CLA.md`](CLA.md). See [`NOTICE`](NOTICE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for copyright and attribution details.
+- **Core & Clients** (`server/`, `apps/{web,desktop,ios,android}/`): Licensed under the **FDBase Open Source License** ([`LICENSE`](LICENSE)), based on Apache License 2.0 with additional commercial terms for multi-tenant hosting, competitive platform repackaging, and hardware OEM pre-installation. Personal use, single-organization self-hosting, single-client delivery, and vertical industry single-tenant deployments are free of charge. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md).
+- **Protocol, SDK & Plugin Ecosystem** (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec): Licensed under the pure **Apache License 2.0**.
+- **Website & Release Gateway** (`site/`): All Rights Reserved (see [`site/LICENSE`](site/LICENSE)).
+- **Contributions & Attribution**: Pull requests are governed by [`CLA.md`](CLA.md). See [`TRADEMARK.md`](TRADEMARK.md), [`NOTICE`](NOTICE), and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for trademark and attribution details.
