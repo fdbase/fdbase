@@ -28,10 +28,13 @@ import type {
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
   CreateWorkspaceNodeRequest,
+  GatewayModelItem,
+  GatewayModelsResponse,
   KbNode,
   MemoryEntry,
   PluginItem,
   PostBotThreadMessageResponse,
+  ReasoningEffortLevel,
   RecordMarkdownProjection,
   ReorderWorkspaceNodeItem,
   RunBotTriggerRequest,
@@ -1177,11 +1180,20 @@ export const apiClient = {
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads/${encodeURIComponent(threadId)}/messages`,
     ),
 
-  postBotThreadMessage: (spaceId: string, threadId: string, content: string) =>
+  postBotThreadMessage: (
+    spaceId: string,
+    threadId: string,
+    content: string,
+    opts?: { reasoning_effort?: ReasoningEffortLevel | null; model?: string | null },
+  ) =>
     request<PostBotThreadMessageResponse>(
       "POST",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/threads/${encodeURIComponent(threadId)}/messages`,
-      { content },
+      {
+        content,
+        ...(opts?.reasoning_effort ? { reasoning_effort: opts.reasoning_effort } : {}),
+        ...(opts?.model ? { model: opts.model } : {}),
+      },
     ),
 
   listBotTeamTasks: (spaceId: string) =>
@@ -1306,7 +1318,14 @@ export const apiClient = {
   /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
   async streamChat(
     conversationId: string,
-    payload: { content: string; bot_id?: string | null; mentions?: string[] },
+    payload: {
+      content: string;
+      bot_id?: string | null;
+      mentions?: string[];
+      provider_id?: string | null;
+      model_override?: string | null;
+      reasoning_effort?: ReasoningEffortLevel | null;
+    },
     onEvent: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -1542,4 +1561,75 @@ export const apiClient = {
       `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
       body,
     ),
+
+  /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
+  listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {
+    try {
+      const raw = await request<GatewayModelsResponse | GatewayModelItem[]>(
+        "GET",
+        "/api/v1/gateway/models",
+        undefined,
+        { signal },
+      );
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.models) ? raw.models : [];
+      return { models: list };
+    } catch {
+      // Graceful fallback to existing `/api/v1/providers` endpoint if gateway models catalog is unavailable
+      try {
+        const providers = await request<
+          {
+            id: string;
+            name: string;
+            kind: string;
+            default_model?: string;
+            models?: string[];
+            is_default?: boolean;
+            enabled?: boolean;
+          }[]
+        >("GET", "/api/v1/providers", undefined, { signal });
+        if (!Array.isArray(providers)) return { models: [] };
+        const fallbackModels: GatewayModelItem[] = [];
+        for (const p of providers) {
+          if (p.enabled === false) continue;
+          const ids = new Set<string>();
+          if (p.default_model) ids.add(p.default_model);
+          for (const m of p.models ?? []) {
+            if (m) ids.add(m);
+          }
+          for (const modelId of ids) {
+            const lower = modelId.toLowerCase();
+            const thinking =
+              lower.includes("claude") ||
+              lower.includes("o1") ||
+              lower.includes("o3") ||
+              lower.includes("r1") ||
+              lower.includes("thinking") ||
+              lower.includes("reasoner") ||
+              lower.includes("gemini-2.5") ||
+              lower.includes("gemini-3") ||
+              lower.includes("glm-5");
+            fallbackModels.push({
+              id: modelId,
+              display_name: modelId,
+              provider_id: p.id,
+              provider_name: p.name,
+              provider_kind: p.kind,
+              capabilities: {
+                thinking,
+                vision: lower.includes("claude") || lower.includes("gpt-4") || lower.includes("gemini"),
+                tool_use: true,
+              },
+              context_window: 128_000,
+              supported_effort_levels: thinking ? ["off", "low", "medium", "high"] : [],
+              default_effort: thinking ? "medium" : null,
+              is_default: Boolean(p.is_default && modelId === p.default_model),
+            });
+          }
+        }
+        return { models: fallbackModels };
+      } catch {
+        return { models: [] };
+      }
+    }
+  },
 };

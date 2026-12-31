@@ -23,6 +23,7 @@ import type {
   BotAttentionDot,
   BotReplyDeltaEvent,
   BotStreamEvent,
+  BotThinkingDeltaEvent,
   BotToolStepEvent,
   ComputeNodeStatus,
   DesktopPrefs,
@@ -596,6 +597,24 @@ export function parseBotSystemEvent(ev: SystemEvent): BotStreamEvent | null {
     };
     if (!payload.thread_id || !payload.bot_id) return null;
     return { type: "bot_reply_delta", rev: ev.rev, payload };
+  }
+
+  if (ev.type === "bot_thinking_delta") {
+    const roomId = String(raw.room_id ?? raw.thread_id ?? "");
+    const payload: BotThinkingDeltaEvent = {
+      space_id: spaceId,
+      room_id: roomId,
+      thread_id: roomId,
+      bot_id: String(raw.bot_id ?? ""),
+      message_id: raw.message_id ? String(raw.message_id) : undefined,
+      bot_slug: raw.bot_slug ? String(raw.bot_slug) : undefined,
+      bot_name: raw.bot_name ? String(raw.bot_name) : undefined,
+      delta: String(raw.delta ?? raw.text ?? ""),
+      done: Boolean(raw.done),
+      elapsed_ms: typeof raw.elapsed_ms === "number" ? raw.elapsed_ms : undefined,
+    };
+    if (!roomId || !payload.bot_id) return null;
+    return { type: "bot_thinking_delta", rev: ev.rev, payload };
   }
 
   if (ev.type === "bot_tool_step") {

@@ -25,12 +25,24 @@ import type {
   ConversationItem,
   EdgeEventEnvelope,
   FallbackProfile,
+  GatewayModelItem,
   GitStatusInfo,
   HarnessAgentInfo,
+  ReasoningEffortLevel,
   UsageLimitInfo,
   WorktreeInfo,
 } from "../../lib/types";
 import { animateAgentLayout } from "./motionPresets";
+import {
+  cycleNextEffort,
+  dequeueFollowUp,
+  enqueueFollowUp,
+  getSupportedEffortLevels,
+  removeQueuedFollowUp,
+  resolveDefaultGatewayModel,
+  syncEffortForModel,
+  type QueuedMessageItem,
+} from "./zcodeChatModel";
 
 export interface PendingPermissionRequest {
   requestId: string;
@@ -59,6 +71,12 @@ export interface AgentWorkbenchStore {
   bots: Signal<BotItem[]>;
   selectedEngineId: Signal<string>;
   harnesses: Signal<HarnessAgentInfo[]>;
+  gatewayModels: Signal<GatewayModelItem[]>;
+  selectedModelId: Signal<string | null>;
+  recentModelIds: Signal<string[]>;
+  reasoningEffort: Signal<ReasoningEffortLevel>;
+  queuedMessages: Signal<QueuedMessageItem[]>;
+  contextUsedTokens: Signal<number>;
   messages: Signal<ChatMessage[]>;
   pendingPermissions: Signal<PendingPermissionRequest[]>;
   serverApprovals: Signal<ApprovalItem[]>;
@@ -87,10 +105,18 @@ export interface AgentWorkbenchStore {
   invertedMessages: Accessor<ChatMessage[]>;
   activeConversation: Accessor<ConversationItem | null>;
   availableHarnesses: Accessor<HarnessAgentInfo[]>;
+  selectedModel: Accessor<GatewayModelItem | null>;
+  supportedEffortLevels: Accessor<ReasoningEffortLevel[]>;
   selectedEngineLabel: Accessor<string>;
   diffFiles: Accessor<DiffFileEntry[]>;
   loadAll(): Promise<void>;
   loadThreads(): Promise<void>;
+  loadGatewayModels(): Promise<void>;
+  selectGatewayModel(model: GatewayModelItem): void;
+  selectEngine(engineId: string): void;
+  cycleReasoningEffort(): void;
+  enqueueMessage(promptText: string): void;
+  removeQueuedMessage(id: string): void;
   selectConversation(id: string): Promise<void>;
   createNewThread(title?: string): Promise<ConversationItem | null>;
   renameThread(id: string, title: string): Promise<void>;
@@ -294,17 +320,33 @@ export function applyEdgeEventToMessages(
     if (!chunk) return { messages, permissions, finished: false };
     const base = ensureAssistantMsg(messages);
     const updated = base.map((m, idx) =>
-      idx === base.length - 1 ? { ...m, content: `${m.content}${chunk}`, streaming: true } : m,
+      idx === base.length - 1
+        ? {
+            ...m,
+            content: `${m.content}${chunk}`,
+            thinking_done: m.thinking ? true : m.thinking_done,
+            streaming: true,
+          }
+        : m,
     );
     return { messages: updated, permissions, finished: false };
   }
 
   if (evType === "run.thinking" || evType === "thinking_delta") {
     const chunk = String(payload.text ?? payload.delta ?? "");
-    if (!chunk) return { messages, permissions, finished: false };
+    const elapsedMs = typeof payload.elapsed_ms === "number" ? payload.elapsed_ms : undefined;
+    if (!chunk && elapsedMs === undefined) return { messages, permissions, finished: false };
     const base = ensureAssistantMsg(messages);
     const updated = base.map((m, idx) =>
-      idx === base.length - 1 ? { ...m, thinking: `${m.thinking ?? ""}${chunk}`, streaming: true } : m,
+      idx === base.length - 1
+        ? {
+            ...m,
+            thinking: `${m.thinking ?? ""}${chunk}`,
+            thinking_done: Boolean(payload.done),
+            thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
+            streaming: true,
+          }
+        : m,
     );
     return { messages: updated, permissions, finished: false };
   }
@@ -320,17 +362,24 @@ export function applyEdgeEventToMessages(
           ? "completed"
           : "running";
     const summary =
-      status === "failed"
-        ? t("agent.status.failed")
-        : status === "completed"
-          ? t("agent.status.done")
-          : t("agent.status.running");
+      typeof payload.summary === "string" && payload.summary.trim()
+        ? payload.summary.trim()
+        : status === "failed"
+          ? t("agent.status.failed")
+          : status === "completed"
+            ? t("agent.status.done")
+            : t("agent.status.running");
+    const rawArgs = payload.args ?? payload.input ?? payload.arguments;
+    const args =
+      rawArgs !== undefined && rawArgs !== null ? formatPayloadValue(rawArgs) : undefined;
     const base = ensureAssistantMsg(messages);
     const nextTool: ChatToolCall = {
       id: toolId,
       name: toolName,
       status,
       summary,
+      args,
+      started_at: ev.ts_ms || Date.now(),
     };
     const updated = base.map((m, idx) => {
       if (idx !== base.length - 1) return m;
@@ -339,7 +388,7 @@ export function applyEdgeEventToMessages(
       return {
         ...m,
         tool_calls: found
-          ? existing.map((tc) => (tc.id === toolId ? nextTool : tc))
+          ? existing.map((tc) => (tc.id === toolId ? { ...tc, ...nextTool } : tc))
           : [...existing, nextTool],
       };
     });
@@ -354,9 +403,15 @@ export function applyEdgeEventToMessages(
       payload.output !== undefined && payload.output !== null
         ? formatPayloadValue(payload.output)
         : undefined;
+    const durationRaw = payload.duration_ms ?? payload.durationMs;
+    const explicitDuration = typeof durationRaw === "number" ? durationRaw : undefined;
     const base = ensureAssistantMsg(messages);
     const nextStatus: ChatToolCall["status"] = isErr ? "failed" : "completed";
     const nextSummary = isErr ? t("agent.status.failed") : t("agent.status.done");
+    const resultSummary =
+      typeof payload.summary === "string" && payload.summary.trim()
+        ? payload.summary.trim()
+        : undefined;
     const updated = base.map((m, idx) => {
       if (idx !== base.length - 1) return m;
       const calls = m.tool_calls ?? [];
@@ -364,11 +419,21 @@ export function applyEdgeEventToMessages(
       const mapped = calls.map((tc) => {
         if (tc.id === toolId || (!toolId && !matched && tc.status === "running")) {
           matched = true;
+          const computedDur =
+            explicitDuration ??
+            (tc.started_at && ev.ts_ms >= tc.started_at ? ev.ts_ms - tc.started_at : tc.duration_ms);
+          const hasDescriptiveSummary =
+            Boolean(tc.summary) &&
+            tc.summary !== t("agent.status.running") &&
+            tc.summary !== t("agent.status.done") &&
+            tc.summary !== t("agent.status.failed");
           return {
             ...tc,
             status: nextStatus,
-            summary: nextSummary,
+            summary: resultSummary ?? (hasDescriptiveSummary ? tc.summary : nextSummary),
             output,
+            error: isErr ? output ?? t("agent.status.failed") : undefined,
+            duration_ms: computedDur,
           };
         }
         return tc;
@@ -380,6 +445,8 @@ export function applyEdgeEventToMessages(
           status: nextStatus,
           summary: nextSummary,
           output,
+          error: isErr ? output ?? t("agent.status.failed") : undefined,
+          duration_ms: explicitDuration,
         });
       }
       return {
@@ -435,6 +502,7 @@ export function applyEdgeEventToMessages(
       return {
         ...m,
         content: m.content || finalContent,
+        thinking_done: m.thinking ? true : m.thinking_done,
         streaming: false,
         tool_calls: (m.tool_calls ?? []).map((tc) =>
           tc.status === "running"
@@ -463,6 +531,7 @@ export function applyEdgeEventToMessages(
       return {
         ...m,
         content: `${m.content}${suffix}`,
+        thinking_done: m.thinking && !recoverable ? true : m.thinking_done,
         streaming: recoverable,
         tool_calls: recoverable
           ? m.tool_calls
@@ -485,6 +554,12 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const bots = signal<BotItem[]>([]);
   const harnesses = signal<HarnessAgentInfo[]>([]);
   const selectedEngineId = signal<string>("space:default");
+  const gatewayModels = signal<GatewayModelItem[]>([]);
+  const selectedModelId = signal<string | null>(null);
+  const recentModelIds = signal<string[]>([]);
+  const reasoningEffort = signal<ReasoningEffortLevel>("medium");
+  const queuedMessages = signal<QueuedMessageItem[]>([]);
+  const contextUsedTokens = signal<number>(0);
   const messages = signal<ChatMessage[]>([]);
   const pendingPermissions = signal<PendingPermissionRequest[]>([]);
   const serverApprovals = signal<ApprovalItem[]>([]);
@@ -550,15 +625,99 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const availableHarnesses = computed<HarnessAgentInfo[]>(() =>
     harnesses().filter((h) => h.available),
   );
+  const selectedModel = computed<GatewayModelItem | null>(() => {
+    const id = selectedModelId();
+    if (!id) return null;
+    return gatewayModels().find((m) => m.id === id) ?? null;
+  });
+  const supportedEffortLevels = computed<ReasoningEffortLevel[]>(() => {
+    if (selectedEngineId().startsWith("harness:")) {
+      return ["off", "low", "medium", "high"];
+    }
+    const model = selectedModel();
+    if (!model) {
+      return gatewayModels().length > 0 ? [] : ["off", "low", "medium", "high"];
+    }
+    return getSupportedEffortLevels(model);
+  });
   const selectedEngineLabel = computed<string>(() => {
     const id = selectedEngineId();
-    if (id === "space:default") return t("agent.spaceModel");
+    if (id === "space:default") {
+      const model = selectedModel();
+      if (model) return model.display_name || model.id;
+      return t("agent.spaceModel");
+    }
     if (id.startsWith("harness:")) {
       const agentId = id.slice("harness:".length);
       return harnesses().find((h) => h.id === agentId)?.name ?? agentId;
     }
     return bots().find((b) => b.id === id)?.name ?? t("agent.spaceModel");
   });
+
+  const loadGatewayModels = async () => {
+    try {
+      const res = await apiClient.listGatewayModels();
+      const list = res.models ?? [];
+      batch(() => {
+        gatewayModels.set(list);
+        if (list.length > 0) {
+          const curId = selectedModelId();
+          const current = curId ? list.find((m) => m.id === curId) : null;
+          const nextModel = current ?? resolveDefaultGatewayModel(list);
+          if (nextModel) {
+            selectedModelId.set(nextModel.id);
+            reasoningEffort.set(syncEffortForModel(nextModel, reasoningEffort()));
+          }
+        }
+      });
+    } catch {
+      // keep existing catalog if unavailable
+    }
+  };
+
+  const selectGatewayModel = (model: GatewayModelItem) => {
+    batch(() => {
+      selectedEngineId.set("space:default");
+      selectedModelId.set(model.id);
+      recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
+      reasoningEffort.set(syncEffortForModel(model, reasoningEffort()));
+    });
+  };
+
+  const selectEngine = (engineId: string) => {
+    batch(() => {
+      selectedEngineId.set(engineId);
+      if (engineId === "space:default") {
+        selectedModelId.set(null);
+      }
+    });
+  };
+
+  const cycleReasoningEffort = () => {
+    const supported = supportedEffortLevels();
+    if (supported.length === 0) return;
+    reasoningEffort.set(cycleNextEffort(supported, reasoningEffort()));
+  };
+
+  const enqueueMessage = (promptText: string) => {
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+    queuedMessages.update((prev) => enqueueFollowUp(prev, trimmed));
+  };
+
+  const removeQueuedMessage = (id: string) => {
+    queuedMessages.update((prev) => removeQueuedFollowUp(prev, id));
+  };
+
+  const drainNextQueuedMessage = () => {
+    if (streaming()) return;
+    const { next, rest } = dequeueFollowUp(queuedMessages());
+    if (!next) return;
+    queuedMessages.set(rest);
+    queueMicrotask(() => {
+      void sendPrompt(next.text);
+    });
+  };
   const diffFiles = computed<DiffFileEntry[]>(() => {
     const st = gitStatus();
     if (!st || !st.isGitRepo) return [];
@@ -806,6 +965,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
           threadId: activeWorktreeThreadId() ?? convId,
           conversationId: convId,
           serverId: activeServerId() || undefined,
+          model: selectedModelId() || undefined,
         });
         activeRunId.set(res.runId);
       } catch (err) {
@@ -829,16 +989,50 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
     streamAbort?.abort();
     streamAbort = new AbortController();
+    let thinkingStartedAt: number | null = null;
     try {
+      const supportedEfforts = supportedEffortLevels();
+      const activeModel = selectedModel();
       await apiClient.streamChat(
         convId,
         {
           content: trimmed,
           bot_id: engine === "space:default" ? null : agentId,
           mentions,
+          provider_id: activeModel?.provider_id ?? undefined,
+          model_override: activeModel?.id ?? selectedModelId() ?? undefined,
+          reasoning_effort: supportedEfforts.length > 0 ? reasoningEffort() : undefined,
         },
         (ev) => {
-          if (ev.type === "delta") {
+          if (ev.type === "thinking_delta") {
+            const chunk = ev.delta ?? ev.text ?? "";
+            if (thinkingStartedAt === null) {
+              thinkingStartedAt = Date.now() - (ev.elapsed_ms ?? 0);
+            }
+            const elapsedMs =
+              typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0
+                ? ev.elapsed_ms
+                : Math.max(100, Date.now() - thinkingStartedAt);
+            messages.update((list) =>
+              list.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      thinking: `${m.thinking ?? ""}${chunk}`,
+                      thinking_elapsed_ms: elapsedMs,
+                      thinking_done: false,
+                    }
+                  : m,
+              ),
+            );
+          } else if (ev.type === "delta") {
+            const hasText = Boolean(ev.text);
+            const hasThinking = Boolean(ev.thinking);
+            if (hasThinking && thinkingStartedAt === null) {
+              thinkingStartedAt = Date.now();
+            }
+            const elapsedMs =
+              thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
             messages.update((list) =>
               list.map((m) =>
                 m.id === assistantId
@@ -846,15 +1040,21 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
                       ...m,
                       content: `${m.content}${ev.text}`,
                       thinking: ev.thinking ? `${m.thinking ?? ""}${ev.thinking}` : m.thinking,
+                      thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
+                      thinking_done: hasText && (m.thinking || hasThinking) ? true : m.thinking_done,
                     }
                   : m,
               ),
             );
           } else if (ev.type === "tool_started") {
+            const startedTool: ChatToolCall = {
+              ...ev.tool,
+              started_at: ev.tool.started_at ?? Date.now(),
+            };
             messages.update((list) =>
               list.map((m) =>
                 m.id === assistantId
-                  ? { ...m, tool_calls: [...(m.tool_calls ?? []), ev.tool] }
+                  ? { ...m, tool_calls: [...(m.tool_calls ?? []), startedTool] }
                   : m,
               ),
             );
@@ -864,9 +1064,13 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
                 m.id === assistantId
                   ? {
                       ...m,
-                      tool_calls: (m.tool_calls ?? []).map((tc) =>
-                        tc.id === ev.tool.id ? ev.tool : tc,
-                      ),
+                      tool_calls: (m.tool_calls ?? []).map((tc) => {
+                        if (tc.id !== ev.tool.id) return tc;
+                        const durationMs =
+                          ev.tool.duration_ms ??
+                          (tc.started_at ? Math.max(1, Date.now() - tc.started_at) : tc.duration_ms);
+                        return { ...tc, ...ev.tool, duration_ms: durationMs };
+                      }),
                     }
                   : m,
               ),
@@ -884,14 +1088,30 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
               params: { conversationId: convId },
             });
           } else if (ev.type === "completed") {
+            const elapsedMs =
+              thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
+            const totalUsed =
+              ev.usage?.total_tokens ??
+              ev.usage?.input_tokens ??
+              ev.usage?.prompt_tokens ??
+              undefined;
             batch(() => {
               messages.update((list) =>
                 list.map((m) =>
                   m.id === assistantId
-                    ? { ...m, content: ev.message?.content ?? m.content, streaming: false }
+                    ? {
+                        ...m,
+                        content: ev.message?.content ?? m.content,
+                        thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
+                        thinking_done: m.thinking ? true : m.thinking_done,
+                        streaming: false,
+                      }
                     : m,
                 ),
               );
+              if (typeof totalUsed === "number" && Number.isFinite(totalUsed) && totalUsed > 0) {
+                contextUsedTokens.set(totalUsed);
+              }
               streaming.set(false);
             });
           } else if (ev.type === "error") {
@@ -902,6 +1122,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
                     ? {
                         ...m,
                         content: `${m.content}${t("agent.err.inlinePrefix", { msg: ev.message })}`,
+                        thinking_done: m.thinking ? true : m.thinking_done,
                         streaming: false,
                       }
                     : m,
@@ -914,13 +1135,19 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         streamAbort.signal,
       );
       streaming.set(false);
+      drainNextQueuedMessage();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       batch(() => {
         messages.update((list) =>
           list.map((m) =>
             m.id === assistantId
-              ? { ...m, content: m.content || t("agent.err.connectInline", { msg }), streaming: false }
+              ? {
+                  ...m,
+                  content: m.content || t("agent.err.connectInline", { msg }),
+                  thinking_done: m.thinking ? true : m.thinking_done,
+                  streaming: false,
+                }
               : m,
           ),
         );
@@ -1300,6 +1527,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       }
     });
 
+    if (applied.finished) {
+      drainNextQueuedMessage();
+    }
+
     if (applied.fallbackNotice) {
       pushToast({
         title: t("agent.fallback.switched", {
@@ -1327,7 +1558,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   const loadAll = async () => {
     void dataRefreshTick();
-    await Promise.all([loadThreads(), loadLimitsAndFallback()]);
+    await Promise.all([loadThreads(), loadGatewayModels(), loadLimitsAndFallback()]);
     if (repoRoot()) {
       await Promise.all([loadWorktrees(), loadDiff()]);
     }
@@ -1339,6 +1570,12 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     bots,
     selectedEngineId,
     harnesses,
+    gatewayModels,
+    selectedModelId,
+    recentModelIds,
+    reasoningEffort,
+    queuedMessages,
+    contextUsedTokens,
     messages,
     pendingPermissions,
     serverApprovals,
@@ -1367,10 +1604,18 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     invertedMessages,
     activeConversation,
     availableHarnesses,
+    selectedModel,
+    supportedEffortLevels,
     selectedEngineLabel,
     diffFiles,
     loadAll,
     loadThreads,
+    loadGatewayModels,
+    selectGatewayModel,
+    selectEngine,
+    cycleReasoningEffort,
+    enqueueMessage,
+    removeQueuedMessage,
     selectConversation,
     createNewThread,
     renameThread,

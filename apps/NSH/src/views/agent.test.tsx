@@ -4,9 +4,10 @@
  * keyboard listener cleanup, voice dictation closure, Worktree/UsageLimits/Fallback rendering,
  * PIPL compliance hard-locks, CJK git file diff selection, and worktree-to-terminal handoff.
  */
-import { describe, expect, open, test } from "nsh/test";
-import { configureApiClient } from "../lib/api";
+import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { apiClient, configureApiClient } from "../lib/api";
 import { setNativeBridgeForTest } from "../lib/native";
+import type { GatewayModelItem } from "../lib/types";
 import {
   appendMentionToken,
   applyEdgeEventToMessages,
@@ -14,7 +15,70 @@ import {
   extractMentions,
   mergeConversationMessages,
 } from "./agent/agentState";
+import {
+  computeContextUsageDisplay,
+  createDeltaCoalescer,
+  createInitialReasoningCollapseState,
+  cycleNextEffort,
+  dequeueFollowUp,
+  enqueueFollowUp,
+  formatReasoningElapsed,
+  formatToolDuration,
+  groupConsecutiveToolSteps,
+  groupGatewayModels,
+  reduceReasoningCollapseState,
+  removeQueuedFollowUp,
+  resolveReasoningLiveSummary,
+  syncEffortForModel,
+} from "./agent/zcodeChatModel";
 import { buildPiplAudioStartRequest } from "./settings/AudioSettingsPane";
+
+function jsonResp(body: unknown, status = 200): StubResponse {
+  return {
+    status,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+const SAMPLE_GATEWAY_MODELS: GatewayModelItem[] = [
+  {
+    id: "claude-sonnet-4-5",
+    display_name: "Claude Sonnet 4.5",
+    provider_id: "prov-anthropic",
+    provider_name: "Anthropic",
+    provider_kind: "anthropic",
+    capabilities: { thinking: true, vision: true, tool_use: true },
+    context_window: 200_000,
+    supported_effort_levels: ["off", "low", "medium", "high"],
+    default_effort: "medium",
+    is_default: true,
+  },
+  {
+    id: "claude-haiku-4",
+    display_name: "Claude Haiku 4",
+    provider_id: "prov-anthropic",
+    provider_name: "Anthropic",
+    provider_kind: "anthropic",
+    capabilities: { thinking: false, vision: true, tool_use: true },
+    context_window: 200_000,
+    supported_effort_levels: [],
+    default_effort: null,
+    is_default: false,
+  },
+  {
+    id: "gpt-5",
+    display_name: "GPT-5",
+    provider_id: "prov-openai",
+    provider_name: "OpenAI",
+    provider_kind: "openai",
+    capabilities: { thinking: true, vision: true, tool_use: true },
+    context_window: 400_000,
+    supported_effort_levels: ["low", "high"],
+    default_effort: "high",
+    is_default: false,
+  },
+];
 
 describe("Agent Workbench pure reducers & store invariants", () => {
   test("extracts @mention and @all handles cleanly", () => {
@@ -359,6 +423,114 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     expect(req.enableCrossMeetingVoiceprint).toBe(false);
     expect(req.consentMode).toBe("explicit_banner");
   });
+
+  test("zcodeChatModel: delta coalescing, reasoning auto-collapse, tool grouping, model-effort sync & queue", () => {
+    // 1. Delta coalescer batches text & thinking cleanly
+    const flushed: { text: string; thinking: string }[] = [];
+    const coalescer = createDeltaCoalescer((chunk) => flushed.push(chunk), 50);
+    coalescer.pushThinking("步骤一");
+    coalescer.pushThinking("，步骤二");
+    coalescer.pushText("答案");
+    expect(coalescer.hasPending()).toBe(true);
+    coalescer.flush();
+    expect(flushed).toEqual([{ text: "答案", thinking: "步骤一，步骤二" }]);
+    expect(coalescer.hasPending()).toBe(false);
+    coalescer.dispose();
+
+    // 2. Reasoning auto-expand while streaming & auto-collapse on done (respecting manual override)
+    const r0 = createInitialReasoningCollapseState(true);
+    expect(r0.expanded).toBe(true);
+    const r1 = reduceReasoningCollapseState(r0, { type: "sync_streaming", streaming: false });
+    expect(r1.expanded).toBe(false);
+    const r2 = reduceReasoningCollapseState(r1, { type: "toggle" });
+    expect(r2.expanded).toBe(true);
+    expect(r2.userToggled).toBe(true);
+    const r3 = reduceReasoningCollapseState(r2, { type: "sync_streaming", streaming: true });
+    const r4 = reduceReasoningCollapseState(r3, { type: "sync_streaming", streaming: false });
+    expect(r4.expanded).toBe(true);
+
+    expect(formatReasoningElapsed(3400)).toBe("3.4s");
+    expect(formatReasoningElapsed(72000)).toBe("1m 12s");
+    expect(formatToolDuration(140)).toBe("140ms");
+    expect(formatToolDuration(2350)).toBe("2.4s");
+    expect(resolveReasoningLiveSummary("第一行\n\n最新思考行  \n")).toBe("最新思考行");
+
+    // 3. Consecutive read/search tool grouping leaves mutating & approval steps standalone
+    const blocks = groupConsecutiveToolSteps([
+      { id: "t1", name: "workspace.read_file", status: "completed", durationMs: 100 },
+      { id: "t2", name: "core.kb.search", status: "completed", durationMs: 250 },
+      { id: "t3", name: "workspace.write_file", status: "completed", durationMs: 80 },
+      { id: "t4", name: "grep_search", status: "running" },
+    ]);
+    expect(blocks.length).toBe(3);
+    expect(blocks[0].kind).toBe("group");
+    if (blocks[0].kind === "group") {
+      expect(blocks[0].steps.length).toBe(2);
+      expect(blocks[0].totalDurationMs).toBe(350);
+    }
+    expect(blocks[1].kind).toBe("single");
+    expect(blocks[2].kind).toBe("single");
+
+    // 4. Model grouping, effort synchronization & context usage formatting
+    const grouped = groupGatewayModels(SAMPLE_GATEWAY_MODELS, "", ["gpt-5"]);
+    expect(grouped.recent.map((m) => m.id)).toEqual(["gpt-5"]);
+    expect(grouped.groups.map((g) => g.providerName)).toEqual(["Anthropic", "OpenAI"]);
+
+    const searchFiltered = groupGatewayModels(SAMPLE_GATEWAY_MODELS, "openai");
+    expect(searchFiltered.totalMatches).toBe(1);
+    expect(searchFiltered.groups[0].models[0].id).toBe("gpt-5");
+
+    expect(syncEffortForModel(SAMPLE_GATEWAY_MODELS[2], "medium")).toBe("high");
+    expect(syncEffortForModel(SAMPLE_GATEWAY_MODELS[1], "high")).toBe("off");
+    expect(cycleNextEffort(["off", "low", "medium", "high"], "medium")).toBe("high");
+    expect(cycleNextEffort(["off", "low", "medium", "high"], "high")).toBe("off");
+
+    const ctx = computeContextUsageDisplay(40_000, 200_000);
+    expect(ctx?.label).toBe("40K / 200K (20%)");
+    expect(ctx?.tone).toBe("neutral");
+
+    // 5. Queued follow-up message FIFO state
+    const q1 = enqueueFollowUp([], "先跑测试", 1000);
+    const q2 = enqueueFollowUp(q1, "再检查样式", 1001);
+    expect(q2.length).toBe(2);
+    const { next, rest } = dequeueFollowUp(q2);
+    expect(next?.text).toBe("先跑测试");
+    expect(rest.length).toBe(1);
+    expect(removeQueuedFollowUp(rest, rest[0].id).length).toBe(0);
+  });
+
+  test("sendPrompt forwards provider_id, model_override, and reasoning_effort to streamChat and handles thinking_delta SSE", async () => {
+    const capturedPayloads: Record<string, unknown>[] = [];
+    const origStreamChat = apiClient.streamChat;
+    apiClient.streamChat = async (_convId, payload, onEvent) => {
+      capturedPayloads.push(payload as Record<string, unknown>);
+      onEvent({ type: "thinking_delta", delta: "正在推演方案", elapsed_ms: 1200 });
+      onEvent({ type: "delta", text: "最终答复" });
+      onEvent({ type: "completed", usage: { total_tokens: 3200 } });
+    };
+    try {
+      const store = createAgentWorkbenchStore();
+      store.activeConversationId.set("conv-stream-1");
+      store.gatewayModels.set(SAMPLE_GATEWAY_MODELS);
+      store.selectGatewayModel(SAMPLE_GATEWAY_MODELS[2]); // GPT-5 (prov-openai, default_effort: high)
+
+      await store.sendPrompt("请核对契约字段");
+      expect(capturedPayloads.length).toBe(1);
+      expect(capturedPayloads[0].provider_id).toBe("prov-openai");
+      expect(capturedPayloads[0].model_override).toBe("gpt-5");
+      expect(capturedPayloads[0].reasoning_effort).toBe("high");
+      expect("model" in capturedPayloads[0]).toBe(false);
+
+      const assistantMsg = store.messages().find((m) => m.role === "assistant");
+      expect(assistantMsg?.thinking).toBe("正在推演方案");
+      expect(assistantMsg?.thinking_done).toBe(true);
+      expect(assistantMsg?.content).toBe("最终答复");
+      expect(store.contextUsedTokens()).toBe(3200);
+      store.dispose();
+    } finally {
+      apiClient.streamChat = origStreamChat;
+    }
+  });
 });
 
 describe("AgentWorkbenchView & SettingsView headless UI", () => {
@@ -500,5 +672,99 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.waitFor("id:diag-copy-btn");
     await app.press("id:diag-copy-btn");
     await app.waitFor("text:已复制");
+  });
+
+  test("ZCode UX: ReasoningBlock streaming & auto-collapse, ToolGroupBlock grouping, ModelSelector + ThoughtLevel sync, and queued follow-up", async () => {
+    const app = await open("./agent/AgentTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
+        "GET */api/v1/conversations*": jsonResp([
+          {
+            id: "conv-zcode-1",
+            space_id: "default",
+            title: "ZCode 联调会话",
+            updated_at: "2026-04-02T10:00:00Z",
+          },
+        ]),
+        "GET */api/v1/conversations/conv-zcode-1/messages": jsonResp([]),
+        "GET */api/v1/spaces/default/bots": jsonResp([]),
+        "GET */api/v1/approvals*": jsonResp([]),
+      },
+    });
+    await app.waitFor("id:agent-workbench-view");
+
+    // 1. Default gateway model loaded -> shows display_name, effort level (中), and context window (200K)
+    await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));
+    expect(app.texts()).toContain("中");
+    await app.waitFor("id:agent-context-usage");
+    expect(app.texts()).toContain("200K");
+
+    // 2. Open ModelSelectorPopover -> provider groups, capability badges, search, and ThoughtLevel sync
+    await app.press("id:agent-engine-trigger");
+    await app.waitFor("id:agent-engine-picker");
+    expect(app.texts()).toContain("Anthropic");
+    expect(app.texts()).toContain("OpenAI");
+    expect(app.texts()).toContain("思考");
+    expect(app.texts()).toContain("视觉");
+    expect(app.texts()).toContain("工具");
+
+    await app.type("id:agent-model-search", "GPT");
+    await app.waitFor("id:agent-model-opt-gpt-5");
+    await app.press("id:agent-model-opt-gpt-5");
+    expect(app.shows("id:agent-engine-picker")).toBe(false);
+
+    // Switching to GPT-5 syncs effort to its default (`高`) and updates context window (`400K`)
+    await app.waitUntil(() => app.texts().includes("GPT-5"));
+    expect(app.texts()).toContain("高");
+    expect(app.texts()).toContain("400K");
+
+    // Cycle ThoughtLevel (`高` -> `低` -> `高`)
+    await app.press("id:agent-effort-cycle");
+    await app.waitUntil(() => app.texts().includes("低"));
+
+    // 3. ReasoningBlock auto-expands while streaming thinking_delta, then auto-collapses on finish
+    await app.press("id:harness-emit-thinking-start");
+    await app.waitFor("id:agent-msg-run-zcode-1-reasoning");
+    await app.waitFor("id:agent-msg-run-zcode-1-reasoning-content");
+    expect(app.texts().join(" ")).toContain("梳理架构边界与依赖关系");
+
+    // 4. Consecutive read/search tools group into collapsible ToolGroupBlock
+    await app.press("id:harness-emit-tool-group");
+    await app.waitFor("id:agent-msg-run-zcode-1-group-toggle");
+    expect(app.texts().join(" ")).toContain("已读取 2 项资源");
+    await app.press("id:agent-msg-run-zcode-1-group-toggle");
+    await app.waitFor("id:agent-msg-run-zcode-1-group-list");
+    expect(app.texts()).toContain("读取 ChatStreamPane.tsx");
+    expect(app.texts()).toContain("检索 Tone UI 规范");
+
+    // Finish thinking -> ReasoningBlock auto-collapses cleanly into summary pill
+    await app.press("id:harness-emit-thinking-done");
+    await app.waitUntil(() => !app.shows("id:agent-msg-run-zcode-1-reasoning-content"));
+    expect(app.texts().join(" ")).toContain("已思考 1.4s");
+
+    // Manual toggle re-expands collapsed ReasoningBlock
+    await app.press("id:agent-msg-run-zcode-1-reasoning-toggle");
+    await app.waitFor("id:agent-msg-run-zcode-1-reasoning-content");
+
+    // 5. Queued follow-up message while actively streaming a local harness run
+    await app.press("id:agent-engine-trigger");
+    await app.waitFor("id:engine-opt-claude");
+    await app.press("id:engine-opt-claude");
+    await app.type("id:agent-composer-input", "第一条实时任务");
+    await app.press("id:agent-send-btn");
+    await app.waitFor("id:agent-cancel-btn");
+
+    await app.type("id:agent-composer-input", "第二条排队跟进");
+    await app.waitFor("id:agent-enqueue-btn");
+    await app.press("id:agent-enqueue-btn");
+    await app.waitFor("id:agent-queue-bar");
+    expect(app.texts()).toContain("第二条排队跟进");
+
+    // Cancel active stream cleanly
+    await app.press("id:agent-cancel-btn");
+    await app.waitFor("id:agent-send-btn");
   });
 });

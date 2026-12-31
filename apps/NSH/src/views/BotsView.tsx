@@ -35,10 +35,22 @@ import type {
   CreateBotRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
+  GatewayModelItem,
+  ReasoningEffortLevel,
   RunBotTriggerResponse,
   UpdateBotRequest,
 } from "../lib/types";
 import { MOTION, ToneBadge, ToneButton, ToneIcon, ToneInput } from "../ui";
+import {
+  cycleNextEffort,
+  dequeueFollowUp,
+  enqueueFollowUp,
+  getSupportedEffortLevels,
+  removeQueuedFollowUp,
+  resolveDefaultGatewayModel,
+  syncEffortForModel,
+  type QueuedMessageItem,
+} from "./agent/zcodeChatModel";
 import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
 import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
 import { BotsStreamPane } from "./bots/BotsStreamPane";
@@ -48,6 +60,7 @@ import {
   formatShortTime,
   hasActiveDutyTrigger,
   reduceBotReplyDelta,
+  reduceBotThinkingDelta,
   reduceBotToolStep,
   type BotStreamingReply,
 } from "./bots/botsData";
@@ -83,6 +96,13 @@ export function BotsView(): JSX.Element {
   // Live SSE streaming state per thread
   const streamingByKey = signal<Record<string, BotStreamingReply>>({});
   const liveToolStepsByThread = signal<Record<string, ToolTraceStep[]>>({});
+
+  // ZCode model selector, reasoning effort, and follow-up queue state
+  const gatewayModels = signal<GatewayModelItem[]>([]);
+  const selectedModelId = signal<string | null>(null);
+  const recentModelIds = signal<string[]>([]);
+  const reasoningEffort = signal<ReasoningEffortLevel>("medium");
+  const queuedMessages = signal<QueuedMessageItem[]>([]);
 
   const loading = signal(false);
   const loadError = signal<string | null>(null);
@@ -160,6 +180,26 @@ export function BotsView(): JSX.Element {
     return liveToolStepsByThread()[tid] ?? [];
   });
 
+  const selectedModel = computed<GatewayModelItem | null>(() => {
+    const id = selectedModelId();
+    if (!id) return null;
+    return gatewayModels().find((m) => m.id === id) ?? null;
+  });
+
+  const supportedEffortLevels = computed<ReasoningEffortLevel[]>(() => {
+    const model = selectedModel();
+    if (!model) return gatewayModels().length > 0 ? [] : ["off", "low", "medium", "high"];
+    return getSupportedEffortLevels(model);
+  });
+
+  const selectedModelLabel = computed<string>(() => {
+    const model = selectedModel();
+    if (model) return model.display_name || model.id;
+    const bot = selectedBot();
+    if (bot?.model) return bot.model;
+    return "默认模型";
+  });
+
   const activeThreadApprovals = computed<ApprovalItem[]>(() => {
     const tid = activeThreadId();
     if (!tid) return [];
@@ -235,20 +275,34 @@ export function BotsView(): JSX.Element {
     loading.set(true);
     loadError.set(null);
     try {
-      const [botsRes, threadsList, tasksList, triggersList, approvalsRes] = await Promise.all([
-        apiClient.listBots(spaceId),
-        apiClient.listBotThreads(spaceId),
-        apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
-        apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
-        apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
-      ]);
+      const [botsRes, threadsList, tasksList, triggersList, approvalsRes, modelsRes] =
+        await Promise.all([
+          apiClient.listBots(spaceId),
+          apiClient.listBotThreads(spaceId),
+          apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
+          apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
+          apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
+          apiClient.listGatewayModels().catch(() => ({ models: [] as GatewayModelItem[] })),
+        ]);
       const nextBots = botsRes.bots ?? [];
       const nextThreads = Array.isArray(threadsList) ? threadsList : [];
+      const nextModels = modelsRes.models ?? [];
       bots.set(nextBots);
       threads.set(nextThreads);
       teamTasks.set(Array.isArray(tasksList) ? tasksList : []);
       triggers.set(Array.isArray(triggersList) ? triggersList : []);
       spaceApprovals.set(approvalsRes.approvals ?? []);
+      gatewayModels.set(nextModels);
+      if (nextModels.length > 0) {
+        const current = selectedModelId()
+          ? nextModels.find((m) => m.id === selectedModelId())
+          : null;
+        const resolved = current ?? resolveDefaultGatewayModel(nextModels);
+        if (resolved) {
+          selectedModelId.set(resolved.id);
+          reasoningEffort.set(syncEffortForModel(resolved, reasoningEffort()));
+        }
+      }
 
       const currentThreadId = activeThreadId();
       const validCurrent =
@@ -289,10 +343,16 @@ export function BotsView(): JSX.Element {
       return;
     }
 
+    if (ev.type === "bot_thinking_delta") {
+      streamingByKey.update((prev) => reduceBotThinkingDelta(prev, ev.payload));
+      return;
+    }
+
     if (ev.type === "bot_reply_delta") {
       streamingByKey.update((prev) => reduceBotReplyDelta(prev, ev.payload));
       if (ev.payload.done && ev.payload.thread_id === activeThreadId()) {
         void loadMessages(ev.payload.thread_id);
+        drainNextQueuedMessage();
       }
       return;
     }
@@ -406,6 +466,38 @@ export function BotsView(): JSX.Element {
     pushToast({ title: `已创建协作房间：${created.title}`, severity: "success" });
   };
 
+  const handleSelectModel = (model: GatewayModelItem) => {
+    selectedModelId.set(model.id);
+    recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
+    reasoningEffort.set(syncEffortForModel(model, reasoningEffort()));
+  };
+
+  const handleCycleEffort = () => {
+    const supported = supportedEffortLevels();
+    if (supported.length === 0) return;
+    reasoningEffort.set(cycleNextEffort(supported, reasoningEffort()));
+  };
+
+  const handleEnqueueMessage = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    queuedMessages.update((prev) => enqueueFollowUp(prev, clean));
+  };
+
+  const handleRemoveQueuedMessage = (id: string) => {
+    queuedMessages.update((prev) => removeQueuedFollowUp(prev, id));
+  };
+
+  const drainNextQueuedMessage = () => {
+    if (sending()) return;
+    const { next, rest } = dequeueFollowUp(queuedMessages());
+    if (!next) return;
+    queuedMessages.set(rest);
+    queueMicrotask(() => {
+      void handleSendMessage(next.text);
+    });
+  };
+
   const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
     const spaceId = activeSpaceId();
@@ -434,7 +526,11 @@ export function BotsView(): JSX.Element {
 
     sending.set(true);
     try {
-      const res = await apiClient.postBotThreadMessage(spaceId, targetThreadId, trimmed);
+      const supported = supportedEffortLevels();
+      const res = await apiClient.postBotThreadMessage(spaceId, targetThreadId, trimmed, {
+        reasoning_effort: supported.length > 0 ? reasoningEffort() : undefined,
+        model: selectedModelId() || undefined,
+      });
       const appended: BotThreadMessage[] = [
         res.user_message,
         ...(res.dispatched_bot_replies ?? []),
@@ -458,6 +554,7 @@ export function BotsView(): JSX.Element {
       });
     } finally {
       sending.set(false);
+      drainNextQueuedMessage();
     }
   };
 
@@ -892,6 +989,14 @@ export function BotsView(): JSX.Element {
         streamingReplies={activeStreamingReplies()}
         liveToolSteps={activeLiveToolSteps()}
         threadApprovals={activeThreadApprovals()}
+        gatewayModels={gatewayModels()}
+        selectedModelId={selectedModelId()}
+        recentModelIds={recentModelIds()}
+        selectedModelLabel={selectedModelLabel()}
+        contextWindow={selectedModel()?.context_window ?? 0}
+        supportedEffortLevels={supportedEffortLevels()}
+        reasoningEffort={reasoningEffort()}
+        queuedMessages={queuedMessages()}
         loading={loading()}
         loadError={loadError()}
         messagesLoading={messagesLoading()}
@@ -900,6 +1005,10 @@ export function BotsView(): JSX.Element {
         onRetryLoad={() => void loadAll()}
         onCreateBot={() => createBotOpen.set(true)}
         onOpenDrawer={handleOpenDrawer}
+        onSelectModel={handleSelectModel}
+        onCycleEffort={handleCycleEffort}
+        onEnqueueMessage={handleEnqueueMessage}
+        onRemoveQueuedMessage={handleRemoveQueuedMessage}
         onSendMessage={handleSendMessage}
         onDecideApproval={handleDecideApproval}
       />

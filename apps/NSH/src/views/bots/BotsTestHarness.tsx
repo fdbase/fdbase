@@ -73,6 +73,84 @@ function BotsTestHarness() {
         >
           <Text class="text-[10px] text-ink-tertiary">emit-activity</Text>
         </Button>
+        <Button
+          testID="harness-emit-thinking-start"
+          onPress={() =>
+            dispatchBotStreamEvent({
+              type: "bot_thinking_delta",
+              payload: {
+                space_id: "default",
+                room_id: "th-release",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                message_id: "msg-think-1",
+                bot_slug: "dev-buddy",
+                bot_name: "研发搭子",
+                delta: "正在分析版本发布清单和契约变更",
+                done: false,
+                elapsed_ms: 2100,
+              },
+            })
+          }
+          class="px-1.5 py-0.5 rounded bg-tint-field"
+        >
+          <Text class="text-[10px] text-ink-tertiary">emit-think</Text>
+        </Button>
+        <Button
+          testID="harness-emit-thinking-done"
+          onPress={() =>
+            dispatchBotStreamEvent({
+              type: "bot_thinking_delta",
+              payload: {
+                space_id: "default",
+                room_id: "th-release",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                message_id: "msg-think-1",
+                bot_slug: "dev-buddy",
+                bot_name: "研发搭子",
+                delta: "",
+                done: true,
+                elapsed_ms: 3400,
+              },
+            })
+          }
+          class="px-1.5 py-0.5 rounded bg-tint-field"
+        >
+          <Text class="text-[10px] text-ink-tertiary">emit-think-done</Text>
+        </Button>
+        <Button
+          testID="harness-emit-read-group"
+          onPress={() => {
+            dispatchBotStreamEvent({
+              type: "bot_tool_step",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                bot_slug: "dev-buddy",
+                tool_name: "core.kb.search",
+                summary: "检索发布规范文档",
+                status: "completed",
+              },
+            });
+            dispatchBotStreamEvent({
+              type: "bot_tool_step",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                bot_slug: "dev-buddy",
+                tool_name: "workspace.read_file",
+                summary: "读取变更日志",
+                status: "completed",
+              },
+            });
+          }}
+          class="px-1.5 py-0.5 rounded bg-tint-field"
+        >
+          <Text class="text-[10px] text-ink-tertiary">emit-read-group</Text>
+        </Button>
       </View>
       <BotsView />
       <ToneToastHost />

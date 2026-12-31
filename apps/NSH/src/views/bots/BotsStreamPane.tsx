@@ -1,22 +1,25 @@
 /**
- * BotsStreamPane — Codync-aligned centered conversation canvas for AI Colleagues (`core.bots`):
+ * BotsStreamPane — ZCode-grade centered conversation canvas for AI Colleagues (`core.bots`):
  * - Centered `max-w-[780px]` reading column with inverted `<List>`, `G2` concentric corners,
  *   and `createMessageEnterMotion` entrance motion
  * - Smart scroll-to-bottom + `createFloatingPillMotion` floating "回到底部" pill
- * - Real-time `bot_reply_delta` streaming bubbles + `bot_tool_step` sentence-level collapsible trace
+ * - Real-time `bot_thinking_delta` (`ReasoningBlock` auto-expanded while streaming, auto-collapses on done)
+ *   + `bot_reply_delta` streaming bubbles + `bot_tool_step` (`ToolGroupBlock` with read/search grouping)
  * - Rich Markdown segments (`CodeBlockCard` with copy + `ToolTraceCollapsible` + `MessageActionBar`)
  * - Width-locked inline HITL approval cards wired to `/api/v1/approvals/${id}/decide`
- * - Single-box `rounded-[22px]` Codync Composer with keyboard-navigable `@mention` picker,
- *   IME `onCompositionChange` guard, quote-reply banner, and fixed `28×28` Send ↔ Stop slot
+ * - Unified single-box `ZCodeComposer` (`rounded-[22px]`) with `ModelSelectorPopover`,
+ *   Thought Level cycle button, Context Usage indicator, queued follow-up pills,
+ *   keyboard-navigable `@mention` picker, quote-reply banner, and fixed `28×28` Send ↔ Stop slot
  */
-import { computed, effect, type JSX, keymap, List, type ListRef, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import { typographyPrefs } from "../../lib/store";
+import { computed, type JSX, List, type ListRef, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type {
   ApprovalItem,
   BotSummary,
   BotThreadMessage,
   BotThreadSummary,
+  GatewayModelItem,
+  ReasoningEffortLevel,
 } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
 import {
@@ -25,11 +28,15 @@ import {
   createMessageEnterMotion,
   G2,
 } from "../agent/motionPresets";
+import { ReasoningBlock } from "../agent/ReasoningBlock";
+import { ToolGroupBlock } from "../agent/ToolGroupBlock";
+import { ZCodeComposer } from "../agent/ZCodeComposer";
 import {
-  extractAtMentionQuery,
-  filterBotsForMention,
+  type QueuedMessageItem,
+  toolTraceStepsToUnifiedSteps,
+} from "../agent/zcodeChatModel";
+import {
   formatShortTime,
-  insertAtMention,
   type BotStreamingReply,
 } from "./botsData";
 import {
@@ -38,7 +45,6 @@ import {
   InlineApprovalCard,
   MessageActionBar,
   MessageRichBody,
-  ToolTraceCollapsible,
   type ToolTraceStep,
 } from "./MessageRichBlocks";
 import type { BotsDrawerMode, BotsDrawerTab } from "./BotsDrawer";
@@ -52,6 +58,14 @@ export interface BotsStreamPaneProps {
   streamingReplies: BotStreamingReply[];
   liveToolSteps: ToolTraceStep[];
   threadApprovals: ApprovalItem[];
+  gatewayModels?: GatewayModelItem[];
+  selectedModelId?: string | null;
+  recentModelIds?: string[];
+  selectedModelLabel?: string;
+  contextWindow?: number;
+  supportedEffortLevels?: ReasoningEffortLevel[];
+  reasoningEffort?: ReasoningEffortLevel;
+  queuedMessages?: QueuedMessageItem[];
   loading: boolean;
   loadError: string | null;
   messagesLoading: boolean;
@@ -60,6 +74,10 @@ export interface BotsStreamPaneProps {
   onRetryLoad: () => void;
   onCreateBot: () => void;
   onOpenDrawer: (mode: BotsDrawerTab) => void;
+  onSelectModel?: (model: GatewayModelItem) => void;
+  onCycleEffort?: () => void;
+  onEnqueueMessage?: (content: string) => void;
+  onRemoveQueuedMessage?: (id: string) => void;
   onSendMessage: (content: string) => Promise<void>;
   onStopSending?: () => void;
   onDecideApproval: (
@@ -185,8 +203,16 @@ function BotMessageRow(props: {
 function BotStreamingRow(props: {
   stream: BotStreamingReply;
   liveToolSteps: ToolTraceStep[];
+  approvalsById: Map<string, ApprovalItem>;
+  onDecideApproval: (
+    approval: ApprovalItem,
+    decision: "approved" | "rejected",
+  ) => Promise<void>;
 }): JSX.Element {
   const motion = createMessageEnterMotion();
+  const thinkingStreaming = () =>
+    Boolean(props.stream.thinking) && !props.stream.thinking_done && !props.stream.done;
+
   return (
     <View
       testID={`bots-stream-${props.stream.bot_id}`}
@@ -200,11 +226,30 @@ function BotStreamingRow(props: {
         <ToneBadge label="回复中" tone="warning" />
       </View>
       <View style={G2} class="max-w-full w-full rounded-[14px] px-1 py-1.5 bg-chat-agent gap-2">
+        <If when={Boolean(props.stream.thinking)}>
+          <ReasoningBlock
+            thinking={props.stream.thinking ?? ""}
+            streaming={thinkingStreaming()}
+            elapsedMs={props.stream.thinking_elapsed_ms}
+            testIDPrefix={`bots-stream-${props.stream.bot_id}`}
+          />
+        </If>
+
+        <If when={props.liveToolSteps.length > 0}>
+          <View testID={`bots-stream-${props.stream.bot_id}-live-trace`} class="w-full">
+            <ToolGroupBlock
+              steps={toolTraceStepsToUnifiedSteps(props.liveToolSteps)}
+              approvalsById={props.approvalsById}
+              onDecideApproval={props.onDecideApproval}
+              testIDPrefix={`bots-stream-${props.stream.bot_id}-live`}
+            />
+          </View>
+        </If>
+
         <MessageRichBody
           content={props.stream.content}
           streaming={!props.stream.done}
           isUser={false}
-          liveToolSteps={props.liveToolSteps}
           testIDPrefix={`bots-stream-${props.stream.bot_id}`}
         />
       </View>
@@ -213,11 +258,6 @@ function BotStreamingRow(props: {
 }
 
 export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
-  // Independent signals per NSH v0.12
-  const composerText = signal("");
-  const composerFocused = signal(false);
-  const mentionPickerForced = signal(false);
-  const mentionActiveIdx = signal(0);
   const scrolledUpThreadId = signal<string | null>(null);
   const quotedMessage = signal<QuotedMessageRef | null>(null);
   const scrolledUp = computed<boolean>(
@@ -228,23 +268,26 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     return q && q.threadId === props.activeThread?.id ? q : null;
   });
 
-  let composerComposing = false;
   let listRef: ListRef | null = null;
 
-  const activeMentionQuery = computed<string | null>(() => extractAtMentionQuery(composerText()));
-  const showMentionPicker = computed<boolean>(
-    () => mentionPickerForced() || activeMentionQuery() !== null,
-  );
-  const mentionCandidates = computed<BotSummary[]>(() =>
-    filterBotsForMention(props.bots, activeMentionQuery() ?? ""),
-  );
-
   const mentionOptions = computed(() => [
-    { slug: "all", label: "@all 全体同事", testID: "bots-mention-all" },
-    ...mentionCandidates().map((b) => ({
+    { slug: "all", label: "@all 全体同事", subtitle: "@all", testID: "bots-mention-all" },
+    ...props.bots
+      .filter((b) => b.enabled)
+      .map((b) => ({
+        slug: b.slug,
+        label: `@${b.slug} · ${b.name}`,
+        subtitle: `@${b.slug}`,
+        testID: `bots-mention-${b.slug}`,
+      })),
+  ]);
+
+  const quickMentions = computed(() => [
+    { slug: "all", label: "@all", testID: "bots-quick-all" },
+    ...props.participantBots.slice(0, 3).map((b) => ({
       slug: b.slug,
-      label: `@${b.slug} · ${b.name}`,
-      testID: `bots-mention-${b.slug}`,
+      label: `@${b.slug}`,
+      testID: `bots-quick-${b.slug}`,
     })),
   ]);
 
@@ -258,8 +301,6 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     return "AI 同事";
   };
 
-  // Build approval lookup so approvals embedded in a message's tool_trace render right under that message,
-  // and remaining pending approvals render cleanly above the composer.
   const messageLinkedApprovalIds = computed<Set<string>>(() => {
     const ids = new Set<string>();
     for (const msg of props.messages) {
@@ -303,67 +344,16 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     () => props.sending || props.streamingReplies.some((s) => !s.done),
   );
 
-  const handleInsertMention = (slug: string) => {
-    composerText.set(insertAtMention(composerText(), slug));
-    mentionPickerForced.set(false);
-    mentionActiveIdx.set(0);
-  };
-
-  const handleSend = async () => {
-    if (composerComposing) return;
-    const raw = composerText().trim();
-    if (!raw || props.sending) return;
+  const handleSend = async (rawText: string) => {
     const quote = activeQuote();
-    const payload = quote ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${raw}` : raw;
-    composerText.set("");
+    const payload = quote
+      ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
+      : rawText;
     quotedMessage.set(null);
-    mentionPickerForced.set(false);
-    mentionActiveIdx.set(0);
     scrolledUpThreadId.set(null);
     listRef?.scrollToOffset({ offset: 0, animated: true });
     await props.onSendMessage(payload);
   };
-
-  // Keyboard navigation (`↑`/`↓`/`Enter`/`Esc`) when `@mention` popover is open
-  effect(() => {
-    if (!showMentionPicker()) return;
-    const unbinds = [
-      keymap.bind(
-        "down",
-        () => {
-          const len = mentionOptions().length;
-          if (len > 0) mentionActiveIdx.update((i) => (i + 1) % len);
-        },
-        { when: "always" },
-      ),
-      keymap.bind(
-        "up",
-        () => {
-          const len = mentionOptions().length;
-          if (len > 0) mentionActiveIdx.update((i) => (i - 1 + len) % len);
-        },
-        { when: "always" },
-      ),
-      keymap.bind(
-        "enter",
-        () => {
-          const opt = mentionOptions()[mentionActiveIdx()];
-          if (opt) handleInsertMention(opt.slug);
-        },
-        { when: "always" },
-      ),
-      keymap.bind(
-        "escape",
-        () => {
-          mentionPickerForced.set(false);
-        },
-        { when: "always" },
-      ),
-    ];
-    return () => {
-      for (const unbind of unbinds) unbind();
-    };
-  });
 
   return (
     <View testID="bots-canvas" class="flex-1 flex-col bg-background min-w-0">
@@ -485,6 +475,8 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                         <BotStreamingRow
                           stream={(row() as { kind: "stream"; stream: BotStreamingReply }).stream}
                           liveToolSteps={props.liveToolSteps}
+                          approvalsById={approvalsById()}
+                          onDecideApproval={props.onDecideApproval}
                         />
                       </If>
                     )}
@@ -516,10 +508,12 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
       {/* Live Tool Steps Strip (when steps arrive before/without a streaming text bubble) */}
       <If when={props.liveToolSteps.length > 0 && props.streamingReplies.length === 0}>
         <View class="items-center px-5 pb-2">
-          <View class="w-full max-w-[780px]">
-            <ToolTraceCollapsible
-              steps={props.liveToolSteps}
-              testID="bots-live-tool-steps"
+          <View testID="bots-live-tool-steps" class="w-full max-w-[780px]">
+            <ToolGroupBlock
+              steps={toolTraceStepsToUnifiedSteps(props.liveToolSteps)}
+              approvalsById={approvalsById()}
+              onDecideApproval={props.onDecideApproval}
+              testIDPrefix="bots-live-tool-steps"
             />
           </View>
         </View>
@@ -541,167 +535,35 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* Floating @mention Picker */}
-      <If when={showMentionPicker()}>
-        <View class="items-center px-5 pb-1.5">
-          <View
-            testID="bots-mention-picker"
-            style={AGENT_MOTION.popover}
-            class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
-          >
-            <Each of={mentionOptions()} key={(m) => m.slug}>
-              {(opt, idx) => (
-                <Button
-                  testID={opt().testID}
-                  style={AGENT_MOTION.hover}
-                  selected={mentionActiveIdx() === idx()}
-                  onPress={() => handleInsertMention(opt().slug)}
-                  class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between ${
-                    mentionActiveIdx() === idx()
-                      ? "bg-tint-strong"
-                      : "bg-transparent hover:bg-tint-field"
-                  }`}
-                >
-                  <Text class="text-sm font-medium text-foreground">{opt().label}</Text>
-                  <Text class="text-xs text-ink-tertiary">@{opt().slug}</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
-        </View>
-      </If>
-
-      {/* Unified Single-Box Floating Codync Composer (`rounded-[22px]`, zero nested borders) */}
-      <View class="items-center px-5 pb-4 pt-1 shrink-0">
-        <View
-          style={AGENT_MOTION.hover}
-          class={`w-full max-w-[780px] rounded-[22px] bg-composer border shadow-tone-s p-2.5 gap-2 ${
-            composerFocused() ? "border-ring" : "border-border hover:border-outline"
-          }`}
-        >
-          {/* Quote Reply Banner */}
-          <If when={Boolean(activeQuote())}>
-            <View
-              testID="bots-quote-banner"
-              style={G2}
-              class="rounded-[12px] bg-tint-field px-3 py-1.5 flex-row items-center justify-between gap-2"
-            >
-              <Text class="text-xs text-ink-secondary truncate flex-1">
-                {`引用 ${activeQuote()?.senderLabel ?? ""}：${(activeQuote()?.content ?? "").replace(/```tool_trace[\s\S]*?```/g, "").replace(/\s+/g, " ").trim()}`}
-              </Text>
-              <Button
-                testID="bots-quote-clear"
-                style={AGENT_MOTION.press}
-                onPress={() => quotedMessage.set(null)}
-                class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong"
-              >
-                <ToneIcon name="x" size={11} class="tint-ink-secondary" />
-              </Button>
-            </View>
-          </If>
-
-          <Input
-            value={composerText()}
-            placeholder="输入消息，键入 @ 呼叫同事或 @all…"
-            multiline={true}
-            autoCorrect={false}
-            spellCheck={false}
-            submitBehavior="submit"
-            accessibilityLabel="向 AI 同事发送消息"
-            testID="bots-composer-input"
-            style={{ fontWeight: typographyPrefs().uiFontWeight }}
-            class="w-full min-h-[40px] max-h-[160px] px-1.5 pt-0.5 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
-            onFocus={() => composerFocused.set(true)}
-            onBlur={() => composerFocused.set(false)}
-            onCompositionChange={({ composing }) => {
-              composerComposing = composing;
-            }}
-            onChange={({ value }) => composerText.set(value)}
-            onSubmit={() => {
-              if (!composerComposing) void handleSend();
-            }}
-          />
-
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-              <Button
-                testID="bots-mention-trigger"
-                accessibilityLabel="插入 @同事"
-                selected={showMentionPicker()}
-                style={AGENT_MOTION.press}
-                onPress={() => {
-                  mentionActiveIdx.set(0);
-                  mentionPickerForced.update((v) => !v);
-                }}
-                class={`h-7 px-2.5 rounded-[12px] items-center justify-center active:scale-[0.98] ${
-                  showMentionPicker() ? "bg-tint-strong" : "bg-tint-field hover:bg-tint-strong"
-                }`}
-              >
-                <Text class="text-xs font-medium text-foreground">@</Text>
-              </Button>
-
-              <Button
-                testID="bots-quick-all"
-                style={AGENT_MOTION.press}
-                onPress={() => handleInsertMention("all")}
-                class="h-7 px-2.5 rounded-[12px] bg-transparent hover:bg-tint-field active:scale-[0.98] items-center justify-center"
-              >
-                <Text class="text-xs text-ink-secondary">@all</Text>
-              </Button>
-
-              <Each of={props.participantBots.slice(0, 3)} key={(b) => b.id}>
-                {(bot) => (
-                  <Button
-                    testID={`bots-quick-${bot().slug}`}
-                    style={AGENT_MOTION.press}
-                    onPress={() => handleInsertMention(bot().slug)}
-                    class="h-7 px-2.5 rounded-[12px] bg-transparent hover:bg-tint-field active:scale-[0.98] items-center justify-center"
-                  >
-                    <Text class="text-xs text-ink-secondary">@{bot().slug}</Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-
-            {/* Fixed 28x28 circular Send <-> Stop slot */}
-            <If
-              when={props.sending}
-              else={
-                <Button
-                  testID="bots-send-btn"
-                  accessibilityLabel="发送"
-                  disabled={composerText().trim().length === 0}
-                  style={AGENT_MOTION.press}
-                  onPress={() => void handleSend()}
-                  class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] ${
-                    composerText().trim().length > 0 ? "bg-primary" : "bg-tint-field"
-                  }`}
-                >
-                  <Text
-                    class={`text-xs font-semibold ${
-                      composerText().trim().length > 0
-                        ? "text-primary-foreground"
-                        : "text-ink-tertiary"
-                    }`}
-                  >
-                    ↑
-                  </Text>
-                </Button>
-              }
-            >
-              <Button
-                testID="bots-stop-btn"
-                accessibilityLabel="停止"
-                style={AGENT_MOTION.press}
-                onPress={() => props.onStopSending?.()}
-                class="w-7 h-7 rounded-full bg-primary items-center justify-center active:scale-[0.95]"
-              >
-                <View class="w-2.5 h-2.5 rounded-[2px] bg-primary-foreground" />
-              </Button>
-            </If>
-          </View>
-        </View>
-      </View>
+      {/* Unified ZCode Single-Box Native Composer */}
+      <ZCodeComposer
+        testIDPrefix="bots"
+        modelTriggerTestID="bots-model-trigger"
+        modelPickerTestID="bots-model-picker"
+        stopBtnTestID="bots-stop-btn"
+        placeholder="输入消息，键入 @ 呼叫同事或 @all…"
+        accessibilityLabel="向 AI 同事发送消息"
+        streaming={hasLiveStreaming()}
+        models={props.gatewayModels ?? []}
+        selectedModelId={props.selectedModelId ?? null}
+        recentModelIds={props.recentModelIds ?? []}
+        selectedModelLabel={props.selectedModelLabel ?? "默认模型"}
+        supportedEffortLevels={props.supportedEffortLevels ?? []}
+        reasoningEffort={props.reasoningEffort ?? "medium"}
+        contextWindow={props.contextWindow ?? 0}
+        queuedMessages={props.queuedMessages ?? []}
+        quotedMessage={activeQuote()}
+        mentionOptions={mentionOptions()}
+        quickMentions={quickMentions()}
+        autoMentionTrigger={true}
+        onSelectModel={(model) => props.onSelectModel?.(model)}
+        onCycleEffort={() => props.onCycleEffort?.()}
+        onClearQuote={() => quotedMessage.set(null)}
+        onRemoveQueued={(id) => props.onRemoveQueuedMessage?.(id)}
+        onSend={handleSend}
+        onEnqueue={(text) => props.onEnqueueMessage?.(text)}
+        onStop={props.onStopSending}
+      />
     </View>
   );
 }

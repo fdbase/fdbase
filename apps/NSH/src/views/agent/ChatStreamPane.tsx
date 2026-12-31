@@ -1,27 +1,28 @@
 /**
- * ChatStreamPane — Codync-aligned centered chat canvas (#89 & #90):
- * - Single ultra-clean 52px header (Title + optional running badge; inspector toggle lives once in TitleBar)
+ * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`):
+ * - Single ultra-clean 52px header (Title + optional running badge)
  * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, subtle message entrance motion,
  *   smart auto-scroll + floating `回到底部` pill, and centered empty prompt
- * - Shared `MessageRichBody` (standalone `CodeBlockCard` with copy + `ToolTraceCollapsible`)
- *   and minimalist `MessageActionBar` (copy body + quote reply)
- * - Unified single-box `rounded-[22px]` Codync Composer with transparent `<Input>` (zero nested boxes),
- *   IME-safe Enter send / Shift+Enter newline, smooth Engine selector, keyboard-navigable `@mention` picker
- *   (`↑`/`↓`/`Enter`/`Esc`), quote-reply banner, and fixed `28×28` Send ↔ Stop slot
+ * - ZCode-style `ReasoningBlock` (auto-expanded while streaming, auto-collapses into `已思考 3.4s`)
+ * - ZCode-style `ToolGroupBlock` (consecutive read/search grouping, duration, expandable args/output/error)
+ * - Shared `MessageRichBody` (standalone `CodeBlockCard` with copy) & `MessageActionBar`
+ * - Unified single-box `ZCodeComposer` (`rounded-[22px]`) with `ModelSelectorPopover`,
+ *   Thought Level cycle button, Context Usage indicator, queued follow-up pill, `@mention` picker,
+ *   voice dictation toggle, quote-reply banner, and fixed `28×28` Send ↔ Stop slot
  * - Width-locked inline HITL permission cards (`/api/v1/approvals/{id}/decide` & local harness)
  */
-import { cleanup, computed, effect, type JSX, keymap, List, type ListRef, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, type JSX, List, type ListRef, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { activeRouteParams, typographyPrefs } from "../../lib/store";
-import { EngineIcon, ToneBadge, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../../ui";
+import { activeRouteParams } from "../../lib/store";
+import type { ApprovalItem, ChatMessage } from "../../lib/types";
+import { ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import {
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
 } from "../bots/MessageRichBlocks";
 import {
-  appendMentionToken,
   type AgentWorkbenchStore,
   type PendingPermissionRequest,
   type PermissionDecision,
@@ -32,16 +33,13 @@ import {
   createMessageEnterMotion,
   G2,
 } from "./motionPresets";
-import type { ApprovalItem, ChatMessage } from "../../lib/types";
+import { ReasoningBlock } from "./ReasoningBlock";
+import { ToolGroupBlock } from "./ToolGroupBlock";
+import { type ComposerQuoteRef, ZCodeComposer } from "./ZCodeComposer";
+import { chatToolCallsToUnifiedSteps } from "./zcodeChatModel";
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
-}
-
-interface ChatQuoteRef {
-  id: string;
-  senderLabel: string;
-  content: string;
 }
 
 function PermissionApprovalCard(props: {
@@ -186,16 +184,18 @@ function ServerApprovalInlineCard(props: {
 
 function MessageRow(props: {
   message: ChatMessage;
-  onQuote: (quote: ChatQuoteRef) => void;
+  onQuote: (quote: ComposerQuoteRef) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
 }): JSX.Element {
-  const showThinking = signal(false);
   const isUser = () => props.message.role === "user";
   const motion = createMessageEnterMotion();
   const senderLabel = () => (isUser() ? "我" : props.message.bot_name || "AI 助手");
+  const thinkingStreaming = () =>
+    Boolean(props.message.streaming) && !props.message.thinking_done;
 
   return (
     <View
+      testID={`agent-msg-${props.message.id}`}
       style={motion.style}
       class={`w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
     >
@@ -204,41 +204,19 @@ function MessageRow(props: {
         class={`gap-2 ${isUser() ? "max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user" : "max-w-full w-full px-1 py-1.5 bg-chat-agent"}`}
       >
         <If when={Boolean(props.message.thinking)}>
-          <View class="gap-1">
-            <Button
-              style={AGENT_MOTION.hover}
-              onPress={() => showThinking.update((v) => !v)}
-              class="self-start px-2 py-0.5 rounded-[6px] bg-tint-field hover:bg-tint-strong"
-            >
-              <Text class="text-xs text-ink-secondary">
-                {showThinking() ? t("agent.thinking.hide") : t("agent.thinking.show")}
-              </Text>
-            </Button>
-            <If when={showThinking()}>
-              <View style={G2} class="rounded-[8px] bg-code-bg px-2.5 py-2">
-                <Text class="text-xs text-ink-secondary">{props.message.thinking}</Text>
-              </View>
-            </If>
-          </View>
+          <ReasoningBlock
+            thinking={props.message.thinking ?? ""}
+            streaming={thinkingStreaming()}
+            elapsedMs={props.message.thinking_elapsed_ms}
+            testIDPrefix={`agent-msg-${props.message.id}`}
+          />
         </If>
 
         <If when={Boolean(props.message.tool_calls && props.message.tool_calls.length > 0)}>
-          <View class="flex-row flex-wrap gap-1.5">
-            <Each of={props.message.tool_calls ?? []} key={(tc) => tc.id}>
-              {(tool) => (
-                <ToneBadge
-                  label={`${tool().name} · ${tool().status === "running" ? t("agent.status.running") : tool().status === "failed" ? t("agent.status.failed") : t("agent.status.done")}`}
-                  tone={
-                    tool().status === "failed"
-                      ? "danger"
-                      : tool().status === "running"
-                        ? "warning"
-                        : "neutral"
-                  }
-                />
-              )}
-            </Each>
-          </View>
+          <ToolGroupBlock
+            steps={chatToolCallsToUnifiedSteps(props.message.tool_calls ?? [])}
+            testIDPrefix={`agent-msg-${props.message.id}`}
+          />
         </If>
 
         <MessageRichBody
@@ -294,40 +272,29 @@ function FloatingScrollBottomPill(props: { onPress: () => void }): JSX.Element {
 }
 
 export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
-  // Per-field signals per NSH #7538
-  const composerText = signal(activeRouteParams().initialPrompt ?? "");
-  const composerFocused = signal(false);
+  // Independent per-field signal per NSH #7538
   const steerText = signal("");
-  const mentionPickerOpen = signal(false);
-  const mentionActiveIdx = signal(0);
-  const enginePickerOpen = signal(false);
   const scrolledUp = signal(false);
-  const quotedMessage = signal<ChatQuoteRef | null>(null);
+  const quotedMessage = signal<ComposerQuoteRef | null>(null);
 
-  let composerComposing = false;
   let listRef: ListRef | null = null;
 
   const mentionOptions = computed(() => [
-    { slug: "all", label: t("agent.mentionAll"), testID: "mention-all-btn" },
+    { slug: "all", label: "@all", subtitle: t("agent.mentionAll"), testID: "mention-all-btn" },
     ...props.store.bots().map((b) => ({
       slug: b.slug,
-      label: b.name,
+      label: `@${b.slug}`,
+      subtitle: b.name,
       testID: `mention-bot-${b.slug}`,
     })),
   ]);
 
-  const handleSend = async () => {
-    if (composerComposing) return;
-    const text = composerText().trim();
-    if (!text) return;
+  const handleSend = async (rawText: string) => {
     const quote = quotedMessage();
     const payload = quote
-      ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${text}`
-      : text;
-    composerText.set("");
+      ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
+      : rawText;
     quotedMessage.set(null);
-    mentionPickerOpen.set(false);
-    enginePickerOpen.set(false);
     scrolledUp.set(false);
     listRef?.scrollToOffset({ offset: 0, animated: true });
     await props.store.sendPrompt(payload);
@@ -340,78 +307,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     await props.store.steerActiveRun(text);
   };
 
-  const handlePickMention = (handle: string) => {
-    composerText.update((cur) => appendMentionToken(cur, handle));
-    mentionPickerOpen.set(false);
-    mentionActiveIdx.set(0);
-  };
-
-  // Insert dispatched voice dictation transcript directly into composerText (listener-driven, zero effect signal writes)
-  const stopVoiceTranscript = props.store.onVoiceTranscript((snippet) => {
-    composerText.update((cur) => (cur.trim() ? `${cur.trimEnd()} ${snippet}` : snippet));
-  });
-  cleanup(() => {
-    stopVoiceTranscript();
-  });
-
-  // Keyboard navigation (`↑`/`↓`/`Enter`/`Esc`) when `@mention` or Engine popover is open
-  effect(() => {
-    const unbinds: (() => void)[] = [];
-    if (mentionPickerOpen()) {
-      unbinds.push(
-        keymap.bind(
-          "down",
-          () => {
-            const len = mentionOptions().length;
-            if (len > 0) mentionActiveIdx.update((i) => (i + 1) % len);
-          },
-          { when: "always" },
-        ),
-        keymap.bind(
-          "up",
-          () => {
-            const len = mentionOptions().length;
-            if (len > 0) mentionActiveIdx.update((i) => (i - 1 + len) % len);
-          },
-          { when: "always" },
-        ),
-        keymap.bind(
-          "enter",
-          () => {
-            const opt = mentionOptions()[mentionActiveIdx()];
-            if (opt) handlePickMention(opt.slug);
-          },
-          { when: "always" },
-        ),
-        keymap.bind(
-          "escape",
-          () => {
-            mentionPickerOpen.set(false);
-          },
-          { when: "always" },
-        ),
-      );
-    } else if (enginePickerOpen()) {
-      unbinds.push(
-        keymap.bind(
-          "escape",
-          () => {
-            enginePickerOpen.set(false);
-          },
-          { when: "always" },
-        ),
-      );
-    }
-    return () => {
-      for (const unbind of unbinds) {
-        unbind();
-      }
-    };
-  });
-
   return (
     <View class="flex-1 bg-background flex-col min-w-0">
-      {/* Single 52px Codync Chat Header (zero duplicate inspector buttons) */}
+      {/* Single 52px Chat Header */}
       <View class="h-[52px] px-5 flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <Text class="text-base font-semibold text-foreground truncate">
@@ -531,239 +429,42 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* Floating Pickers (Engine & @mention) */}
-      <If when={enginePickerOpen()}>
-        <View class="items-center px-5 pb-1.5">
-          <View class="w-full max-w-[780px] items-start">
-            <View
-              testID="agent-engine-picker"
-              style={AGENT_MOTION.popover}
-              class="w-[260px] self-start rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
-            >
-              <Button
-                testID="engine-opt-space"
-                style={AGENT_MOTION.hover}
-                onPress={() => {
-                  props.store.selectedEngineId.set("space:default");
-                  enginePickerOpen.set(false);
-                }}
-                class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${props.store.selectedEngineId() === "space:default" ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
-              >
-                <View class="flex-row items-center gap-2.5 min-w-0">
-                  <EngineIcon engineId="space:default" size={16} />
-                  <Text class="text-sm font-medium text-foreground">{t("agent.spaceModel")}</Text>
-                </View>
-                <If when={props.store.selectedEngineId() === "space:default"}>
-                  <ToneIcon name="check" size={14} class="tint-foreground" />
-                </If>
-              </Button>
-              <Each of={props.store.availableHarnesses()} key={(h) => h.id}>
-                {(agent) => {
-                  const key = () => `harness:${agent().id}`;
-                  return (
-                    <Button
-                      testID={`engine-opt-${agent().id}`}
-                      style={AGENT_MOTION.hover}
-                      onPress={() => {
-                        props.store.selectedEngineId.set(key());
-                        enginePickerOpen.set(false);
-                      }}
-                      class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${props.store.selectedEngineId() === key() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
-                    >
-                      <View class="flex-row items-center gap-2.5 min-w-0">
-                        <EngineIcon engineId={agent().id} size={16} />
-                        <Text class="text-sm font-medium text-foreground">{agent().name}</Text>
-                      </View>
-                      <If when={props.store.selectedEngineId() === key()}>
-                        <ToneIcon name="check" size={14} class="tint-foreground" />
-                      </If>
-                    </Button>
-                  );
-                }}
-              </Each>
-            </View>
-          </View>
-        </View>
-      </If>
-
-      <If when={mentionPickerOpen()}>
-        <View class="items-center px-5 pb-1.5">
-          <View
-            testID="agent-mention-picker"
-            style={AGENT_MOTION.popover}
-            class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
-          >
-            <Each of={mentionOptions()} key={(m) => m.slug}>
-              {(opt, idx) => (
-                <Button
-                  testID={opt().testID}
-                  style={AGENT_MOTION.hover}
-                  selected={mentionActiveIdx() === idx()}
-                  onPress={() => handlePickMention(opt().slug)}
-                  class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between ${mentionActiveIdx() === idx() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
-                >
-                  <Text class="text-sm font-medium text-foreground">@{opt().slug}</Text>
-                  <Text class="text-xs text-ink-tertiary">{opt().label}</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
-        </View>
-      </If>
-
-      {/* Unified Single-Box Floating Codync Composer (22px outer / 10px pad -> 12px inner concentric) */}
-      <View class="items-center px-5 pb-4">
-        <View
-          style={AGENT_MOTION.hover}
-          class={`w-full max-w-[780px] rounded-[22px] bg-composer border shadow-tone-s p-2.5 gap-2 ${composerFocused() ? "border-ring" : "border-border hover:border-outline"}`}
-        >
-          <If when={Boolean(quotedMessage())}>
-            <View
-              testID="agent-quote-banner"
-              style={G2}
-              class="rounded-[12px] bg-tint-field px-3 py-1.5 flex-row items-center justify-between gap-2"
-            >
-              <Text class="text-xs text-ink-secondary truncate flex-1">
-                {`引用 ${quotedMessage()?.senderLabel ?? ""}：${(quotedMessage()?.content ?? "").replace(/\s+/g, " ").trim()}`}
-              </Text>
-              <Button
-                testID="agent-quote-clear"
-                style={AGENT_MOTION.press}
-                onPress={() => quotedMessage.set(null)}
-                class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong"
-              >
-                <ToneIcon name="x" size={11} class="tint-ink-secondary" />
-              </Button>
-            </View>
-          </If>
-
-          <Input
-            value={composerText()}
-            placeholder={t("agent.composerPlaceholder")}
-            multiline={true}
-            autoCorrect={false}
-            spellCheck={false}
-            submitBehavior="submit"
-            accessibilityLabel={t("agent.composerA11y")}
-            testID="agent-composer-input"
-            style={{ fontWeight: typographyPrefs().uiFontWeight }}
-            class="w-full min-h-[40px] max-h-[160px] px-1.5 pt-0.5 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
-            onFocus={() => composerFocused.set(true)}
-            onBlur={() => composerFocused.set(false)}
-            onCompositionChange={({ composing }) => {
-              composerComposing = composing;
-            }}
-            onChange={({ value }) => composerText.set(value)}
-            onSubmit={() => {
-              if (!composerComposing) void handleSend();
-            }}
-          />
-
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-1.5">
-              {/* Compact Engine Selector Pill (12px concentric inside 22px - 10px) */}
-              <Button
-                testID="agent-engine-trigger"
-                accessibilityLabel={t("agent.selectEngineA11y")}
-                style={AGENT_MOTION.press}
-                onPress={() => {
-                  mentionPickerOpen.set(false);
-                  enginePickerOpen.update((v) => !v);
-                }}
-                class="h-7 px-2.5 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5"
-              >
-                <EngineIcon engineId={props.store.selectedEngineId()} size={14} />
-                <Text class="text-xs font-medium text-foreground">
-                  {props.store.selectedEngineLabel()}
-                </Text>
-                <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary" />
-              </Button>
-
-              <Button
-                testID="agent-mention-trigger"
-                accessibilityLabel={t("agent.mentionBotA11y")}
-                selected={mentionPickerOpen()}
-                tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
-                style={AGENT_MOTION.press}
-                onPress={() => {
-                  enginePickerOpen.set(false);
-                  mentionActiveIdx.set(0);
-                  mentionPickerOpen.update((v) => !v);
-                }}
-                class={`h-7 px-2.5 rounded-[12px] items-center justify-center active:scale-[0.98] ${mentionPickerOpen() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
-              >
-                <Text class="text-xs font-medium text-ink-secondary">@</Text>
-              </Button>
-
-              <Button
-                testID="agent-voice-toggle"
-                accessibilityLabel={
-                  props.store.voiceDictationActive()
-                    ? t("agent.voiceStopA11y")
-                    : t("agent.voiceStartA11y")
-                }
-                selected={props.store.voiceDictationActive()}
-                tooltip={
-                  <ToneTooltip
-                    label={
-                      props.store.voiceDictationActive()
-                        ? t("agent.voiceStopTooltip")
-                        : t("agent.voiceStartTooltip")
-                    }
-                    placement="top"
-                  />
-                }
-                style={AGENT_MOTION.press}
-                onPress={() => void props.store.toggleVoiceDictation()}
-                class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.96] ${props.store.voiceDictationActive() ? "bg-destructive" : "bg-transparent hover:bg-tint-field"}`}
-              >
-                <ToneIcon
-                  name="mic"
-                  size={14}
-                  class={
-                    props.store.voiceDictationActive()
-                      ? "tint-destructive-foreground"
-                      : "tint-ink-secondary"
-                  }
-                />
-              </Button>
-            </View>
-
-            {/* Fixed 28x28 circular Send <-> Stop slot (zero width shift) */}
-            <If
-              when={props.store.streaming()}
-              else={
-                <Button
-                  testID="agent-send-btn"
-                  accessibilityLabel={t("agent.send")}
-                  disabled={!composerText().trim()}
-                  tooltip={<ToneTooltip label={t("agent.send")} shortcut="⏎" placement="top" />}
-                  style={AGENT_MOTION.press}
-                  onPress={() => void handleSend()}
-                  class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] ${composerText().trim() ? "bg-primary" : "bg-tint-field"}`}
-                >
-                  <Text
-                    class={`text-xs font-semibold ${composerText().trim() ? "text-primary-foreground" : "text-ink-tertiary"}`}
-                  >
-                    ↑
-                  </Text>
-                </Button>
-              }
-            >
-              <Button
-                testID="agent-cancel-btn"
-                accessibilityLabel={t("agent.stop")}
-                tooltip={<ToneTooltip label={t("agent.stop")} placement="top" />}
-                style={AGENT_MOTION.press}
-                onPress={() => void props.store.cancelActiveRun()}
-                class="w-7 h-7 rounded-full bg-primary items-center justify-center active:scale-[0.95]"
-              >
-                <View class="w-2.5 h-2.5 rounded-[2px] bg-primary-foreground" />
-              </Button>
-            </If>
-          </View>
-        </View>
-      </View>
+      {/* Unified ZCode Single-Box Native Composer */}
+      <ZCodeComposer
+        testIDPrefix="agent"
+        modelTriggerTestID="agent-engine-trigger"
+        modelPickerTestID="agent-engine-picker"
+        stopBtnTestID="agent-cancel-btn"
+        placeholder={t("agent.composerPlaceholder")}
+        accessibilityLabel={t("agent.composerA11y")}
+        initialText={activeRouteParams().initialPrompt ?? ""}
+        streaming={props.store.streaming()}
+        models={props.store.gatewayModels()}
+        selectedModelId={props.store.selectedModelId()}
+        recentModelIds={props.store.recentModelIds()}
+        selectedModelLabel={props.store.selectedEngineLabel()}
+        selectedEngineId={props.store.selectedEngineId()}
+        harnesses={props.store.availableHarnesses()}
+        showSpaceDefault={true}
+        supportedEffortLevels={props.store.supportedEffortLevels()}
+        reasoningEffort={props.store.reasoningEffort()}
+        contextUsedTokens={props.store.contextUsedTokens()}
+        contextWindow={props.store.selectedModel()?.context_window ?? 0}
+        queuedMessages={props.store.queuedMessages()}
+        quotedMessage={quotedMessage()}
+        mentionOptions={mentionOptions()}
+        voiceDictationActive={props.store.voiceDictationActive()}
+        onToggleVoice={() => void props.store.toggleVoiceDictation()}
+        onRegisterTextAppender={(appender) => props.store.onVoiceTranscript(appender)}
+        onSelectModel={(model) => props.store.selectGatewayModel(model)}
+        onSelectEngine={(engineId) => props.store.selectEngine(engineId)}
+        onCycleEffort={() => props.store.cycleReasoningEffort()}
+        onClearQuote={() => quotedMessage.set(null)}
+        onRemoveQueued={(id) => props.store.removeQueuedMessage(id)}
+        onSend={handleSend}
+        onEnqueue={(text) => props.store.enqueueMessage(text)}
+        onStop={() => void props.store.cancelActiveRun()}
+      />
     </View>
   );
 }

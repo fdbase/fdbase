@@ -26,6 +26,7 @@ import {
   insertAtMention,
   reduceBotAttentionDots,
   reduceBotReplyDelta,
+  reduceBotThinkingDelta,
   reduceBotToolStep,
   toBindingInputs,
   validateCronExpr,
@@ -109,6 +110,34 @@ const SAMPLE_THREADS: BotThreadSummary[] = [
 
 function buildBotsNetwork(): Record<string, StubResponse> {
   return {
+    "GET */api/v1/gateway/models": jsonResp({
+      models: [
+        {
+          id: "claude-sonnet-4-5",
+          display_name: "Claude Sonnet 4.5",
+          provider_id: "prov-anthropic",
+          provider_name: "Anthropic",
+          provider_kind: "anthropic",
+          capabilities: { thinking: true, vision: true, tool_use: true },
+          context_window: 200_000,
+          supported_effort_levels: ["off", "low", "medium", "high"],
+          default_effort: "medium",
+          is_default: true,
+        },
+        {
+          id: "gpt-5",
+          display_name: "GPT-5",
+          provider_id: "prov-openai",
+          provider_name: "OpenAI",
+          provider_kind: "openai",
+          capabilities: { thinking: true, vision: true, tool_use: true },
+          context_window: 400_000,
+          supported_effort_levels: ["low", "high"],
+          default_effort: "high",
+          is_default: false,
+        },
+      ],
+    }),
     "GET */api/v1/spaces/default/bots": jsonResp(SAMPLE_BOTS),
     "POST */api/v1/spaces/default/bots": jsonResp(
       {
@@ -711,6 +740,36 @@ describe("botsData pure helpers", () => {
     });
     expect(dots2["bot-dev"]).toBe("pending_approval");
     expect(dots2["th-1"]).toBe("pending_approval");
+
+    // bot_thinking_delta parsing & reducer
+    const parsedThinking = parseBotSystemEvent({
+      rev: 11,
+      type: "bot_thinking_delta",
+      space_id: "default",
+      payload: {
+        room_id: "th-1",
+        bot_id: "bot-dev",
+        message_id: "m-think-1",
+        delta: "分析发布差异",
+        done: false,
+        elapsed_ms: 1200,
+      },
+    });
+    expect(parsedThinking?.type).toBe("bot_thinking_delta");
+    if (parsedThinking?.type === "bot_thinking_delta") {
+      expect(parsedThinking.payload.room_id).toBe("th-1");
+      expect(parsedThinking.payload.thread_id).toBe("th-1");
+      const th1 = reduceBotThinkingDelta({}, parsedThinking.payload, 2000);
+      expect(th1["th-1:bot-dev"].thinking).toBe("分析发布差异");
+      expect(th1["th-1:bot-dev"].thinking_done).toBe(false);
+      const th2 = reduceBotThinkingDelta(
+        th1,
+        { ...parsedThinking.payload, delta: "", done: true, elapsed_ms: 2500 },
+        3300,
+      );
+      expect(th2["th-1:bot-dev"].thinking_done).toBe(true);
+      expect(th2["th-1:bot-dev"].thinking_elapsed_ms).toBe(2500);
+    }
   });
 });
 
@@ -903,5 +962,59 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:bots-thread-th-direct-data");
     await app.waitFor("id:bots-msg-msg-data-1");
     expect(app.shows("id:bots-thread-dot-th-direct-data")).toBe(false);
+  });
+
+  test("ZCode UX in BotsStreamPane: ReasoningBlock streaming & auto-collapse, ToolGroupBlock read grouping, ModelSelector + ThoughtLevel sync, and queued follow-up", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    // 1. ModelSelector + ThoughtLevel sync in Bots composer
+    await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));
+    expect(app.texts()).toContain("中");
+    await app.waitFor("id:bots-context-usage");
+
+    await app.press("id:bots-model-trigger");
+    await app.waitFor("id:bots-model-picker");
+    expect(app.texts()).toContain("Anthropic");
+    expect(app.texts()).toContain("OpenAI");
+    await app.press("id:bots-model-opt-gpt-5");
+    expect(app.shows("id:bots-model-picker")).toBe(false);
+    await app.waitUntil(() => app.texts().includes("GPT-5"));
+    expect(app.texts()).toContain("高");
+    await app.press("id:bots-effort-cycle");
+    await app.waitUntil(() => app.texts().includes("低"));
+
+    // 2. bot_thinking_delta renders expanded ReasoningBlock while streaming and auto-collapses when done
+    await app.press("id:harness-emit-thinking-start");
+    await app.waitFor("id:bots-stream-bot-dev-reasoning");
+    await app.waitFor("id:bots-stream-bot-dev-reasoning-content");
+    expect(app.texts().join(" ")).toContain("正在分析版本发布清单和契约变更");
+
+    // 3. Queued follow-up message while bot stream is active
+    await app.type("id:bots-composer-input", "请顺便检查变更日志");
+    await app.waitFor("id:bots-enqueue-btn");
+    await app.press("id:bots-enqueue-btn");
+    await app.waitFor("id:bots-queue-bar");
+    expect(app.texts()).toContain("请顺便检查变更日志");
+
+    // 4. Consecutive read/search bot_tool_step events group into ToolGroupBlock
+    await app.press("id:harness-emit-read-group");
+    await app.waitFor("id:bots-stream-bot-dev-live-group-toggle");
+    expect(app.texts().join(" ")).toContain("已读取 2 项资源");
+    await app.press("id:bots-stream-bot-dev-live-group-toggle");
+    await app.waitFor("id:bots-stream-bot-dev-live-group-list");
+    expect(app.texts()).toContain("检索发布规范文档");
+    expect(app.texts()).toContain("读取变更日志");
+
+    // 5. Finishing bot_thinking_delta auto-collapses ReasoningBlock into compact elapsed summary
+    await app.press("id:harness-emit-thinking-done");
+    await app.waitUntil(() => !app.shows("id:bots-stream-bot-dev-reasoning-content"));
+    expect(app.texts().join(" ")).toContain("已思考 3.4s");
   });
 });

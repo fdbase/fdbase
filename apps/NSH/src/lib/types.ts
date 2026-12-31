@@ -646,7 +646,11 @@ export interface ChatToolCall {
   name: string;
   status: "running" | "completed" | "failed";
   summary?: string;
+  args?: string | Record<string, unknown>;
   output?: string;
+  error?: string;
+  duration_ms?: number;
+  started_at?: number;
 }
 
 export interface ChatMessage {
@@ -655,6 +659,8 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   thinking?: string;
+  thinking_elapsed_ms?: number;
+  thinking_done?: boolean;
   bot_name?: string;
   streaming?: boolean;
   tool_calls?: ChatToolCall[];
@@ -677,6 +683,7 @@ export interface ApprovalItem {
 export type ChatStreamEvent =
   | { type: "message_started"; message_id: string }
   | { type: "delta"; text: string; thinking?: string }
+  | { type: "thinking_delta"; delta?: string; text?: string; elapsed_ms?: number }
   | { type: "tool_started"; tool: ChatToolCall }
   | { type: "tool_completed"; tool: ChatToolCall }
   | { type: "approval_required"; approval: ApprovalItem }
@@ -716,8 +723,22 @@ export interface BotActivityEvent {
   attention_dot?: BotAttentionDot | string | null;
 }
 
+export interface BotThinkingDeltaEvent {
+  space_id: string;
+  room_id: string;
+  thread_id: string;
+  bot_id: string;
+  message_id?: string;
+  bot_slug?: string;
+  bot_name?: string;
+  delta: string;
+  done: boolean;
+  elapsed_ms?: number;
+}
+
 export type BotStreamEvent =
   | { type: "bot_reply_delta"; rev?: number; payload: BotReplyDeltaEvent }
+  | { type: "bot_thinking_delta"; rev?: number; payload: BotThinkingDeltaEvent }
   | { type: "bot_tool_step"; rev?: number; payload: BotToolStepEvent }
   | { type: "bot_activity"; rev?: number; payload: BotActivityEvent };
 
@@ -729,6 +750,7 @@ export interface SystemEvent {
     | "conversation_updated"
     | "collab_activity"
     | "bot_reply_delta"
+    | "bot_thinking_delta"
     | "bot_tool_step"
     | "bot_activity"
     | "removed"
@@ -1440,5 +1462,32 @@ export interface TableAggregateResponse {
   table_id: string;
   rows: { group: string; metrics: Record<string, number> }[];
   total_groups: number;
+}
+
+/* ── ZCode Gateway Models & Reasoning Effort ─────────────────────────── */
+
+export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "auto";
+
+export interface GatewayModelCapabilities {
+  thinking: boolean;
+  vision: boolean;
+  tool_use: boolean;
+}
+
+export interface GatewayModelItem {
+  id: string;
+  display_name: string;
+  provider_id: string;
+  provider_name: string;
+  provider_kind: string;
+  capabilities: GatewayModelCapabilities;
+  context_window: number;
+  supported_effort_levels: string[];
+  default_effort?: string | null;
+  is_default: boolean;
+}
+
+export interface GatewayModelsResponse {
+  models: GatewayModelItem[];
 }
 

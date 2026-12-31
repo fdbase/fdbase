@@ -341,6 +341,100 @@ function AgentTestHarness() {
     });
   };
 
+  const emitThinkingStart = () => {
+    dispatchEdgeEvent({
+      seq: 201,
+      event_type: "local_run_event",
+      ts_ms: Date.now(),
+      payload: {
+        runId: "zcode-1",
+        type: "thinking_delta",
+        delta: "第一步：梳理架构边界与依赖关系\n第二步：核对工具调用分组规则",
+        elapsed_ms: 1400,
+      },
+    });
+  };
+
+  const emitToolGroup = () => {
+    const now = Date.now();
+    dispatchEdgeEvent({
+      seq: 202,
+      event_type: "local_run_event",
+      ts_ms: now,
+      payload: {
+        runId: "zcode-1",
+        type: "tool_call",
+        toolCallId: "tc-read-1",
+        toolName: "workspace.read_file",
+        summary: "读取 ChatStreamPane.tsx",
+        args: { path: "src/views/agent/ChatStreamPane.tsx" },
+      },
+    });
+    dispatchEdgeEvent({
+      seq: 203,
+      event_type: "local_run_event",
+      ts_ms: now + 120,
+      payload: {
+        runId: "zcode-1",
+        type: "tool_result",
+        toolCallId: "tc-read-1",
+        toolName: "workspace.read_file",
+        output: { lines: 410 },
+        duration_ms: 120,
+        isError: false,
+      },
+    });
+    dispatchEdgeEvent({
+      seq: 204,
+      event_type: "local_run_event",
+      ts_ms: now + 130,
+      payload: {
+        runId: "zcode-1",
+        type: "tool_call",
+        toolCallId: "tc-search-2",
+        toolName: "core.kb.search",
+        summary: "检索 Tone UI 规范",
+        args: { query: "G2 concentric radius" },
+      },
+    });
+    dispatchEdgeEvent({
+      seq: 205,
+      event_type: "local_run_event",
+      ts_ms: now + 280,
+      payload: {
+        runId: "zcode-1",
+        type: "tool_result",
+        toolCallId: "tc-search-2",
+        toolName: "core.kb.search",
+        output: "命中 3 条 Tone UI 规范",
+        duration_ms: 150,
+        isError: false,
+      },
+    });
+  };
+
+  const emitThinkingFinish = () => {
+    dispatchEdgeEvent({
+      seq: 206,
+      event_type: "local_run_event",
+      ts_ms: Date.now(),
+      payload: {
+        runId: "zcode-1",
+        type: "text_delta",
+        delta: "已完成全面检查，所有组件就绪。",
+      },
+    });
+    dispatchEdgeEvent({
+      seq: 207,
+      event_type: "local_run_event",
+      ts_ms: Date.now(),
+      payload: {
+        runId: "zcode-1",
+        type: "done",
+      },
+    });
+  };
+
   return (
     <View class="flex-1 bg-background flex-col">
       <View class="px-3 py-1.5 bg-chrome border-b border-border flex-row items-center justify-between gap-2">
@@ -386,6 +480,27 @@ function AgentTestHarness() {
             label="模拟语音转写"
             testID="harness-emit-voice"
             onPress={emitVoiceTranscript}
+          />
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            label="思考流"
+            testID="harness-emit-thinking-start"
+            onPress={emitThinkingStart}
+          />
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            label="工具组"
+            testID="harness-emit-tool-group"
+            onPress={emitToolGroup}
+          />
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            label="结束思考"
+            testID="harness-emit-thinking-done"
+            onPress={emitThinkingFinish}
           />
         </View>
         <View class="flex-row items-center gap-2">

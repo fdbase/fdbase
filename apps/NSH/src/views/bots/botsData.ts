@@ -9,6 +9,7 @@ import type {
   BotPluginBindingInput,
   BotReplyDeltaEvent,
   BotSummary,
+  BotThinkingDeltaEvent,
   BotThreadSummary,
   BotToolStepEvent,
   BotTriggerDto,
@@ -404,6 +405,10 @@ export interface BotStreamingReply {
   bot_slug: string;
   bot_name: string;
   content: string;
+  thinking?: string;
+  thinking_done?: boolean;
+  thinking_started_at?: number;
+  thinking_elapsed_ms?: number;
   done: boolean;
   updated_at: string;
 }
@@ -415,6 +420,14 @@ export function reduceBotReplyDelta(
   const key = `${ev.thread_id}:${ev.bot_id}`;
   const prev = state[key];
   const nextContent = prev && !prev.done ? `${prev.content}${ev.delta}` : ev.delta;
+  const now = Date.now();
+  const hasPrevThinking = Boolean(prev?.thinking);
+  const thinkingDone =
+    hasPrevThinking && (Boolean(ev.delta) || Boolean(ev.done)) ? true : prev?.thinking_done;
+  const thinkingElapsed =
+    thinkingDone && !prev?.thinking_done && prev?.thinking_started_at
+      ? Math.max(100, now - prev.thinking_started_at)
+      : prev?.thinking_elapsed_ms;
   return {
     ...state,
     [key]: {
@@ -423,8 +436,47 @@ export function reduceBotReplyDelta(
       bot_slug: ev.bot_slug || prev?.bot_slug || "bot",
       bot_name: ev.bot_name || prev?.bot_name || ev.bot_slug || "AI 同事",
       content: nextContent,
+      thinking: prev && !prev.done ? prev.thinking : undefined,
+      thinking_done: prev && !prev.done ? thinkingDone : undefined,
+      thinking_started_at: prev && !prev.done ? prev.thinking_started_at : undefined,
+      thinking_elapsed_ms: prev && !prev.done ? thinkingElapsed : undefined,
       done: Boolean(ev.done),
       updated_at: new Date().toISOString(),
+    },
+  };
+}
+
+export function reduceBotThinkingDelta(
+  state: Record<string, BotStreamingReply>,
+  ev: BotThinkingDeltaEvent,
+  now = Date.now(),
+): Record<string, BotStreamingReply> {
+  const threadId = ev.thread_id || ev.room_id;
+  if (!threadId || !ev.bot_id) return state;
+  const key = `${threadId}:${ev.bot_id}`;
+  const prev = state[key];
+  const activePrev = prev && !prev.done ? prev : undefined;
+  const startedAt =
+    activePrev?.thinking_started_at ??
+    (typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0 ? now - ev.elapsed_ms : now);
+  const elapsedMs =
+    typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0
+      ? ev.elapsed_ms
+      : Math.max(100, now - startedAt);
+  return {
+    ...state,
+    [key]: {
+      thread_id: threadId,
+      bot_id: ev.bot_id,
+      bot_slug: ev.bot_slug || activePrev?.bot_slug || "bot",
+      bot_name: ev.bot_name || activePrev?.bot_name || ev.bot_slug || "AI 同事",
+      content: activePrev?.content ?? "",
+      thinking: `${activePrev?.thinking ?? ""}${ev.delta}`,
+      thinking_done: Boolean(ev.done),
+      thinking_started_at: startedAt,
+      thinking_elapsed_ms: elapsedMs,
+      done: false,
+      updated_at: new Date(now).toISOString(),
     },
   };
 }
