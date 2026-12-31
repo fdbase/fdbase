@@ -30,16 +30,6 @@
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-edition%202024-111111" alt="Rust Edition 2024"></a>
 </p>
 
-<br />
-
-<a href="https://box.fdbase.com">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://fdbase.com/screenshots/hub-ai-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="https://fdbase.com/screenshots/hub-ai-light.webp">
-    <img alt="FDBase — Self-hosted, local-first AI knowledge & collaboration OS" src="https://fdbase.com/screenshots/hub-ai-light.webp" width="100%">
-  </picture>
-</a>
-
 </div>
 
 FDBase ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded Web UI, **15 toggleable Core Plugins**, **20 built-in Agent Tools**, and **PostgreSQL 17** as its sole state store—zero Redis, message brokers, or external search clusters required.

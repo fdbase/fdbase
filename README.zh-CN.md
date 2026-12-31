@@ -30,16 +30,6 @@
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-edition%202024-111111" alt="Rust Edition 2024"></a>
 </p>
 
-<br />
-
-<a href="https://box.fdbase.com">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://fdbase.com/screenshots/hub-ai-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="https://fdbase.com/screenshots/hub-ai-light.webp">
-    <img alt="FDBase — 自托管、本地优先的 AI 知识与协作底座" src="https://fdbase.com/screenshots/hub-ai-light.webp" width="100%">
-  </picture>
-</a>
-
 </div>
 
 FDBase 以单个约 **19 MiB** 的纯 Rust 静态二进制（`fdbased`）交付，内嵌工作台界面、**15 个可自由开关的核心插件**与 **20 个内置 Agent 工具**，以 **PostgreSQL 17** 作为唯一数据真源——零 Redis、零消息队列、零外部搜索引擎集群依赖。
