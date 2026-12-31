@@ -1,0 +1,665 @@
+{
+  "schema_version": "fdbase.ios.openapi.paths/v2",
+  "upstream_repo": "fdbase/fdbase",
+  "upstream_runtime": "fdbase",
+  "upstream_commit": "77e032c896e73fc3eff27b0a2a2f0edb5c37895f",
+  "allowed_plugin_proxy_prefixes": [
+    "/api/v1/ext/routes/",
+    "/api/v1/ext/trusted-esm/",
+    "/api/v1/ext/vfs-stream/",
+    "/api/v1/ext/plugins/"
+  ],
+  "banned_removed_prefixes": [],
+  "raw_streaming_paths": {
+    "/api/v1/agent/runs/{run_id}/events": [
+      "GET"
+    ],
+    "/api/v1/conversations/{id}/messages/stream": [
+      "POST"
+    ],
+    "/api/v1/events/stream": [
+      "GET"
+    ],
+    "/api/v1/kb/documents/{id}/download": [
+      "GET"
+    ],
+    "/api/v1/spaces/{slug}/download": [
+      "GET"
+    ],
+    "/api/v1/spaces/{slug}/uploads/{upload_id}/parts/{part}": [
+      "PUT"
+    ]
+  },
+  "paths": {
+    "/api/v1/agent/runs": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/agent/runs/{run_id}": [
+      "GET"
+    ],
+    "/api/v1/agent/runs/{run_id}/cancel": [
+      "POST"
+    ],
+    "/api/v1/agent/runs/{run_id}/clarify/{question_id}": [
+      "POST"
+    ],
+    "/api/v1/agent/runs/{run_id}/steer": [
+      "POST"
+    ],
+    "/api/v1/approvals": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/approvals/count": [
+      "GET"
+    ],
+    "/api/v1/approvals/{id}": [
+      "GET"
+    ],
+    "/api/v1/approvals/{id}/decide": [
+      "POST"
+    ],
+    "/api/v1/approvals/{id}/timeline": [
+      "GET"
+    ],
+    "/api/v1/audit": [
+      "GET"
+    ],
+    "/api/v1/auth/api-tokens/{id}/rotate": [
+      "POST"
+    ],
+    "/api/v1/auth/desktop/exchange": [
+      "POST"
+    ],
+    "/api/v1/auth/events": [
+      "GET"
+    ],
+    "/api/v1/auth/login": [
+      "POST"
+    ],
+    "/api/v1/auth/logout": [
+      "POST"
+    ],
+    "/api/v1/auth/me": [
+      "GET"
+    ],
+    "/api/v1/auth/oidc/providers": [
+      "GET"
+    ],
+    "/api/v1/auth/oidc/{slug}/callback": [
+      "POST"
+    ],
+    "/api/v1/auth/oidc/{slug}/login": [
+      "GET"
+    ],
+    "/api/v1/auth/oidc/{slug}/start": [
+      "POST"
+    ],
+    "/api/v1/auth/pair-codes": [
+      "POST"
+    ],
+    "/api/v1/auth/pair-codes/preview": [
+      "POST"
+    ],
+    "/api/v1/auth/pair-codes/redeem": [
+      "POST"
+    ],
+    "/api/v1/auth/sessions": [
+      "GET"
+    ],
+    "/api/v1/auth/sessions/revoke-others": [
+      "POST"
+    ],
+    "/api/v1/auth/sessions/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/auth/tokens": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/auth/tokens/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/auth/tokens/{id}/rotate": [
+      "POST"
+    ],
+    "/api/v1/auth/web-ticket": [
+      "POST"
+    ],
+    "/api/v1/auth/web-ticket/exchange": [
+      "POST"
+    ],
+    "/api/v1/auth/web-ticket/redeem": [
+      "POST"
+    ],
+    "/api/v1/brand": [
+      "GET"
+    ],
+    "/api/v1/calendar/calendars": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/calendar/calendars/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/calendar/calendars/{id}/export.ics": [
+      "GET"
+    ],
+    "/api/v1/calendar/events": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/calendar/events/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/calendar/freebusy": [
+      "GET"
+    ],
+    "/api/v1/calendar/import.ics": [
+      "POST"
+    ],
+    "/api/v1/capabilities": [
+      "GET"
+    ],
+    "/api/v1/channels/bindings": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/channels/bindings/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/channels/cards": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/channels/cards/callback": [
+      "POST"
+    ],
+    "/api/v1/collab/presence": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/collab/threads": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/collab/threads/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/collab/threads/{id}/comments": [
+      "POST"
+    ],
+    "/api/v1/collab/threads/{id}/status": [
+      "PATCH"
+    ],
+    "/api/v1/compute-nodes/heartbeat": [
+      "POST"
+    ],
+    "/api/v1/compute-nodes/{slug}/ws": [
+      "GET"
+    ],
+    "/api/v1/connectors": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/connectors/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/connectors/{id}/inbound": [
+      "POST"
+    ],
+    "/api/v1/connectors/{id}/runs": [
+      "GET"
+    ],
+    "/api/v1/connectors/{id}/writeback": [
+      "POST"
+    ],
+    "/api/v1/conversations": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/conversations/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/conversations/{id}/messages": [
+      "GET"
+    ],
+    "/api/v1/conversations/{id}/stop": [
+      "POST"
+    ],
+    "/api/v1/dashboard/overview": [
+      "GET"
+    ],
+    "/api/v1/devstudio/probes": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/ext/plugins": [
+      "GET"
+    ],
+    "/api/v1/ext/plugins/{plugin_id}/http": [
+      "POST"
+    ],
+    "/api/v1/ext/wire/ws": [
+      "GET"
+    ],
+    "/api/v1/extensions/ui-manifest": [
+      "GET"
+    ],
+    "/api/v1/fitout/import": [
+      "POST"
+    ],
+    "/api/v1/fitout/installs": [
+      "GET"
+    ],
+    "/api/v1/fitout/installs/{id}": [
+      "GET"
+    ],
+    "/api/v1/fitout/installs/{id}/overlay": [
+      "POST"
+    ],
+    "/api/v1/fitout/installs/{id}/revisions": [
+      "GET"
+    ],
+    "/api/v1/gitkb/check": [
+      "POST"
+    ],
+    "/api/v1/gitkb/config": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/gitkb/pull": [
+      "POST"
+    ],
+    "/api/v1/gitkb/push": [
+      "POST"
+    ],
+    "/api/v1/gitkb/runs": [
+      "GET"
+    ],
+    "/api/v1/health": [
+      "GET"
+    ],
+    "/api/v1/kb/documents": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/kb/documents/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/kb/folders": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/kb/folders/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/kb/search": [
+      "GET"
+    ],
+    "/api/v1/kb/upload": [
+      "POST"
+    ],
+    "/api/v1/mcp": [
+      "POST"
+    ],
+    "/api/v1/mcp/servers": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/mcp/servers/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/mcp/servers/{id}/invoke": [
+      "POST"
+    ],
+    "/api/v1/mcp/servers/{id}/sync": [
+      "POST"
+    ],
+    "/api/v1/meetings": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/meetings/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/meetings/{id}/action-items": [
+      "POST"
+    ],
+    "/api/v1/meetings/{id}/action-items/{item_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/meetings/{id}/audio": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/members": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/members/{id}": [
+      "PATCH"
+    ],
+    "/api/v1/oidc/providers": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/oidc/providers/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/ontology/action-runs": [
+      "GET"
+    ],
+    "/api/v1/ontology/action-types": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/ontology/action-types/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/ontology/action-types/{id}/execute": [
+      "POST"
+    ],
+    "/api/v1/ontology/batch-query": [
+      "POST"
+    ],
+    "/api/v1/ontology/link-types": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/ontology/link-types/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/ontology/links": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/ontology/links/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/ontology/object-types": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/ontology/object-types/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/ontology/objects": [
+      "POST"
+    ],
+    "/api/v1/ontology/objects/query": [
+      "POST"
+    ],
+    "/api/v1/ontology/objects/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/ontology/spaces/{slug}/actions/executions": [
+      "GET"
+    ],
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/actions/{actionType}/execute": [
+      "POST"
+    ],
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/links/{linkType}/traverse": [
+      "POST"
+    ],
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/query": [
+      "POST"
+    ],
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/{objectId}": [
+      "GET"
+    ],
+    "/api/v1/ontology/spaces/{slug}/schemas": [
+      "GET",
+      "POST",
+      "PUT"
+    ],
+    "/api/v1/openapi.json": [
+      "GET"
+    ],
+    "/api/v1/plugins": [
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/projects": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/projects/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/projects/{id}/milestones": [
+      "POST"
+    ],
+    "/api/v1/projects/{id}/milestones/{milestone_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/projects/{id}/tasks": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/projects/{id}/tasks/batch-transition": [
+      "POST"
+    ],
+    "/api/v1/projects/{id}/tasks/{task_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/projects/{id}/tasks/{task_id}/transition": [
+      "POST"
+    ],
+    "/api/v1/providers": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/providers/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/providers/{id}/test": [
+      "POST"
+    ],
+    "/api/v1/public/shares/{token}": [
+      "POST"
+    ],
+    "/api/v1/rag/documents": [
+      "GET"
+    ],
+    "/api/v1/rag/documents/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/rag/index": [
+      "POST"
+    ],
+    "/api/v1/rag/search": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/rag/sources": [
+      "DELETE"
+    ],
+    "/api/v1/rag/status": [
+      "GET"
+    ],
+    "/api/v1/refinery/documents": [
+      "GET"
+    ],
+    "/api/v1/refinery/documents/text": [
+      "POST"
+    ],
+    "/api/v1/refinery/documents/upload": [
+      "POST"
+    ],
+    "/api/v1/refinery/documents/{id}": [
+      "DELETE",
+      "GET"
+    ],
+    "/api/v1/refinery/documents/{id}/reprocess": [
+      "POST"
+    ],
+    "/api/v1/refinery/search": [
+      "GET"
+    ],
+    "/api/v1/search": [
+      "GET"
+    ],
+    "/api/v1/settings": [
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/setup/init": [
+      "POST"
+    ],
+    "/api/v1/setup/status": [
+      "GET"
+    ],
+    "/api/v1/shares": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/shares/{id}": [
+      "DELETE"
+    ],
+    "/api/v1/shell/bootstrap": [
+      "GET"
+    ],
+    "/api/v1/skills": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/skills/scan": [
+      "POST"
+    ],
+    "/api/v1/skills/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/spaces": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{id}/members": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{id}/members/{user_id}": [
+      "DELETE"
+    ],
+    "/api/v1/spaces/{slug}/file": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{slug}/files/governance": [
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{slug}/files/scoped-ticket": [
+      "POST"
+    ],
+    "/api/v1/spaces/{slug}/tree": [
+      "GET"
+    ],
+    "/api/v1/system/version": [
+      "GET"
+    ],
+    "/api/v1/tables": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/tables/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/tables/{id}/export.csv": [
+      "GET"
+    ],
+    "/api/v1/tables/{id}/fields": [
+      "POST"
+    ],
+    "/api/v1/tables/{id}/fields/{field_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/tables/{id}/records": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/tables/{id}/records/import": [
+      "POST"
+    ],
+    "/api/v1/tables/{id}/records/query": [
+      "POST"
+    ],
+    "/api/v1/tables/{id}/records/{record_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/tools": [
+      "GET"
+    ],
+    "/api/v1/updater/check": [
+      "GET"
+    ],
+    "/api/v1/updater/jobs": [
+      "GET"
+    ],
+    "/api/v1/updater/releases": [
+      "GET"
+    ],
+    "/api/v1/usage": [
+      "GET"
+    ],
+    "/api/v1/workflows": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/workflows/runs": [
+      "GET"
+    ],
+    "/api/v1/workflows/runs/{run_id}": [
+      "GET"
+    ],
+    "/api/v1/workflows/runs/{run_id}/resume": [
+      "POST"
+    ],
+    "/api/v1/workflows/{id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/workflows/{id}/trigger": [
+      "POST"
+    ],
+    "/api/v1/workflows/{id}/webhook": [
+      "POST"
+    ]
+  }
+}

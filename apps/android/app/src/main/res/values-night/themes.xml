@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FDBase" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#0A0A0B</item>
+    </style>
+
+    <style name="Theme.FDBase.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#0A0A0B</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_mark</item>
+        <item name="postSplashScreenTheme">@style/Theme.FDBase</item>
+    </style>
+</resources>

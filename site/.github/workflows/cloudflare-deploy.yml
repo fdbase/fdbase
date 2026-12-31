@@ -1,0 +1,266 @@
+name: Cloudflare Deploy
+
+# Codync-style physical secret isolation:
+# 1. `build` runs with ZERO secrets (no CLOUDFLARE_API_TOKEN / ACCOUNT_ID) and produces
+#    an integrity-verified static + worker bundle artifact (`dist-checksums.sha256`).
+# 2. `deploy` runs in an isolated job with secrets, verifies artifact checksums, installs
+#    wrangler strictly with `--ignore-scripts` (zero untrusted lifecycle/install scripts),
+#    deploys workers, and verifies live R2 edge invariants (404 JSON on missing keys).
+# 3. `notify-failure` alerts on any failed build/deploy job.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "index.html"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "vite.config.ts"
+      - "wrangler.jsonc"
+      - "src/**"
+      - "public/**"
+      - "worker/**"
+      - "releases-worker/**"
+      - "ingest-worker/**"
+      - ".github/workflows/cloudflare-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_releases_worker:
+        description: "Deploy fdbase-releases-worker (R2 edge gateway)"
+        type: boolean
+        default: true
+      deploy_ingest_worker:
+        description: "Deploy fdbase-ingest-worker (ingest.fdbase.com)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: cloudflare-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build & Verify (Zero Secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      deploy_releases: ${{ steps.changes.outputs.releases }}
+      deploy_ingest: ${{ steps.changes.outputs.ingest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect worker deployment scope
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASES: ${{ inputs.deploy_releases_worker }}
+          INPUT_INGEST: ${{ inputs.deploy_ingest_worker }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "releases=${INPUT_RELEASES}" >> "${GITHUB_OUTPUT}"
+            echo "ingest=${INPUT_INGEST}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          if printf '%s\n' "${changed}" | grep -q '^releases-worker/'; then
+            echo "releases=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "releases=false" >> "${GITHUB_OUTPUT}"
+          fi
+          if printf '%s\n' "${changed}" | grep -q '^ingest-worker/'; then
+            echo "ingest=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ingest=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies (unprivileged build job)
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Run full local gate (hygiene, typecheck, SEO & worker unit tests)
+        run: make fast-all
+
+      - name: Build production bundle
+        run: pnpm exec vite build
+
+      - name: Assemble verified deploy bundle & SHA-256 manifest
+        run: |
+          set -euo pipefail
+          rm -rf .deploy-bundle
+          mkdir -p .deploy-bundle/src/data
+          cp -R dist .deploy-bundle/dist
+          cp -R worker .deploy-bundle/worker
+          cp src/data/registry.ts .deploy-bundle/src/data/registry.ts
+          cp wrangler.jsonc package.json .deploy-bundle/
+          cp -R releases-worker .deploy-bundle/releases-worker
+          cp -R ingest-worker .deploy-bundle/ingest-worker
+          rm -rf .deploy-bundle/releases-worker/.wrangler .deploy-bundle/ingest-worker/.wrangler
+          (
+            cd .deploy-bundle
+            find . -type f ! -name 'dist-checksums.sha256' | LC_ALL=C sort | xargs sha256sum > dist-checksums.sha256
+          )
+
+      - name: Upload deploy bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cloudflare-deploy-bundle
+          path: .deploy-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to Cloudflare (Secret-Isolated)
+    needs: [build]
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download verified deploy bundle (no repository checkout or build scripts)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cloudflare-deploy-bundle
+          path: deploy-bundle
+
+      - name: Verify bundle SHA-256 integrity
+        working-directory: deploy-bundle
+        run: sha256sum -c dist-checksums.sha256 >/dev/null
+
+      - name: Install Wrangler strictly with --ignore-scripts
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/wrangler-bin"
+          npm install \
+            --prefix "${RUNNER_TEMP}/wrangler-bin" \
+            --no-save \
+            --no-audit \
+            --no-fund \
+            --ignore-scripts \
+            wrangler@4
+          echo "${RUNNER_TEMP}/wrangler-bin/node_modules/.bin" >> "${GITHUB_PATH}"
+
+      - name: Verify Cloudflare credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret."
+            exit 1
+          fi
+
+      - name: Deploy fdbase-releases-worker (R2 gateway)
+        if: ${{ needs.build.outputs.deploy_releases == 'true' }}
+        working-directory: deploy-bundle/releases-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
+
+      - name: Deploy fdbase-site (edge SEO worker + static assets)
+        working-directory: deploy-bundle
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
+
+      - name: Deploy fdbase-ingest-worker (ingest.fdbase.com)
+        if: ${{ needs.build.outputs.deploy_ingest == 'true' }}
+        working-directory: deploy-bundle/ingest-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
+
+      - name: Post-deploy edge separation smoke check
+        run: |
+          set -euo pipefail
+          curl -fsS "https://fdbase.com/releases/healthz" | grep -q '"ok":true'
+          curl -fsS "https://fdbase.com/registry/healthz" | grep -q '"ok":true'
+
+          hdrs="$(mktemp)"
+          body="$(mktemp)"
+          status="$(curl -sS -D "${hdrs}" -o "${body}" -w '%{http_code}' "https://fdbase.com/releases/__deploy_smoke_missing__.json")"
+          if [[ "${status}" != "404" ]]; then
+            echo "::error::Expected 404 on missing R2 key, got ${status}"
+            exit 1
+          fi
+          if ! grep -qi '^content-type: application/json' "${hdrs}"; then
+            echo "::error::Missing R2 key did not return application/json (possible SPA fallback regression)"
+            exit 1
+          fi
+          if grep -qi '<html' "${body}"; then
+            echo "::error::Missing R2 key returned HTML instead of strict 404 JSON"
+            exit 1
+          fi
+          rm -f "${hdrs}" "${body}"
+          echo "PASS: R2 edge separation and strict 404 JSON verified."
+
+  notify-failure:
+    name: Failure Alert
+    needs: [build, deploy]
+    if: ${{ failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Emit failure alert summary & optional webhook
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Cloudflare Deploy Failed"
+            echo ""
+            echo "- **Repository**: \`${GITHUB_REPOSITORY}\`"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+            echo "- **Build job**: \`${BUILD_RESULT}\`"
+            echo "- **Deploy job**: \`${DEPLOY_RESULT}\`"
+            echo "- **Run**: ${RUN_URL}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          echo "::error title=Cloudflare Deploy Failed::build=${BUILD_RESULT} deploy=${DEPLOY_RESULT} commit=${COMMIT_SHA} run=${RUN_URL}"
+
+          if [[ -n "${ALERT_WEBHOOK_URL:-}" ]]; then
+            payload="$(node -e 'console.log(JSON.stringify({
+              event: "cloudflare_deploy_failed",
+              repository: process.env.GITHUB_REPOSITORY,
+              commit: process.env.COMMIT_SHA,
+              build_result: process.env.BUILD_RESULT,
+              deploy_result: process.env.DEPLOY_RESULT,
+              run_url: process.env.RUN_URL,
+            }))')"
+            curl -fsS -X POST \
+              -H "Content-Type: application/json" \
+              --data "${payload}" \
+              "${ALERT_WEBHOOK_URL}" >/dev/null || echo "::warning::Failure alert webhook delivery failed"
+          fi

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.workspace-calendar",
+  "slug": "workspace-calendar",
+  "version": "0.18.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "fdb.tool.provider",
+    "fdb.search.provider",
+    "fdb.resource.resolver",
+    "http.assets",
+    "cap.workspace.calendar/v1"
+  ],
+  "mobileSupport": {
+    "renderTier": "l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/workspace-calendar/mobile/summary"
+    ]
+  },
+  "name": {
+    "en": "Workspace Calendar",
+    "zh-CN": "协作日历"
+  },
+  "description": {
+    "en": "Shared team and private calendars for FDBase spaces with recurring schedules, smart free-slot finding, AI assistant scheduling, reminders, .ics import/export, and mobile agenda summaries.",
+    "zh-CN": "面向 FDBase 空间的团队共享与个人私密日历，支持循环日程、智能找空档、AI 助手约会排期、会前提醒、.ics 导入导出及移动端原生日程摘要。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-calendar/v0.18.0/workspace-calendar-0.18.0-linux-amd64.fdbpkg",
+        "sha256": "391e52a36d1cb4a98aa7ba64cc9ee58f3a3c4fc8d4861df03871ac90cf51ac32",
+        "sizeBytes": 4687729
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-calendar/v0.18.0/workspace-calendar-0.18.0-linux-arm64.fdbpkg",
+        "sha256": "ce9d4428816ea0d0e2dc640bbfdee1df15e9367390673aca630b327ef3367d06",
+        "sizeBytes": 4236253
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-calendar/v0.18.0/workspace-calendar-0.18.0-darwin-arm64.fdbpkg",
+        "sha256": "0bb643ce606618d604d86dad0342e447094cfa731974055769353f4d1ba4f085",
+        "sizeBytes": 4415314
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/workspace-calendar:0.9.1",
+      "digest": "sha256:6dd39f39fad9ccabc95f1995057200c151db21d9ad78c1b955e48b6b65a9edd8"
+    }
+  }
+}

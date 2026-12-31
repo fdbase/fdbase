@@ -1,0 +1,16 @@
+# FDBase iOS SwiftFormat Configuration (Swift 6.0 / Tone UI v1.3 / SwiftPM)
+--swiftversion 6.0
+--indent 4
+--indentcase false
+--maxwidth 120
+--wraparguments before-first
+--wrapparameters before-first
+--wrapcollections before-first
+--commas always
+--semicolons never
+--trimwhitespace always
+--importgrouping testable-bottom
+--self remove
+--stripunusedargs closure-only
+--linebreaks lf
+--exclude Sources/ToneUI/Generated,contracts/generated,.build,.swiftpm,FDBase.xcodeproj

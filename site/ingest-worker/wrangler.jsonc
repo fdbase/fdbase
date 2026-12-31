@@ -1,0 +1,42 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "fdbase-ingest-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "ingest.fdbase.com",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "INGEST_DB",
+      "database_name": "fdbase-ingest-db",
+      "database_id": "224d7cb0-b7d7-4e57-98c4-fea8a21af72e"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "INGEST_BUCKET",
+      "bucket_name": "fdbase-ingest-artifacts",
+      "preview_bucket_name": "fdbase-ingest-artifacts-preview"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  "vars": {
+    "INGEST_PAUSE_ATTACHMENTS": "false",
+    "MAX_FEEDBACK_ATTACHMENT_BYTES": "8388608",
+    "ALERT_EMAIL_FROM": "noreply@fdbase.com",
+    "ALERT_EMAIL_FROM_NAME": "FDBase 诊断与反馈中心",
+    "ALERT_EMAIL_TO": "support@fdbase.com"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

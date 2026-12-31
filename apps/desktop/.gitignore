@@ -1,0 +1,40 @@
+# Environment, secrets & signing material
+.env
+.env.*
+!.env.example
+.release-keys/
+*.priv.pem
+*.p12
+*.pfx
+*.cer
+
+# Rust edge workspace build outputs
+edge/target/
+**/*.rs.bk
+
+# Electron desktop build & packaging outputs
+desktop/dist/
+desktop/release/
+dist/
+coverage/
+*.tsbuildinfo
+*.dmg
+*.AppImage
+*.blockmap
+
+# Node / pnpm
+node_modules/
+
+# Runtime & local test data
+data/
+
+# Python
+__pycache__/
+*.pyc
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

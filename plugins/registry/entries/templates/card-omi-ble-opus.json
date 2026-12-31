@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "templateKind": "device_card",
+  "id": "fdbase.card-omi-ble-opus",
+  "slug": "card-omi-ble-opus",
+  "version": "1.0.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier1",
+  "status": "upcoming",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Omi BLE Opus Wearable",
+    "zh-CN": "Omi 蓝牙 Opus 穿戴设备"
+  },
+  "description": {
+    "en": "Zero-code BLE GATT protocol card for open-source BasedHardware Omi devices with Opus streaming, RTC sync, and SD offload.",
+    "zh-CN": "基于 BasedHardware/omi 开源协议的零代码蓝牙说明卡，支持 Opus 实时流、RTC 对时与 SD 卡离线同步。"
+  },
+  "requiresPlugins": [],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/card-omi-ble-opus-1.0.0.fdbpkg",
+      "sha256": null,
+      "sizeBytes": null,
+      "maxSizeBytes": 16384
+    }
+  }
+}

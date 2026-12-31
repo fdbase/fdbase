@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-external-portal",
+  "slug": "ext-external-portal",
+  "version": "0.13.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "External Partner Portal",
+    "zh-CN": "客户与供应商免登录对账页"
+  },
+  "description": {
+    "en": "Issue revocable, login-free HMAC-SHA256 reconciliation links for quotations, purchase orders, delivery notes, and monthly statements. Recursively strips confidential cost, margin, and internal-note fields before storage or display, isolates internal whispers from partner replies, supports itemized dispute triage, optional passcode and action policies, print-ready guest statements, and tamper-evident SHA-256 + HMAC e-signoff certificates.",
+    "zh-CN": "为报价单、采购单、发货单与月结对账单生成免登录、有有效期、可续期可撤销的 HMAC-SHA256 安全对账链接。落库前自动递归剥离底价、成本、毛利与内部备忘字段，内部私语与外部沟通物理隔离，支持逐行争议受理与调账处理、可选访问口令与权限策略、中英双语可打印对账页，以及可离线校验的 SHA-256 + HMAC 电子签认存证。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-external-portal/v0.13.0/ext-external-portal-0.13.0-linux-amd64.fdbpkg",
+        "sha256": "861162665199231d7dcbdbfb40f2ef890241944e12b11567f8bc9d705b0fe55f",
+        "sizeBytes": 5538864
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-external-portal/v0.13.0/ext-external-portal-0.13.0-linux-arm64.fdbpkg",
+        "sha256": "08c722ed5ef5e6592bd55865d6ede258bd608c37a0239bc77a847c8082306eb8",
+        "sizeBytes": 5000758
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-external-portal/v0.13.0/ext-external-portal-0.13.0-darwin-arm64.fdbpkg",
+        "sha256": "884874f2ff21036f2b284210875b5411975b319fcff27846347b73306c69c7cc",
+        "sizeBytes": 5218434
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-external-portal:0.13.0",
+      "digest": "sha256:5e8cb29ec59a7636c340dfcb916aefd615e4d1b23335dedff6acb771c59e7ec0"
+    }
+  }
+}

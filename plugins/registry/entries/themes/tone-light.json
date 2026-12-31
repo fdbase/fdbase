@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "theme",
+  "id": "fdbase.theme-tone-light",
+  "slug": "tone-light",
+  "version": "1.0.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "scope": "both",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Light Theme",
+    "zh-CN": "浅色主题"
+  },
+  "description": {
+    "en": "Clean, high-contrast light interface tuned for everyday readability.",
+    "zh-CN": "高对比纯白默认界面。"
+  },
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/tone-light-1.0.1.fdbpkg",
+      "sha256": "5ac389abd6e299d0c81796460dd694a7ad7fa0cd500bc7a8b2ff0acc707a63e3",
+      "sizeBytes": 2569,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

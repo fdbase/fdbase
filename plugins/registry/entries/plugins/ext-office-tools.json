@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-office-tools",
+  "slug": "ext-office-tools",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Office & PDF Tools",
+    "zh-CN": "Office 与 PDF 离线工具集"
+  },
+  "description": {
+    "en": "100% offline Word, Excel, PowerPoint, and PDF engine for teams and AI agents—zero external network access. Fill corporate templates, generate executive reports, red-header notices, bids, and Typst PDFs, and protect files with visible/blind watermarks and tamper-evident Ed25519 seals.",
+    "zh-CN": "100% 纯离线、零外网出站的 Word / Excel / PPT 与 PDF 文档引擎。让团队与 AI Agent 安全套打企业母版、生成多表 Excel 与财务简报、一键排版红头公文与政企标书及 Typst 出版级 PDF，并为外发文档加注可见/隐式盲水印与 Ed25519 防篡改签章验真。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-tools/v0.17.0/ext-office-tools-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "99006d36a3555cd1493cc8dd14cca7201b15dc20d28b50b5a405c08b95cf33d8",
+        "sizeBytes": 6226521
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-tools/v0.17.0/ext-office-tools-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "5e336f421ba8bd87b8465fa7a74cb4c96891ce842cc6970ce66a098a33b93646",
+        "sizeBytes": 5635395
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-tools/v0.17.0/ext-office-tools-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "9f944c67469ad334d3bc88c03433ceaeb5d0e85e43bd8e617d4125d20da69ee9",
+        "sizeBytes": 5853153
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-office-tools:0.17.0",
+      "digest": "sha256:59f24b0d56984b4c4a1dba8379e61d6270b3241120d91a2323d53a600a79fb0a"
+    }
+  }
+}

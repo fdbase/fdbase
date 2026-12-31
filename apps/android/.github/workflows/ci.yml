@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Android Repo Hygiene, Contracts & Token Codegen
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run repository hygiene, contract lock, Tone IR schema, token drift & security checks
+        run: |
+          set -euo pipefail
+          python3 scripts/check-android-repo.py --require-yaml
+
+      - name: Run deterministic Tone UI Kotlin token codegen unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts/test_generate_tone_tokens.py -v
+
+  constitution:
+    name: Android HCI v2.0 & Constitution Static Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Android source-level HCI v2.0 & constitution static checks
+        run: |
+          set -euo pipefail
+          python3 scripts/check-android-constitution.py
+
+  android:
+    name: Android Native (Kotlin/Compose — JDK 21)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-cleanup: on-success
+
+      - name: Run Android check, dual-flavor APKs, androidTest, baselineprofile/benchmark & Roborazzi verification
+        run: >-
+          ./gradlew check
+          :app:assembleFossDebug
+          :app:assemblePlayDebug
+          :app:assembleFossRelease
+          :app:assemblePlayRelease
+          :app:assembleFossDebugAndroidTest
+          :baselineprofile:assemble
+          :benchmark:assemble
+          :core:tone:verifyRoborazziDebug
+          :core:toneir:verifyRoborazziDebug
+          :app:verifyRoborazziFossDebug
+          :app:verifyRoborazziPlayDebug
+          --build-cache --parallel --configuration-cache --stacktrace
+
+      - name: Enforce dual-flavor release APK size budgets (<= 18 MiB each)
+        run: |
+          set -euo pipefail
+          MAX_BYTES=18874368
+          for flavor in foss play; do
+            APK_DIR="app/build/outputs/apk/${flavor}/release"
+            APK_PATH="$(find "${APK_DIR}" -maxdepth 2 -type f -name '*.apk' | head -n 1 || true)"
+            if [[ -z "${APK_PATH}" || ! -f "${APK_PATH}" ]]; then
+              echo "::error::Release APK not found under ${APK_DIR}"
+              exit 1
+            fi
+            ACTUAL_BYTES="$(wc -c < "${APK_PATH}" | tr -d '[:space:]')"
+            echo "Release APK [${flavor}]: ${APK_PATH} (${ACTUAL_BYTES} bytes / budget ${MAX_BYTES} bytes)"
+            if (( ACTUAL_BYTES > MAX_BYTES )); then
+              echo "::error::Release APK [${flavor}] size ${ACTUAL_BYTES} bytes exceeds 18 MiB (${MAX_BYTES} bytes) budget"
+              exit 1
+            fi
+          done
+          echo "PASS: Both foss and play Release APKs are within the 18 MiB size budget."
+
+  ci-gate:
+    name: CI Gate
+    needs: [hygiene, constitution, android]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce aggregate CI Gate
+        env:
+          HYGIENE_RESULT: ${{ needs.hygiene.result }}
+          CONSTITUTION_RESULT: ${{ needs.constitution.result }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+        run: |
+          set -euo pipefail
+          echo "hygiene=${HYGIENE_RESULT}, constitution=${CONSTITUTION_RESULT}, android=${ANDROID_RESULT}"
+          if [[ "${HYGIENE_RESULT}" != "success" ]]; then
+            echo "::error::Android Repo Hygiene failed (${HYGIENE_RESULT})"
+            exit 1
+          fi
+          if [[ "${CONSTITUTION_RESULT}" != "success" ]]; then
+            echo "::error::Android HCI v2.0 & Constitution Gate failed (${CONSTITUTION_RESULT})"
+            exit 1
+          fi
+          if [[ "${ANDROID_RESULT}" != "success" ]]; then
+            echo "::error::Android Native CI failed (${ANDROID_RESULT})"
+            exit 1
+          fi
+          echo "PASS: CI Gate green."

@@ -1,0 +1,100 @@
+{
+  "pack_id": "fdbase.template.project-sprint",
+  "name": "Project Sprint & Delivery",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": [
+    "ext-webhook-ingest",
+    "channel-feishu"
+  ],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": {
+      "en": "Project Sprint & Delivery",
+      "zh-CN": "研发迭代与交付管理"
+    },
+    "summary": "Agile sprint planning, issue triage, milestone tracking, CI webhook ingestion, and release gate approvals.",
+    "tables": [
+      {
+        "slug": "sprints",
+        "name": "Sprints",
+        "fields": [
+          { "name": "sprint_code", "type": "text", "required": true },
+          { "name": "goal", "type": "text", "required": true },
+          { "name": "status", "type": "single_select", "options": ["Planned", "Active", "Completed"], "default": "Planned" },
+          { "name": "start_date", "type": "date", "required": true },
+          { "name": "end_date", "type": "date", "required": true }
+        ]
+      },
+      {
+        "slug": "issues",
+        "name": "Issues",
+        "fields": [
+          { "name": "key", "type": "text", "required": true },
+          { "name": "title", "type": "text", "required": true },
+          { "name": "status", "type": "single_select", "options": ["Backlog", "Ready", "In Progress", "In Review", "Done"], "default": "Backlog" },
+          { "name": "priority", "type": "single_select", "options": ["P0", "P1", "P2", "P3"], "default": "P2" },
+          { "name": "story_points", "type": "number", "default": 1 },
+          { "name": "sprint_ref", "type": "relation", "target_table": "sprints" },
+          { "name": "assignee", "type": "user" }
+        ]
+      },
+      {
+        "slug": "risk_register",
+        "name": "Delivery Risks",
+        "fields": [
+          { "name": "risk_title", "type": "text", "required": true },
+          { "name": "severity", "type": "single_select", "options": ["Low", "Medium", "High", "Critical"] },
+          { "name": "mitigation_plan", "type": "text" },
+          { "name": "status", "type": "single_select", "options": ["Open", "Mitigated", "Closed"], "default": "Open" }
+        ]
+      }
+    ],
+    "views": [
+      { "slug": "active-sprint-board", "table": "issues", "kind": "kanban", "group_by": "status" },
+      { "slug": "backlog-triage", "table": "issues", "kind": "grid", "filter": { "status": "Backlog" } },
+      { "slug": "open-risks", "table": "risk_register", "kind": "grid", "filter": { "status": "Open" } }
+    ],
+    "kb_folders": [
+      "Technical RFCs",
+      "Sprint Retrospectives",
+      "Release Checklists",
+      "Incident Runbooks"
+    ],
+    "workflows": [
+      {
+        "id": "wf_sprint_ci_alert",
+        "name": "CI Failure Webhook Triage",
+        "trigger": {
+          "plugin": "ext-webhook-ingest",
+          "route": "/webhook/ingest/ci-events"
+        },
+        "target_table": "issues",
+        "field_mappings": [
+          { "target_field": "key", "source_path": "run.id", "required": true },
+          { "target_field": "title", "source_path": "run.summary", "required": true },
+          { "target_field": "priority", "source_path": "run.severity", "required": false, "default_value": "P1" }
+        ],
+        "notify_plugin": "channel-feishu"
+      },
+      {
+        "id": "wf_release_gate_approval",
+        "name": "Production Release Gate Approval",
+        "trigger": {
+          "event": "tables.row.updated",
+          "table": "sprints",
+          "condition": "status == 'Completed'"
+        },
+        "requires_human_approval": true,
+        "approver_role": "release_manager"
+      }
+    ],
+    "ontology": {
+      "entities": ["Sprint", "Issue", "DeliveryRisk"],
+      "relations": [
+        { "from": "Issue", "type": "ASSIGNED_TO_SPRINT", "to": "Sprint" },
+        { "from": "DeliveryRisk", "type": "IMPACTS", "to": "Sprint" }
+      ]
+    }
+  }
+}

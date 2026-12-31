@@ -1,0 +1,109 @@
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background-color: var(--window-chrome);
+  color: var(--text);
+}
+
+.app-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-8) var(--space-8) 0;
+}
+
+/* Quiet Boot Loading Screen */
+.app-boot-loading {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-12);
+  background-color: var(--background);
+  color: var(--secondary);
+}
+
+.app-boot-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-s);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-title3);
+  font-weight: 700;
+}
+
+.app-boot-text {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.app-route-loading {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--background);
+  color: var(--tertiary);
+  font-size: var(--text-callout);
+}
+
+/* Base UI Tooltip Popup — floating layer uses 1px solid --outline */
+.base-tooltip-popup {
+  background-color: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-xs);
+  padding: var(--space-4) var(--space-8);
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  box-shadow: var(--shadow-m);
+  pointer-events: none;
+  z-index: 60;
+  transition: opacity var(--fade), transform var(--fade);
+}
+
+.base-tooltip-popup[data-starting-style],
+.base-tooltip-popup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+/* Base UI Switch — Codync quiet track, zero border */
+.base-switch-root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bubble-user);
+  padding: var(--space-2);
+  transition: background-color var(--hover);
+}
+
+.base-switch-root[data-checked] {
+  background-color: var(--accent-fill);
+}
+
+.base-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--white);
+  transition: transform var(--hover), background-color var(--hover);
+}
+
+.base-switch-root[data-checked] .base-switch-thumb {
+  transform: translateX(14px);
+  background-color: var(--on-accent);
+}

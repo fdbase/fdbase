@@ -1,0 +1,84 @@
+{
+  "pack_id": "fdbase.template.kb-wiki-ops",
+  "name": "Living Knowledge Base & Wiki Ops",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": [
+    "ext-office-refinery",
+    "ext-conn-feishu"
+  ],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": {
+      "en": "Living Knowledge Base & Wiki Ops",
+      "zh-CN": "活水知识库与文档运营"
+    },
+    "summary": "Structured enterprise knowledge governance with Office document refinery, Feishu doc sync, freshness audits, and terminology glossary.",
+    "tables": [
+      {
+        "slug": "doc_catalog",
+        "name": "Document Catalog",
+        "fields": [
+          { "name": "doc_title", "type": "text", "required": true },
+          { "name": "domain", "type": "single_select", "options": ["Engineering", "Product", "Operations", "Security", "HR"], "required": true },
+          { "name": "owner", "type": "user", "required": true },
+          { "name": "review_cycle_days", "type": "number", "default": 90 },
+          { "name": "last_verified_at", "type": "date" },
+          { "name": "status", "type": "single_select", "options": ["Draft", "Verified", "Needs Review", "Archived"], "default": "Draft" }
+        ]
+      },
+      {
+        "slug": "glossary_terms",
+        "name": "Domain Glossary",
+        "fields": [
+          { "name": "term", "type": "text", "required": true },
+          { "name": "definition", "type": "text", "required": true },
+          { "name": "aliases", "type": "multi_select" },
+          { "name": "canonical_doc_ref", "type": "relation", "target_table": "doc_catalog" }
+        ]
+      }
+    ],
+    "views": [
+      { "slug": "stale-docs-queue", "table": "doc_catalog", "kind": "grid", "filter": { "status": "Needs Review" } },
+      { "slug": "by-domain", "table": "doc_catalog", "kind": "kanban", "group_by": "domain" },
+      { "slug": "glossary-index", "table": "glossary_terms", "kind": "grid", "sort_by": "term" }
+    ],
+    "kb_folders": [
+      "Company Handbook",
+      "Architecture Decisions",
+      "Standard Operating Procedures",
+      "New Hire Onboarding"
+    ],
+    "workflows": [
+      {
+        "id": "wf_kb_office_ingest",
+        "name": "Office Document Refinery Pipeline",
+        "trigger": {
+          "event": "kb.file.uploaded",
+          "mime_types": [
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          ]
+        },
+        "processor_plugin": "ext-office-refinery",
+        "target_table": "doc_catalog"
+      },
+      {
+        "id": "wf_kb_feishu_sync",
+        "name": "Feishu Wiki Sync & Attestation",
+        "trigger": {
+          "schedule": "0 2 * * 1"
+        },
+        "connector_plugin": "ext-conn-feishu",
+        "requires_human_approval": false
+      }
+    ],
+    "ontology": {
+      "entities": ["Document", "GlossaryTerm"],
+      "relations": [
+        { "from": "GlossaryTerm", "type": "DEFINED_IN", "to": "Document" }
+      ]
+    }
+  }
+}

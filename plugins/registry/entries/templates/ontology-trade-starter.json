@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "id": "fdbase.ontology-trade-starter",
+  "slug": "ontology-trade-starter",
+  "version": "1.1.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Foreign Trade",
+    "zh-CN": "外贸数据模板"
+  },
+  "description": {
+    "en": "Ready-made customers, products, orders, and contracts template for export teams.",
+    "zh-CN": "客户、商品、订单与合同数据模板。"
+  },
+  "requiresPlugins": [],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/ontology-trade-starter-1.1.1.fdbpkg",
+      "sha256": "29ba2b050426592a2df113f69cb83df2864c4b235105f6d0ef04db2d5836d749",
+      "sizeBytes": 8325,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

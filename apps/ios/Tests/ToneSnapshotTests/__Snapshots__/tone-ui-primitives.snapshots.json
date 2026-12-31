@@ -1,0 +1,601 @@
+{
+  "device" : "iPhone 17",
+  "schemaVersion" : 1,
+  "snapshots" : {
+    "tone_banners_and_empty_state__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.0927,
+      "key" : "tone_banners_and_empty_state__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.963,
+        0.9626,
+        0.9624
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffedcccffffffffffffecddcdeccddeffffeefffffffffffffffffffffffffffffedbbbdeeeefffffffeddddddddffffffffffffffffffffffffffffeeffffffffffffffeefffffffffffffbccbffffffffffeddddddeffffffffffffffffffffffffffebbeffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 403,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_banners_and_empty_state__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.3962,
+      "key" : "tone_banners_and_empty_state__iphone17_dark",
+      "meanRGB" : [
+        0.0872,
+        0.0867,
+        0.0907
+      ],
+      "perceptualLumaGrid" : "1111111111111111123454111111111111243443244332111122111111111111111111111111111112365532222111111123333333311111111111111111111111111111111111111111111111111111111111545511111111112333223211111111111111111111111111366211111111111111111111111111111111111111",
+      "renderedHeightPx" : 403,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_banners_and_empty_state__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.0927,
+      "key" : "tone_banners_and_empty_state__iphone17_light",
+      "meanRGB" : [
+        0.963,
+        0.9626,
+        0.9624
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffedcccffffffffffffecddcdeccddeffffeefffffffffffffffffffffffffffffedbbbdeeeefffffffeddddddddffffffffffffffffffffffffffffeeffffffffffffffeefffffffffffffbccbffffffffffeddddddeffffffffffffffffffffffffffebbeffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 403,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_brand_override_wcag__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        0.9725,
+        0.9765,
+        0.9804
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.2406,
+      "key" : "tone_brand_override_wcag__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.7799,
+        0.8462,
+        0.9423
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffffffffffffffffffffffffffffffffffeddcceffffffffffdbaaaeffffffffffecccccccccccceff9444444444444aff94444599544449ff94444577544449ffb666666666666bffffffffffffffffffeccffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 174,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_brand_override_wcag__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0431,
+        0.0471,
+        0.0549
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.7299,
+      "key" : "tone_brand_override_wcag__iphone17_dark",
+      "meanRGB" : [
+        0.2669,
+        0.2289,
+        0.1294
+      ],
+      "perceptualLumaGrid" : "11111111111111111111111111111111111111111111111113444521111111111466773111111111124444444444442117cccccccccccc6117ccccb88bcccc7117ccccb9abcccc7115aaaaaaaaaaaa51111111111111111112441111111111111111111111111111111111111111111111111111111111111111111111111111",
+      "renderedHeightPx" : 174,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_brand_override_wcag__iphone17_light" : {
+      "backgroundRGB" : [
+        0.9725,
+        0.9765,
+        0.9804
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.2406,
+      "key" : "tone_brand_override_wcag__iphone17_light",
+      "meanRGB" : [
+        0.7799,
+        0.8462,
+        0.9423
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffffffffffffffffffffffffffffffffffeddcceffffffffffdbaaaeffffffffffecccccccccccceff9444444444444aff94444599544449ff94444577544449ffb666666666666bffffffffffffffffffeccffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 174,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_buttons_and_icons__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.4311,
+      "key" : "tone_buttons_and_icons__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.8138,
+        0.7957,
+        0.798
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffb22222222222222ba11111257411111aa11111111111111bfddddddddddddddffddefedffffffffffc9cfcaefffffffffeeeffffffffffffd78effffffffffffb87dceecffffffffb65deefeffffffffeccffffffffffffffeeeeeeeeeeeeeeffeeeeeedddeeeeeffeeeeeeeeeeeeeefffffffffffffffff",
+      "renderedHeightPx" : 232,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_buttons_and_icons__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.4732,
+      "key" : "tone_buttons_and_icons__iphone17_dark",
+      "meanRGB" : [
+        0.2469,
+        0.2294,
+        0.2336
+      ],
+      "perceptualLumaGrid" : "11111111111111114eeeeeeeeeeeeee46fffffdbacfffff55ffffffeeefffff5133332222222222113431221111111111584146111111111122211111111111113311111111111112872422411111111265232131111111112211111111111111111111111111111111111222211111111111111111111111111111111111111",
+      "renderedHeightPx" : 232,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_buttons_and_icons__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.4311,
+      "key" : "tone_buttons_and_icons__iphone17_light",
+      "meanRGB" : [
+        0.8138,
+        0.7957,
+        0.798
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffb22222222222222ba11111257411111aa11111111111111bfddddddddddddddffddefedffffffffffc9cfcaefffffffffeeeffffffffffffd78effffffffffffb87dceecffffffffb65deefeffffffffeccffffffffffffffeeeeeeeeeeeeeeffeeeeeedddeeeeeffeeeeeeeeeeeeeefffffffffffffffff",
+      "renderedHeightPx" : 232,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_cards_and_dividers__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.087,
+      "key" : "tone_cards_and_dividers__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.9683,
+        0.9683,
+        0.9685
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffffffffffffffffffdcddffffffffffffdcddffffffffffffffffffffffffffffdccddcccbdbccfffdcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffedcdffffffffffffdeddffffffffffffeddddddddfffffffeddccddddffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 243,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_cards_and_dividers__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.7479,
+      "key" : "tone_cards_and_dividers__iphone17_dark",
+      "meanRGB" : [
+        0.1254,
+        0.1254,
+        0.1333
+      ],
+      "perceptualLumaGrid" : "1111111111111111111111111111111113544111111111111344311111111111122221122222221114553445563655111441111111111111111111111111111111111111111111111222222222222221145542222222222114444222222222211344444444222221134455444522222112222222222222211111111111111111",
+      "renderedHeightPx" : 243,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_cards_and_dividers__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.087,
+      "key" : "tone_cards_and_dividers__iphone17_light",
+      "meanRGB" : [
+        0.9683,
+        0.9683,
+        0.9685
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffffffffffffffffffdcddffffffffffffdcddffffffffffffffffffffffffffffdccddcccbdbccfffdcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffedcdffffffffffffdeddffffffffffffeddddddddfffffffeddccddddffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 243,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chips_and_badges__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.0896,
+      "key" : "tone_chips_and_badges__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.9552,
+        0.9545,
+        0.9556
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffbffffffffffffffd19fffffffffffffa46edcfddfffffffa66ddbfcbfffffffc18ffffffffffffff8effffffffffffffffffffffffffffffdededfffffffffffcecedfffffffffffffffffffffffffffffffffffffffffffcededeffffffffffcededefffffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 146,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chips_and_badges__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.2241,
+      "key" : "tone_chips_and_badges__iphone17_dark",
+      "meanRGB" : [
+        0.0913,
+        0.0921,
+        0.0959
+      ],
+      "perceptualLumaGrid" : "111111111111111114111111111111112f711111111111115c933413411111115a934615511111113f811111111111111721111111111111111111111111111113132311111111111524341111111111111111111111111111111111111111111323232111111111142323211111111111111111111111111111111111111111",
+      "renderedHeightPx" : 146,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chips_and_badges__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.0896,
+      "key" : "tone_chips_and_badges__iphone17_light",
+      "meanRGB" : [
+        0.9552,
+        0.9545,
+        0.9556
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffbffffffffffffffd19fffffffffffffa46edcfddfffffffa66ddbfcbfffffffc18ffffffffffffff8effffffffffffffffffffffffffffffdededfffffffffffcecedfffffffffffffffffffffffffffffffffffffffffffcededeffffffffffcededefffffffffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 146,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chrome_header_tabbar_sheet__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.0648,
+      "key" : "tone_chrome_header_tabbar_sheet__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.9713,
+        0.9701,
+        0.9698
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffedbcefffffffffffedceefffffffdeffeeeffffffffffffffffffdfffffffffffcffebffdeffcfffedffedffeeffdfffeeffeeffefffefffffffffffffffffffffffffffffffffffddcfffffffffefffdcbfffffffffdfffffffffffffffffffdbcbbddccbbdfffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 282,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chrome_header_tabbar_sheet__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.5852,
+      "key" : "tone_chrome_header_tabbar_sheet__iphone17_dark",
+      "meanRGB" : [
+        0.1165,
+        0.1153,
+        0.1216
+      ],
+      "perceptualLumaGrid" : "1111111111111111123541111111111112342111111114211112111111111111111111211111111111411351132114111232133113211311122212211221131111111112211111111222222222222221145522222222232114662222222223211222222222222221146566445576422112222222222222211111111111111111",
+      "renderedHeightPx" : 282,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_chrome_header_tabbar_sheet__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.0648,
+      "key" : "tone_chrome_header_tabbar_sheet__iphone17_light",
+      "meanRGB" : [
+        0.9713,
+        0.9701,
+        0.9698
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffedbcefffffffffffedceefffffffdeffeeeffffffffffffffffffdfffffffffffcffebffdeffcfffedffedffeeffdfffeeffeeffefffefffffffffffffffffffffffffffffffffffddcfffffffffefffdcbfffffffffdfffffffffffffffffffdbcbbddccbbdfffffffffffffffffffffffffffffffffff",
+      "renderedHeightPx" : 282,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_error_and_l2_disclosure__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.0951,
+      "key" : "tone_error_and_l2_disclosure__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.964,
+        0.9618,
+        0.9624
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffeeccdfffffffffffedcccddefffffffffeeeeeeeffffffffffbadfffffffffffffeeeffffffffffffffffffffffffffecddfffffffffffffffffffffffffffffcccefffffffffeffffffffffffffffffefefffffffffffffccdefffffffffeffffffffffffffffffdddedddfddddeffffffffffffffffff",
+      "renderedHeightPx" : 333,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_error_and_l2_disclosure__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.6923,
+      "key" : "tone_error_and_l2_disclosure__iphone17_dark",
+      "meanRGB" : [
+        0.091,
+        0.0886,
+        0.093
+      ],
+      "perceptualLumaGrid" : "1111111111111111122443111111111112355433211111111122222221111111111574111111111111122211111111111111111111111111142211111111111111111111111111111444211111111121111111111111111111111111111111111444211111111121111111111111111113332333133332111111111111111111",
+      "renderedHeightPx" : 333,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_error_and_l2_disclosure__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.0951,
+      "key" : "tone_error_and_l2_disclosure__iphone17_light",
+      "meanRGB" : [
+        0.964,
+        0.9618,
+        0.9624
+      ],
+      "perceptualLumaGrid" : "fffffffffffffffffeeccdfffffffffffedcccddefffffffffeeeeeeeffffffffffbadfffffffffffffeeeffffffffffffffffffffffffffecddfffffffffffffffffffffffffffffcccefffffffffeffffffffffffffffffefefffffffffffffccdefffffffffeffffffffffffffffffdddedddfddddeffffffffffffffffff",
+      "renderedHeightPx" : 333,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_inputs_and_segmented__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.208,
+      "key" : "tone_inputs_and_segmented__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.9869,
+        0.9424,
+        0.816
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeccffffffffffffffffffffffffffffffccccccbbccccccffdddddddddddddefeddddeffffffffffffefffffffffffffecdffffffffffffffeeeeeeddeeeeeeffccccccbbccccccffeddddddddddddefeccccdbccfffffffffffffffffffffff",
+      "renderedHeightPx" : 274,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_inputs_and_segmented__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.3254,
+      "key" : "tone_inputs_and_segmented__iphone17_dark",
+      "meanRGB" : [
+        0.2235,
+        0.1808,
+        0.0574
+      ],
+      "perceptualLumaGrid" : "1111111111111111111111111111111111111111111111111111111111111111244111111111111111111111111111111acccccbbccccca1167777766777776113333211111111111111111111111111243111111111111113444444444444311acccccbbccccca1144444444444444123333243311111111111111111111111",
+      "renderedHeightPx" : 274,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_inputs_and_segmented__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.208,
+      "key" : "tone_inputs_and_segmented__iphone17_light",
+      "meanRGB" : [
+        0.9869,
+        0.9424,
+        0.816
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeccffffffffffffffffffffffffffffffccccccbbccccccffdddddddddddddefeddddeffffffffffffefffffffffffffecdffffffffffffffeeeeeeddeeeeeeffccccccbbccccccffeddddddddddddefeccccdbccfffffffffffffffffffffff",
+      "renderedHeightPx" : 274,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_markdown_gfm__iphone17_a11y_xxl" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "accessibilityXXL",
+      "inkCoverageRatio" : 0.1644,
+      "key" : "tone_markdown_gfm__iphone17_a11y_xxl",
+      "meanRGB" : [
+        0.9721,
+        0.9721,
+        0.9729
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffdaaabffffffffffffedddeeefffffffffdcddccdfffffffffcbbcedffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeefffffffffedeffeefffffffffeeeffeeeeeeeeeeeeeeffeeeeeeeeeeeeeefffffffffffffffff",
+      "renderedHeightPx" : 312,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_markdown_gfm__iphone17_dark" : {
+      "backgroundRGB" : [
+        0.0392,
+        0.0392,
+        0.0431
+      ],
+      "colorScheme" : "dark",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.4537,
+      "key" : "tone_markdown_gfm__iphone17_dark",
+      "meanRGB" : [
+        0.0839,
+        0.0839,
+        0.089
+      ],
+      "perceptualLumaGrid" : "1111111111111111367651111111111112323222111111111343345311111111145542411111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111112211111111113211221111111111221111111111111111111111111111111111111111111111111",
+      "renderedHeightPx" : 312,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    },
+    "tone_markdown_gfm__iphone17_light" : {
+      "backgroundRGB" : [
+        1,
+        1,
+        1
+      ],
+      "colorScheme" : "light",
+      "device" : "iPhone 17",
+      "dynamicTypeSize" : "large",
+      "inkCoverageRatio" : 0.1644,
+      "key" : "tone_markdown_gfm__iphone17_light",
+      "meanRGB" : [
+        0.9721,
+        0.9721,
+        0.9729
+      ],
+      "perceptualLumaGrid" : "ffffffffffffffffdaaabffffffffffffedddeeefffffffffdcddccdfffffffffcbbcedffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeefffffffffedeffeefffffffffeeeffeeeeeeeeeeeeeeffeeeeeeeeeeeeeefffffffffffffffff",
+      "renderedHeightPx" : 312,
+      "renderedWidthPx" : 393,
+      "systemBluePixelRatio" : 0,
+      "viewportWidthPt" : 393
+    }
+  },
+  "viewportWidthPt" : 393
+}

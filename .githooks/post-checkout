@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# post-checkout <prev_head> <new_head> <branch_flag>
+# Seeds heavy build/dependency directories into secondary worktrees via APFS CoW.
+# Non-fatal: warnings never block `git worktree add` or `git checkout`.
+
+prev_head="${1:-}"
+top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+
+# Skip in main worktree.
+if [ -z "$git_dir" ] || [ -z "$common_dir" ] || [ "$git_dir" = "$common_dir" ]; then
+  exit 0
+fi
+
+# Run only on initial checkout (null SHA) or when server/target or apps/web/node_modules is missing.
+needs_seed=0
+case "$prev_head" in
+  ""|*[![:digit:]0]*)
+    if [ ! -d "$top/server/target" ] || [ ! -d "$top/apps/web/node_modules" ]; then
+      needs_seed=1
+    fi
+    ;;
+  *)
+    # All-zero prev_head (git worktree add initial checkout).
+    needs_seed=1
+    ;;
+esac
+
+if [ "$needs_seed" -eq 0 ]; then
+  exit 0
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[post-checkout] warn: python3 not found; skipping worktree CoW seed" >&2
+  exit 0
+fi
+
+script_dir="$(cd "$(dirname "$0")/.." && pwd)"
+seeder="$script_dir/tools/seed-worktree.py"
+if [ ! -f "$seeder" ]; then
+  seeder="$top/tools/seed-worktree.py"
+fi
+if [ ! -f "$seeder" ]; then
+  exit 0
+fi
+
+if ! python3 "$seeder" "$top"; then
+  echo "[post-checkout] warn: seed-worktree.py failed (non-fatal)" >&2
+fi
+exit 0

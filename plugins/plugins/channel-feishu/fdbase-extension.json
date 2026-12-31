@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "channel-feishu",
+  "slug": "channel-feishu",
+  "version": "1.0.0",
+  "name": {
+    "en": "Feishu / Lark Channel",
+    "zh-CN": "飞书 / Lark 交互通道"
+  },
+  "description": {
+    "en": "Pure-Rust Feishu and Lark IM channel sidecar supporting AES-256-CBC encrypted webhooks, X-Lark-Signature verification, DM & group @mention routing, and Interactive Card 2.0 HITL approvals.",
+    "zh-CN": "纯 Rust 实现的飞书与 Lark 交互通道 Sidecar：支持 AES-256-CBC 回调解密、X-Lark-Signature 验签防重放、单聊与群聊 @提及路由及交互式卡片 2.0 HITL 审批流。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "healthcheck": "/healthz",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "channel:send",
+      "channel:receive",
+      "approval:decide"
+    ],
+    "egressDomains": [
+      "open.feishu.cn",
+      "open.larksuite.com"
+    ]
+  },
+  "vaultSecrets": [
+    {
+      "key": "FEISHU_APP_SECRET",
+      "label": "Feishu App Secret",
+      "required": true,
+      "description": "Feishu/Lark Enterprise App Secret used to obtain tenant_access_token."
+    },
+    {
+      "key": "FEISHU_ENCRYPT_KEY",
+      "label": "Feishu Encrypt Key",
+      "required": true,
+      "description": "Feishu/Lark Event Subscription Encrypt Key for X-Lark-Signature verification and AES-256-CBC decryption."
+    },
+    {
+      "key": "FEISHU_VERIFICATION_TOKEN",
+      "label": "Feishu Verification Token",
+      "required": false,
+      "description": "Feishu/Lark Event Subscription Verification Token for callback payload verification."
+    }
+  ],
+  "events": {
+    "subscribes": [
+      "channel.outbound"
+    ],
+    "emits": [
+      "channel.inbound",
+      "channel.card_action"
+    ]
+  },
+  "publicRoutes": [
+    "/webhook/feishu/events",
+    "/webhook/feishu/card"
+  ],
+  "resources": {
+    "cpuMillis": 500,
+    "memoryMib": 128,
+    "maxPids": 64,
+    "idleTimeoutSec": 300
+  },
+  "capabilities": [
+    "tools",
+    "http",
+    "channel.outbound"
+  ],
+  "tools": [
+    {
+      "name": "feishu_send_card",
+      "module_id": "channel-feishu",
+      "description": "Send a Feishu Interactive Card 2.0 (including HITL approval cards with approve/reject actions) to a chat or user.",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "receive_id": {
+            "type": "string",
+            "description": "Target chat_id (oc_*), open_id (ou_*), union_id (on_*), or email."
+          },
+          "card_id": {
+            "type": "string",
+            "description": "Unique identifier for the approval card."
+          },
+          "title": {
+            "type": "string",
+            "description": "Card header title."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Markdown summary shown in the card body."
+          },
+          "callback_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Opaque callback verification token (strictly <= 32 bytes)."
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Optional key/value metadata fields rendered in a 2-column layout."
+          },
+          "approve_label": {
+            "type": "string",
+            "description": "Optional label for the approve button (default: Approve)."
+          },
+          "reject_label": {
+            "type": "string",
+            "description": "Optional label for the reject button (default: Reject)."
+          },
+          "fallback_url": {
+            "type": "string",
+            "description": "Optional fallback web detail link."
+          },
+          "reply_to": {
+            "type": "string",
+            "description": "Optional Feishu message_id to reply to in thread."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "When true, render and validate the card without calling Feishu HTTP API."
+          }
+        },
+        "required": ["card_id", "title", "summary", "callback_token"]
+      }
+    }
+  ]
+}

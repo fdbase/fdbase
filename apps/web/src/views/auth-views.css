@@ -1,0 +1,502 @@
+/* ==========================================================================
+   Auth & Setup Views — Codync Floating --sheet Card & Five Rules
+   Floating card uses 1px solid --outline; filled pills/banners have no border.
+   Strictly theme.css tokens.
+   ========================================================================== */
+
+.auth-viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: var(--space-24);
+  background-color: var(--window-chrome);
+  color: var(--text);
+  overflow-y: auto;
+}
+
+.auth-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--window-bar-height);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-14);
+  pointer-events: none;
+}
+
+.auth-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 28px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--background);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  pointer-events: auto;
+}
+
+.auth-brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--accent-fill);
+}
+
+.auth-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: var(--background);
+  color: var(--secondary);
+  pointer-events: auto;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.auth-theme-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.auth-theme-btn:active {
+  background-color: var(--field-strong);
+}
+
+/* Floating card: --sheet + 1px solid --outline */
+.auth-card {
+  width: 100%;
+  max-width: 416px;
+  background-color: var(--sheet);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-xl);
+  padding: var(--space-32);
+  box-shadow: var(--shadow-xl);
+}
+
+.auth-card-setup {
+  max-width: 448px;
+}
+
+.auth-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin-bottom: var(--space-24);
+}
+
+.auth-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  align-self: flex-start;
+  padding: var(--space-2) var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.auth-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.auth-subtitle {
+  margin: 0;
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+  color: var(--secondary);
+}
+
+.auth-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  margin-bottom: var(--space-16);
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+}
+
+.auth-banner-icon {
+  flex-shrink: 0;
+  margin-top: var(--space-2);
+}
+
+.auth-banner-error {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.auth-banner-notice {
+  background-color: var(--group);
+  color: var(--attention);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.auth-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-12);
+}
+
+@media (max-width: 520px) {
+  .auth-field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .auth-card {
+    padding: var(--space-24);
+  }
+}
+
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.auth-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.auth-label {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.auth-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.auth-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: transparent;
+  border: 1px solid var(--stroke-strong);
+  color: var(--text);
+  font-size: var(--text-body);
+  line-height: 1;
+  transition: border-color var(--hover);
+}
+
+.auth-input-with-action {
+  padding-right: var(--space-40);
+}
+
+.auth-input::placeholder {
+  color: var(--tertiary);
+}
+
+.auth-input:hover:not(:disabled) {
+  border-color: var(--secondary);
+}
+
+.auth-input:focus {
+  outline: none;
+  border-color: var(--focus);
+}
+
+.auth-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.auth-input:disabled {
+  background-color: var(--group);
+  color: var(--tertiary);
+  cursor: not-allowed;
+}
+
+.auth-input-toggle {
+  position: absolute;
+  right: var(--space-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-xs);
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.auth-input-toggle:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.auth-field-error {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  color: var(--danger);
+}
+
+/* Primary ink pill CTA */
+.auth-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  width: 100%;
+  height: 40px;
+  margin-top: var(--space-6);
+  padding: 0 var(--space-16);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-body);
+  font-weight: 500;
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.auth-submit:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.auth-submit:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.auth-submit:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.auth-spinner {
+  animation: auth-spin 0.85s linear infinite;
+}
+
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.auth-footer {
+  margin-top: var(--space-20);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.auth-banner-success {
+  background-color: var(--group);
+  color: var(--added);
+}
+
+.auth-provider-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  margin-bottom: var(--space-16);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+}
+
+.auth-provider-result-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.auth-provider-result-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.auth-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.auth-secondary-btn:hover {
+  background-color: var(--field-strong);
+}
+
+.auth-secondary-btn:active {
+  transform: scale(0.98);
+}
+
+.auth-continue-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.auth-continue-btn:hover {
+  opacity: 0.9;
+}
+
+.auth-continue-btn:active {
+  transform: scale(0.98);
+}
+
+.auth-optional-panel {
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.auth-optional-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  color: var(--text);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  transition: background-color var(--hover);
+}
+
+.auth-optional-toggle:hover:not(:disabled) {
+  background-color: var(--field);
+}
+
+.auth-optional-toggle:disabled {
+  opacity: 0.4;
+}
+
+.auth-optional-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.auth-optional-toggle-meta {
+  font-size: var(--text-caption);
+  font-weight: 430;
+  color: var(--tertiary);
+}
+
+.auth-optional-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-4) var(--space-12) var(--space-12);
+}
+
+.auth-select {
+  background-color: var(--sheet);
+}
+
+.auth-sso-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin-top: var(--space-20);
+}
+
+.auth-sso-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.auth-sso-divider-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--border);
+}
+
+.auth-sso-divider-text {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  white-space: nowrap;
+}
+
+.auth-sso-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.auth-sso-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--space-16);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: 500;
+  transition: background-color var(--hover), transform var(--press), opacity var(--hover);
+}
+
+.auth-sso-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.auth-sso-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.auth-sso-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

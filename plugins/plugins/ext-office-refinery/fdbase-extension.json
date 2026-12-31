@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext-office-refinery",
+  "slug": "ext-office-refinery",
+  "version": "1.0.0",
+  "name": {
+    "en": "Office Refinery",
+    "zh-CN": "Office 文档解析与生成引擎"
+  },
+  "description": {
+    "en": "Pure-Rust zero-egress sidecar for structured DOCX/XLSX/PPTX/PDF parsing into DocIr and offline OOXML DOCX/XLSX generation.",
+    "zh-CN": "纯 Rust 零外网出站 Office 文档边车：将 DOCX/XLSX/PPTX/PDF 解析为结构化 DocIr，并支持离线生成标准 OOXML DOCX 与 XLSX 文档。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "scopes": [
+      "tools",
+      "http"
+    ],
+    "egressDomains": []
+  },
+  "vaultSecrets": [],
+  "publicRoutes": [
+    "/api/office/parse"
+  ],
+  "resources": {
+    "cpuMillis": 2000,
+    "memoryMib": 512,
+    "maxPids": 64,
+    "idleTimeoutSec": 300
+  },
+  "capabilities": [
+    "tools",
+    "http"
+  ],
+  "tools": [
+    {
+      "name": "office_parse_docir",
+      "module_id": "ext-office-refinery",
+      "description": "Parse a base64-encoded DOCX, XLSX, PPTX, or PDF document into a normalized DocIr JSON structure.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "description": "Base64-encoded raw document bytes (max 16 MiB decoded)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["auto", "docx", "xlsx", "pptx", "pdf"],
+            "description": "Optional document format override; defaults to auto-detection."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Optional original filename hint."
+          }
+        },
+        "required": ["content_base64"]
+      }
+    },
+    {
+      "name": "office_extract_tables",
+      "module_id": "ext-office-refinery",
+      "description": "Extract structured tables from a base64-encoded DOCX, XLSX, PPTX, or PDF document.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "content_base64": {
+            "type": "string",
+            "description": "Base64-encoded raw document bytes (max 16 MiB decoded)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["auto", "docx", "xlsx", "pptx", "pdf"],
+            "description": "Optional document format override; defaults to auto-detection."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Optional original filename hint."
+          }
+        },
+        "required": ["content_base64"]
+      }
+    },
+    {
+      "name": "office_generate_docx",
+      "module_id": "ext-office-refinery",
+      "description": "Generate a valid OOXML .docx document from title, paragraphs, and optional tables, returning base64-encoded bytes.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Document title written to metadata and top Heading1."
+          },
+          "paragraphs": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Ordered body paragraphs."
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "headers": { "type": "array", "items": { "type": "string" } },
+                "rows": {
+                  "type": "array",
+                  "items": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "required": ["headers", "rows"]
+            },
+            "description": "Optional structured tables appended to the document."
+          }
+        },
+        "required": ["title", "paragraphs"]
+      }
+    },
+    {
+      "name": "office_generate_xlsx",
+      "module_id": "ext-office-refinery",
+      "description": "Generate a valid OOXML .xlsx workbook with a single worksheet from sheet_name, headers, and rows, returning base64-encoded bytes.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "sheet_name": {
+            "type": "string",
+            "description": "Worksheet name (sanitized to Excel rules, max 31 chars)."
+          },
+          "headers": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Column headers for row 1."
+          },
+          "rows": {
+            "type": "array",
+            "items": { "type": "array", "items": { "type": "string" } },
+            "description": "Data rows starting at row 2."
+          }
+        },
+        "required": ["sheet_name", "headers", "rows"]
+      }
+    }
+  ]
+}

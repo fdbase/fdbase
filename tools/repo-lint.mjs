@@ -1,0 +1,865 @@
+#!/usr/bin/env node
+/**
+ * Deterministic repository lint for fdbase ("Lint before prose").
+ * Zero external dependencies — pure Node 22 ESM, runs in <500ms.
+ *
+ * Usage:
+ *   node tools/repo-lint.mjs                       # Full-repo scan
+ *   node tools/repo-lint.mjs --staged              # Scan only git staged files / added lines
+ *   node tools/repo-lint.mjs --diff-base <git-ref> # Also enforce effective diff size <= 1500 lines
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { lintFileSizeRatchet } from './file-size-ratchet.mjs';
+import { lintMigrationsDir } from './migrate-lint.mjs';
+import { lintSqlOwnership } from './sql-ownership-lint.mjs';
+
+const BIDI_RE = /[\u202A-\u202E\u2066-\u2069]/;
+const HEX_COLOR_RE =
+  /(?<![A-Za-z0-9_/-])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-fA-F_-])/g;
+const TRANSITION_ALL_RE = /\btransition(?:-property)?\s*:\s*all\b/i;
+const NATIVE_DIALOG_RE = /\bwindow\.(alert|confirm|prompt)\s*\(/;
+const ALLOW_ATTR_RE = /#!?\[allow\(([^)]+)\)\]/;
+const REASON_COMMENT_RE = /\/\/.*(?:\breason\s*:|--)/i;
+const TODO_MARKER_RE = /\b(TODO|FIXME)\b/;
+const SERVER_ROUTE_RE = /^server\/crates\/fdbase-server\/src\/routes\/.*\.rs$/;
+
+const DEFAULT_WARN_DIFF_LINES = 1000;
+const DEFAULT_MAX_DIFF_LINES = 1500;
+
+const SCREENSHOT_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const ALLOWED_SCREENSHOT_PREFIXES = [
+  'brand/',
+  'apps/web/public/',
+  'apps/web/e2e/__snapshots__/',
+  'apps/desktop/desktop/src/launcher/',
+  'apps/desktop/desktop/assets/',
+  'apps/desktop/desktop/build/',
+  'apps/ios/App/Resources/',
+  'apps/ios/Tests/',
+  'apps/android/app/src/test/snapshots/',
+  'apps/android/core/',
+  'apps/android/feature/',
+  'site/public/',
+  'docs/design/assets/',
+  'docs/design/reference/',
+  'assets/',
+];
+const WORKFLOW_FILE_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+const USES_LINE_RE = /^\s*(?:-\s*)?uses\s*:\s*(.+)$/;
+const PINNED_SHA_RE = /@[0-9a-f]{40}$/;
+
+const DOC_BUDGET_LIMITS = new Map([
+  ['AGENTS.md', 80],
+  ['server/crates/AGENTS.md', 70],
+  ['apps/web/AGENTS.md', 65],
+  ['REVIEW.md', 60],
+  ['ROADMAP.md', 500],
+]);
+
+const BINARY_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.pdf',
+  '.zip',
+  '.gz',
+  '.tar',
+  '.wasm',
+  '.mp4',
+  '.mp3',
+  '.mov',
+  '.bin',
+  '.exe',
+]);
+
+const ALLOWED_ENV_TEMPLATES = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template',
+]);
+
+const ALLOWED_PUBLIC_KEY_FILES = new Set([
+  'plugins/registry/public.key',
+]);
+
+const GENERATED_OR_LOCK_FILES = new Set([
+  'Cargo.lock',
+  'pnpm-lock.yaml',
+  'package-lock.json',
+  'yarn.lock',
+  'docs/openapi.json',
+]);
+
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
+
+function isBinaryPath(relPath) {
+  return BINARY_EXTS.has(path.extname(relPath).toLowerCase());
+}
+
+function isTestSourcePath(relPath) {
+  const p = toPosix(relPath);
+  return (
+    p.includes('/tests/') ||
+    p.startsWith('tests/') ||
+    /_test\.rs$/.test(p) ||
+    /\.test\.[cm]?[jt]sx?$/.test(p) ||
+    /-test\.(?:[cm]?[jt]sx?|py)$/.test(p) ||
+    /\.spec\.[cm]?[jt]sx?$/.test(p)
+  );
+}
+
+function isProdSourcePath(relPath) {
+  const p = toPosix(relPath);
+  if (isTestSourcePath(p)) return false;
+  if (
+    (p.startsWith('server/crates/') ||
+      p.startsWith('server/bins/') ||
+      p.startsWith('plugins/crates/') ||
+      p.startsWith('plugins/plugins/')) &&
+    p.endsWith('.rs')
+  ) {
+    return true;
+  }
+  if (p.startsWith('apps/web/src/') && /\.(ts|tsx|css)$/.test(p)) {
+    return true;
+  }
+  return false;
+}
+
+function isExcludedFromDiffSize(relPath) {
+  const p = toPosix(relPath);
+  if (isBinaryPath(p) || isTestSourcePath(p)) return true;
+  if (p.endsWith('.md') || p.startsWith('docs/')) return true;
+  if (GENERATED_OR_LOCK_FILES.has(p) || GENERATED_OR_LOCK_FILES.has(path.basename(p))) {
+    return true;
+  }
+  if (
+    p.startsWith('apps/web/dist/') ||
+    p.startsWith('apps/desktop/desktop/dist/') ||
+    p.startsWith('site/dist/') ||
+    p.endsWith('.min.js') ||
+    p.endsWith('.map')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function countLines(content) {
+  if (content.length === 0) return 0;
+  return content.replace(/\r?\n$/, '').split(/\r?\n/).length;
+}
+
+function hasYamlFrontmatterDescription(content) {
+  const normalized = content.replace(/^\uFEFF/, '');
+  if (!/^---\r?\n/.test(normalized)) return false;
+  const rest = normalized.replace(/^---\r?\n/, '');
+  const endMatch = /\r?\n---(?:\r?\n|$)/.exec(rest);
+  if (!endMatch) return false;
+  const frontmatter = rest.slice(0, endMatch.index);
+  return /^description\s*:\s*\S+/m.test(frontmatter);
+}
+
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+function listFilesViaGit(rootDir, staged) {
+  const args = staged
+    ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']
+    : ['ls-files', '--cached', '--others', '--exclude-standard', '-z'];
+  const out = execFileSync('git', args, {
+    cwd: rootDir,
+    encoding: 'utf8',
+    maxBuffer: GIT_MAX_BUFFER,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const seen = new Set();
+  const files = [];
+  for (const raw of out.split('\0')) {
+    if (!raw) continue;
+    const p = toPosix(raw);
+    if (seen.has(p)) continue;
+    seen.add(p);
+    if (p.startsWith('.gemini-task/') || p.startsWith('.gemini-swarm/')) continue;
+    if (!fs.existsSync(path.join(rootDir, p))) continue;
+    files.push(p);
+  }
+  return files;
+}
+
+function listFilesViaFs(rootDir) {
+  const results = [];
+  const skipDirs = new Set([
+    '.git',
+    'node_modules',
+    'target',
+    'dist',
+    '.build',
+    '.gradle',
+    '.gemini-task',
+    '.gemini-swarm',
+  ]);
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (skipDirs.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        results.push(toPosix(path.relative(rootDir, full)));
+      }
+    }
+  }
+  walk(rootDir);
+  return results;
+}
+
+function getStagedAddedLines(rootDir, relPaths) {
+  /** @type {Map<string, Array<{ line: number, text: string }>>} */
+  const map = new Map();
+  if (relPaths.length === 0) return map;
+  const out = execFileSync(
+    'git',
+    ['diff', '--cached', '--unified=0', '--no-color', '--', ...relPaths],
+    {
+      cwd: rootDir,
+      encoding: 'utf8',
+      maxBuffer: GIT_MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  let currentFile = null;
+  let nextLine = 0;
+  for (const raw of out.split('\n')) {
+    if (raw.startsWith('+++ b/')) {
+      currentFile = toPosix(raw.slice(6));
+      if (!map.has(currentFile)) map.set(currentFile, []);
+      continue;
+    }
+    if (raw.startsWith('@@ ')) {
+      const m = /\+(\d+)/.exec(raw);
+      nextLine = m ? Number(m[1]) : 0;
+      continue;
+    }
+    if (currentFile && raw.startsWith('+') && !raw.startsWith('+++')) {
+      map.get(currentFile).push({ line: nextLine, text: raw.slice(1) });
+      nextLine += 1;
+    }
+  }
+  return map;
+}
+
+/**
+ * Computes a boolean array indicating whether each 0-indexed line in a Rust file
+ * lies inside a `#[cfg(test)]` block.
+ */
+function computeRustCfgTestLines(lines) {
+  const inTest = new Array(lines.length).fill(false);
+  let pendingCfgTest = false;
+  let active = false;
+  let braceDepth = 0;
+  let sawOpenBrace = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!active && /^#\[cfg\(test\)\]/.test(trimmed)) {
+      pendingCfgTest = true;
+      inTest[i] = true;
+      continue;
+    }
+    if (pendingCfgTest) {
+      inTest[i] = true;
+      if (trimmed.startsWith('#[') || trimmed === '' || trimmed.startsWith('//')) {
+        continue;
+      }
+      active = true;
+      pendingCfgTest = false;
+      braceDepth = 0;
+      sawOpenBrace = false;
+    }
+    if (active) {
+      inTest[i] = true;
+      for (const ch of lines[i]) {
+        if (ch === '{') {
+          braceDepth += 1;
+          sawOpenBrace = true;
+        } else if (ch === '}') {
+          braceDepth -= 1;
+        }
+      }
+      if ((sawOpenBrace && braceDepth <= 0) || (!sawOpenBrace && trimmed.endsWith(';'))) {
+        active = false;
+      }
+    }
+  }
+  return inTest;
+}
+
+export function checkSecretFile(relPath) {
+  const p = toPosix(relPath);
+  if (ALLOWED_PUBLIC_KEY_FILES.has(p)) return null;
+  const base = path.basename(p).toLowerCase();
+  if (ALLOWED_ENV_TEMPLATES.has(base)) return null;
+
+  const isSecret =
+    /^\.env($|\.)/.test(base) ||
+    base === '.master.key' ||
+    base === 'release.secret' ||
+    base.endsWith('.pem') ||
+    base.endsWith('.key');
+
+  if (!isSecret) return null;
+  return {
+    rule: 'no-secret-files',
+    file: p,
+    line: 1,
+    message: `Tracked or staged secret file "${p}" is forbidden. Fix: untrack with "git rm --cached ${p}", add it to .gitignore, and rotate any exposed secret (see AGENTS.md and REVIEW.md).`,
+  };
+}
+
+export function checkNoRawHex(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    !p.startsWith('apps/web/src/') ||
+    !/\.(ts|tsx|css)$/.test(p) ||
+    p === 'apps/web/src/styles/theme.css'
+  ) {
+    return [];
+  }
+  const findings = [];
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      continue;
+    }
+    // Strip inline `url(#...)` SVG fragment references before checking hex colors.
+    const sanitized = line.replace(/url\(\s*['"]?#[A-Za-z0-9_-]+['"]?\s*\)/g, '');
+    HEX_COLOR_RE.lastIndex = 0;
+    let m;
+    while ((m = HEX_COLOR_RE.exec(sanitized)) !== null) {
+      findings.push({
+        rule: 'no-raw-hex',
+        file: p,
+        line: i + 1,
+        message: `Raw hex color "${m[0]}" is forbidden outside apps/web/src/styles/theme.css. Fix: replace with a CSS custom property from apps/web/src/styles/theme.css (see apps/web/AGENTS.md and docs/design/visual-language.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoTransitionAll(relPath, content) {
+  const p = toPosix(relPath);
+  if (!p.startsWith('apps/web/src/') || !p.endsWith('.css')) return [];
+  const findings = [];
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith('/*') || trimmed.startsWith('*')) continue;
+    if (TRANSITION_ALL_RE.test(lines[i])) {
+      findings.push({
+        rule: 'no-transition-all',
+        file: p,
+        line: i + 1,
+        message: `"transition: all" is forbidden in CSS. Fix: list explicit animatable properties (e.g., "transition: background-color var(--hover), color var(--hover)") (see apps/web/AGENTS.md and docs/design/desktop-styles.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoNativeDialogs(relPath, content) {
+  const p = toPosix(relPath);
+  if (!p.startsWith('apps/web/src/') || !/\.(ts|tsx)$/.test(p)) return [];
+  const findings = [];
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      continue;
+    }
+    const m = NATIVE_DIALOG_RE.exec(lines[i]);
+    if (m) {
+      findings.push({
+        rule: 'no-native-dialogs',
+        file: p,
+        line: i + 1,
+        message: `Native browser dialog "window.${m[1]}(" is forbidden. Fix: use an accessible @base-ui/react Dialog from apps/web/src/primitives/BasePrimitives.tsx (see apps/web/AGENTS.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoCrossModDep(relPath, content) {
+  const p = toPosix(relPath);
+  const match = /^server\/crates\/(fdbase-mod-[^/]+)\/Cargo\.toml$/.exec(p);
+  if (!match) return [];
+  const selfMod = match[1];
+  const findings = [];
+  const lines = content.split('\n');
+  let inDepsSection = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const code = lines[i].split('#')[0].trim();
+    if (!code) continue;
+    const section = /^\[([^\]]+)\]$/.exec(code);
+    if (section) {
+      const name = section[1].trim();
+      inDepsSection =
+        name === 'dependencies' ||
+        name === 'dev-dependencies' ||
+        name === 'build-dependencies' ||
+        name.endsWith('.dependencies') ||
+        name.endsWith('.dev-dependencies') ||
+        name.endsWith('.build-dependencies');
+      continue;
+    }
+    if (!inDepsSection) continue;
+    const depMatch = /\b(fdbase-mod-[a-z0-9_-]+)\b/.exec(code);
+    if (depMatch && depMatch[1] !== selfMod) {
+      findings.push({
+        rule: 'no-cross-mod-dep',
+        file: p,
+        line: i + 1,
+        message: `L3 module "${selfMod}" must not depend on "${depMatch[1]}". Fix: remove the cross-module dependency and share traits or DTOs via server/crates/fdbase-proto or server/crates/fdbase-core (see server/crates/AGENTS.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkAllowNeedsReason(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    !(p.startsWith('server/crates/') || p.startsWith('server/bins/')) ||
+    !p.endsWith('.rs') ||
+    isTestSourcePath(p)
+  ) {
+    return [];
+  }
+  const findings = [];
+  const lines = content.split('\n');
+  const inTest = computeRustCfgTestLines(lines);
+
+  for (let i = 0; i < lines.length; i++) {
+    if (inTest[i]) continue;
+    const line = lines[i];
+    const m = ALLOW_ATTR_RE.exec(line);
+    if (!m) continue;
+
+    const inner = m[1].trim();
+    // Benign arity lint exempted from mandatory reason comments.
+    if (inner === 'clippy::too_many_arguments') continue;
+
+    // Exempt `#[allow(dead_code)]` directly paired with `#[derive(...ToSchema...)]`.
+    if (inner === 'dead_code') {
+      let hasToSchema = false;
+      for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
+        const prev = lines[j].trim();
+        if (prev.includes('ToSchema')) {
+          hasToSchema = true;
+          break;
+        }
+        if (!prev.startsWith('#[') && prev !== '') break;
+      }
+      if (hasToSchema) continue;
+    }
+
+    if (REASON_COMMENT_RE.test(line)) continue;
+
+    // Check preceding line (allowing stacked `#[...]` attributes in between).
+    let hasPrecedingReason = false;
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = lines[j].trim();
+      if (REASON_COMMENT_RE.test(prev)) {
+        hasPrecedingReason = true;
+        break;
+      }
+      if (prev.startsWith('#[')) continue;
+      break;
+    }
+
+    if (!hasPrecedingReason) {
+      findings.push({
+        rule: 'allow-needs-reason',
+        file: p,
+        line: i + 1,
+        message: `Undocumented "${m[0]}" attribute. Fix: add a "// reason: <why>" or "// -- <why>" comment on the same or preceding line, or fix the underlying warning (see server/crates/AGENTS.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoBidiUnicode(relPath, content) {
+  const p = toPosix(relPath);
+  const findings = [];
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = BIDI_RE.exec(lines[i]);
+    if (m) {
+      const hex = m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      findings.push({
+        rule: 'no-bidi-unicode',
+        file: p,
+        line: i + 1,
+        message: `Hidden Unicode bidirectional control character (U+${hex}) detected. Fix: remove invisible bidi override/isolate characters to prevent Trojan Source spoofing (see AGENTS.md and REVIEW.md).`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoTodoMarker(relPath, content, addedLines = null) {
+  const p = toPosix(relPath);
+  if (!isProdSourcePath(p)) return [];
+  const findings = [];
+
+  if (addedLines !== null) {
+    for (const entry of addedLines) {
+      const m = TODO_MARKER_RE.exec(entry.text);
+      if (m) {
+        findings.push({
+          rule: 'no-todo-marker',
+          file: p,
+          line: entry.line,
+          message: `Bare "${m[1]}" marker in staged production code. Fix: finish the work now or remove the dead code/placeholder instead of leaving a deferred marker (see AGENTS.md "No legacy").`,
+        });
+      }
+    }
+    return findings;
+  }
+
+  const lines = content.split('\n');
+  const inTest = p.endsWith('.rs') ? computeRustCfgTestLines(lines) : null;
+  for (let i = 0; i < lines.length; i++) {
+    if (inTest && inTest[i]) continue;
+    const m = TODO_MARKER_RE.exec(lines[i]);
+    if (m) {
+      findings.push({
+        rule: 'no-todo-marker',
+        file: p,
+        line: i + 1,
+        message: `Bare "${m[1]}" marker in production source. Fix: finish the work now or remove the dead code/placeholder instead of leaving a deferred marker (see AGENTS.md "No legacy").`,
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkDocBudget(relPath, content) {
+  const p = toPosix(relPath);
+  const isDocsMd = p.startsWith('docs/') && p.endsWith('.md');
+  const maxLines = DOC_BUDGET_LIMITS.get(p) ?? (isDocsMd ? 500 : null);
+  if (maxLines === null) return [];
+
+  const findings = [];
+  const lines = countLines(content);
+  if (lines > maxLines) {
+    findings.push({
+      rule: 'doc-budget',
+      file: p,
+      line: maxLines + 1,
+      message: `Document "${p}" has ${lines} lines (budget: <= ${maxLines} lines). Fix: tighten prose or split detailed reference content into a scoped doc under docs/ (see AGENTS.md).`,
+    });
+  }
+
+  if (!hasYamlFrontmatterDescription(content)) {
+    findings.push({
+      rule: 'doc-budget',
+      file: p,
+      line: 1,
+      message: `Document "${p}" must start with YAML frontmatter containing a "description:" sentence stating when to read it. Fix: add "---\\ndescription: Read when ...\\n---" at line 1.`,
+    });
+  }
+
+  return findings;
+}
+
+export function checkOpenApiSync(stagedFiles) {
+  const normalized = stagedFiles.map(toPosix);
+  const touchedRoutes = normalized.filter((p) => SERVER_ROUTE_RE.test(p));
+  if (touchedRoutes.length === 0) return [];
+  if (normalized.includes('docs/openapi.json')) return [];
+
+  return [
+    {
+      rule: 'openapi-sync-reminder',
+      file: touchedRoutes[0],
+      line: 1,
+      message: `Staged server route change (${touchedRoutes.join(', ')}) without docs/openapi.json. Fix: Run 'make openapi' and stage docs/openapi.json — never hand-edit docs/openapi.json.`,
+    },
+  ];
+}
+
+export function checkNoRepoScreenshots(relPath) {
+  const p = toPosix(relPath);
+  const ext = path.extname(p).toLowerCase();
+  if (!SCREENSHOT_EXTS.has(ext)) return null;
+  if (ALLOWED_SCREENSHOT_PREFIXES.some((prefix) => p.startsWith(prefix))) {
+    return null;
+  }
+  return {
+    rule: 'no-repo-screenshots',
+    file: p,
+    line: 1,
+    message: `Unarchived image/screenshot "${p}" is forbidden in the repository. Fix: move temporary screenshots outside the repo or into an artifact/tmp directory (only whitelisted public/snapshot/resource asset directories are permitted).`,
+  };
+}
+
+export function checkActionsPinSha(relPath, content) {
+  const p = toPosix(relPath);
+  if (!WORKFLOW_FILE_RE.test(p)) return [];
+  const findings = [];
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const m = USES_LINE_RE.exec(raw);
+    if (!m) continue;
+
+    // Strip inline comment and optional surrounding quotes
+    const value = m[1].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
+    if (!value) continue;
+    if (value.startsWith('./') || value.startsWith('../') || value.startsWith('docker://')) {
+      continue;
+    }
+    if (PINNED_SHA_RE.test(value)) continue;
+
+    findings.push({
+      rule: 'actions-pin-sha',
+      file: p,
+      line: i + 1,
+      message: `Unpinned GitHub Action "${value}". Fix: pin external actions to a full 40-character lowercase commit SHA (e.g., "uses: owner/repo@<40-char-hex-sha> # v4") instead of a mutable tag or branch ref.`,
+    });
+  }
+  return findings;
+}
+
+export function checkDiffSize({
+  rootDir = process.cwd(),
+  diffBase,
+  maxLines = DEFAULT_MAX_DIFF_LINES,
+  warnLines = DEFAULT_WARN_DIFF_LINES,
+  onWarn = (msg) => console.warn(msg),
+} = {}) {
+  if (!diffBase) return [];
+  const out = execFileSync('git', ['diff', '--numstat', diffBase], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    maxBuffer: GIT_MAX_BUFFER,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let total = 0;
+  /** @type {Array<{ file: string, lines: number }>} */
+  const breakdown = [];
+  for (const raw of out.split('\n')) {
+    if (!raw.trim()) continue;
+    const parts = raw.split('\t');
+    if (parts.length < 3) continue;
+    const [addedRaw, deletedRaw, ...fileParts] = parts;
+    const file = toPosix(fileParts.join('\t'));
+    if (addedRaw === '-' || deletedRaw === '-') continue;
+    if (isExcludedFromDiffSize(file)) continue;
+    const delta = Number(addedRaw) + Number(deletedRaw);
+    if (!Number.isFinite(delta) || delta <= 0) continue;
+    total += delta;
+    breakdown.push({ file, lines: delta });
+  }
+
+  breakdown.sort((a, b) => b.lines - a.lines);
+  const top = breakdown
+    .slice(0, 5)
+    .map((entry) => `${entry.file} (${entry.lines})`)
+    .join(', ');
+
+  if (total > warnLines && total <= maxLines) {
+    onWarn(
+      `[diff-size] WARN: Effective code diff against "${diffBase}" is ${total} lines (> ${warnLines} warning threshold, <= ${maxLines} hard limit; top files: ${top}). Consider splitting into smaller reviewable slices.`,
+    );
+    return [];
+  }
+
+  if (total <= maxLines) return [];
+
+  return [
+    {
+      rule: 'diff-size',
+      file: breakdown[0]?.file ?? '.',
+      line: 1,
+      message: `Effective code diff against "${diffBase}" is ${total} lines (limit: <= ${maxLines} non-test, non-doc, non-generated lines; top files: ${top}). Fix: split multi-phase work into smaller mergeable slices (see AGENTS.md).`,
+    },
+  ];
+}
+
+export function lintRepo({
+  rootDir = process.cwd(),
+  staged = false,
+  diffBase = null,
+  maxDiffLines = DEFAULT_MAX_DIFF_LINES,
+  warnDiffLines = DEFAULT_WARN_DIFF_LINES,
+  onWarn,
+} = {}) {
+  let files;
+  let useGitDiffForTodo = false;
+  try {
+    files = listFilesViaGit(rootDir, staged);
+    useGitDiffForTodo = staged;
+  } catch {
+    files = listFilesViaFs(rootDir);
+  }
+
+  const findings = [];
+  const todoCandidateFiles = [];
+
+  for (const relPath of files) {
+    const secretHit = checkSecretFile(relPath);
+    if (secretHit) {
+      findings.push(secretHit);
+      continue;
+    }
+
+    const screenshotHit = checkNoRepoScreenshots(relPath);
+    if (screenshotHit) {
+      findings.push(screenshotHit);
+      continue;
+    }
+
+    if (isBinaryPath(relPath)) continue;
+    const fullPath = path.join(rootDir, relPath);
+    if (!fs.existsSync(fullPath)) continue;
+
+    const buf = fs.readFileSync(fullPath);
+    if (buf.includes(0)) continue; // skip binary blobs
+    const content = buf.toString('utf8');
+
+    findings.push(...checkNoBidiUnicode(relPath, content));
+    findings.push(...checkNoRawHex(relPath, content));
+    findings.push(...checkNoTransitionAll(relPath, content));
+    findings.push(...checkNoNativeDialogs(relPath, content));
+    findings.push(...checkNoCrossModDep(relPath, content));
+    findings.push(...checkAllowNeedsReason(relPath, content));
+    findings.push(...checkDocBudget(relPath, content));
+    findings.push(...checkActionsPinSha(relPath, content));
+
+    if (isProdSourcePath(relPath)) {
+      if (useGitDiffForTodo) {
+        todoCandidateFiles.push(relPath);
+      } else {
+        findings.push(...checkNoTodoMarker(relPath, content));
+      }
+    }
+  }
+
+  if (useGitDiffForTodo && todoCandidateFiles.length > 0) {
+    const addedByFile = getStagedAddedLines(rootDir, todoCandidateFiles);
+    for (const [relPath, addedLines] of addedByFile.entries()) {
+      findings.push(...checkNoTodoMarker(relPath, '', addedLines));
+    }
+  }
+
+  if (staged) {
+    let openApiCheckFiles = files;
+    try {
+      const out = execFileSync(
+        'git',
+        ['diff', '--cached', '-M', '--name-only', '--diff-filter=ACM', '-z'],
+        {
+          cwd: rootDir,
+          encoding: 'utf8',
+          maxBuffer: GIT_MAX_BUFFER,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      openApiCheckFiles = out
+        .split('\0')
+        .filter(Boolean)
+        .map(toPosix);
+    } catch {
+      // Fallback to all staged files outside git or on error.
+    }
+    findings.push(...checkOpenApiSync(openApiCheckFiles));
+  } else {
+    findings.push(...lintSqlOwnership({ rootDir }));
+    findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
+    findings.push(...lintFileSizeRatchet({ rootDir }));
+  }
+
+  if (diffBase) {
+    findings.push(
+      ...checkDiffSize({
+        rootDir,
+        diffBase,
+        maxLines: maxDiffLines,
+        warnLines: warnDiffLines,
+        ...(onWarn ? { onWarn } : {}),
+      }),
+    );
+  }
+
+  return findings;
+}
+
+function parseCliArgs(argv) {
+  let staged = false;
+  let diffBase = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--staged') {
+      staged = true;
+    } else if (arg === '--diff-base') {
+      diffBase = argv[i + 1] ?? null;
+      i += 1;
+    } else if (arg.startsWith('--diff-base=')) {
+      diffBase = arg.slice('--diff-base='.length);
+    }
+  }
+  return { staged, diffBase };
+}
+
+function main() {
+  const { staged, diffBase } = parseCliArgs(process.argv.slice(2));
+  const started = performance.now();
+  const findings = lintRepo({ rootDir: process.cwd(), staged, diffBase });
+  const elapsedMs = Math.round(performance.now() - started);
+
+  if (findings.length === 0) {
+    const mode = staged ? 'staged' : 'full-repo';
+    console.log(`repo-lint (${mode}): ok (${elapsedMs}ms)`);
+    return;
+  }
+
+  for (const f of findings) {
+    console.error(`[${f.rule}] ${f.file}:${f.line} — ${f.message}`);
+  }
+  console.error(
+    `\nrepo-lint failed with ${findings.length} violation(s) (${elapsedMs}ms).`,
+  );
+  process.exit(1);
+}
+
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  main();
+}

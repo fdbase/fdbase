@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-mail-archive",
+  "slug": "ext-mail-archive",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.wire.ontology_provider/v1",
+    "space.lifecycle",
+    "http.invoke",
+    "http.assets",
+    "fdb.tool.provider"
+  ],
+  "mobileSupport": {
+    "renderTier": "l1_block+l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/ext-mail-archive/mobile/summary-card",
+      "/api/v1/ext/routes/ext-mail-archive/mobile/approval-card"
+    ]
+  },
+  "name": {
+    "en": "Enterprise Mail Archive & Memory",
+    "zh-CN": "企业邮件档案与记忆引擎"
+  },
+  "description": {
+    "en": "Turn scattered business email across Microsoft 365, Google Workspace, enterprise IMAP (Tencent Exmail, Alimail, NetEase, 263/Coremail), passive TLS SMTP journaling, and .eml/.mbox archives into searchable, auditable company memory—with streaming S3 CAS deduplication, PG17 FORCE RLS isolation, 3-stage AI extraction, fail-closed ACLs, and HITL-governed reply drafts.",
+    "zh-CN": "将分散在 Microsoft 365、Google Workspace、腾讯/阿里/网易/263 企业邮、被动 TLS SMTP 归档与离线 .eml/.mbox 中的客户邮件，沉淀为可检索、可审计的企业记忆——内置流式 S3 CAS 去重、PG17 FORCE RLS 隔离、三段式入库即洗（询盘/报价/承诺/风险抽取）、单存多权零信任权限与审批外发闭环。"
+  },
+  "egressDomains": [
+    "graph.microsoft.com",
+    "login.microsoftonline.com",
+    "gmail.googleapis.com",
+    "oauth2.googleapis.com",
+    "imap.gmail.com",
+    "outlook.office365.com",
+    "imap.exmail.qq.com",
+    "imap.qiye.aliyun.com",
+    "imaphz.qiye.163.com",
+    "imap.263.net"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-mail-archive/v0.17.0/ext-mail-archive-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "7520883095744af38ee58c4e95211cca49a8d27db6ec9f57db1f987afcaf5378",
+        "sizeBytes": 5034683
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-mail-archive/v0.17.0/ext-mail-archive-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "2f4939167d28d4a8ad9cb518a695c13fd57c635f9a32407023643a7bea5c8c24",
+        "sizeBytes": 4590397
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-mail-archive/v0.17.0/ext-mail-archive-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "08c2bb9e033e4f50ac8b5feca4667255996a01010ef722868044bd3bb7189e52",
+        "sizeBytes": 4783396
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-mail-archive:0.17.0",
+      "digest": "sha256:3cf55c29c13b7cbe60ef1910d33e9929dc6e20f1828aa68ea23fd72b051f6d7b"
+    }
+  }
+}

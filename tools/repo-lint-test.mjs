@@ -1,0 +1,430 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  checkActionsPinSha,
+  checkAllowNeedsReason,
+  checkDiffSize,
+  checkDocBudget,
+  checkNoBidiUnicode,
+  checkNoCrossModDep,
+  checkNoNativeDialogs,
+  checkNoRawHex,
+  checkNoRepoScreenshots,
+  checkNoTodoMarker,
+  checkNoTransitionAll,
+  checkOpenApiSync,
+  checkSecretFile,
+  lintRepo,
+} from './repo-lint.mjs';
+
+function makeTempDir(prefix = 'fdbase-lint-test-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeFile(root, rel, content) {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+}
+
+test('no-raw-hex rejects hex colors outside apps/web/src/styles/theme.css and skips sub-apps', () => {
+  const badCss = checkNoRawHex('apps/web/src/views/chat.css', '.bubble { color: #ff00aa; }');
+  assert.equal(badCss.length, 1);
+  assert.equal(badCss[0].rule, 'no-raw-hex');
+  assert.match(badCss[0].message, /theme\.css/);
+
+  const badTsx = checkNoRawHex('apps/web/src/views/Chat.tsx', 'const c = "#123";');
+  assert.equal(badTsx.length, 1);
+
+  const okTheme = checkNoRawHex('apps/web/src/styles/theme.css', ':root { --bg: #ffffff; }');
+  assert.equal(okTheme.length, 0);
+
+  const okVar = checkNoRawHex('apps/web/src/views/chat.css', '.bubble { color: var(--text); }');
+  assert.equal(okVar.length, 0);
+
+  const okUrlFrag = checkNoRawHex('apps/web/src/views/chat.css', '.icon { filter: url(#abc); }');
+  assert.equal(okUrlFrag.length, 0);
+
+  // Other apps and site have their own constitution checks
+  assert.equal(checkNoRawHex('apps/desktop/desktop/src/App.css', '.x { color: #123456; }').length, 0);
+  assert.equal(checkNoRawHex('site/src/App.css', '.x { color: #123456; }').length, 0);
+});
+
+test('no-transition-all rejects transition: all in apps/web and allows explicit properties', () => {
+  const bad1 = checkNoTransitionAll('apps/web/src/shell/nav.css', '.btn { transition: all 0.2s ease; }');
+  assert.equal(bad1.length, 1);
+  assert.equal(bad1[0].rule, 'no-transition-all');
+  assert.match(bad1[0].message, /explicit animatable properties/i);
+
+  const bad2 = checkNoTransitionAll('apps/web/src/shell/nav.css', '.btn { transition-property: all; }');
+  assert.equal(bad2.length, 1);
+
+  const ok = checkNoTransitionAll(
+    'apps/web/src/shell/nav.css',
+    '.btn { transition: background-color var(--hover), color var(--hover); }',
+  );
+  assert.equal(ok.length, 0);
+
+  assert.equal(checkNoTransitionAll('site/src/index.css', '.x { transition: all 0.2s; }').length, 0);
+});
+
+test('no-native-dialogs rejects window.alert/confirm/prompt in apps/web and allows Base UI dialogs', () => {
+  assert.equal(checkNoNativeDialogs('apps/web/src/App.tsx', 'window.alert("hi");').length, 1);
+  assert.equal(checkNoNativeDialogs('apps/web/src/App.tsx', 'window.confirm("ok?");').length, 1);
+  assert.equal(checkNoNativeDialogs('apps/web/src/App.tsx', 'window.prompt("name");').length, 1);
+
+  const ok = checkNoNativeDialogs('apps/web/src/App.tsx', 'openConfirmDialog({ title: "Delete" });');
+  assert.equal(ok.length, 0);
+
+  assert.equal(checkNoNativeDialogs('site/src/App.tsx', 'window.alert("hi");').length, 0);
+});
+
+test('no-cross-mod-dep rejects cross fdbase-mod-* dependencies and allows core/proto', () => {
+  const badToml = `
+[package]
+name = "fdbase-mod-chat"
+version = "0.1.0"
+
+[dependencies]
+fdbase-proto = { workspace = true }
+fdbase-mod-kb = { workspace = true }
+`;
+  const hits = checkNoCrossModDep('server/crates/fdbase-mod-chat/Cargo.toml', badToml);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].rule, 'no-cross-mod-dep');
+  assert.match(hits[0].message, /fdbase-mod-kb/);
+
+  const okToml = `
+[package]
+name = "fdbase-mod-chat"
+version = "0.1.0"
+
+[dependencies]
+fdbase-proto = { workspace = true }
+fdbase-core = { workspace = true }
+`;
+  assert.equal(checkNoCrossModDep('server/crates/fdbase-mod-chat/Cargo.toml', okToml).length, 0);
+});
+
+test('allow-needs-reason enforces reason comments on non-test #[allow(...)]', () => {
+  const bad = checkAllowNeedsReason(
+    'server/crates/fdbase-core/src/lib.rs',
+    '#[allow(clippy::unwrap_used)]\npub fn bad() {}',
+  );
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, 'allow-needs-reason');
+  assert.match(bad[0].message, /\/\/ reason:/);
+
+  const okSameLine = checkAllowNeedsReason(
+    'server/crates/fdbase-core/src/lib.rs',
+    '#[allow(dead_code)] // reason: reserved for Wire v2\npub fn ok() {}',
+  );
+  assert.equal(okSameLine.length, 0);
+
+  const okPrevLine = checkAllowNeedsReason(
+    'server/crates/fdbase-core/src/lib.rs',
+    '// -- compatibility shim until v0.2\n#[allow(deprecated)]\npub fn ok() {}',
+  );
+  assert.equal(okPrevLine.length, 0);
+
+  const okTestMod = checkAllowNeedsReason(
+    'server/crates/fdbase-core/src/lib.rs',
+    '#[cfg(test)]\nmod tests {\n  #[allow(clippy::unwrap_used)]\n  fn t() {}\n}',
+  );
+  assert.equal(okTestMod.length, 0);
+
+  const okToSchema = checkAllowNeedsReason(
+    'server/crates/fdbase-server/src/routes/kb.rs',
+    '#[derive(Debug, ToSchema)]\n#[allow(dead_code)]\npub struct Upload {}',
+  );
+  assert.equal(okToSchema.length, 0);
+});
+
+test('no-bidi-unicode rejects invisible bidi control characters', () => {
+  const bad = checkNoBidiUnicode('server/crates/fdbase-core/src/lib.rs', 'let x = "\u202Eadmin";');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, 'no-bidi-unicode');
+  assert.match(bad[0].message, /U\+202E/);
+
+  const ok = checkNoBidiUnicode('server/crates/fdbase-core/src/lib.rs', 'let x = "normal text 中文";');
+  assert.equal(ok.length, 0);
+});
+
+test('no-secret-files rejects secrets and allows .env.example and plugins/registry/public.key', () => {
+  assert.equal(checkSecretFile('.env')?.rule, 'no-secret-files');
+  assert.equal(checkSecretFile('.env.local')?.rule, 'no-secret-files');
+  assert.equal(checkSecretFile('deploy/.master.key')?.rule, 'no-secret-files');
+  assert.equal(checkSecretFile('certs/server.pem')?.rule, 'no-secret-files');
+  assert.equal(checkSecretFile('keys/ed25519.key')?.rule, 'no-secret-files');
+  assert.equal(checkSecretFile('release.secret')?.rule, 'no-secret-files');
+
+  assert.equal(checkSecretFile('.env.example'), null);
+  assert.equal(checkSecretFile('plugins/registry/public.key'), null);
+  assert.equal(checkSecretFile('server/crates/fdbase-core/src/lib.rs'), null);
+});
+
+test('no-todo-marker rejects TODO/FIXME in prod files and ignores tests', () => {
+  const bad = checkNoTodoMarker('server/crates/fdbase-core/src/lib.rs', '// TODO: finish this');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, 'no-todo-marker');
+
+  const okTestFile = checkNoTodoMarker('server/crates/fdbase-core/tests/auth_test.rs', '// TODO: ok in test');
+  assert.equal(okTestFile.length, 0);
+
+  const okCfgTest = checkNoTodoMarker(
+    'server/crates/fdbase-core/src/lib.rs',
+    'pub fn ok() {}\n#[cfg(test)]\nmod tests {\n  // FIXME: test helper\n}',
+  );
+  assert.equal(okCfgTest.length, 0);
+});
+
+test('doc-budget enforces line caps and YAML frontmatter description', () => {
+  const validHeader = '---\ndescription: Read when working on core.\n---\n\n';
+  assert.equal(checkDocBudget('AGENTS.md', `${validHeader}# OK\n`).length, 0);
+  assert.equal(checkDocBudget('REVIEW.md', `${validHeader}# OK\n`).length, 0);
+  assert.equal(checkDocBudget('ROADMAP.md', `${validHeader}# OK\n`).length, 0);
+  assert.equal(checkDocBudget('docs/design/guide.md', `${validHeader}# OK\n`).length, 0);
+
+  // Missing frontmatter fails
+  const noFm = checkDocBudget('docs/design/guide.md', '# No frontmatter\n');
+  assert.equal(noFm.length, 1);
+  assert.equal(noFm[0].rule, 'doc-budget');
+  assert.match(noFm[0].message, /description:/);
+
+  // Exceeding line budget fails
+  const overAgents = `${validHeader}${'line\n'.repeat(80)}`;
+  const hitsAgents = checkDocBudget('AGENTS.md', overAgents);
+  assert.equal(hitsAgents.length, 1);
+  assert.match(hitsAgents[0].message, /<= 80/);
+
+  const overReview = `${validHeader}${'line\n'.repeat(60)}`;
+  const hitsReview = checkDocBudget('REVIEW.md', overReview);
+  assert.equal(hitsReview.length, 1);
+  assert.match(hitsReview[0].message, /<= 60/);
+
+  const overDoc = `${validHeader}${'line\n'.repeat(500)}`;
+  const hitsDoc = checkDocBudget('docs/architecture.md', overDoc);
+  assert.equal(hitsDoc.length, 1);
+  assert.match(hitsDoc[0].message, /<= 500/);
+
+  // Non-governed markdown files are ignored
+  assert.equal(checkDocBudget('README.md', '# Plain readme\n').length, 0);
+});
+
+test('openapi-sync-reminder fails when server routes are staged without docs/openapi.json', () => {
+  const missing = checkOpenApiSync(['server/crates/fdbase-server/src/routes/kb.rs']);
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].rule, 'openapi-sync-reminder');
+  assert.match(missing[0].message, /make openapi/);
+
+  const synced = checkOpenApiSync([
+    'server/crates/fdbase-server/src/routes/kb.rs',
+    'docs/openapi.json',
+  ]);
+  assert.equal(synced.length, 0);
+
+  const unrelated = checkOpenApiSync(['server/crates/fdbase-core/src/lib.rs']);
+  assert.equal(unrelated.length, 0);
+});
+
+test('diff-size warns above warnLines, fails above maxLines, and excludes docs/tests/generated', () => {
+  const dir = makeTempDir();
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', 'pub fn init() {}\n');
+    execFileSync('git', ['add', '.'], { cwd: dir });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: dir });
+
+    // Large doc + test (including -test.py / -test.mjs / .spec.tsx) + generated changes should NOT trigger diff-size
+    writeFile(dir, 'docs/notes.md', 'doc\n'.repeat(2000));
+    writeFile(dir, 'server/crates/fdbase-core/tests/big_test.rs', '// test\n'.repeat(2000));
+    writeFile(dir, 'tools/foo-test.py', '# test\n'.repeat(2000));
+    writeFile(dir, 'tools/bar-test.mjs', '// test\n'.repeat(2000));
+    writeFile(dir, 'apps/web/src/app.spec.tsx', '// test\n'.repeat(2000));
+    writeFile(dir, 'docs/openapi.json', '{}\n'.repeat(2000));
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', 'pub fn init() {}\n// small\n'.repeat(5));
+
+    const okWarnings = [];
+    const okHits = checkDiffSize({
+      rootDir: dir,
+      diffBase: 'HEAD',
+      warnLines: 30,
+      maxLines: 50,
+      onWarn: (msg) => okWarnings.push(msg),
+    });
+    assert.equal(okHits.length, 0);
+    assert.equal(okWarnings.length, 0);
+
+    // Between warnLines and maxLines: prints WARN but does not block
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', 'pub fn w() {}\n'.repeat(40));
+    const midWarnings = [];
+    const midHits = checkDiffSize({
+      rootDir: dir,
+      diffBase: 'HEAD',
+      warnLines: 30,
+      maxLines: 50,
+      onWarn: (msg) => midWarnings.push(msg),
+    });
+    assert.equal(midHits.length, 0);
+    assert.equal(midWarnings.length, 1);
+    assert.match(midWarnings[0], /WARN/);
+
+    // Exceeding maxLines SHOULD trigger diff-size error
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', 'pub fn a() {}\n'.repeat(60));
+    const badHits = checkDiffSize({ rootDir: dir, diffBase: 'HEAD', warnLines: 30, maxLines: 50 });
+    assert.equal(badHits.length, 1);
+    assert.equal(badHits[0].rule, 'diff-size');
+    assert.match(badHits[0].message, /<= 50/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no-repo-screenshots blocks stray screenshots and allows whitelisted asset directories', () => {
+  for (const bad of ['screenshot.png', 'docs/capture.jpg', 'apps/web/src/debug.jpeg', 'tmp/view.webp']) {
+    const hit = checkNoRepoScreenshots(bad);
+    assert.ok(hit, `expected blocked: ${bad}`);
+    assert.equal(hit.rule, 'no-repo-screenshots');
+    assert.match(hit.message, /artifact\/tmp/i);
+  }
+
+  for (const ok of [
+    'brand/fdbase-icon-dark-1024.png',
+    'apps/web/public/logo.png',
+    'docs/design/assets/flow.webp',
+    'docs/design/reference/desktop-dark.png',
+    'apps/web/e2e/__snapshots__/home.png',
+    'site/public/screenshots/hub-ai-light.webp',
+    'apps/ios/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png',
+    'apps/android/app/src/test/snapshots/images/feature_hub_light.png',
+    'apps/desktop/desktop/src/launcher/brand-hero-light.jpg',
+    'assets/banner.jpg',
+    'server/crates/fdbase-core/src/lib.rs',
+  ]) {
+    assert.equal(checkNoRepoScreenshots(ok), null, `expected allowed: ${ok}`);
+  }
+});
+
+test('actions-pin-sha enforces 40-char lowercase SHA on external workflow actions', () => {
+  const badWorkflow = `
+name: CI
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - uses: pnpm/action-setup@1234567
+      - uses: actions/cache@ABCDEF0123456789ABCDEF0123456789ABCDEF01
+`;
+  const hits = checkActionsPinSha('.github/workflows/ci.yml', badWorkflow);
+  assert.equal(hits.length, 4);
+  for (const h of hits) {
+    assert.equal(h.rule, 'actions-pin-sha');
+    assert.match(h.message, /40-character lowercase/i);
+  }
+
+  const okWorkflow = `
+name: CI
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/setup-rust
+      - uses: docker://alpine:3.20
+      # - uses: actions/checkout@v4
+`;
+  assert.equal(checkActionsPinSha('.github/workflows/ci.yaml', okWorkflow).length, 0);
+  assert.equal(checkActionsPinSha('docs/example.yml', badWorkflow).length, 0);
+});
+
+test('lintRepo supports --staged mode on a real git repository', () => {
+  const dir = makeTempDir();
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+
+    writeFile(dir, 'apps/web/src/styles/theme.css', ':root { --text: #1a1c1f; }\n');
+    writeFile(dir, 'apps/web/src/views/bad.css', '.x { color: #123456; transition: all 0.2s; }\n');
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', '// TODO: remove me\npub fn f() {}\n');
+    writeFile(dir, 'server/crates/fdbase-server/src/routes/chat.rs', 'pub fn route() {}\n');
+    execFileSync('git', ['add', '.'], { cwd: dir });
+
+    const stagedFindings = lintRepo({ rootDir: dir, staged: true });
+    const rules = new Set(stagedFindings.map((f) => f.rule));
+    assert.ok(rules.has('no-raw-hex'));
+    assert.ok(rules.has('no-transition-all'));
+    assert.ok(rules.has('no-todo-marker'));
+    assert.ok(rules.has('openapi-sync-reminder'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lintRepo full-repo mode scans untracked files in git repositories', () => {
+  const dir = makeTempDir();
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+
+    writeFile(dir, 'server/crates/fdbase-core/src/lib.rs', 'pub fn ok() {}\n');
+    execFileSync('git', ['add', '.'], { cwd: dir });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: dir });
+
+    // Create untracked files without `git add`
+    writeFile(dir, 'untracked-shot.png', 'fake-png');
+    writeFile(
+      dir,
+      '.github/workflows/unpinned.yml',
+      'name: Test\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n',
+    );
+
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const rules = new Set(findings.map((f) => f.rule));
+    assert.ok(rules.has('no-repo-screenshots'), `expected no-repo-screenshots, got: ${[...rules]}`);
+    assert.ok(rules.has('actions-pin-sha'), `expected actions-pin-sha, got: ${[...rules]}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lintRepo full-repo mode catches cross-module SQL and bare DROP COLUMN migrations', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'server/crates/fdbase-mod-tables/src/repo.rs',
+      'pub fn leak() {\n    let _ = "SELECT * FROM kb_documents WHERE id = $1";\n}\n',
+    );
+    writeFile(
+      dir,
+      'server/migrations/0012_drop_col.sql',
+      'ALTER TABLE data_tables DROP COLUMN obsolete_col;\n',
+    );
+
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const sqlHit = findings.find((f) => f.rule === 'sql-ownership-cross-module');
+    const migrateHit = findings.find((f) => f.rule === 'migrate-no-destructive');
+
+    assert.ok(sqlHit, `expected sql-ownership-cross-module finding, got: ${JSON.stringify(findings)}`);
+    assert.equal(sqlHit.file, 'server/crates/fdbase-mod-tables/src/repo.rs');
+    assert.equal(sqlHit.line, 2);
+
+    assert.ok(migrateHit, `expected migrate-no-destructive finding, got: ${JSON.stringify(findings)}`);
+    assert.equal(migrateHit.file, 'server/migrations/0012_drop_col.sql');
+    assert.equal(migrateHit.line, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

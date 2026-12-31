@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "channel-wecom",
+  "slug": "channel-wecom",
+  "version": "1.0.0",
+  "name": {
+    "en": "WeCom Channel",
+    "zh-CN": "企业微信通道"
+  },
+  "description": {
+    "en": "Pure-Rust WeCom (Enterprise WeChat) encrypted XML callback channel and HITL approval card sidecar.",
+    "zh-CN": "纯 Rust 企业微信加密 XML 回调消息通道与人工审批卡片 Sidecar。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "egressDomains": [
+      "qyapi.weixin.qq.com"
+    ]
+  },
+  "vaultSecrets": [
+    {
+      "key": "WECOM_CORP_ID",
+      "label": "WeCom Corp ID",
+      "required": true,
+      "description": "Enterprise WeChat CorpID used to verify decrypted callback envelopes and request access tokens."
+    },
+    {
+      "key": "WECOM_TOKEN",
+      "label": "WeCom Callback Token",
+      "required": true,
+      "description": "WeCom callback signing token (strictly <= 32 bytes) used for SHA-1 msg_signature verification."
+    },
+    {
+      "key": "WECOM_ENCODING_AES_KEY",
+      "label": "WeCom EncodingAESKey",
+      "required": true,
+      "description": "43-character Base64 EncodingAESKey used for WeCom AES-256-CBC PKCS#7 callback encryption/decryption."
+    }
+  ],
+  "events": {
+    "subscribes": [
+      "channel.outbound"
+    ],
+    "emits": [
+      "channel.inbound",
+      "channel.card_action"
+    ]
+  },
+  "publicRoutes": [
+    "/webhook/wecom/callback",
+    "/webhook/wecom/card"
+  ],
+  "resources": {
+    "cpuMillis": 500,
+    "memoryMib": 256,
+    "maxPids": 64,
+    "idleTimeoutSec": 300
+  },
+  "capabilities": [
+    "tools",
+    "http",
+    "channel.outbound"
+  ],
+  "tools": [
+    {
+      "name": "wecom_send_approval_card",
+      "module_id": "channel-wecom",
+      "description": "Send an interactive WeCom HITL approval template card with Approve and Reject actions.",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "to_user": {
+            "type": "string",
+            "description": "Target WeCom UserID (or pipe-delimited UserIDs)."
+          },
+          "approval_id": {
+            "type": "string",
+            "description": "Unique approval task identifier embedded in card actions."
+          },
+          "title": {
+            "type": "string",
+            "description": "Main card title."
+          },
+          "description": {
+            "type": "string",
+            "description": "Summary text describing the approval request."
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "Optional subtitle displayed under the main title."
+          },
+          "approve_label": {
+            "type": "string",
+            "description": "Optional label for the approve button (defaults to 'Approve')."
+          },
+          "reject_label": {
+            "type": "string",
+            "description": "Optional label for the reject button (defaults to 'Reject')."
+          },
+          "agent_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional WeCom AgentID override."
+          },
+          "callback_token": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Optional callback correlation token (strictly <= 32 bytes)."
+          }
+        },
+        "required": [
+          "to_user",
+          "approval_id",
+          "title",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

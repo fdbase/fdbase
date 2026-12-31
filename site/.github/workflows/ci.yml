@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Hygiene
+    uses: fdbase/.github/.github/workflows/reusable-hygiene.yml@ef899935e08398d3c7e470a4dba3d25a985c6aa3 # main
+
+  site:
+    name: Website & Workers Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Parallel typecheck & worker tests
+        run: |
+          set -euo pipefail
+          pids=()
+          names=()
+
+          run_bg() {
+            local name="$1"
+            shift
+            "$@" &
+            pids+=("$!")
+            names+=("$name")
+          }
+
+          run_bg "site-typecheck" pnpm run typecheck
+          run_bg "worker-typecheck" ./node_modules/.bin/tsc -p worker/tsconfig.json --noEmit
+          run_bg "releases-worker-typecheck" ./node_modules/.bin/tsc -p releases-worker/tsconfig.json --noEmit
+          run_bg "ingest-worker-typecheck" ./node_modules/.bin/tsc -p ingest-worker/tsconfig.json --noEmit
+          run_bg "releases-worker-tests" bash -c 'cd releases-worker && node --test test/worker.test.ts'
+          run_bg "ingest-worker-tests" bash -c 'cd ingest-worker && node --test test/worker.test.ts'
+          run_bg "seo-tests" node --test worker/seo.test.ts
+
+          fail=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then
+              echo "FAILED: ${names[$i]}" >&2
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Production build
+        # Typecheck already passed in the parallel gate above; build production bundle directly.
+        run: pnpm exec vite build
+
+  ci-gate:
+    name: CI Gate
+    needs: [hygiene, site]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all required CI jobs succeeded
+        env:
+          HYGIENE_RESULT: ${{ needs.hygiene.result }}
+          SITE_RESULT: ${{ needs.site.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${HYGIENE_RESULT}" != "success" ]]; then
+            echo "ERROR: hygiene job finished with '${HYGIENE_RESULT}'" >&2
+            exit 1
+          fi
+          if [[ "${SITE_RESULT}" != "success" ]]; then
+            echo "ERROR: site job finished with '${SITE_RESULT}'" >&2
+            exit 1
+          fi
+          echo "PASS: CI Gate satisfied."

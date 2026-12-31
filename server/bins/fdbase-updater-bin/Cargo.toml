@@ -1,0 +1,17 @@
+[package]
+name = "fdbase-updater-bin"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+fdbase-proto.workspace = true
+fdbase-updater.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

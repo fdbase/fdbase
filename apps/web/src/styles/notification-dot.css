@@ -1,0 +1,32 @@
+/* ==========================================================================
+   Notification Dots — Codync (Apache-2.0) Exact Three Dots
+   One filled 8px circle, the same size for all three:
+   - .unread     (--accent-fill)
+   - .needs-you  (--warning amber)
+   - .failed     (--dot-failed coral)
+   ========================================================================== */
+
+.notification-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transition: background-color var(--fade), opacity var(--fade);
+}
+
+.notification-dot.unread {
+  background: var(--accent-fill);
+}
+
+.notification-dot.needs-you {
+  background: var(--warning);
+}
+
+.notification-dot.failed {
+  background: var(--dot-failed);
+}
+
+/* A failure already looked at. */
+.notification-dot.dimmed {
+  opacity: 0.45;
+}

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-feishu",
+  "slug": "channel-feishu",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Feishu / Lark",
+    "zh-CN": "飞书 / Lark"
+  },
+  "description": {
+    "en": "Connect FDBase AI and Interactive Card 2.0 approval workflows to Feishu and Lark—supporting DM & @mention group threads, in-place card updates, dual-region endpoints, and encrypted webhook callbacks.",
+    "zh-CN": "将 FDBase AI 助手与交互式卡片 2.0 审批流接入飞书与 Lark：支持单聊与群聊 @提及话题回复、卡片原地状态更新、飞书中国与 Lark 国际双区及加密回调验签。"
+  },
+  "egressDomains": [
+    "open.feishu.cn",
+    "open.larksuite.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-feishu/v0.17.0/channel-feishu-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "2e3ef35b83c60826c071bf1513f6e837e664e977eae91d4116050f5b2b533b64",
+        "sizeBytes": 3272454
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-feishu/v0.17.0/channel-feishu-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "349666058b5401b826b58ade86c7a623b7a5f030911ebfa78c7aa6b23a98a59f",
+        "sizeBytes": 2954457
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-feishu/v0.17.0/channel-feishu-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "36fa985d476f5ba651e73e48b01841a670d1d5f73204300b09d9124e2642f3dd",
+        "sizeBytes": 3052583
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-feishu:0.17.0",
+      "digest": "sha256:4f7e51f986a36f436c231f413a94d49364f1e287e053bc870c652752d439e5ba"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "theme",
+  "id": "fdbase.theme-enterprise-slate",
+  "slug": "enterprise-slate",
+  "version": "1.0.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "scope": "brand",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Enterprise Slate",
+    "zh-CN": "企业冷灰"
+  },
+  "description": {
+    "en": "Calm neutral enterprise palette crafted for white-label delivery.",
+    "zh-CN": "商务冷灰配色，适合换标交付。"
+  },
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/enterprise-slate-1.0.1.fdbpkg",
+      "sha256": "d32c6343e91c32b5d8423f47e009034992c0460a48ca874ffd2139200fd9ccaa",
+      "sizeBytes": 2982,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

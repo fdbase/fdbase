@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-atomic-handover",
+  "slug": "ext-atomic-handover",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "One-Click Employee Handover",
+    "zh-CN": "员工离职一键交接"
+  },
+  "description": {
+    "en": "Atomically hand over customers, active orders, open receivables, partner portals, pending approvals, and AI assistants during offboarding or role transfer. Includes dry-run risk checks, multi-recipient splits, one-click rollback with drift protection, SHA-256 hash-chained audits, and auto-compiled customer handover playbooks.",
+    "zh-CN": "员工离职或转岗时，一键盘点并原子移交名下客户档案、在途订单、未结应收、外部对账页、待办审批与 AI 助手。内置交接前预演查漏与多接任人分摊、防漂移一键回滚、SHA-256 哈希链审计核验，并自动汇编中英双语《客户交接手册》与下周最紧迫待办清单。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-atomic-handover/v0.17.0/ext-atomic-handover-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "eff0b04d529bab17b86f72c2c92bd5b3d3cd78f146f9126136a151ab548967f6",
+        "sizeBytes": 4331584
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-atomic-handover/v0.17.0/ext-atomic-handover-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "07c0d1016096ba9a113d089f43ae13094b9002a4d7f4411852b130f7898fa43a",
+        "sizeBytes": 3913857
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-atomic-handover/v0.17.0/ext-atomic-handover-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "7efe6e668170ef1c0d6941391ee3e140e04b4eac01b52548878791ba8524e89c",
+        "sizeBytes": 4084773
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-atomic-handover:0.17.0",
+      "digest": "sha256:98296b274210947b716a9c23948b8e3a663480628697dd8d44b33e3ba62c9d98"
+    }
+  }
+}

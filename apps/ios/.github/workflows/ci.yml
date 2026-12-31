@@ -1,0 +1,219 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: iOS Repo Hygiene, Contracts & Constitution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run iOS repository hygiene, upstream contract lock, token drift, constitution, tooling & security checks
+        run: |
+          set -euo pipefail
+          python3 scripts/check-ios-repo.py --require-yaml
+          python3 scripts/check-ios-tooling-config.py
+
+      - name: Run all deterministic Python gate unit test suites
+        run: |
+          set -euo pipefail
+          python3 -m unittest \
+            scripts/test_generate_tone_tokens.py \
+            scripts/test_check_ios_openapi_parity.py \
+            scripts/test_check_ios_tooling_config.py \
+            scripts/test_verify_ios_release_bundle.py -v
+
+  ios:
+    name: iOS Native (Swift 6/SwiftUI — Xcode)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Compute Xcode toolchain fingerprint
+        id: xcode
+        run: |
+          set -euo pipefail
+          ver="$(xcodebuild -version | tr '\n' ' ' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+|-+$//g')"
+          arch="$(uname -m)"
+          echo "fingerprint=${ver}-${arch}" >> "${GITHUB_OUTPUT}"
+          echo "arch=${arch}" >> "${GITHUB_OUTPUT}"
+          echo "Xcode toolchain: ${ver} (${arch})"
+
+      - name: Cache SwiftPM build and package artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            ios-swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-
+
+      - name: Cache Xcode DerivedData and SourcePackages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .derived-data
+          key: ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('Package.swift', 'Package.resolved', 'FDBase.xcodeproj/project.pbxproj', 'Sources/**/*.swift', 'App/**') }}
+          restore-keys: |
+            ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-
+
+      - name: Restore git commit mtimes for unchanged files (safe incremental cache hits)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+
+          event = os.environ.get("EVENT_NAME", "")
+          pr_base = os.environ.get("PR_BASE_SHA", "")
+          push_before = os.environ.get("PUSH_BEFORE_SHA", "")
+          zero = "0" * 40
+
+          def valid_commit(sha: str) -> bool:
+              if not sha or sha == zero:
+                  return False
+              return subprocess.run(
+                  ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode == 0
+
+          changed: set[str] = set()
+          can_backdate = False
+          if event == "pull_request" and valid_commit(pr_base):
+              out = subprocess.check_output(["git", "diff", "--name-only", f"{pr_base}...HEAD"], text=True)
+              changed = {line.strip() for line in out.splitlines() if line.strip()}
+              can_backdate = True
+          elif event == "push" and valid_commit(push_before):
+              out = subprocess.check_output(["git", "diff", "--name-only", f"{push_before}..HEAD"], text=True)
+              changed = {line.strip() for line in out.splitlines() if line.strip()}
+              can_backdate = True
+
+          if not can_backdate:
+              print(f"Skipping mtime restore for event={event!r} (keeping fresh checkout timestamps).")
+              raise SystemExit(0)
+
+          log = subprocess.check_output(
+              ["git", "log", "--format=COMMIT:%ct", "--name-only", "--", "Package.swift", "Sources/", "Tests/", "App/", "FDBase.xcodeproj/"],
+              text=True,
+          )
+          mtimes: dict[str, int] = {}
+          cur_ts = 0
+          for line in log.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              if line.startswith("COMMIT:"):
+                  cur_ts = int(line.split(":", 1)[1])
+              elif line not in mtimes:
+                  mtimes[line] = cur_ts
+
+          restored = 0
+          kept_fresh = 0
+          for path, ts in mtimes.items():
+              if path in changed:
+                  kept_fresh += 1
+                  continue
+              if os.path.isfile(path):
+                  os.utime(path, (ts, ts))
+                  restored += 1
+          print(f"iOS mtimes: restored={restored} unchanged file(s), kept_fresh={kept_fresh} modified file(s)")
+          PY
+
+      - name: Run Swift 6 package tests (Swift Testing, warnings-as-errors)
+        run: swift test --disable-index-store --parallel -Xswiftc -warnings-as-errors
+
+      - name: Build thin iOS Xcode app shell (single-arch Simulator, warnings-as-errors)
+        env:
+          ARCH: ${{ steps.xcode.outputs.arch }}
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project FDBase.xcodeproj \
+            -scheme FDBase \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .derived-data \
+            ARCHS="${ARCH}" \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
+      - name: Run hermetic Simulator E2E UI tests (FDBaseUITests)
+        env:
+          ARCH: ${{ steps.xcode.outputs.arch }}
+        run: |
+          set -euo pipefail
+          SIM_UDID="$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))
+          candidates = []
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      candidates.append((runtime, dev["name"], dev["udid"]))
+          if not candidates:
+              raise SystemExit("No available iPhone Simulator found")
+          print(candidates[0][2])
+          PY
+          )"
+          echo "Selected iOS Simulator UDID: ${SIM_UDID}"
+          xcodebuild test \
+            -project FDBase.xcodeproj \
+            -scheme FDBase \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath .derived-data \
+            -only-testing:FDBaseUITests/FDBaseUITests \
+            ARCHS="${ARCH}" \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
+  ci-gate:
+    name: CI Gate
+    needs: [hygiene, ios]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce aggregate CI Gate
+        env:
+          HYGIENE_RESULT: ${{ needs.hygiene.result }}
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: |
+          set -euo pipefail
+          echo "hygiene=${HYGIENE_RESULT}, ios=${IOS_RESULT}"
+          if [[ "${HYGIENE_RESULT}" != "success" ]]; then
+            echo "::error::iOS Repo Hygiene failed (${HYGIENE_RESULT})"
+            exit 1
+          fi
+          if [[ "${IOS_RESULT}" != "success" ]]; then
+            echo "::error::iOS Native CI failed (${IOS_RESULT})"
+            exit 1
+          fi
+          echo "PASS: CI Gate green."

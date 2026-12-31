@@ -1,0 +1,99 @@
+{
+  "pack_id": "fdbase.template.finance-approval",
+  "name": "Finance & Procurement Approval",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": [
+    "ext-matrix-extractor",
+    "channel-wecom"
+  ],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": {
+      "en": "Finance & Procurement Approval",
+      "zh-CN": "财务采购与分层审批"
+    },
+    "summary": "Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.",
+    "tables": [
+      {
+        "slug": "vendors",
+        "name": "Approved Vendors",
+        "fields": [
+          { "name": "vendor_name", "type": "text", "required": true },
+          { "name": "tax_id", "type": "text", "required": true },
+          { "name": "category", "type": "single_select", "options": ["Cloud & Infra", "Software", "Professional Services", "Hardware", "Logistics"] },
+          { "name": "status", "type": "single_select", "options": ["Active", "Under Review", "Suspended"], "default": "Active" }
+        ]
+      },
+      {
+        "slug": "purchase_requests",
+        "name": "Purchase Requests",
+        "fields": [
+          { "name": "pr_number", "type": "text", "required": true },
+          { "name": "requester", "type": "user", "required": true },
+          { "name": "vendor_ref", "type": "relation", "target_table": "vendors", "required": true },
+          { "name": "cost_center", "type": "single_select", "options": ["R&D", "Sales", "Operations", "G&A"], "required": true },
+          { "name": "amount_cny", "type": "currency", "required": true },
+          { "name": "approval_status", "type": "single_select", "options": ["Draft", "Pending Manager", "Pending Finance", "Approved", "Rejected"], "default": "Draft" },
+          { "name": "justification", "type": "text", "required": true }
+        ]
+      },
+      {
+        "slug": "invoices",
+        "name": "Invoices",
+        "fields": [
+          { "name": "invoice_no", "type": "text", "required": true },
+          { "name": "pr_ref", "type": "relation", "target_table": "purchase_requests" },
+          { "name": "vendor_ref", "type": "relation", "target_table": "vendors", "required": true },
+          { "name": "total_amount", "type": "currency", "required": true },
+          { "name": "reconciled", "type": "checkbox", "default": false }
+        ]
+      }
+    ],
+    "views": [
+      { "slug": "pending-approvals", "table": "purchase_requests", "kind": "kanban", "group_by": "approval_status" },
+      { "slug": "unreconciled-invoices", "table": "invoices", "kind": "grid", "filter": { "reconciled": false } },
+      { "slug": "vendor-directory", "table": "vendors", "kind": "grid", "sort_by": "vendor_name" }
+    ],
+    "kb_folders": [
+      "Procurement Policies",
+      "Approval Matrix & Thresholds",
+      "Audit Trail Archive",
+      "Vendor Contracts"
+    ],
+    "workflows": [
+      {
+        "id": "wf_finance_invoice_extract",
+        "name": "Structured Invoice Matrix Extraction",
+        "trigger": {
+          "event": "kb.file.uploaded",
+          "folder": "Vendor Contracts"
+        },
+        "extractor_plugin": "ext-matrix-extractor",
+        "target_table": "invoices"
+      },
+      {
+        "id": "wf_finance_tiered_hitl",
+        "name": "Tiered Spend HITL Approval Gate",
+        "trigger": {
+          "event": "tables.row.created",
+          "table": "purchase_requests"
+        },
+        "requires_human_approval": true,
+        "approval_tiers": [
+          { "max_amount_cny": 10000, "approver_role": "department_manager" },
+          { "max_amount_cny": 100000, "approver_role": "finance_controller" },
+          { "min_amount_cny": 100001, "approver_role": "cfo" }
+        ],
+        "notify_plugin": "channel-wecom"
+      }
+    ],
+    "ontology": {
+      "entities": ["Vendor", "PurchaseRequest", "Invoice"],
+      "relations": [
+        { "from": "PurchaseRequest", "type": "ORDERS_FROM", "to": "Vendor" },
+        { "from": "Invoice", "type": "SETTLES", "to": "PurchaseRequest" }
+      ]
+    }
+  }
+}

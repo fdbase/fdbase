@@ -1,0 +1,304 @@
+name: Release iOS (TestFlight)
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'ios/v*'
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: 'Upload exported IPA to TestFlight (requires signing & App Store Connect secrets in release-ios environment)'
+        type: boolean
+        required: true
+        default: true
+      marketing_version:
+        description: 'Optional marketing version override (e.g. 0.2.0; defaults to git tag or Xcode project setting)'
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Release Preflight (Contracts, Constitution & Manifest Compliance)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify iOS repository hygiene, upstream contract lock, constitution & pinned Actions
+        run: |
+          set -euo pipefail
+          python3 scripts/check-ios-repo.py --require-yaml
+
+      - name: Verify source Info.plist (ITSAppUsesNonExemptEncryption, BGAppRefreshTask) & PrivacyInfo.xcprivacy
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-ios-release-bundle.py --source-manifests
+          python3 -m unittest scripts/test_generate_tone_tokens.py scripts/test_verify_ios_release_bundle.py -v
+
+  archive-and-release:
+    name: Archive, Verify (< 25 MB IPA) & Upload TestFlight
+    needs: [preflight]
+    runs-on: macos-latest
+    timeout-minutes: 35
+    environment: release-ios
+    env:
+      SCHEME: FDBase
+      PROJECT: FDBase.xcodeproj
+      BUNDLE_ID: com.fdbase.mobile
+      MAX_IPA_BYTES: '26214400'
+      UPLOAD_TESTFLIGHT: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_testflight || 'true' }}
+      MARKETING_VERSION_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.marketing_version || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute Xcode toolchain fingerprint
+        id: xcode
+        run: |
+          set -euo pipefail
+          ver="$(xcodebuild -version | tr '\n' ' ' | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+|-+$//g')"
+          arch="$(uname -m)"
+          echo "fingerprint=${ver}-${arch}" >> "${GITHUB_OUTPUT}"
+          echo "Xcode toolchain: ${ver} (${arch})"
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-release-swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            ios-release-swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.fingerprint }}-
+
+      - name: Run Swift 6 unit & Tone UI/IR snapshot regression suite (warnings-as-errors)
+        run: |
+          set -euo pipefail
+          swift test --disable-index-store --parallel -Xswiftc -warnings-as-errors
+
+      - name: Resolve release version & build number
+        id: version
+        run: |
+          set -euo pipefail
+          raw_version="${MARKETING_VERSION_INPUT}"
+          if [[ -z "${raw_version}" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            raw_version="${GITHUB_REF_NAME#ios/}"
+            raw_version="${raw_version#v}"
+          fi
+          if [[ -z "${raw_version}" ]]; then
+            raw_version="$(tr -d '[:space:]' < VERSION)"
+          fi
+          if [[ ! "${raw_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid marketing version '${raw_version}' (expected SemVer X.Y.Z)"
+            exit 1
+          fi
+          build_number="${GITHUB_RUN_NUMBER}"
+          echo "marketing_version=${raw_version}" >> "${GITHUB_OUTPUT}"
+          echo "build_number=${build_number}" >> "${GITHUB_OUTPUT}"
+          echo "Release version: ${raw_version} (${build_number})"
+
+      - name: Prepare ephemeral signing Keychain & Provisioning Profile (secrets-gated)
+        id: signing
+        env:
+          CERT_P12_B64: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PROFILE_SPECIFIER: ${{ secrets.APPLE_PROVISIONING_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          has_signing="false"
+          if [[ -n "${CERT_P12_B64}" && -n "${CERT_PASSWORD}" && -n "${PROFILE_B64}" && -n "${TEAM_ID}" ]]; then
+            has_signing="true"
+          fi
+
+          if [[ "${has_signing}" != "true" ]]; then
+            if [[ "${UPLOAD_TESTFLIGHT}" == "true" ]]; then
+              echo "::error::Signing secrets (APPLE_DISTRIBUTION_CERT_P12_BASE64, APPLE_DISTRIBUTION_CERT_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID) are required in the release-ios environment for TestFlight release."
+              exit 1
+            fi
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            echo "Dry-run mode (upload_testflight=false) without signing secrets: running unsigned archive compliance verification."
+            exit 0
+          fi
+
+          keychain_path="${RUNNER_TEMP}/fdbase-release.keychain-db"
+          keychain_pass="$(openssl rand -hex 24)"
+          cert_path="${RUNNER_TEMP}/dist-cert.p12"
+          profile_dir="${HOME}/Library/MobileDevice/Provisioning Profiles"
+          profile_path="${RUNNER_TEMP}/fdbase.mobileprovision"
+
+          echo "${CERT_P12_B64}" | base64 --decode > "${cert_path}"
+          echo "${PROFILE_B64}" | base64 --decode > "${profile_path}"
+
+          security create-keychain -p "${keychain_pass}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_pass}" "${keychain_path}"
+          security import "${cert_path}" \
+            -P "${CERT_PASSWORD}" \
+            -A -t cert -f pkcs12 \
+            -k "${keychain_path}"
+          security set-key-partition-list -S apple-tool:,apple: -k "${keychain_pass}" "${keychain_path}"
+          security list-keychains -d user -s "${keychain_path}" login.keychain-db
+
+          profile_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "${profile_path}")")"
+          profile_name="${PROFILE_SPECIFIER}"
+          if [[ -z "${profile_name}" ]]; then
+            profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "${profile_path}")")"
+          fi
+          mkdir -p "${profile_dir}"
+          cp "${profile_path}" "${profile_dir}/${profile_uuid}.mobileprovision"
+
+          rm -f "${cert_path}" "${profile_path}"
+
+          echo "signed=true" >> "${GITHUB_OUTPUT}"
+          echo "team_id=${TEAM_ID}" >> "${GITHUB_OUTPUT}"
+          echo "profile_uuid=${profile_uuid}" >> "${GITHUB_OUTPUT}"
+          echo "profile_name=${profile_name}" >> "${GITHUB_OUTPUT}"
+          echo "keychain_path=${keychain_path}" >> "${GITHUB_OUTPUT}"
+
+      - name: Archive FDBase.xcarchive & export IPA
+        id: archive
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          TEAM_ID: ${{ steps.signing.outputs.team_id }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          archive_path="${RUNNER_TEMP}/FDBase.xcarchive"
+          export_dir="${RUNNER_TEMP}/export"
+          mkdir -p "${export_dir}"
+
+          if [[ "${SIGNED}" == "true" ]]; then
+            xcodebuild archive \
+              -project "${PROJECT}" \
+              -scheme "${SCHEME}" \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath "${archive_path}" \
+              -derivedDataPath .derived-data \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              SWIFT_STRICT_CONCURRENCY=complete \
+              SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+              MARKETING_VERSION="${MARKETING_VERSION}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+              DEVELOPMENT_TEAM="${TEAM_ID}" \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="Apple Distribution" \
+              PROVISIONING_PROFILE_SPECIFIER="${PROFILE_NAME}"
+
+            export_options="${RUNNER_TEMP}/ExportOptions.plist"
+            EXPORT_OPTIONS_PATH="${export_options}" python3 - <<'PY'
+          import os, plistlib
+          payload = {
+              "method": "app-store-connect",
+              "signingStyle": "manual",
+              "teamID": os.environ["TEAM_ID"],
+              "stripSwiftSymbols": True,
+              "uploadSymbols": True,
+              "provisioningProfiles": {
+                  os.environ["BUNDLE_ID"]: os.environ["PROFILE_NAME"],
+              },
+          }
+          with open(os.environ["EXPORT_OPTIONS_PATH"], "wb") as fp:
+              plistlib.dump(payload, fp)
+          PY
+
+            xcodebuild -exportArchive \
+              -archivePath "${archive_path}" \
+              -exportPath "${export_dir}" \
+              -exportOptionsPlist "${export_options}"
+
+            ipa_path="$(find "${export_dir}" -maxdepth 1 -name '*.ipa' | head -n 1)"
+            if [[ -z "${ipa_path}" || ! -f "${ipa_path}" ]]; then
+              echo "::error::xcodebuild -exportArchive did not produce an .ipa file"
+              exit 1
+            fi
+          else
+            # Dry-run unsigned Release archive verification (upload_testflight=false)
+            xcodebuild archive \
+              -project "${PROJECT}" \
+              -scheme "${SCHEME}" \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath "${archive_path}" \
+              -derivedDataPath .derived-data \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              SWIFT_STRICT_CONCURRENCY=complete \
+              SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+              MARKETING_VERSION="${MARKETING_VERSION}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
+
+            app_bundle="${archive_path}/Products/Applications/FDBase.app"
+            payload_stage="${RUNNER_TEMP}/unsigned-ipa-stage"
+            mkdir -p "${payload_stage}/Payload"
+            cp -R "${app_bundle}" "${payload_stage}/Payload/FDBase.app"
+            ipa_path="${export_dir}/FDBase-unsigned-verify.ipa"
+            (cd "${payload_stage}" && zip -qr "${ipa_path}" Payload)
+          fi
+
+          echo "archive_path=${archive_path}" >> "${GITHUB_OUTPUT}"
+          echo "ipa_path=${ipa_path}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify PrivacyInfo.xcprivacy, ITSAppUsesNonExemptEncryption & IPA < 25 MB budget
+        env:
+          ARCHIVE_PATH: ${{ steps.archive.outputs.archive_path }}
+          IPA_PATH: ${{ steps.archive.outputs.ipa_path }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-ios-release-bundle.py \
+            --app-bundle "${ARCHIVE_PATH}/Products/Applications/FDBase.app" \
+            --ipa "${IPA_PATH}" \
+            --max-ipa-bytes "${MAX_IPA_BYTES}"
+
+      - name: Upload signed IPA to TestFlight (App Store Connect API Key)
+        if: env.UPLOAD_TESTFLIGHT == 'true' && steps.signing.outputs.signed == 'true'
+        env:
+          IPA_PATH: ${{ steps.archive.outputs.ipa_path }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ASC_KEY_ID}" || -z "${ASC_ISSUER_ID}" || -z "${ASC_KEY_P8_B64}" ]]; then
+            echo "::error::App Store Connect API secrets (APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_API_ISSUER_ID, APP_STORE_CONNECT_API_KEY_P8_BASE64) are required for TestFlight upload."
+            exit 1
+          fi
+          key_dir="${RUNNER_TEMP}/private_keys"
+          mkdir -p "${key_dir}"
+          chmod 700 "${key_dir}"
+          key_file="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          echo "${ASC_KEY_P8_B64}" | base64 --decode > "${key_file}"
+          chmod 600 "${key_file}"
+
+          API_PRIVATE_KEYS_DIR="${key_dir}" xcrun altool --upload-app \
+            --type ios \
+            --file "${IPA_PATH}" \
+            --apiKey "${ASC_KEY_ID}" \
+            --apiIssuer "${ASC_ISSUER_ID}"
+
+      - name: Destroy ephemeral Keychain, provisioning profile & API key material
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYCHAIN_PATH}" && -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+          if [[ -n "${PROFILE_UUID}" ]]; then
+            rm -f "${HOME}/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi
+          rm -rf "${RUNNER_TEMP}/private_keys" "${RUNNER_TEMP}/ExportOptions.plist"

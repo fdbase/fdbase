@@ -1,0 +1,9 @@
+/target/
+*.fdbpkg
+.env
+.env.*
+.DS_Store
+.gemini-task/
+.gemini-swarm/
+__pycache__/
+*.pyc

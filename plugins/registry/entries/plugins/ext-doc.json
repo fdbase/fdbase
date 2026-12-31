@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-doc",
+  "slug": "ext-doc",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.doc.blocks/v1",
+    "cap.doc.collab/v1",
+    "collab.channel",
+    "fdb.tool.provider",
+    "http.invoke",
+    "http.assets"
+  ],
+  "mobileSupport": {
+    "renderTier": "l1_block+l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/ext-doc/mobile-view"
+    ]
+  },
+  "name": {
+    "en": "Rich Block Document",
+    "zh-CN": "富块文档工作台"
+  },
+  "description": {
+    "en": "Collaborative block-based document studio for specs, wikis, and team notes — with slash commands, nested callouts and multi-column layouts, lossless .fdbdoc.md Markdown sync, realtime CRDT co-editing, automatic 3-way merge, native mobile Tone IR reading, and 100% air-gapped Apache-2.0 privacy.",
+    "zh-CN": "面向方案、知识库与团队笔记的协同富块文档工作台：支持斜杠命令、嵌套高亮与多栏排版、.fdbdoc.md 无损 Markdown 双向同步、实时多人协同、块级三方自动合并、移动端零 WebView 原生阅读，纯 Apache-2.0 且完全离线运行。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-doc/v0.17.0/ext-doc-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "9825422c9749130f921c2426f5ae5b116ea74559b028cf529d9132a69d6e6720",
+        "sizeBytes": 3483908
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-doc/v0.17.0/ext-doc-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "2b6a2aafb62f1b00564c62db4f10de6eae52ea2f9319961db0082192d547f3e4",
+        "sizeBytes": 3142131
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-doc/v0.17.0/ext-doc-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "e4cf4596f93a673c75b605c634cff6a0b43ad95feb55ceef372b8b35768d6c73",
+        "sizeBytes": 3251859
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-doc:0.17.0",
+      "digest": "sha256:0b6175b4770d9056f990c1f2ca7ded85ae9a295c52d9ad238b5feb8f68eaf7c2"
+    }
+  }
+}

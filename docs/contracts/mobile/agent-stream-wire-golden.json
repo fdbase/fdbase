@@ -1,0 +1,197 @@
+{
+  "$schema": "https://fdbase.com/schemas/agent-stream-wire-golden.v2.json",
+  "schema_version": "fdbase.agent.stream.wire.golden/v2",
+  "description": "Canonical fdbase POST-SSE chat streaming (ChatStreamEvent) and monotonic rev event bus (SequencedEvent with ?since=<rev>) golden wire contract shared by Rust server, Web, Desktop, iOS, and Android.",
+  "endpoints": {
+    "capabilities": "GET /api/v1/capabilities",
+    "bootstrap": "GET /api/v1/shell/bootstrap",
+    "chat_stream": "POST /api/v1/conversations/{id}/messages/stream",
+    "chat_stop": "POST /api/v1/conversations/{id}/stop",
+    "events_stream": "GET /api/v1/events/stream?since={rev}",
+    "approval_decide": "POST /api/v1/approvals/{id}/decide"
+  },
+  "canonical_chat_stream_event_types": [
+    "message_started",
+    "delta",
+    "tool_started",
+    "tool_completed",
+    "approval_required",
+    "completed",
+    "cancelled",
+    "error"
+  ],
+  "canonical_system_event_types": [
+    "conversation_updated",
+    "approval_created",
+    "approval_decided",
+    "removed",
+    "resync_required",
+    "update_available",
+    "heartbeat"
+  ],
+  "canonical_attention_dots": [
+    "none",
+    "unread",
+    "needs_you",
+    "failed"
+  ],
+  "chat_stream_frames": [
+    {
+      "id": "chat-01-message-started",
+      "sse_event": "message_started",
+      "payload": {
+        "type": "message_started",
+        "message_id": "11111111-1111-4111-8111-111111111111",
+        "conversation_id": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    {
+      "id": "chat-02-delta",
+      "sse_event": "delta",
+      "payload": {
+        "type": "delta",
+        "text": "正在核对当前空间的知识库文档与待审批记录。"
+      }
+    },
+    {
+      "id": "chat-03-tool-started",
+      "sse_event": "tool_started",
+      "payload": {
+        "type": "tool_started",
+        "tool_name": "kb_search",
+        "arguments": {
+          "query": "Q4 margin policy",
+          "limit": 5
+        }
+      }
+    },
+    {
+      "id": "chat-04-tool-completed",
+      "sse_event": "tool_completed",
+      "payload": {
+        "type": "tool_completed",
+        "output": {
+          "tool_name": "kb_search",
+          "ok": true,
+          "summary": "Found 2 matching KB documents",
+          "data": {
+            "count": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "chat-05-approval-required",
+      "sse_event": "approval_required",
+      "payload": {
+        "type": "approval_required",
+        "approval": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "org_id": "44444444-4444-4444-8444-444444444444",
+          "space_id": "55555555-5555-4555-8555-555555555555",
+          "conversation_id": "22222222-2222-4222-8222-222222222222",
+          "requested_by": "66666666-6666-4666-8666-666666666666",
+          "action_kind": "tables_create_record",
+          "risk_level": "medium",
+          "status": "pending",
+          "title": "Insert order approval row",
+          "summary": "Create 1 row in EU Orders table",
+          "payload_json": {
+            "tool_name": "tables_create_record"
+          },
+          "decided_by": null,
+          "decision_note": null,
+          "decided_at": null,
+          "expires_at": "2026-12-31T12:00:00Z",
+          "created_at": "2026-12-31T11:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "chat-06-completed",
+      "sse_event": "completed",
+      "payload": {
+        "type": "completed",
+        "message": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "conversation_id": "22222222-2222-4222-8222-222222222222",
+          "org_id": "44444444-4444-4444-8444-444444444444",
+          "space_id": "55555555-5555-4555-8555-555555555555",
+          "role": "assistant",
+          "author_user_id": null,
+          "author_name": "FDBase Copilot",
+          "content": "已完成核对并提交人工审批请求。",
+          "reply_to_id": null,
+          "approval_id": "33333333-3333-4333-8333-333333333333",
+          "status": "completed",
+          "metadata_json": {},
+          "created_at": "2026-12-31T11:00:01Z"
+        },
+        "usage": {
+          "prompt_tokens": 640,
+          "completion_tokens": 92,
+          "total_tokens": 732
+        }
+      }
+    },
+    {
+      "id": "chat-07-cancelled",
+      "sse_event": "cancelled",
+      "payload": {
+        "type": "cancelled"
+      }
+    },
+    {
+      "id": "chat-08-error",
+      "sse_event": "error",
+      "payload": {
+        "type": "error",
+        "code": "upstream_timeout",
+        "message": "LLM provider timed out before completing turn"
+      }
+    }
+  ],
+  "sequenced_event_frames": [
+    {
+      "id": "ev-01-heartbeat",
+      "sse_id": "10",
+      "envelope": {
+        "rev": 10,
+        "type": "heartbeat",
+        "timestamp": "2026-12-31T11:00:00Z"
+      }
+    },
+    {
+      "id": "ev-02-removed-tombstone",
+      "sse_id": "11",
+      "envelope": {
+        "rev": 11,
+        "type": "removed",
+        "org_id": "44444444-4444-4444-8444-444444444444",
+        "space_id": "55555555-5555-4555-8555-555555555555",
+        "resource_kind": "conversation",
+        "resource_id": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    {
+      "id": "ev-03-resync-required",
+      "sse_id": "520",
+      "envelope": {
+        "rev": 520,
+        "type": "resync_required",
+        "requested_since": 1,
+        "oldest_available_rev": 9,
+        "current_rev": 520
+      }
+    },
+    {
+      "id": "ev-04-update-available",
+      "sse_id": "521",
+      "envelope": {
+        "rev": 521,
+        "type": "update_available",
+        "version": "1.0.0"
+      }
+    }
+  ]
+}

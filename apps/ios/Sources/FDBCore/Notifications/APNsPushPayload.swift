@@ -1,0 +1,504 @@
+import Foundation
+
+/// Canonical event types permitted in zero-content-leak FDBase APNs payloads.
+public enum APNsEventType: String, Sendable, Codable, Equatable, Hashable, CaseIterable {
+    case approvalCreated = "approval.created"
+    case chatMessage = "chat.message"
+    case spaceUpdated = "space.updated"
+    case syncRequested = "sync.requested"
+
+    public static func fromWire(_ raw: String) -> APNsEventType? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "approval.created", "approval_created", "approval.pending", "approval.updated", "approval":
+            return .approvalCreated
+        case "chat.message", "chat_message", "conversation.message", "conversation_message", "chat":
+            return .chatMessage
+        case "space.updated", "space_updated", "space":
+            return .spaceUpdated
+        case "sync.requested", "sync_requested", "badge.refresh", "badge_refresh", "sync":
+            return .syncRequested
+        default:
+            return nil
+        }
+    }
+
+    public var requiresResourceID: Bool {
+        switch self {
+        case .approvalCreated, .chatMessage, .spaceUpdated:
+            return true
+        case .syncRequested:
+            return false
+        }
+    }
+}
+
+/// Policy governing how ``APNsZeroLeakParser`` handles forbidden content/PII/secret keys.
+public enum APNsPayloadPolicy: Sendable, Equatable, Hashable {
+    /// Fail-closed default: reject any payload that contains content, title/body, PII, or secret keys.
+    case strictRejectOnLeak
+    /// Strip forbidden keys and extract strictly `{ server_id, event_type, resource_id }`,
+    /// recording the redacted key names in ``APNsPayloadAudit/strippedLeakKeys``.
+    case sanitizeAndStripLeaks
+}
+
+/// Errors emitted by ``APNsZeroLeakParser`` when rejecting malformed or content-leaking APNs payloads.
+public enum APNsPayloadParseError: Error, Sendable, Equatable, Hashable {
+    case malformedPayload
+    case contentLeakDetected(keys: [String])
+    case missingRequiredField(String)
+    case invalidFieldValue(field: String)
+    case unknownEventType(String)
+}
+
+/// Strictly minimal, zero-content-leak APNs notification payload containing ONLY
+/// `{ server_id, event_type, resource_id }`.
+///
+/// Per `docs/IOS_CONSTITUTION.md` §5.5, APNs payloads MUST NEVER carry sensitive document text,
+/// chat message bodies, approval parameters, credentials, or user PII.
+public struct APNsMinimalPayload: Sendable, Codable, Equatable, Hashable, CustomStringConvertible {
+    public let serverID: String
+    public let eventType: APNsEventType
+    public let resourceID: String?
+
+    public init(
+        serverID: String,
+        eventType: APNsEventType,
+        resourceID: String? = nil
+    ) {
+        self.serverID = serverID
+        self.eventType = eventType
+        self.resourceID = resourceID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case serverID = "server_id"
+        case eventType = "event_type"
+        case resourceID = "resource_id"
+    }
+
+    public var description: String {
+        let resourceSummary = resourceID == nil ? "nil" : "[PRESENT]"
+        return "APNsMinimalPayload(serverID=\(serverID), eventType=\(eventType.rawValue), resourceID=\(resourceSummary))"
+    }
+
+    /// Maps this minimal push payload into the canonical `fdb://` deep-link contract.
+    public func toDeepLink() -> FDBDeepLink {
+        switch eventType {
+        case .approvalCreated:
+            if let resourceID, !resourceID.isEmpty {
+                return .approvalDetail(approvalID: resourceID)
+            }
+            return .approvals
+        case .chatMessage:
+            return .chat(conversationID: resourceID)
+        case .spaceUpdated:
+            if let resourceID, !resourceID.isEmpty {
+                return .spaceDetail(slug: resourceID)
+            }
+            return .spaces
+        case .syncRequested:
+            return .hub
+        }
+    }
+
+    /// Canonical `fdb://` URI representation validated through ``FDBDeepLinkParser``.
+    public func canonicalDeepLinkURI() -> String {
+        switch eventType {
+        case .approvalCreated:
+            if let resourceID, !resourceID.isEmpty {
+                return "fdb://approvals/\(resourceID)"
+            }
+            return "fdb://approvals"
+        case .chatMessage:
+            if let resourceID, !resourceID.isEmpty {
+                return "fdb://chat/\(resourceID)"
+            }
+            return "fdb://chat"
+        case .spaceUpdated:
+            if let resourceID, !resourceID.isEmpty {
+                return "fdb://spaces/\(resourceID)"
+            }
+            return "fdb://spaces"
+        case .syncRequested:
+            return "fdb://hub"
+        }
+    }
+
+    /// Generic, zero-content-leak local notification title safe to display on locked screens.
+    public func localizedGenericTitle(locale: ErrorLocale = .zh) -> String {
+        switch (eventType, locale) {
+        case (.approvalCreated, .zh):
+            return "待处理审批"
+        case (.approvalCreated, .en):
+            return "Pending Approval"
+        case (.chatMessage, .zh):
+            return "新消息提醒"
+        case (.chatMessage, .en):
+            return "New Message"
+        case (.spaceUpdated, .zh):
+            return "空间动态"
+        case (.spaceUpdated, .en):
+            return "Workspace Update"
+        case (.syncRequested, .zh):
+            return "工作区同步"
+        case (.syncRequested, .en):
+            return "Workspace Sync"
+        }
+    }
+
+    /// Generic, zero-content-leak local notification body safe to display on locked screens.
+    public func localizedGenericBody(locale: ErrorLocale = .zh) -> String {
+        switch (eventType, locale) {
+        case (.approvalCreated, .zh):
+            return "您有一条新的审批请求，请打开应用查看详情。"
+        case (.approvalCreated, .en):
+            return "You have a new approval request. Open the app to review."
+        case (.chatMessage, .zh):
+            return "工作区收到新消息，请打开应用查看。"
+        case (.chatMessage, .en):
+            return "You received a new message in your workspace."
+        case (.spaceUpdated, .zh):
+            return "空间内容已更新，请打开应用查看。"
+        case (.spaceUpdated, .en):
+            return "Your workspace has been updated."
+        case (.syncRequested, .zh):
+            return "工作区状态已更新。"
+        case (.syncRequested, .en):
+            return "Workspace status has been updated."
+        }
+    }
+}
+
+/// Audit envelope returned by ``APNsZeroLeakParser`` with leak-stripping metadata.
+public struct APNsPayloadAudit: Sendable, Equatable, Hashable {
+    public let payload: APNsMinimalPayload
+    public let isSilentBackgroundPush: Bool
+    public let badgeCount: Int?
+    public let strippedLeakKeys: [String]
+
+    public init(
+        payload: APNsMinimalPayload,
+        isSilentBackgroundPush: Bool,
+        badgeCount: Int? = nil,
+        strippedLeakKeys: [String] = []
+    ) {
+        self.payload = payload
+        self.isSilentBackgroundPush = isSilentBackgroundPush
+        self.badgeCount = badgeCount
+        self.strippedLeakKeys = strippedLeakKeys
+    }
+}
+
+/// Fail-closed zero-content-leak APNs payload parser.
+///
+/// Strictly accepts ONLY `{ server_id, event_type, resource_id }` (at root or inside an `fdb`
+/// envelope) plus minimal silent/generic `aps` routing metadata (`content-available`, `badge`,
+/// `sound`, `thread-id`, `category`, `interruption-level`, `relevance-score`, `mutable-content`,
+/// or `aps.alert` containing exclusively localization keys with zero `loc-args`/`body`/`title`).
+public enum APNsZeroLeakParser: Sendable {
+    public static let maxIdentifierLength = 128
+
+    private static let allowedRootKeys: Set<String> = [
+        "aps",
+        "fdb",
+        "server_id",
+        "event_type",
+        "resource_id",
+    ]
+
+    private static let allowedEnvelopeKeys: Set<String> = [
+        "server_id",
+        "event_type",
+        "resource_id",
+    ]
+
+    private static let allowedAPSKeys: Set<String> = [
+        "alert",
+        "badge",
+        "category",
+        "content-available",
+        "interruption-level",
+        "mutable-content",
+        "relevance-score",
+        "sound",
+        "thread-id",
+    ]
+
+    /// Localization-only keys permitted inside `aps.alert` (strictly zero free-form body/title/args).
+    private static let allowedAPSAlertKeys: Set<String> = [
+        "loc-key",
+        "title-loc-key",
+        "subtitle-loc-key",
+    ]
+
+    /// Parses raw JSON `Data` into an audited ``APNsPayloadAudit``.
+    public static func parse(
+        jsonData: Data,
+        policy: APNsPayloadPolicy = .strictRejectOnLeak
+    ) throws -> APNsPayloadAudit {
+        guard !jsonData.isEmpty, jsonData.count <= 8192 else {
+            throw APNsPayloadParseError.malformedPayload
+        }
+        let decoded: AnyJSONValue
+        do {
+            decoded = try JSONDecoder().decode(AnyJSONValue.self, from: jsonData)
+        } catch {
+            throw APNsPayloadParseError.malformedPayload
+        }
+        guard case let .object(dict) = decoded else {
+            throw APNsPayloadParseError.malformedPayload
+        }
+        return try parse(jsonObject: dict, policy: policy)
+    }
+
+    /// Parses a Darwin APNs `userInfo` dictionary (`[AnyHashable: Any]`).
+    public static func parse(
+        userInfo: [AnyHashable: Any],
+        policy: APNsPayloadPolicy = .strictRejectOnLeak
+    ) throws -> APNsPayloadAudit {
+        var jsonObject: [String: AnyJSONValue] = [:]
+        for (rawKey, rawValue) in userInfo {
+            guard let key = rawKey as? String else {
+                throw APNsPayloadParseError.malformedPayload
+            }
+            guard let converted = convertAnyToJSONValue(rawValue) else {
+                throw APNsPayloadParseError.malformedPayload
+            }
+            jsonObject[key] = converted
+        }
+        return try parse(jsonObject: jsonObject, policy: policy)
+    }
+
+    /// Parses a structured JSON dictionary into an audited ``APNsPayloadAudit``.
+    public static func parse(
+        jsonObject: [String: AnyJSONValue],
+        policy: APNsPayloadPolicy = .strictRejectOnLeak
+    ) throws -> APNsPayloadAudit {
+        var leakedKeys: [String] = []
+        var isSilentBackgroundPush = false
+        var badgeCount: Int?
+
+        // 1. Audit top-level keys strictly against the minimal allowlist
+        for key in jsonObject.keys.sorted() {
+            if !allowedRootKeys.contains(key) {
+                leakedKeys.append(key)
+            }
+        }
+
+        // 2. Audit `aps` dictionary strictly for zero content/body/title/PII leaks
+        if let apsValue = jsonObject["aps"] {
+            guard case let .object(apsDict) = apsValue else {
+                throw APNsPayloadParseError.malformedPayload
+            }
+            for apsKey in apsDict.keys.sorted() {
+                if !allowedAPSKeys.contains(apsKey) {
+                    leakedKeys.append("aps.\(apsKey)")
+                }
+            }
+            if let contentAvailable = apsDict["content-available"] {
+                if let intVal = contentAvailable.intValue {
+                    isSilentBackgroundPush = (intVal == 1)
+                } else if let boolVal = contentAvailable.boolValue {
+                    isSilentBackgroundPush = boolVal
+                } else {
+                    throw APNsPayloadParseError.invalidFieldValue(field: "aps.content-available")
+                }
+            }
+            if let badgeVal = apsDict["badge"] {
+                if let intVal = badgeVal.intValue, intVal >= 0, let exact = Int(exactly: intVal) {
+                    badgeCount = exact
+                } else {
+                    throw APNsPayloadParseError.invalidFieldValue(field: "aps.badge")
+                }
+            }
+            if let alertVal = apsDict["alert"] {
+                switch alertVal {
+                case .null:
+                    break
+                case .string:
+                    // Raw alert strings carry visible body copy over APNs and violate zero-content-leak.
+                    leakedKeys.append("aps.alert")
+                case let .object(alertDict):
+                    for alertKey in alertDict.keys.sorted() {
+                        if !allowedAPSAlertKeys.contains(alertKey) {
+                            leakedKeys.append("aps.alert.\(alertKey)")
+                        } else if let val = alertDict[alertKey]?.stringValue,
+                                  !isSafeLocalizationKey(val) {
+                            leakedKeys.append("aps.alert.\(alertKey)")
+                        }
+                    }
+                default:
+                    leakedKeys.append("aps.alert")
+                }
+            }
+        }
+
+        // 3. Support optional nested `fdb` envelope containing ONLY `{ server_id, event_type, resource_id }`
+        let fieldSource: [String: AnyJSONValue]
+        if let nestedFDB = jsonObject["fdb"] {
+            guard case let .object(fdbDict) = nestedFDB else {
+                throw APNsPayloadParseError.malformedPayload
+            }
+            for fdbKey in fdbDict.keys.sorted() {
+                if !allowedEnvelopeKeys.contains(fdbKey) {
+                    leakedKeys.append("fdb.\(fdbKey)")
+                }
+            }
+            fieldSource = fdbDict
+        } else {
+            fieldSource = jsonObject
+        }
+
+        // 4. Enforce leak policy before accepting payload
+        let deduplicatedLeaks = Array(Set(leakedKeys)).sorted()
+        if !deduplicatedLeaks.isEmpty, policy == .strictRejectOnLeak {
+            throw APNsPayloadParseError.contentLeakDetected(keys: deduplicatedLeaks)
+        }
+
+        // 5. Extract & strictly validate `{ server_id, event_type, resource_id }`
+        guard let rawServerID = extractNonBlankString(from: fieldSource["server_id"]) else {
+            throw APNsPayloadParseError.missingRequiredField("server_id")
+        }
+        guard isSafeIdentifier(rawServerID) else {
+            throw APNsPayloadParseError.invalidFieldValue(field: "server_id")
+        }
+
+        guard let rawEventType = extractNonBlankString(from: fieldSource["event_type"]) else {
+            throw APNsPayloadParseError.missingRequiredField("event_type")
+        }
+        guard let eventType = APNsEventType.fromWire(rawEventType) else {
+            throw APNsPayloadParseError.unknownEventType(rawEventType)
+        }
+
+        let rawResourceVal = fieldSource["resource_id"]
+        let resolvedResourceID: String?
+        if let rawResourceVal, rawResourceVal != .null {
+            guard let resourceString = extractNonBlankString(from: rawResourceVal),
+                  isSafeIdentifier(resourceString) else {
+                throw APNsPayloadParseError.invalidFieldValue(field: "resource_id")
+            }
+            resolvedResourceID = resourceString
+        } else {
+            resolvedResourceID = nil
+        }
+
+        if eventType.requiresResourceID, resolvedResourceID == nil {
+            throw APNsPayloadParseError.missingRequiredField("resource_id")
+        }
+
+        let payload = APNsMinimalPayload(
+            serverID: rawServerID,
+            eventType: eventType,
+            resourceID: resolvedResourceID
+        )
+
+        // Final consistency check with FDBDeepLinkParser to guarantee routing safety.
+        guard FDBDeepLinkParser.parse(payload.canonicalDeepLinkURI()) != nil else {
+            throw APNsPayloadParseError.invalidFieldValue(field: "resource_id")
+        }
+
+        return APNsPayloadAudit(
+            payload: payload,
+            isSilentBackgroundPush: isSilentBackgroundPush,
+            badgeCount: badgeCount,
+            strippedLeakKeys: deduplicatedLeaks
+        )
+    }
+
+    // MARK: - Validation Helpers
+
+    private static func extractNonBlankString(from value: AnyJSONValue?) -> String? {
+        guard case let .string(raw) = value else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Validates an opaque identifier (`server_id` / `resource_id`):
+    /// - 1...128 ASCII characters
+    /// - Strictly `[A-Za-z0-9._:-]`
+    /// - Zero control characters, path traversal (`..`), slashes, percent-encoding, or whitespace.
+    public static func isSafeIdentifier(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= maxIdentifierLength else { return false }
+        guard value != ".", value != "..", !value.contains("..") else { return false }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            let isUpper = (0x41...0x5A).contains(v)
+            let isLower = (0x61...0x7A).contains(v)
+            let isDigit = (0x30...0x39).contains(v)
+            let isPunct = (v == 0x2D || v == 0x2E || v == 0x3A || v == 0x5F) // - . : _
+            if !(isUpper || isLower || isDigit || isPunct) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isSafeLocalizationKey(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 64 else { return false }
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            let isUpper = (0x41...0x5A).contains(v)
+            let isLower = (0x61...0x7A).contains(v)
+            let isDigit = (0x30...0x39).contains(v)
+            let isDotOrUnderscore = (v == 0x2E || v == 0x5F || v == 0x2D)
+            if !(isUpper || isLower || isDigit || isDotOrUnderscore) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func convertAnyToJSONValue(_ raw: Any) -> AnyJSONValue? {
+        if raw is NSNull {
+            return .null
+        }
+        if let stringVal = raw as? String {
+            return .string(stringVal)
+        }
+        if let numberVal = raw as? NSNumber {
+            if CFGetTypeID(numberVal) == CFBooleanGetTypeID() {
+                return .bool(numberVal.boolValue)
+            }
+            let doubleVal = numberVal.doubleValue
+            if doubleVal.rounded() == doubleVal, let int64Val = Int64(exactly: doubleVal) {
+                return .int(int64Val)
+            }
+            return .double(doubleVal)
+        }
+        if let boolVal = raw as? Bool {
+            return .bool(boolVal)
+        }
+        if let intVal = raw as? Int {
+            return .int(Int64(intVal))
+        }
+        if let int64Val = raw as? Int64 {
+            return .int(int64Val)
+        }
+        if let doubleVal = raw as? Double {
+            return .double(doubleVal)
+        }
+        if let arrayVal = raw as? [Any] {
+            var out: [AnyJSONValue] = []
+            out.reserveCapacity(arrayVal.count)
+            for item in arrayVal {
+                guard let converted = convertAnyToJSONValue(item) else { return nil }
+                out.append(converted)
+            }
+            return .array(out)
+        }
+        if let dictVal = raw as? [AnyHashable: Any] {
+            var out: [String: AnyJSONValue] = [:]
+            for (k, v) in dictVal {
+                guard let keyStr = k as? String,
+                      let converted = convertAnyToJSONValue(v) else {
+                    return nil
+                }
+                out[keyStr] = converted
+            }
+            return .object(out)
+        }
+        return nil
+    }
+}

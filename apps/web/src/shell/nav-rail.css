@@ -1,0 +1,194 @@
+/* ==========================================================================
+   NavRail — Pixel-Exact Codync 64px Rail, 40x40 Entries & Three Dots
+   ========================================================================== */
+
+.nav-rail {
+  width: var(--nav-rail-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-10) 0 var(--space-12);
+  gap: var(--space-4);
+  background-color: var(--window-chrome);
+  user-select: none;
+}
+
+.nav-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.nav-rail-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.nav-rail-btn {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-m);
+  display: grid;
+  place-items: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.nav-rail-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.nav-rail-btn:active {
+  transform: scale(0.96);
+}
+
+.nav-rail-btn.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* Exact Codync Three Dots position: top 5px, right 5px — NO numeric counters */
+.nav-rail-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: flex;
+}
+
+.nav-user-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: var(--avatar-user);
+  color: var(--avatar-fg);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--space-4);
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.nav-user-avatar:hover {
+  opacity: 0.9;
+}
+
+.nav-user-avatar:active {
+  transform: scale(0.96);
+}
+
+/* User Account Popover — floating layer uses 1px solid --outline */
+.nav-user-popover {
+  min-width: 224px;
+  max-width: 268px;
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-m);
+  color: var(--text);
+  z-index: 60;
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.nav-user-popover[data-starting-style],
+.nav-user-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.nav-user-popover-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-10);
+}
+
+.nav-user-popover-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.nav-user-popover-name {
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-user-popover-role {
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.nav-user-popover-email {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-user-popover-org {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-user-popover-divider {
+  height: 1px;
+  margin: var(--space-4) var(--space-8);
+  background-color: var(--border);
+}
+
+.nav-user-popover-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.nav-user-popover-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  min-height: 30px;
+  border-radius: var(--radius-l);
+  font-size: var(--text-callout);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.nav-user-popover-item:hover {
+  background-color: var(--field);
+}
+
+.nav-user-popover-item.is-danger {
+  color: var(--danger);
+}
+
+.nav-user-popover-item.is-danger:hover {
+  background-color: var(--danger-tint);
+}

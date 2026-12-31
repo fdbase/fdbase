@@ -1,0 +1,97 @@
+name: Cache Warm (Main Base Caches)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "edge/Cargo.lock"
+      - "desktop/pnpm-lock.yaml"
+      - ".github/workflows/cache-warm.yml"
+  schedule:
+    # Weekly Monday 04:00 UTC keep-alive before GitHub Actions 7-day cache TTL eviction
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: cache-warm-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  warm-rust:
+    name: Warm Rust Edge Workspace & Sidecar Binary Cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust toolchain (stable + rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Restore & save Rust workspace cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: edge -> target
+          save-if: "true"
+
+      - name: Install Linux audio dev headers (ALSA / pkg-config)
+        run: |
+          if ! pkg-config --exists alsa 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libasound2-dev pkg-config
+          fi
+
+      - name: Pre-compile Rust clippy, tests & release fdbase-edge
+        working-directory: edge
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set -euo pipefail
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-run
+          cargo build --release --bin fdbase-edge
+
+      - name: Check cached fdbase-edge release binary
+        id: check-edge-bin-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: edge/target/release/fdbase-edge
+          key: fdbase-edge-bin-${{ runner.os }}-${{ hashFiles('edge/Cargo.lock', 'edge/Cargo.toml', 'edge/crates/**') }}
+          lookup-only: true
+
+      - name: Save fdbase-edge release binary cache for desktop-only runs
+        if: ${{ steps.check-edge-bin-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: edge/target/release/fdbase-edge
+          key: fdbase-edge-bin-${{ runner.os }}-${{ hashFiles('edge/Cargo.lock', 'edge/Cargo.toml', 'edge/crates/**') }}
+
+  warm-desktop:
+    name: Warm Desktop pnpm Store Cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Populate pnpm store
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile --prefer-offline

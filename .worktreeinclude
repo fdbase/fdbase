@@ -1,0 +1,5 @@
+# Heavy build and dependency directories cloned copy-on-write (APFS) into new git worktrees
+# by tools/seed-worktree.py (invoked from .githooks/post-checkout).
+server/target
+plugins/target
+apps/web/node_modules

@@ -1,0 +1,11 @@
+# Default repository maintainer
+* @realchendahuang
+
+# Edge routing, Cloudflare Workers & release/registry control-plane gateway
+/worker/ @realchendahuang
+/wrangler.jsonc @realchendahuang
+/releases-worker/ @realchendahuang
+
+# CI & governance
+/.github/ @realchendahuang
+/AGENTS.md @realchendahuang

@@ -1,0 +1,613 @@
+{
+  "schema_version": "fdbase.os_layout/v2",
+  "description": "Cross-platform DesktopLayoutProtocol v2 (L4 Fit-Out x L5 User) persistence, ETag/revision optimistic concurrency, bootstrap embedding, SSE live sync, v1-to-v2 idempotent migration vectors, and plugin desktop.widget slot contract shared by Web, Desktop, iOS, and Android.",
+  "local_only_state_policy": {
+    "active_page_cursor": "Strictly local to each client tab/device (sessionStorage/localStorage). Must never appear in persisted server payloads or trigger PUT/SSE broadcasts.",
+    "density_override": "Local client density preference (compact | comfortable | spacious) is resolved from container width and must not leak desktop pixel percentages to mobile."
+  },
+  "endpoints": {
+    "get": {
+      "method": "GET",
+      "path": "/api/v1/shell/os-layout",
+      "auth": "required (cookieAuth or bearerAuth)",
+      "conditional_header": "If-None-Match",
+      "etag_format": "\"os-layout-<revision>\"",
+      "not_modified_status": 304
+    },
+    "put": {
+      "method": "PUT",
+      "path": "/api/v1/shell/os-layout",
+      "auth": "required (cookieAuth with same-origin CSRF or bearerAuth)",
+      "max_payload_bytes": 262144,
+      "optimistic_concurrency": {
+        "headers": ["If-Match"],
+        "body_field": "base_revision",
+        "idempotency_field": "client_mutation_id",
+        "conflict_status": 409,
+        "non_retryable_statuses": [400, 413, 422]
+      },
+      "partial_update_semantics": "RFC 7396 object merge by domain; omitted fields preserve persisted values; explicit JSON [], {}, or null must override remote values. Content-equivalent PUT must not increment revision or broadcast SSE."
+    },
+    "delete": {
+      "method": "DELETE",
+      "path": "/api/v1/shell/os-layout",
+      "auth": "required (cookieAuth with same-origin CSRF or bearerAuth)",
+      "semantics": "Resets user L5 overlay back to L4 Fit-Out defaults without deleting tenant config or plugin data."
+    },
+    "bootstrap_embed": {
+      "method": "GET",
+      "path": "/api/v1/shell/bootstrap",
+      "fields": {
+        "os_layout": "OsLayoutEnvelopeV2 (present when authenticated and store available)",
+        "os_layout_revision": "integer monotonic revision (always emitted, 0 if not yet saved; omitempty forbidden)"
+      }
+    },
+    "sse_push": {
+      "path": "/api/v1/auth/events",
+      "event": "os_layout_changed",
+      "ha_control_signal": "os_layout_changed",
+      "payload_example": {
+        "user_id": "00000000-0000-0000-0000-000000000101",
+        "revision": 7,
+        "updated_by_device": "dev-macbook-01"
+      }
+    }
+  },
+  "layer_composition": {
+    "precedence": ["base_defaults", "fitout_preset", "tenant_overlay", "user_overlay"],
+    "merge_algorithm": "RFC 7396 JSON Merge Patch",
+    "sync_invariants": [
+      "Persistent IndexedDB outbox tracks seq and client_mutation_id with single-flight flush lock; HTTP 200 clears only entries <= flushedSeq.",
+      "Startup order must reconcile(remote, outbox) before writing to client store.",
+      "HTTP 409 performs domain-scoped 3-way merge (home.pages by id + tombstone deleted_ids; appearance/shell_prefs via RFC 7396 preserving explicit empty arrays/objects; stage_patch per sub-domain) and retries at most 2 rounds."
+    ]
+  },
+  "widget_slot_contract": {
+    "slot_name": "desktop.widget",
+    "planned_standard_ui_slots_count": 13,
+    "previous_standard_ui_slots_count": 12,
+    "validation_mode": "strict_fail_closed",
+    "endpoint_security_rule": "extsdk.ValidateToneIREndpoint: same-origin prefix /api/v1/ext/routes/<own-slug>/... only",
+    "required_fields": ["widget_id", "category", "supported_sizes", "default_size", "render_tier"],
+    "optional_fields": [
+      "singleton",
+      "platforms",
+      "required_capability",
+      "required_role",
+      "tone_ir",
+      "tone_ir_endpoint",
+      "mobile_fallback",
+      "refresh_policy"
+    ],
+    "allowed_sizes": ["1x1", "2x1", "2x2", "4x2", "4x4"],
+    "baseline_sizes": ["1x1", "2x1", "2x2"],
+    "allowed_platforms": ["web", "desktop", "mobile"],
+    "allowed_render_tiers": ["l1_block", "l2_iframe", "trusted_esm"],
+    "refresh_policy_schema": {
+      "interval_seconds": "0 or integer in [30, 86400]",
+      "sse_topics": "string[] optional event topics",
+      "stale_ttl_seconds": "integer >= 0 optional SWR TTL"
+    },
+    "orphan_policy": "Never auto-delete disabled/uninstalled widget entries on sync; render placeholder card with Enable/Reinstall or Remove actions and expose explicit cleanupOrphans().",
+    "sample_contribution": {
+      "slot": "desktop.widget",
+      "props": {
+        "widget_id": "ext-approvals:pending-summary",
+        "category": "operations",
+        "supported_sizes": ["1x1", "2x1", "2x2", "4x2"],
+        "default_size": "2x2",
+        "singleton": true,
+        "platforms": ["web", "desktop", "mobile"],
+        "required_capability": "approvals:read",
+        "render_tier": "l1_block",
+        "tone_ir_endpoint": "/api/v1/ext/routes/ext-approvals/widgets/pending-summary",
+        "refresh_policy": {
+          "interval_seconds": 60,
+          "sse_topics": ["approval_created", "approval_decided"],
+          "stale_ttl_seconds": 300
+        }
+      }
+    }
+  },
+  "wallpaper_contract": {
+    "presets": [
+      { "id": "ink-paper", "polarity": "light", "grain_opacity": 0.015 },
+      { "id": "obsidian-matte", "polarity": "dark", "grain_opacity": 0.02 },
+      { "id": "warm-alabaster", "polarity": "light", "grain_opacity": 0.01 },
+      { "id": "nordic-fog", "polarity": "dark", "grain_opacity": 0.015 },
+      { "id": "dusk-horizon", "polarity": "dark", "grain_opacity": 0.015 }
+    ],
+    "solid_tokens": ["paper", "stage", "ink", "slate", "navy"],
+    "allowed_asset_mime_types": ["image/png", "image/jpeg", "image/webp", "image/avif"],
+    "disallowed_formats": ["inline_data_uri_in_json", "svg_wallpaper"],
+    "scrim_range": [0, 0.6],
+    "default_asset_scrim": 0.22,
+    "allowed_blur_px": [0, 12, 24],
+    "min_contrast_ratio": 4.5
+  },
+  "layout_grid_contract": {
+    "order_only_items": true,
+    "max_pages": 12,
+    "min_pages": 1,
+    "max_folder_depth": 1,
+    "min_folder_children": 2,
+    "undo_stack_limit": 20,
+    "viewports": {
+      "compact_390": {
+        "cols": 4,
+        "recommended_rows": 6,
+        "icon_px": 60,
+        "gap_x_px": 24,
+        "gap_y_px": 24,
+        "safe_pad_x_px": 24,
+        "max_content_px": 342
+      },
+      "medium_820": {
+        "cols": 6,
+        "recommended_rows": 5,
+        "icon_px": 68,
+        "gap_x_px": 40,
+        "gap_y_px": 32,
+        "safe_pad_x_px": 56,
+        "max_content_px": 660
+      },
+      "expanded_1440": {
+        "cols": 6,
+        "recommended_rows": 4,
+        "icon_px": 72,
+        "gap_x_px": 52,
+        "gap_y_px": 36,
+        "safe_pad_x_px": 120,
+        "max_content_px": 880
+      }
+    }
+  },
+  "vectors": {
+    "empty_initial_response": {
+      "status": 200,
+      "etag": "\"os-layout-0\"",
+      "body": {
+        "schema_version": "fdbase.os_layout/v2",
+        "exists": false,
+        "revision": 0
+      }
+    },
+    "saved_response": {
+      "status": 200,
+      "etag": "\"os-layout-7\"",
+      "body": {
+        "schema_version": "fdbase.os_layout/v2",
+        "exists": true,
+        "revision": 7,
+        "updated_at": "2026-12-29T01:30:00Z",
+        "updated_by_device": "dev-macbook-01",
+        "base_ref": {
+          "org_mode": "enterprise",
+          "fitout_slug": "acme-base",
+          "fitout_version": "1.2.0",
+          "preset_id": "obsidian-default"
+        },
+        "home": {
+          "pages": [
+            {
+              "id": "page-work",
+              "name": "工作桌面",
+              "items": [
+                {
+                  "id": "app-spaces-1",
+                  "kind": "app",
+                  "app_id": "spaces"
+                },
+                {
+                  "id": "folder-collab-1",
+                  "kind": "folder",
+                  "title": "协作工具",
+                  "size": "2x2",
+                  "children": [
+                    {
+                      "id": "app-calendar-1",
+                      "kind": "app",
+                      "app_id": "workspace-calendar"
+                    },
+                    {
+                      "id": "app-tables-1",
+                      "kind": "app",
+                      "app_id": "tables"
+                    }
+                  ]
+                },
+                {
+                  "id": "widget-approvals-1",
+                  "kind": "widget",
+                  "widget_id": "ext-approvals:pending-summary",
+                  "size": "2x2"
+                }
+              ]
+            },
+            {
+              "id": "page-ai",
+              "name": "AI 实验室",
+              "items": [
+                {
+                  "id": "app-workflows-1",
+                  "kind": "app",
+                  "app_id": "workflows"
+                }
+              ]
+            }
+          ],
+          "appearance": {
+            "wallpaper": {
+              "source": {
+                "kind": "preset",
+                "id": "obsidian-matte"
+              },
+              "polarity": "dark",
+              "scrim": 0.22,
+              "blur_px": 0
+            },
+            "glass_surface": true,
+            "hide_labels": false,
+            "hide_add_button": true,
+            "search_bar": "pill",
+            "scroll_switch_page": true
+          }
+        },
+        "shell_prefs": {
+          "zen_mode": false,
+          "dock_visibility": "always",
+          "page_indicator": {
+            "style": "dots",
+            "auto_hide_single_page": true,
+            "show_label_on_interact": true
+          },
+          "top_bar_visible": true,
+          "hidden_dock_keys": [],
+          "pinned_apps": ["workspace-calendar", "ext-notes"],
+          "app_open_prefs": {
+            "workspace-calendar": {
+              "show_on_home": true,
+              "open_mode": "fullscreen"
+            },
+            "tables": {
+              "show_on_home": true,
+              "open_mode": "split"
+            }
+          }
+        },
+        "stage_patch": {
+          "split_view": {
+            "secondary_view_id": "tables",
+            "ratio": 0.45
+          },
+          "slide_over": {
+            "active_view_id": null,
+            "width_px": 380
+          },
+          "hidden_view_ids": [],
+          "acknowledged_view_ids": []
+        }
+      }
+    },
+    "partial_put_request": {
+      "method": "PUT",
+      "headers": {
+        "If-Match": "\"os-layout-6\""
+      },
+      "body": {
+        "schema_version": "fdbase.os_layout/v2",
+        "base_revision": 6,
+        "client_mutation_id": "mut-20261229-0001",
+        "shell_prefs": {
+          "zen_mode": true,
+          "pinned_apps": []
+        },
+        "home": {
+          "appearance": {
+            "wallpaper": {
+              "source": {
+                "kind": "solid",
+                "token": "slate"
+              },
+              "polarity": "dark",
+              "scrim": 0,
+              "blur_px": 0
+            }
+          }
+        }
+      }
+    },
+    "conflict_response": {
+      "status": 409,
+      "etag": "\"os-layout-7\"",
+      "body": {
+        "error": "conflict",
+        "code": "OS_LAYOUT_CONFLICT",
+        "detail": "os layout revision mismatch",
+        "revision": 7,
+        "layout": {
+          "schema_version": "fdbase.os_layout/v2",
+          "exists": true,
+          "revision": 7,
+          "updated_at": "2026-12-29T01:30:00Z",
+          "base_ref": {
+            "org_mode": "enterprise",
+            "preset_id": "obsidian-default"
+          },
+          "home": {
+            "pages": [
+              {
+                "id": "page-work",
+                "name": "工作桌面",
+                "items": []
+              }
+            ],
+            "appearance": {
+              "wallpaper": {
+                "source": {
+                  "kind": "preset",
+                  "id": "ink-paper"
+                },
+                "polarity": "light",
+                "scrim": 0,
+                "blur_px": 0
+              },
+              "glass_surface": true,
+              "hide_labels": false,
+              "hide_add_button": true,
+              "search_bar": "pill",
+              "scroll_switch_page": true
+            }
+          },
+          "shell_prefs": {
+            "zen_mode": false,
+            "dock_visibility": "hover",
+            "page_indicator": {
+              "style": "dots",
+              "auto_hide_single_page": true,
+              "show_label_on_interact": true
+            },
+            "top_bar_visible": true,
+            "hidden_dock_keys": [],
+            "pinned_apps": ["workspace-calendar"],
+            "app_open_prefs": {}
+          },
+          "stage_patch": {
+            "split_view": {
+              "secondary_view_id": null,
+              "ratio": 0.5
+            },
+            "slide_over": {
+              "active_view_id": null,
+              "width_px": 380
+            },
+            "hidden_view_ids": [],
+            "acknowledged_view_ids": []
+          }
+        }
+      }
+    }
+  },
+  "v1_to_v2_migration_vectors": [
+    {
+      "id": "mig-01-golden-v1-desktop-and-wallpaper",
+      "description": "Legacy golden v1 (version:4, activeDesktopId, icon, aurora-dark, dockMode auto) migrates to v2 without synced page cursor or legacy preset names.",
+      "input_v1": {
+        "desktop_layout": {
+          "version": 4,
+          "activeDesktopId": "desktop-work",
+          "desktops": [
+            {
+              "id": "desktop-work",
+              "name": "工作桌面",
+              "icon": "briefcase",
+              "items": []
+            }
+          ]
+        },
+        "os_prefs": {
+          "zenMode": false,
+          "dockMode": "auto",
+          "wallpaper": "aurora-dark"
+        },
+        "pinned_apps": ["spaces", "tables", "workspace-calendar"],
+        "wb_patch": {
+          "inspectorOpen": false,
+          "bottomShelfOpen": false
+        }
+      },
+      "expected_v2": {
+        "schema_version": "fdbase.os_layout/v2",
+        "base_ref": {
+          "org_mode": "enterprise",
+          "preset_id": "obsidian-default"
+        },
+        "home": {
+          "pages": [
+            {
+              "id": "desktop-work",
+              "name": "工作桌面",
+              "items": []
+            }
+          ],
+          "appearance": {
+            "wallpaper": {
+              "source": {
+                "kind": "preset",
+                "id": "obsidian-matte"
+              },
+              "polarity": "dark",
+              "scrim": 0.22,
+              "blur_px": 0
+            },
+            "glass_surface": true,
+            "hide_labels": false,
+            "hide_add_button": true,
+            "search_bar": "pill",
+            "scroll_switch_page": true
+          }
+        },
+        "shell_prefs": {
+          "zen_mode": false,
+          "dock_visibility": "hover",
+          "page_indicator": {
+            "style": "dots",
+            "auto_hide_single_page": true,
+            "show_label_on_interact": true
+          },
+          "top_bar_visible": true,
+          "hidden_dock_keys": [],
+          "pinned_apps": ["workspace-calendar"],
+          "app_open_prefs": {}
+        },
+        "stage_patch": {
+          "split_view": {
+            "secondary_view_id": null,
+            "ratio": 0.5
+          },
+          "slide_over": {
+            "active_view_id": null,
+            "width_px": 380
+          },
+          "hidden_view_ids": [],
+          "acknowledged_view_ids": []
+        }
+      }
+    },
+    {
+      "id": "mig-02-strip-legacy-window-modes-and-regions",
+      "description": "Legacy ADR-0018 window modes (floating/popout) and dock regions (left/bottom) downgrade cleanly to ADR-0019 single-stage equivalents while keeping split_view and slide_over.",
+      "input_v1": {
+        "os_prefs": {
+          "dockVisibility": "always",
+          "pluginOverrides": {
+            "ext-notes": { "defaultRegion": "inspector", "openMode": "current" },
+            "ext-mail": { "defaultRegion": "left", "openMode": "floating" },
+            "ext-wiki": { "defaultRegion": "bottom", "openMode": "popout" }
+          }
+        },
+        "wb_patch": {
+          "schemaVersion": 1,
+          "mainSplitViewId": "tables",
+          "leftDockWidthPx": 260,
+          "leftDockOpen": true,
+          "floatingViewIds": ["ext-mail"],
+          "regionOverrides": {
+            "ext-mail": "left",
+            "ext-wiki": "bottom"
+          }
+        }
+      },
+      "expected_v2": {
+        "schema_version": "fdbase.os_layout/v2",
+        "shell_prefs": {
+          "dock_visibility": "always",
+          "app_open_prefs": {
+            "ext-notes": { "open_mode": "slide_over" },
+            "ext-mail": { "open_mode": "fullscreen" },
+            "ext-wiki": { "open_mode": "fullscreen" }
+          }
+        },
+        "stage_patch": {
+          "split_view": {
+            "secondary_view_id": "tables",
+            "ratio": 0.5
+          },
+          "slide_over": {
+            "active_view_id": null,
+            "width_px": 380
+          },
+          "hidden_view_ids": [],
+          "acknowledged_view_ids": []
+        }
+      }
+    },
+    {
+      "id": "mig-03-strip-redundant-app-meta-and-inline-wallpaper",
+      "description": "Strips duplicated App metadata fields and replaces legacy custom wallpaper URL with managed same-origin asset_id.",
+      "input_v1": {
+        "desktop_layout": {
+          "schemaVersion": 1,
+          "activeDesktopId": "desktop-main",
+          "desktops": [
+            {
+              "id": "desktop-main",
+              "name": "主屏",
+              "iconKey": "home",
+              "items": [
+                {
+                  "id": "app-1",
+                  "kind": "app",
+                  "appId": "tables",
+                  "title": "Tables",
+                  "titleZh": "多维表格",
+                  "navKey": "tables",
+                  "extensionSlug": "ext-tables",
+                  "iconKey": "table",
+                  "tone": "blue"
+                }
+              ]
+            }
+          ],
+          "appearance": {
+            "wallpaperPreset": "custom",
+            "customWallpaperUrl": "https://legacy.example.invalid/wall.png"
+          }
+        }
+      },
+      "expected_v2": {
+        "schema_version": "fdbase.os_layout/v2",
+        "home": {
+          "pages": [
+            {
+              "id": "desktop-main",
+              "name": "主屏",
+              "items": [
+                {
+                  "id": "app-1",
+                  "kind": "app",
+                  "app_id": "tables"
+                }
+              ]
+            }
+          ],
+          "appearance": {
+            "wallpaper": {
+              "source": {
+                "kind": "asset",
+                "asset_id": "asset-wall-01"
+              },
+              "polarity": "dark",
+              "scrim": 0.22,
+              "blur_px": 0
+            },
+            "glass_surface": true,
+            "hide_labels": false,
+            "hide_add_button": true,
+            "search_bar": "pill",
+            "scroll_switch_page": true
+          }
+        }
+      }
+    },
+    {
+      "id": "mig-04-preserve-explicit-empty-arrays-and-objects",
+      "description": "Explicit empty pinned_apps and empty app_open_prefs must remain empty after migration and override stale remote state under RFC 7396.",
+      "input_v1": {
+        "pinned_apps": [],
+        "os_prefs": {
+          "zenMode": true,
+          "pluginOverrides": {}
+        }
+      },
+      "expected_v2": {
+        "schema_version": "fdbase.os_layout/v2",
+        "shell_prefs": {
+          "zen_mode": true,
+          "pinned_apps": [],
+          "app_open_prefs": {}
+        }
+      }
+    }
+  ]
+}

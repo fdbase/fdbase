@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-telegram",
+  "slug": "channel-telegram",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Telegram",
+    "zh-CN": "Telegram"
+  },
+  "description": {
+    "en": "Chat with FDBase AI, receive proactive alerts, and handle one-tap inline approvals in Telegram DMs, groups, and Forum topics with signed webhooks and allowlist controls.",
+    "zh-CN": "在 Telegram 私聊、群组与话题（Forum Topics）中直接向 FDBase AI 提问、接收业务告警并一键处理内联按钮审批，内置常量时间签名校验与会话白名单。"
+  },
+  "egressDomains": [
+    "api.telegram.org"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-telegram/v0.17.0/channel-telegram-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "6e5cc956e8f522d623eff30717546d77134d2391e77b358c352b1e48d9b61fc7",
+        "sizeBytes": 3243172
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-telegram/v0.17.0/channel-telegram-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "3025a4c443f924ac004562da49f0850defaf0b359608ed7a98c7eeeb0ac61e86",
+        "sizeBytes": 2928770
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-telegram/v0.17.0/channel-telegram-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "831776eaf6b01bed1a283923c5a6fa622a9e5731c97ff8cdea9e1e67e949b675",
+        "sizeBytes": 3030281
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-telegram:0.17.0",
+      "digest": "sha256:09fc436452729ba11a3829e84c3570b58eec2839cb2b3c3ca280634105ff6405"
+    }
+  }
+}

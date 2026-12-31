@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+node tools/repo-lint.mjs --staged
+
+if git diff --cached --name-only --diff-filter=ACMR -- 'server/*.rs' 'server/**/*.rs' | grep -q .; then
+  (cd server && cargo fmt --all --check)
+fi
+
+if git diff --cached --name-only --diff-filter=ACMR -- 'plugins/*.rs' 'plugins/**/*.rs' | grep -q .; then
+  (cd plugins && cargo fmt --all --check)
+fi

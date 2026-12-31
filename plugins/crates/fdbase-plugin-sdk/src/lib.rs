@@ -1,0 +1,23 @@
+//! Pure-Rust Wire v2 JSON-RPC 2.0 SDK and Manifest v2 validator for FDBase plugins.
+
+pub mod client;
+pub mod error;
+pub mod manifest;
+pub mod protocol;
+
+pub use client::{
+    BoxFuture, ChannelOutboundFn, HealthFn, HttpFn, PLUGIN_TOKEN_HEADER, ToolFn, WireClient,
+    WireClientBuilder, WireClientConfig, WireHandle,
+};
+pub use error::SdkError;
+pub use manifest::{
+    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, PermissionsSpec,
+    PgIsolationMode, ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, VaultSecretDecl,
+};
+pub use protocol::{
+    MAX_WIRE_FRAME_BYTES, ToolDescriptor, ToolRiskLevel, WIRE_JSONRPC_VERSION,
+    WIRE_MAX_EVENT_DEPTH, WireChannelAck, WireChannelCardActionParams, WireChannelInboundParams,
+    WireChannelOutboundParams, WireFrame, WireHttpInvokeParams, WireHttpInvokeResult, WireIdKey,
+    WireRegisterParams, WireRpcCancelParams, WireRpcError, WireToolInvokeParams,
+    WireToolResultParams, rpc_code,
+};

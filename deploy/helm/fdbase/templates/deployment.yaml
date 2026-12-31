@@ -1,0 +1,169 @@
+{{- if empty .Values.database.existingSecret -}}
+{{- fail "database.existingSecret MUST be set (hardcoded database credentials are forbidden)." -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fdbase.fullname" . }}
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: {{ if gt (int .Values.replicaCount) 1 }}RollingUpdate{{ else }}Recreate{{ end }}
+    {{- if gt (int .Values.replicaCount) 1 }}
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "fdbase.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "fdbase.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "fdbase.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.podSecurityContext.runAsUser | default 10001 }}
+        runAsGroup: {{ .Values.podSecurityContext.runAsGroup | default 10001 }}
+        fsGroup: {{ .Values.podSecurityContext.fsGroup | default 10001 }}
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: fdbased
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: {{ .Values.securityContext.runAsUser | default 10001 }}
+            runAsGroup: {{ .Values.securityContext.runAsGroup | default 10001 }}
+            readOnlyRootFilesystem: {{ .Values.securityContext.readOnlyRootFilesystem }}
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: {{ .Values.config.port }}
+              protocol: TCP
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.urlKey | default "DATABASE_URL" | quote }}
+            - name: FDBASE_BIND_ADDR
+              value: {{ .Values.config.bindAddr | quote }}
+            - name: FDBASE_DATA_DIR
+              value: {{ .Values.config.dataDir | quote }}
+            - name: FDBASE_MIGRATIONS_DIR
+              value: {{ .Values.config.migrationsDir | quote }}
+            - name: FDBASE_PUBLIC_URL
+              value: {{ required "config.publicUrl MUST be set" .Values.config.publicUrl | quote }}
+            - name: FDBASE_BLOB_BACKEND
+              value: {{ .Values.config.blobBackend | quote }}
+            - name: FDBASE_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: FDBASE_UPDATE_CHANNEL
+              value: {{ .Values.config.updateChannel | quote }}
+            {{- if .Values.config.updateManifestUrl }}
+            - name: FDBASE_UPDATE_MANIFEST_URL
+              value: {{ .Values.config.updateManifestUrl | quote }}
+            {{- end }}
+            {{- if .Values.config.updatePublicKey }}
+            - name: FDBASE_UPDATE_PUBLIC_KEY
+              value: {{ .Values.config.updatePublicKey | quote }}
+            {{- end }}
+            {{- if eq .Values.config.blobBackend "s3" }}
+            - name: FDBASE_S3_BUCKET
+              value: {{ .Values.config.s3.bucket | quote }}
+            - name: FDBASE_S3_REGION
+              value: {{ .Values.config.s3.region | quote }}
+            - name: FDBASE_S3_ENDPOINT
+              value: {{ .Values.config.s3.endpoint | quote }}
+            {{- if .Values.config.s3.existingSecret }}
+            - name: FDBASE_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.config.s3.existingSecret | quote }}
+                  key: {{ .Values.config.s3.accessKeyIdKey | quote }}
+            - name: FDBASE_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.config.s3.existingSecret | quote }}
+                  key: {{ .Values.config.s3.secretAccessKeyKey | quote }}
+            {{- end }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.liveness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readiness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          {{- if gt (int (.Values.lifecycle.preStopSleepSeconds | default 5)) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - sleep {{ .Values.lifecycle.preStopSleepSeconds | default 5 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "fdbase.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

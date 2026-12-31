@@ -1,0 +1,5 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "std::sync::Mutex::lock", reason = "Use LockExt::locked() or tokio::sync locks instead of raw std::sync::Mutex::lock()" },
+]

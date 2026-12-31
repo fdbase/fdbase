@@ -1,0 +1,446 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		FDB000010000000000000001 /* FDBaseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDB000020000000000000001 /* FDBaseApp.swift */; };
+		FDB000010000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FDB000020000000000000003 /* PrivacyInfo.xcprivacy */; };
+		FDB000010000000000000003 /* FDBAppShell in Frameworks */ = {isa = PBXBuildFile; productRef = FDB000090000000000000002 /* FDBAppShell */; };
+		FDB000010000000000000005 /* FDBSystemIntegrations in Frameworks */ = {isa = PBXBuildFile; productRef = FDB000090000000000000003 /* FDBSystemIntegrations */; };
+		FDB000010000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FDB000020000000000000005 /* Assets.xcassets */; };
+		FDB000010000000000000010 /* FDBaseUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDB000020000000000000010 /* FDBaseUITests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		FDB0000A0000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FDB000070000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FDB000050000000000000001;
+			remoteInfo = FDBase;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		FDB000020000000000000001 /* FDBaseApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FDBaseApp.swift; sourceTree = "<group>"; };
+		FDB000020000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FDB000020000000000000003 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		FDB000020000000000000004 /* FDBase.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FDBase.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FDB000020000000000000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FDB000020000000000000010 /* FDBaseUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FDBaseUITests.swift; sourceTree = "<group>"; };
+		FDB000020000000000000011 /* FDBaseUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FDBaseUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FDB000030000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FDB000010000000000000003 /* FDBAppShell in Frameworks */,
+				FDB000010000000000000005 /* FDBSystemIntegrations in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FDB000030000000000000010 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FDB000040000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				FDB000040000000000000002 /* App */,
+				FDB000040000000000000010 /* UITests */,
+				FDB000040000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FDB000040000000000000002 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				FDB000020000000000000001 /* FDBaseApp.swift */,
+				FDB000040000000000000003 /* Resources */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		FDB000040000000000000003 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				FDB000020000000000000002 /* Info.plist */,
+				FDB000020000000000000003 /* PrivacyInfo.xcprivacy */,
+				FDB000020000000000000005 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		FDB000040000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FDB000020000000000000004 /* FDBase.app */,
+				FDB000020000000000000011 /* FDBaseUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FDB000040000000000000010 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				FDB000020000000000000010 /* FDBaseUITests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FDB000050000000000000001 /* FDBase */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FDB000080000000000000002 /* Build configuration list for PBXNativeTarget "FDBase" */;
+			buildPhases = (
+				FDB000060000000000000001 /* Sources */,
+				FDB000030000000000000001 /* Frameworks */,
+				FDB000060000000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FDBase;
+			packageProductDependencies = (
+				FDB000090000000000000002 /* FDBAppShell */,
+				FDB000090000000000000003 /* FDBSystemIntegrations */,
+			);
+			productName = FDBase;
+			productReference = FDB000020000000000000004 /* FDBase.app */;
+			productType = "com.apple.product-type.application";
+		};
+		FDB000050000000000000010 /* FDBaseUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FDB000080000000000000003 /* Build configuration list for PBXNativeTarget "FDBaseUITests" */;
+			buildPhases = (
+				FDB000060000000000000010 /* Sources */,
+				FDB000030000000000000010 /* Frameworks */,
+				FDB000060000000000000011 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FDB0000B0000000000000001 /* PBXTargetDependency */,
+			);
+			name = FDBaseUITests;
+			productName = FDBaseUITests;
+			productReference = FDB000020000000000000011 /* FDBaseUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		FDB000070000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					FDB000050000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					FDB000050000000000000010 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = FDB000050000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = FDB000080000000000000001 /* Build configuration list for PBXProject "FDBase" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = FDB000040000000000000001;
+			packageReferences = (
+				FDB000090000000000000001 /* XCLocalSwiftPackageReference "." */,
+			);
+			productRefGroup = FDB000040000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FDB000050000000000000001 /* FDBase */,
+				FDB000050000000000000010 /* FDBaseUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FDB000060000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FDB000010000000000000002 /* PrivacyInfo.xcprivacy in Resources */,
+				FDB000010000000000000004 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FDB000060000000000000011 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FDB000060000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FDB000010000000000000001 /* FDBaseApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FDB000060000000000000010 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FDB000010000000000000010 /* FDBaseUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FDB0000B0000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FDB000050000000000000001 /* FDBase */;
+			targetProxy = FDB0000A0000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		FDB000080000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		FDB000080000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LLVM_LTO = YES_THIN;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		FDB000080000000000000021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fdbase.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FDB000080000000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LLVM_LTO = YES_THIN;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fdbase.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FDB000080000000000000031 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fdbase.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = FDBase;
+			};
+			name = Debug;
+		};
+		FDB000080000000000000032 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fdbase.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = FDBase;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FDB000080000000000000001 /* Build configuration list for PBXProject "FDBase" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FDB000080000000000000011 /* Debug */,
+				FDB000080000000000000012 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FDB000080000000000000002 /* Build configuration list for PBXNativeTarget "FDBase" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FDB000080000000000000021 /* Debug */,
+				FDB000080000000000000022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FDB000080000000000000003 /* Build configuration list for PBXNativeTarget "FDBaseUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FDB000080000000000000031 /* Debug */,
+				FDB000080000000000000032 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		FDB000090000000000000001 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		FDB000090000000000000002 /* FDBAppShell */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FDB000090000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = FDBAppShell;
+		};
+		FDB000090000000000000003 /* FDBSystemIntegrations */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FDB000090000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = FDBSystemIntegrations;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = FDB000070000000000000001 /* Project object */;
+}

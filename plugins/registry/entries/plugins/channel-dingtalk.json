@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-dingtalk",
+  "slug": "channel-dingtalk",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.channel.driver/v1",
+    "ext.channel.channel-dingtalk",
+    "ext.channel.adapter.dingtalk"
+  ],
+  "name": {
+    "en": "DingTalk",
+    "zh-CN": "钉钉"
+  },
+  "description": {
+    "en": "Chat with FDBase AI in DingTalk groups and DMs, run interactive ActionCard approvals, and route via enterprise bot or HMAC-signed webhooks.",
+    "zh-CN": "在钉钉群聊与单聊中直连 FDBase AI 查数，推送交互式 ActionCard 一键审批，支持企业机器人与 HMAC 验签 Webhook。"
+  },
+  "egressDomains": [
+    "oapi.dingtalk.com",
+    "api.dingtalk.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-dingtalk/v0.17.0/channel-dingtalk-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "52c2affdbef504f3f30fe88f77346fb36ae9fd460d760af62d56f41ea1a35e19",
+        "sizeBytes": 3229364
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-dingtalk/v0.17.0/channel-dingtalk-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "e77449f1ca5c3c9089501a9004d9f6b8214d5332b0655c717a3ed24bd42f674a",
+        "sizeBytes": 2912601
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-dingtalk/v0.17.0/channel-dingtalk-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "064f71ce86f872968d4be5d69cf471f435772811b95555a952eb033af1de1d17",
+        "sizeBytes": 3012116
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-dingtalk:0.17.0",
+      "digest": "sha256:18fc8442d0e1241221b7070ed91ee1201bf671c8495d051839fc7afcf92aa9f8"
+    }
+  }
+}

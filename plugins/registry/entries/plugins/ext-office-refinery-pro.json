@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-office-refinery-pro",
+  "slug": "ext-office-refinery-pro",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Office Refinery Pro",
+    "zh-CN": "Office 高精文档解析（Refinery Pro）"
+  },
+  "description": {
+    "en": "High-precision offline document parsing for complex scanned PDFs and multi-merge tables. Orchestrates local/intranet MIT-licensed Kreuzberg/Xberg (high-throughput OCR & PDF) and IBM Docling (TableFormer complex-table layout) engines with automatic routing, retries, and fallback into normalized fdb.docir/v2 and block-anchored .fdbdoc.md, backed by deterministic ADR-0007 numeric zero-tampering verification and zero outbound internet egress.",
+    "zh-CN": "面向复杂扫描件 PDF 与跨页合并表格的高精度离线文档解析引擎：在本地或内网编排 MIT 开源的 Kreuzberg/Xberg（扫描件 OCR 与 PDF 高吞吐解析）与 IBM Docling（TableFormer 复杂表格结构还原），支持自动路由、瞬断重试与双引擎故障降级，统一输出 fdb.docir/v2 与块锚定 .fdbdoc.md，内置确定性 ADR-0007 数字零篡改校对器，全程零外网出站。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-refinery-pro/v0.17.0/ext-office-refinery-pro-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "82d855ad72c6cc5d73d1f470dff2067b73afe9adab483764bc5053a7a1215180",
+        "sizeBytes": 3340845
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-refinery-pro/v0.17.0/ext-office-refinery-pro-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "d35d49e6088e27aceb4e5429002823b73e88763f2fa71d82dcc94065105bae11",
+        "sizeBytes": 3012747
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-refinery-pro/v0.17.0/ext-office-refinery-pro-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "9cc01f0fe7674f9f7275f6e6601a3a78c3d75629a8ddc868062a9ba7968f62e4",
+        "sizeBytes": 3117656
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-office-refinery-pro:0.17.0",
+      "digest": "sha256:429ca5634478d9ad9242da335b175bfe3945bfd97813c068281cef5f0643d61a"
+    }
+  }
+}

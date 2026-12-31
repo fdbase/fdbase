@@ -1,0 +1,128 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fdbase-proto",
+    "crates/fdbase-platform",
+    "crates/fdbase-core",
+    "crates/fdbase-updater",
+    "crates/fdbase-ext",
+    "crates/fdbase-mod-chat",
+    "crates/fdbase-mod-kb",
+    "crates/fdbase-mod-tables",
+    "crates/fdbase-mod-calendar",
+    "crates/fdbase-mod-meetings",
+    "crates/fdbase-mod-projects",
+    "crates/fdbase-mod-collab",
+    "crates/fdbase-mod-refinery",
+    "crates/fdbase-mod-rag",
+    "crates/fdbase-mod-gitkb",
+    "crates/fdbase-mod-workflows",
+    "crates/fdbase-mod-ontology",
+    "crates/fdbase-mod-connectors",
+    "crates/fdbase-mod-channels",
+    "crates/fdbase-mod-devstudio",
+    "crates/fdbase-server",
+    "bins/fdbased",
+    "bins/fdbase-updater-bin",
+    "bins/fdbase-cli",
+    "bins/fdbase-conformance",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license-file = "../LICENSE"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+# Internal workspace crates
+fdbase-proto = { path = "crates/fdbase-proto" }
+fdbase-platform = { path = "crates/fdbase-platform" }
+fdbase-core = { path = "crates/fdbase-core" }
+fdbase-updater = { path = "crates/fdbase-updater" }
+fdbase-ext = { path = "crates/fdbase-ext" }
+fdbase-mod-chat = { path = "crates/fdbase-mod-chat" }
+fdbase-mod-kb = { path = "crates/fdbase-mod-kb" }
+fdbase-mod-tables = { path = "crates/fdbase-mod-tables" }
+fdbase-mod-calendar = { path = "crates/fdbase-mod-calendar" }
+fdbase-mod-meetings = { path = "crates/fdbase-mod-meetings" }
+fdbase-mod-projects = { path = "crates/fdbase-mod-projects" }
+fdbase-mod-collab = { path = "crates/fdbase-mod-collab" }
+fdbase-mod-refinery = { path = "crates/fdbase-mod-refinery" }
+fdbase-mod-rag = { path = "crates/fdbase-mod-rag" }
+fdbase-mod-gitkb = { path = "crates/fdbase-mod-gitkb" }
+fdbase-mod-workflows = { path = "crates/fdbase-mod-workflows" }
+fdbase-mod-ontology = { path = "crates/fdbase-mod-ontology" }
+fdbase-mod-connectors = { path = "crates/fdbase-mod-connectors" }
+fdbase-mod-channels = { path = "crates/fdbase-mod-channels" }
+fdbase-mod-devstudio = { path = "crates/fdbase-mod-devstudio" }
+fdbase-server = { path = "crates/fdbase-server" }
+
+# Async runtime & concurrency
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = "0.3"
+
+# Web & HTTP
+axum = { version = "0.8", features = ["multipart", "ws"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "cors", "request-id", "util"] }
+
+# WebAssembly sandbox
+wasmtime = { version = "36.0.19", default-features = false, features = ["cranelift", "runtime", "wat"] }
+
+# Serialization & errors
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# OpenAPI
+utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
+
+# Storage & database
+sqlx = { version = "0.8", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls",
+    "migrate",
+    "uuid",
+    "chrono",
+    "json",
+] }
+object_store = "0.12"
+
+# Cryptography & auth
+argon2 = "0.5"
+aes-gcm = "0.10"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+jsonwebtoken = { version = "10.3.0", features = ["rust_crypto"] }
+
+# HTTP client & static assets
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rust-embed = "8"
+mime_guess = "2"
+
+# CLI & utilities
+clap = { version = "4", features = ["derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+url = "2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

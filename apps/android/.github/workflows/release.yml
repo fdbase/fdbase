@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Play + FOSS Release APKs & AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag, VERSION consistency & align checkout ref
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::Invalid release tag '${RELEASE_TAG}'. Expected semantic version tag like v0.1.0."
+            exit 1
+          fi
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            echo "Tag ${RELEASE_TAG} already exists; checking out refs/tags/${RELEASE_TAG} for reproducible build."
+            git checkout --detach "refs/tags/${RELEASE_TAG}"
+          else
+            echo "Tag ${RELEASE_TAG} does not exist yet; will build and target HEAD $(git rev-parse HEAD)."
+          fi
+
+          REPO_VERSION="$(tr -d '[:space:]' < VERSION)"
+          TAG_VERSION="${RELEASE_TAG#v}"
+          if [[ "${TAG_VERSION}" != "${REPO_VERSION}" ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' (version '${TAG_VERSION}') does not match VERSION file ('${REPO_VERSION}')."
+            exit 1
+          fi
+          echo "PASS: Release tag ${RELEASE_TAG} matches VERSION=${REPO_VERSION}."
+
+      - name: Run repository hygiene & constitution pre-release gates
+        run: |
+          set -euo pipefail
+          python3 scripts/check-android-repo.py --require-yaml
+          python3 scripts/check-android-constitution.py
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+
+      - name: Run Gradle check pre-release verification gate
+        run: >-
+          ./gradlew check
+          --build-cache --parallel --configuration-cache --stacktrace
+
+      - name: Decode release signing keystore into runner temp directory
+        env:
+          KEYSTORE_B64: ${{ secrets.FDBASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.FDBASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.FDBASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.FDBASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_B64}" || -z "${KEYSTORE_PASS}" || -z "${KEY_ALIAS}" || -z "${KEY_PASS}" ]]; then
+            echo "::error::Release signing secrets (FDBASE_KEYSTORE_BASE64, FDBASE_KEYSTORE_PASSWORD, FDBASE_KEY_ALIAS, FDBASE_KEY_PASSWORD) must be configured in GitHub Secrets."
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/fdbase-release.keystore"
+          printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+          if [[ ! -s "${KEYSTORE_FILE}" ]]; then
+            echo "::error::Decoded release keystore file is empty."
+            exit 1
+          fi
+          chmod 600 "${KEYSTORE_FILE}"
+          echo "FDBASE_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+
+      - name: Assemble signed Play & FOSS Release APKs and Play Release AAB
+        env:
+          FDBASE_KEYSTORE_PASSWORD: ${{ secrets.FDBASE_KEYSTORE_PASSWORD }}
+          FDBASE_KEY_ALIAS: ${{ secrets.FDBASE_KEY_ALIAS }}
+          FDBASE_KEY_PASSWORD: ${{ secrets.FDBASE_KEY_PASSWORD }}
+        run: >-
+          ./gradlew :app:assemblePlayRelease :app:assembleFossRelease :app:bundlePlayRelease
+          -Pfdbase.requireReleaseSigning=true
+          --build-cache --parallel --configuration-cache --stacktrace
+
+      - name: Verify APK signatures, 18 MiB budget & package release artifacts + R8 mappings + SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          MAX_BYTES=18874368
+          DIST_DIR="${RUNNER_TEMP}/release-dist"
+          mkdir -p "${DIST_DIR}"
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name 'apksigner' | sort -V | tail -n 1 || true)"
+          if [[ -z "${APKSIGNER}" || ! -x "${APKSIGNER}" ]]; then
+            echo "::error::apksigner not found under ${ANDROID_HOME}/build-tools"
+            exit 1
+          fi
+
+          for flavor in play foss; do
+            APK_DIR="app/build/outputs/apk/${flavor}/release"
+            APK_SRC="$(find "${APK_DIR}" -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' | sort | head -n 1 || true)"
+            if [[ -z "${APK_SRC}" || ! -f "${APK_SRC}" ]]; then
+              echo "::error::Missing signed ${flavor} release APK under ${APK_DIR}"
+              exit 1
+            fi
+            "${APKSIGNER}" verify --verbose "${APK_SRC}"
+            ACTUAL_BYTES="$(wc -c < "${APK_SRC}" | tr -d '[:space:]')"
+            echo "Release APK [${flavor}]: ${APK_SRC} (${ACTUAL_BYTES} bytes / budget ${MAX_BYTES} bytes)"
+            if (( ACTUAL_BYTES > MAX_BYTES )); then
+              echo "::error::Release APK [${flavor}] size ${ACTUAL_BYTES} bytes exceeds 18 MiB (${MAX_BYTES} bytes) budget"
+              exit 1
+            fi
+            cp "${APK_SRC}" "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-${flavor}-release.apk"
+
+            MAPPING_SRC="app/build/outputs/mapping/${flavor}Release/mapping.txt"
+            if [[ -f "${MAPPING_SRC}" ]]; then
+              cp "${MAPPING_SRC}" "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-${flavor}-mapping.txt"
+            fi
+          done
+
+          AAB_DIR="app/build/outputs/bundle/playRelease"
+          AAB_SRC="$(find "${AAB_DIR}" -maxdepth 2 -type f -name '*.aab' | sort | head -n 1 || true)"
+          if [[ -z "${AAB_SRC}" || ! -f "${AAB_SRC}" ]]; then
+            echo "::error::Missing signed play release AAB under ${AAB_DIR}"
+            exit 1
+          fi
+          cp "${AAB_SRC}" "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-play-release.aab"
+
+          (
+            cd "${DIST_DIR}"
+            sha256sum *.apk *.aab > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${RUNNER_TEMP}/release-dist"
+          TARGET_COMMIT="$(git rev-parse HEAD)"
+          ASSETS=(
+            "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-play-release.apk"
+            "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-foss-release.apk"
+            "${DIST_DIR}/fdbase-android-${RELEASE_TAG}-play-release.aab"
+            "${DIST_DIR}/SHA256SUMS.txt"
+          )
+          for flavor in play foss; do
+            MAP_FILE="${DIST_DIR}/fdbase-android-${RELEASE_TAG}-${flavor}-mapping.txt"
+            if [[ -f "${MAP_FILE}" ]]; then
+              ASSETS+=("${MAP_FILE}")
+            fi
+          done
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+              --target "${TARGET_COMMIT}" \
+              --title "FDBase Android ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+
+      - name: Shred temporary keystore from runner
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "${RUNNER_TEMP}/fdbase-release.keystore"

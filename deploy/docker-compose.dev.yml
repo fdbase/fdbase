@@ -1,0 +1,23 @@
+name: fdbase-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5436:5432"
+    environment:
+      POSTGRES_USER: fdbase
+      POSTGRES_PASSWORD: fdbase_dev
+      POSTGRES_DB: fdbase
+    volumes:
+      - fdbase_dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fdbase -d fdbase"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  fdbase_dev_pgdata:

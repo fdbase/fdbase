@@ -1,0 +1,414 @@
+/* FDBase Desktop Workspace Chrome — Tone UI v1.3 (OKLCH tokens only, zero #hex) */
+
+:root {
+  --spring-snappy: linear(0, 0.0251, 0.0873, 0.1709, 0.2645, 0.3605, 0.4533, 0.5399, 0.6182, 0.6874, 0.7475, 0.7987, 0.8417, 0.8773, 0.9065, 0.9299, 0.9486, 0.9633, 0.9746, 0.9832, 0.9896, 0.9944, 0.9977, 1, 1);
+  --spring-press: linear(0, 0.0673, 0.2155, 0.3875, 0.551, 0.6902, 0.8, 0.8812, 0.9377, 0.9746, 0.9967, 1.0086, 1.0138, 1.0147, 1.0135, 1.0112, 1.0086, 1.0063, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--tone-bg);
+  color: var(--tone-ink);
+  font-family: var(--tone-font-sans);
+  font-size: 12px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+.chrome-bar {
+  position: relative;
+  width: 100%;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 80px;
+  background: var(--tone-bg);
+  border-bottom: 1px solid var(--tone-border);
+  -webkit-app-region: drag;
+}
+
+body.platform-nonmac .chrome-bar,
+body.is-fullscreen .chrome-bar {
+  padding-left: 10px;
+}
+
+.chrome-loading-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  background: var(--tone-border-subtle);
+  pointer-events: none;
+}
+
+.chrome-loading-fill {
+  display: block;
+  width: 42%;
+  height: 100%;
+  background: var(--tone-accent-solid);
+  transform: translateX(-105%);
+  animation: chrome-loading-glide 1.15s var(--tone-ease-in-out) infinite;
+}
+
+@keyframes chrome-loading-glide {
+  0% {
+    transform: translateX(-105%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.chrome-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.chrome-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--tone-radius-sm);
+  background: transparent;
+  color: var(--tone-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--tone-ease-out),
+    border-color 140ms var(--tone-ease-out),
+    color 140ms var(--tone-ease-out),
+    transform 230ms var(--spring-press);
+}
+
+.chrome-icon-btn:hover:not(:disabled) {
+  background: var(--tone-bg-hover);
+  color: var(--tone-ink);
+}
+
+.chrome-icon-btn:disabled {
+  color: var(--tone-border-control);
+  cursor: not-allowed;
+}
+
+.chrome-icon-btn:focus-visible,
+.chrome-pill:focus-visible,
+.chrome-status-pill:focus-visible,
+.chrome-find-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.chrome-icon-btn svg,
+.chrome-pill svg,
+.chrome-find-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.chrome-pill {
+  height: 26px;
+  max-width: 320px;
+  padding: 0 9px;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-sm);
+  background: var(--tone-bg-subtle);
+  color: var(--tone-ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
+  transition:
+    background-color 140ms var(--tone-ease-out),
+    border-color 140ms var(--tone-ease-out),
+    color 140ms var(--tone-ease-out),
+    transform 230ms var(--spring-press);
+}
+
+.chrome-pill:hover {
+  background: var(--tone-bg-hover);
+  border-color: var(--tone-border-strong);
+}
+
+.chrome-pill-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline Find-in-Page Bar (compact 26px pill inside 36px chrome topbar) */
+.chrome-find-bar {
+  height: 26px;
+  padding: 0 3px 0 8px;
+  border: 1px solid var(--tone-border-strong);
+  border-radius: var(--tone-radius-sm);
+  background: var(--tone-bg-card);
+  color: var(--tone-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex-shrink: 1;
+  -webkit-app-region: no-drag;
+  transition:
+    border-color 140ms var(--tone-ease-out),
+    box-shadow 140ms var(--tone-ease-out);
+}
+
+.chrome-find-bar:focus-within {
+  border-color: var(--tone-accent-solid);
+  box-shadow: var(--tone-shadow-focus);
+}
+
+.chrome-find-input {
+  width: 156px;
+  min-width: 84px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--tone-ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  user-select: text;
+}
+
+.chrome-find-input::placeholder {
+  color: var(--tone-ink-faint);
+}
+
+.chrome-find-input:focus {
+  outline: none;
+}
+
+.chrome-find-count {
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--tone-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chrome-find-count.is-empty {
+  color: var(--tone-danger-ink);
+}
+
+.chrome-find-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--tone-radius-sm);
+  background: transparent;
+  color: var(--tone-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--tone-ease-out),
+    color 140ms var(--tone-ease-out),
+    transform 230ms var(--spring-press);
+}
+
+.chrome-find-btn:hover:not(:disabled) {
+  background: var(--tone-bg-hover);
+  color: var(--tone-ink);
+}
+
+.chrome-find-btn:disabled {
+  color: var(--tone-border-control);
+  cursor: not-allowed;
+}
+
+.chrome-find-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chrome-status-pill {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-pill);
+  background: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--tone-ease-out),
+    border-color 140ms var(--tone-ease-out),
+    color 140ms var(--tone-ease-out),
+    transform 230ms var(--spring-press);
+}
+
+.chrome-status-pill:hover {
+  background: var(--tone-bg-hover);
+  border-color: var(--tone-border-strong);
+}
+
+.chrome-status-pill.is-recording,
+.chrome-status-pill.is-err {
+  border-color: var(--tone-danger-border);
+  color: var(--tone-danger-ink);
+  background: var(--tone-bg-card);
+}
+
+.chrome-status-pill.is-recording:hover,
+.chrome-status-pill.is-err:hover {
+  background: var(--tone-bg-hover);
+  border-color: var(--tone-danger);
+}
+
+.chrome-status-pill.is-warn {
+  border-color: var(--tone-warning-border);
+  color: var(--tone-warning-ink);
+  background: var(--tone-bg-card);
+}
+
+.chrome-status-pill.is-warn:hover {
+  background: var(--tone-bg-hover);
+  border-color: var(--tone-warning);
+}
+
+.chrome-icon-btn:active:not(:disabled),
+.chrome-pill:active:not(:disabled),
+.chrome-status-pill:active:not(:disabled),
+.chrome-find-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tone-ink-muted);
+  transition: background-color 160ms var(--tone-ease-out);
+}
+
+.dot.ok,
+.dot.personal {
+  background: var(--tone-success);
+}
+
+.dot.warn {
+  background: var(--tone-warning);
+}
+
+.dot.err,
+.dot.prod {
+  background: var(--tone-danger);
+}
+
+.dot.dev {
+  background: var(--tone-ink-muted);
+}
+
+@keyframes chrome-reload-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.chrome-icon-btn.is-reloading svg {
+  animation: chrome-reload-spin 240ms var(--spring-snappy);
+}
+
+@supports (corner-shape: squircle) {
+  .chrome-icon-btn,
+  .chrome-pill,
+  .chrome-find-bar,
+  .chrome-find-btn {
+    corner-shape: superellipse(1.75);
+  }
+  .chrome-status-pill {
+    corner-shape: superellipse(1.06);
+  }
+  .dot {
+    corner-shape: round;
+  }
+}
+
+.hidden {
+  display: none !important;
+}
+
+.sep {
+  width: 1px;
+  height: 14px;
+  background: var(--tone-border);
+  margin: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chrome-icon-btn,
+  .chrome-pill,
+  .chrome-status-pill,
+  .chrome-find-bar,
+  .chrome-find-btn,
+  .dot {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+  .chrome-icon-btn:active:not(:disabled),
+  .chrome-pill:active:not(:disabled),
+  .chrome-status-pill:active:not(:disabled),
+  .chrome-find-btn:active:not(:disabled) {
+    transform: none !important;
+  }
+  .chrome-icon-btn.is-reloading svg {
+    animation: none !important;
+  }
+  .chrome-loading-fill {
+    animation: none !important;
+    width: 100%;
+    transform: none !important;
+  }
+}
+
+:where([data-tone-motion="instant"]),
+:where([data-tone-motion="instant"]) * {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}

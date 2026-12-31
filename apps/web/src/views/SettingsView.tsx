@@ -1,0 +1,2881 @@
+import { Fragment } from 'react';
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  FolderKanban,
+  KeyRound,
+  Pencil,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  RotateCw,
+  ScrollText,
+  Shield,
+  SlidersHorizontal,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  ProviderKind,
+  Role,
+  ShareLinkSummary,
+  ShareResourceKind,
+  SpaceRole,
+  UpdateJobStatus,
+} from '../api/types';
+import {
+  AUDIT_PAGE_SIZE,
+  useSettings,
+  useSettingsAudit,
+  useSettingsGeneral,
+  useSettingsMembers,
+  useSettingsPlugins,
+  useSettingsProviders,
+  useSettingsSecurity,
+  useSettingsSpaces,
+  type LiveSettingsSection,
+} from '../hooks/useSettings';
+import { BaseSwitch, Dialog } from '../primitives';
+import { WhatsNewSheet } from '../shell/WhatsNewSheet';
+import type { ThemePreference } from '../state/app-store';
+import './settings-view.css';
+
+/* ==========================================================================
+   SettingsView — Declarative Settings Sections backed by useSettings Hooks
+   ========================================================================== */
+
+export type { LiveSettingsSection };
+
+export interface LiveSettingsViewProps {
+  section?: LiveSettingsSection;
+  initialSection?: LiveSettingsSection;
+  onSectionChange?: (section: LiveSettingsSection) => void;
+  onOpenWhatsNew?: () => void;
+}
+
+const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
+  openai_compatible: 'OpenAI 兼容',
+  anthropic: 'Anthropic',
+  ollama: 'Ollama',
+  gemini: 'Gemini',
+};
+
+const ROLE_LABELS: Record<Role, string> = {
+  owner: '所有者',
+  admin: '管理员',
+  member: '成员',
+};
+
+const SPACE_ROLE_LABELS: Record<SpaceRole, string> = {
+  admin: '空间管理员',
+  editor: '可编辑',
+  viewer: '只读',
+};
+
+const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
+  pending: '等待中',
+  backing_up: '备份中',
+  applying: '升级中',
+  verifying: '探活中',
+  succeeded: '已成功',
+  rolled_back: '已回滚',
+  failed: '失败',
+};
+
+const SHARE_KIND_LABELS: Record<ShareLinkSummary['resource_kind'], string> = {
+  kb_document: '知识库文档',
+  table: '数据表',
+};
+
+function formatNumber(value: number): string {
+  return value.toLocaleString('zh-CN');
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatJsonDetail(value: unknown): string {
+  try {
+    return JSON.stringify(value ?? {}, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+interface ConfirmDialogProps {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onOpenChange: (open: boolean) => void;
+}
+
+function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel,
+  busy = false,
+  onConfirm,
+  onOpenChange,
+}: ConfirmDialogProps) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="settings-dialog-backdrop" />
+        <Dialog.Popup className="settings-dialog-popup is-compact">
+          <div className="settings-dialog-header">
+            <Dialog.Title className="settings-dialog-title">{title}</Dialog.Title>
+            <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+              <X size={16} strokeWidth={1.75} />
+            </Dialog.Close>
+          </div>
+          <div className="settings-dialog-body">
+            <Dialog.Description className="settings-dialog-desc">
+              {description}
+            </Dialog.Description>
+          </div>
+          <div className="settings-dialog-footer">
+            <Dialog.Close className="settings-action-btn" disabled={busy}>
+              取消
+            </Dialog.Close>
+            <button
+              type="button"
+              className="settings-action-btn is-danger"
+              onClick={onConfirm}
+              disabled={busy}
+            >
+              {busy ? '处理中…' : confirmLabel}
+            </button>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/* ==========================================================================
+   Section 1: Spaces Management
+   ========================================================================== */
+
+function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
+  const {
+    spaces,
+    orgMembers,
+    phase,
+    feedback,
+    editor,
+    deleteTarget,
+    membersDialog,
+    loadData,
+    openCreateDialog,
+    openEditDialog,
+    setEditorOpen,
+    updateEditorField,
+    handleSaveSpace,
+    setDeleteTarget,
+    handleConfirmDelete,
+    openMembersDialog,
+    closeMembersDialog,
+    setSelectedUserId,
+    setSelectedSpaceRole,
+    setRemoveMemberTarget,
+    handleUpsertSpaceMember,
+    handleChangeMemberRole,
+    handleConfirmRemoveSpaceMember,
+  } = useSettingsSpaces();
+
+  const isLoading = phase.status === 'loading';
+  const isSaving = phase.status === 'saving';
+  const isDeleting = phase.status === 'deleting';
+  const isMembersLoading = membersDialog.phase === 'loading';
+  const isMembersSaving = membersDialog.phase === 'saving';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">空间管理</h2>
+          <p className="settings-desc">
+            每个空间拥有独立的对话、密钥与审批隔离边界，默认空间受保护不可删除。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadData()}
+            disabled={isLoading}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="settings-action-btn is-primary"
+              onClick={openCreateDialog}
+            >
+              <Plus size={13} strokeWidth={2} />
+              新建空间
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {!isAdmin ? (
+        <div className="settings-notice">
+          当前账号为只读权限，仅组织管理员可创建、编辑或删除空间。
+        </div>
+      ) : null}
+
+      {feedback.kind === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {feedback.kind === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      <div className="settings-card">
+        {isLoading && spaces.length === 0 ? (
+          <div className="settings-empty-state">正在加载空间列表…</div>
+        ) : spaces.length === 0 ? (
+          <div className="settings-empty-state">暂无空间记录。</div>
+        ) : (
+          spaces.map((space) => (
+            <div key={space.id} className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-badges">
+                  <span className="settings-row-title">{space.name}</span>
+                  <span className="settings-mono-badge">{space.slug}</span>
+                  {space.is_default ? (
+                    <span className="settings-pill">默认空间</span>
+                  ) : null}
+                </div>
+                <span className="settings-row-sub">
+                  {space.description || '未填写描述'}
+                </span>
+              </div>
+
+              <div className="settings-row-actions">
+                <button
+                  type="button"
+                  className="settings-action-btn"
+                  onClick={() => void openMembersDialog(space)}
+                >
+                  <Users size={13} strokeWidth={1.75} />
+                  成员
+                </button>
+                {isAdmin ? (
+                  <>
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      onClick={() => openEditDialog(space)}
+                    >
+                      <Pencil size={13} strokeWidth={1.75} />
+                      编辑
+                    </button>
+                    {!space.is_default ? (
+                      <button
+                        type="button"
+                        className="settings-action-btn is-danger"
+                        onClick={() => setDeleteTarget(space)}
+                      >
+                        <Trash2 size={13} strokeWidth={1.75} />
+                        删除
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Create / Edit Space Dialog */}
+      <Dialog.Root
+        open={editor.mode !== 'closed'}
+        onOpenChange={setEditorOpen}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                {editor.editingSpace ? '编辑空间' : '新建空间'}
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleSaveSpace(e)}>
+              <div className="settings-dialog-body">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="space-name-input">
+                    空间名称
+                  </label>
+                  <input
+                    id="space-name-input"
+                    className="settings-input"
+                    value={editor.name}
+                    onChange={(e) => updateEditorField('name', e.target.value)}
+                    placeholder="例如：产品研发、客户支持"
+                    required
+                  />
+                </div>
+                {!editor.editingSpace ? (
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="space-slug-input">
+                      空间标识（可选）
+                    </label>
+                    <input
+                      id="space-slug-input"
+                      className="settings-input"
+                      value={editor.slug}
+                      onChange={(e) => updateEditorField('slug', e.target.value)}
+                      placeholder="留空自动生成，如 product-rd"
+                    />
+                  </div>
+                ) : null}
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="space-desc-input">
+                    描述
+                  </label>
+                  <textarea
+                    id="space-desc-input"
+                    className="settings-textarea"
+                    value={editor.description}
+                    onChange={(e) =>
+                      updateEditorField('description', e.target.value)
+                    }
+                    placeholder="简要说明该空间的业务边界与用途"
+                  />
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close
+                  className="settings-action-btn"
+                  disabled={isSaving}
+                >
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={isSaving || !editor.name.trim()}
+                >
+                  {isSaving
+                    ? '保存中…'
+                    : editor.editingSpace
+                      ? '保存更改'
+                      : '创建空间'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Space Members Dialog */}
+      <Dialog.Root
+        open={Boolean(membersDialog.space)}
+        onOpenChange={(open) => {
+          if (!open) closeMembersDialog();
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                空间成员 · {membersDialog.space?.name}
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <div className="settings-dialog-body">
+              {isAdmin ? (
+                <form
+                  className="settings-form-grid"
+                  onSubmit={(e) => void handleUpsertSpaceMember(e)}
+                >
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="space-member-user"
+                    >
+                      选择成员
+                    </label>
+                    <select
+                      id="space-member-user"
+                      className="settings-select"
+                      value={membersDialog.selectedUserId}
+                      onChange={(e) => setSelectedUserId(e.target.value)}
+                    >
+                      <option value="">选择组织成员…</option>
+                      {orgMembers.map((member) => (
+                        <option key={member.id} value={member.id}>
+                          {member.display_name} ({member.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="space-member-role"
+                    >
+                      空间角色
+                    </label>
+                    <select
+                      id="space-member-role"
+                      className="settings-select"
+                      value={membersDialog.selectedRole}
+                      onChange={(e) =>
+                        setSelectedSpaceRole(e.target.value as SpaceRole)
+                      }
+                    >
+                      <option value="admin">空间管理员</option>
+                      <option value="editor">可编辑</option>
+                      <option value="viewer">只读</option>
+                    </select>
+                  </div>
+                  <div className="settings-field is-full">
+                    <button
+                      type="submit"
+                      className="settings-action-btn is-primary"
+                      disabled={isMembersSaving || !membersDialog.selectedUserId}
+                    >
+                      <UserPlus size={13} strokeWidth={1.75} />
+                      {isMembersSaving ? '提交中…' : '添加或更新成员角色'}
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              <div className="settings-card">
+                {isMembersLoading ? (
+                  <div className="settings-empty-state">正在读取成员列表…</div>
+                ) : membersDialog.members.length === 0 ? (
+                  <div className="settings-empty-state">该空间暂无成员授权。</div>
+                ) : (
+                  membersDialog.members.map((member) => (
+                    <div key={member.user_id} className="settings-row">
+                      <div className="settings-row-info">
+                        <span className="settings-row-title">
+                          {member.display_name}
+                        </span>
+                        <span className="settings-row-sub">{member.email}</span>
+                      </div>
+                      <div className="settings-row-actions">
+                        {isAdmin ? (
+                          <>
+                            <select
+                              className="settings-select-compact"
+                              aria-label={`${member.display_name} 的空间角色`}
+                              value={member.role}
+                              onChange={(e) =>
+                                void handleChangeMemberRole(
+                                  member,
+                                  e.target.value as SpaceRole,
+                                )
+                              }
+                            >
+                              <option value="admin">空间管理员</option>
+                              <option value="editor">可编辑</option>
+                              <option value="viewer">只读</option>
+                            </select>
+                            <button
+                              type="button"
+                              className="settings-action-btn is-danger"
+                              onClick={() => setRemoveMemberTarget(member)}
+                            >
+                              移除
+                            </button>
+                          </>
+                        ) : (
+                          <span className="settings-pill">
+                            {SPACE_ROLE_LABELS[member.role]}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+            <div className="settings-dialog-footer">
+              <Dialog.Close className="settings-action-btn">完成</Dialog.Close>
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Delete Space Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="确认删除空间"
+        description={
+          deleteTarget
+            ? `删除空间「${deleteTarget.name}」后，其关联的成员授权与配置将被清理且无法恢复。`
+            : ''
+        }
+        confirmLabel="确认删除"
+        busy={isDeleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      />
+
+      {/* Remove Space Member Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(membersDialog.removeTarget)}
+        title="移除空间成员"
+        description={
+          membersDialog.removeTarget
+            ? `确定将「${membersDialog.removeTarget.display_name}」从当前空间移出吗？`
+            : ''
+        }
+        confirmLabel="确认移除"
+        busy={isMembersSaving}
+        onConfirm={() => void handleConfirmRemoveSpaceMember()}
+        onOpenChange={(open) => {
+          if (!open) setRemoveMemberTarget(null);
+        }}
+      />
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 2: Members Management
+   ========================================================================== */
+
+function MembersSection({
+  isAdmin,
+  currentUserId,
+}: {
+  isAdmin: boolean;
+  currentUserId: string | null;
+}) {
+  const {
+    members,
+    phase,
+    feedback,
+    inviteDialog,
+    loadMembers,
+    setInviteOpen,
+    updateInviteField,
+    setInviteRole,
+    handleCreateMember,
+    handleRoleChange,
+    handleToggleStatus,
+  } = useSettingsMembers();
+
+  const isLoading = phase.status === 'loading';
+  const isCreating = phase.status === 'saving';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">成员管理</h2>
+          <p className="settings-desc">
+            管理组织内账号角色与启停状态，停用后将即时吊销对应会话权限。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadMembers()}
+            disabled={isLoading}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="settings-action-btn is-primary"
+              onClick={() => setInviteOpen(true)}
+            >
+              <UserPlus size={13} strokeWidth={1.75} />
+              新增成员
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {!isAdmin ? (
+        <div className="settings-notice">
+          当前账号非管理员（RBAC 只读模式），仅可查看成员名单，无法邀请或变更角色。
+        </div>
+      ) : null}
+
+      {feedback.kind === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {feedback.kind === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      <div className="settings-card">
+        {isLoading && members.length === 0 ? (
+          <div className="settings-empty-state">正在加载成员列表…</div>
+        ) : members.length === 0 ? (
+          <div className="settings-empty-state">暂无成员记录。</div>
+        ) : (
+          members.map((member) => {
+            const isSelf = member.id === currentUserId;
+            const isBusy =
+              phase.status === 'busy' && phase.targetId === member.id;
+            return (
+              <div key={member.id} className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-badges">
+                    <span className="settings-row-title">
+                      {member.display_name}
+                    </span>
+                    {isSelf ? (
+                      <span className="settings-pill">当前账号</span>
+                    ) : null}
+                    <span
+                      className={`settings-pill${
+                        member.status === 'active' ? ' is-ok' : ' is-danger'
+                      }`}
+                    >
+                      {member.status === 'active' ? '正常' : '已停用'}
+                    </span>
+                  </div>
+                  <span className="settings-row-sub">
+                    {member.email} · 创建于{' '}
+                    <span className="tabular-nums">
+                      {formatDateTime(member.created_at)}
+                    </span>
+                  </span>
+                </div>
+
+                <div className="settings-row-actions">
+                  {isAdmin ? (
+                    <>
+                      <select
+                        className="settings-select-compact"
+                        aria-label={`${member.display_name} 的组织角色`}
+                        value={member.role}
+                        disabled={isBusy || isSelf}
+                        onChange={(e) =>
+                          void handleRoleChange(member, e.target.value as Role)
+                        }
+                      >
+                        <option value="owner">所有者</option>
+                        <option value="admin">管理员</option>
+                        <option value="member">成员</option>
+                      </select>
+                      <button
+                        type="button"
+                        className={`settings-action-btn${
+                          member.status === 'active' ? ' is-danger' : ''
+                        }`}
+                        disabled={isBusy || isSelf}
+                        onClick={() => void handleToggleStatus(member)}
+                      >
+                        {member.status === 'active' ? '停用' : '启用'}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="settings-pill">
+                      {ROLE_LABELS[member.role]}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Create Member Dialog */}
+      <Dialog.Root
+        open={inviteDialog.mode === 'open'}
+        onOpenChange={setInviteOpen}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                新增组织成员
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleCreateMember(e)}>
+              <div className="settings-dialog-body">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="member-name-input">
+                    显示名称
+                  </label>
+                  <input
+                    id="member-name-input"
+                    className="settings-input"
+                    value={inviteDialog.displayName}
+                    onChange={(e) =>
+                      updateInviteField('displayName', e.target.value)
+                    }
+                    placeholder="例如：张明"
+                    required
+                  />
+                </div>
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="member-email-input">
+                    邮箱地址
+                  </label>
+                  <input
+                    id="member-email-input"
+                    type="email"
+                    className="settings-input"
+                    value={inviteDialog.email}
+                    onChange={(e) => updateInviteField('email', e.target.value)}
+                    placeholder="name@company.com"
+                    required
+                  />
+                </div>
+                <div className="settings-form-grid">
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="member-password-input"
+                    >
+                      初始密码（至少 8 位）
+                    </label>
+                    <input
+                      id="member-password-input"
+                      type="password"
+                      className="settings-input"
+                      value={inviteDialog.password}
+                      onChange={(e) =>
+                        updateInviteField('password', e.target.value)
+                      }
+                      minLength={8}
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="member-role-select"
+                    >
+                      组织角色
+                    </label>
+                    <select
+                      id="member-role-select"
+                      className="settings-select"
+                      value={inviteDialog.role}
+                      onChange={(e) => setInviteRole(e.target.value as Role)}
+                    >
+                      <option value="member">成员</option>
+                      <option value="admin">管理员</option>
+                      <option value="owner">所有者</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close
+                  className="settings-action-btn"
+                  disabled={isCreating}
+                >
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={isCreating}
+                >
+                  {isCreating ? '创建中…' : '创建账号'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 3: LLM Providers & Usage
+   ========================================================================== */
+
+function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
+  const {
+    providers,
+    usage,
+    totalTokens,
+    phase,
+    feedback,
+    testResults,
+    editor,
+    deleteTarget,
+    loadData,
+    openCreateDialog,
+    openEditDialog,
+    setEditorOpen,
+    updateEditorField,
+    fillMockLocal,
+    handleSaveProvider,
+    handleTestProvider,
+    setDeleteTarget,
+    handleConfirmDelete,
+  } = useSettingsProviders();
+
+  const isLoading = phase.status === 'loading';
+  const isSaving = phase.status === 'saving';
+  const isDeleting = phase.status === 'deleting';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">模型网关与用量</h2>
+          <p className="settings-desc">
+            统一管理多协议 LLM 供应商，密钥经 Vault 信封加密存储且永不回传明文。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadData()}
+            disabled={isLoading}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="settings-action-btn is-primary"
+              onClick={openCreateDialog}
+            >
+              <Plus size={13} strokeWidth={2} />
+              添加供应商
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {!isAdmin ? (
+        <div className="settings-notice">
+          当前账号为只读权限，仅组织管理员可新增、编辑或删除模型供应商。
+        </div>
+      ) : null}
+
+      {feedback.kind === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {feedback.kind === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {/* Token Usage Card (Last 30 Days) */}
+      <h3 className="settings-section-title">Token 用量统计（近 30 天）</h3>
+      <div className="settings-card">
+        <div className="settings-stats-grid">
+          <div className="settings-stat-cell">
+            <span className="settings-stat-label">请求次数</span>
+            <span className="settings-stat-value tabular-nums">
+              {usage ? formatNumber(usage.total_requests) : '0'}
+            </span>
+          </div>
+          <div className="settings-stat-cell">
+            <span className="settings-stat-label">输入 Tokens</span>
+            <span className="settings-stat-value tabular-nums">
+              {usage ? formatNumber(usage.prompt_tokens) : '0'}
+            </span>
+          </div>
+          <div className="settings-stat-cell">
+            <span className="settings-stat-label">输出 Tokens</span>
+            <span className="settings-stat-value tabular-nums">
+              {usage ? formatNumber(usage.completion_tokens) : '0'}
+            </span>
+          </div>
+          <div className="settings-stat-cell">
+            <span className="settings-stat-label">总计 Tokens</span>
+            <span className="settings-stat-value tabular-nums">
+              {formatNumber(totalTokens)}
+            </span>
+          </div>
+        </div>
+
+        {usage && usage.by_model.length > 0 ? (
+          <div className="settings-table-wrap">
+            <table className="settings-table">
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th className="is-num">请求数</th>
+                  <th className="is-num">输入</th>
+                  <th className="is-num">输出</th>
+                </tr>
+              </thead>
+              <tbody>
+                {usage.by_model.map((row) => (
+                  <tr key={row.model}>
+                    <td>
+                      <span className="settings-mono-badge">{row.model}</span>
+                    </td>
+                    <td className="is-num">{formatNumber(row.requests)}</td>
+                    <td className="is-num">{formatNumber(row.prompt_tokens)}</td>
+                    <td className="is-num">
+                      {formatNumber(row.completion_tokens)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="settings-row">
+            <span className="settings-row-sub">
+              近 30 天暂无模型调用账本记录。
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Providers List */}
+      <h3 className="settings-section-title">已配置供应商</h3>
+      <div className="settings-card">
+        {isLoading && providers.length === 0 ? (
+          <div className="settings-empty-state">正在加载模型供应商…</div>
+        ) : providers.length === 0 ? (
+          <div className="settings-empty-state">
+            尚未配置模型供应商。可使用 <code>mock://local</code>{' '}
+            快速体验本地测试模式。
+          </div>
+        ) : (
+          providers.map((provider) => {
+            const testResult = testResults[provider.id];
+            const isTesting =
+              phase.status === 'busy' && phase.targetId === provider.id;
+            return (
+              <div key={provider.id} className="settings-row-stack">
+                <div className="settings-row-top">
+                  <div className="settings-row-info">
+                    <div className="settings-badges">
+                      <span className="settings-row-title">{provider.name}</span>
+                      <span className="settings-pill">
+                        {PROVIDER_KIND_LABELS[provider.kind] ?? provider.kind}
+                      </span>
+                      {provider.is_default ? (
+                        <span className="settings-pill">默认</span>
+                      ) : null}
+                      {!provider.enabled ? (
+                        <span className="settings-pill is-warn">已停用</span>
+                      ) : null}
+                      <span
+                        className={`settings-pill${
+                          provider.has_api_key ? ' is-ok' : ''
+                        }`}
+                      >
+                        {provider.has_api_key ? '已配置密钥' : '未配置'}
+                      </span>
+                    </div>
+                    <span className="settings-row-sub">
+                      默认模型：<code>{provider.default_model}</code> · 接口：
+                      <code>{provider.base_url}</code>
+                    </span>
+                  </div>
+
+                  <div className="settings-row-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      onClick={() => void handleTestProvider(provider)}
+                      disabled={isTesting}
+                    >
+                      <Activity size={13} strokeWidth={1.75} />
+                      {isTesting ? '测试中…' : '一键测试连通性'}
+                    </button>
+                    {isAdmin ? (
+                      <>
+                        <button
+                          type="button"
+                          className="settings-action-btn"
+                          onClick={() => openEditDialog(provider)}
+                        >
+                          <Pencil size={13} strokeWidth={1.75} />
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="settings-action-btn is-danger"
+                          onClick={() => setDeleteTarget(provider)}
+                        >
+                          <Trash2 size={13} strokeWidth={1.75} />
+                          删除
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                {testResult ? (
+                  <div
+                    className={`settings-test-result${
+                      testResult.ok ? ' is-ok' : ' is-fail'
+                    }`}
+                    role="status"
+                  >
+                    <span>
+                      {testResult.ok ? '连通正常' : '连通失败'}：
+                      {testResult.message}
+                    </span>
+                    <span className="tabular-nums">
+                      {testResult.latency_ms} ms
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Create / Edit Provider Dialog */}
+      <Dialog.Root
+        open={editor.mode !== 'closed'}
+        onOpenChange={setEditorOpen}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                {editor.editingProvider ? '编辑模型供应商' : '添加模型供应商'}
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleSaveProvider(e)}>
+              <div className="settings-dialog-body">
+                {!editor.editingProvider ? (
+                  <div className="settings-tip-box">
+                    <span>
+                      本地测试提示：将 Base URL 设为 <code>mock://local</code>{' '}
+                      即可免密钥验证流式对话。
+                    </span>
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      onClick={fillMockLocal}
+                    >
+                      一键填充
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="settings-form-grid">
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-name-input"
+                    >
+                      显示名称
+                    </label>
+                    <input
+                      id="provider-name-input"
+                      className="settings-input"
+                      value={editor.name}
+                      onChange={(e) => updateEditorField('name', e.target.value)}
+                      placeholder="例如：OpenAI 主力"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-kind-select"
+                    >
+                      协议类型
+                    </label>
+                    <select
+                      id="provider-kind-select"
+                      className="settings-select"
+                      value={editor.kind}
+                      disabled={Boolean(editor.editingProvider)}
+                      onChange={(e) =>
+                        updateEditorField(
+                          'kind',
+                          e.target.value as ProviderKind,
+                        )
+                      }
+                    >
+                      <option value="openai_compatible">OpenAI 兼容</option>
+                      <option value="anthropic">Anthropic</option>
+                      <option value="ollama">Ollama</option>
+                      <option value="gemini">Gemini</option>
+                    </select>
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-url-input"
+                    >
+                      Base URL
+                    </label>
+                    <input
+                      id="provider-url-input"
+                      className="settings-input"
+                      value={editor.baseUrl}
+                      onChange={(e) =>
+                        updateEditorField('baseUrl', e.target.value)
+                      }
+                      placeholder="输入供应商 API 基址，或使用 mock://local"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-model-input"
+                    >
+                      默认模型
+                    </label>
+                    <input
+                      id="provider-model-input"
+                      className="settings-input"
+                      value={editor.defaultModel}
+                      onChange={(e) =>
+                        updateEditorField('defaultModel', e.target.value)
+                      }
+                      placeholder="例如：gpt-4.1 / claude-sonnet-4"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-models-input"
+                    >
+                      可用模型列表（逗号分隔）
+                    </label>
+                    <input
+                      id="provider-models-input"
+                      className="settings-input"
+                      value={editor.modelsText}
+                      onChange={(e) =>
+                        updateEditorField('modelsText', e.target.value)
+                      }
+                      placeholder="留空则默认使用默认模型"
+                    />
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-key-input"
+                    >
+                      API Key（
+                      {editor.editingProvider ? '留空保持原密钥不变' : '可选'}）
+                    </label>
+                    <input
+                      id="provider-key-input"
+                      type="password"
+                      className="settings-input"
+                      value={editor.apiKey}
+                      onChange={(e) =>
+                        updateEditorField('apiKey', e.target.value)
+                      }
+                      placeholder={
+                        editor.editingProvider?.has_api_key
+                          ? '••••••••（已配置密钥）'
+                          : '输入 API Key（mock://local 可留空）'
+                      }
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-inline-switch">
+                  <span className="settings-row-sub">设为组织默认模型供应商</span>
+                  <BaseSwitch
+                    checked={editor.isDefault}
+                    onCheckedChange={(checked) =>
+                      updateEditorField('isDefault', checked)
+                    }
+                    ariaLabel="设为默认模型供应商"
+                  />
+                </div>
+                <div className="settings-inline-switch">
+                  <span className="settings-row-sub">启用该供应商</span>
+                  <BaseSwitch
+                    checked={editor.enabled}
+                    onCheckedChange={(checked) =>
+                      updateEditorField('enabled', checked)
+                    }
+                    ariaLabel="启用该供应商"
+                  />
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close className="settings-action-btn" disabled={isSaving}>
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={isSaving}
+                >
+                  {isSaving
+                    ? '保存中…'
+                    : editor.editingProvider
+                      ? '保存更改'
+                      : '添加供应商'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Delete Provider Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="确认删除模型供应商"
+        description={
+          deleteTarget
+            ? `确定删除供应商「${deleteTarget.name}」吗？关联的加密密钥将一并移除。`
+            : ''
+        }
+        confirmLabel="确认删除"
+        busy={isDeleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      />
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 4: Audit Logs
+   ========================================================================== */
+
+function AuditLogsSection() {
+  const {
+    logs,
+    offset,
+    phase,
+    error,
+    expandedId,
+    hasPrev,
+    hasNext,
+    loadLogs,
+    resolveActor,
+    goPrev,
+    goNext,
+    toggleExpanded,
+  } = useSettingsAudit();
+
+  const isLoading = phase === 'loading';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">审计日志</h2>
+          <p className="settings-desc">
+            按时间倒序记录关键管理操作、审批裁决与模型配置变更，点击行可展开 JSON 明细。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadLogs(offset)}
+            disabled={isLoading}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="settings-notice is-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      <div className="settings-card">
+        {isLoading && logs.length === 0 ? (
+          <div className="settings-empty-state">正在加载审计日志…</div>
+        ) : logs.length === 0 ? (
+          <div className="settings-empty-state">当前页暂无审计日志记录。</div>
+        ) : (
+          <div className="settings-table-wrap">
+            <table className="settings-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>动作</th>
+                  <th>目标</th>
+                  <th>操作者</th>
+                  <th className="is-num">明细</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map((entry) => {
+                  const isExpanded = expandedId === entry.id;
+                  return (
+                    <Fragment key={entry.id}>
+                      <tr>
+                        <td className="tabular-nums">
+                          {formatDateTime(entry.created_at)}
+                        </td>
+                        <td>
+                          <span className="settings-mono-badge">
+                            {entry.action}
+                          </span>
+                        </td>
+                        <td>
+                          {entry.target_type}
+                          {entry.target_id
+                            ? ` · ${
+                                entry.target_id.length > 12
+                                  ? `${entry.target_id.slice(0, 8)}…`
+                                  : entry.target_id
+                              }`
+                            : ''}
+                        </td>
+                        <td>{resolveActor(entry.actor_user_id)}</td>
+                        <td className="is-num">
+                          <button
+                            type="button"
+                            className="settings-action-btn"
+                            onClick={() => toggleExpanded(entry.id)}
+                            aria-expanded={isExpanded}
+                          >
+                            {isExpanded ? (
+                              <>
+                                <ChevronDown size={13} strokeWidth={1.75} />
+                                收起
+                              </>
+                            ) : (
+                              <>
+                                <ChevronRight size={13} strokeWidth={1.75} />
+                                JSON
+                              </>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                      {isExpanded ? (
+                        <tr className="settings-audit-detail-row">
+                          <td colSpan={5}>
+                            <pre className="settings-json-pre">
+                              {formatJsonDetail(entry.detail_json)}
+                            </pre>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="settings-pagination">
+          <span className="tabular-nums">
+            第 {Math.floor(offset / AUDIT_PAGE_SIZE) + 1} 页 · 本页 {logs.length}{' '}
+            条
+          </span>
+          <div className="settings-row-actions">
+            <button
+              type="button"
+              className="settings-action-btn"
+              disabled={!hasPrev || isLoading}
+              onClick={goPrev}
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              className="settings-action-btn"
+              disabled={!hasNext || isLoading}
+              onClick={goNext}
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 5: General & Updates
+   ========================================================================== */
+
+function GeneralUpdatesSection({
+  isAdmin,
+  onOpenWhatsNew,
+}: {
+  isAdmin: boolean;
+  onOpenWhatsNew: () => void;
+}) {
+  const {
+    theme,
+    setTheme,
+    settings,
+    form,
+    jobs,
+    phase,
+    feedback,
+    effectiveCheck,
+    currentVersion,
+    updateFormField,
+    handleSaveSettings,
+    handleCheckUpdates,
+  } = useSettingsGeneral(isAdmin);
+
+  const isLoading = phase === 'loading';
+  const isSaving = phase === 'saving';
+  const isChecking = phase === 'checking';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">常规与更新</h2>
+          <p className="settings-desc">
+            配置站点基础信息、外观主题与持续更新通道，查看近期升级执行记录。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void handleCheckUpdates()}
+            disabled={isChecking}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            {isChecking ? '检查中…' : '检查更新'}
+          </button>
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={onOpenWhatsNew}
+          >
+            查看版本详情
+          </button>
+        </div>
+      </div>
+
+      {!isAdmin ? (
+        <div className="settings-notice">
+          当前账号仅可调整本地主题偏好；站点名称与更新源由组织管理员维护。
+        </div>
+      ) : null}
+
+      {feedback.kind === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {feedback.kind === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {feedback.message}
+        </div>
+      ) : null}
+
+      {/* Local Theme Preference */}
+      <div className="settings-card">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-title">当前设备主题</span>
+            <span className="settings-row-sub">
+              立即切换当前浏览器的明暗灰阶主题，不影响其他成员
+            </span>
+          </div>
+          <div
+            className="settings-segmented"
+            role="group"
+            aria-label="当前设备主题"
+          >
+            {(['system', 'light', 'dark'] as ThemePreference[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`settings-seg-btn${theme === mode ? ' is-active' : ''}`}
+                onClick={() => setTheme(mode)}
+              >
+                {mode === 'system' ? '系统' : mode === 'light' ? '浅色' : '深色'}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* System Settings Form */}
+      <h3 className="settings-section-title">站点与更新通道配置</h3>
+      <form
+        className="settings-card"
+        onSubmit={(e) => void handleSaveSettings(e)}
+      >
+        <div className="settings-row-stack">
+          <div className="settings-form-grid">
+            <div className="settings-field">
+              <label className="settings-label" htmlFor="settings-site-name">
+                站点名称
+              </label>
+              <input
+                id="settings-site-name"
+                className="settings-input"
+                value={form.siteName}
+                onChange={(e) => updateFormField('siteName', e.target.value)}
+                disabled={!isAdmin || isLoading}
+                placeholder="FDBase"
+              />
+            </div>
+            <div className="settings-field">
+              <label
+                className="settings-label"
+                htmlFor="settings-default-theme"
+              >
+                组织默认主题
+              </label>
+              <select
+                id="settings-default-theme"
+                className="settings-select"
+                value={form.defaultTheme}
+                onChange={(e) => updateFormField('defaultTheme', e.target.value)}
+                disabled={!isAdmin || isLoading}
+              >
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+            </div>
+            <div className="settings-field">
+              <label
+                className="settings-label"
+                htmlFor="settings-update-channel"
+              >
+                更新通道
+              </label>
+              <select
+                id="settings-update-channel"
+                className="settings-select"
+                value={form.updateChannel}
+                onChange={(e) =>
+                  updateFormField('updateChannel', e.target.value)
+                }
+                disabled={!isAdmin || isLoading}
+              >
+                <option value="stable">stable（稳定版）</option>
+                <option value="beta">beta（预览版）</option>
+                <option value="nightly">nightly（每日构建）</option>
+              </select>
+            </div>
+            <div className="settings-field">
+              <label
+                className="settings-label"
+                htmlFor="settings-manifest-url"
+              >
+                更新清单 URL（可选）
+              </label>
+              <input
+                id="settings-manifest-url"
+                className="settings-input"
+                value={form.manifestUrl}
+                onChange={(e) => updateFormField('manifestUrl', e.target.value)}
+                disabled={!isAdmin || isLoading}
+                placeholder="留空使用默认发布清单地址（release.json）"
+              />
+            </div>
+          </div>
+
+          {isAdmin ? (
+            <div className="settings-row-actions">
+              <button
+                type="submit"
+                className="settings-action-btn is-primary"
+                disabled={isSaving || isLoading || !settings}
+              >
+                {isSaving ? '保存中…' : '保存系统配置'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </form>
+
+      {/* Version Status */}
+      <h3 className="settings-section-title">运行版本与升级历史</h3>
+      <div className="settings-card">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-title">当前运行版本</span>
+            <span className="settings-row-sub">
+              {effectiveCheck?.update_available && effectiveCheck.latest_version
+                ? `检测到新版本 ${effectiveCheck.latest_version}（通道：${effectiveCheck.channel}）`
+                : `通道：${effectiveCheck?.channel ?? form.updateChannel} · 已是最新`}
+            </span>
+          </div>
+          <div className="settings-badges">
+            <span className="settings-mono-badge tabular-nums">
+              {currentVersion}
+            </span>
+            {effectiveCheck?.update_available &&
+            effectiveCheck.latest_version ? (
+              <span className="settings-pill is-ok tabular-nums">
+                可升至 {effectiveCheck.latest_version}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {jobs.length === 0 ? (
+          <div className="settings-row">
+            <span className="settings-row-sub">暂无升级任务记录。</span>
+          </div>
+        ) : (
+          <div className="settings-table-wrap">
+            <table className="settings-table">
+              <thead>
+                <tr>
+                  <th>版本变更</th>
+                  <th>通道模式</th>
+                  <th>状态</th>
+                  <th>开始时间</th>
+                  <th>结束时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.map((job) => (
+                  <tr key={job.id}>
+                    <td className="tabular-nums">
+                      <span className="settings-mono-badge">
+                        {job.from_version} → {job.to_version}
+                      </span>
+                    </td>
+                    <td>{job.mode}</td>
+                    <td>
+                      <span
+                        className={`settings-pill${
+                          job.status === 'succeeded'
+                            ? ' is-ok'
+                            : job.status === 'failed' ||
+                                job.status === 'rolled_back'
+                              ? ' is-danger'
+                              : ' is-warn'
+                        }`}
+                      >
+                        {UPDATE_JOB_LABELS[job.status] ?? job.status}
+                      </span>
+                    </td>
+                    <td className="tabular-nums">
+                      {formatDateTime(job.started_at)}
+                    </td>
+                    <td className="tabular-nums">
+                      {formatDateTime(job.finished_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 6: Core Plugins (Obsidian-Style Toggles)
+   ========================================================================== */
+
+function CorePluginsSection({
+  isAdmin,
+  currentUserId,
+}: {
+  isAdmin: boolean;
+  currentUserId: string | null;
+}) {
+  const {
+    spaces,
+    effectiveScope,
+    effectiveSpaceId,
+    corePlugins,
+    canEdit,
+    pluginAction,
+    setScope,
+    setSelectedSpaceId,
+    loadPlugins,
+    handleToggle,
+    handleResetOverride,
+  } = useSettingsPlugins(isAdmin, currentUserId);
+
+  const isRefreshing = pluginAction.status === 'loading';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">核心插件</h2>
+          <p className="settings-desc">
+            按需启停核心工作台模块，关闭后入口与对应 Agent 工具将即时隐藏。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          {isAdmin ? (
+            <div
+              className="settings-segmented"
+              role="group"
+              aria-label="插件配置作用域"
+            >
+              <button
+                type="button"
+                className={`settings-seg-btn${effectiveScope === 'space' ? ' is-active' : ''}`}
+                onClick={() => setScope('space')}
+              >
+                当前空间
+              </button>
+              <button
+                type="button"
+                className={`settings-seg-btn${effectiveScope === 'org' ? ' is-active' : ''}`}
+                onClick={() => setScope('org')}
+              >
+                整个组织
+              </button>
+            </div>
+          ) : null}
+          {effectiveScope === 'space' && spaces.length > 0 ? (
+            <select
+              className="settings-select-compact"
+              aria-label="选择配置空间"
+              value={effectiveSpaceId ?? ''}
+              onChange={(e) => setSelectedSpaceId(e.target.value || null)}
+            >
+              {spaces.map((space) => (
+                <option key={space.id} value={space.id}>
+                  {space.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadPlugins()}
+            disabled={isRefreshing}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+        </div>
+      </div>
+
+      {!canEdit ? (
+        <div className="settings-notice">
+          当前账号为只读权限，仅组织管理员或空间管理员可启停核心插件。
+        </div>
+      ) : null}
+
+      {pluginAction.status === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {pluginAction.message}
+        </div>
+      ) : null}
+
+      {pluginAction.status === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {pluginAction.message}
+        </div>
+      ) : null}
+
+      <div className="settings-card">
+        {isRefreshing && corePlugins.length === 0 ? (
+          <div className="settings-empty-state">正在加载核心插件…</div>
+        ) : corePlugins.length === 0 ? (
+          <div className="settings-empty-state">暂无可配置的核心插件。</div>
+        ) : (
+          corePlugins.map((plugin) => {
+            const isRowUpdating =
+              pluginAction.status === 'updating' &&
+              pluginAction.pluginId === plugin.id;
+            const orgDisabledInSpace =
+              effectiveScope === 'space' && !plugin.org_enabled;
+            const hasSpaceOverride =
+              effectiveScope === 'space' &&
+              plugin.org_enabled &&
+              plugin.space_override !== null;
+            const checked =
+              effectiveScope === 'org' ? plugin.org_enabled : plugin.enabled;
+            const switchDisabled =
+              !canEdit || isRowUpdating || orgDisabledInSpace;
+
+            return (
+              <div key={plugin.id} className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-badges">
+                    <span className="settings-row-title">{plugin.name}</span>
+                    <span className="settings-mono-badge">{plugin.id}</span>
+                    {orgDisabledInSpace ? (
+                      <span className="settings-pill is-warn">
+                        组织级已关闭
+                      </span>
+                    ) : hasSpaceOverride ? (
+                      <span className="settings-pill">空间覆盖</span>
+                    ) : null}
+                  </div>
+                  <span className="settings-row-sub">{plugin.description}</span>
+                </div>
+
+                <div className="settings-row-actions">
+                  {hasSpaceOverride && canEdit ? (
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      disabled={isRowUpdating}
+                      onClick={() => void handleResetOverride(plugin)}
+                    >
+                      恢复继承
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={`${checked ? '关闭' : '开启'}${plugin.name}`}
+                    disabled={switchDisabled}
+                    className={`settings-plugin-switch${checked ? ' is-checked' : ''}`}
+                    onClick={() => void handleToggle(plugin)}
+                  >
+                    <span
+                      className="settings-plugin-switch-thumb"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <p className="settings-plugin-footnote">
+        关闭插件仅隐藏入口与 Agent 工具，PostgreSQL 中的已有数据完整保留，重新开启即可恢复。
+      </p>
+    </>
+  );
+}
+
+/* ==========================================================================
+   Section 7: Security, Sessions, Scoped API Tokens, Share Links & OIDC SSO
+   ========================================================================== */
+
+function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
+  const {
+    spaces,
+    sessions,
+    tokens,
+    shares,
+    oidcProviders,
+    actionState,
+    revealedToken,
+    revealedShare,
+    dialogMode,
+    confirmTarget,
+    confirmMeta,
+    tokenForm,
+    shareForm,
+    shareResources,
+    oidcForm,
+    loadAll,
+    setRevealedToken,
+    setRevealedShare,
+    setDialogMode,
+    setConfirmTarget,
+    handleCopyRevealedToken,
+    handleCopyRevealedShareUrl,
+    openCreateTokenDialog,
+    openCreateShareDialog,
+    openCreateOidcDialog,
+    updateTokenField,
+    updateShareField,
+    updateOidcField,
+    handleCreateToken,
+    handleCreateShare,
+    handleCreateOidc,
+    handleConfirmAction,
+  } = useSettingsSecurity(isAdmin);
+
+  const isRefreshing = actionState.status === 'loading';
+  const isBusy = actionState.status === 'busy';
+  const isLoadingShareResources = shareResources.phase === 'loading';
+
+  return (
+    <>
+      <div className="live-settings-header">
+        <div>
+          <h2 className="settings-heading">安全与令牌</h2>
+          <p className="settings-desc">
+            管理当前账号的活跃会话、作用域 API 令牌、外部只读分享链与企业 OIDC 单点登录。
+          </p>
+        </div>
+        <div className="live-settings-header-actions">
+          <button
+            type="button"
+            className="settings-action-btn"
+            onClick={() => void loadAll()}
+            disabled={isRefreshing || isBusy}
+          >
+            <RefreshCw size={13} strokeWidth={1.75} />
+            刷新
+          </button>
+        </div>
+      </div>
+
+      {actionState.status === 'error' ? (
+        <div className="settings-notice is-error" role="alert">
+          {actionState.message}
+        </div>
+      ) : null}
+
+      {actionState.status === 'notice' ? (
+        <div className="settings-notice is-success" role="status">
+          {actionState.message}
+        </div>
+      ) : null}
+
+      {revealedToken ? (
+        <div className="settings-secret-reveal" role="status">
+          <div className="settings-secret-reveal-head">
+            <span className="settings-secret-reveal-title">
+              {revealedToken.mode === 'rotated'
+                ? `已轮换令牌「${revealedToken.name}」— 仅此一次展示明文`
+                : `已创建令牌「${revealedToken.name}」— 仅此一次展示明文`}
+            </span>
+            <button
+              type="button"
+              className="settings-action-btn"
+              onClick={() => setRevealedToken(null)}
+            >
+              我已保存
+            </button>
+          </div>
+          <div className="settings-secret-reveal-box">
+            <code className="settings-secret-code selectable">
+              {revealedToken.token}
+            </code>
+            <button
+              type="button"
+              className="settings-action-btn is-primary"
+              onClick={() => void handleCopyRevealedToken()}
+            >
+              {revealedToken.copied ? (
+                <>
+                  <Check size={13} strokeWidth={2} />
+                  已复制
+                </>
+              ) : (
+                <>
+                  <Copy size={13} strokeWidth={1.75} />
+                  复制令牌
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {revealedShare ? (
+        <div className="settings-secret-reveal" role="status">
+          <div className="settings-secret-reveal-head">
+            <span className="settings-secret-reveal-title">
+              {`已创建分享链接「${revealedShare.title}」— 仅此一次展示完整链接`}
+            </span>
+            <button
+              type="button"
+              className="settings-action-btn"
+              onClick={() => setRevealedShare(null)}
+            >
+              我已保存
+            </button>
+          </div>
+          <div className="settings-secret-reveal-box">
+            <code className="settings-secret-code selectable">
+              {revealedShare.url}
+            </code>
+            <button
+              type="button"
+              className="settings-action-btn is-primary"
+              onClick={() => void handleCopyRevealedShareUrl()}
+            >
+              {revealedShare.copied ? (
+                <>
+                  <Check size={13} strokeWidth={2} />
+                  已复制
+                </>
+              ) : (
+                <>
+                  <Copy size={13} strokeWidth={1.75} />
+                  复制链接
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 1. Active Sessions */}
+      <div className="settings-sub-header">
+        <h3 className="settings-section-title">活跃会话</h3>
+      </div>
+      <div className="settings-card">
+        {isRefreshing && sessions.length === 0 ? (
+          <div className="settings-empty-state">正在加载活跃会话…</div>
+        ) : sessions.length === 0 ? (
+          <div className="settings-empty-state">暂无活跃会话记录。</div>
+        ) : (
+          sessions.map((session) => (
+            <div key={session.id} className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-badges">
+                  <span className="settings-row-title">
+                    {session.user_agent?.trim() || '未知设备或客户端'}
+                  </span>
+                  {session.is_current ? (
+                    <span className="settings-pill is-ok">当前会话</span>
+                  ) : null}
+                </div>
+                <span className="settings-row-sub tabular-nums">
+                  IP：{session.ip_addr?.trim() || '未记录'} · 过期时间：
+                  {formatDateTime(session.expires_at)}
+                </span>
+              </div>
+              <div className="settings-row-actions">
+                <button
+                  type="button"
+                  className="settings-action-btn is-danger"
+                  disabled={isBusy}
+                  onClick={() =>
+                    setConfirmTarget({ kind: 'session', item: session })
+                  }
+                >
+                  吊销会话
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* 2. Scoped API Tokens */}
+      <div className="settings-sub-header">
+        <h3 className="settings-section-title">Scoped API 令牌</h3>
+        <button
+          type="button"
+          className="settings-action-btn is-primary"
+          disabled={isBusy}
+          onClick={openCreateTokenDialog}
+        >
+          <Plus size={13} strokeWidth={2} />
+          新建令牌
+        </button>
+      </div>
+      <div className="settings-card">
+        {isRefreshing && tokens.length === 0 ? (
+          <div className="settings-empty-state">正在加载 API 令牌…</div>
+        ) : tokens.length === 0 ? (
+          <div className="settings-empty-state">
+            尚未创建 API 令牌。支持按需授予只读或读写作用域，有效期最长 90 天。
+          </div>
+        ) : (
+          tokens.map((token) => {
+            const isRevoked = Boolean(token.revoked_at);
+            return (
+              <div key={token.id} className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-badges">
+                    <span className="settings-row-title">{token.name}</span>
+                    <span className="settings-mono-badge">
+                      {token.token_prefix}…
+                    </span>
+                    {token.scopes.map((scope) => (
+                      <span key={scope} className="settings-pill">
+                        {scope}
+                      </span>
+                    ))}
+                    {isRevoked ? (
+                      <span className="settings-pill is-danger">已吊销</span>
+                    ) : null}
+                  </div>
+                  <span className="settings-row-sub tabular-nums">
+                    到期：{formatDateTime(token.expires_at)}
+                    {token.last_used_at
+                      ? ` · 最近使用：${formatDateTime(token.last_used_at)}`
+                      : ' · 尚未使用'}
+                  </span>
+                </div>
+                {!isRevoked ? (
+                  <div className="settings-row-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmTarget({ kind: 'token_rotate', item: token })
+                      }
+                    >
+                      <RotateCw size={13} strokeWidth={1.75} />
+                      轮换
+                    </button>
+                    <button
+                      type="button"
+                      className="settings-action-btn is-danger"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmTarget({ kind: 'token_revoke', item: token })
+                      }
+                    >
+                      吊销
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 3. External Read-Only Share Links */}
+      <div className="settings-sub-header">
+        <h3 className="settings-section-title">外部只读分享链</h3>
+        <button
+          type="button"
+          className="settings-action-btn is-primary"
+          disabled={isBusy || spaces.length === 0}
+          onClick={openCreateShareDialog}
+        >
+          <Plus size={13} strokeWidth={2} />
+          新建分享链接
+        </button>
+      </div>
+      <div className="settings-card">
+        {isRefreshing && shares.length === 0 ? (
+          <div className="settings-empty-state">正在加载外部只读分享链…</div>
+        ) : shares.length === 0 ? (
+          <div className="settings-empty-state">暂无外部只读分享链。</div>
+        ) : (
+          shares.map((share) => {
+            const isRevoked = Boolean(share.revoked_at);
+            return (
+              <div key={share.id} className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-badges">
+                    <span className="settings-row-title">{share.title}</span>
+                    <span className="settings-pill">
+                      {SHARE_KIND_LABELS[share.resource_kind]}
+                    </span>
+                    <span className="settings-mono-badge">
+                      {share.token_prefix}…
+                    </span>
+                    {share.has_passcode ? (
+                      <span className="settings-pill is-warn">提取码保护</span>
+                    ) : null}
+                    {isRevoked ? (
+                      <span className="settings-pill is-danger">已吊销</span>
+                    ) : null}
+                  </div>
+                  <span className="settings-row-sub tabular-nums">
+                    访问 {formatNumber(share.access_count)} 次 · 到期：
+                    {share.expires_at
+                      ? formatDateTime(share.expires_at)
+                      : '永不过期'}
+                  </span>
+                </div>
+                {!isRevoked ? (
+                  <div className="settings-row-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn is-danger"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmTarget({ kind: 'share_revoke', item: share })
+                      }
+                    >
+                      吊销链接
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 4. Enterprise OIDC SSO (Org Admin / Owner only) */}
+      {isAdmin ? (
+        <>
+          <div className="settings-sub-header">
+            <h3 className="settings-section-title">企业 OIDC SSO</h3>
+            <button
+              type="button"
+              className="settings-action-btn"
+              disabled={isBusy}
+              onClick={openCreateOidcDialog}
+            >
+              <KeyRound size={13} strokeWidth={1.75} />
+              添加 OIDC
+            </button>
+          </div>
+          <div className="settings-card">
+            {isRefreshing && oidcProviders.length === 0 ? (
+              <div className="settings-empty-state">正在加载 OIDC 配置…</div>
+            ) : oidcProviders.length === 0 ? (
+              <div className="settings-empty-state">
+                尚未配置企业 OIDC 单点登录源。配置后登录页将自动显示对应 SSO 入口。
+              </div>
+            ) : (
+              oidcProviders.map((provider) => (
+                <div key={provider.id} className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-badges">
+                      <span className="settings-row-title">
+                        {provider.display_name}
+                      </span>
+                      <span className="settings-mono-badge">
+                        {provider.slug}
+                      </span>
+                      {provider.auto_provision ? (
+                        <span className="settings-pill">自动开通</span>
+                      ) : null}
+                      <span
+                        className={`settings-pill${
+                          provider.has_client_secret ? ' is-ok' : ''
+                        }`}
+                      >
+                        {provider.has_client_secret
+                          ? '已配置密钥'
+                          : 'PKCE 公开客户端'}
+                      </span>
+                    </div>
+                    <span className="settings-row-sub">
+                      Issuer：<code>{provider.issuer_url}</code> · Client ID：
+                      <code>{provider.client_id}</code>
+                    </span>
+                  </div>
+                  <div className="settings-row-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn is-danger"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setConfirmTarget({
+                          kind: 'oidc_delete',
+                          item: provider,
+                        })
+                      }
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      ) : null}
+
+      {/* Create API Token Dialog */}
+      <Dialog.Root
+        open={dialogMode === 'create_token'}
+        onOpenChange={(open) => {
+          if (!open) setDialogMode('none');
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                新建 Scoped API 令牌
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleCreateToken(e)}>
+              <div className="settings-dialog-body">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="api-token-name">
+                    令牌名称
+                  </label>
+                  <input
+                    id="api-token-name"
+                    className="settings-input"
+                    value={tokenForm.name}
+                    onChange={(e) => updateTokenField('name', e.target.value)}
+                    placeholder="例如：CI 自动同步脚本"
+                    required
+                  />
+                </div>
+                <div className="settings-form-grid">
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="api-token-scope">
+                      权限作用域
+                    </label>
+                    <select
+                      id="api-token-scope"
+                      className="settings-select"
+                      value={tokenForm.scopePreset}
+                      onChange={(e) =>
+                        updateTokenField(
+                          'scopePreset',
+                          e.target.value as 'read' | 'read_write',
+                        )
+                      }
+                    >
+                      <option value="read">read（仅只读）</option>
+                      <option value="read_write">read + write（读写权限）</option>
+                    </select>
+                  </div>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="api-token-days">
+                      有效期（天，1–90）
+                    </label>
+                    <input
+                      id="api-token-days"
+                      type="number"
+                      min={1}
+                      max={90}
+                      className="settings-input tabular-nums"
+                      value={tokenForm.expiresDays}
+                      onChange={(e) =>
+                        updateTokenField('expiresDays', e.target.value)
+                      }
+                      required
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close className="settings-action-btn" disabled={isBusy}>
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={isBusy || !tokenForm.name.trim()}
+                >
+                  {isBusy ? '创建中…' : '创建令牌'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Create Share Link Dialog */}
+      <Dialog.Root
+        open={dialogMode === 'create_share'}
+        onOpenChange={(open) => {
+          if (!open) setDialogMode('none');
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                新建外部只读分享链接
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleCreateShare(e)}>
+              <div className="settings-dialog-body">
+                {shareResources.error ? (
+                  <div className="settings-notice is-error" role="alert">
+                    {shareResources.error}
+                  </div>
+                ) : null}
+                <div className="settings-form-grid">
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-space-select"
+                    >
+                      所属空间
+                    </label>
+                    <select
+                      id="share-space-select"
+                      className="settings-select"
+                      value={shareForm.spaceId}
+                      onChange={(e) =>
+                        updateShareField('spaceId', e.target.value)
+                      }
+                      required
+                    >
+                      {spaces.map((space) => (
+                        <option key={space.id} value={space.id}>
+                          {space.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-kind-select"
+                    >
+                      资源类型
+                    </label>
+                    <select
+                      id="share-kind-select"
+                      className="settings-select"
+                      value={shareForm.resourceKind}
+                      onChange={(e) =>
+                        updateShareField(
+                          'resourceKind',
+                          e.target.value as ShareResourceKind,
+                        )
+                      }
+                    >
+                      <option value="kb_document">知识库文档</option>
+                      <option value="table">数据表</option>
+                    </select>
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-resource-select"
+                    >
+                      目标资源
+                    </label>
+                    <select
+                      id="share-resource-select"
+                      className="settings-select"
+                      value={shareForm.resourceId}
+                      disabled={isLoadingShareResources}
+                      onChange={(e) =>
+                        updateShareField('resourceId', e.target.value)
+                      }
+                      required
+                    >
+                      {isLoadingShareResources ? (
+                        <option value="">正在加载资源列表…</option>
+                      ) : shareForm.resourceKind === 'kb_document' ? (
+                        shareResources.docs.length === 0 ? (
+                          <option value="">当前空间暂无知识库文档</option>
+                        ) : (
+                          shareResources.docs.map((doc) => (
+                            <option key={doc.id} value={doc.id}>
+                              {doc.title}
+                            </option>
+                          ))
+                        )
+                      ) : shareResources.tables.length === 0 ? (
+                        <option value="">当前空间暂无数据表</option>
+                      ) : (
+                        shareResources.tables.map((table) => (
+                          <option key={table.id} value={table.id}>
+                            {table.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-title-input"
+                    >
+                      分享标题（可选）
+                    </label>
+                    <input
+                      id="share-title-input"
+                      className="settings-input"
+                      value={shareForm.title}
+                      onChange={(e) =>
+                        updateShareField('title', e.target.value)
+                      }
+                      placeholder="留空则默认使用原资源标题"
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-passcode-input"
+                    >
+                      提取码（可选，留空为无口令）
+                    </label>
+                    <input
+                      id="share-passcode-input"
+                      type="password"
+                      className="settings-input"
+                      value={shareForm.passcode}
+                      onChange={(e) =>
+                        updateShareField('passcode', e.target.value)
+                      }
+                      placeholder="填写时至少 4 位"
+                      autoComplete="new-password"
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="share-expires-select"
+                    >
+                      有效期
+                    </label>
+                    <select
+                      id="share-expires-select"
+                      className="settings-select"
+                      value={shareForm.expiresPreset}
+                      onChange={(e) =>
+                        updateShareField(
+                          'expiresPreset',
+                          e.target.value as '24' | '168' | '720' | 'never',
+                        )
+                      }
+                    >
+                      <option value="24">24 小时</option>
+                      <option value="168">7 天（168 小时）</option>
+                      <option value="720">30 天（720 小时）</option>
+                      <option value="never">永不过期</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close className="settings-action-btn" disabled={isBusy}>
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={
+                    isBusy ||
+                    isLoadingShareResources ||
+                    !shareForm.spaceId ||
+                    !shareForm.resourceId
+                  }
+                >
+                  {isBusy ? '创建中…' : '创建分享链接'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Create OIDC Provider Dialog */}
+      <Dialog.Root
+        open={dialogMode === 'create_oidc'}
+        onOpenChange={(open) => {
+          if (!open) setDialogMode('none');
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Backdrop className="settings-dialog-backdrop" />
+          <Dialog.Popup className="settings-dialog-popup">
+            <div className="settings-dialog-header">
+              <Dialog.Title className="settings-dialog-title">
+                添加企业 OIDC 登录源
+              </Dialog.Title>
+              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <form onSubmit={(e) => void handleCreateOidc(e)}>
+              <div className="settings-dialog-body">
+                <div className="settings-form-grid">
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="oidc-slug-input">
+                      Slug 标识
+                    </label>
+                    <input
+                      id="oidc-slug-input"
+                      className="settings-input"
+                      value={oidcForm.slug}
+                      onChange={(e) => updateOidcField('slug', e.target.value)}
+                      placeholder="例如：okta / google"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="oidc-name-input">
+                      显示名称
+                    </label>
+                    <input
+                      id="oidc-name-input"
+                      className="settings-input"
+                      value={oidcForm.displayName}
+                      onChange={(e) =>
+                        updateOidcField('displayName', e.target.value)
+                      }
+                      placeholder="例如：Okta 企业账号"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="oidc-issuer-input"
+                    >
+                      Issuer URL
+                    </label>
+                    <input
+                      id="oidc-issuer-input"
+                      type="url"
+                      className="settings-input"
+                      value={oidcForm.issuerUrl}
+                      onChange={(e) =>
+                        updateOidcField('issuerUrl', e.target.value)
+                      }
+                      placeholder="https://accounts.example.com"
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="oidc-client-id">
+                      Client ID
+                    </label>
+                    <input
+                      id="oidc-client-id"
+                      className="settings-input"
+                      value={oidcForm.clientId}
+                      onChange={(e) =>
+                        updateOidcField('clientId', e.target.value)
+                      }
+                      required
+                    />
+                  </div>
+                  <div className="settings-field">
+                    <label
+                      className="settings-label"
+                      htmlFor="oidc-client-secret"
+                    >
+                      Client Secret（可选）
+                    </label>
+                    <input
+                      id="oidc-client-secret"
+                      type="password"
+                      className="settings-input"
+                      value={oidcForm.clientSecret}
+                      onChange={(e) =>
+                        updateOidcField('clientSecret', e.target.value)
+                      }
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </div>
+                <div className="settings-inline-switch">
+                  <span className="settings-row-sub">
+                    首次 OIDC 登录时自动为新邮箱开通成员账号
+                  </span>
+                  <BaseSwitch
+                    checked={oidcForm.autoProvision}
+                    onCheckedChange={(checked) =>
+                      updateOidcField('autoProvision', checked)
+                    }
+                    ariaLabel="自动开通新成员账号"
+                  />
+                </div>
+              </div>
+              <div className="settings-dialog-footer">
+                <Dialog.Close className="settings-action-btn" disabled={isBusy}>
+                  取消
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  className="settings-action-btn is-primary"
+                  disabled={
+                    isBusy ||
+                    !oidcForm.slug.trim() ||
+                    !oidcForm.displayName.trim() ||
+                    !oidcForm.issuerUrl.trim() ||
+                    !oidcForm.clientId.trim()
+                  }
+                >
+                  {isBusy ? '保存中…' : '保存配置'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Unified Revoke / Rotate / Delete Confirm Dialog */}
+      <ConfirmDialog
+        open={Boolean(confirmTarget)}
+        title={confirmMeta.title}
+        description={confirmMeta.description}
+        confirmLabel={confirmMeta.confirmLabel}
+        busy={isBusy}
+        onConfirm={() => void handleConfirmAction()}
+        onOpenChange={(open) => {
+          if (!open) setConfirmTarget(null);
+        }}
+      />
+    </>
+  );
+}
+
+/* ==========================================================================
+   Main LiveSettingsView Component
+   ========================================================================== */
+
+const NAV_ITEMS: Array<{
+  id: LiveSettingsSection;
+  label: string;
+  icon: typeof FolderKanban;
+}> = [
+  { id: 'spaces', label: '空间管理', icon: FolderKanban },
+  { id: 'plugins', label: '核心插件', icon: Puzzle },
+  { id: 'members', label: '成员管理', icon: Users },
+  { id: 'security', label: '安全与令牌', icon: Shield },
+  { id: 'providers', label: '模型网关', icon: Cpu },
+  { id: 'audit', label: '审计日志', icon: ScrollText },
+  { id: 'general', label: '常规与更新', icon: SlidersHorizontal },
+];
+
+export const SettingsView = LiveSettingsView;
+
+export function LiveSettingsView({
+  section,
+  initialSection = 'spaces',
+  onSectionChange,
+  onOpenWhatsNew,
+}: LiveSettingsViewProps = {}) {
+  const {
+    activeSection,
+    isAdmin,
+    currentUserId,
+    updateCheck,
+    refreshUpdates,
+    localSheetOpen,
+    handleSelectSection,
+    handleOpenWhatsNew,
+    handleWhatsNewOpenChange,
+  } = useSettings({
+    section,
+    initialSection,
+    onSectionChange,
+    onOpenWhatsNew,
+  });
+
+  return (
+    <div className="live-settings-shell">
+      <nav className="live-settings-nav" aria-label="设置分组">
+        <span className="live-settings-nav-label">系统设置</span>
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`live-settings-nav-btn${isActive ? ' is-active' : ''}`}
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => handleSelectSection(item.id)}
+            >
+              <Icon size={15} strokeWidth={1.75} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="live-settings-content">
+        <div className="live-settings-inner">
+          {activeSection === 'spaces' ? (
+            <SpacesSection isAdmin={isAdmin} />
+          ) : null}
+          {activeSection === 'plugins' ? (
+            <CorePluginsSection
+              isAdmin={isAdmin}
+              currentUserId={currentUserId}
+            />
+          ) : null}
+          {activeSection === 'members' ? (
+            <MembersSection isAdmin={isAdmin} currentUserId={currentUserId} />
+          ) : null}
+          {activeSection === 'security' ? (
+            <SecurityTokensSection isAdmin={isAdmin} />
+          ) : null}
+          {activeSection === 'providers' ? (
+            <ProvidersSection isAdmin={isAdmin} />
+          ) : null}
+          {activeSection === 'audit' ? <AuditLogsSection /> : null}
+          {activeSection === 'general' ? (
+            <GeneralUpdatesSection
+              isAdmin={isAdmin}
+              onOpenWhatsNew={handleOpenWhatsNew}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      {!onOpenWhatsNew ? (
+        <WhatsNewSheet
+          open={localSheetOpen}
+          onOpenChange={handleWhatsNewOpenChange}
+          updateCheck={updateCheck}
+          onRefreshCheck={refreshUpdates}
+        />
+      ) : null}
+    </div>
+  );
+}

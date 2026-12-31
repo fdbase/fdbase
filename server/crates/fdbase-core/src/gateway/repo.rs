@@ -1,0 +1,368 @@
+//! PostgreSQL persistence queries and row mappers for `llm_providers` and `llm_usage_ledger`.
+
+use chrono::{DateTime, Utc};
+use fdbase_platform::db::DbPool;
+use fdbase_proto::dto::gateway::{ModelUsageBreakdown, ProviderSummary, UsageSummary};
+use fdbase_proto::{AppError, OrgId, ProviderId, ProviderKind, SecretId, SpaceId, UserId};
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
+
+pub(super) struct ProviderRow {
+    pub(super) summary: ProviderSummary,
+    pub(super) secret_id: Option<SecretId>,
+}
+
+pub(super) struct InsertProviderParams<'a> {
+    pub(super) provider_id: ProviderId,
+    pub(super) org_id: OrgId,
+    pub(super) name: &'a str,
+    pub(super) kind: ProviderKind,
+    pub(super) base_url: &'a str,
+    pub(super) default_model: &'a str,
+    pub(super) models_json: &'a Value,
+    pub(super) secret_id: Option<SecretId>,
+    pub(super) is_default: bool,
+    pub(super) enabled: bool,
+}
+
+pub(super) struct UpdateProviderParams<'a> {
+    pub(super) provider_id: ProviderId,
+    pub(super) org_id: OrgId,
+    pub(super) name: &'a str,
+    pub(super) base_url: &'a str,
+    pub(super) default_model: &'a str,
+    pub(super) models_json: &'a Value,
+    pub(super) secret_id: Option<SecretId>,
+    pub(super) is_default: bool,
+    pub(super) enabled: bool,
+}
+
+pub(super) struct UsageLedgerEntry<'a> {
+    pub(super) org_id: OrgId,
+    pub(super) space_id: Option<SpaceId>,
+    pub(super) user_id: Option<UserId>,
+    pub(super) provider_id: Option<ProviderId>,
+    pub(super) model: &'a str,
+    pub(super) prompt_tokens: i32,
+    pub(super) completion_tokens: i32,
+    pub(super) latency_ms: i32,
+    pub(super) status: &'a str,
+}
+
+pub(super) async fn list_providers(
+    db: &DbPool,
+    org_id: OrgId,
+) -> Result<Vec<ProviderSummary>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        FROM llm_providers
+        WHERE org_id = $1
+        ORDER BY is_default DESC, created_at ASC
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed to list llm_providers: {err}")))?;
+
+    rows.into_iter()
+        .map(|r| row_to_provider(r).map(|p| p.summary))
+        .collect()
+}
+
+pub(super) async fn clear_default_providers(
+    db: &DbPool,
+    org_id: OrgId,
+    exclude_id: Option<ProviderId>,
+) -> Result<(), AppError> {
+    match exclude_id {
+        Some(provider_id) => {
+            sqlx::query(
+                "UPDATE llm_providers SET is_default = FALSE WHERE org_id = $1 AND id <> $2",
+            )
+            .bind(org_id.as_uuid())
+            .bind(provider_id.as_uuid())
+            .execute(db.pool())
+            .await
+            .map_err(|err| {
+                AppError::Internal(format!("failed clearing other default providers: {err}"))
+            })?;
+        }
+        None => {
+            sqlx::query("UPDATE llm_providers SET is_default = FALSE WHERE org_id = $1")
+                .bind(org_id.as_uuid())
+                .execute(db.pool())
+                .await
+                .map_err(|err| {
+                    AppError::Internal(format!("failed clearing default provider: {err}"))
+                })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_provider(
+    db: &DbPool,
+    params: InsertProviderParams<'_>,
+) -> Result<ProviderSummary, AppError> {
+    let row = sqlx::query(
+        r#"
+        INSERT INTO llm_providers (
+            id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        "#,
+    )
+    .bind(params.provider_id.as_uuid())
+    .bind(params.org_id.as_uuid())
+    .bind(params.name)
+    .bind(params.kind.as_str())
+    .bind(params.base_url)
+    .bind(params.default_model)
+    .bind(params.models_json)
+    .bind(params.secret_id.map(|s| s.as_uuid()))
+    .bind(params.is_default)
+    .bind(params.enabled)
+    .fetch_one(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed to create provider: {err}")))?;
+
+    Ok(row_to_provider(row)?.summary)
+}
+
+pub(super) async fn update_provider(
+    db: &DbPool,
+    params: UpdateProviderParams<'_>,
+) -> Result<ProviderSummary, AppError> {
+    let row = sqlx::query(
+        r#"
+        UPDATE llm_providers
+        SET name = $1,
+            base_url = $2,
+            default_model = $3,
+            models_json = $4,
+            secret_id = $5,
+            is_default = $6,
+            enabled = $7,
+            updated_at = now()
+        WHERE id = $8 AND org_id = $9
+        RETURNING id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        "#,
+    )
+    .bind(params.name)
+    .bind(params.base_url)
+    .bind(params.default_model)
+    .bind(params.models_json)
+    .bind(params.secret_id.map(|s| s.as_uuid()))
+    .bind(params.is_default)
+    .bind(params.enabled)
+    .bind(params.provider_id.as_uuid())
+    .bind(params.org_id.as_uuid())
+    .fetch_one(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed to update provider: {err}")))?;
+
+    Ok(row_to_provider(row)?.summary)
+}
+
+pub(super) async fn delete_provider(
+    db: &DbPool,
+    org_id: OrgId,
+    provider_id: ProviderId,
+) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM llm_providers WHERE id = $1 AND org_id = $2")
+        .bind(provider_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to delete provider: {err}")))?;
+    Ok(())
+}
+
+pub(super) async fn load_provider(
+    db: &DbPool,
+    org_id: OrgId,
+    provider_id: ProviderId,
+) -> Result<ProviderRow, AppError> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        FROM llm_providers
+        WHERE id = $1 AND org_id = $2
+        "#,
+    )
+    .bind(provider_id.as_uuid())
+    .bind(org_id.as_uuid())
+    .fetch_optional(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed loading provider: {err}")))?
+    .ok_or_else(|| AppError::NotFound(format!("provider '{provider_id}' not found")))?;
+
+    row_to_provider(row)
+}
+
+pub(super) async fn find_default_enabled_provider(
+    db: &DbPool,
+    org_id: OrgId,
+) -> Result<Option<ProviderRow>, AppError> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        FROM llm_providers
+        WHERE org_id = $1 AND enabled = TRUE
+        ORDER BY is_default DESC, created_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .fetch_optional(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed resolving default provider: {err}")))?;
+
+    match row {
+        Some(r) => Ok(Some(row_to_provider(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub(super) async fn query_usage_summary(
+    db: &DbPool,
+    org_id: OrgId,
+    days: i32,
+) -> Result<UsageSummary, AppError> {
+    let clamped_days = days.clamp(1, 365);
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            model,
+            COUNT(*)::bigint AS requests,
+            COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens
+        FROM llm_usage_ledger
+        WHERE org_id = $1
+          AND created_at >= now() - make_interval(days => $2)
+        GROUP BY model
+        ORDER BY COALESCE(SUM(prompt_tokens + completion_tokens), 0) DESC, model ASC
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .bind(clamped_days)
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed querying usage summary: {err}")))?;
+
+    let mut total_requests: i64 = 0;
+    let mut total_prompt: i64 = 0;
+    let mut total_completion: i64 = 0;
+    let mut by_model = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let model: String = row.try_get("model").map_err(map_col_err("model"))?;
+        let requests: i64 = row.try_get("requests").map_err(map_col_err("requests"))?;
+        let prompt_tokens: i64 = row
+            .try_get("prompt_tokens")
+            .map_err(map_col_err("prompt_tokens"))?;
+        let completion_tokens: i64 = row
+            .try_get("completion_tokens")
+            .map_err(map_col_err("completion_tokens"))?;
+
+        total_requests += requests;
+        total_prompt += prompt_tokens;
+        total_completion += completion_tokens;
+        by_model.push(ModelUsageBreakdown {
+            model,
+            requests,
+            prompt_tokens,
+            completion_tokens,
+        });
+    }
+
+    Ok(UsageSummary {
+        total_requests,
+        prompt_tokens: total_prompt,
+        completion_tokens: total_completion,
+        by_model,
+    })
+}
+
+pub(super) async fn record_usage(db: &DbPool, entry: UsageLedgerEntry<'_>) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        INSERT INTO llm_usage_ledger (
+            org_id, space_id, user_id, provider_id, model, prompt_tokens, completion_tokens, latency_ms, status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "#,
+    )
+    .bind(entry.org_id.as_uuid())
+    .bind(entry.space_id.map(|s| s.as_uuid()))
+    .bind(entry.user_id.map(|u| u.as_uuid()))
+    .bind(entry.provider_id.map(|p| p.as_uuid()))
+    .bind(entry.model)
+    .bind(entry.prompt_tokens)
+    .bind(entry.completion_tokens)
+    .bind(entry.latency_ms)
+    .bind(entry.status)
+    .execute(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed recording llm_usage_ledger: {err}")))?;
+    Ok(())
+}
+
+fn row_to_provider(row: sqlx::postgres::PgRow) -> Result<ProviderRow, AppError> {
+    let id = ProviderId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_col_err("id"))?);
+    let org_id = OrgId::from_uuid(
+        row.try_get::<Uuid, _>("org_id")
+            .map_err(map_col_err("org_id"))?,
+    );
+    let name: String = row.try_get("name").map_err(map_col_err("name"))?;
+    let kind: ProviderKind = row
+        .try_get::<String, _>("kind")
+        .map_err(map_col_err("kind"))?
+        .parse()?;
+    let base_url: String = row.try_get("base_url").map_err(map_col_err("base_url"))?;
+    let default_model: String = row
+        .try_get("default_model")
+        .map_err(map_col_err("default_model"))?;
+    let models_json: Value = row
+        .try_get("models_json")
+        .map_err(map_col_err("models_json"))?;
+    let models: Vec<String> = serde_json::from_value(models_json).unwrap_or_default();
+    let secret_uuid: Option<Uuid> = row.try_get("secret_id").map_err(map_col_err("secret_id"))?;
+    let secret_id = secret_uuid.map(SecretId::from_uuid);
+    let is_default: bool = row
+        .try_get("is_default")
+        .map_err(map_col_err("is_default"))?;
+    let enabled: bool = row.try_get("enabled").map_err(map_col_err("enabled"))?;
+    let created_at: DateTime<Utc> = row
+        .try_get("created_at")
+        .map_err(map_col_err("created_at"))?;
+    let updated_at: DateTime<Utc> = row
+        .try_get("updated_at")
+        .map_err(map_col_err("updated_at"))?;
+
+    Ok(ProviderRow {
+        summary: ProviderSummary {
+            id,
+            org_id,
+            name,
+            kind,
+            base_url,
+            default_model,
+            models,
+            has_api_key: secret_id.is_some(),
+            is_default,
+            enabled,
+            created_at,
+            updated_at,
+        },
+        secret_id,
+    })
+}
+
+fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
+    move |err| AppError::Internal(format!("failed reading llm_providers.{col}: {err}"))
+}

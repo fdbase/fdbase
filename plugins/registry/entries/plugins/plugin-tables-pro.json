@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.plugin-tables-pro",
+  "slug": "plugin-tables-pro",
+  "version": "1.1.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier1.5",
+  "renderMode": "trusted_esm",
+  "hostSdkRange": ">=1.0.0 <2.0.0",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop"
+  ],
+  "name": {
+    "en": "Tables Pro Workbench",
+    "zh-CN": "多维表格旗舰工作台"
+  },
+  "description": {
+    "en": "60fps virtualized grid and 7 views (Grid, Kanban, Calendar, Gallery, Gantt, Form, Dashboard) with keyboard-first editing, mobile fallback, 4 extension slots, and zero external network calls.",
+    "zh-CN": "60fps 万行流畅画布与 7 大视图（表格、看板、日历、画册、甘特、表单、仪表盘），内置键盘与批量编辑、移动端轻量视图，并开放 4 大表内扩展槽，纯本地零外网运行。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/plugin-tables-pro/v1.1.0/plugin-tables-pro-1.1.0-trusted-esm.fdbpkg",
+      "sha256": "fc700645ef436fa3df96cea43cf6619916f2872523fe6fa404043eab6280f373",
+      "sizeBytes": 79138,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

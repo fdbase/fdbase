@@ -1,0 +1,439 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer without leading v (leave blank to read server/Cargo.toml)"
+        required: false
+        default: ""
+        type: string
+      channel:
+        description: "Target release channel (auto-detected from SemVer if blank)"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
+          - stable
+          - beta
+          - lts
+      publish_release:
+        description: "Upload v<ver>/* to R2, verify checksums, and atomically publish manifest.json + .sig"
+        required: true
+        default: true
+        type: boolean
+      allow_skip_r2:
+        description: "Explicitly allow skipping R2 upload when credentials are unset (default false: fail-closed)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Verify Release Version & Deploy Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      channel: ${{ steps.ver.outputs.channel }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+      publish: ${{ steps.ver.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Resolve version & validate tag parity
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(python3 -c '
+          import re, pathlib
+          txt = pathlib.Path("server/Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"(?ms)^\[workspace\.package\]\s.*?^\s*version\s*=\s*\"([^\"]+)\"", txt)
+          assert m, "missing [workspace.package] version in server/Cargo.toml"
+          print(m.group(1))
+          ')"
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            TAG_VER="${REF_NAME#v}"
+            if [[ "${TAG_VER}" != "${CARGO_VER}" ]]; then
+              echo "ERROR: Git tag ${REF_NAME} does not match server/Cargo.toml version ${CARGO_VER}" >&2
+              exit 1
+            fi
+            VERSION="${CARGO_VER}"
+            PUBLISH="true"
+          else
+            VERSION="${INPUT_VERSION:-${CARGO_VER}}"
+            VERSION="${VERSION#v}"
+            PUBLISH="${INPUT_PUBLISH:-true}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid SemVer version: ${VERSION}" >&2
+            exit 1
+          fi
+
+          IS_PRE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRE="true"
+          fi
+
+          if [[ -n "${INPUT_CHANNEL}" ]]; then
+            CHANNEL="${INPUT_CHANNEL}"
+          elif [[ "${IS_PRE}" == "true" ]]; then
+            CHANNEL="beta"
+          else
+            CHANNEL="stable"
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${PUBLISH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run deterministic deploy, installer & repo-lint gates
+        run: |
+          set -euo pipefail
+          node tools/bump-version.mjs --check
+          bash scripts/sync-deploy-manifests.sh --check
+          bash -n deploy/install.sh
+          node --test tools/install-sh-test.mjs
+          node tools/repo-lint.mjs
+
+  build-binaries:
+    name: Build Release Archive (${{ matrix.os }}/${{ matrix.arch }})
+    needs: [prepare]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: darwin
+            arch: amd64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: darwin
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Build embedded web UI
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/web install --frozen-lockfile
+          pnpm --dir apps/web build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Restore & Save Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            server -> target
+
+      - name: Build release binaries
+        working-directory: server
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "${{ matrix.target }}" -p fdbased --features embed-web
+          cargo build --release --locked --target "${{ matrix.target }}" --bin fdbase-cli --bin fdbase-updater-bin
+
+      - name: Package tarball & SHA-256 sidecar
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          ASSET="fdbase-v${VERSION}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
+          STAGE="dist/stage/fdbase-v${VERSION}-${TARGET_OS}-${TARGET_ARCH}"
+          mkdir -p "${STAGE}" dist/release
+          cp "server/target/${RUST_TARGET}/release/fdbased" "${STAGE}/fdbased"
+          cp "server/target/${RUST_TARGET}/release/fdbase-cli" "${STAGE}/fdbase-cli"
+          cp "server/target/${RUST_TARGET}/release/fdbase-updater-bin" "${STAGE}/fdbase-updater-bin"
+          chmod 0755 "${STAGE}/fdbased" "${STAGE}/fdbase-cli" "${STAGE}/fdbase-updater-bin"
+          tar -czf "dist/release/${ASSET}" -C "${STAGE}" fdbased fdbase-cli fdbase-updater-bin
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist/release && sha256sum "${ASSET}" > "${ASSET}.sha256")
+          else
+            (cd dist/release && shasum -a 256 "${ASSET}" > "${ASSET}.sha256")
+          fi
+          if [[ "${TARGET_OS}" == "linux" && "${TARGET_ARCH}" == "amd64" ]]; then
+            cp "server/target/${RUST_TARGET}/release/fdbase-updater-bin" "dist/release/fdbase-updater-bin-linux-amd64"
+            chmod 0755 "dist/release/fdbase-updater-bin-linux-amd64"
+          fi
+
+      - name: Upload platform release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/release/
+          retention-days: 14
+
+  publish-r2-and-manifest:
+    name: Upload v<ver>/* to R2, Verify Checksums & Atomically Publish manifest.json + .sig
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: fdbase-release-manifest-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/release
+
+      - name: Verify local SHA-256 checksums, build SHA256SUMS & sign manifest.json + .sig
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+          R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://releases.fdbase.com' }}
+          FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
+          FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
+          FDBASE_RELEASE_SEQ: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          UPDATER="dist/release/fdbase-updater-bin-linux-amd64"
+          chmod 0755 "${UPDATER}"
+
+          # Verify every tarball matches its .sha256 sidecar before uploading anything.
+          (
+            cd dist/release
+            for sha_file in fdbase-v"${VERSION}"-*.tar.gz.sha256; do
+              sha256sum -c "${sha_file}"
+            done
+            sha256sum fdbase-v"${VERSION}"-*.tar.gz > SHA256SUMS
+          )
+          cp deploy/install.sh dist/release/install.sh
+          chmod 0755 dist/release/install.sh
+
+          mkdir -p dist/manifest dist/keys
+          if [[ "${PUBLISH}" == "true" && -z "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            echo "ERROR: FDBASE_RELEASE_ED25519_KEY secret is required when publish_release=true (fail-closed)." >&2
+            exit 1
+          fi
+
+          if [[ -n "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            umask 077
+            printf '%s\n' "${FDBASE_RELEASE_ED25519_KEY}" > dist/keys/release.secret
+            if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+              printf '%s\n' "${FDBASE_RELEASE_ED25519_PUB}" > dist/keys/release.pub
+            fi
+          else
+            # Dry-run without production secret: generate ephemeral keypair for verification only.
+            "${UPDATER}" keygen --out-dir dist/keys >/dev/null
+          fi
+
+          python3 - "${UPDATER}" "${VERSION}" "${CHANNEL}" "${R2_PUBLIC_URL%/}" "${FDBASE_RELEASE_SEQ}" <<'PY'
+          import datetime
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          updater, version, channel, base_url, seq_raw = sys.argv[1:6]
+          release_dir = pathlib.Path("dist/release")
+          secret_key = pathlib.Path("dist/keys/release.secret")
+
+          artifacts = []
+          pat = re.compile(rf"^fdbase-v{re.escape(version)}-(linux|darwin)-(amd64|arm64)\.tar\.gz$")
+          for asset in sorted(release_dir.iterdir()):
+              m = pat.match(asset.name)
+              if not m:
+                  continue
+              os_name, arch_name = m.group(1), m.group(2)
+              signed = json.loads(
+                  subprocess.check_output(
+                      [updater, "sign", "--secret-key", str(secret_key), "--file", str(asset)],
+                      text=True,
+                  )
+              )
+              artifacts.append(
+                  {
+                      "os": os_name,
+                      "arch": arch_name,
+                      "url": f"{base_url}/v{version}/{asset.name}",
+                      "sha256": signed["sha256"],
+                      "signature_b64": signed["signature_b64"],
+                      "size_bytes": signed["size_bytes"],
+                  }
+              )
+
+          if len(artifacts) != 4:
+              sys.exit(f"ERROR: expected 4 platform artifacts, found {len(artifacts)}")
+
+          manifest = {
+              "version": version,
+              "channel": channel,
+              "min_compatible_version": "0.1.0",
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "seq": int(seq_raw),
+              "notes_md": f"FDBase Rust v{version} ({channel})",
+              "artifacts": artifacts,
+          }
+          manifest_path = pathlib.Path("dist/manifest/manifest.json")
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          sig_info = json.loads(
+              subprocess.check_output(
+                  [updater, "sign", "--secret-key", str(secret_key), "--file", str(manifest_path)],
+                  text=True,
+              )
+          )
+          pathlib.Path("dist/manifest/manifest.json.sig").write_text(
+              sig_info["signature_b64"] + "\n", encoding="utf-8"
+          )
+          PY
+
+          if [[ -f dist/keys/release.pub ]]; then
+            "${UPDATER}" verify-manifest \
+              --manifest dist/manifest/manifest.json \
+              --sig dist/manifest/manifest.json.sig \
+              --public-key dist/keys/release.pub \
+              --min-seq "${FDBASE_RELEASE_SEQ}"
+          fi
+          rm -rf dist/keys
+
+      - name: Upload v<ver>/* to Cloudflare R2 -> verify remote checksums -> atomically publish manifest.json + .sig
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ALLOW_SKIP_R2: ${{ inputs.allow_skip_r2 || vars.ALLOW_SKIP_R2_PUBLISH || 'false' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+          CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
+        run: |
+          set -euo pipefail
+          test -s dist/manifest/manifest.json
+          test -s dist/manifest/manifest.json.sig
+
+          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
+            if [[ "${ALLOW_SKIP_R2}" == "true" ]]; then
+              echo "::warning::ALLOW_SKIP_R2=true: R2 credentials unset; skipping R2 upload."
+              exit 0
+            fi
+            echo "ERROR: CF_R2_ACCESS_KEY_ID, CF_R2_SECRET_ACCESS_KEY, and CF_R2_ENDPOINT are required (fail-closed)." >&2
+            exit 1
+          fi
+
+          # Step 1: Upload immutable versioned artifacts to v<ver>/* FIRST.
+          for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz dist/release/fdbase-v"${VERSION}"-*.tar.gz.sha256 dist/release/SHA256SUMS dist/release/install.sh; do
+            [[ -f "${f}" ]] || continue
+            base="$(basename "${f}")"
+            aws s3 cp "${f}" "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" \
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          # Step 2: Re-fetch uploaded v<ver>/* from R2 and strictly verify every SHA-256 checksum
+          # BEFORE touching manifest.json (prevents dangling or corrupted release pointers).
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz; do
+            base="$(basename "${f}")"
+            aws s3 cp "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" "${VERIFY_DIR}/${base}" \
+              --endpoint-url "${CF_R2_ENDPOINT}"
+            aws s3 cp "s3://${CF_R2_BUCKET}/v${VERSION}/${base}.sha256" "${VERIFY_DIR}/${base}.sha256" \
+              --endpoint-url "${CF_R2_ENDPOINT}"
+            expected_local="$(awk '{print tolower($1); exit}' "${f}.sha256")"
+            expected_remote="$(awk '{print tolower($1); exit}' "${VERIFY_DIR}/${base}.sha256")"
+            actual_remote="$(sha256sum "${VERIFY_DIR}/${base}" | awk '{print tolower($1)}')"
+            if [[ "${expected_local}" != "${expected_remote}" || "${expected_local}" != "${actual_remote}" ]]; then
+              echo "ERROR: remote R2 checksum verification failed for v${VERSION}/${base}" >&2
+              exit 1
+            fi
+          done
+          echo "Verified all uploaded R2 v${VERSION}/* artifact checksums."
+
+          # Step 3: Atomically publish detached signature FIRST, then manifest.json LAST
+          # so clients never observe a manifest without its matching .sig.
+          aws s3 cp dist/manifest/manifest.json.sig "s3://${CF_R2_BUCKET}/manifest.json.sig" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "public, max-age=300, stale-while-revalidate=86400"
+          aws s3 cp dist/manifest/manifest.json "s3://${CF_R2_BUCKET}/manifest.json" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=300, stale-while-revalidate=86400"
+
+      - name: Publish GitHub Release assets
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: FDBase Rust ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/release/fdbase-v${{ needs.prepare.outputs.version }}-*.tar.gz
+            dist/release/fdbase-v${{ needs.prepare.outputs.version }}-*.tar.gz.sha256
+            dist/release/SHA256SUMS
+            dist/release/install.sh
+            dist/manifest/manifest.json
+            dist/manifest/manifest.json.sig

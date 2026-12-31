@@ -1,0 +1,36 @@
+//! HTTP and SSE route handler modules for `fdbase-server`.
+
+pub mod approvals;
+pub mod audit;
+pub mod auth;
+pub mod calendar;
+pub mod channels;
+pub mod chat;
+pub mod collab;
+pub mod compat;
+pub mod connectors;
+pub mod devstudio;
+pub mod events;
+pub mod ext;
+pub mod fitout;
+pub mod gateway;
+pub mod gitkb;
+pub mod kb;
+pub mod mcp;
+pub mod meetings;
+pub mod oidc;
+pub mod ontology;
+pub mod plugins;
+pub mod projects;
+pub mod rag;
+pub mod refinery;
+pub mod settings;
+pub mod setup;
+pub mod shares;
+pub mod skills;
+pub mod spaces;
+pub mod system;
+pub mod tables;
+pub mod updater;
+pub mod wire;
+pub mod workflows;

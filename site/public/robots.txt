@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /releases/*.tar.gz
+Disallow: /releases/*.dmg
+Disallow: /releases/*.exe
+Disallow: /releases/*.AppImage
+
+Sitemap: https://fdbase.com/sitemap.xml

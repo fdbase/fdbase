@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-sheet",
+  "slug": "ext-sheet",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Freeform Spreadsheet",
+    "zh-CN": "自由测算表"
+  },
+  "description": {
+    "en": "Freeform spreadsheet and financial modeling workspace inside FDBase. Build multi-sheet models with 100+ Excel and financial formulas, launch built-in business templates, import and export .xlsx/.csv files with high fidelity, pull live FDBase table metrics via =FDB_TABLE(), promote ranges into structured tables in one click, and review KPIs natively on mobile.",
+    "zh-CN": "面向 FDBase 的自由测算表与财务建模工作台：内置 100+ Excel 与财务/查找/统计函数及 5 套开箱即用的业务模板，支持 .xlsx/.csv 高保真双向导入导出、通过 =FDB_TABLE() 实时联动 FDBase 多维表数据、选区一键晋升为结构化多维表，并自动生成移动端原生 KPI 摘要视图。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-sheet/v0.17.0/ext-sheet-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "3e64ecc92f1ca046a5952575d3d04f8c3c375eaccf463ed4e655be22885afd48",
+        "sizeBytes": 6522197
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-sheet/v0.17.0/ext-sheet-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "7e838cba7cbd7e508f1928714a5ece674c76815e10ae046ceac80da4f37ff404",
+        "sizeBytes": 5903915
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-sheet/v0.17.0/ext-sheet-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "d6e114c44bb65052d6e41f1b4daf337667dd90fde7fa40a6bc46a516f231e1b1",
+        "sizeBytes": 6142274
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-sheet:0.17.0",
+      "digest": "sha256:72201839e1eeb3afb2cfac0ba9c11e313e2a24835b68bfc8ded65c0a0fc4e16e"
+    }
+  }
+}

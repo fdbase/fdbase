@@ -1,0 +1,32 @@
+[package]
+name = "channel-feishu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FDBase Feishu interactive channel and HITL approval card sidecar"
+
+[dependencies]
+fdbase-plugin-sdk.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+cbc.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tokio-util = "0.7"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,280 @@
+# FDBase iOS SwiftLint Configuration
+# Enforces docs/IOS_CONSTITUTION.md hard redlines & TONE-IOS-001..012 static rules.
+
+included:
+  - App
+  - Sources
+
+excluded:
+  - Tests
+  - UITests
+  - Sources/ToneUI/Generated
+  - contracts/generated
+  - .build
+  - .swiftpm
+  - FDBase.xcodeproj
+
+opt_in_rules:
+  - empty_count
+  - explicit_init
+  - fatal_error_message
+  - force_unwrapping
+  - sorted_imports
+  - vertical_whitespace_closing_braces
+
+force_cast: error
+force_try: error
+force_unwrapping: error
+fatal_error_message: error
+
+line_length:
+  warning: 140
+  error: 300
+  ignores_comments: true
+  ignores_urls: true
+  ignores_interpolated_strings: true
+
+type_body_length:
+  warning: 350
+  error: 1800
+
+file_length:
+  warning: 600
+  error: 2500
+  ignore_comment_only_lines: true
+
+function_body_length:
+  warning: 60
+  error: 300
+
+custom_rules:
+  tone_ios_001_hardcoded_color:
+    name: "TONE-IOS-001: No Hardcoded Colors"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Sources/ToneUI/Generated/.*"
+      - "contracts/generated/.*"
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - string
+      - string_interpolation_anchor
+      - typeidentifier
+    regex: "\\bColor\\s*\\(\\s*(?:red:|hue:|white:|\\.sRGB|\\.displayP3|#)|\\b(?:UIColor|NSColor)\\s*\\(\\s*(?:red:|white:|displayP3Red:|hue:)|\\b0x[0-9A-Fa-f]{6}\\b"
+    message: "TONE-IOS-001: Use ToneTokens/ToneTheme semantic colors instead of hardcoded color literals."
+    severity: error
+
+  tone_ios_002_system_blue_or_accent:
+    name: "TONE-IOS-002: No System Blue or Raw AccentColor"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Sources/ToneUI/Generated/.*"
+      - "contracts/generated/.*"
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\bColor\\.blue\\b|\\b(?:UIColor|NSColor)\\.systemBlue\\b|\\.(?:tint|foregroundStyle|background|overlay|stroke|fill)\\s*\\(\\s*\\.blue\\s*\\)|\\bColor\\.accentColor\\b|\\.accentColor\\s*\\("
+    message: "TONE-IOS-002: Never use Color.blue, .systemBlue, Color.accentColor, or .accentColor(_:); use theme.colors.accent/primary."
+    severity: error
+
+  tone_ios_003_glass_abuse:
+    name: "TONE-IOS-003: Solid-First UI (No Liquid Glass / Material Abuse)"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Sources/ToneUI/Surface/ToneChrome\\.swift"
+      - "Sources/ToneUI/Generated/.*"
+      - "contracts/generated/.*"
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\.glassEffect\\s*\\(|\\.(?:ultraThinMaterial|thinMaterial|regularMaterial|thickMaterial)\\b|\\bUIVisualEffectView\\b"
+    message: "TONE-IOS-003: Keep surfaces Solid-First; glass/material modifiers are restricted to ToneChrome.toneGlassMedia()."
+    severity: error
+
+  tone_ios_004_legacy_corner_radius:
+    name: "TONE-IOS-004: Continuous Corner Radius Only"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\.cornerRadius\\s*\\("
+    message: "TONE-IOS-004: Use .clipShape(.rect(cornerRadius: ..., style: .continuous)) instead of deprecated .cornerRadius(_:)."
+    severity: error
+
+  tone_ios_004_repeat_forever:
+    name: "TONE-IOS-004: Zero Idle Infinite Animation"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - ".*ToneSkeleton.*\\.swift"
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\.repeatForever\\s*\\("
+    message: "TONE-IOS-004: Infinite idle animations are forbidden outside reduceMotion-guarded ToneSkeleton."
+    severity: error
+
+  tone_ios_005_small_font:
+    name: "TONE-IOS-005: Minimum 12pt Font Size"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - string
+      - string_interpolation_anchor
+      - typeidentifier
+    regex: "\\.system\\s*\\(\\s*size:\\s*(?:[0-9]|1[01])(?:\\.\\d+)?\\b|\\bFont\\.custom\\s*\\([^)]*,\\s*size:\\s*(?:[0-9]|1[01])(?:\\.\\d+)?\\b|\\.font\\s*\\(\\s*\\.caption2\\s*\\)"
+    message: "TONE-IOS-005: Font sizes below 12pt (or .caption2) are prohibited."
+    severity: error
+
+  tone_ios_006_fatal_error:
+    name: "TONE-IOS-006: No Production fatalError()"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+      - "UITests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\bfatalError\\s*\\("
+    message: "TONE-IOS-006: Production code must not call fatalError(); propagate typed errors via HumanError."
+    severity: error
+
+  tone_ios_007_console_print:
+    name: "TONE-IOS-007: No Plaintext Console Prints"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+      - "UITests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "(?<![.\\w])(?:print|debugPrint|NSLog)\\s*\\("
+    message: "TONE-IOS-007: Use FDBSecurity SafeLogger (OSLog) instead of print/debugPrint/NSLog."
+    severity: error
+
+  tone_ios_008_userdefaults_secrets:
+    name: "TONE-IOS-008: No UserDefaults Token/Secret Storage"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+      - "UITests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - string
+      - string_interpolation_anchor
+      - typeidentifier
+    regex: "(?i)UserDefaults[^\\n]{0,160}(?:token|secret|password|cookie|session|credential|(?<!for)key|pin)"
+    message: "TONE-IOS-008: Never store tokens, secrets, passwords, cookies, sessions, credentials, or pins in UserDefaults; use KeychainStore."
+    severity: error
+
+  tone_ios_009_raw_error_leakage:
+    name: "TONE-IOS-009: No Raw Error Leakage in UI"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/Feature.*/.*\\.swift"
+      - "Sources/ToneUI/.*\\.swift"
+      - "Sources/ToneIR/.*\\.swift"
+    excluded:
+      - "Sources/FDBCore/Errors/HumanError\\.swift"
+      - "Tests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "\\.localizedDescription\\b|String\\s*\\(\\s*describing:\\s*(?:err|error)\\b"
+    message: "TONE-IOS-009: Never expose error.localizedDescription directly in L0 UI; map through HumanError.present(_:)."
+    severity: error
+
+  tone_ios_011_unsafe_concurrency:
+    name: "TONE-IOS-011: No Un-audited Unsafe Concurrency"
+    included:
+      - "App/.*\\.swift"
+      - "Sources/.*\\.swift"
+    excluded:
+      - "Tests/.*"
+      - "UITests/.*"
+    match_kinds:
+      - argument
+      - attribute.builtin
+      - attribute.id
+      - identifier
+      - keyword
+      - number
+      - typeidentifier
+    regex: "(?:\\A|(?:\\A|\\n)(?![^\\n]*safety-audit:)[^\\n]*\\n)(?![^\\n]*safety-audit:)[^\\n]*?(@unchecked\\s+Sendable\\b|nonisolated\\s*\\(\\s*unsafe\\s*\\)|\\bTask\\.detached\\b)"
+    capture_group: 1
+    message: "TONE-IOS-011: Avoid @unchecked Sendable, nonisolated(unsafe), and Task.detached without an accompanying // safety-audit: comment."
+    severity: error

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-whiteboard",
+  "slug": "ext-whiteboard",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Dual-Mode Collaborative Whiteboard",
+    "zh-CN": "双模协作白板"
+  },
+  "description": {
+    "en": "Offline-first dual-mode whiteboard: Excalidraw-compatible sketching (.excalidraw) with 4-family Mermaid auto-layout, infinite spatial knowledge canvas (.fdbboard.json) for fdb:// cards, XSS-safe SVG & @2x PNG export, and native mobile Tone IR.",
+    "zh-CN": "纯离线双模协作白板：融合 Excalidraw 自由草图（.excalidraw，支持流程图/时序图/脑图/状态图 Mermaid 自动排版）与无限空间知识画布（.fdbboard.json，用分组 Frame 串联 fdb:// 实时卡片），内置防 XSS 矢量 SVG/@2x PNG 导出与移动端零 WebView Tone IR 原生视图。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-whiteboard/v0.17.0/ext-whiteboard-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "7fac606f92e7bcfe79f7e99acab84fe2daf6d540fcd65ee2fdef861552100ef0",
+        "sizeBytes": 3518603
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-whiteboard/v0.17.0/ext-whiteboard-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "da0de04cc4fa9d9d3b29544a7f5e1c662ad88fb6c76436ca55ac2073cd761796",
+        "sizeBytes": 3166017
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-whiteboard/v0.17.0/ext-whiteboard-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "77dd59b6dbe3b458d9678e719da56e2ab86dd8c0e5cefb0dd3a879696c7bb5a5",
+        "sizeBytes": 3273219
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-whiteboard:0.17.0",
+      "digest": "sha256:638082ff9892e6ec16bf2e8d919f34dbf3cfce46eea9a02aaffb2db33b696eaf"
+    }
+  }
+}

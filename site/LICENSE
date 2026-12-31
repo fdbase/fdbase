@@ -1,0 +1,28 @@
+Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司).
+All Rights Reserved.
+
+This directory contains the official website (https://fdbase.com), brand
+copy, screenshots, visual assets, and release/registry edge gateway of FDBase,
+owned exclusively by Ningbo Xinghe Chuangzhi Technology Co., Ltd.
+
+Notice (All Rights Reserved):
+- No permission is granted to copy, clone, redistribute, publish, rebrand, or
+  operate a derivative website, marketing site, or mirror using the source
+  code, copy, visual designs, trademarks, or screenshots in this directory
+  without prior written authorization from Ningbo Xinghe Chuangzhi Technology
+  Co., Ltd.
+- For the open-source FDBase platform directories in this monorepo, see:
+  - Core & Clients (`server/`, `apps/{web,desktop,ios,android}/`):
+    FDBase Open Source License (Apache-2.0 with Additional Conditions; see `../LICENSE`)
+  - SDKs & Ecosystem (`server/crates/fdbase-proto/`, `plugins/` including
+    `plugins/crates/fdbase-plugin-sdk`, `templates/`, `themes/`, `registry/`):
+    Pure Apache License 2.0
+
+版权所有 © 2026 宁波星核创智科技有限公司。保留所有权利。
+
+本目录包含 FDBase 官方网站（https://fdbase.com）源码、品牌文案、产品截图、
+视觉资产及边缘分发网关代码，全部著作权与品牌权益归宁波星核创智科技有限公司独占
+所有。未经许可方书面授权，严禁任何个人或组织复制、克隆、修改、转载或利用本目录
+内容搭建镜像站、营销站或商业仿冒站点。
+
+商业与品牌授权联系：business@fdbase.com

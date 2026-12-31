@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-feishu-bitable",
+  "slug": "ext-conn-feishu-bitable",
+  "version": "0.15.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.kb.connector/v1",
+    "connector.discover_schema",
+    "connector.reconcile_stats",
+    "connector.sync_batch",
+    "connector.writeback",
+    "connector.ingest_webhook"
+  ],
+  "mobileSupport": {
+    "renderTier": "headless",
+    "mobileFallback": "summary_card"
+  },
+  "name": {
+    "en": "Feishu Bitable",
+    "zh-CN": "飞书多维表格"
+  },
+  "description": {
+    "en": "Zero-downtime Feishu/Lark Bitable connector with Base/Wiki schema discovery, Shadow Diff reconciliation, AES-256-CBC encrypted webhook CDC, persistent anti-loop/idempotency caches, controlled VFS media streaming, and HITL-approved batch writeback.",
+    "zh-CN": "零停机接入飞书与 Lark 多维表格，支持多维表格/知识库自动 Schema 发现、Shadow Diff 对账、AES-256-CBC 加密实时事件同步、持久化防回环与幂等缓存、附件受控流式转存及 HITL 审批批量写回。"
+  },
+  "egressDomains": [
+    "open.feishu.cn",
+    "open.larksuite.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-bitable/v0.15.0/ext-conn-feishu-bitable-0.15.0-linux-amd64.fdbpkg",
+        "sha256": "9b4111757424c2e563f5894357c761269450b63a6200d5f90bf1a2810f86a1da",
+        "sizeBytes": 3267923
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-bitable/v0.15.0/ext-conn-feishu-bitable-0.15.0-linux-arm64.fdbpkg",
+        "sha256": "d1d8efc54147b2f1dfad87f40b88c0fcfc1a32a26cec00a4c68c94cbb3ce2dcb",
+        "sizeBytes": 2951779
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-bitable/v0.15.0/ext-conn-feishu-bitable-0.15.0-darwin-arm64.fdbpkg",
+        "sha256": "7c07dd4000e1ff369c07b360014aae925868b930878bee6bed4738d10c587383",
+        "sizeBytes": 3053600
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-feishu-bitable:0.15.0",
+      "digest": "sha256:062a98c8aa6bf5f8634df4ed6de955f5932cf3d7e1a4676f60275ba1f3a99373"
+    }
+  }
+}

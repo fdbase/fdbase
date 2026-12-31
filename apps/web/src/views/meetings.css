@@ -1,0 +1,605 @@
+/* ==========================================================================
+   MeetingsView — Codync Fill-Tier Aesthetic, Zero Nested Borders
+   Strictly theme.css design tokens only.
+   ========================================================================== */
+
+.meet-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--background);
+}
+
+.meet-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.meet-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-shrink: 0;
+}
+
+.meet-space-select {
+  min-width: 132px;
+  max-width: 180px;
+}
+
+/* Status Filter Segmented Tabs — locked width */
+.meet-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--bubble-user);
+  flex-shrink: 0;
+}
+
+.meet-segmented-btn {
+  width: 60px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-segmented-btn:hover {
+  color: var(--text);
+}
+
+.meet-segmented-btn.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.meet-search-box {
+  position: relative;
+  width: 210px;
+  flex-shrink: 0;
+}
+
+.meet-search-icon {
+  position: absolute;
+  left: var(--space-10);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--tertiary);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.meet-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-24) 0 var(--space-32);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  transition: background-color var(--hover);
+}
+
+.meet-search-input:focus {
+  background-color: var(--field-strong);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.meet-search-clear {
+  position: absolute;
+  right: var(--space-6);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-search-clear:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.meet-btn-primary {
+  height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.meet-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.meet-btn-primary:disabled {
+  background-color: var(--field-strong);
+  color: var(--tertiary);
+}
+
+.meet-btn-secondary {
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.meet-btn-secondary:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.meet-btn-secondary:disabled {
+  background-color: var(--group);
+  color: var(--tertiary);
+}
+
+.meet-btn-danger {
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-fill);
+  color: var(--on-danger);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.meet-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-icon-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* Main Content & Meeting List */
+.meet-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-height: 0;
+  min-width: 0;
+}
+
+.meet-banner-error {
+  padding: var(--space-10) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.meet-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.meet-card {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-14) var(--space-16);
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.meet-card:hover {
+  background-color: var(--group);
+}
+
+.meet-card.is-selected {
+  background-color: var(--roster-selected);
+}
+
+.meet-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.meet-card-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.meet-status-pill {
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.meet-status-pill.is-in-progress {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.meet-status-pill.is-completed {
+  background-color: var(--group);
+  color: var(--added);
+}
+
+.meet-status-pill.is-cancelled {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.meet-card-summary {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.meet-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.meet-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.meet-audio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.meet-empty {
+  padding: var(--space-40) var(--space-20);
+  text-align: center;
+  color: var(--secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.meet-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Detail Drawer (Sheet) */
+.meet-sheet {
+  width: min(640px, calc(100vw - var(--space-32)));
+}
+
+.meet-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.meet-detail-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+}
+
+.meet-detail-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--bubble-user);
+}
+
+.meet-detail-tab {
+  height: 26px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-detail-tab:hover {
+  color: var(--text);
+}
+
+.meet-detail-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.meet-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.meet-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.meet-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-10);
+}
+
+.meet-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.meet-label {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.meet-input,
+.meet-textarea {
+  width: 100%;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  color: var(--text);
+  font-size: var(--text-callout);
+  transition: background-color var(--hover);
+}
+
+.meet-input:focus,
+.meet-textarea:focus {
+  background-color: var(--field);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.meet-textarea {
+  min-height: 96px;
+  line-height: var(--leading-body);
+}
+
+.meet-textarea-lg {
+  min-height: 180px;
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+}
+
+/* Audio Attachment Section */
+.meet-audio-panel {
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+
+.meet-audio-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+}
+
+.meet-audio-name {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.meet-audio-size {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.meet-audio-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.meet-hidden-input {
+  display: none;
+}
+
+/* Action Items Section */
+.meet-actions-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.meet-action-add {
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.meet-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.meet-action-row {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-10);
+}
+
+.meet-action-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  flex: 1;
+}
+
+.meet-action-title {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.meet-action-title.is-done {
+  color: var(--tertiary);
+  text-decoration: line-through;
+}
+
+.meet-action-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.meet-priority-pill {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.meet-priority-pill.is-high {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.meet-priority-pill.is-medium {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.meet-action-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.meet-action-status-select {
+  width: 100px;
+}
+
+.meet-dialog-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+@media (max-width: 960px) {
+  .meet-form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .meet-search-box {
+    width: 168px;
+  }
+}

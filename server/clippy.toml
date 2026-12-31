@@ -1,0 +1,22 @@
+# Workspace-wide Clippy configuration for FDBase Rust.
+# Production code strictly denies unwrap_used and expect_used via Cargo.toml [workspace.lints.clippy].
+msrv = "1.85.0"
+
+# Tests may unwrap/expect: a panic there is the failure report.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+doc-valid-idents = [
+    "FDBase",
+    "OpenAPI",
+    "JSON-RPC",
+    "PostgreSQL",
+    "SQLite",
+    "WebSocket",
+    "..",
+]
+
+# A poisoned std::sync::Mutex still holds valid data; one panicking worker must not poison the daemon.
+disallowed-methods = [
+    { path = "std::sync::Mutex::lock", reason = "use fdbase_proto::sync::LockExt::locked(), which recovers a poisoned lock" },
+]

@@ -1,0 +1,102 @@
+# ==============================================================================
+# FDBase Rust — Personal & Lightweight Docker Compose (Mac / Windows / NAS / 2C4G)
+# ==============================================================================
+# Minimal personal footprint with local POSIX blob storage (zero S3/RustFS RAM):
+#   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+#   FDBASE_PUBLIC_URL="http://127.0.0.1:8080" \
+#   docker compose -f deploy/personal/docker-compose.yml up -d
+#
+# Security Baseline:
+#   - Fails closed if POSTGRES_PASSWORD or FDBASE_PUBLIC_URL is unset.
+#   - Binds to 127.0.0.1 by default (override FDBASE_BIND_IP=0.0.0.0 for LAN/NAS).
+#   - Runs `fdbased` as non-root UID/GID 10001:10001 with cap_drop: ALL.
+# ==============================================================================
+
+name: fdbase-personal
+
+services:
+  postgres:
+    image: ${FDBASE_POSTGRES_IMAGE:-postgres:17-alpine}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+    volumes:
+      - fdbase_personal_pgdata:/var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  fdbased:
+    image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
+    user: "10001:10001"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${FDBASE_BIND_IP:-127.0.0.1}:${FDBASE_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}
+      FDBASE_BIND_ADDR: ${FDBASE_BIND_ADDR:-0.0.0.0:8080}
+      FDBASE_DATA_DIR: /var/lib/fdbase
+      FDBASE_MIGRATIONS_DIR: /app/migrations
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:?FDBASE_PUBLIC_URL must be set}
+      FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-local}
+      FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+      FDBASE_UPDATE_MANIFEST_URL: ${FDBASE_UPDATE_MANIFEST_URL:-}
+      FDBASE_UPDATE_PUBLIC_KEY: ${FDBASE_UPDATE_PUBLIC_KEY:-}
+      FDBASE_LOG_LEVEL: ${FDBASE_LOG_LEVEL:-info}
+    volumes:
+      - fdbase_personal_data:/var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  fdbase-internal:
+    driver: bridge
+    internal: true
+  fdbase-edge:
+    driver: bridge
+
+volumes:
+  fdbase_personal_pgdata:
+  fdbase_personal_data:

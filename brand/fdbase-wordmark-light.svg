@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 72" fill="none">
+  <g transform="translate(8 8) scale(0.175) translate(-96 -96)">
+    <path d="M 106 160 C 106 130.18 130.18 106 160 106 L 352 106 C 381.82 106 406 130.18 406 160 L 406 224 L 352 224 A 128 128 0 0 0 224 352 L 224 406 L 160 406 C 130.18 406 106 381.82 106 352 Z" fill="#09090B" />
+    <circle cx="340" cy="340" r="66" fill="#09090B" />
+  </g>
+  <text x="78" y="48" fill="#09090B" font-family="Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="36" font-weight="600" letter-spacing="-0.025em">FDBase</text>
+</svg>

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-jira",
+  "slug": "ext-conn-jira",
+  "version": "0.13.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.data.connector/v1"
+  ],
+  "name": {
+    "en": "Jira",
+    "zh-CN": "Jira 项目管理"
+  },
+  "description": {
+    "en": "Two-way sync for Jira Cloud, Data Center, and JSM issues with rich ADF conversion and approval-gated workflow writeback.",
+    "zh-CN": "双向同步 Jira Cloud、Data Center 与 JSM 工单，支持 ADF 富文本转换与审批受控的状态流转写回。"
+  },
+  "egressDomains": [
+    "*.atlassian.net",
+    "api.atlassian.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-jira/v0.13.0/ext-conn-jira-0.13.0-linux-amd64.fdbpkg",
+        "sha256": "785914a6fbb9417a9f6566b156b23ce25bee0105d6fe1b513ecad75e0573a117",
+        "sizeBytes": 3185034
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-jira/v0.13.0/ext-conn-jira-0.13.0-linux-arm64.fdbpkg",
+        "sha256": "144343877836bd5a2db0c4d93845692d5ddeaa0face206960c5103f07b4365de",
+        "sizeBytes": 2869333
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-jira/v0.13.0/ext-conn-jira-0.13.0-darwin-arm64.fdbpkg",
+        "sha256": "7c3ccfbe64d3bcf3635dea945f751507e3a4aeb6ba34beead629bf4d0b5ae5d5",
+        "sizeBytes": 2961873
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-jira:0.13.0",
+      "digest": "sha256:7471e2e00b40d743c775a0f31e67894d9f6343472edf22e52d3d5e3b648f7e29"
+    }
+  }
+}

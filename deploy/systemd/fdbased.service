@@ -1,0 +1,48 @@
+# FDBase Rust Release: 1.0.0
+# Bare-metal Linux systemd unit for the non-root FDBase control plane (UID/GID 10001).
+[Unit]
+Description=FDBase Rust Control Plane Daemon (fdbased)
+Documentation=https://github.com/fdbase/fdbase
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fdbased
+Group=fdbased
+WorkingDirectory=/var/lib/fdbase
+StateDirectory=fdbase
+StateDirectoryMode=0750
+Environment=FDBASE_BIND_ADDR=0.0.0.0:8080
+Environment=FDBASE_DATA_DIR=/var/lib/fdbase
+Environment=FDBASE_MIGRATIONS_DIR=/opt/fdbase/migrations
+Environment=FDBASE_LOG_LEVEL=info
+EnvironmentFile=-/etc/fdbase/fdbase.env
+ExecStart=/usr/local/bin/fdbased serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+KillMode=mixed
+OOMScoreAdjust=-500
+LimitNOFILE=65536
+
+# Filesystem & privilege hardening:
+# - Runs strictly as non-root user `fdbased` (UID/GID 10001), sole owner of `.master.key` (0600).
+# - Optional `-/run/fdbase-updater` allows connect(2) to the socket-activated privileged updater.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fdbase
+ReadWritePaths=-/run/fdbase-updater
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+{
+  "name": "@fdbase/desktop",
+  "version": "0.3.0",
+  "private": true,
+  "description": "FDBase ultra-thin hardened Electron shell backed by the native Rust fdbase-edge sidecar (zero embedded DB/Docker).",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.launcher.json && tsc -p tsconfig.launcher-scripts.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.launcher.json --noEmit && tsc -p tsconfig.launcher-scripts.json --noEmit",
+    "test": "pnpm run build && node --test dist/__tests__/*.test.js",
+    "test:unit": "pnpm run build && node scripts/run-tests.mjs unit",
+    "test:e2e": "pnpm run build && node scripts/run-tests.mjs e2e",
+    "clean": "rm -rf dist",
+    "icons": "node scripts/gen-icons.mjs",
+    "package": "electron-builder --config electron-builder.yml",
+    "package:mac": "pnpm run build && electron-builder --config electron-builder.yml --mac --arm64 --publish never"
+  },
+  "dependencies": {
+    "electron-log": "^5.4.1",
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "electron": "^42.11.16",
+    "electron-builder": "^26.0.0",
+    "typescript": "~5.9.3"
+  }
+}

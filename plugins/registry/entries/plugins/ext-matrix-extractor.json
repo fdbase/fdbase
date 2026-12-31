@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-matrix-extractor",
+  "slug": "ext-matrix-extractor",
+  "version": "0.13.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "parser",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Batch Document Matrix",
+    "zh-CN": "批量合同与单据对照表"
+  },
+  "description": {
+    "en": "Extract key fields from batches of contracts, supplier quotes, customs forms, invoices, and NDAs into one verifiable comparison matrix—100% offline. Every cell cites its exact source page and verbatim excerpt, with outlier & red-line risk checks and Excel-safe CSV/JSON/Markdown export.",
+    "zh-CN": "一次把多份合同、报价单、报关单、发票或保密协议批量抽成结构化对照表，纯本地离线运行。内置 5 套业务模板，每个单元格保留原页码与原文摘录，自动标出异常报价、条款冲突与高危红线，支持在线复核留痕并一键导出 Excel 防注入 CSV、JSON 或审阅清单。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-matrix-extractor/v0.13.0/ext-matrix-extractor-0.13.0-linux-amd64.fdbpkg",
+        "sha256": "20910bf9d50d9c859b55d043ee48d51d2610170858294187d937442104a81415",
+        "sizeBytes": 4353172
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-matrix-extractor/v0.13.0/ext-matrix-extractor-0.13.0-linux-arm64.fdbpkg",
+        "sha256": "407ee991c46c0b68891e1094724f35dc8fd968d96f92c5db8388cf5a10c5aa0a",
+        "sizeBytes": 3932153
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-matrix-extractor/v0.13.0/ext-matrix-extractor-0.13.0-darwin-arm64.fdbpkg",
+        "sha256": "40b536c18807db4a18c26e1af2855a5032af6fbed89f00a5ae4d24866c4a954f",
+        "sizeBytes": 4104591
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-matrix-extractor:0.13.0",
+      "digest": "sha256:e262cde3e95c0756491e87ecacc67aa0c9b486e75d860b4799e3fa9ce4891ac0"
+    }
+  }
+}

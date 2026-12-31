@@ -1,0 +1,75 @@
+# Gitleaks configuration for fdbase.
+# Extends gitleaks default ruleset with project-specific secret detectors and narrow allowlists.
+# Never allowlist a real secret — remove and rotate it instead.
+# For intentional fake secrets in tests or docs, annotate the line with `secret-scan: allow`.
+
+title = "fdbase gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "fdbase-openai-api-key"
+description = "OpenAI API Key"
+regex = '''\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "fdbase-anthropic-api-key"
+description = "Anthropic API Key"
+regex = '''\bsk-ant-(?:api03|admin01)-[A-Za-z0-9_-]{20,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "fdbase-aws-access-key-id"
+description = "AWS Access Key ID"
+regex = '''\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b'''
+keywords = ["AKIA", "ASIA", "ABIA", "ACCA"]
+
+[[rules]]
+id = "fdbase-github-pat"
+description = "GitHub Personal Access Token"
+regex = '''\b(?:ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b'''
+keywords = ["ghp_", "gho_", "github_pat_"]
+
+[[rules]]
+id = "fdbase-pem-private-key"
+description = "PEM Encoded Private Key"
+regex = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |ED25519 |ENCRYPTED )?PRIVATE KEY-----'''
+keywords = ["PRIVATE KEY-----"]
+
+[[rules]]
+id = "fdbase-database-url-password"
+description = "Database connection string with embedded password"
+regex = '''(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis)://[^:\s/@]+:([^@\s/]{6,})@[^/\s]+'''
+secretGroup = 1
+keywords = ["postgres://", "postgresql://", "mysql://", "mongodb://", "redis://"]
+
+[[allowlists]]
+description = "Lines explicitly marked as synthetic test/doc secrets"
+regexTarget = "line"
+regexes = [
+  '''secret-scan:\s*allow''',
+]
+
+[[allowlists]]
+description = "Known local-dev placeholders and synthetic test fixtures"
+regexTarget = "match"
+regexes = [
+  '''fdbase_dev''',
+  '''dev-secret''',
+  '''example\.com''',
+  '''test-[A-Za-z0-9_-]+''',
+  '''(?i)(?:changeme|placeholder|your[_-](?:api[_-])?key|dummy[_-]?secret)''',
+  '''sk-(?:proj-|ant-api03-)?(?:test|dummy|example|placeholder)[A-Za-z0-9_-]*''',
+  '''AKIAIOSFODNN7EXAMPLE''',
+]
+
+[[allowlists]]
+description = "Environment templates and documentation example files"
+paths = [
+  '''^\.env\.(example|sample|template)$''',
+  '''^docs/examples/.*$''',
+  '''^docs/.*\.md$''',
+  '''^tools/hooks/.*-test\.mjs$''',
+]

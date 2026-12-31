@@ -1,0 +1,795 @@
+//! Updater service managing manifest checks, PostgreSQL release caching, and update job ledger.
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use fdbase_platform::db::DbPool;
+use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
+use fdbase_proto::dto::updater::{UpdateCheckResponse, UpdateJobSummary};
+use fdbase_proto::{AppError, UpdateJobId, UpdateJobStatus, UpdateMode, UserId};
+use sqlx::Row;
+use sqlx::types::Json;
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::crypto::KeyRing;
+use crate::manifest::{
+    ManifestVerifyPolicy, SemVer, SignedReleaseManifest, is_newer_version,
+    verify_and_parse_signed_manifest,
+};
+
+/// Continuous update service coordinating manifest discovery, DB caching, and job tracking.
+#[derive(Debug, Clone)]
+pub struct UpdaterService {
+    db: Option<DbPool>,
+    current_version: String,
+    channel: String,
+    manifest_url: Option<String>,
+    public_key_b64: Option<String>,
+    keyring: Option<KeyRing>,
+    min_seq: u64,
+    require_manifest_sig: bool,
+    http: reqwest::Client,
+    allow_private_manifest_url: bool,
+}
+
+impl UpdaterService {
+    /// Creates an `UpdaterService` for the given `current_version` on the `"stable"` channel.
+    pub fn new(current_version: impl Into<String>) -> Result<Self, AppError> {
+        let current_version = current_version.into();
+        let _ = SemVer::parse(&current_version)?;
+        let http = build_safe_http_client(false, Duration::from_secs(15))?;
+        Ok(Self {
+            db: None,
+            current_version,
+            channel: "stable".to_string(),
+            manifest_url: None,
+            public_key_b64: None,
+            keyring: None,
+            min_seq: 0,
+            require_manifest_sig: false,
+            http,
+            allow_private_manifest_url: false,
+        })
+    }
+
+    #[must_use]
+    pub fn with_db(mut self, db: DbPool) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    #[must_use]
+    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
+        let ch = channel.into();
+        if !ch.trim().is_empty() {
+            self.channel = ch.trim().to_string();
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_manifest_url(mut self, manifest_url: impl Into<String>) -> Self {
+        let url = manifest_url.into();
+        self.manifest_url = if url.trim().is_empty() {
+            None
+        } else {
+            Some(url.trim().to_string())
+        };
+        self
+    }
+
+    #[must_use]
+    pub fn with_public_key_b64(mut self, public_key_b64: impl Into<String>) -> Self {
+        let key = public_key_b64.into();
+        self.public_key_b64 = if key.trim().is_empty() {
+            None
+        } else {
+            Some(key.trim().to_string())
+        };
+        self
+    }
+
+    /// Configures a full [`KeyRing`] (supporting SPKI PEM, rotation, and revocation).
+    #[must_use]
+    pub fn with_keyring(mut self, keyring: KeyRing) -> Self {
+        self.keyring = Some(keyring);
+        self
+    }
+
+    /// Configures the minimum accepted monotonic release manifest `seq` (anti-rollback).
+    #[must_use]
+    pub const fn with_min_seq(mut self, min_seq: u64) -> Self {
+        self.min_seq = min_seq;
+        self
+    }
+
+    /// Enforces that remote manifests MUST carry a valid detached `.sig` signature (fail closed).
+    #[must_use]
+    pub const fn with_require_manifest_sig(mut self, require: bool) -> Self {
+        self.require_manifest_sig = require;
+        self
+    }
+
+    /// Explicitly allows private/loopback manifest URLs (intended only for local dev or tests).
+    #[must_use]
+    pub const fn with_allow_private_manifest_url(mut self, allow: bool) -> Self {
+        self.allow_private_manifest_url = allow;
+        self
+    }
+
+    #[must_use]
+    pub fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
+    #[must_use]
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    #[must_use]
+    pub fn manifest_url(&self) -> Option<&str> {
+        self.manifest_url.as_deref()
+    }
+
+    #[must_use]
+    pub fn public_key_b64(&self) -> Option<&str> {
+        self.public_key_b64.as_deref()
+    }
+
+    #[must_use]
+    pub fn keyring(&self) -> Option<&KeyRing> {
+        self.keyring.as_ref()
+    }
+
+    #[must_use]
+    pub const fn min_seq(&self) -> u64 {
+        self.min_seq
+    }
+
+    #[must_use]
+    pub const fn require_manifest_sig(&self) -> bool {
+        self.require_manifest_sig
+    }
+
+    fn effective_keyring(&self) -> Option<KeyRing> {
+        if let Some(ref kr) = self.keyring {
+            return Some(kr.clone());
+        }
+        self.public_key_b64
+            .as_deref()
+            .map(|pk| KeyRing::from_single_key("default", pk))
+    }
+
+    /// Checks for a newer release.
+    ///
+    /// When `manifest_url` is configured, validates it via `fdbase_platform::netsec::validate_outbound_url_with_dns`,
+    /// fetches the remote [`SignedReleaseManifest`] (and verifies `<manifest_url>.sig` pre-parse when
+    /// a `KeyRing` / `public_key_b64` is configured or `require_manifest_sig` is enabled), and caches
+    /// it in `update_releases` if a DB pool is attached. Security rejections (missing required signature,
+    /// invalid signature, revoked key, expiry, or `seq` rollback) fail closed without falling back.
+    pub async fn check_for_updates(&self) -> Result<UpdateCheckResponse, AppError> {
+        if let Some(raw_url) = self.manifest_url.as_deref() {
+            let validated =
+                validate_outbound_url_with_dns(raw_url, self.allow_private_manifest_url)?;
+
+            match self.fetch_remote_manifest(validated.as_str()).await {
+                Ok(manifest) => {
+                    if self.db.is_some()
+                        && let Err(err) = self.cache_release(&manifest).await
+                    {
+                        warn!(error = %err, version = %manifest.version, "failed to cache release manifest in DB");
+                    }
+                    return self.build_check_response(&manifest);
+                }
+                Err(err @ AppError::Forbidden(_)) => {
+                    return Err(err);
+                }
+                Err(err) if self.require_manifest_sig => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    warn!(url = %validated, error = %err, "remote manifest fetch failed; falling back to local cache");
+                }
+            }
+        }
+
+        if let Some(cached) = self.latest_cached_release().await? {
+            return self.build_check_response(&cached);
+        }
+
+        Ok(UpdateCheckResponse {
+            current_version: self.current_version.clone(),
+            latest_version: None,
+            update_available: false,
+            notes_md: String::new(),
+            published_at: None,
+            channel: self.channel.clone(),
+        })
+    }
+
+    async fn fetch_remote_manifest(&self, url: &str) -> Result<SignedReleaseManifest, AppError> {
+        let client = if self.allow_private_manifest_url {
+            build_safe_http_client(true, Duration::from_secs(15))?
+        } else {
+            self.http.clone()
+        };
+
+        let effective_keyring = self.effective_keyring();
+        if self.require_manifest_sig && effective_keyring.is_none() {
+            return Err(AppError::Forbidden(
+                "manifest signature verification required but no public key or keyring configured"
+                    .into(),
+            ));
+        }
+
+        let resp =
+            client.get(url).send().await.map_err(|err| {
+                AppError::Internal(format!("manifest HTTP request failed: {err}"))
+            })?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AppError::Internal(format!(
+                "manifest endpoint returned HTTP {status}"
+            )));
+        }
+        let raw_bytes = resp
+            .bytes()
+            .await
+            .map_err(|err| AppError::Internal(format!("failed to read manifest body: {err}")))?;
+
+        if let Some(keyring) = effective_keyring {
+            let sig_url = format!("{url}.sig");
+            let validated_sig_url =
+                validate_outbound_url_with_dns(&sig_url, self.allow_private_manifest_url)?;
+
+            let sig_resp = client.get(validated_sig_url.as_str()).send().await;
+            match sig_resp {
+                Ok(resp) if resp.status().is_success() => {
+                    let sig_text = resp.text().await.map_err(|err| {
+                        AppError::Forbidden(format!(
+                            "failed to read detached manifest signature: {err}"
+                        ))
+                    })?;
+                    let policy = ManifestVerifyPolicy {
+                        min_seq: self.min_seq,
+                        now: Utc::now(),
+                        require_expires_at: false,
+                    };
+                    return verify_and_parse_signed_manifest(
+                        &raw_bytes,
+                        sig_text.trim(),
+                        &keyring,
+                        &policy,
+                    );
+                }
+                Ok(resp) => {
+                    if self.require_manifest_sig {
+                        return Err(AppError::Forbidden(format!(
+                            "required detached manifest signature unavailable (HTTP {})",
+                            resp.status()
+                        )));
+                    }
+                    warn!(
+                        url = %validated_sig_url,
+                        status = %resp.status(),
+                        "detached manifest signature not found; continuing without signature because require_manifest_sig is false"
+                    );
+                }
+                Err(err) => {
+                    if self.require_manifest_sig {
+                        return Err(AppError::Forbidden(format!(
+                            "failed to fetch required detached manifest signature: {err}"
+                        )));
+                    }
+                    warn!(
+                        url = %validated_sig_url,
+                        error = %err,
+                        "detached manifest signature fetch failed; continuing without signature because require_manifest_sig is false"
+                    );
+                }
+            }
+        }
+
+        let manifest: SignedReleaseManifest = serde_json::from_slice(&raw_bytes)
+            .map_err(|err| AppError::BadRequest(format!("invalid release manifest JSON: {err}")))?;
+        if manifest.seq < self.min_seq {
+            return Err(AppError::Forbidden(format!(
+                "release manifest seq rollback detected: got {}, minimum required {}",
+                manifest.seq, self.min_seq
+            )));
+        }
+        Ok(manifest)
+    }
+
+    fn build_check_response(
+        &self,
+        manifest: &SignedReleaseManifest,
+    ) -> Result<UpdateCheckResponse, AppError> {
+        let update_available = is_newer_version(&self.current_version, &manifest.version)?;
+        Ok(UpdateCheckResponse {
+            current_version: self.current_version.clone(),
+            latest_version: Some(manifest.version.clone()),
+            update_available,
+            notes_md: manifest.notes_md.clone(),
+            published_at: Some(manifest.published_at),
+            channel: manifest.channel.clone(),
+        })
+    }
+
+    /// Upserts a [`SignedReleaseManifest`] into `update_releases`.
+    pub async fn cache_release(&self, manifest: &SignedReleaseManifest) -> Result<(), AppError> {
+        let db = self.require_db()?;
+        sqlx::query(
+            r#"
+            INSERT INTO update_releases (version, channel, notes_md, manifest_json, published_at)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (version) DO UPDATE SET
+                channel = EXCLUDED.channel,
+                notes_md = EXCLUDED.notes_md,
+                manifest_json = EXCLUDED.manifest_json,
+                published_at = EXCLUDED.published_at,
+                discovered_at = now()
+            "#,
+        )
+        .bind(&manifest.version)
+        .bind(&manifest.channel)
+        .bind(&manifest.notes_md)
+        .bind(Json(manifest))
+        .bind(manifest.published_at)
+        .execute(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to upsert update_releases: {err}")))?;
+        Ok(())
+    }
+
+    async fn latest_cached_release(&self) -> Result<Option<SignedReleaseManifest>, AppError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT manifest_json
+            FROM update_releases
+            WHERE channel = $1
+            ORDER BY published_at DESC NULLS LAST, discovered_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(&self.channel)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to query cached release: {err}")))?;
+
+        match row {
+            Some(r) => {
+                let manifest: Json<SignedReleaseManifest> =
+                    r.try_get("manifest_json").map_err(|err| {
+                        AppError::Internal(format!(
+                            "invalid manifest_json in update_releases: {err}"
+                        ))
+                    })?;
+                Ok(Some(manifest.0))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Lists cached release manifests ordered by most recent publication date.
+    pub async fn list_releases(&self, limit: i64) -> Result<Vec<SignedReleaseManifest>, AppError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let clamped = limit.clamp(1, 200);
+        let rows = sqlx::query(
+            r#"
+            SELECT manifest_json
+            FROM update_releases
+            ORDER BY published_at DESC NULLS LAST, discovered_at DESC
+            LIMIT $1
+            "#,
+        )
+        .bind(clamped)
+        .fetch_all(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to list update_releases: {err}")))?;
+
+        let mut releases = Vec::with_capacity(rows.len());
+        for row in rows {
+            let manifest: Json<SignedReleaseManifest> =
+                row.try_get("manifest_json").map_err(|err| {
+                    AppError::Internal(format!("invalid manifest_json in update_releases: {err}"))
+                })?;
+            releases.push(manifest.0);
+        }
+        Ok(releases)
+    }
+
+    /// Lists persisted update execution jobs ordered from newest to oldest.
+    pub async fn list_jobs(&self, limit: i64) -> Result<Vec<UpdateJobSummary>, AppError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let clamped = limit.clamp(1, 200);
+        let rows = sqlx::query(
+            r#"
+            SELECT id, from_version, to_version, mode, status, backup_ref,
+                   error_message, started_by, started_at, finished_at
+            FROM update_jobs
+            ORDER BY started_at DESC
+            LIMIT $1
+            "#,
+        )
+        .bind(clamped)
+        .fetch_all(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to list update_jobs: {err}")))?;
+
+        let mut jobs = Vec::with_capacity(rows.len());
+        for row in rows {
+            jobs.push(decode_job_row(&row)?);
+        }
+        Ok(jobs)
+    }
+
+    /// Records a newly started update job in `update_jobs`.
+    pub async fn record_update_job(
+        &self,
+        from_version: &str,
+        to_version: &str,
+        mode: UpdateMode,
+        status: UpdateJobStatus,
+        backup_ref: Option<&str>,
+        started_by: Option<UserId>,
+    ) -> Result<UpdateJobSummary, AppError> {
+        let db = self.require_db()?;
+        let row = sqlx::query(
+            r#"
+            INSERT INTO update_jobs (from_version, to_version, mode, status, backup_ref, started_by)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id, from_version, to_version, mode, status, backup_ref,
+                      error_message, started_by, started_at, finished_at
+            "#,
+        )
+        .bind(from_version)
+        .bind(to_version)
+        .bind(mode.as_str())
+        .bind(status.as_str())
+        .bind(backup_ref)
+        .bind(started_by.map(|u| u.as_uuid()))
+        .fetch_one(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to insert update_job: {err}")))?;
+
+        decode_job_row(&row)
+    }
+
+    /// Marks an existing update job as finished (e.g., `succeeded`, `rolled_back`, or `failed`).
+    pub async fn finish_update_job(
+        &self,
+        job_id: UpdateJobId,
+        status: UpdateJobStatus,
+        backup_ref: Option<&str>,
+        error_message: Option<&str>,
+    ) -> Result<UpdateJobSummary, AppError> {
+        let db = self.require_db()?;
+        let row = sqlx::query(
+            r#"
+            UPDATE update_jobs
+            SET status = $2,
+                backup_ref = COALESCE($3, backup_ref),
+                error_message = $4,
+                finished_at = now()
+            WHERE id = $1
+            RETURNING id, from_version, to_version, mode, status, backup_ref,
+                      error_message, started_by, started_at, finished_at
+            "#,
+        )
+        .bind(job_id.as_uuid())
+        .bind(status.as_str())
+        .bind(backup_ref)
+        .bind(error_message)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to update update_job: {err}")))?;
+
+        match row {
+            Some(r) => decode_job_row(&r),
+            None => Err(AppError::NotFound(format!(
+                "update job '{job_id}' not found"
+            ))),
+        }
+    }
+
+    fn require_db(&self) -> Result<&DbPool, AppError> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| AppError::Config("updater database pool is not configured".to_string()))
+    }
+}
+
+fn decode_job_row(row: &sqlx::postgres::PgRow) -> Result<UpdateJobSummary, AppError> {
+    let id: Uuid = row
+        .try_get("id")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.id: {err}")))?;
+    let from_version: String = row
+        .try_get("from_version")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.from_version: {err}")))?;
+    let to_version: String = row
+        .try_get("to_version")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.to_version: {err}")))?;
+    let mode_raw: String = row
+        .try_get("mode")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.mode: {err}")))?;
+    let status_raw: String = row
+        .try_get("status")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.status: {err}")))?;
+    let backup_ref: Option<String> = row
+        .try_get("backup_ref")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.backup_ref: {err}")))?;
+    let error_message: Option<String> = row
+        .try_get("error_message")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.error_message: {err}")))?;
+    let started_by: Option<Uuid> = row
+        .try_get("started_by")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.started_by: {err}")))?;
+    let started_at: DateTime<Utc> = row
+        .try_get("started_at")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.started_at: {err}")))?;
+    let finished_at: Option<DateTime<Utc>> = row
+        .try_get("finished_at")
+        .map_err(|err| AppError::Internal(format!("invalid update_jobs.finished_at: {err}")))?;
+
+    Ok(UpdateJobSummary {
+        id: UpdateJobId::from_uuid(id),
+        from_version,
+        to_version,
+        mode: UpdateMode::from_str(&mode_raw)?,
+        status: UpdateJobStatus::from_str(&status_raw)?,
+        backup_ref,
+        error_message,
+        started_by: started_by.map(UserId::from_uuid),
+        started_at,
+        finished_at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use chrono::Duration as ChronoDuration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::crypto::{encode_spki_pem, generate_keypair, sign_bytes};
+    use crate::manifest::ReleaseArtifact;
+
+    fn test_url(scheme: &str, authority: &str, path: &str) -> String {
+        format!("{scheme}://{authority}{path}")
+    }
+
+    async fn spawn_manifest_server(
+        manifest_body: Vec<u8>,
+        sig_body: Option<String>,
+        requests: usize,
+    ) -> Result<(String, tokio::task::JoinHandle<()>), std::io::Error> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let url = test_url("http", &addr.to_string(), "/release.json");
+
+        let handle = tokio::spawn(async move {
+            for _ in 0..requests {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.contains("/release.json.sig") {
+                        if let Some(ref sig) = sig_body {
+                            let header =
+                                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sig.len());
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(sig.as_bytes()).await;
+                        } else {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                            manifest_body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&manifest_body).await;
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        Ok((url, handle))
+    }
+
+    #[tokio::test]
+    async fn unconfigured_service_returns_no_update_and_empty_lists()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let svc = UpdaterService::new("0.1.0")?;
+        let check = svc.check_for_updates().await?;
+        assert_eq!(check.current_version, "0.1.0");
+        assert_eq!(check.latest_version, None);
+        assert!(!check.update_available);
+        assert_eq!(check.channel, "stable");
+
+        assert!(svc.list_releases(10).await?.is_empty());
+        assert!(svc.list_jobs(10).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn blocks_ssrf_private_manifest_url_by_default() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ssrf_url = test_url("http", "127.0.0.1:9999", "/release.json");
+        let svc = UpdaterService::new("0.1.0")?.with_manifest_url(ssrf_url);
+        let err = svc.check_for_updates().await;
+        assert!(matches!(err, Err(AppError::Forbidden(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verifies_detached_sig_pre_parse_and_fails_closed_on_missing_or_rollback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (sec, pub_b64) = generate_keypair();
+        let pub_pem = encode_spki_pem(&pub_b64)?;
+        let keyring = KeyRing::from_single_key("rel-key", &pub_pem);
+
+        let manifest = SignedReleaseManifest {
+            version: "0.3.0-rc.2".to_string(),
+            channel: "stable".to_string(),
+            min_compatible_version: "0.1.0".to_string(),
+            published_at: Utc::now(),
+            seq: 10,
+            expires_at: Some(Utc::now() + ChronoDuration::hours(12)),
+            key_id: Some("rel-key".to_string()),
+            notes_md: "Signed release".to_string(),
+            artifacts: vec![],
+        };
+        let raw = serde_json::to_vec(&manifest)?;
+        let sig = sign_bytes(&sec, &raw)?;
+
+        // 1) Valid signed manifest succeeds.
+        let (url, handle) = spawn_manifest_server(raw.clone(), Some(sig.clone()), 2).await?;
+        let svc = UpdaterService::new("0.3.0-rc.1")?
+            .with_manifest_url(&url)
+            .with_allow_private_manifest_url(true)
+            .with_keyring(keyring.clone())
+            .with_min_seq(10)
+            .with_require_manifest_sig(true);
+        let check = svc.check_for_updates().await?;
+        assert!(check.update_available);
+        assert_eq!(check.latest_version.as_deref(), Some("0.3.0-rc.2"));
+        let _ = handle.await;
+
+        // 2) Missing .sig fails closed when require_manifest_sig == true.
+        let (url2, handle2) = spawn_manifest_server(raw.clone(), None, 2).await?;
+        let svc_missing = UpdaterService::new("0.3.0-rc.1")?
+            .with_manifest_url(&url2)
+            .with_allow_private_manifest_url(true)
+            .with_keyring(keyring.clone())
+            .with_require_manifest_sig(true);
+        assert!(matches!(
+            svc_missing.check_for_updates().await,
+            Err(AppError::Forbidden(_))
+        ));
+        let _ = handle2.await;
+
+        // 3) Seq rollback fails closed.
+        let (url3, handle3) = spawn_manifest_server(raw, Some(sig), 2).await?;
+        let svc_rollback = UpdaterService::new("0.3.0-rc.1")?
+            .with_manifest_url(&url3)
+            .with_allow_private_manifest_url(true)
+            .with_keyring(keyring)
+            .with_min_seq(11)
+            .with_require_manifest_sig(true);
+        assert!(matches!(
+            svc_rollback.check_for_updates().await,
+            Err(AppError::Forbidden(_))
+        ));
+        let _ = handle3.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pg17_persists_update_releases_and_update_jobs_when_database_url_set()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
+            return Ok(());
+        };
+
+        let db = DbPool::connect(&database_url, 4).await?;
+        let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let _ = db.run_migrations(&migrations_dir, "0.1.0").await?;
+
+        let unique_channel = format!("test-{}", Uuid::new_v4().simple());
+        let unique_version = format!("99.0.1-{}", Uuid::new_v4().simple());
+        let svc = UpdaterService::new("0.1.0")?
+            .with_db(db.clone())
+            .with_channel(&unique_channel);
+
+        let manifest = SignedReleaseManifest {
+            version: unique_version.clone(),
+            channel: unique_channel.clone(),
+            min_compatible_version: "0.1.0".to_string(),
+            published_at: Utc::now(),
+            seq: 1,
+            expires_at: None,
+            key_id: None,
+            notes_md: "Integration test release".to_string(),
+            artifacts: vec![ReleaseArtifact {
+                os: "linux".to_string(),
+                arch: "amd64".to_string(),
+                url: "/releases/test/fdbased".to_string(),
+                sha256: "b".repeat(64),
+                signature_b64: "c2ln".to_string(),
+                size_bytes: 1024,
+            }],
+        };
+
+        svc.cache_release(&manifest).await?;
+
+        // Unconfigured manifest_url should fall back to cached DB release for this channel.
+        let check = svc.check_for_updates().await?;
+        assert!(check.update_available);
+        assert_eq!(
+            check.latest_version.as_deref(),
+            Some(unique_version.as_str())
+        );
+        assert_eq!(check.channel, unique_channel);
+
+        let releases = svc.list_releases(50).await?;
+        assert!(releases.iter().any(|r| r.version == unique_version));
+
+        // Record and finish an update job.
+        let started = svc
+            .record_update_job(
+                "0.1.0",
+                &unique_version,
+                UpdateMode::Binary,
+                UpdateJobStatus::Applying,
+                Some("/tmp/fdbased.bak"),
+                None,
+            )
+            .await?;
+        assert_eq!(started.status, UpdateJobStatus::Applying);
+        assert!(started.finished_at.is_none());
+
+        let finished = svc
+            .finish_update_job(started.id, UpdateJobStatus::Succeeded, None, None)
+            .await?;
+        assert_eq!(finished.id, started.id);
+        assert_eq!(finished.status, UpdateJobStatus::Succeeded);
+        assert_eq!(finished.backup_ref.as_deref(), Some("/tmp/fdbased.bak"));
+        assert!(finished.finished_at.is_some());
+
+        let jobs = svc.list_jobs(50).await?;
+        assert!(
+            jobs.iter()
+                .any(|j| j.id == started.id && j.status == UpdateJobStatus::Succeeded)
+        );
+
+        // Clean up test rows to keep dev DB tidy.
+        let _ = sqlx::query("DELETE FROM update_jobs WHERE id = $1")
+            .bind(started.id.as_uuid())
+            .execute(db.pool())
+            .await;
+        let _ = sqlx::query("DELETE FROM update_releases WHERE version = $1")
+            .bind(&unique_version)
+            .execute(db.pool())
+            .await;
+
+        Ok(())
+    }
+}

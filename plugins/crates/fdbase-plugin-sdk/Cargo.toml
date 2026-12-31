@@ -1,0 +1,27 @@
+[package]
+name = "fdbase-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust Wire v2 JSON-RPC 2.0 sidecar SDK and Manifest v2 validator for FDBase plugins"
+
+[[bin]]
+name = "fdbase-echo-sidecar"
+path = "src/bin/fdbase-echo-sidecar.rs"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[lints]
+workspace = true

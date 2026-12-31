@@ -1,0 +1,117 @@
+# FDBase
+
+> Open-source, modular AI-Native digital base for individuals and enterprises. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 15 Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and 7 pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
+
+FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Data Ontology, Kinetic HITL writeback actions, and Dynamic AI agent guardrails on standard PostgreSQL 17 without Neo4j, Spark, or Kafka. Extensions communicate over Wire v2 JSON-RPC 2.0 WebSocket (`fdbase.ext/v2`) and distribute through an Ed25519-signed registry (`fdbase.registry.index/v1`).
+
+## Core Pages
+
+- [Home](https://fdbase.com/): Dual-mode Personal / Enterprise AI-Native digital base overview, interactive 4-mode Preset Morph Showcase, live workspace preview, commercial industry Fit-Out bridges, and curated extensions.
+- [Extensions Directory](https://fdbase.com/extensions): 15 built-in Obsidian-style Core Plugins, 4 official declarative Presets, and all 14 curated Ed25519-signed registry entries (7 pure-Rust sidecar plugins, 4 zero-code templates, 3 OKLCH themes) with explicit egress allowlists and SHA-256 supply-chain ledgers.
+- [30-Second Interactive Playground](https://fdbase.com/playground): Zero-login browser simulators for (A) public `#channel` minimal-intersection RAG guardrails + HITL ERP writeback approval audit loops and (B) RFC 7396 `Base <- Fit-Out <- Tenant Overlay` upgrades that never overwrite L5 tenant customizations.
+- [Download & Deployment](https://fdbase.com/download): 1-minute Personal quickstart (`fdbase local up` / `docker-compose.personal.yml` + Desktop thin shell), pure-native Android/iOS clients, and Enterprise 4-mode deployment (Docker Compose, Linux systemd, Kubernetes Helm OCI, Source / Air-Gapped).
+- [Quickstart Docs](https://fdbase.com/docs): Hands-on guides covering Personal & Enterprise self-hosting, pure-Rust connectors, Preset & industry Fit-Out installation, Desktop/Mobile pairing, and building & signing custom `.fdbpkg` packages with `fdbase-plugin-sdk`.
+- [Architecture & Security](https://fdbase.com/architecture): 5-layer clean stack (L1 immutable Rust security microkernel to L5 tenant overlay), 15 Obsidian-style Core Plugins, Wire v2 JSON-RPC 2.0 sidecars, dual-UID 10001/10002 isolation, and Ed25519 offline signing.
+- [Enterprise Security Review Packet](https://fdbase.com/security): Print-ready CTO & InfoSec dossier detailing Dual-UID 10001/10002 isolation, OSP/PSP row & field policies, HITL gates, Ed25519 + Cosign/SLSA/SBOM verification commands, zero telemetry, and responsible disclosure.
+- [Engineering Changelog](https://fdbase.com/changelog): Chronological milestones, live stable manifest feed, and Atom/RSS subscriptions.
+- [FDE Partner & Delivery Hub](https://fdbase.com/fde): Dual-track hub for Forward Deployed Engineers building reusable vertical `.fdbpkg` Fit-Outs and enterprise teams comparing free self-hosting with FDE-assisted delivery (connected to [FDE Academy](https://learn.fdbase.com)).
+- [Full Machine Reference](https://fdbase.com/llms-full.txt): Complete structured catalog including all 15 Core Plugins, 4 Presets, and 14 curated registry entries.
+
+## Built-in Core Plugins (15 — Obsidian-Style Independent Toggles)
+
+- `core.chat` (`chat`): **AI Chat & Agent Hub** — SSE streaming AI conversations, tool invocation, and public #channel guardrails.
+- `core.kb` (`kb`): **Knowledge Base** — Space-scoped document spaces, Markdown/block editing, and PG17 ACL isolation.
+- `core.tables` (`tables`): **Multidimensional Tables** — Strongly-typed business tables, views, formulas, and OSP/PSP field masking.
+- `core.calendar` (`calendar`): **Calendar & Deadlines** — Unified team scheduling, statutory P0 deadlines, and milestone reminders.
+- `core.meetings` (`meetings`): **AI Meetings** — Structured meeting transcripts, action items, and permission-scoped summaries.
+- `core.projects` (`projects`): **Projects & Milestones** — Sprint boards, Gantt schedules, dependency tracking, and delivery gates.
+- `core.collab` (`collab`): **Collaboration & Reviews** — Inline comments, @mentions, review threads, and change notifications.
+- `core.refinery` (`refinery`): **Document Refinery** — Built-in document chunking, metadata extraction, and normalized DocIr pipelines.
+- `core.rag` (`rag`): **Hybrid Semantic RAG** — PostgreSQL full-text + vector hybrid retrieval with minimal-intersection ACL guards.
+- `core.gitkb` (`gitkb`): **Git Knowledge Sync** — Two-way Markdown & docs synchronization with Git repositories.
+- `core.workflows` (`workflows`): **Automation Workflows** — Event-driven DAG workflows with deterministic HITL approval checkpoints.
+- `core.ontology` (`ontology`): **Enterprise Ontology** — Semantic object types, Kinetic writeback actions, and RFC 7396 Fit-Out overlays.
+- `core.connectors` (`connectors`): **External Connectors** — Incremental cursor sync, ACL mirroring, and egress-audited connector runtime.
+- `core.channels` (`channels`): **IM Channels Gateway** — Unified inbound/outbound routing for Feishu, WeCom, and Email interactive cards.
+- `core.devstudio` (`devstudio`): **Developer Studio & MCP** — Wire v2 JSON-RPC 2.0 plugin bridge, Wasmtime sandbox, MCP tools, and OSDK.
+
+## Official Declarative Presets (4)
+
+- `personal-ai-starter` (Personal · v1.0.0): **Personal AI Starter** — Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, Hybrid RAG, and Developer Studio.
+- `personal-workspace` (Personal · v1.0.0): **Personal All-in-One Workspace** — Full solo AI workbench enabling 11 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.
+- `enterprise-collab-suite` (Enterprise · v1.0.0): **Enterprise Collaboration Suite** — Team-ready enterprise workspace pairing 12 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.
+- `enterprise-ontology-fde` (Enterprise · v1.0.0): **Enterprise Ontology & FDE Base** — Forward-Deployed Engineering foundation combining Enterprise Ontology, Connectors, pure-Rust Matrix Extractor, Webhook Ingest, CRM Pipeline, and Finance Approval templates.
+
+## Industry Solutions
+
+- [Solutions Overview](https://fdbase.com/solutions): Commercial vertical Fit-Out showrooms (signed proprietary `.fdbpkg` packages built on the open-source FDBase Rust core) and open-source starter blueprints.
+- [B2B Foreign Trade Mid/Back-Office & Anti-Leakage Commercial Fit-Out](https://fdbase.com/solutions/trade): Commercial `.fdbpkg` Fit-Out with 6 live product screens covering regional OSP isolation, physical factory-cost PSP masking, >10% discount HITL, 3-doc matrix auditing, passwordless buyer reconciliation, atomic handover, and CEO true-margin cockpit (1-on-1 demo & licensing: `business@fdbase.com`).
+- [Zero-Trust Law Firm Legal Operations Commercial Fit-Out](https://fdbase.com/solutions/law-firm): On-premise commercial `.fdbpkg` Fit-Out with 6 live product screens covering mutual `LIT`/`CORP`/`IP_INTL` Chinese-wall isolation, conflict-of-interest HITL blocks, page-cited M&A DD matrix auditing, P0 statutory deadline calendars, passwordless client portals, and zero-miss lawyer departure handovers (1-on-1 demo & licensing: `business@fdbase.com`).
+- [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial `.fdbpkg` Fit-Out with 6 live product screens covering multi-site Gantt scheduling, `WEST_RES`/`BINJIANG_RES`/`COMM` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: `business@fdbase.com`).
+- [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial `.fdbpkg` Fit-Out (512 MB RAM baseline) with 6 live product screens covering multi-line production Gantt & kitting alerts, `DIE_CAST`/`CNC_MACH`/`ASSEMBLY` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: `business@fdbase.com`).
+- [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying Feishu, WeCom, Email, and signed webhook leads into a deal pipeline with AI qualification and HITL discount approvals (`crm-pipeline`, `channel-feishu`, `channel-wecom`, `channel-email`, `ext-webhook-ingest`).
+- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter mirroring Feishu workspace ACLs and parsing DOCX/XLSX/PPTX/PDF with public `#channel` minimal-intersection RAG isolation (`kb-wiki-ops`, `ext-conn-feishu`, `ext-office-refinery`, `tone-slate-pro`).
+
+## Honest Architecture Comparisons
+
+- [Comparisons Overview](https://fdbase.com/compare): Engineering-grounded decision guides comparing architecture, deployment footprint, sovereignty, and best-fit scenarios.
+- [FDBase vs Palantir Foundry](https://fdbase.com/compare/foundry): When Fortune 500 enterprises should buy Foundry vs when teams and FDEs choose single Rust binary + standard PostgreSQL 17 FDBase.
+- [FDBase vs Dify / n8n / Coze](https://fdbase.com/compare/workflow): Prompt and workflow orchestrators vs OS-grade enterprise data ontology, Dual-UID security microkernel, native clients, and upgradeable `.fdbpkg` Fit-Outs.
+- [FDBase with Feishu / DingTalk / Slack](https://fdbase.com/compare/im): How FDBase complements workplace IM as thin chat front-ends and knowledge sources while keeping ontology, approvals, and audit trails sovereign in your PostgreSQL 17.
+
+## Open-Source Repository Matrix
+
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Pure-Rust microkernel (`fdbased`, Axum + SQLx + Tokio + Wasmtime), 15 Obsidian-style Core Plugins, L1/L2 open protocols, Web Studio, `fdbase-cli`, and `fdbase-conformance`.
+- [fdbase/desktop](https://github.com/fdbase/desktop): Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (`~9.1 MiB`, zero embedded PG17/Docker).
+- [fdbase/ios](https://github.com/fdbase/ios): Pure-native iOS (Swift 6 + SwiftUI) client implementing native 14+9 L1 Tone IR.
+- [fdbase/android](https://github.com/fdbase/android): Pure-native Android (Kotlin 2 + Jetpack Compose) client implementing native 14+9 L1 Tone IR.
+- [fdbase/fdbase-plugins](https://github.com/fdbase/fdbase-plugins): Pure-Rust Apache-2.0 official ecosystem — `fdbase-plugin-sdk` (Wire v2 JSON-RPC 2.0), 7 curated pure-Rust sidecar plugins, 4 zero-code declarative templates, 3 OKLCH Tone UI themes, and Ed25519-signed `registry/index.json`.
+- [fdbase/site](https://github.com/fdbase/site): Official website (`https://fdbase.com`, All Rights Reserved — Ningbo Xinghe Chuangzhi Technology Co., Ltd.) and Cloudflare R2 edge gateway.
+
+## Verified Extensions Index (14 Curated — Ed25519 Signed)
+
+### Pure-Rust Sidecar Plugins (7 — Wire v2 JSON-RPC 2.0)
+- [channel-feishu](https://fdbase.com/extensions/channel-feishu): Feishu / Lark Channel (`v1.0.0`, `sidecar`, `published`)
+- [channel-wecom](https://fdbase.com/extensions/channel-wecom): WeCom Channel (`v1.0.0`, `sidecar`, `published`)
+- [channel-email](https://fdbase.com/extensions/channel-email): Email Channel & Archive (`v1.0.0`, `sidecar`, `published`)
+- [ext-office-refinery](https://fdbase.com/extensions/ext-office-refinery): Office Refinery (`v1.0.0`, `sidecar`, `published`)
+- [ext-conn-feishu](https://fdbase.com/extensions/ext-conn-feishu): Feishu Workspace Connector (`v1.0.0`, `sidecar`, `published`)
+- [ext-matrix-extractor](https://fdbase.com/extensions/ext-matrix-extractor): Batch Document Matrix Extractor (`v1.0.0`, `sidecar`, `published`)
+- [ext-webhook-ingest](https://fdbase.com/extensions/ext-webhook-ingest): Webhook Ingest (`v1.0.0`, `sidecar`, `published`)
+
+### Declarative Templates (4 — Zero-Code, Zero Egress)
+- [crm-pipeline](https://fdbase.com/extensions/crm-pipeline): CRM Sales Pipeline (`v1.0.0`, `published`)
+- [project-sprint](https://fdbase.com/extensions/project-sprint): Project Sprint & Delivery (`v1.0.0`, `published`)
+- [kb-wiki-ops](https://fdbase.com/extensions/kb-wiki-ops): Living Knowledge Base & Wiki Ops (`v1.0.0`, `published`)
+- [finance-approval](https://fdbase.com/extensions/finance-approval): Finance & Procurement Approval (`v1.0.0`, `published`)
+
+### OKLCH Themes (3 — Tone UI v1.3, Zero Egress)
+- [tone-paper-light](https://fdbase.com/extensions/tone-paper-light): Tone Paper Light (`v1.0.0`, `published`)
+- [tone-obsidian-dark](https://fdbase.com/extensions/tone-obsidian-dark): Tone Obsidian Dark (`v1.0.0`, `published`)
+- [tone-slate-pro](https://fdbase.com/extensions/tone-slate-pro): Tone Slate Pro (`v1.0.0`, `published`)
+
+## Quick Install Commands
+
+```bash
+# Personal 1-minute local quickstart (PostgreSQL 17 + local storage, zero RustFS)
+fdbase local up
+
+# Or manually with Personal Docker Compose
+POSTGRES_PASSWORD="$(openssl rand -hex 32)" docker compose -f deploy/compose/docker-compose.personal.yml up -d
+
+# Enterprise / Team self-hosted deployment
+git clone https://github.com/fdbase/fdbase.git && cd fdbase
+cp .env.example .env && make docker-up
+
+# Install any verified extension from the signed registry
+fdbase ext install <slug>
+```
+
+## Live Feeds & Resources
+
+- FDE Academy: https://learn.fdbase.com
+- Signed Registry JSON Feed: https://fdbase.com/registry/index.json
+- Detached Ed25519 Signature: https://fdbase.com/registry/index.json.sig
+- Release Manifest: https://fdbase.com/releases/manifest.json
+- Release Atom Feed: https://fdbase.com/releases/atom.xml
+- Security Atom Feed: https://fdbase.com/releases/security-atom.xml

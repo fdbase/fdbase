@@ -1,0 +1,14 @@
+{
+  "name": "@fdbase/ingest-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Independent Cloudflare Worker ingesting redacted crash reports, help feedback, and transparent opt-out telemetry at ingest.fdbase.com (ADR-0009).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/worker.test.ts"
+  }
+}

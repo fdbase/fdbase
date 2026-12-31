@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${FDBASE_SKIP_PRE_PUSH:-0}" = "1" ]; then
+  echo "[pre-push] skipped (FDBASE_SKIP_PRE_PUSH=1)"
+  exit 0
+fi
+
+top="$(git rev-parse --show-toplevel)"
+exec node "$top/tools/smart-test.mjs"

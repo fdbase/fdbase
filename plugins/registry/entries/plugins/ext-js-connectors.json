@@ -1,0 +1,45 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-js-connectors",
+  "slug": "ext-js-connectors",
+  "version": "0.2.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier3",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "fdb.tool.provider",
+    "cap.activepieces.runtime/v1",
+    "cap.n8n.community.shim/v1"
+  ],
+  "mobileSupport": {
+    "renderTier": "headless",
+    "mobileFallback": "hidden"
+  },
+  "name": {
+    "en": "JS Connectors Runtime",
+    "zh-CN": "JS 连接器运行时"
+  },
+  "description": {
+    "en": "Connect hundreds of MIT Activepieces integrations and open-source community n8n nodes to FDBase workflows and AI agents — safely sandboxed in an isolated Node 22 runtime with transitive SPDX license gating and SSRF protection.",
+    "zh-CN": "将数百个 MIT 开源 Activepieces 连接器与社区 n8n 节点安全接入 FDBase 工作流和 AI Agent。基于隔离的 Node 22 沙箱运行，内置全依赖树 SPDX 许可门禁与 SSRF 出站防护，零 SUL 专有代码依赖。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-js-connectors:0.2.0",
+      "digest": "sha256:0980e9964efd528c07544577e0fb71dd95f5cd01a02c2ac9b95109c30ddc1327"
+    },
+    "manifestUrl": "https://github.com/fdbase/plugins/raw/ext-js-connectors/v0.2.0/ext-js-connectors/fdbase-extension.json"
+  }
+}

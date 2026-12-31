@@ -1,0 +1,674 @@
+{
+  "$schema": "https://fdbase.com/schemas/thread-state-ledger-golden.v1.json",
+  "schema_version": "fdbase.ledger.golden/v1",
+  "description": "Cross-platform ThreadStateLedger Golden test vectors (SSOT for Web, Desktop, iOS, and Android covering ADR-0017 invariants L-01 through L-12).",
+  "constants": {
+    "ledger_max_entries": 1000,
+    "vanish_guard_window_ms": 600000,
+    "pending_replacement_ttl_ms": 300000,
+    "tool_part_key_separator": ":"
+  },
+  "truth_table_cases": [
+    {
+      "id": "L-01-row-1-cold-load-non-genuine",
+      "input": { "isGenuineFetch": false, "hasLiveState": false, "isNewChatHandshake": false },
+      "expected": "reconcile"
+    },
+    {
+      "id": "L-01-row-2-new-chat-handshake-blocks-cached-snapshot",
+      "input": { "isGenuineFetch": false, "hasLiveState": false, "isNewChatHandshake": true },
+      "expected": "block"
+    },
+    {
+      "id": "L-01-row-3-live-state-caches-metadata-on-non-genuine",
+      "input": { "isGenuineFetch": false, "hasLiveState": true, "isNewChatHandshake": false },
+      "expected": "cache-metadata"
+    },
+    {
+      "id": "L-01-row-4-handshake-takes-precedence-over-live-state",
+      "input": { "isGenuineFetch": false, "hasLiveState": true, "isNewChatHandshake": true },
+      "expected": "block"
+    },
+    {
+      "id": "L-01-row-5-genuine-fetch-always-reconciles-cold",
+      "input": { "isGenuineFetch": true, "hasLiveState": false, "isNewChatHandshake": false },
+      "expected": "reconcile"
+    },
+    {
+      "id": "L-01-row-6-genuine-fetch-overrides-handshake",
+      "input": { "isGenuineFetch": true, "hasLiveState": false, "isNewChatHandshake": true },
+      "expected": "reconcile"
+    },
+    {
+      "id": "L-01-row-7-genuine-fetch-reconciles-with-live-state",
+      "input": { "isGenuineFetch": true, "hasLiveState": true, "isNewChatHandshake": false },
+      "expected": "reconcile"
+    },
+    {
+      "id": "L-01-row-8-genuine-fetch-all-true",
+      "input": { "isGenuineFetch": true, "hasLiveState": true, "isNewChatHandshake": true },
+      "expected": "reconcile"
+    }
+  ],
+  "entry_fetch_cases": [
+    {
+      "id": "L-06-fresh-after-fence",
+      "input": { "requestedAt": 1001, "entryFence": 1000, "fromCache": false },
+      "expectedFresh": true,
+      "expectedGenuine": true
+    },
+    {
+      "id": "L-06-stale-equal-to-fence",
+      "input": { "requestedAt": 1000, "entryFence": 1000, "fromCache": false },
+      "expectedFresh": false,
+      "expectedGenuine": false
+    },
+    {
+      "id": "L-06-stale-before-fence",
+      "input": { "requestedAt": 999, "entryFence": 1000, "fromCache": false },
+      "expectedFresh": false,
+      "expectedGenuine": false
+    },
+    {
+      "id": "L-06-cached-response-never-genuine",
+      "input": { "requestedAt": 1500, "entryFence": 1000, "fromCache": true },
+      "expectedFresh": true,
+      "expectedGenuine": false
+    },
+    {
+      "id": "L-06-no-fence-fresh-network",
+      "input": { "requestedAt": 500, "fromCache": false },
+      "expectedFresh": true,
+      "expectedGenuine": true
+    }
+  ],
+  "send_key_cases": [
+    {
+      "id": "L-08-client-send-key-precedence",
+      "input": {
+        "id": "msg-999",
+        "clientSendKey": "sk-optimistic-1",
+        "optimisticId": "optimistic-1",
+        "metadata": { "clientSendKey": "sk-meta", "optimisticId": "opt-meta" }
+      },
+      "expected": "sk-optimistic-1"
+    },
+    {
+      "id": "L-08-optimistic-id-before-and-after-claim",
+      "beforeClaim": { "id": "optimistic-1" },
+      "afterClaim": { "id": "msg-999", "optimisticId": "optimistic-1" },
+      "expected": "optimistic-1",
+      "expectedOptimisticBefore": true,
+      "expectedOptimisticAfter": false
+    },
+    {
+      "id": "L-08-local-user-prefix-claim",
+      "beforeClaim": { "id": "local_user_42" },
+      "afterClaim": { "id": "msg-999", "metadata": { "optimisticId": "local_user_42" } },
+      "expected": "local_user_42",
+      "expectedOptimisticBefore": true,
+      "expectedOptimisticAfter": false
+    },
+    {
+      "id": "L-08-outbox-prefix-claim",
+      "beforeClaim": { "id": "outbox_77", "clientSendKey": "outbox_77" },
+      "afterClaim": { "id": "msg-999", "metadata": { "clientSendKey": "outbox_77" } },
+      "expected": "outbox_77",
+      "expectedOptimisticBefore": true,
+      "expectedOptimisticAfter": false
+    },
+    {
+      "id": "L-08-server-only-message-fallback-id",
+      "input": { "id": "msg-500" },
+      "expected": "msg-500"
+    }
+  ],
+  "tool_part_key_cases": [
+    {
+      "id": "TPK-01-deepseek-call0-turn1",
+      "input": { "runId": "run_01", "messageId": "msg_10", "partIndex": 0, "toolCallId": "call_0" },
+      "expected": "run_01:msg_10:0:call_0"
+    },
+    {
+      "id": "TPK-02-deepseek-call0-turn2",
+      "input": { "runId": "run_02", "messageId": "msg_12", "partIndex": 0, "toolCallId": "call_0" },
+      "expected": "run_02:msg_12:0:call_0"
+    },
+    {
+      "id": "TPK-03-same-message-second-part",
+      "input": { "runId": "run_01", "messageId": "msg_10", "partIndex": 1, "toolCallId": "call_0" },
+      "expected": "run_01:msg_10:1:call_0"
+    },
+    {
+      "id": "TPK-04-missing-fields-deterministic-defaults",
+      "input": { "runId": "", "messageId": null, "partIndex": -3, "toolCallId": "call_0" },
+      "expected": "run:msg:0:call_0"
+    }
+  ],
+  "generating_event_cases": [
+    {
+      "id": "L-09-reset-suppresses-turn-completion",
+      "wasGenerating": true,
+      "event": { "threadId": "conv_1", "isGenerating": false, "reason": "reset" },
+      "expect": { "nextGenerating": false, "completedTurn": false, "wasReset": true, "turnFinishedCount": 0, "resetCount": 1 }
+    },
+    {
+      "id": "L-09-reset-even-with-isGenerating-true-forces-false",
+      "wasGenerating": true,
+      "event": { "threadId": "conv_1", "isGenerating": true, "reason": "reset" },
+      "expect": { "nextGenerating": false, "completedTurn": false, "wasReset": true, "turnFinishedCount": 0, "resetCount": 1 }
+    },
+    {
+      "id": "L-09-completed-triggers-turn-completion",
+      "wasGenerating": true,
+      "event": { "threadId": "conv_1", "isGenerating": false, "reason": "completed" },
+      "expect": { "nextGenerating": false, "completedTurn": true, "wasReset": false, "turnFinishedCount": 1, "resetCount": 0 }
+    },
+    {
+      "id": "L-09-stopped-triggers-turn-completion",
+      "wasGenerating": true,
+      "event": { "threadId": "conv_1", "isGenerating": false, "reason": "stopped" },
+      "expect": { "nextGenerating": false, "completedTurn": true, "wasReset": false, "turnFinishedCount": 1, "resetCount": 0 }
+    },
+    {
+      "id": "L-09-idle-completed-no-duplicate-side-effect",
+      "wasGenerating": false,
+      "event": { "threadId": "conv_1", "isGenerating": false, "reason": "completed" },
+      "expect": { "nextGenerating": false, "completedTurn": false, "wasReset": false, "turnFinishedCount": 0, "resetCount": 0 }
+    },
+    {
+      "id": "L-09-start-transitions-to-generating",
+      "wasGenerating": false,
+      "event": { "threadId": "conv_1", "isGenerating": true, "reason": "start" },
+      "expect": { "nextGenerating": true, "completedTurn": false, "wasReset": false, "turnFinishedCount": 0, "resetCount": 0 }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "L-02-stale-snapshot-preserves-live-write-in-place",
+      "invariant": "L-02",
+      "thread_id": "conv_golden_01",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "m1", "role": "user", "content": "hello" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m2", "role": "assistant", "content": "streaming reply" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1300,
+          "fetch_requested_at_ms": 1150,
+          "snapshot_messages": [{ "id": "m1", "role": "user", "content": "hello" }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1", "m2"],
+        "held_message_ids": ["m2"],
+        "stale_snapshot": true,
+        "vanish_incident": true
+      }
+    },
+    {
+      "id": "L-02-boundary-fetch-equal-live-write-marks-stale",
+      "invariant": "L-02",
+      "thread_id": "conv_golden_02",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m1", "role": "user", "content": "q1" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m2", "role": "assistant", "content": "live-latest" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1250,
+          "fetch_requested_at_ms": 1200,
+          "snapshot_messages": [{ "id": "m1", "role": "user", "content": "q1" }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1", "m2"],
+        "held_message_ids": ["m2"],
+        "stale_snapshot": true,
+        "vanish_incident": true
+      }
+    },
+    {
+      "id": "L-02-stale-snapshot-never-regresses-newer-live-content",
+      "invariant": "L-02",
+      "thread_id": "conv_golden_03",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "m1", "role": "assistant", "content": "chunk 1" } },
+        { "op": "merge_live", "at_ms": 1300, "message": { "id": "m1", "role": "assistant", "content": "chunk 1 + chunk 2" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1400,
+          "fetch_requested_at_ms": 1200,
+          "snapshot_messages": [{ "id": "m1", "role": "assistant", "content": "chunk 1" }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1"],
+        "contents_by_id": { "m1": "chunk 1 + chunk 2" },
+        "held_message_ids": [],
+        "stale_snapshot": true,
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-03-tombstone-true-delete-no-vanish-resurrection",
+      "invariant": "L-03",
+      "thread_id": "conv_golden_04",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "m1", "role": "user", "content": "keep" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m2", "role": "assistant", "content": "delete me" } },
+        { "op": "add_tombstone", "at_ms": 1250, "message_id": "m2" },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1300,
+          "fetch_requested_at_ms": 1280,
+          "snapshot_messages": [
+            { "id": "m1", "role": "user", "content": "keep" },
+            { "id": "m2", "role": "assistant", "content": "stale server copy" }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1"],
+        "held_message_ids": [],
+        "dropped_tombstoned_ids": ["m2"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-03-tombstone-blocks-late-live-merge",
+      "invariant": "L-03",
+      "thread_id": "conv_golden_05",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "m1", "role": "user", "content": "keep" } },
+        { "op": "add_tombstone", "at_ms": 1150, "message_id": "m_deleted" },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m_deleted", "role": "assistant", "content": "late frame" } }
+      ],
+      "expect": {
+        "message_ids": ["m1"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-04-delayed-snapshot-inserts-u1-before-streaming-assistant",
+      "invariant": "L-04",
+      "thread_id": "conv_golden_06",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "u1", "role": "user", "content": "prompt" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "a1_streaming", "role": "assistant", "content": "working..." } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1300,
+          "fetch_requested_at_ms": 1250,
+          "snapshot_messages": [{ "id": "a1_streaming", "role": "assistant", "content": "working..." }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["u1", "a1_streaming"],
+        "held_message_ids": ["u1"],
+        "vanish_incident": true
+      }
+    },
+    {
+      "id": "L-04-middle-message-recovered-between-anchors",
+      "invariant": "L-04",
+      "thread_id": "conv_golden_07",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "m1", "role": "user", "content": "first" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "m2_live", "role": "assistant", "content": "middle" } },
+        { "op": "merge_live", "at_ms": 1300, "message": { "id": "m3", "role": "user", "content": "third" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1400,
+          "fetch_requested_at_ms": 1350,
+          "snapshot_messages": [
+            { "id": "m1", "role": "user", "content": "first" },
+            { "id": "m3", "role": "user", "content": "third" }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1", "m2_live", "m3"],
+        "held_message_ids": ["m2_live"],
+        "vanish_incident": true
+      }
+    },
+    {
+      "id": "L-05-slot-replacement-drops-old-branch-without-vanish-incident",
+      "invariant": "L-05",
+      "thread_id": "conv_golden_08",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "u1", "role": "user", "content": "rewrite" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "a1_v1", "role": "assistant", "slotId": "slot-reply-1", "content": "v1" } },
+        { "op": "merge_live", "at_ms": 1300, "message": { "id": "a1_v2", "role": "assistant", "slotId": "slot-reply-1", "content": "v2 regenerated" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1400,
+          "fetch_requested_at_ms": 1350,
+          "snapshot_messages": [
+            { "id": "u1", "role": "user", "content": "rewrite" },
+            { "id": "a1_v1", "role": "assistant", "slotId": "slot-reply-1", "content": "v1" },
+            { "id": "a1_v2", "role": "assistant", "slotId": "slot-reply-1", "content": "v2 regenerated" }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["u1", "a1_v2"],
+        "held_message_ids": [],
+        "path_dropped_ids": ["a1_v1"],
+        "dropped_tombstoned_ids": ["a1_v1"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-05-slot-replacement-rejects-late-v1-live-frame",
+      "invariant": "L-05",
+      "thread_id": "conv_golden_09",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "a1_v1", "role": "assistant", "slotId": "slot-1", "content": "v1" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "a1_v2", "role": "assistant", "slotId": "slot-1", "content": "v2" } },
+        { "op": "merge_live", "at_ms": 1250, "message": { "id": "a1_v1", "role": "assistant", "slotId": "slot-1", "content": "late v1 frame" } }
+      ],
+      "expect": {
+        "message_ids": ["a1_v2"],
+        "contents_by_id": { "a1_v2": "v2" },
+        "path_dropped_ids": ["a1_v1"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-06-cross-thread-late-snapshot-blocked-by-entry-fence",
+      "invariant": "L-06",
+      "thread_id": "conv_golden_10",
+      "entry_fence_ms": 5000,
+      "steps": [
+        { "op": "set_entry_fence", "at_ms": 5000 },
+        { "op": "merge_live", "at_ms": 5100, "message": { "id": "m_new", "role": "user", "content": "new thread msg" } },
+        {
+          "op": "check_entry_snapshot_decision",
+          "fetch_requested_at_ms": 4800,
+          "from_cache": false,
+          "has_live_state": true,
+          "expected_decision": "cache-metadata"
+        }
+      ],
+      "expect": {
+        "message_ids": ["m_new"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-07-new-chat-handshake-one-shot-per-entry-fence",
+      "invariant": "L-07",
+      "thread_id": "conv_golden_11",
+      "entry_fence_ms": 2000,
+      "steps": [
+        { "op": "set_entry_fence", "at_ms": 2000 },
+        { "op": "begin_new_chat_handshake", "at_ms": 2000 },
+        {
+          "op": "check_entry_snapshot_decision",
+          "fetch_requested_at_ms": 1900,
+          "from_cache": false,
+          "has_live_state": false,
+          "expected_decision": "block",
+          "expected_handshake_active": true
+        },
+        { "op": "set_entry_fence", "at_ms": 3000 },
+        {
+          "op": "check_entry_snapshot_decision",
+          "fetch_requested_at_ms": 2900,
+          "from_cache": false,
+          "has_live_state": false,
+          "expected_decision": "reconcile",
+          "expected_handshake_active": false
+        }
+      ],
+      "expect": {
+        "message_ids": [],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-07-explicit-end-handshake-unblocks-reconcile",
+      "invariant": "L-07",
+      "thread_id": "conv_golden_12",
+      "entry_fence_ms": 2000,
+      "steps": [
+        { "op": "set_entry_fence", "at_ms": 2000 },
+        { "op": "begin_new_chat_handshake", "at_ms": 2050 },
+        {
+          "op": "check_entry_snapshot_decision",
+          "fetch_requested_at_ms": 2020,
+          "from_cache": true,
+          "has_live_state": false,
+          "expected_decision": "block",
+          "expected_handshake_active": true
+        },
+        { "op": "end_new_chat_handshake" },
+        {
+          "op": "check_entry_snapshot_decision",
+          "fetch_requested_at_ms": 2020,
+          "from_cache": true,
+          "has_live_state": false,
+          "expected_decision": "reconcile",
+          "expected_handshake_active": false
+        }
+      ],
+      "expect": {
+        "message_ids": [],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-08-optimistic-1-claimed-by-msg-999-preserves-send-key",
+      "invariant": "L-08",
+      "thread_id": "conv_golden_13",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "optimistic-1", "role": "user", "content": "deploy now" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "msg-999", "role": "user", "content": "deploy now", "optimisticId": "optimistic-1" } }
+      ],
+      "expect": {
+        "message_ids": ["msg-999"],
+        "send_keys": ["optimistic-1"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-08-local-user-claimed-by-msg-999-preserves-send-key",
+      "invariant": "L-08",
+      "thread_id": "conv_golden_14",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "local_user_88", "role": "user", "content": "offline msg" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1300,
+          "fetch_requested_at_ms": 1200,
+          "snapshot_messages": [
+            { "id": "msg-999", "role": "user", "content": "offline msg", "metadata": { "optimisticId": "local_user_88" } }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["msg-999"],
+        "send_keys": ["local_user_88"],
+        "held_message_ids": [],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-08-outbox-claimed-during-stale-snapshot-promotes-id-and-keeps-send-key",
+      "invariant": "L-08",
+      "thread_id": "conv_golden_15",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "outbox_15", "role": "user", "content": "queued draft", "clientSendKey": "outbox_15" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1300,
+          "fetch_requested_at_ms": 1100,
+          "snapshot_messages": [
+            { "id": "msg-999", "role": "user", "content": "queued draft", "clientSendKey": "outbox_15" }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["msg-999"],
+        "send_keys": ["outbox_15"],
+        "held_message_ids": [],
+        "stale_snapshot": true,
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-08-legacy-depth-role-optimistic-promotion",
+      "invariant": "L-08",
+      "thread_id": "conv_golden_16",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "opt-depth-1", "role": "user", "depth": 1, "content": "hello" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "msg-1001", "role": "user", "depth": 1, "content": "hello" } }
+      ],
+      "expect": {
+        "message_ids": ["msg-1001"],
+        "send_keys": ["opt-depth-1"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-09-reset-during-active-generation-zero-completion-side-effects",
+      "invariant": "L-09",
+      "thread_id": "conv_golden_17",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "generating_event", "event": { "threadId": "conv_golden_17", "isGenerating": true, "reason": "start" } },
+        { "op": "generating_event", "event": { "threadId": "conv_golden_17", "isGenerating": false, "reason": "reset" } }
+      ],
+      "expect": {
+        "message_ids": [],
+        "is_generating": false,
+        "turn_finished_count": 0,
+        "reset_count": 1,
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-09-reset-then-real-turn-complete-counts-exactly-once",
+      "invariant": "L-09",
+      "thread_id": "conv_golden_18",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "generating_event", "event": { "threadId": "conv_golden_18", "isGenerating": true, "reason": "start" } },
+        { "op": "generating_event", "event": { "threadId": "conv_golden_18", "isGenerating": false, "reason": "reset" } },
+        { "op": "generating_event", "event": { "threadId": "conv_golden_18", "isGenerating": true, "reason": "start" } },
+        { "op": "generating_event", "event": { "threadId": "conv_golden_18", "isGenerating": false, "reason": "completed" } }
+      ],
+      "expect": {
+        "message_ids": [],
+        "is_generating": false,
+        "turn_finished_count": 1,
+        "reset_count": 1,
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-10-vanish-guard-alerts-within-10min-window",
+      "invariant": "L-10",
+      "thread_id": "conv_golden_19",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 10000, "message": { "id": "m1", "role": "user", "content": "persisted" } },
+        { "op": "merge_live", "at_ms": 20000, "message": { "id": "m_vanished", "role": "assistant", "content": "missing on server" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 619000,
+          "fetch_requested_at_ms": 618000,
+          "snapshot_messages": [{ "id": "m1", "role": "user", "content": "persisted" }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1", "m_vanished"],
+        "held_message_ids": ["m_vanished"],
+        "vanish_incident": true,
+        "vanish_missing_ids": ["m_vanished"]
+      }
+    },
+    {
+      "id": "L-10-vanish-guard-silent-after-10min-window-still-preserves-message",
+      "invariant": "L-10",
+      "thread_id": "conv_golden_20",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 10000, "message": { "id": "m1", "role": "user", "content": "persisted" } },
+        { "op": "merge_live", "at_ms": 20000, "message": { "id": "m_old_live", "role": "assistant", "content": "older than 10m" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 625000,
+          "fetch_requested_at_ms": 624000,
+          "snapshot_messages": [{ "id": "m1", "role": "user", "content": "persisted" }]
+        }
+      ],
+      "expect": {
+        "message_ids": ["m1", "m_old_live"],
+        "held_message_ids": ["m_old_live"],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-11-bounded-fifo-eviction-at-1000-entries",
+      "invariant": "L-11",
+      "thread_id": "conv_golden_21",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "fill_live_writes", "prefix": "bulk_", "count": 1005, "start_ms": 1000 },
+        { "op": "assert_live_write_presence", "present": ["bulk_5", "bulk_500", "bulk_1004"], "absent": ["bulk_0", "bulk_4"] }
+      ],
+      "expect": {
+        "message_ids": [],
+        "vanish_incident": false
+      }
+    },
+    {
+      "id": "L-04-weak-network-out-of-order-multiple-snapshots",
+      "invariant": "L-04",
+      "thread_id": "conv_golden_22",
+      "entry_fence_ms": 1000,
+      "steps": [
+        { "op": "merge_live", "at_ms": 1100, "message": { "id": "u1", "role": "user", "content": "turn 1" } },
+        { "op": "merge_live", "at_ms": 1200, "message": { "id": "a1", "role": "assistant", "content": "reply 1" } },
+        { "op": "merge_live", "at_ms": 1300, "message": { "id": "u2", "role": "user", "content": "turn 2" } },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1400,
+          "fetch_requested_at_ms": 1150,
+          "snapshot_messages": [{ "id": "u1", "role": "user", "content": "turn 1" }]
+        },
+        {
+          "op": "reconcile_snapshot",
+          "at_ms": 1500,
+          "fetch_requested_at_ms": 1450,
+          "snapshot_messages": [
+            { "id": "u1", "role": "user", "content": "turn 1" },
+            { "id": "a1", "role": "assistant", "content": "reply 1" },
+            { "id": "u2", "role": "user", "content": "turn 2" },
+            { "id": "a2", "role": "assistant", "content": "reply 2 from server" }
+          ]
+        }
+      ],
+      "expect": {
+        "message_ids": ["u1", "a1", "u2", "a2"],
+        "held_message_ids": [],
+        "stale_snapshot": false,
+        "vanish_incident": false
+      }
+    }
+  ]
+}

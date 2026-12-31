@@ -1,0 +1,1145 @@
+/* ==========================================================================
+   TablesView — Codync Five Rules + Single-Row Toolbar + Strict 40px Flex Rows
+   1) Compact single-row toolbar (flex-wrap: nowrap, graceful search shrink).
+   2) Strict 40px row height with display: flex; align-items: center on ALL
+      cell types (select, text, number, boolean, date, multi_select).
+   3) Fill OR border, never both. Strictly theme.css tokens.
+   ========================================================================== */
+
+.tables-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background-color: var(--background);
+}
+
+/* Left Tables Roster (272px default, 54px header) */
+.tables-roster {
+  width: var(--roster-width-default);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background-color: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.tables-roster-header {
+  height: var(--roster-header-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-14) 0 var(--space-16);
+  background-color: var(--surface);
+}
+
+.tables-roster-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.tables-roster-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.tables-space-bar {
+  padding: 0 var(--space-12) var(--space-8);
+}
+
+.tables-space-select {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--hover), background-color var(--hover);
+}
+
+.tables-space-select:hover {
+  border-color: var(--outline);
+}
+
+.tables-search-wrap {
+  padding: 0 var(--space-12) var(--space-8);
+  position: relative;
+}
+
+.tables-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-24) 0 var(--space-10);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-callout);
+}
+
+.tables-search-input:focus {
+  border-color: var(--focus);
+}
+
+.tables-search-input::placeholder {
+  color: var(--tertiary);
+}
+
+.tables-search-clear {
+  position: absolute;
+  right: 18px;
+  top: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tables-search-clear:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.tables-roster-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-10) var(--space-16);
+}
+
+.tables-roster-error {
+  margin: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.tables-roster-empty {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  line-height: var(--leading-body);
+}
+
+.tables-roster-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-m);
+  transition: background-color var(--hover);
+}
+
+.tables-roster-row-wrap:hover {
+  background-color: var(--bubble-agent);
+}
+
+.tables-roster-row-wrap.is-selected {
+  background-color: var(--roster-selected);
+}
+
+.tables-roster-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8);
+  border-radius: var(--radius-m);
+  text-align: left;
+  color: var(--text);
+}
+
+.tables-roster-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: var(--text-callout);
+}
+
+.tables-roster-row-wrap.is-selected .tables-roster-icon {
+  color: var(--text);
+}
+
+.tables-roster-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.tables-roster-name {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tables-roster-meta {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tables-roster-more-btn {
+  width: 24px;
+  height: 24px;
+  margin-right: var(--space-4);
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity var(--hover), background-color var(--hover), color var(--hover);
+}
+
+.tables-roster-row-wrap:hover .tables-roster-more-btn,
+.tables-roster-row-wrap:focus-within .tables-roster-more-btn,
+.tables-roster-more-btn[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.tables-roster-more-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* Right Spreadsheet Canvas */
+.tables-canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+.tables-canvas-empty {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-32);
+}
+
+.tables-empty-state {
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-12);
+}
+
+.tables-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tables-empty-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tables-empty-desc {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+}
+
+/* Primary ink pill CTA & quiet secondary fill button */
+.tables-btn-primary {
+  height: 30px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.tables-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.tables-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.tables-btn-primary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.tables-btn-secondary {
+  height: 30px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.tables-btn-secondary:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.tables-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.tables-btn-secondary.is-active {
+  background-color: var(--field-strong);
+}
+
+.tables-btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Compact Single-Row Top Toolbar (flex-wrap: nowrap across 1024-1440px) */
+.tables-topbar {
+  height: var(--roster-header-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: 0 var(--space-16);
+  border-bottom: 1px solid var(--border);
+  background-color: var(--background);
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.tables-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex: 1 1 80px;
+  min-width: 64px;
+}
+
+.tables-topbar-title-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tables-topbar-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tables-topbar-desc {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.tables-topbar-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.tables-toolbar-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 152px;
+  min-width: 84px;
+}
+
+.tables-toolbar-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--tertiary);
+  pointer-events: none;
+}
+
+.tables-toolbar-search-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  /* stylelint-disable-next-line codync/design-values -- 28px clears the 13px search icon at left: 9px */
+  padding: 0 var(--space-24) 0 28px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-caption);
+  transition: border-color var(--hover);
+}
+
+.tables-toolbar-search-input:focus {
+  border-color: var(--focus);
+}
+
+.tables-toolbar-search-input::placeholder {
+  color: var(--tertiary);
+}
+
+.tables-toolbar-search-clear {
+  position: absolute;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tables-toolbar-search-clear:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.tables-toolbar-select {
+  height: 30px;
+  max-width: 104px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  cursor: pointer;
+  flex-shrink: 1;
+  min-width: 72px;
+  transition: background-color var(--hover);
+}
+
+.tables-toolbar-select:hover {
+  background-color: var(--field-strong);
+}
+
+.tables-banner-error {
+  margin: var(--space-8) var(--space-16) 0;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+/* Filter Popover — floating layer uses 1px solid --outline */
+.tables-filter-popover {
+  width: 268px;
+  padding: var(--space-14);
+  border-radius: var(--radius-xl);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-m);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  z-index: 60;
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.tables-filter-popover[data-starting-style],
+.tables-filter-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.tables-filter-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tables-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-6);
+}
+
+/* High-Density Minimalist Spreadsheet Grid */
+.tables-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  background-color: var(--background);
+}
+
+.tables-grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: max-content;
+  min-width: 100%;
+  font-size: var(--text-callout);
+}
+
+.tables-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: 36px;
+  padding: 0;
+  background-color: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  font-weight: 500;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  text-align: left;
+  user-select: none;
+}
+
+.tables-grid thead th.tables-col-index {
+  width: 54px;
+  min-width: 54px;
+  max-width: 54px;
+  text-align: center;
+  left: 0;
+  z-index: 12;
+  color: var(--tertiary);
+}
+
+.tables-grid thead th.tables-col-add-field {
+  width: 44px;
+  min-width: 44px;
+  border-right: none;
+  text-align: center;
+}
+
+.tables-th-inner {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-8);
+}
+
+.tables-th-sort-btn {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--secondary);
+  text-align: left;
+  transition: color var(--hover);
+}
+
+.tables-th-sort-btn:hover {
+  color: var(--text);
+}
+
+.tables-th-type-icon {
+  color: var(--tertiary);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tables-th-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tables-th-required {
+  color: var(--danger);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.tables-th-sort-indicator {
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.tables-th-menu-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity var(--hover), background-color var(--hover), color var(--hover);
+}
+
+.tables-grid thead th:hover .tables-th-menu-btn,
+.tables-th-menu-btn[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.tables-th-menu-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.tables-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 15;
+}
+
+.tables-col-resizer:hover,
+.tables-col-resizer.is-resizing {
+  background-color: var(--outline);
+}
+
+.tables-add-col-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tables-add-col-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+/* Grid Body Rows — STRICT 40px height + exact flex vertical centering on ALL cell types */
+.tables-grid tbody tr {
+  height: 40px;
+  transition: background-color var(--hover);
+}
+
+.tables-grid tbody tr:hover {
+  background-color: var(--surface);
+}
+
+.tables-grid tbody td {
+  height: 40px;
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  color: var(--text);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.tables-grid tbody td.tables-cell-index {
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  background-color: var(--background);
+  text-align: center;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.tables-grid tbody tr:hover td.tables-cell-index {
+  background-color: var(--surface);
+}
+
+.tables-row-expand-btn {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+  transition: color var(--hover), background-color var(--hover);
+}
+
+.tables-row-expand-btn:hover {
+  color: var(--text);
+  background-color: var(--field);
+}
+
+.tables-row-expand-icon {
+  display: none;
+}
+
+.tables-grid tbody tr:hover .tables-row-num {
+  display: none;
+}
+
+.tables-grid tbody tr:hover .tables-row-expand-icon {
+  display: inline-flex;
+}
+
+.tables-cell-spacer {
+  border-right: none;
+}
+
+.tables-cell {
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--space-10);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  cursor: text;
+  overflow: hidden;
+}
+
+.tables-cell.is-number {
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.tables-cell.is-boolean {
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tables-cell.is-editing {
+  padding: 0;
+  box-shadow: inset 0 0 0 2px var(--accent-fill);
+  background-color: var(--background);
+}
+
+.tables-cell-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-callout);
+  line-height: 1;
+  color: var(--text);
+}
+
+.tables-cell-text.is-link {
+  color: var(--secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tables-cell-placeholder {
+  color: var(--tertiary);
+  font-size: var(--text-caption);
+  line-height: 1;
+}
+
+.tables-cell-input {
+  width: 100%;
+  height: 40px;
+  border: none;
+  outline: none;
+  background-color: transparent;
+  padding: 0 var(--space-10);
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: 40px;
+}
+
+.tables-cell-input.is-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Exact vertical centering for native <select> inside 40px flex cell */
+.tables-cell-select {
+  width: 100%;
+  height: 32px;
+  border: none;
+  outline: none;
+  background-color: transparent;
+  padding: 0 var(--space-4);
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.tables-bool-toggle {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--hover), border-color var(--hover), transform var(--press);
+}
+
+.tables-bool-toggle:hover {
+  border-color: var(--text);
+}
+
+.tables-bool-toggle.is-checked {
+  background-color: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+
+.tables-pill-list {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+.tables-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Multi-select Popover — floating layer uses 1px solid --outline */
+.tables-multiselect-popover {
+  min-width: 196px;
+  max-width: 260px;
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-m);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  z-index: 65;
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.tables-multiselect-popover[data-starting-style],
+.tables-multiselect-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.tables-multiselect-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-l);
+  font-size: var(--text-callout);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.tables-multiselect-option:hover {
+  background-color: var(--field);
+}
+
+.tables-multiselect-option.is-selected {
+  background-color: var(--roster-selected);
+  font-weight: 500;
+}
+
+.tables-grid-empty-row td {
+  padding: var(--space-32) var(--space-16);
+  text-align: center;
+  color: var(--tertiary);
+  font-size: var(--text-callout);
+  border-right: none;
+}
+
+/* Pagination Footer */
+.tables-footer {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-16);
+  border-top: 1px solid var(--border);
+  background-color: var(--surface);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.tables-footer-pages {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+/* Presets Grid in Create Table Dialog — filled cards, zero outer border */
+.tables-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.tables-preset-card {
+  padding: var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  transition: background-color var(--hover);
+}
+
+.tables-preset-card:hover {
+  background-color: var(--field);
+}
+
+.tables-preset-card.is-selected {
+  background-color: var(--field-strong);
+}
+
+.tables-preset-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tables-preset-desc {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  line-height: var(--leading-tight);
+}
+
+.tables-dialog-textarea {
+  width: 100%;
+  min-height: 150px;
+  padding: var(--space-10);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.tables-dialog-textarea:focus {
+  border-color: var(--focus);
+}
+
+.tables-dialog-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--text-callout);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.tables-dialog-hint {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  line-height: var(--leading-tight);
+}
+
+/* Right-Side Record Detail Sheet — floating layer uses 1px solid --outline */
+.tables-sheet-popup {
+  position: fixed;
+  top: var(--space-12);
+  right: var(--space-12);
+  bottom: var(--space-12);
+  width: min(440px, calc(100vw - 24px));
+  border-radius: var(--radius-l);
+  background-color: var(--sheet);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-xl);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 70;
+  transition: opacity var(--layout), transform var(--layout);
+}
+
+.tables-sheet-popup[data-starting-style],
+.tables-sheet-popup[data-ending-style] {
+  opacity: 0;
+  transform: translateX(16px);
+}
+
+.tables-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-16) var(--space-20) var(--space-12);
+  border-bottom: 1px solid var(--border);
+}
+
+.tables-sheet-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tables-sheet-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.tables-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-16) var(--space-20);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.tables-sheet-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.tables-sheet-field-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.tables-sheet-multiselect-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.tables-sheet-choice-chip {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tables-sheet-choice-chip:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.tables-sheet-choice-chip.is-selected {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.tables-sheet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-20) var(--space-16);
+  border-top: 1px solid var(--border);
+}
+
+.tables-sheet-footer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.tables-status-hint {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-callout);
+  color: var(--tertiary);
+}

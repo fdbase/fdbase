@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-github",
+  "slug": "ext-conn-github",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.data.connector/v1"
+  ],
+  "name": {
+    "en": "GitHub Issues & Projects",
+    "zh-CN": "GitHub Issues 与项目"
+  },
+  "description": {
+    "en": "Two-way sync for GitHub Issues, PRs, Comments, and Projects v2 with FDBase work items—real-time HMAC webhooks, HITL-approved writebacks, and GitHub Enterprise Server support.",
+    "zh-CN": "双向同步 GitHub Issues、PR、评论与 Projects v2 至 FDBase 工作项，支持实时 HMAC 验签 Webhook、审批受控写回、自定义映射及 GitHub Enterprise Server 接入。"
+  },
+  "egressDomains": [
+    "api.github.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-github/v0.17.0/ext-conn-github-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "25cc3126455b2d5a0034941ad806666c145afdf899f3b4a568bced1164f4e4b8",
+        "sizeBytes": 3175701
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-github/v0.17.0/ext-conn-github-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "9d952801458b7b1703f73b1671c7711972f274dc0a62768daa317f4352bdefa4",
+        "sizeBytes": 2866086
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-github/v0.17.0/ext-conn-github-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "e254de4b469d37396c952d3f57d2bb47d752f667fb3f23ad656067365348daed",
+        "sizeBytes": 2961303
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-github:0.17.0",
+      "digest": "sha256:fb5c12c79601abc92ac60ee3f1601bbb9f405ab27756386db89a2bd3bad81ee1"
+    }
+  }
+}

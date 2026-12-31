@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext-matrix-extractor",
+  "slug": "ext-matrix-extractor",
+  "version": "1.0.0",
+  "name": {
+    "en": "Batch Document Matrix Extractor",
+    "zh-CN": "批量合同与单据结构化矩阵提取器"
+  },
+  "description": {
+    "en": "High-throughput concurrent Rust sidecar extracting typed fields from bilingual EN/ZH contracts, invoices, PI/B/L, and quotations with exact source provenance and missing required field diagnostics.",
+    "zh-CN": "高性能纯 Rust 并发提取引擎，从中英双语合同、发票、形式发票（PI）、提单（B/L）和报价单中批量抽取结构化字段，为每个单元格附带精确来源溯源并输出必填项缺失诊断。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "healthcheck": "/healthz",
+    "rpcTimeoutSec": 60
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "space:read",
+      "space:write"
+    ],
+    "egressDomains": []
+  },
+  "vaultSecrets": [],
+  "publicRoutes": [
+    "/api/matrix/extract",
+    "/healthz"
+  ],
+  "resources": {
+    "cpuMillis": 1000,
+    "memoryMib": 512,
+    "maxPids": 64,
+    "idleTimeoutSec": 600
+  },
+  "capabilities": [
+    "tools",
+    "http"
+  ],
+  "tools": [
+    {
+      "name": "matrix_extract_batch",
+      "module_id": "ext-matrix-extractor",
+      "description": "Concurrently extract typed fields (text, number, currency, date, boolean) from a batch of bilingual EN/ZH contracts, invoices, PI/B/L, or quotations with exact source provenance and missing required field diagnostics.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "table_name": { "type": "string" },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": { "type": "string" },
+                    "label": { "type": "string" },
+                    "field_type": {
+                      "type": "string",
+                      "enum": ["text", "number", "currency", "date", "boolean"]
+                    },
+                    "aliases": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "required": { "type": "boolean" }
+                  },
+                  "required": ["key", "label", "field_type"]
+                }
+              }
+            },
+            "required": ["table_name", "fields"]
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "doc_id": { "type": "string" },
+                "source_uri": { "type": "string" },
+                "title": { "type": "string" },
+                "content": { "type": "string" },
+                "pages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "page_no": { "type": "integer", "minimum": 1 },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["text"]
+                  }
+                }
+              },
+              "required": ["doc_id", "source_uri"]
+            }
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 32 },
+              "max_snippet_chars": { "type": "integer", "minimum": 32, "maximum": 1000 }
+            }
+          }
+        },
+        "required": ["schema", "documents"]
+      }
+    },
+    {
+      "name": "matrix_validate_schema",
+      "module_id": "ext-matrix-extractor",
+      "description": "Strictly validate a MatrixTableSchema definition, checking table_name, unique snake_case field keys, types, labels, and alias collisions.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "table_name": { "type": "string" },
+              "fields": { "type": "array" }
+            },
+            "required": ["table_name", "fields"]
+          }
+        },
+        "required": ["schema"]
+      }
+    },
+    {
+      "name": "matrix_commit_rows",
+      "module_id": "ext-matrix-extractor",
+      "description": "Approval-gated commit of extracted matrix rows into the target workspace table with idempotent commit_id tracking and required-field completeness checks.",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "table_name": { "type": "string" },
+          "commit_id": { "type": "string" },
+          "allow_incomplete": { "type": "boolean" },
+          "rows": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        },
+        "required": ["table_name", "rows"]
+      }
+    }
+  ]
+}

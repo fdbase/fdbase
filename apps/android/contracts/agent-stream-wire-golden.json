@@ -1,0 +1,650 @@
+{
+  "$schema": "https://fdbase.com/schemas/agent-stream-wire-golden.v1.json",
+  "schema_version": "fdbase.agent.stream.wire.golden/v1",
+  "description": "FDBase Rust native POST /api/v1/conversations/{id}/messages/stream, GET /api/v1/events/stream?since=<rev>, GET /api/v1/capabilities, and L2 Agent Run SSE/steer/clarify Golden contract vectors (SSOT for Rust microkernel, Web, Desktop, iOS, and Android).",
+  "endpoints": {
+    "capabilities": "GET /api/v1/capabilities",
+    "events_stream": "GET /api/v1/events/stream?since=<rev>",
+    "conversation_messages_stream": "POST /api/v1/conversations/{id}/messages/stream",
+    "conversation_stop": "POST /api/v1/conversations/{id}/stop",
+    "events": "GET /api/v1/agent/runs/{run_id}/events",
+    "steer": "POST /api/v1/agent/runs/{run_id}/steer",
+    "clarify": "POST /api/v1/agent/runs/{run_id}/clarify/{question_id}"
+  },
+  "rust_event_stream_types": [
+    "approval_created",
+    "approval_decided",
+    "conversation_updated",
+    "heartbeat",
+    "removed",
+    "resync_required",
+    "update_available"
+  ],
+  "canonical_event_types": [
+    "thinking.delta",
+    "text.delta",
+    "tool.start",
+    "tool.update",
+    "tool.end",
+    "status",
+    "context.compacted",
+    "steer.accepted",
+    "clarify.requested",
+    "clarify.answered",
+    "approval.requested",
+    "subagent.promoted",
+    "subagent.event",
+    "buffer.gap",
+    "run.terminal"
+  ],
+  "canonical_terminal_reasons": [
+    "completed",
+    "aborted",
+    "error",
+    "reset"
+  ],
+  "canonical_steer_modes": [
+    "interrupt",
+    "append",
+    "promote_subagent"
+  ],
+  "canonical_approval_cancel_reason_steer": "cancelled_by_steer",
+  "envelope_frames": [
+    {
+      "id": "frame-01-status-context-ready",
+      "sse_event": "status",
+      "sse_id": "1",
+      "envelope": {
+        "seq": 1,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "status",
+        "timestamp": "2026-12-27T01:00:00.01Z",
+        "payload": {
+          "status": "context_ready",
+          "context_manifest": {
+            "engine": "gateway",
+            "model_alias": "default",
+            "approval_mode": "confirm_write",
+            "tools_count": 8,
+            "estimated_tokens": 1840,
+            "budget_tokens": 24000
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-02-thinking-delta",
+      "sse_event": "thinking.delta",
+      "sse_id": "2",
+      "envelope": {
+        "seq": 2,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "thinking.delta",
+        "timestamp": "2026-12-27T01:00:00.045Z",
+        "payload": {
+          "delta": "Inspecting order margins across EU shipments before proposing discount."
+        }
+      }
+    },
+    {
+      "id": "frame-03-text-delta-live",
+      "sse_event": "text.delta",
+      "sse_id": "3",
+      "envelope": {
+        "seq": 3,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "text.delta",
+        "timestamp": "2026-12-27T01:00:00.09Z",
+        "payload": {
+          "delta": "正在核对欧盟区订单毛利率与折扣审批阈值。"
+        }
+      }
+    },
+    {
+      "id": "frame-04-tool-start-call0",
+      "sse_event": "tool.start",
+      "sse_id": "4",
+      "envelope": {
+        "seq": 4,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "tool.start",
+        "timestamp": "2026-12-27T01:00:00.12Z",
+        "payload": {
+          "tool_call_id": "call_0",
+          "tool_name": "ontology_query",
+          "data": {
+            "namespace": "foreign_trade",
+            "object_type": "order",
+            "limit": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-05-tool-update-progress",
+      "sse_event": "tool.update",
+      "sse_id": "5",
+      "envelope": {
+        "seq": 5,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "tool.update",
+        "timestamp": "2026-12-27T01:00:00.25Z",
+        "payload": {
+          "tool_call_id": "call_0",
+          "tool_name": "ontology_query",
+          "delta": "Scanned 50/50 rows via OSP pushdown"
+        }
+      }
+    },
+    {
+      "id": "frame-06-tool-end-inline",
+      "sse_event": "tool.end",
+      "sse_id": "6",
+      "envelope": {
+        "seq": 6,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "tool.end",
+        "timestamp": "2026-12-27T01:00:00.31Z",
+        "payload": {
+          "tool_call_id": "call_0",
+          "tool_name": "ontology_query",
+          "data": {
+            "row_count": 50,
+            "duration_ms": 190
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-07-tool-end-cas-truncated-over-32kib",
+      "sse_event": "tool.end",
+      "sse_id": "7",
+      "envelope": {
+        "seq": 7,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "tool.end",
+        "timestamp": "2026-12-27T01:00:00.48Z",
+        "truncated": true,
+        "payload": {
+          "truncated": true,
+          "original_bytes": 262144,
+          "blob_ref": "blobs/org_demo/ab/ab12cd34ef567890abcdef1234567890abcdef1234567890abcdef1234567890",
+          "preview": "{\"tool_call_id\":\"call_1\",\"tool_name\":\"run_analysis_script\",\"summary\":\"Top 20 SKU margin anomalies...\"}"
+        }
+      }
+    },
+    {
+      "id": "frame-08-clarify-requested",
+      "sse_event": "clarify.requested",
+      "sse_id": "8",
+      "envelope": {
+        "seq": 8,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "clarify.requested",
+        "timestamp": "2026-12-27T01:00:01Z",
+        "payload": {
+          "question_id": "q_clarify_01",
+          "run_id": "run_01JGOLDEN000000000000001",
+          "title": "请选择本次调价覆盖范围",
+          "items": [
+            {
+              "id": "scope",
+              "prompt": "应用折扣范围",
+              "kind": "single_select",
+              "required": true,
+              "options": [
+                { "id": "eu_vip", "label": "仅欧盟 VIP 客户（推荐）", "description": "影响 12 笔订单，毛利率维持 >= 22%" },
+                { "id": "eu_all", "label": "全部欧盟待发订单", "description": "影响 47 笔订单，需 VP 二次审批" }
+              ]
+            },
+            {
+              "id": "note",
+              "prompt": "补充审批备注（可选）",
+              "kind": "free_text"
+            }
+          ],
+          "created_at": "2026-12-27T01:00:01Z",
+          "expires_at": "2026-12-27T01:15:01Z"
+        }
+      }
+    },
+    {
+      "id": "frame-09-clarify-answered",
+      "sse_event": "clarify.answered",
+      "sse_id": "9",
+      "envelope": {
+        "seq": 9,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "clarify.answered",
+        "timestamp": "2026-12-27T01:00:04.2Z",
+        "payload": {
+          "question_id": "q_clarify_01",
+          "answered_by": "usr_owner_01"
+        }
+      }
+    },
+    {
+      "id": "frame-10-approval-requested-with-what-if",
+      "sse_event": "approval.requested",
+      "sse_id": "10",
+      "envelope": {
+        "seq": 10,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "approval.requested",
+        "timestamp": "2026-12-27T01:00:05Z",
+        "payload": {
+          "approval_id": "apr_01JGOLDEN000000000000009",
+          "status": "waiting_approval",
+          "impact_preview": {
+            "namespace": "foreign_trade",
+            "action_type": "approve_discount",
+            "valid": true,
+            "requires_approval": true,
+            "approver_roles": ["admin", "finance_vp"],
+            "affected_objects": 12,
+            "duration_micros": 1420,
+            "diffs": [
+              {
+                "object_type": "order",
+                "object_id": "ORD-2026-0881",
+                "kind": "mutate_object",
+                "field": "fld_discount_pct",
+                "before": 8.0,
+                "after": 12.5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-11-steer-accepted-phase-c-cancelled-by-steer",
+      "sse_event": "steer.accepted",
+      "sse_id": "11",
+      "envelope": {
+        "seq": 11,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "steer.accepted",
+        "timestamp": "2026-12-27T01:00:06.1Z",
+        "payload": {
+          "client_send_key": "steer_key_phase_c_01",
+          "mode": "interrupt",
+          "phase": "waiting_approval",
+          "cancel_reason": "cancelled_by_steer",
+          "cancelled_approval_ids": ["apr_01JGOLDEN000000000000009"],
+          "queue_depth": 1,
+          "promote_subagent_id": ""
+        }
+      }
+    },
+    {
+      "id": "frame-12-steer-accepted-append",
+      "sse_event": "steer.accepted",
+      "sse_id": "12",
+      "envelope": {
+        "seq": 12,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "steer.accepted",
+        "timestamp": "2026-12-27T01:00:06.8Z",
+        "payload": {
+          "client_send_key": "steer_key_append_02",
+          "mode": "append",
+          "phase": "running",
+          "queue_depth": 2,
+          "promote_subagent_id": ""
+        }
+      }
+    },
+    {
+      "id": "frame-13-steer-accepted-promote-subagent",
+      "sse_event": "steer.accepted",
+      "sse_id": "13",
+      "envelope": {
+        "seq": 13,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "steer.accepted",
+        "timestamp": "2026-12-27T01:00:07.1Z",
+        "payload": {
+          "client_send_key": "steer_key_promote_03",
+          "mode": "promote_subagent",
+          "phase": "running",
+          "queue_depth": 1,
+          "promote_subagent_id": "sub_01JGOLDEN000000000000077"
+        }
+      }
+    },
+    {
+      "id": "frame-14-subagent-promoted",
+      "sse_event": "subagent.promoted",
+      "sse_id": "14",
+      "envelope": {
+        "seq": 14,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "subagent.promoted",
+        "timestamp": "2026-12-27T01:00:07.105Z",
+        "payload": {
+          "subagent_id": "sub_01JGOLDEN000000000000077"
+        }
+      }
+    },
+    {
+      "id": "frame-14b-subagent-event",
+      "sse_event": "subagent.event",
+      "sse_id": "15",
+      "envelope": {
+        "seq": 15,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "subagent.event",
+        "timestamp": "2026-12-27T01:00:07.5Z",
+        "payload": {
+          "subagent_id": "sub_01JGOLDEN000000000000077",
+          "event_type": "tool.end",
+          "summary": "Subagent completed EU customs tariff check."
+        }
+      }
+    },
+    {
+      "id": "frame-15-context-compacted",
+      "sse_event": "context.compacted",
+      "sse_id": "15",
+      "envelope": {
+        "seq": 15,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "context.compacted",
+        "timestamp": "2026-12-27T01:00:08.5Z",
+        "payload": {
+          "compacted_messages": 42,
+          "estimated_tokens": 9200,
+          "budget_tokens": 24000,
+          "archive_blob_key": "blobs/org_demo/ef/ef901234567890abcdef1234567890abcdef1234567890abcdef1234567890ab"
+        }
+      }
+    },
+    {
+      "id": "frame-16-buffer-gap-triggers-run-snapshot",
+      "sse_event": "buffer.gap",
+      "sse_id": "",
+      "envelope": {
+        "seq": 0,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "buffer.gap",
+        "timestamp": "2026-12-27T01:00:09Z",
+        "payload": {
+          "requested_after_seq": 3,
+          "oldest_available_seq": 260,
+          "latest_seq": 312,
+          "dropped_frames": 256,
+          "recovery_action": "run.snapshot"
+        }
+      }
+    },
+    {
+      "id": "frame-17-text-delta-run-snapshot-replay",
+      "sse_event": "text.delta",
+      "sse_id": "1",
+      "envelope": {
+        "seq": 1,
+        "run_id": "run_01JGOLDEN000000000000002",
+        "type": "text.delta",
+        "timestamp": "2026-12-27T01:00:10Z",
+        "payload": {
+          "delta": "已完成欧盟 VIP 客户 12 笔订单毛利率复核并生成调价草案。",
+          "snapshot": true
+        }
+      }
+    },
+    {
+      "id": "frame-18-run-terminal-completed",
+      "sse_event": "run.terminal",
+      "sse_id": "18",
+      "envelope": {
+        "seq": 18,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "type": "run.terminal",
+        "reason": "completed",
+        "timestamp": "2026-12-27T01:00:12Z",
+        "payload": {
+          "status": "completed"
+        }
+      }
+    },
+    {
+      "id": "frame-19-run-terminal-aborted",
+      "sse_event": "run.terminal",
+      "sse_id": "19",
+      "envelope": {
+        "seq": 19,
+        "run_id": "run_01JGOLDEN000000000000003",
+        "type": "run.terminal",
+        "reason": "aborted",
+        "timestamp": "2026-12-27T01:00:13Z",
+        "payload": {
+          "status": "aborted",
+          "error": "cancelled by user"
+        }
+      }
+    },
+    {
+      "id": "frame-20-run-terminal-error",
+      "sse_event": "run.terminal",
+      "sse_id": "20",
+      "envelope": {
+        "seq": 20,
+        "run_id": "run_01JGOLDEN000000000000004",
+        "type": "run.terminal",
+        "reason": "error",
+        "timestamp": "2026-12-27T01:00:14Z",
+        "payload": {
+          "status": "failed",
+          "error": "upstream provider timeout"
+        }
+      }
+    },
+    {
+      "id": "frame-21-run-terminal-reset",
+      "sse_event": "run.terminal",
+      "sse_id": "21",
+      "envelope": {
+        "seq": 21,
+        "run_id": "run_01JGOLDEN000000000000005",
+        "type": "run.terminal",
+        "reason": "reset",
+        "timestamp": "2026-12-27T01:00:15Z",
+        "payload": {
+          "status": "queued",
+          "snapshot": true
+        }
+      }
+    }
+  ],
+  "steer_vectors": [
+    {
+      "id": "steer-01-phase-b-interrupt",
+      "request": {
+        "mode": "interrupt",
+        "content": "改用 10% 上限重新核算毛利率",
+        "client_send_key": "steer_key_01"
+      },
+      "response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "phase": "running",
+        "queue_depth": 1
+      }
+    },
+    {
+      "id": "steer-02-phase-c-cancels-pending-approval",
+      "request": {
+        "mode": "interrupt",
+        "content": "取消原折扣审批，改为仅对 A 类客户降价 5%",
+        "client_send_key": "steer_key_phase_c_01"
+      },
+      "response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "phase": "waiting_approval",
+        "cancelled_approval_ids": ["apr_01JGOLDEN000000000000009"],
+        "queue_depth": 1
+      }
+    },
+    {
+      "id": "steer-03-idempotent-retry",
+      "request": {
+        "mode": "interrupt",
+        "content": "取消原折扣审批，改为仅对 A 类客户降价 5%",
+        "client_send_key": "steer_key_phase_c_01"
+      },
+      "response": {
+        "accepted": true,
+        "deduplicated": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "phase": "waiting_approval",
+        "cancelled_approval_ids": ["apr_01JGOLDEN000000000000009"],
+        "queue_depth": 1
+      }
+    },
+    {
+      "id": "steer-04-append-followup",
+      "request": {
+        "mode": "append",
+        "content": "顺便附上德国仓近 30 天退货率",
+        "client_send_key": "steer_key_append_02"
+      },
+      "response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "phase": "running",
+        "queue_depth": 2
+      }
+    },
+    {
+      "id": "steer-05-promote-subagent",
+      "request": {
+        "mode": "promote_subagent",
+        "client_send_key": "steer_key_promote_03",
+        "promote_subagent_id": "sub_01JGOLDEN000000000000077"
+      },
+      "response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "phase": "running",
+        "queue_depth": 1
+      }
+    }
+  ],
+  "clarify_vectors": [
+    {
+      "id": "clarify-01-single-and-free-text",
+      "question": {
+        "question_id": "q_clarify_01",
+        "run_id": "run_01JGOLDEN000000000000001",
+        "title": "请选择本次调价覆盖范围",
+        "items": [
+          {
+            "id": "scope",
+            "prompt": "应用折扣范围",
+            "kind": "single_select",
+            "required": true,
+            "options": [
+              { "id": "eu_vip", "label": "仅欧盟 VIP 客户（推荐）", "description": "影响 12 笔订单" },
+              { "id": "eu_all", "label": "全部欧盟待发订单", "description": "影响 47 笔订单" }
+            ]
+          },
+          {
+            "id": "note",
+            "prompt": "补充审批备注",
+            "kind": "free_text"
+          }
+        ],
+        "created_at": "2026-12-27T01:00:01Z",
+        "expires_at": "2026-12-27T01:15:01Z"
+      },
+      "answer_request": {
+        "answers": {
+          "scope": "eu_vip",
+          "note": "仅覆盖 Q4 续约客户"
+        }
+      },
+      "answer_response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "question_id": "q_clarify_01"
+      }
+    },
+    {
+      "id": "clarify-02-multi-select",
+      "question": {
+        "question_id": "q_clarify_02",
+        "run_id": "run_01JGOLDEN000000000000001",
+        "title": "勾选需要附带导出的报表维度",
+        "items": [
+          {
+            "id": "dimensions",
+            "prompt": "报表维度",
+            "kind": "multi_select",
+            "required": true,
+            "options": [
+              { "id": "margin", "label": "毛利率明细" },
+              { "id": "freight", "label": "海运附加费" },
+              { "id": "returns", "label": "退货率统计" }
+            ]
+          }
+        ],
+        "created_at": "2026-12-27T01:02:00Z"
+      },
+      "answer_request": {
+        "answers": {
+          "dimensions": ["margin", "freight"]
+        }
+      },
+      "answer_response": {
+        "accepted": true,
+        "run_id": "run_01JGOLDEN000000000000001",
+        "question_id": "q_clarify_02"
+      }
+    }
+  ],
+  "impact_preview_vectors": [
+    {
+      "id": "impact-01-valid-redacted-what-if",
+      "preview": {
+        "namespace": "foreign_trade",
+        "action_type": "approve_discount",
+        "valid": true,
+        "requires_approval": true,
+        "approver_roles": ["admin", "finance_vp"],
+        "affected_objects": 12,
+        "duration_micros": 1420,
+        "diffs": [
+          {
+            "object_type": "order",
+            "object_id": "ORD-2026-0881",
+            "kind": "mutate_object",
+            "field": "fld_discount_pct",
+            "before": 8.0,
+            "after": 12.5
+          },
+          {
+            "object_type": "order",
+            "object_id": "ORD-2026-0881",
+            "kind": "mutate_object",
+            "field": "fld_customer_tax_id",
+            "before": "DE***890",
+            "after": "DE***890"
+          }
+        ]
+      }
+    },
+    {
+      "id": "impact-02-unavailable-graceful-fallback",
+      "preview": {
+        "namespace": "foreign_trade",
+        "action_type": "approve_discount",
+        "valid": false,
+        "affected_objects": 0,
+        "unavailable": true,
+        "error": "ontology preview backend temporarily unavailable"
+      }
+    }
+  ]
+}

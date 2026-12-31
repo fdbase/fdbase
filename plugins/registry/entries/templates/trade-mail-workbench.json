@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "id": "fdbase.pack-trade-mail-workbench",
+  "slug": "trade-mail-workbench",
+  "version": "1.0.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Foreign Trade Mail Workbench",
+    "zh-CN": "外贸询盘与报价邮件跟单工作台"
+  },
+  "description": {
+    "en": "Zero-code foreign trade email inquiry and quoting blueprint connecting ext-mail-archive, channel-email, ext-ambient-capture, and ext-atomic-handover with AI reply drafting, L1 HITL approval cards, commercial attachment intake, and commitment tracking.",
+    "zh-CN": "零代码外贸询盘与报价邮件跟单样板，原生串联邮件归档、合规线程外发、自动录单与离职交接插件，实现新询盘自动拟稿、人工审批微调外发、商业附件预检录单与交期承诺闭环。"
+  },
+  "requiresPlugins": [
+    "ext-mail-archive",
+    "channel-email",
+    "ext-ambient-capture",
+    "ext-atomic-handover"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/trade-mail-workbench-1.0.0.fdbpkg",
+      "sha256": "3ec3385e53a75203a51ecadf180687a17d4554cbf5f448a48f194136c3a33760",
+      "sizeBytes": 9056,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

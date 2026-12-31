@@ -1,0 +1,322 @@
+/* ==========================================================================
+   WhatsNewSheet — Codync Floating Right Sheet (--sheet + 1px --outline)
+   Fill OR border inside: filled groups have zero outer borders.
+   ========================================================================== */
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: var(--scrim);
+  z-index: 40;
+  transition: opacity var(--layout);
+}
+
+.whats-new-sheet {
+  position: fixed;
+  top: var(--space-12);
+  right: var(--space-12);
+  bottom: var(--space-12);
+  width: min(440px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  background-color: var(--sheet);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-xl);
+  z-index: 50;
+  overflow: hidden;
+  transition: opacity var(--layout), transform var(--layout);
+}
+
+.whats-new-sheet[data-starting-style],
+.whats-new-sheet[data-ending-style] {
+  opacity: 0;
+  transform: translateX(16px);
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-16) var(--space-20) var(--space-12);
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sheet-close-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.sheet-close-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-16) var(--space-20);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.sheet-version-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  font-size: var(--text-callout);
+}
+
+.sheet-version-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sheet-version-label {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.sheet-version-sub {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.sheet-version-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.sheet-version-code {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.sheet-section-title {
+  margin: 0;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.sheet-notes-box {
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  font-size: var(--text-callout);
+  color: var(--text);
+  line-height: var(--leading-body);
+}
+
+.sheet-notes-list {
+  margin: 0;
+  padding-left: var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  font-size: var(--text-callout);
+  color: var(--text);
+}
+
+.sheet-notes-paragraph {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.sheet-command-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--code-background);
+}
+
+.sheet-command-code {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.sheet-copy-btn {
+  height: 26px;
+  padding: 0 var(--space-10);
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover);
+}
+
+.sheet-copy-btn:hover {
+  background-color: var(--field-strong);
+}
+
+.sheet-jobs-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.sheet-job-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-10) var(--space-14);
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-job-row:last-child {
+  border-bottom: none;
+}
+
+.sheet-job-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sheet-job-versions {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--text);
+}
+
+.sheet-job-time {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.sheet-job-status {
+  font-size: var(--text-caption);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.sheet-job-status.is-succeeded {
+  color: var(--added);
+}
+
+.sheet-job-status.is-failed {
+  color: var(--danger);
+  background-color: var(--danger-tint);
+}
+
+.sheet-job-status.is-active {
+  color: var(--attention);
+}
+
+.sheet-empty-note {
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.sheet-rollback-box {
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+}
+
+.sheet-feedback {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.sheet-feedback.is-error {
+  color: var(--danger);
+  background-color: var(--danger-tint);
+}
+
+.sheet-footer {
+  padding: var(--space-12) var(--space-20) var(--space-16);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.sheet-btn-secondary {
+  height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.sheet-btn-secondary:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.sheet-btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.sheet-btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

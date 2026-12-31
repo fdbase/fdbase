@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-ai-ledger",
+  "slug": "ext-ai-ledger",
+  "version": "1.1.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.ai.ledger/v1",
+    "http.invoke",
+    "http.assets",
+    "fdb.tool.provider"
+  ],
+  "mobileSupport": {
+    "renderTier": "l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/ext-ai-ledger/mobile/summary"
+    ]
+  },
+  "name": {
+    "en": "AI Workload & Cost Ledger",
+    "zh-CN": "AI 工作量与花费账本"
+  },
+  "description": {
+    "en": "Offline FinOps ledger for AI spend and ROI: exact int64 micro-unit accounting (zero float drift), 30 built-in 2025/2026 model rates with custom overrides, 6-dimension cost attribution, burn-rate & MoM forecasting, budget guardrails with spike alerts, and formula-safe Excel BOM CSV / Markdown reconciliation exports.",
+    "zh-CN": "面向老板、财务与团队负责人的离线 AI 成本与产出账本：纯整数微元精确核算（零浮点误差），内置 30 款主流大模型单价并支持自定义覆写，六维归属分摊、月底消耗预测、环比分析与预算红线预警，一键导出防公式注入的财务 CSV 对账单与高管月报。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ai-ledger/v1.1.0/ext-ai-ledger-1.1.0-linux-amd64.fdbpkg",
+        "sha256": "f4c96a9d653a64d5ef491da52ba7359c020670e67f9713f9ee7acfc95f55ffbb",
+        "sizeBytes": 4291677
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ai-ledger/v1.1.0/ext-ai-ledger-1.1.0-linux-arm64.fdbpkg",
+        "sha256": "064f76eb7857d80a6fc5eadf1c39cb9959f90cd6ea97d95e2022b6bff2446303",
+        "sizeBytes": 3881074
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ai-ledger/v1.1.0/ext-ai-ledger-1.1.0-darwin-arm64.fdbpkg",
+        "sha256": "73a63c858789c7570fa8ce39163e852056e4f171d2ad57ea7bec34bd084d261d",
+        "sizeBytes": 4051581
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-ai-ledger:1.1.0",
+      "digest": "sha256:8761ef976781782f6766acc45d621ded757c0f08eb4a1057743f69be12a7eb57"
+    }
+  }
+}

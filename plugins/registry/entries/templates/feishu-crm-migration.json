@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "id": "fdbase.pack-feishu-crm-migration",
+  "slug": "feishu-crm-migration",
+  "version": "1.0.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Feishu Bitable CRM Migration Suite",
+    "zh-CN": "飞书多维表格零停机接管 CRM 套件"
+  },
+  "description": {
+    "en": "Zero-downtime Feishu Bitable to FDBase CRM migration blueprint with immutable fld_* customer/opportunity schemas, Kanban/Calendar/Dashboard views, discount HITL approval lock fields, and three-stage native takeover guide.",
+    "zh-CN": "面向飞书多维表格零停机接管的销售客户与商机 CRM 蓝图，内置不可变 fld_* 表结构、看板/日历/仪表盘视图、折扣审批锁红线与三步原生化接管指南。"
+  },
+  "requiresPlugins": [
+    "plugin-tables-pro",
+    "ext-conn-feishu-bitable"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/feishu-crm-migration-1.0.0.fdbpkg",
+      "sha256": "a9d417cbdbed7fd43bf09444f4f9db7b4722ca84fb75f5e6594cd9fb159c3f03",
+      "sizeBytes": 11764,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

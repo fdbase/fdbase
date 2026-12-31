@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-slides",
+  "slug": "ext-slides",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "AI Slides Deck",
+    "zh-CN": "AI 演示文稿"
+  },
+  "description": {
+    "en": "Offline AI presentation studio with 9 semantic card layouts, 5 starter templates, lossless Markdown sync, deck quality linting, fullscreen Presenter mode, pure-Go editable .pptx export, and zero-WebView mobile Tone IR.",
+    "zh-CN": "离线 AI 演示文稿工坊：内置 9 种语义卡片版式与 5 套开箱模板，支持可视化编辑与 Markdown 无损双向同步、讲稿质量诊断、全屏演讲放映与备注、纯 Go 可编辑 .pptx 导出，以及移动端零 WebView 原生阅读。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-slides/v0.17.0/ext-slides-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "5c7f13f135bfaf7e6127ed6d01d6d93560a40fa2c28693ae682d0eb10eac360e",
+        "sizeBytes": 3470215
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-slides/v0.17.0/ext-slides-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "cb217c6ca1a7e3b5b09dd8f7634c4a3b2c5914f8c83da099c5919857b0549e8b",
+        "sizeBytes": 3130920
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-slides/v0.17.0/ext-slides-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "47cc0ffac086a62293c0c77c06dd762ebdfb0f02f3181bbd411e4668597126df",
+        "sizeBytes": 3240634
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-slides:0.17.0",
+      "digest": "sha256:e2aa5a466e9d91a021bfef4c3d0acfaf7c4290948bdc1c4ae3e927fabc165a16"
+    }
+  }
+}

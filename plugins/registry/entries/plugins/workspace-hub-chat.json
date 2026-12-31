@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.workspace-hub-chat",
+  "slug": "workspace-hub-chat",
+  "version": "1.0.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "fdb.tool.provider",
+    "fdb.search.provider",
+    "fdb.resource.resolver",
+    "http.assets",
+    "cap.workspace.hub-chat/v1"
+  ],
+  "mobileSupport": {
+    "renderTier": "l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/workspace-hub-chat/mobile/summary"
+    ]
+  },
+  "name": {
+    "en": "Workspace Hub Chat",
+    "zh-CN": "协作频道与编排室"
+  },
+  "description": {
+    "en": "Real-time team channels, private DMs, threaded discussions with AI digests, an @Mentions inbox, and 6-mode multi-agent collaboration rooms. Runs in an isolated PostgreSQL schema with automatic public-channel privacy protection, live streaming workspace UI, and native mobile summary cards.",
+    "zh-CN": "面向 FDBase 空间的实时协作频道、私聊、支持 AI 摘要的讨论串、@提及收件箱与 6 模式多 Agent 编排室。采用独立数据库隔离与公开频道防越权保护，提供实时流式工作台及移动端原生摘要卡。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-hub-chat/v1.0.0/workspace-hub-chat-1.0.0-linux-amd64.fdbpkg",
+        "sha256": "e2aa83eb5bd89c6df9e549f8a4654edebc391aceb7ba845fa1e86a656f36a7e5",
+        "sizeBytes": 4640869
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-hub-chat/v1.0.0/workspace-hub-chat-1.0.0-linux-arm64.fdbpkg",
+        "sha256": "088efb42aa212707c4d3be2c7b7b8995892cd0010d78c0efa429dab230f2bf8d",
+        "sizeBytes": 4193752
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/workspace-hub-chat/v1.0.0/workspace-hub-chat-1.0.0-darwin-arm64.fdbpkg",
+        "sha256": "6a589f68b58d84c7fc3263400cbeb64039e99ed06c6b17568ab46a5406e1e518",
+        "sizeBytes": 4372156
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/workspace-hub-chat:0.9.1",
+      "digest": "sha256:9ac5b8f13f596ddd12d0660ea8f89b226955b70bb579d7de776896cc2d1da4dd"
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-wechat-clawbot",
+  "slug": "channel-wechat-clawbot",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "WeChat (ClawBot)",
+    "zh-CN": "微信（合规单聊）"
+  },
+  "description": {
+    "en": "Compliant 1-on-1 WeChat AI chat, chunked replies, and signed mobile approvals.",
+    "zh-CN": "合规微信单聊通道：AI 查数、长文自动分片与签名审批直达。"
+  },
+  "egressDomains": [
+    "api.weixin.qq.com",
+    "qyapi.weixin.qq.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-wechat-clawbot/v0.17.0/channel-wechat-clawbot-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "2a2cf04bfc944bdb391544b8b0eb0406c21a1a2a7b90d1dfca8d75d164506164",
+        "sizeBytes": 3219192
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-wechat-clawbot/v0.17.0/channel-wechat-clawbot-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "da6dcd40b36130491e8c78cc24f7f85f26f9c420de03923422505333f7fb1249",
+        "sizeBytes": 2905452
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-wechat-clawbot/v0.17.0/channel-wechat-clawbot-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "47001983f98ea24567ac447fbf5237431dfa163e7782e11193ff560f463560ee",
+        "sizeBytes": 3003296
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-wechat-clawbot:0.17.0",
+      "digest": "sha256:86c0c7b19a8408847bbc74419fbe95a191c0d97f849a9d365d691277de3a2d08"
+    }
+  }
+}

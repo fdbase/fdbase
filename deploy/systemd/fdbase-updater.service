@@ -1,0 +1,30 @@
+# FDBase Rust Release: 1.0.0
+# Strictly scoped privileged updater triggered on demand via fdbase-updater.socket.
+[Unit]
+Description=FDBase Privileged Updater Daemon (Ed25519 Verified Atomic Switcher)
+Documentation=https://github.com/fdbase/fdbase
+Requires=fdbase-updater.socket
+After=network-online.target fdbase-updater.socket
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=-/etc/fdbase/fdbase.env
+ExecStart=/usr/local/bin/fdbase-updater-bin version
+TimeoutStartSec=30s
+TimeoutStopSec=120s
+KillMode=process
+
+# Strictly scoped privilege separation:
+# - Independently verifies Ed25519 signatures and SHA-256 digests before atomic binary swap.
+# - Never writes `/var/lib/fdbase/.master.key` or `/etc/fdbase/fdbase.env`.
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /opt/fdbase /var/lib/fdbase/cache/updates /var/lib/fdbase/backups
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true

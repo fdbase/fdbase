@@ -1,0 +1,15 @@
+FDBase
+Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)
+
+This product includes software developed by Ningbo Xinghe Chuangzhi Technology Co., Ltd.
+and FDBase Contributors (https://github.com/fdbase/fdbase).
+
+- Core & Clients (`server/`, `apps/{web,desktop,ios,android}/`) are licensed under the
+  FDBase Open Source License (Apache License 2.0 with Additional Conditions; see LICENSE).
+- SDK, Wire Contracts & Plugin Ecosystem (`server/crates/fdbase-proto/`, `plugins/`,
+  `docs/openapi.json`, `.fdbpkg` spec) are licensed under the pure Apache License 2.0.
+- Website (`site/`) is All Rights Reserved (see `site/LICENSE`).
+
+This product acknowledges architectural and visual-language inspiration
+from Codync (https://github.com/leepokai/Codync), licensed under the
+Apache License, Version 2.0. See THIRD_PARTY_NOTICES.md for details.

@@ -1,0 +1,129 @@
+/* ==========================================================================
+   Update UI Trio — UpdateButton & UpdateNeededCard (Codync chat-window.css)
+   Fill OR border, never both. Strictly theme.css tokens.
+   ========================================================================== */
+
+.update-rail-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-m);
+  display: grid;
+  place-items: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.update-rail-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.update-rail-btn:active {
+  transform: scale(0.96);
+}
+
+/* Roster-top UpdateNeededCard — filled --group card, zero outer border */
+.update-needed-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-14);
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  overflow-wrap: anywhere;
+}
+
+.update-needed-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.update-needed-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.update-needed-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background-color: var(--accent-fill);
+}
+
+.update-needed-dot.is-required {
+  background-color: var(--warning);
+}
+
+.update-needed-title {
+  margin: 0;
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+  line-height: var(--leading-tight);
+}
+
+.update-needed-dismiss {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.update-needed-dismiss:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.update-needed-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.update-needed-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.update-needed-version {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.update-needed-btn {
+  height: 28px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.update-needed-btn:hover {
+  opacity: 0.9;
+}
+
+.update-needed-btn:active {
+  transform: scale(0.98);
+}

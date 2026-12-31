@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-confluence",
+  "slug": "ext-conn-confluence",
+  "version": "0.17.0",
+  "minHostVersion": "0.8.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Confluence",
+    "zh-CN": "Confluence 知识库"
+  },
+  "description": {
+    "en": "Incrementally sync Confluence Cloud and Data Center spaces, pages, blog posts, comments, and streaming attachments into FDBase with macro-aware Markdown conversion and fail-closed ACL mirroring.",
+    "zh-CN": "增量同步 Confluence Cloud 与 Data Center 空间、页面、博客、评论及流式附件，支持宏与表格高保真转 Markdown，并严格镜像空间与页面访问权限。"
+  },
+  "egressDomains": [
+    "*.atlassian.net",
+    "api.atlassian.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-confluence/v0.17.0/ext-conn-confluence-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "db61c62ead8cb486a7644c3f795b97e81983d038105c7f5cb47dce55cca94d5c",
+        "sizeBytes": 3230451
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-confluence/v0.17.0/ext-conn-confluence-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "780b61597a720733851e2f06c4c31dc93b406a1096cf8aace046c06d32029023",
+        "sizeBytes": 2914469
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-confluence/v0.17.0/ext-conn-confluence-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "ada5fb7a17db18b3b77f20261be36d3d25b6e83d1e7fcaf57c494fe186a44226",
+        "sizeBytes": 3014810
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-confluence:0.17.0",
+      "digest": "sha256:c19d1fca9651208cd363163405ff9abf79b43dd463d7f16695fee804b43eedf1"
+    }
+  }
+}

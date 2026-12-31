@@ -1,0 +1,103 @@
+{
+  "schema_version": "fdbase.diagnostics.redaction.golden/v1",
+  "description": "Cross-platform golden test vectors for FDBase Rust multi-client (Desktop, iOS, Android) crash, feedback, and telemetry PII & secret redaction.",
+  "cases": [
+    {
+      "id": "postgres_dsn",
+      "category": "dsn",
+      "input": "connect failed: postgresql://fdb_admin:S3cr3tP@ssw0rd@db.example.com:5432/fdbase?sslmode=require and postgres://reader:my_pass@10.0.0.5/prod",
+      "expected": "connect failed: postgresql://[REDACTED]@db.example.com:5432/fdbase?sslmode=require and postgres://[REDACTED]@10.0.0.5/prod",
+      "must_not_contain": [
+        "fdb_admin",
+        "S3cr3tP@ssw0rd",
+        "reader:my_pass"
+      ]
+    },
+    {
+      "id": "http_userinfo",
+      "category": "url_userinfo",
+      "input": "upstream fetch https://svc_user:t0pS3cret!@api.example.com/v1/sync and http://ops:pw123@10.1.2.3:8080/healthz",
+      "expected": "upstream fetch https://[REDACTED]@api.example.com/v1/sync and http://[REDACTED]@10.1.2.3:8080/healthz",
+      "must_not_contain": [
+        "svc_user",
+        "t0pS3cret!",
+        "ops:pw123"
+      ]
+    },
+    {
+      "id": "bearer_and_jwt",
+      "category": "auth_header",
+      "input": "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c token=eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJmZGJhc2UifQ.sig_payload_987654",
+      "expected": "Authorization: Bearer [REDACTED] token=[REDACTED_JWT]",
+      "must_not_contain": [
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        "sig_payload_987654"
+      ]
+    },
+    {
+      "id": "api_keys_sk_fdb_ghp",
+      "category": "api_key",
+      "input": "keys: openai=sk\u002dlive9876543210abcdefghijklmnop fdb=fdb_pat_0123456789abcdef0123 gh=ghp\u005f1234567890abcdefghij1234567890",
+      "expected": "keys: openai=[REDACTED_KEY] fdb=[REDACTED_KEY] gh=[REDACTED_KEY]",
+      "must_not_contain": [
+        "sk\u002dlive9876543210",
+        "fdb_pat_0123456789",
+        "ghp\u005f1234567890"
+      ]
+    },
+    {
+      "id": "single_use_pair_code_and_web_ticket",
+      "category": "single_use_secret",
+      "input": "pair=fdb_pc_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345 ticket=fdb_wt_0123456789abcdefABCDEF_-9876543210",
+      "expected": "pair=[REDACTED_KEY] ticket=[REDACTED_KEY]",
+      "must_not_contain": [
+        "fdb_pc_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345",
+        "fdb_wt_0123456789abcdefABCDEF_-9876543210"
+      ]
+    },
+    {
+      "id": "enc_v1_ciphertext",
+      "category": "ciphertext",
+      "input": "vault payload enc:v1:YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=:9f8e7d6c5b4a failed to open",
+      "expected": "vault payload enc:v1:[REDACTED] failed to open",
+      "must_not_contain": [
+        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo",
+        "9f8e7d6c5b4a"
+      ]
+    },
+    {
+      "id": "json_secret_fields",
+      "category": "json_secret",
+      "input": "{\"username\":\"alice\",\"password\":\"hunter2!\",\"api_key\":\"k_123456\",\"refresh_token\":\"rt_abcdef\",\"client_secret\":\"cs_xyz\",\"note\":\"ok\"}",
+      "expected": "{\"username\":\"alice\",\"password\":\"[REDACTED]\",\"api_key\":\"[REDACTED]\",\"refresh_token\":\"[REDACTED]\",\"client_secret\":\"[REDACTED]\",\"note\":\"ok\"}",
+      "must_not_contain": [
+        "hunter2!",
+        "k_123456",
+        "rt_abcdef",
+        "cs_xyz"
+      ]
+    },
+    {
+      "id": "pem_private_key",
+      "category": "private_key",
+      "input": "loaded key:\n----\u002dBEGIN RSA PRIVATE KEY----\u002d\nMIIEowIBAAKCAQEAtestpayloadline1\nMIIEowIBAAKCAQEAtestpayloadline2\n----\u002dEND RSA PRIVATE KEY----\u002d\nend",
+      "expected": "loaded key:\n[REDACTED_PRIVATE_KEY]\nend",
+      "must_not_contain": [
+        "BEGIN RSA PRIVATE KEY",
+        "MIIEowIBAAKCAQEAtestpayloadline1",
+        "END RSA PRIVATE KEY"
+      ]
+    },
+    {
+      "id": "user_home_paths",
+      "category": "local_path",
+      "input": "trace at \u002fUsers\u002falice\u002fProjects/fdbase/app.swift:42 and C:\u005cUsers\u005cbob\u005cDocuments\\fdbase\\Main.kt:18",
+      "expected": "trace at /Users/[REDACTED]/Projects/fdbase/app.swift:42 and C:\\Users\\[REDACTED]\\Documents\\fdbase\\Main.kt:18",
+      "must_not_contain": [
+        "\u002fUsers\u002falice\u002f",
+        "C:\u005cUsers\u005cbob\u005c"
+      ]
+    }
+  ]
+}

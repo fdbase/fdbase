@@ -1,0 +1,277 @@
+/* ==========================================================================
+   SourcePreviewSheet — Document Refinery Provenance & BBox Preview
+   Strictly theme.css tokens only. Fill OR border, never both.
+   ========================================================================== */
+
+.source-preview-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+/* Status & Action Summary Bar */
+.source-preview-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.source-preview-meta-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.source-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.source-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--tertiary);
+}
+
+.source-status-dot.is-ready {
+  background-color: var(--dot-update);
+}
+
+.source-status-dot.is-processing,
+.source-status-dot.is-queued {
+  background-color: var(--warning);
+}
+
+.source-status-dot.is-failed {
+  background-color: var(--dot-failed);
+}
+
+.source-preview-counts {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.source-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.source-action-btn {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.source-action-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.source-action-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.source-action-btn.is-primary {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.source-action-btn:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+  cursor: default;
+}
+
+/* Error & Status Banners */
+.source-preview-error {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.source-preview-status-hint {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+/* Active Chunk Detail & Layout BBox Wireframe */
+.source-chunk-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.source-chunk-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.source-chunk-heading-path {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-chunk-badge {
+  font-size: var(--badge-text);
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+/* Normalized Page Wireframe */
+.source-bbox-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.source-bbox-caption {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.source-bbox-page {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 180px;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  overflow: hidden;
+}
+
+.source-bbox-highlight {
+  position: absolute;
+  border-radius: var(--radius-xs);
+  background-color: var(--attention-tint);
+  border: 1px solid var(--warning);
+}
+
+.source-chunk-text {
+  margin: 0;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.source-highlight-mark {
+  background-color: var(--find-match);
+  color: var(--text);
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-2);
+}
+
+/* Chunk Selector List */
+.source-chunk-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.source-section-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.source-chunk-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.source-chunk-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.source-chunk-row:hover {
+  background-color: var(--field);
+}
+
+.source-chunk-row.is-selected {
+  background-color: var(--field-strong);
+}
+
+.source-chunk-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.source-chunk-row-path {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-chunk-row-meta {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.source-chunk-row-snippet {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

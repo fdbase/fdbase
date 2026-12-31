@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-office-yozo",
+  "slug": "ext-office-yozo",
+  "version": "0.17.0",
+  "minHostVersion": "0.9.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "office",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Yozo DCS Office Preview",
+    "zh-CN": "永中 DCS 文档预览"
+  },
+  "description": {
+    "en": "Read-only streaming preview adapter connecting FDBase spaces to customer-hosted or cloud Yozo DCS servers for high-fidelity Office, OFD, UOF, and PDF viewing—zero commercial binaries bundled, with SHA-256 caching, dynamic {user}/{date} watermarks, and L1 Vault secret isolation across Web, Desktop, and Mobile.",
+    "zh-CN": "连接企业自建或云端永中 DCS 的只读流式文档预览适配器（零商业二进制捆绑），全端支持 Office、OFD、UOF 与 PDF 高清在线查看，内置 SHA-256 预览缓存、动态 {user}/{date} 水印与 FDBase L1 密钥库隔离。"
+  },
+  "egressDomains": [
+    "dcs.yozosoft.com",
+    "fcscloud.yozosoft.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-yozo/v0.17.0/ext-office-yozo-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "baaac4e6576ba17372929ddde6b6d694ae1385961b75c86b5cd91c9dae1c0bc3",
+        "sizeBytes": 3294917
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-yozo/v0.17.0/ext-office-yozo-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "9d8b828b0741977d24a5886ae76318e36302688bd3d0421626f5ad4907c38bbf",
+        "sizeBytes": 2972883
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-office-yozo/v0.17.0/ext-office-yozo-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "03612b71bd88f620ba6234e5b75fa6eb2492ddad4ee6a46f205dfcd17882b26d",
+        "sizeBytes": 3073278
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-office-yozo:0.17.0",
+      "digest": "sha256:c861487f7d9e1e37a70d0a07c31b645f166cc1f9d2cee8f0fae32fa77cb52c3f"
+    }
+  }
+}

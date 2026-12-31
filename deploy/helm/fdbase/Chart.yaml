@@ -1,0 +1,20 @@
+apiVersion: v2
+name: fdbase
+description: >-
+  FDBase Rust — Apache-2.0 self-hosted AI workspace microkernel backed by
+  PostgreSQL 17 + pgvector with hardened non-root execution and IMDS-blocking NetworkPolicy.
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+home: https://fdbase.com
+keywords:
+  - fdbase
+  - rust
+  - ai-workspace
+  - pgvector
+  - knowledge-base
+sources:
+  - https://github.com/fdbase/fdbase
+maintainers:
+  - name: FDBase Maintainers
+    url: https://github.com/fdbase/fdbase

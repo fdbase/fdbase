@@ -1,0 +1,53 @@
+# Secrets, environment & signing material (NEVER commit)
+.env
+.env.*
+!.env.example
+.release-keys/
+GoogleService-Info.plist
+*.p12
+*.p8
+*.pfx
+*.cer
+*.pem
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/
+fastlane/test_output/
+
+# iOS / Xcode / SwiftPM
+.build/
+**/.build/
+.swiftpm/
+**/.swiftpm/
+DerivedData/
+.derived-data/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xccheckout
+*.hmap
+*.xcarchive
+Package.resolved.bak
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*~

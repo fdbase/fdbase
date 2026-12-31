@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext-webhook-ingest",
+  "slug": "ext-webhook-ingest",
+  "version": "1.0.0",
+  "name": {
+    "en": "Webhook Ingest",
+    "zh-CN": "通用签名 Webhook 接入"
+  },
+  "description": {
+    "en": "High-throughput pure-Rust signed webhook ingestion, declarative dotted-path field transformation, and workflow trigger sidecar with constant-time HMAC-SHA256 verification and replay protection.",
+    "zh-CN": "高性能纯 Rust 签名 Webhook 接入、声明式点路径字段映射与工作流触发 Sidecar，内置常量时间 HMAC-SHA256 验签、防重放与回环保护。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "healthcheck": "/healthz",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "requiredRole": "admin",
+    "scopes": [
+      "tables.write",
+      "workflows.trigger"
+    ],
+    "egressDomains": []
+  },
+  "vaultSecrets": [
+    {
+      "key": "WEBHOOK_SIGNING_SECRET",
+      "label": "Webhook Signing Secret",
+      "required": true,
+      "description": "Shared HMAC-SHA256 signing secret used to authenticate inbound webhook requests."
+    }
+  ],
+  "events": {
+    "subscribes": [],
+    "emits": [
+      "webhook.ingested",
+      "workflow.triggered"
+    ]
+  },
+  "publicRoutes": [
+    "/webhook/ingest/{source}"
+  ],
+  "resources": {
+    "cpuMillis": 1000,
+    "memoryMib": 256,
+    "maxPids": 64,
+    "idleTimeoutSec": 0
+  },
+  "capabilities": [
+    "tools",
+    "http"
+  ],
+  "tools": [
+    {
+      "name": "webhook_test_transform",
+      "module_id": "ext-webhook-ingest",
+      "description": "Dry-run a declarative dotted-path field mapping transform and antiloop check against a sample webhook payload without side effects.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Logical webhook source identifier (e.g. stripe, github, erp)."
+          },
+          "delivery_id": {
+            "type": "string",
+            "description": "Optional synthetic delivery ID for the preview envelope."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Optional inbound HTTP headers used to test antiloop detection."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Sample JSON webhook body to transform."
+          },
+          "spec": {
+            "type": "object",
+            "description": "Declarative TransformSpec defining target, target_id, and field mappings."
+          }
+        },
+        "required": ["source", "payload", "spec"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "webhook_dispatch_workflow",
+      "module_id": "ext-webhook-ingest",
+      "description": "Transform a webhook payload and dispatch a workflow trigger on the FDBase host (requires human approval).",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Logical webhook source identifier."
+          },
+          "workflow_id": {
+            "type": "string",
+            "description": "Target FDBase workflow identifier to trigger."
+          },
+          "delivery_id": {
+            "type": "string",
+            "description": "Optional idempotency/delivery identifier."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "payload": {
+            "type": "object",
+            "description": "Webhook JSON payload to transform and pass to the workflow."
+          },
+          "mappings": {
+            "type": "array",
+            "description": "Optional list of declarative FieldMapping rules."
+          }
+        },
+        "required": ["source", "workflow_id", "payload"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

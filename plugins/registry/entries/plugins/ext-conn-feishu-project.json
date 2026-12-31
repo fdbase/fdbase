@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-feishu-project",
+  "slug": "ext-conn-feishu-project",
+  "version": "0.13.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "docsUrl": "https://github.com/fdbase/plugins/blob/main/ext-conn-feishu-project/README.md",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.data.connector/v1"
+  ],
+  "mobileSupport": {
+    "renderTier": "headless",
+    "mobileFallback": "hidden"
+  },
+  "tags": [
+    "feishu-project",
+    "meego",
+    "lark",
+    "project-management",
+    "two-way-sync",
+    "workflow-guardrails",
+    "webhook",
+    "connector"
+  ],
+  "name": {
+    "en": "Feishu Project",
+    "zh-CN": "飞书项目"
+  },
+  "description": {
+    "en": "Enterprise two-way connector for Feishu Project (Meego) work items with workflow graph, required-field & owner guardrails, AES-256-CBC encrypted webhook verification, and resilient singleflight OpenAPI sync.",
+    "zh-CN": "企业级飞书项目（Meego）双向连接器，支持工作项增量物化同步、工作流节点/必填字段/负责人守卫校验、AES-256-CBC 加密 Webhook 验签与高韧性 OpenAPI 令牌管理。"
+  },
+  "highlights": {
+    "en": [
+      "Live workflow graph, required-field, and optional node-owner guardrails prevent illegal node transitions before writeback",
+      "Fail-closed SHA-256/HMAC-SHA256 & AES-256-CBC encrypted webhook ingestion with replay deduplication and 30s TTL anti-loop echo suppression",
+      "Singleflight in-memory plugin_token lifecycle with proactive refresh, automatic 401 retry, and bounded 429/5xx Retry-After backoff",
+      "Lossless work item projection preserving immutable work_item_id lineage, relations, parent_id, assignees, schedule dates, and custom_fields"
+    ],
+    "zh-CN": [
+      "写回前实时探测工作流有向图、必填字段与可选节点负责人守卫，硬拒非法节点流转",
+      "默认关闭的 SHA-256/HMAC-SHA256 与 AES-256-CBC 加密 Webhook 验签、防重放去重及 30 秒 TTL 写回防回环",
+      "单飞（Singleflight）内存态 plugin_token 主动续期、401/令牌过期自动单次重试及 429/5xx 指数退避（遵循 Retry-After）",
+      "无损物化同步工作项，完整保留不可变 work_item_id 血缘、关联关系、父级、多负责人、排期与自定义字段"
+    ]
+  },
+  "egressDomains": [
+    "project.feishu.cn",
+    "open.feishu.cn",
+    "open.larksuite.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-project/v0.13.0/ext-conn-feishu-project-0.13.0-linux-amd64.fdbpkg",
+        "sha256": "3d00ad17ea3ef7fac8300c4529eaa21cbbaf0af32002190d0d02d43ea1064b9d",
+        "sizeBytes": 3183337
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-project/v0.13.0/ext-conn-feishu-project-0.13.0-linux-arm64.fdbpkg",
+        "sha256": "715a2cfb85766e63bf3ce808923cae57534bc93d36a56073ad0f8c1e53eb40ce",
+        "sizeBytes": 2872752
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-project/v0.13.0/ext-conn-feishu-project-0.13.0-darwin-arm64.fdbpkg",
+        "sha256": "5e6958ba7381979a448739f0e123d2c5a8125a745e889b509dd612d5e0f20e80",
+        "sizeBytes": 2965832
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-feishu-project:0.13.0",
+      "digest": "sha256:d899c9856d299083ad4289a208c8cb48358e3cc23d6bb29e9a5fd5a12dcd6bfd"
+    }
+  }
+}

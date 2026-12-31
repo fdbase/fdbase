@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-discord",
+  "slug": "channel-discord",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Discord",
+    "zh-CN": "Discord"
+  },
+  "description": {
+    "en": "Ask FDBase AI via Discord slash commands and threads, send interactive Embed approval cards, and enforce Ed25519 verification with rate-limit resilience.",
+    "zh-CN": "在 Discord 频道与子区通过斜杠命令向 AI 提问、推送交互式审批卡片，内置 Ed25519 验签防重放与限流自动重试。"
+  },
+  "egressDomains": [
+    "discord.com",
+    "discordapp.com",
+    "gateway.discord.gg",
+    "cdn.discordapp.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-discord/v0.17.0/channel-discord-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "b78317e5e61797750097b70e12ff3dd8797bcdc7f5e975a2ced3303a390c423f",
+        "sizeBytes": 3244285
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-discord/v0.17.0/channel-discord-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "3e4996c959bd25ad82c02524298c31dd9fa454ddb9fbc42551a5a60c18c87e73",
+        "sizeBytes": 2929120
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-discord/v0.17.0/channel-discord-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "46deff747225b4ce5ac4b35f0087ead17f907ae7d04f3219c7512f8431236f98",
+        "sizeBytes": 3027626
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-discord:0.17.0",
+      "digest": "sha256:0e58220f67d63c772d4968db011b1ef1afb71e7809c9a4d10c3bc33ae94709fd"
+    }
+  }
+}

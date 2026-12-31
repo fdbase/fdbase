@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-linear",
+  "slug": "ext-conn-linear",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Linear Issues & Projects",
+    "zh-CN": "Linear 研发项目管理"
+  },
+  "description": {
+    "en": "Bidirectional Linear connector for FDBase with incremental sync across issues, sub-issues, cycles, projects, labels, and comments, HMAC-SHA256 verified real-time webhooks, approval-gated GraphQL writeback with anti-loop and optimistic locking, and Vault-isolated credentials.",
+    "zh-CN": "FDBase 双向 Linear 连接器，支持议题、子议题、迭代周期、项目、标签与评论增量同步，内置 HMAC-SHA256 签名与防重放实时 Webhook、HITL 审批与乐观锁防回环 GraphQL 写回，以及 L1 Vault 凭据隔离。"
+  },
+  "egressDomains": [
+    "api.linear.app"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-linear/v0.17.0/ext-conn-linear-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "be536ef3f6f5dcfdc820117237506d4e096f449eb801354289318aa67c84185d",
+        "sizeBytes": 3153957
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-linear/v0.17.0/ext-conn-linear-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "de202ddf535c9ce767d7bddeaf72c8354e7eb91046da09687429e7d35b86d83d",
+        "sizeBytes": 2843799
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-linear/v0.17.0/ext-conn-linear-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "e3518f1d4a84452d63c4f4de0afd636165480f71a7978d6b1bffd2e0507a58c0",
+        "sizeBytes": 2937246
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-linear:0.17.0",
+      "digest": "sha256:7c8156d5bf8599cd7d273a0b3ab6bb3e0c3aa51ea4e020c8b0154fa7fb32c398"
+    }
+  }
+}

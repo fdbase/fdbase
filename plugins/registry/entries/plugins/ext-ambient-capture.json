@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-ambient-capture",
+  "slug": "ext-ambient-capture",
+  "version": "0.17.0",
+  "minHostVersion": "0.10.0",
+  "extsdkRange": ">=0.10.0 <1.0.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "parser",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "capabilities": [
+    "cap.capture.autofill/v1",
+    "http.invoke",
+    "http.assets",
+    "fdb.tool.provider"
+  ],
+  "mobileSupport": {
+    "renderTier": "l2_iframe",
+    "mobileFallback": "summary_card",
+    "toneIrSchema": "tone.blocks/v1",
+    "toneIrEndpoints": [
+      "/api/v1/ext/routes/ext-ambient-capture/mobile/summary"
+    ]
+  },
+  "name": {
+    "en": "Instant Capture & Auto-Fill",
+    "zh-CN": "拍照语音自动录单"
+  },
+  "description": {
+    "en": "Convert order emails, voice transcripts, OCR delivery slips, and forwarded chats into pre-checked order drafts with source evidence, arithmetic/margin/duplicate redline checks, one-click auto-fix, print-ready bilingual quotations, CSV/JSON reconciliation exports, and weekly sales reports.",
+    "zh-CN": "把询盘邮件、语音转写、拍照送货单与微信转发自动解析为带原文定位的订单草稿；内置算术、毛利、交期与重单红线预检及一键纠偏，确认即生成中英文报价确认单、财务对账 CSV/JSON 与销售周报。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ambient-capture/v0.17.0/ext-ambient-capture-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "ece12f5bf20160fe05aab9dab1eae0dbf205e02c98742ed7322d811d9d886940",
+        "sizeBytes": 4370695
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ambient-capture/v0.17.0/ext-ambient-capture-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "6d0f5a0580cee63a63bc1afb88c58d4aee7aee72241276113599d35b50f223b2",
+        "sizeBytes": 3948199
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-ambient-capture/v0.17.0/ext-ambient-capture-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "d87548d06eb891a24fb5a2ca825074595efdb20b1d4533e043fd92ab621ea2dd",
+        "sizeBytes": 4123174
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-ambient-capture:0.17.0",
+      "digest": "sha256:f69811db778fb9b1fa10a0d4b4a6a5f160c6b4d1bd5a12f4d880e99e5c136ab2"
+    }
+  }
+}

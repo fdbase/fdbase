@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "id": "fdbase.pack-trade-quote-starter",
+  "slug": "trade-quote-starter",
+  "version": "0.3.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Trade Quotes",
+    "zh-CN": "外贸报价与单证"
+  },
+  "description": {
+    "en": "Built-in quoting, margin checks, and export paperwork templates.",
+    "zh-CN": "产品报价、利润核算与外贸单证。"
+  },
+  "requiresPlugins": [],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/trade-quote-starter-0.3.1.fdbpkg",
+      "sha256": "9f27ed0638c22672a8348c96075d95a44ec927a8f32356b7b6dfed6ca813ff23",
+      "sizeBytes": 6783,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

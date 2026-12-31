@@ -1,0 +1,88 @@
+{
+  "approval_created": {
+    "approval.action_kind": "string",
+    "approval.conversation_id": "string",
+    "approval.created_at": "string",
+    "approval.decided_at": "null",
+    "approval.decided_by": "null",
+    "approval.decision_note": "null",
+    "approval.expires_at": "string",
+    "approval.id": "string",
+    "approval.org_id": "string",
+    "approval.payload_json.tool_name": "string",
+    "approval.requested_by": "string",
+    "approval.risk_level": "string",
+    "approval.space_id": "string",
+    "approval.status": "string",
+    "approval.summary": "string",
+    "approval.title": "string",
+    "attention_dot": "string",
+    "rev": "number",
+    "type": "string"
+  },
+  "approval_decided": {
+    "approval.action_kind": "string",
+    "approval.conversation_id": "string",
+    "approval.created_at": "string",
+    "approval.decided_at": "string",
+    "approval.decided_by": "string",
+    "approval.decision_note": "string",
+    "approval.expires_at": "string",
+    "approval.id": "string",
+    "approval.org_id": "string",
+    "approval.payload_json.tool_name": "string",
+    "approval.requested_by": "string",
+    "approval.risk_level": "string",
+    "approval.space_id": "string",
+    "approval.status": "string",
+    "approval.summary": "string",
+    "approval.title": "string",
+    "attention_dot": "string",
+    "rev": "number",
+    "type": "string"
+  },
+  "conversation_updated": {
+    "attention_dot": "string",
+    "conversation.agent_color": "string",
+    "conversation.agent_name": "string",
+    "conversation.created_at": "string",
+    "conversation.id": "string",
+    "conversation.last_message_at": "string",
+    "conversation.last_message_preview": "string",
+    "conversation.model_override": "string",
+    "conversation.org_id": "string",
+    "conversation.pending_approval_count": "number",
+    "conversation.pending_approval_title": "string",
+    "conversation.provider_id": "string",
+    "conversation.space_id": "string",
+    "conversation.title": "string",
+    "conversation.updated_at": "string",
+    "rev": "number",
+    "type": "string"
+  },
+  "heartbeat": {
+    "rev": "number",
+    "timestamp": "string",
+    "type": "string"
+  },
+  "removed": {
+    "org_id": "string",
+    "resource_id": "string",
+    "resource_kind": "string",
+    "rev": "number",
+    "space_id": "string",
+    "type": "string"
+  },
+  "resync_required": {
+    "current_rev": "number",
+    "oldest_available_rev": "number",
+    "requested_since": "number",
+    "rev": "number",
+    "type": "string"
+  },
+  "update_available": {
+    "rev": "number",
+    "type": "string",
+    "version": "string"
+  }
+}

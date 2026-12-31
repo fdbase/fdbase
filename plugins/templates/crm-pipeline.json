@@ -1,0 +1,101 @@
+{
+  "pack_id": "fdbase.template.crm-pipeline",
+  "name": "CRM Sales Pipeline",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": [
+    "ext-webhook-ingest",
+    "channel-email"
+  ],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": {
+      "en": "CRM Sales Pipeline",
+      "zh-CN": "CRM 销售商机管道"
+    },
+    "summary": "End-to-end B2B lead capture, deal stage pipeline, revenue forecasting, and HITL discount approval.",
+    "tables": [
+      {
+        "slug": "accounts",
+        "name": "Accounts",
+        "fields": [
+          { "name": "company_name", "type": "text", "required": true },
+          { "name": "domain", "type": "url", "required": false },
+          { "name": "industry", "type": "single_select", "options": ["SaaS", "Manufacturing", "Finance", "Healthcare", "Retail", "Other"] },
+          { "name": "tier", "type": "single_select", "options": ["Enterprise", "Mid-Market", "SMB"] },
+          { "name": "owner", "type": "user", "required": true }
+        ]
+      },
+      {
+        "slug": "contacts",
+        "name": "Contacts",
+        "fields": [
+          { "name": "full_name", "type": "text", "required": true },
+          { "name": "email", "type": "email", "required": true },
+          { "name": "title", "type": "text" },
+          { "name": "account_ref", "type": "relation", "target_table": "accounts" },
+          { "name": "last_contacted_at", "type": "datetime" }
+        ]
+      },
+      {
+        "slug": "deals",
+        "name": "Deals",
+        "fields": [
+          { "name": "deal_name", "type": "text", "required": true },
+          { "name": "account_ref", "type": "relation", "target_table": "accounts", "required": true },
+          { "name": "stage", "type": "single_select", "options": ["Lead", "Qualified", "Proposal", "Negotiation", "Closed Won", "Closed Lost"], "default": "Lead" },
+          { "name": "amount_usd", "type": "currency", "required": true },
+          { "name": "discount_pct", "type": "number", "default": 0 },
+          { "name": "expected_close_date", "type": "date" },
+          { "name": "owner", "type": "user", "required": true }
+        ]
+      }
+    ],
+    "views": [
+      { "slug": "deal-kanban", "table": "deals", "kind": "kanban", "group_by": "stage" },
+      { "slug": "forecast-grid", "table": "deals", "kind": "grid", "sort_by": "expected_close_date" },
+      { "slug": "enterprise-accounts", "table": "accounts", "kind": "grid", "filter": { "tier": "Enterprise" } }
+    ],
+    "kb_folders": [
+      "Sales Playbooks",
+      "Customer Proposals",
+      "Discovery Call Notes",
+      "Competitive Battlecards"
+    ],
+    "workflows": [
+      {
+        "id": "wf_crm_inbound_lead",
+        "name": "Signed Webhook Inbound Lead Capture",
+        "trigger": {
+          "plugin": "ext-webhook-ingest",
+          "route": "/webhook/ingest/crm-lead"
+        },
+        "target_table": "contacts",
+        "field_mappings": [
+          { "target_field": "full_name", "source_path": "lead.name", "required": true },
+          { "target_field": "email", "source_path": "lead.email", "required": true },
+          { "target_field": "title", "source_path": "lead.role", "required": false }
+        ]
+      },
+      {
+        "id": "wf_crm_discount_approval",
+        "name": "High Discount HITL Approval",
+        "trigger": {
+          "event": "tables.row.updated",
+          "table": "deals",
+          "condition": "discount_pct > 15"
+        },
+        "requires_human_approval": true,
+        "approver_role": "sales_director",
+        "notify_plugin": "channel-email"
+      }
+    ],
+    "ontology": {
+      "entities": ["Account", "Contact", "Deal"],
+      "relations": [
+        { "from": "Contact", "type": "WORKS_AT", "to": "Account" },
+        { "from": "Deal", "type": "BELONGS_TO", "to": "Account" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,340 @@
+FDBase Open Source License
+Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)
+
+This repository is licensed under the Apache License, Version 2.0, with the
+following additional conditions (the "Additional Conditions"). In the event of
+any conflict between these Additional Conditions and the Apache License 2.0,
+these Additional Conditions shall prevail.
+
+===============================================================================
+ADDITIONAL CONDITIONS (ENGLISH)
+===============================================================================
+
+1. Single-Tenant Limitation
+   Unless explicitly authorized in writing by Ningbo Xinghe Chuangzhi
+   Technology Co., Ltd. ("Licensor"), You may NOT use the Software, or any
+   modified or derivative version thereof, to operate a multi-tenant
+   environment or to provide multi-tenant SaaS, PaaS, or commercial cloud
+   hosting services to multiple independent external organizations or third
+   parties.
+
+   For the purposes of this License, a "Single Tenant" means one independent
+   legal entity or natural person organization (corresponding to a single
+   Organization boundary serving internal members of that entity). The
+   following are permanently permitted free of charge:
+   - Personal use, including local standalone / portable desktop instances;
+   - Single-entity internal enterprise deployment with unlimited internal
+     users, departments, and Spaces;
+   - Connecting a single client (Desktop, iOS, Android, or Web) to multiple
+     independent Single-Tenant instances;
+   - Third-party deployment, customization, consulting, and vertical industry
+     solution delivery performed for single end-customer organizations
+     (subject to Condition 2 below).
+
+2. Anti-Competitive Repackaging, Hardware OEM Resale, and Quiet Attribution
+   - Clean UI Customization (Zero Front-End Watermark): You are free to
+     customize organization names, logos, themes, login screens, headers,
+     sidebars, footers, and public portals. No "Powered by FDBase" banner or
+     watermark is required on primary user interfaces.
+   - Quiet Attribution: When distributing or deploying official FDBase user
+     interfaces (`apps/{web,desktop,ios,android}/`),
+     You must retain the subtle original attribution and copyright notice in
+     the About / Help dialog (or equivalent credits view) and in distributed
+     `NOTICE` files. Headless API-only usage with an independently built
+     frontend is exempt from UI About notices (while retaining `NOTICE` in
+     source/binary distribution).
+   - Vertical Industry Solutions Permitted: Third-party ISVs, integrators,
+     and developers are expressly permitted to build, package, and
+     commercially deliver vertical industry solutions (e.g., foreign trade,
+     manufacturing, legal, healthcare) using FDBase together with plugins or
+     `.fdbpkg` bundles as Single-Tenant deployments for end customers.
+   - Prohibited Without Written Commercial License: You may NOT:
+     (a) rebrand or repackage the Software (or any modified/derivative
+         version) as a standalone general-purpose AI foundation, enterprise
+         ontology platform, or low-code/application development platform
+         competitor for commercial sale or distribution;
+     (b) pre-install or bundle the Software into standardized hardware or
+         hardware/software appliances (OEM appliances, AI boxes, NAS devices)
+         for mass commercial sale or distribution; or
+     (c) remove the About / Help attribution and `NOTICE` copyright notices
+         for deep white-label or custom-branded app store distribution.
+
+3. Pure Apache-2.0 Ecosystem Exemption and Monorepo Scope
+   The following components are licensed under the pure Apache License,
+   Version 2.0 WITHOUT Conditions 1 or 2:
+   - `server/crates/fdbase-proto/` (shared protocol & wire contracts);
+   - `plugins/` in its entirety (including `plugins/crates/fdbase-plugin-sdk`,
+     curated community plugins, templates, themes, and `plugins/registry/`);
+   - The OpenAPI 3.1 contract (`docs/openapi.json`) and `.fdbpkg` extension
+     specification.
+   Independent external plugins, connectors, industry templates, `.fdbpkg`
+   bundles, and standalone headless frontends integrating strictly through
+   these Apache-2.0 interfaces are NOT restricted by Conditions 1 or 2 and
+   may be licensed freely (open-source or proprietary commercial) by their
+   respective authors.
+
+   `site/` (the official website and release distribution gateway) is licensed
+   separately under All Rights Reserved (see `site/LICENSE`).
+
+4. Trademarks
+   This License does not grant permission to use the trade names, trademarks,
+   service marks, or logos of Licensor ("FDBase" and associated marks),
+   except as required for About / Help attribution and reproducing `NOTICE`
+   files. See `TRADEMARK.md` for details.
+
+5. Governing Law, Jurisdiction, and Controlling Language
+   These Additional Conditions are governed by the laws of the People's
+   Republic of China (excluding conflict-of-law rules). Any dispute arising
+   from these Additional Conditions shall be submitted to the exclusive
+   jurisdiction of the competent People's Court at the domicile of Ningbo
+   Xinghe Chuangzhi Technology Co., Ltd. (Ningbo, Zhejiang, China). In the
+   event of any discrepancy between the English and Simplified Chinese texts,
+   the Simplified Chinese version shall prevail.
+
+For commercial licensing (multi-tenant SaaS, OEM appliances, deep white-label
+/ custom-branded mobile builds, or official vertical `.fdbpkg` fit-outs), see
+`COMMERCIAL_LICENSE.md` or contact: business@fdbase.com
+
+===============================================================================
+附加商业条款（简体中文 · 具有优先解释效力）
+===============================================================================
+
+本仓库基于 Apache License 2.0 开源协议发布，并附加以下条件（以下简称“附加条款”）。
+若本附加条款与下方 Apache License 2.0 正文存在任何冲突，以本附加条款为准。
+
+1. 单租户限制（Single-Tenant Limitation）
+   未经宁波星核创智科技有限公司（以下简称“许可方”）书面商业授权，您不得使用本软件
+   或其任何修改版、衍生版运行多租户环境，亦不得面向多个独立的外部组织或第三方提供
+   多租户 SaaS、PaaS 或商业云托管服务。
+
+   本协议中，“单租户”定义为单一独立的法人实体或自然人组织（对应单一 Organization
+   实例边界，服务于该实体内部成员）。以下场景永久免费允许：
+   - 个人学习、研究与自用（含本机便携单机实例）；
+   - 单一企业或组织内部私有化部署自用（不限内部用户数、部门数与 Space 空间数）；
+   - 同一客户端（桌面端、iOS、Android 或 Web）同时连接多个独立的单租户实例；
+   - 第三方开发者、实施机构或行业软件商（ISV）为单一终端客户提供的私有化部署、
+     二次开发、行业定制与垂直行业方案交付（须遵守下方第 2 条）。
+
+2. 禁竞品套壳、禁未授权批量 OEM 与克制出处保留
+   - 主界面完全干净（无前台强制水印）：您可自由替换或定制登录页、顶栏、侧边栏、
+     页脚、对外阅读门户中的组织名称、Logo 与外观主题，**无需在前台主界面展示
+     “Powered by FDBase”标识或水印**。
+   - 仅保留“关于”出处：使用或分发 FDBase 官方界面（`apps/{web,desktop,ios,android}/`）时，须在软件的「关于 / 帮助（About）」弹窗及
+     随附的 `NOTICE` 文件中保留克制的原始开源出处与版权声明。若您仅将 `fdbased`
+     作为纯无头后端并通过 OpenAPI 3.1 / MCP 接入完全自研前端，则不受界面“关于”
+     展示约束（分发源码或二进制时仍须保留 `NOTICE`）。
+   - 明确鼓励垂直行业交付：欢迎第三方 ISV、FDE 与开发者基于 FDBase 及自研插件 /
+     `.fdbpkg` 精装包构建垂直行业解决方案（如外贸、制造、律所、医疗等），以单租户
+     形式私有化交付并向客户收取商业费用。
+   - 未经许可方书面商业授权，您不得：
+     (a) 将本软件（或其修改版、衍生版）换皮更名或重新打包为独立对外销售/分发的
+         **通用** AI 基座、通用企业数据本体平台或通用低代码/应用开发平台竞品；
+     (b) 将本软件预装或打包进标准化硬件或软硬件一体机（如 AI 算力盒子、商用 NAS、
+         OEM 一体机）进行商业量产销售或分发；或
+     (c) 移除「关于 / 帮助」页及 `NOTICE` 中的原始出处声明用于深度白标或自有品牌
+         应用商店独立分发。
+
+3. 纯 Apache-2.0 生态豁免与 Monorepo 目录范围
+   以下目录与规范采用 **100% 纯 Apache License 2.0** 协议发布，**不受上述第 1、2 条
+   附加条款约束**：
+   - `server/crates/fdbase-proto/`（共享协议与 Wire 契约）；
+   - `plugins/` 整个目录（含 `plugins/crates/fdbase-plugin-sdk`、社区插件、模板、
+     主题与 `plugins/registry/`）；
+   - OpenAPI 3.1 契约（`docs/openapi.json`）与 `.fdbpkg` 扩展规范。
+   任何严格通过上述纯 Apache-2.0 接口构建的外部插件、连接器、行业模板、`.fdbpkg`
+   精装包及无头外部前端均零传染，作者可自由选择开源或闭源商用。
+
+   `site/`（官方网站与发布分发网关）独立适用保留所有权利协议（详见 `site/LICENSE`）。
+
+4. 商标声明
+   除履行上述“关于”出处及保留 `NOTICE` 义务外，本协议不授予许可方商号、商标或
+   Logo（“FDBase”及相关图形标志）的任何使用权，详见 `TRADEMARK.md`。
+
+5. 适用法律、管辖与优先解释语言
+   本附加条款适用中华人民共和国法律（不含冲突法规则）。因本附加条款产生的任何争议，
+   均提交宁波星核创智科技有限公司住所地（中国浙江省宁波市）有管辖权的人民法院专属
+   管辖。本附加条款提供中英文双语版本，如有歧义以简体中文版本为准。
+
+商业授权（多租户 SaaS、OEM 硬件预装、深度去出处白标/自有品牌移动端打包、官方商业
+行业精装包与 SLA 支持）详见 `COMMERCIAL_LICENSE.md` 或联系：business@fdbase.com
+
+===============================================================================
+APACHE LICENSE, VERSION 2.0
+===============================================================================
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS

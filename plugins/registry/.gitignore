@@ -1,0 +1,11 @@
+dist/
+.wrangler/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+*.key
+!/public.key
+*.pem
+.env
+.gemini-task/

@@ -1,0 +1,190 @@
+# ==============================================================================
+# FDBase Rust — Production Docker Compose Topology (Standalone & 2-Node HA)
+# ==============================================================================
+# Standalone (default):
+#   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+#   FDBASE_PUBLIC_URL="https://fdbase.example.com" \
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# 2-Node High Availability behind Caddy sticky-cookie LB:
+#   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+#   FDBASE_PUBLIC_URL="https://fdbase.example.com" \
+#   docker compose -f deploy/docker-compose.yml --profile ha up -d
+#
+# Security Baseline:
+#   - Fail-closed required secrets: POSTGRES_PASSWORD & FDBASE_PUBLIC_URL have ZERO defaults.
+#   - Non-root control plane UID/GID 10001:10001 (`fdbased`).
+#   - `no-new-privileges:true` + `cap_drop: [ALL]` on every application container.
+#   - PostgreSQL 17 isolated on internal-only `fdbase-internal` network (no host port).
+# ==============================================================================
+
+name: fdbase
+
+x-fdbased-common: &fdbased-common
+  image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
+  user: "10001:10001"
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
+    start_period: 15s
+
+x-fdbased-env: &fdbased-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}
+  FDBASE_BIND_ADDR: ${FDBASE_BIND_ADDR:-0.0.0.0:8080}
+  FDBASE_DATA_DIR: ${FDBASE_DATA_DIR:-/var/lib/fdbase}
+  FDBASE_MIGRATIONS_DIR: ${FDBASE_MIGRATIONS_DIR:-/app/migrations}
+  FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:?FDBASE_PUBLIC_URL must be set}
+  FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-local}
+  FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-}
+  FDBASE_S3_REGION: ${FDBASE_S3_REGION:-}
+  FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-}
+  FDBASE_S3_ACCESS_KEY_ID: ${FDBASE_S3_ACCESS_KEY_ID:-}
+  FDBASE_S3_SECRET_ACCESS_KEY: ${FDBASE_S3_SECRET_ACCESS_KEY:-}
+  FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+  FDBASE_UPDATE_MANIFEST_URL: ${FDBASE_UPDATE_MANIFEST_URL:-}
+  FDBASE_UPDATE_PUBLIC_KEY: ${FDBASE_UPDATE_PUBLIC_KEY:-}
+  FDBASE_LOG_LEVEL: ${FDBASE_LOG_LEVEL:-info}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-200}
+      - -c
+      - work_mem=${PG_WORK_MEM:-8MB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  fdbased:
+    <<: *fdbased-common
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${FDBASE_BIND_IP:-0.0.0.0}:${FDBASE_PORT:-8080}:8080"
+    environment:
+      <<: *fdbased-env
+    volumes:
+      - fdbase_data:/var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+
+  # ----------------------------------------------------------------------------
+  # Optional Profile: --profile ha
+  # 2-Node stateless cluster behind Caddy v2 sticky-cookie reverse proxy.
+  # ----------------------------------------------------------------------------
+  fdbased-a:
+    <<: *fdbased-common
+    profiles: ["ha"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *fdbased-env
+      FDBASE_NODE_ID: fdbased-a
+    volumes:
+      - fdbase_data:/var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+
+  fdbased-b:
+    <<: *fdbased-common
+    profiles: ["ha"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *fdbased-env
+      FDBASE_NODE_ID: fdbased-b
+    volumes:
+      - fdbase_data:/var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+
+  caddy-ha:
+    image: caddy:2.9-alpine
+    profiles: ["ha"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    depends_on:
+      fdbased-a:
+        condition: service_healthy
+      fdbased-b:
+        condition: service_healthy
+    environment:
+      FDBASE_HA_SITE_ADDRESS: ${FDBASE_HA_SITE_ADDRESS:-:8088}
+    ports:
+      - "${FDBASE_HA_HTTP_PORT:-8088}:8088"
+      - "${FDBASE_HA_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile.ha:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - fdbase-edge
+    healthcheck:
+      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  fdbase-internal:
+    driver: bridge
+    internal: true
+  fdbase-edge:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  fdbase_data:
+  caddy_data:
+  caddy_config:

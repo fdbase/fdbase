@@ -1,0 +1,92 @@
+# FDBase Android Baseline Profile (ART AOT startup & hot-path compilation)
+# Covers cold start, Hilt DI bootstrap, Navigation 3 shell, Tone UI/IR primitives,
+# hardware-backed Tink credential vault, OkHttp/SSE transport, and all 11 feature entry points.
+
+# Application & Activity cold-start entry points
+HSPLcom/fdbase/mobile/FDBaseApplication;->onCreate()V
+HSPLcom/fdbase/mobile/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/fdbase/mobile/MainActivity;->onNewIntent(Landroid/content/Intent;)V
+Lcom/fdbase/mobile/FDBaseApplication;
+Lcom/fdbase/mobile/MainActivity;
+Lcom/fdbase/mobile/Hilt_FDBaseApplication;
+Lcom/fdbase/mobile/Hilt_MainActivity;
+
+# Shell, Navigation 3 & Session-scoped ViewModelStore host
+HPLcom/fdbase/mobile/FdbShellAppKt;->FdbShellApp(**)**
+Lcom/fdbase/mobile/FdbShellAppKt;
+Lcom/fdbase/mobile/FdbShellDependencies;
+Lcom/fdbase/mobile/FdbShellStateHolder;
+Lcom/fdbase/mobile/SessionScopedViewModelStoreHost;
+Lcom/fdbase/mobile/SessionScopedViewModelStoreOwner;
+Lcom/fdbase/mobile/navigation/FdbNavKey;
+Lcom/fdbase/mobile/navigation/FdbNavKeyKt;
+Lcom/fdbase/mobile/navigation/FdbNavKey$*;
+Landroidx/navigation3/runtime/**;
+Landroidx/navigation3/ui/**;
+
+# Hilt DI, Server Registry & Push Transport bootstrap
+HPLcom/fdbase/mobile/di/FdbServerRegistry;->**(**)**
+Lcom/fdbase/mobile/di/AppModule;
+Lcom/fdbase/mobile/di/FdbServerRegistry;
+Lcom/fdbase/mobile/push/PushTransport;
+Ldagger/hilt/android/internal/**;
+
+# Security & Network transport hot path
+HPLcom/fdbase/mobile/core/security/TinkCredentialVault;->**(**)**
+HPLcom/fdbase/mobile/core/network/OkHttpFdbaseApiClient;->**(**)**
+HPLcom/fdbase/mobile/core/network/FdbSseClient;->**(**)**
+Lcom/fdbase/mobile/core/security/TinkCredentialVault;
+Lcom/fdbase/mobile/core/security/CredentialVault;
+Lcom/fdbase/mobile/core/network/OkHttpFdbaseApiClient;
+Lcom/fdbase/mobile/core/network/FdbSseClient;
+Lcom/fdbase/mobile/core/network/FdbHttpClientFactory;
+
+# Tone UI v1.3 & Tone IR design system hot path
+HPLcom/fdbase/mobile/core/tone/ToneThemeKt;->ToneTheme(**)**
+HPLcom/fdbase/mobile/core/tone/ToneMarkdownTextKt;->ToneMarkdownText(**)**
+HPLcom/fdbase/mobile/core/toneir/ToneIrBlockRendererKt;->ToneIrBlockRenderer(**)**
+Lcom/fdbase/mobile/core/tone/ToneThemeKt;
+Lcom/fdbase/mobile/core/tone/ToneSurfacesKt;
+Lcom/fdbase/mobile/core/tone/ToneButtonsKt;
+Lcom/fdbase/mobile/core/tone/ToneChromeKt;
+Lcom/fdbase/mobile/core/tone/ToneInputsKt;
+Lcom/fdbase/mobile/core/tone/ToneTypographyKt;
+Lcom/fdbase/mobile/core/tone/ToneShapesKt;
+Lcom/fdbase/mobile/core/tone/ToneSquircleShape;
+Lcom/fdbase/mobile/core/tone/ToneSpacing;
+Lcom/fdbase/mobile/core/tone/ToneMarkdownTextKt;
+Lcom/fdbase/mobile/core/tone/tokens/ToneTokens;
+Lcom/fdbase/mobile/core/toneir/ToneIrDocumentRendererKt;
+Lcom/fdbase/mobile/core/toneir/ToneIrBlockRendererKt;
+Lcom/fdbase/mobile/core/toneir/ToneChartCanvasKt;
+
+# Key Feature entry points (all 11 feature modules)
+Lcom/fdbase/mobile/feature/onboarding/OnboardingRouteKt;
+Lcom/fdbase/mobile/feature/onboarding/OnboardingViewModel;
+Lcom/fdbase/mobile/feature/hub/HubRouteKt;
+Lcom/fdbase/mobile/feature/hub/HubViewModel;
+Lcom/fdbase/mobile/feature/chat/ChatRouteKt;
+Lcom/fdbase/mobile/feature/chat/ChatViewModel;
+Lcom/fdbase/mobile/feature/approvals/ApprovalsRouteKt;
+Lcom/fdbase/mobile/feature/approvals/ApprovalsViewModel;
+Lcom/fdbase/mobile/feature/spaces/SpacesRouteKt;
+Lcom/fdbase/mobile/feature/spaces/SpacesViewModel;
+Lcom/fdbase/mobile/feature/settings/SettingsRouteKt;
+Lcom/fdbase/mobile/feature/settings/SettingsViewModel;
+Lcom/fdbase/mobile/feature/kb/KbRouteKt;
+Lcom/fdbase/mobile/feature/tables/TablesRouteKt;
+Lcom/fdbase/mobile/feature/calendar/CalendarRouteKt;
+Lcom/fdbase/mobile/feature/ontology/OntologyRouteKt;
+Lcom/fdbase/mobile/feature/voicecapture/VoiceCaptureRouteKt;
+Lcom/fdbase/mobile/feature/onboarding/**;
+Lcom/fdbase/mobile/feature/hub/**;
+Lcom/fdbase/mobile/feature/spaces/**;
+Lcom/fdbase/mobile/feature/chat/**;
+Lcom/fdbase/mobile/feature/approvals/**;
+Lcom/fdbase/mobile/feature/settings/**;
+
+# Jetpack Compose & Lifecycle runtime hot path
+Landroidx/compose/runtime/**;
+Landroidx/compose/ui/platform/**;
+Landroidx/lifecycle/compose/**;
+Landroidx/profileinstaller/ProfileInstaller;

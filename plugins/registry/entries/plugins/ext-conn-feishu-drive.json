@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-feishu-drive",
+  "slug": "ext-conn-feishu-drive",
+  "version": "0.16.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Feishu Drive",
+    "zh-CN": "飞书云盘"
+  },
+  "description": {
+    "en": "Sync Feishu and Lark Drive folders, shortcuts, binary files, and cloud docs into FDBase with mirrored permissions, streaming downloads, and incremental change tracking.",
+    "zh-CN": "增量同步飞书与 Lark 云空间文件夹、快捷方式、二进制文件及云文档，自动镜像访问权限，支持流式传输与删除感知。"
+  },
+  "egressDomains": [
+    "open.feishu.cn",
+    "open.larksuite.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-drive/v0.16.0/ext-conn-feishu-drive-0.16.0-linux-amd64.fdbpkg",
+        "sha256": "b67801ff8b0f8b21d99660f64323875e82a6494605cb7dbaf2fa7b0ff89f4ca8",
+        "sizeBytes": 3162386
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-drive/v0.16.0/ext-conn-feishu-drive-0.16.0-linux-arm64.fdbpkg",
+        "sha256": "be507de2b82890435d1f6ac36a631659661c63adcd88b41528f874b6f5f5539c",
+        "sizeBytes": 2854372
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-feishu-drive/v0.16.0/ext-conn-feishu-drive-0.16.0-darwin-arm64.fdbpkg",
+        "sha256": "feac480e79818395d1df0155b7af817255c52cc546c13f3eb556a24a99e65ce3",
+        "sizeBytes": 2949736
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-feishu-drive:0.16.0",
+      "digest": "sha256:864591812ab0b0b5994f8b0995d03844d727c1a7172fe895dda49ddfbe203f01"
+    }
+  }
+}

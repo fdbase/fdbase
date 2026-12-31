@@ -1,0 +1,642 @@
+/* ==========================================================================
+   GitKbSyncDrawer — Tone UI Fill-Tier Surfaces (Zero Nested Borders)
+   Strictly theme.css tokens only.
+   ========================================================================== */
+
+.gitkb-drawer-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.gitkb-mono {
+  font-family: var(--mono);
+}
+
+/* Semantic Callouts */
+.gitkb-callout {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+}
+
+.gitkb-callout.is-danger {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.gitkb-callout.is-warning {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.gitkb-callout.is-info {
+  background-color: var(--group);
+  color: var(--text);
+}
+
+.gitkb-callout.is-notice {
+  background-color: var(--group);
+  color: var(--text);
+}
+
+.gitkb-callout-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.gitkb-callout-body svg {
+  flex-shrink: 0;
+  margin-top: var(--space-2);
+}
+
+.gitkb-callout-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+  width: 100%;
+}
+
+.gitkb-callout-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-weight: 600;
+}
+
+.gitkb-callout-text {
+  margin: 0;
+  user-select: text;
+}
+
+.gitkb-conflict-list {
+  margin: 0;
+  padding-left: var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--badge-text);
+  user-select: text;
+}
+
+.gitkb-callout-dismiss {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  flex-shrink: 0;
+  transition: background-color var(--hover);
+}
+
+.gitkb-callout-dismiss:hover {
+  background-color: var(--field);
+}
+
+/* Status Overview Card */
+.gitkb-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.gitkb-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.gitkb-status-chips {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.gitkb-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.gitkb-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.gitkb-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.gitkb-status-badge.is-succeeded {
+  color: var(--added);
+}
+
+.gitkb-status-badge.is-succeeded .gitkb-status-dot {
+  background-color: var(--dot-update);
+}
+
+.gitkb-status-badge.is-conflict,
+.gitkb-status-badge.is-pending_approval {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.gitkb-status-badge.is-conflict .gitkb-status-dot,
+.gitkb-status-badge.is-pending_approval .gitkb-status-dot {
+  background-color: var(--warning);
+}
+
+.gitkb-status-badge.is-failed {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.gitkb-status-badge.is-failed .gitkb-status-dot {
+  background-color: var(--dot-failed);
+}
+
+.gitkb-status-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.gitkb-remote-url {
+  min-width: 0;
+  user-select: text;
+}
+
+.gitkb-sync-time {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.gitkb-remote-probe {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-size: var(--badge-text);
+  color: var(--secondary);
+}
+
+/* Sections */
+.gitkb-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.gitkb-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.gitkb-section-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.gitkb-section-count {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+/* Action Bar */
+.gitkb-action-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.gitkb-primary-btn {
+  height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.gitkb-primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.gitkb-primary-btn:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+}
+
+.gitkb-secondary-btn {
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.gitkb-secondary-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.gitkb-secondary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.gitkb-secondary-btn:disabled {
+  color: var(--tertiary);
+}
+
+.gitkb-danger-outline-btn {
+  height: 30px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--danger);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.gitkb-danger-outline-btn:hover:not(:disabled) {
+  background-color: var(--danger-tint);
+}
+
+.gitkb-danger-outline-btn:disabled {
+  color: var(--tertiary);
+}
+
+.gitkb-danger-btn {
+  height: 30px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-fill);
+  color: var(--on-danger);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.gitkb-danger-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.gitkb-danger-btn:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+}
+
+.gitkb-commit-row {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Collapsible Config Panel */
+.gitkb-collapse-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover);
+}
+
+.gitkb-collapse-trigger:hover {
+  background-color: var(--field);
+}
+
+.gitkb-collapse-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.gitkb-collapse-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+/* Form Controls */
+.gitkb-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.gitkb-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.gitkb-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.gitkb-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.gitkb-label {
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.gitkb-inline-link-btn {
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--danger);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-pill);
+  transition: background-color var(--hover);
+}
+
+.gitkb-inline-link-btn:hover:not(:disabled) {
+  background-color: var(--danger-tint);
+}
+
+.gitkb-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+  user-select: text;
+  transition: background-color var(--hover), box-shadow var(--hover);
+}
+
+.gitkb-input:focus {
+  background-color: var(--field-strong);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.gitkb-credential-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  user-select: text;
+}
+
+.gitkb-switch-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.gitkb-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+}
+
+.gitkb-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gitkb-switch-title {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.gitkb-switch-desc {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  line-height: var(--leading-tight);
+}
+
+.gitkb-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  padding-top: var(--space-4);
+}
+
+.gitkb-danger-zone {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: var(--space-8);
+}
+
+.gitkb-confirm-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--danger-tint);
+}
+
+.gitkb-confirm-text {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--danger);
+  line-height: var(--leading-body);
+}
+
+.gitkb-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+/* Sync History Ledger */
+.gitkb-empty-state {
+  padding: var(--space-20) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.gitkb-ledger {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.gitkb-ledger-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.gitkb-ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.gitkb-ledger-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.gitkb-direction-pill {
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 600;
+}
+
+.gitkb-ledger-time {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.gitkb-ledger-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--badge-text);
+}
+
+.gitkb-diff-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-weight: 500;
+}
+
+.gitkb-diff-added {
+  color: var(--added);
+}
+
+.gitkb-diff-updated {
+  color: var(--attention);
+}
+
+.gitkb-diff-deleted {
+  color: var(--removed);
+}
+
+.gitkb-diff-sep {
+  color: var(--tertiary);
+}
+
+.gitkb-ledger-sha {
+  color: var(--secondary);
+}
+
+.gitkb-ledger-msg {
+  margin: 0;
+  font-size: var(--badge-text);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+  user-select: text;
+}
+
+.gitkb-drawer-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-4);
+}

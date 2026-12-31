@@ -1,0 +1,609 @@
+/* ==========================================================================
+   SplitCard — Pixel-Exact Codync 16px Rounded Card on --window-chrome
+   Single hairline (1px solid --border) between --surface Roster & --background
+   Main Canvas. No outer border on filled card.
+   ========================================================================== */
+
+.split-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  border-radius: var(--radius-l);
+  background-color: var(--background);
+  overflow: hidden;
+}
+
+body.col-resizing,
+.split-card.col-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.roster-column {
+  width: var(--roster-width-default);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background-color: var(--surface);
+}
+
+.roster-resize-handle {
+  width: 1px;
+  flex-shrink: 0;
+  position: relative;
+  background-color: var(--border);
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+
+.roster-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+  cursor: col-resize;
+}
+
+.roster-resize-handle:hover,
+.roster-resize-handle.col-resizing {
+  background-color: var(--outline);
+}
+
+.roster-header {
+  height: var(--roster-header-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding: 0 var(--space-14) 0 var(--space-16);
+  background-color: var(--surface);
+}
+
+.roster-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.roster-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+/* Codync sidebar-header.css: 32x32 circular 1px solid --chrome-stroke buttons */
+.roster-circle-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--chrome-stroke);
+  background-color: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.roster-circle-btn:hover {
+  background-color: var(--field);
+}
+
+.roster-circle-btn:active {
+  transform: scale(0.96);
+}
+
+.roster-circle-btn.is-active {
+  background-color: var(--field-strong);
+}
+
+.roster-search-wrap {
+  padding: 0 var(--space-12) var(--space-8);
+}
+
+.roster-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-callout);
+  transition: border-color var(--hover);
+}
+
+.roster-search-input:focus {
+  border-color: var(--focus);
+}
+
+.roster-search-input::placeholder {
+  color: var(--tertiary);
+}
+
+.roster-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-10) var(--space-14);
+}
+
+.roster-update-slot {
+  padding: 0 var(--space-2) var(--space-10);
+}
+
+.roster-group {
+  margin-bottom: var(--space-14);
+}
+
+.roster-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-8) var(--space-6);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.roster-group-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.roster-space-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.roster-group-status {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.roster-item-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-m);
+  transition: background-color var(--hover);
+}
+
+.roster-item-wrap + .roster-item-wrap {
+  margin-top: var(--space-4);
+}
+
+.roster-item-wrap:hover {
+  background-color: var(--bubble-agent);
+}
+
+.roster-item-wrap.is-selected {
+  background-color: var(--roster-selected);
+}
+
+.roster-item {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-8);
+  border-radius: var(--radius-m);
+  background-color: transparent;
+}
+
+.roster-item-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--avatar-fg);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.roster-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.roster-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.roster-item-title {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-item-time {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.roster-item-summary {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-attention-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--attention);
+  min-width: 0;
+}
+
+.roster-attention-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-attention-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--warning);
+  flex-shrink: 0;
+}
+
+.roster-item-more-btn {
+  width: 24px;
+  height: 24px;
+  margin-right: var(--space-6);
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity var(--hover), background-color var(--hover), color var(--hover);
+}
+
+.roster-item-wrap:hover .roster-item-more-btn,
+.roster-item-wrap:focus-within .roster-item-more-btn,
+.roster-item-more-btn[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.roster-item-more-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.roster-empty {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.main-canvas-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+/* Filter Popover & Row Menu — floating layers use 1px solid --outline */
+.roster-filter-popover,
+.roster-row-menu {
+  min-width: 184px;
+  max-width: 240px;
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-m);
+  color: var(--text);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.roster-filter-popover[data-starting-style],
+.roster-filter-popover[data-ending-style],
+.roster-row-menu[data-starting-style],
+.roster-row-menu[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.roster-row-menu {
+  min-width: 140px;
+}
+
+.roster-filter-section-label {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.roster-filter-option,
+.roster-row-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  min-height: 30px;
+  border-radius: var(--radius-l);
+  font-size: var(--text-callout);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.roster-row-menu-item {
+  justify-content: flex-start;
+}
+
+.roster-filter-option:hover,
+.roster-row-menu-item:hover {
+  background-color: var(--field);
+}
+
+.roster-filter-option.is-selected {
+  background-color: var(--roster-selected);
+  font-weight: 500;
+}
+
+.roster-filter-option-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.roster-filter-option-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-filter-divider {
+  height: 1px;
+  margin: var(--space-4) var(--space-8);
+  background-color: var(--border);
+}
+
+.roster-filter-reset {
+  width: 100%;
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-l);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  text-align: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.roster-filter-reset:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.roster-row-menu-item.is-danger {
+  color: var(--danger);
+}
+
+.roster-row-menu-item.is-danger:hover {
+  background-color: var(--danger-tint);
+}
+
+/* Roster Dialogs — Codync --sheet + 1px solid --outline + pill CTAs */
+.roster-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: var(--scrim);
+  z-index: 70;
+  transition: opacity var(--fade);
+}
+
+.roster-dialog-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(440px, calc(100vw - 32px));
+  border-radius: var(--radius-l);
+  border: 1px solid var(--outline);
+  background-color: var(--sheet);
+  box-shadow: var(--shadow-xl);
+  color: var(--text);
+  z-index: 71;
+  overflow: hidden;
+  transition: opacity var(--fade), transform var(--fade);
+}
+
+.roster-dialog-popup[data-starting-style],
+.roster-dialog-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.98);
+}
+
+.roster-dialog-popup.is-compact {
+  width: min(380px, calc(100vw - 32px));
+}
+
+.roster-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-16) var(--space-20) var(--space-12);
+  border-bottom: 1px solid var(--border);
+}
+
+.roster-dialog-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.roster-dialog-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-s);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.roster-dialog-close:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.roster-dialog-body {
+  padding: var(--space-16) var(--space-20);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.roster-dialog-desc {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+}
+
+.roster-dialog-error {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.roster-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.roster-dialog-label {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.roster-dialog-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke-strong);
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-callout);
+  transition: border-color var(--hover);
+}
+
+.roster-dialog-input:focus {
+  border-color: var(--focus);
+}
+
+.roster-dialog-input::placeholder {
+  color: var(--tertiary);
+}
+
+.roster-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-20) var(--space-16);
+}
+
+.roster-dialog-btn {
+  min-height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), opacity var(--press), transform var(--press);
+}
+
+.roster-dialog-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.roster-dialog-btn:active:not(:disabled) {
+  transform: scale(0.98);
+  opacity: 0.85;
+}
+
+.roster-dialog-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.roster-dialog-btn.is-primary {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.roster-dialog-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background-color: var(--accent-fill);
+}
+
+.roster-dialog-btn.is-danger {
+  background-color: var(--danger-fill);
+  color: var(--on-danger);
+}
+
+.roster-dialog-btn.is-danger:hover:not(:disabled) {
+  opacity: 0.9;
+  background-color: var(--danger-fill);
+}

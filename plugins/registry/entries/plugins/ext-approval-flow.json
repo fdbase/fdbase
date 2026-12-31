@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-approval-flow",
+  "slug": "ext-approval-flow",
+  "version": "1.1.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "tool",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Enterprise Approval Flow",
+    "zh-CN": "企业通用审批流"
+  },
+  "description": {
+    "en": "Multi-stage company approvals for quote discounts, low-margin exceptions, procurement payouts, contracts, and expenses. Features conditional routing with exact integer-cent/bps math, pre-submit routing simulation, serial/all-sign/any-sign stages, delegation & escalation, strict anti-self-approval, SLA at-risk tracking, and a SHA-256 hash-chained audit ledger.",
+    "zh-CN": "面向报价特批、超低毛利放行、采购付款、合同用印与费用报销的企业级通用审批流。支持金额分与毛利基点精准条件分流、发起前路由模拟预演、逐级/会签/或签、转交与升级、严格禁自批防重投、SLA 超时预警，以及防篡改 SHA-256 哈希链审计账本。"
+  },
+  "egressDomains": [],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-approval-flow/v1.1.0/ext-approval-flow-1.1.0-linux-amd64.fdbpkg",
+        "sha256": "0c6c5bc48d06139a40ec16575b310a9dbd0e35c35aa82bdab9aab767d3034c90",
+        "sizeBytes": 4310830
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-approval-flow/v1.1.0/ext-approval-flow-1.1.0-linux-arm64.fdbpkg",
+        "sha256": "780c5fd02a135e848c954e0db0a1b683eab03a9f3235756a8e0658e29f1db447",
+        "sizeBytes": 3896556
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-approval-flow/v1.1.0/ext-approval-flow-1.1.0-darwin-arm64.fdbpkg",
+        "sha256": "eb59ec9b3f7eb22a90eab836f2a1a885a6bf63996c73b55490f7a1095f78236d",
+        "sizeBytes": 4068495
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-approval-flow:1.1.0",
+      "digest": "sha256:66d434c08b34e0ca797ec8c7ad0bd2438054919e982132e90a4132a346f950b1"
+    }
+  }
+}

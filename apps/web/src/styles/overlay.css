@@ -1,0 +1,340 @@
+/* ==========================================================================
+   Shared Overlays — Codync (Apache-2.0) Dialog, Sheet & Popover Transitions
+   Base UI [data-starting-style] / [data-ending-style] spring transitions,
+   1px solid --outline on floating layers, quiet --scrim dim.
+   ========================================================================== */
+
+.modal-card {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+}
+
+.modal-dim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--scrim);
+  transition: opacity var(--layout);
+}
+
+.modal-content {
+  --background: var(--sheet);
+  --surface: var(--group);
+  --bubble-agent: var(--group);
+  --bubble-user: var(--field);
+  position: relative;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  background: var(--sheet);
+  border-radius: var(--radius-l);
+  overflow: hidden;
+  box-shadow: var(--shadow-xl);
+  transition: opacity var(--layout), transform var(--layout);
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-content > * {
+  min-height: 0;
+}
+
+.modal-dim[data-starting-style],
+.modal-dim[data-ending-style],
+.dialog-dim[data-starting-style],
+.dialog-dim[data-ending-style],
+.roster-dialog-backdrop[data-starting-style],
+.roster-dialog-backdrop[data-ending-style],
+.settings-dialog-backdrop[data-starting-style],
+.settings-dialog-backdrop[data-ending-style],
+.cmd-palette-backdrop[data-starting-style],
+.cmd-palette-backdrop[data-ending-style],
+.sheet-backdrop[data-starting-style],
+.sheet-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.modal-content[data-starting-style],
+.modal-content[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+.modal-dim[data-ending-style],
+.modal-card[data-ending-style],
+.dialog-dim[data-ending-style],
+.dialog[data-ending-style],
+.anchored-panel[data-ending-style],
+.roster-dialog-backdrop[data-ending-style],
+.roster-dialog-popup[data-ending-style],
+.settings-dialog-backdrop[data-ending-style],
+.settings-dialog-popup[data-ending-style],
+.cmd-palette-backdrop[data-ending-style],
+.cmd-palette-popup[data-ending-style],
+.sheet-backdrop[data-ending-style],
+.whats-new-sheet[data-ending-style],
+.tables-sheet-popup[data-ending-style] {
+  pointer-events: none;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 64px;
+  padding: var(--space-16) var(--space-14) var(--space-4) var(--space-20);
+  flex: none;
+}
+
+.modal-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.modal-title h2 {
+  text-wrap: balance;
+}
+
+.modal-header-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--text);
+}
+
+/* Floating layers: one subtle 1px outline over the fill. */
+.modal-content::after,
+.dialog-card::after,
+.anchored-panel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--outline);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+}
+
+.dialog-dim {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--scrim);
+  transition: opacity var(--fade);
+}
+
+.dialog-card[data-starting-style],
+.dialog-card[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.dialog-card {
+  position: relative;
+  transition: opacity var(--fade), transform var(--fade);
+  width: fit-content;
+  min-width: min(340px, calc(100vw - 48px));
+  max-width: min(440px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: var(--space-20);
+  background: var(--sheet);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-xl);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.dialog-field {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-12);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius-s);
+  color: var(--text);
+  font-size: var(--text-body);
+  user-select: text;
+  cursor: text;
+  transition: border-color var(--hover);
+}
+
+.dialog-field:focus {
+  border-color: var(--focus);
+}
+
+.dialog-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.dialog-button {
+  font-size: var(--text-body);
+  font-weight: 500;
+  text-align: center;
+  min-height: calc(32px * var(--scale));
+  max-width: 100%;
+  padding: var(--space-6) var(--space-14);
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--text);
+  transition: background-color var(--hover), transform var(--press), opacity var(--press);
+}
+
+.dialog-button:not(.prominent):not(.destructive):hover {
+  background: var(--field-strong);
+}
+
+.dialog-button.prominent {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.dialog-button.destructive {
+  background: var(--danger-fill);
+  color: var(--on-danger);
+}
+
+.dialog-button:active:not(:disabled) {
+  transform: scale(0.98);
+  opacity: 0.85;
+}
+
+.dialog-button:disabled {
+  opacity: 0.4;
+}
+
+.sheet-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--background);
+}
+
+.modal-content:focus,
+.dialog-card:focus {
+  outline: none;
+}
+
+/* Anchored panels & popovers */
+.anchored {
+  z-index: 300;
+}
+
+.anchored-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--available-height);
+  background: var(--panel);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-m);
+  overflow: hidden;
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.anchored-panel[data-starting-style],
+.anchored-panel[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+.anchored-panel[data-ending-style] {
+  transition: opacity var(--fade), transform var(--fade);
+}
+
+.anchored-panel:focus {
+  outline: none;
+}
+
+.menu-panel {
+  max-height: min(420px, var(--available-height));
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow-y: auto;
+}
+
+.menu-divider {
+  flex: none;
+  height: 1px;
+  background: var(--border);
+  margin: var(--space-4) var(--space-8);
+}
+
+.menu-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  padding: var(--space-6) var(--space-8);
+  min-height: 30px;
+  line-height: 1.35;
+  border-radius: var(--radius-l);
+  font-size: var(--text-callout);
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.menu-row.destructive {
+  color: var(--danger);
+}
+
+.menu-row[data-highlighted],
+.menu-row.highlight {
+  background: var(--field);
+  outline: none;
+}
+
+.menu-row[data-disabled] {
+  color: var(--secondary);
+  cursor: default;
+  opacity: 0.4;
+  background: none;
+}
+
+/* Icon buttons */
+.icon-button {
+  display: grid;
+  place-items: center;
+  color: var(--secondary);
+  flex: none;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--field);
+}
+
+.icon-button:active:not(:disabled) {
+  background: var(--field-strong);
+  transform: scale(0.98);
+}
+
+.icon-button.selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
+}

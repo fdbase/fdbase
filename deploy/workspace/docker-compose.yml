@@ -1,0 +1,138 @@
+# ==============================================================================
+# FDBase Rust — Team Workspace Stack (PG17 + pgvector + Apache-2.0 RustFS S3)
+# ==============================================================================
+# Full multi-tenant workspace topology with S3-compatible object storage:
+#   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+#   RUSTFS_SECRET_KEY="$(openssl rand -hex 32)" \
+#   FDBASE_PUBLIC_URL="https://workspace.example.com" \
+#   docker compose -f deploy/workspace/docker-compose.yml up -d
+#
+# Security Baseline:
+#   - Fail-closed required secrets: POSTGRES_PASSWORD, RUSTFS_SECRET_KEY, FDBASE_PUBLIC_URL.
+#   - Non-root control plane UID/GID 10001:10001 with `no-new-privileges:true` & `cap_drop: [ALL]`.
+#   - PostgreSQL 17 and RustFS confined to internal-only `fdbase-internal` network.
+# ==============================================================================
+
+name: fdbase-workspace
+
+services:
+  postgres:
+    image: ${FDBASE_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-512MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-300}
+      - -c
+      - work_mem=${PG_WORK_MEM:-16MB}
+    volumes:
+      - fdbase_workspace_pgdata:/var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  rustfs:
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE:-false}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-fdbase_rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}
+    volumes:
+      - fdbase_workspace_rustfs:/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:9000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  fdbased:
+    image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
+    user: "10001:10001"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    ports:
+      - "${FDBASE_BIND_IP:-0.0.0.0}:${FDBASE_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}
+      FDBASE_BIND_ADDR: ${FDBASE_BIND_ADDR:-0.0.0.0:8080}
+      FDBASE_DATA_DIR: /var/lib/fdbase
+      FDBASE_MIGRATIONS_DIR: /app/migrations
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:?FDBASE_PUBLIC_URL must be set}
+      FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-s3}
+      FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-fdbase}
+      FDBASE_S3_REGION: ${FDBASE_S3_REGION:-us-east-1}
+      FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-http://rustfs:9000}
+      FDBASE_S3_ACCESS_KEY_ID: ${FDBASE_S3_ACCESS_KEY_ID:-${RUSTFS_ACCESS_KEY:-fdbase_rustfs}}
+      FDBASE_S3_SECRET_ACCESS_KEY: ${FDBASE_S3_SECRET_ACCESS_KEY:-${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}}
+      FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+      FDBASE_UPDATE_MANIFEST_URL: ${FDBASE_UPDATE_MANIFEST_URL:-}
+      FDBASE_UPDATE_PUBLIC_KEY: ${FDBASE_UPDATE_PUBLIC_KEY:-}
+      FDBASE_LOG_LEVEL: ${FDBASE_LOG_LEVEL:-info}
+    volumes:
+      - fdbase_workspace_data:/var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  fdbase-internal:
+    driver: bridge
+    internal: true
+  fdbase-edge:
+    driver: bridge
+
+volumes:
+  fdbase_workspace_pgdata:
+  fdbase_workspace_rustfs:
+  fdbase_workspace_data:

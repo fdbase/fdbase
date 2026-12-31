@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "template",
+  "id": "fdbase.pack-sales-crm-starter",
+  "slug": "sales-crm-starter",
+  "version": "0.3.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Sales CRM",
+    "zh-CN": "销售商机管理"
+  },
+  "description": {
+    "en": "Ready-to-use leads, deal pipeline board, and revenue tracking for sales teams.",
+    "zh-CN": "线索跟进、商机看板与成交统计。"
+  },
+  "requiresPlugins": [],
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/sales-crm-starter-0.3.1.fdbpkg",
+      "sha256": "e91dda800232a9163ae9aa58f0224ba4478c043c471e9e13b48dcccc9e9bfcc5",
+      "sizeBytes": 6669,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

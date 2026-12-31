@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.ext-conn-notion",
+  "slug": "ext-conn-notion",
+  "version": "0.17.0",
+  "minHostVersion": "0.8.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "connector",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Notion",
+    "zh-CN": "Notion"
+  },
+  "description": {
+    "en": "Sync Notion pages, databases, and full block trees with incremental cursors, zero-Base64 VFS media streaming, and fail-closed ACLs, or import offline Notion Markdown & CSV export ZIP archives.",
+    "zh-CN": "高保真同步 Notion 页面、数据库与完整块树（支持增量游标、零 Base64 VFS 附件流式上传与默认拒绝 ACL 镜像），并内置纯离线 Notion Markdown & CSV 导出 ZIP 安全导入工具。"
+  },
+  "capabilities": [
+    "cap.kb.connector/v1",
+    "tool.notion.import_zip"
+  ],
+  "egressDomains": [
+    "api.notion.com",
+    "prod-files-secure.s3.us-west-2.amazonaws.com"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-notion/v0.17.0/ext-conn-notion-0.17.0-linux-amd64.fdbpkg",
+        "sha256": "b149834d53a37df489e988c889cd12e188dc9d65a179c155e9f5cf3e6d51ac5c",
+        "sizeBytes": 3264883
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-notion/v0.17.0/ext-conn-notion-0.17.0-linux-arm64.fdbpkg",
+        "sha256": "27cb8194520cc6b59cf5c4182b9db4772ebd475128c984e455ab1b99d48d2ac2",
+        "sizeBytes": 2944353
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/ext-conn-notion/v0.17.0/ext-conn-notion-0.17.0-darwin-arm64.fdbpkg",
+        "sha256": "90ceeff7dbd7f0060e280fd7057f965752c6a4756f4bd7381f15e7e80a942b32",
+        "sizeBytes": 3045667
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/ext-conn-notion:0.17.0",
+      "digest": "sha256:85a59632eb16e16ef8227e1b04e943907b3bf83483ae1034900ed4755fe66e9d"
+    }
+  }
+}

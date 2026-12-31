@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "fdbase.registry.preset/v1",
+  "id": "enterprise-ontology-fde",
+  "version": "1.0.0",
+  "mode": "enterprise",
+  "name": {
+    "en": "Enterprise Ontology & FDE Base",
+    "zh-CN": "企业数据本体与 FDE 交付底座"
+  },
+  "description": {
+    "en": "Forward-Deployed Engineering data foundation with Ontology, Connectors, Workflows, Knowledge Base, Tables, ERP Sync, and Trade Ontology starter pack.",
+    "zh-CN": "面向企业数据本体与 FDE 现场交付的专业底座：本体引擎、连接器、工作流、精装控制面、ERP 同步插件与外贸本体起步模板，关闭办公噪音模块。"
+  },
+  "builtin_modules": {
+    "enable": [
+      "ontology",
+      "connectors",
+      "workflows",
+      "kb",
+      "tables",
+      "collab",
+      "dev-studio",
+      "git-kb",
+      "kb-connectors"
+    ],
+    "disable": [
+      "channels"
+    ]
+  },
+  "plugins": [
+    "ext-erp-sync"
+  ],
+  "templates": [
+    "ontology-trade-starter"
+  ],
+  "theme": "enterprise-slate"
+}

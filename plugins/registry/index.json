@@ -1,0 +1,164 @@
+{
+  "schema_version": "fdbase.registry.index/v1",
+  "seq": 2,
+  "published_at": "2026-12-31T00:00:00Z",
+  "expires_at": "2027-12-31T00:00:00Z",
+  "key_id": "fdbase-registry-2026",
+  "revoked_key_ids": [],
+  "entries": [
+    {
+      "id": "channel-feishu",
+      "slug": "channel-feishu",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-feishu-v1.0.0/channel-feishu-1.0.0.fdbpkg",
+      "sha256": "b6a185af470d5938b9ff703f9a8164afbf228fdde641938c615092ca7679f86e",
+      "signature_b64": "dHGr9F8MCTFtwuvmRQZYbsIhOcBWOz2hhtquL1RxNE/NjV91H2N2sWWrxdvNouCzXSlJ58dlBQ/xbJqkMLe7ew==",
+      "size_bytes": 2450000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "channel-wecom",
+      "slug": "channel-wecom",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-wecom-v1.0.0/channel-wecom-1.0.0.fdbpkg",
+      "sha256": "ad8832e359735bd391f2c9e07c0fa9a341bb49c05c1b6e267d82db360dd2cfc6",
+      "signature_b64": "HgluQIpx6y0DblDMbNJHx6wk4+uasg75/V886Z827T41b2ydkZI+EEYrPMvpsK4UqLPfCpNXf6AoISzFjOCe8w==",
+      "size_bytes": 2380000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "channel-email",
+      "slug": "channel-email",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-email-v1.0.0/channel-email-1.0.0.fdbpkg",
+      "sha256": "48bd27a42371f727664fd43b9ad0213e1eef271661e40b4cfb7eb21384a0f5b4",
+      "signature_b64": "gFx6yTX2BDi5GoelG174qpFf9tl7C5KeVdHWcPDjlc9NZHN14BweUi8Ql0DwlN/5mzFGSjvRXHuE1YNEu8zCuQ==",
+      "size_bytes": 2610000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "ext-office-refinery",
+      "slug": "ext-office-refinery",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-office-refinery-v1.0.0/ext-office-refinery-1.0.0.fdbpkg",
+      "sha256": "63e2bc460a537b825f9421d62a27328404c73b85b152afb221d9b6b3e723c0d7",
+      "signature_b64": "9MRfYikSMY6OWaGPPGygny7R1Mcbnq2nL+vrSD80SD29KidWbLLy/wcscMAr7Msu1TKtwtDXKx6ei3iuCaG/Iw==",
+      "size_bytes": 3120000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "ext-conn-feishu",
+      "slug": "ext-conn-feishu",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-conn-feishu-v1.0.0/ext-conn-feishu-1.0.0.fdbpkg",
+      "sha256": "8b2013be3f87043149b7059fe3d655bb4fbf1824e931b3c7b445995f0578afc6",
+      "signature_b64": "xvPeWSDPIRCauzWEBzRS+IHUdjQkzOFeSiSUJiBLjgggUeceeYghWsSnNZYgWTxLF4peqJptmb9PWBll/WRLnw==",
+      "size_bytes": 2540000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "ext-matrix-extractor",
+      "slug": "ext-matrix-extractor",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-matrix-extractor-v1.0.0/ext-matrix-extractor-1.0.0.fdbpkg",
+      "sha256": "e9cbdead66efba94957427821a2e94e898b6cf4615107ffe1999e111a8785ae4",
+      "signature_b64": "8kEZyeS7rSs8jT+TqcPaLHiBoirA2ml+uhFTk6D4ToJv18T7mJPic3dS3mnwelOz8TzZywVgtGMeFk9ZcOQESA==",
+      "size_bytes": 2890000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "ext-webhook-ingest",
+      "slug": "ext-webhook-ingest",
+      "version": "1.0.0",
+      "tier": "sidecar",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-webhook-ingest-v1.0.0/ext-webhook-ingest-1.0.0.fdbpkg",
+      "sha256": "eaa4f32cf56824c37aeeb5340f256b282da90cad17fe47e2769c2ff96bb2780b",
+      "signature_b64": "D02fjVAGNOizEkaeoopRVOAOFuv3mitDTUd0rWA3w3b+ggNf5OMUwL+H2W9sOcudfQxlNeicdXeC+dNuMz5FOQ==",
+      "size_bytes": 2240000,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.template.crm-pipeline",
+      "slug": "crm-pipeline",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-crm-pipeline-1.0.0.json",
+      "sha256": "18232aba86f5aa46c091cf9c12ba2b82bc7156ddc19f54fcc078146e792e5402",
+      "signature_b64": "BpENdgCs89lCYMHx1PYXWukt3tHcGjhwQcjmUd7vjXptJHeH+AvQblCemA3eWwAmvzrQgy2Lmm1EseGsgpZDtA==",
+      "size_bytes": 3847,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.template.project-sprint",
+      "slug": "project-sprint",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-project-sprint-1.0.0.json",
+      "sha256": "41fb89fd6d2d1242285ab9da29c77dc03ea8117e5b0e6973d29281514c0ae2c1",
+      "signature_b64": "qM1Uw/QZl5J9IQ2nR/LX3KFnDPeTMJSxbhUnSrBSQT/Ji7ms+DE08Mupej1sqoFNE8FupOBseTvFtw4kbEL6iA==",
+      "size_bytes": 3888,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.template.kb-wiki-ops",
+      "slug": "kb-wiki-ops",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-kb-wiki-ops-1.0.0.json",
+      "sha256": "821739e6ac44dd9c1aec858b0854d312156ffd3e660b15fe1ae2f74135bc8653",
+      "signature_b64": "41KjlsRY7D75dGyvOzfJQKgwOJY/4cAFzk1PPArrJsFW9xXnlO3dKYL7mTiGsICKzySFvRt/4ne5KFfKbAnQug==",
+      "size_bytes": 3135,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.template.finance-approval",
+      "slug": "finance-approval",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-finance-approval-1.0.0.json",
+      "sha256": "86dabed45328276172f312270c4b55d8908f65a5477c64be864a2cc5ed61f414",
+      "signature_b64": "VckUgkdyFMO9kyel8jwB49A4j+z6W3vGEQ/GS/jk+T0rlY7SAXvkfVHe3/5tUxWLU9848xikqmf3k81l1YjHlA==",
+      "size_bytes": 4063,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.theme.tone-paper-light",
+      "slug": "tone-paper-light",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/theme-tone-paper-light-1.0.0.json",
+      "sha256": "a0e13d80796903a32b61836cfc2e571350230d958c4fc8063bdc63b9784b58cc",
+      "signature_b64": "cueVdzOWZr/DqNGVk2zSDV3Kpx+KhzAbl4HnNqcMv5nbHym7olL2xuUfnOqrax5QBuLlO0DcPm/pgCEPDRpYCA==",
+      "size_bytes": 2264,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.theme.tone-obsidian-dark",
+      "slug": "tone-obsidian-dark",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/theme-tone-obsidian-dark-1.0.0.json",
+      "sha256": "c10fb73e103288abb6333b5528288a658208f9c5a9366a13ff2f47ed06972753",
+      "signature_b64": "9stdQCxsAe27dYQ6c0m8RFnqWyTFTttvvU8qu92MuUkMD0yuAmXAowLK2J8qB+XfEtSYvQEyjPgJYHwrgQIDGw==",
+      "size_bytes": 2206,
+      "key_id": "fdbase-registry-2026"
+    },
+    {
+      "id": "fdbase.theme.tone-slate-pro",
+      "slug": "tone-slate-pro",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/theme-tone-slate-pro-1.0.0.json",
+      "sha256": "7c3c3c284f615aab75c3d75e38021a6f8172929f073e910f4bc2629ea5d0fafa",
+      "signature_b64": "9uz8KgLOmN1SmAEyvufrgXDGhkvjgq+iDZ+ytzUZoOs7/PM9QxzhSMKnvLKO7RZAVLedI00i414GWAIbAYhiFQ==",
+      "size_bytes": 2366,
+      "key_id": "fdbase-registry-2026"
+    }
+  ]
+}

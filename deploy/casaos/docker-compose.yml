@@ -1,0 +1,164 @@
+# ==============================================================================
+# CasaOS One-Click Docker Compose Stack for FDBase Rust
+# ==============================================================================
+# Security Baseline:
+#   - Zero hardcoded or default weak passwords (fail-closed POSTGRES_PASSWORD & FDBASE_PUBLIC_URL).
+#   - Non-root control plane UID/GID 10001:10001 with `no-new-privileges:true` & `cap_drop: [ALL]`.
+#   - Image tag synced from root Cargo.toml via `scripts/sync-deploy-manifests.sh`.
+# ==============================================================================
+
+name: fdbase
+
+services:
+  postgres:
+    image: ${FDBASE_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fdbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-fdbase}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - type: bind
+        source: /DATA/AppData/fdbase/postgres
+        target: /var/lib/postgresql/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fdbase} -d ${POSTGRES_DB:-fdbase}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    x-casaos:
+      envs:
+        - container: POSTGRES_USER
+          description:
+            en_us: PostgreSQL username
+            zh_cn: PostgreSQL 用户名
+        - container: POSTGRES_PASSWORD
+          description:
+            en_us: PostgreSQL password (required; set a strong random secret)
+            zh_cn: PostgreSQL 密码（必填，请设置强随机密码）
+        - container: POSTGRES_DB
+          description:
+            en_us: PostgreSQL database name
+            zh_cn: PostgreSQL 数据库名
+      volumes:
+        - container: /var/lib/postgresql/data
+          description:
+            en_us: PostgreSQL 17 + pgvector persistent data directory
+            zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
+
+  fdbased:
+    image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
+    user: "10001:10001"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - target: 8080
+        published: "${FDBASE_PORT:-8080}"
+        protocol: tcp
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}
+      FDBASE_BIND_ADDR: ${FDBASE_BIND_ADDR:-0.0.0.0:8080}
+      FDBASE_DATA_DIR: /var/lib/fdbase
+      FDBASE_MIGRATIONS_DIR: /app/migrations
+      FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:?FDBASE_PUBLIC_URL must be set}
+      FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-local}
+      FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-}
+      FDBASE_S3_REGION: ${FDBASE_S3_REGION:-}
+      FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-}
+      FDBASE_S3_ACCESS_KEY_ID: ${FDBASE_S3_ACCESS_KEY_ID:-}
+      FDBASE_S3_SECRET_ACCESS_KEY: ${FDBASE_S3_SECRET_ACCESS_KEY:-}
+      FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+      FDBASE_UPDATE_MANIFEST_URL: ${FDBASE_UPDATE_MANIFEST_URL:-}
+      FDBASE_UPDATE_PUBLIC_KEY: ${FDBASE_UPDATE_PUBLIC_KEY:-}
+      FDBASE_LOG_LEVEL: ${FDBASE_LOG_LEVEL:-info}
+    volumes:
+      - type: bind
+        source: /DATA/AppData/fdbase/data
+        target: /var/lib/fdbase
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    x-casaos:
+      envs:
+        - container: FDBASE_PUBLIC_URL
+          description:
+            en_us: External URL used to access FDBase (required, e.g. http://casaos.local:8080)
+            zh_cn: 访问 FDBase 的外部地址（必填，例如 http://casaos.local:8080）
+        - container: FDBASE_BLOB_BACKEND
+          description:
+            en_us: Blob storage backend (local or s3)
+            zh_cn: 对象存储后端（local 本地盘或 s3）
+        - container: FDBASE_UPDATE_CHANNEL
+          description:
+            en_us: Release update channel (stable, beta, or lts)
+            zh_cn: 版本更新通道（stable、beta 或 lts）
+      ports:
+        - container: "8080"
+          description:
+            en_us: FDBase Web OS & OpenAPI HTTP port
+            zh_cn: FDBase Web OS 与 OpenAPI HTTP 服务端口
+      volumes:
+        - container: /var/lib/fdbase
+          description:
+            en_us: FDBase persistent data directory (.master.key 0600, blobs, backups)
+            zh_cn: FDBase 持久化数据目录（.master.key 0600、文件对象与备份）
+
+networks:
+  fdbase-internal:
+    driver: bridge
+    internal: true
+  fdbase-edge:
+    driver: bridge
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: fdbased
+  store_app_id: fdbase
+  author: FDBase
+  developer: FDBase
+  category: AI
+  port_map: "8080"
+  scheme: http
+  index: /
+  icon: https://raw.githubusercontent.com/fdbase/fdbase/main/brand/fdbase-icon-512.png
+  thumbnail: https://raw.githubusercontent.com/fdbase/fdbase/main/brand/fdbase-icon-512.png
+  title:
+    en_us: FDBase
+    zh_cn: FDBase
+  tagline:
+    en_us: Open-Source AI Workspace — File Vault × AI Base × Autonomous Agents
+    zh_cn: 开源私有 AI 工作台：空间网盘 × AI 多维表格 × 原生 AI 员工
+  description:
+    en_us: >-
+      FDBase is a self-hosted Rust AI workspace backed by PostgreSQL 17 + pgvector,
+      combining a Space File Vault, Multi-Dimensional Tables, Unified Conversations,
+      and hardened non-root execution.
+    zh_cn: >-
+      FDBase 是基于 Rust 与 PostgreSQL 17 + pgvector 构建的私有 AI 工作台，
+      融合空间网盘、AI 多维表格、统一会话与非 root 安全隔离。
+  tips:
+    before_install:
+      en_us: >-
+        Set a strong random POSTGRES_PASSWORD and your FDBASE_PUBLIC_URL before starting.
+      zh_cn: >-
+        启动前请务必设置强随机 POSTGRES_PASSWORD 以及外部访问地址 FDBASE_PUBLIC_URL。

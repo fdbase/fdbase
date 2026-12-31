@@ -1,0 +1,47 @@
+[package]
+name = "fdbased"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+embed-web = ["fdbase-server/embed-web"]
+
+[dependencies]
+clap.workspace = true
+fdbase-core.workspace = true
+fdbase-ext.workspace = true
+fdbase-mod-calendar.workspace = true
+fdbase-mod-channels.workspace = true
+fdbase-mod-chat.workspace = true
+fdbase-mod-collab.workspace = true
+fdbase-mod-connectors.workspace = true
+fdbase-mod-devstudio.workspace = true
+fdbase-mod-gitkb.workspace = true
+fdbase-mod-kb.workspace = true
+fdbase-mod-meetings.workspace = true
+fdbase-mod-ontology.workspace = true
+fdbase-mod-projects.workspace = true
+fdbase-mod-rag.workspace = true
+fdbase-mod-refinery.workspace = true
+fdbase-mod-tables.workspace = true
+fdbase-mod-workflows.workspace = true
+fdbase-platform.workspace = true
+fdbase-proto.workspace = true
+fdbase-server.workspace = true
+fdbase-updater.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

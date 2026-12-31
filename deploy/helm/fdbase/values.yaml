@@ -1,0 +1,123 @@
+# Default values for FDBase Rust Helm Chart (Kubernetes Deployment)
+# ==============================================================================
+# Security Baseline:
+#   - Non-root UID/GID 10001:10001 (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`,
+#     `capabilities.drop: [ALL]`, RuntimeDefault seccomp).
+#   - Zero hardcoded credentials: DATABASE_URL and S3 secrets MUST be injected via Kubernetes Secrets.
+#   - NetworkPolicy enabled by default, blocking cloud IMDS (169.254.169.254/32, fe80::/10, fd00:ec2::254/128).
+# ==============================================================================
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/fdbase/fdbase
+  pullPolicy: IfNotPresent
+  tag: "1.0.0"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# PostgreSQL 17 + pgvector connection secret (fail-closed in production)
+database:
+  existingSecret: "fdbase-db-secret"
+  urlKey: DATABASE_URL
+
+config:
+  port: 8080
+  bindAddr: "0.0.0.0:8080"
+  dataDir: "/var/lib/fdbase"
+  migrationsDir: "/app/migrations"
+  publicUrl: ""
+  blobBackend: "local"
+  logLevel: "info"
+  updateChannel: "stable"
+  updateManifestUrl: ""
+  updatePublicKey: ""
+  s3:
+    bucket: ""
+    region: ""
+    endpoint: ""
+    existingSecret: ""
+    accessKeyIdKey: FDBASE_S3_ACCESS_KEY_ID
+    secretAccessKeyKey: FDBASE_S3_SECRET_ACCESS_KEY
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+persistence:
+  enabled: true
+  existingClaim: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 50Gi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+probes:
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 15
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+lifecycle:
+  preStopSleepSeconds: 5
+
+# Kubernetes NetworkPolicy: blocks cloud Instance Metadata Services (IMDS) and link-local IPv6
+networkPolicy:
+  enabled: true
+  blockedEgressCidrs:
+    - 169.254.169.254/32
+    - fe80::/10
+    - fd00:ec2::254/128
+  databasePorts:
+    - 5432
+    - 6432
+  extraEgress: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

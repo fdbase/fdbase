@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "theme",
+  "id": "fdbase.theme-tone-dark",
+  "slug": "tone-dark",
+  "version": "1.0.1",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "scope": "both",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Dark Theme",
+    "zh-CN": "深色主题"
+  },
+  "description": {
+    "en": "Low-glare dark interface tuned for long working sessions.",
+    "zh-CN": "低眩光深色界面。"
+  },
+  "artifacts": {
+    "fdbpkg": {
+      "url": "https://github.com/fdbase/plugins/releases/download/templates-v0.11.0/tone-dark-1.0.1.fdbpkg",
+      "sha256": "a915f89a8c2191ac33c1e88a3746a68cc6a4801e1a23de0e675e4f531d8dd358",
+      "sizeBytes": 2598,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

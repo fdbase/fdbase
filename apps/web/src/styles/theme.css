@@ -1,0 +1,532 @@
+/* ==========================================================================
+   FDBase Design Tokens — Pixel-Exact Codync (Apache-2.0) Architecture
+   Black and white: a white (or #181818) ground, quiet grey steps of the ink
+   over it; amber marks "needs you" and red marks errors.
+   Single Source of Truth for all colors, radii, spacing, typography & motion.
+   NO raw hex colors or off-scale spacing/radius/type values outside this file.
+   ========================================================================== */
+
+:root,
+html[data-theme='light'] {
+  color-scheme: light dark;
+
+  /* Surface & Chrome Hierarchy (Light) */
+  --background: #ffffff;
+  --surface: #f6f6f6;
+  /* The window's bar and rail: a step off the list column beside them, in either theme. */
+  --window-chrome: color-mix(in srgb, var(--surface), var(--text) 5%);
+  --bubble-agent: #f0f0f0;
+  --bubble-user: #e2e2e2;
+  --border: rgba(26, 28, 31, 0.078);
+  --text: #1a1c1f;
+  --text-rgb: 26, 28, 31;
+  --secondary: #5f6062;
+  --tertiary: #8e8f90;
+  --accent-fill: #1a1c1f;
+  --accent: #1a1c1f;
+  --on-accent: #ffffff;
+  --on-strong: var(--on-accent);
+  --accent-dim: #d9d9d9;
+  --danger: #e02e2a;
+  /* Destructive buttons: a deeper red that keeps white text readable in both schemes. */
+  --danger-fill: #e02e2a;
+  --on-danger: #ffffff;
+  --warning: #f0a030;
+  /* Notification dot for what failed: a coral beside the amber, not --danger. */
+  --dot-failed: #c4503e;
+  --star: #b88700;
+  --on-warning: #000000;
+  --attention: #936000;
+  --code-background: #f4f4f4;
+  --added: #2e7d32;
+  --dot-update: #2e7d32;
+  --pr-open: #1f883d;
+  --pr-merged: #8250df;
+  --pr-closed: #cf222e;
+  --removed: #c62828;
+  /* Floating menus and account panel. */
+  --panel: #ffffff;
+  /* Desktop chat bubbles. */
+  --chat-agent: #eeeeee;
+  --chat-user: #e2e2e2;
+  /* Floating transcript controls. */
+  --chat-button: #eeeeee;
+  /* Light: the message box is the page color; dark: a lighter fill. */
+  --composer-fill: var(--background);
+  /* The 1px outline on floating layers: the message box, sheets, dialogs and menus. */
+  --outline: rgba(26, 28, 31, 0.117);
+  --chrome-fill: #f3f3f3;
+  --chrome-stroke: rgba(26, 28, 31, 0.078);
+  --stroke-strong: rgba(26, 28, 31, 0.117);
+  --roster-selected: rgba(26, 28, 31, 0.053);
+  --frosted: rgba(244, 244, 244, 0.82);
+  --glass: rgba(255, 255, 255, 0.92);
+  /* The dim behind sheets and dialogs. */
+  --scrim: rgba(0, 0, 0, 0.3);
+  /* Sheets and dialogs: a card a step above the page, groups of rows and text fields as quiet tints. */
+  --sheet: #ffffff;
+  --group: rgba(var(--text-rgb), 0.049);
+  /* The ink over whatever is behind it: a well, a hovered row or button, a chosen row. */
+  --field: rgba(var(--text-rgb), 0.053);
+  /* A step stronger: pressed, a chosen control, and hovered where the ground is a field already. */
+  --field-strong: rgba(var(--text-rgb), 0.11);
+  /* The line around a text field while it has the keyboard. */
+  --focus: rgba(var(--text-rgb), 0.5);
+  /* Selected text. */
+  --selection: rgba(var(--text-rgb), 0.2);
+  /* Behind an error in the conversation, and subtle status tints. */
+  --danger-tint: color-mix(in srgb, var(--danger) 12%, transparent);
+  --attention-tint: color-mix(in srgb, var(--warning) 12%, transparent);
+  --find-match: color-mix(in srgb, var(--attention) 40%, transparent);
+  /* A key on an ink ground, as `field` is on the page. */
+  --on-accent-field: color-mix(in srgb, var(--on-accent) 18%, transparent);
+  /* What must not follow the theme. */
+  --white: #ffffff;
+  --black: #000000;
+  --shade: rgba(0, 0, 0, 0.6);
+  /* The chosen option in segmented choices and chips. */
+  --chip-on: #ffffff;
+  --chip-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+
+  /* Entity Identity Avatars (Light — restrained, low-chroma) */
+  --avatar-user: #2d333b;
+  --avatar-space-a: #3b6ea5;
+  --avatar-space-b: #537a5a;
+  --avatar-fg: #ffffff;
+
+  /* Spacing: every padding, margin and gap. */
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-10: 10px;
+  --space-12: 12px;
+  --space-14: 14px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-40: 40px;
+
+  /* Corner radii and shadows: one scale for every surface. */
+  --radius-xs: 6px;
+  --radius-s: 10px;
+  --radius-m: 12px;
+  --radius-l: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+  --shadow-s: 0 2px 20px rgba(0, 0, 0, 0.06);
+  --shadow-m: 0 0 0 0.5px var(--border), 0 8px 16px -4px rgba(0, 0, 0, 0.12);
+  --shadow-l: 0 8px 16px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --shadow-xl: 0 8px 16px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --shadow-sheet: var(--shadow-xl);
+  --shadow-popover: var(--shadow-m);
+
+  /* Layout Dimensions */
+  --window-bar-height: 46px;
+  --nav-rail-width: 64px;
+  --roster-width-default: 272px;
+  --roster-header-height: 54px;
+  --sidebar-header-height: 54px;
+  --right-panel-width: 280px;
+  --composer-height: 70px;
+
+  /* Text scaling */
+  --scale: 1;
+  --conversation: 12px;
+  --md-scale: var(--scale);
+  --badge-text: 10px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --hover: 0.12s var(--ease);
+  --fade: 0.12s var(--ease);
+  --press: 0.05s var(--ease);
+  --morph: 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  --send: 0.4s cubic-bezier(0.33, 1, 0.68, 1);
+  /* Critically damped 0.3 s spring. */
+  --spring: linear(0, 0.0712, 0.2244, 0.3992, 0.5638, 0.7018, 0.8077, 0.8834, 0.9342, 0.9663, 0.9853, 0.9958, 1.0009, 1.0028, 1.0029, 1);
+  --layout: 0.3s var(--spring);
+  --edge-size: 48px;
+
+  /* Typography — Tone CJK Local font stack */
+  --font: 'Tone CJK Local', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+  --leading-body: 1.55;
+  --leading-tight: 1.35;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+}
+
+/* The type ramp. */
+:root,
+html[data-theme='light'],
+html[data-theme='dark'] {
+  --text-display: calc(48px * var(--scale));
+  --text-large-title: calc(26px * var(--scale));
+  --text-title: calc(20px * var(--scale));
+  --text-title2: calc(18px * var(--scale));
+  --text-title3: calc(16px * var(--scale));
+  --text-body: calc(14px * var(--scale));
+  --text-callout: calc(13px * var(--scale));
+  --text-sub: var(--text-callout);
+  --text-caption: calc(12px * var(--scale));
+}
+
+/* Markdown headings and code scale. */
+:root,
+.conversation {
+  --md-heading-1: calc(15px * var(--md-scale));
+  --md-heading-2: calc(13px * var(--md-scale));
+  --md-heading-3: calc(11px * var(--md-scale));
+  --md-code: calc(10px * var(--md-scale));
+}
+
+/* What lies on a black stage, in either theme. */
+.on-black {
+  --text: var(--white);
+  --secondary: rgba(255, 255, 255, 0.72);
+  --bubble-user: rgba(255, 255, 255, 0.16);
+}
+
+/* Dark Theme via System Preference (unless explicitly forced light) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --background: #181818;
+    --surface: #141414;
+    --window-chrome: color-mix(in srgb, var(--surface), var(--text) 5%);
+    --bubble-agent: #1c1c1c;
+    --bubble-user: #3a3a3a;
+    --border: rgba(255, 255, 255, 0.084);
+    --text: #dfdfdf;
+    --star: #f5c542;
+    --text-rgb: 255, 255, 255;
+    --secondary: #bcbcbc;
+    --tertiary: #8b8b8b;
+    --accent-fill: #dfdfdf;
+    --accent: #dfdfdf;
+    --on-accent: #2d2d2d;
+    --on-strong: var(--on-accent);
+    --accent-dim: #333333;
+    --danger: #ff6764;
+    --danger-fill: #e02e2a;
+    --dot-failed: #e07a66;
+    --code-background: #111111;
+    --attention: #ecaf52;
+    --added: #8fd18b;
+    --dot-update: #8fd18b;
+    --pr-open: #3fb950;
+    --pr-merged: #a371f7;
+    --pr-closed: #f85149;
+    --removed: #f0a7a7;
+    --panel: #2d2d2d;
+    --chat-agent: #262626;
+    --chat-user: #363636;
+    --chat-button: #303030;
+    --composer-fill: #2d2d2d;
+    --chrome-fill: #181818;
+    --chrome-stroke: rgba(255, 255, 255, 0.084);
+    --stroke-strong: rgba(255, 255, 255, 0.156);
+    --roster-selected: rgba(255, 255, 255, 0.078);
+    --frosted: rgba(35, 35, 35, 0.82);
+    --glass: rgba(45, 45, 45, 0.92);
+    --scrim: rgba(0, 0, 0, 0.5);
+    --sheet: #363636;
+    --group: rgba(var(--text-rgb), 0.052);
+    --field: rgba(var(--text-rgb), 0.078);
+    --field-strong: rgba(var(--text-rgb), 0.15);
+    --chip-on: rgba(var(--text-rgb), 0.15);
+    --chip-shadow: none;
+    --outline: rgba(255, 255, 255, 0.156);
+    --shadow-m: 0 0 0 0.5px var(--border), 0 8px 16px -4px rgba(0, 0, 0, 0.35);
+    --shadow-l: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+    --shadow-xl: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+    --shadow-sheet: var(--shadow-xl);
+    --shadow-popover: var(--shadow-m);
+
+    --avatar-user: #444c56;
+    --avatar-space-a: #4f86c6;
+    --avatar-space-b: #689970;
+    --avatar-fg: #ffffff;
+  }
+}
+
+/* Explicit Dark Theme Override */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --background: #181818;
+  --surface: #141414;
+  --window-chrome: color-mix(in srgb, var(--surface), var(--text) 5%);
+  --bubble-agent: #1c1c1c;
+  --bubble-user: #3a3a3a;
+  --border: rgba(255, 255, 255, 0.084);
+  --text: #dfdfdf;
+  --star: #f5c542;
+  --text-rgb: 255, 255, 255;
+  --secondary: #bcbcbc;
+  --tertiary: #8b8b8b;
+  --accent-fill: #dfdfdf;
+  --accent: #dfdfdf;
+  --on-accent: #2d2d2d;
+  --on-strong: var(--on-accent);
+  --accent-dim: #333333;
+  --danger: #ff6764;
+  --danger-fill: #e02e2a;
+  --dot-failed: #e07a66;
+  --code-background: #111111;
+  --attention: #ecaf52;
+  --added: #8fd18b;
+  --dot-update: #8fd18b;
+  --pr-open: #3fb950;
+  --pr-merged: #a371f7;
+  --pr-closed: #f85149;
+  --removed: #f0a7a7;
+  --panel: #2d2d2d;
+  --chat-agent: #262626;
+  --chat-user: #363636;
+  --chat-button: #303030;
+  --composer-fill: #2d2d2d;
+  --chrome-fill: #181818;
+  --chrome-stroke: rgba(255, 255, 255, 0.084);
+  --stroke-strong: rgba(255, 255, 255, 0.156);
+  --roster-selected: rgba(255, 255, 255, 0.078);
+  --frosted: rgba(35, 35, 35, 0.82);
+  --glass: rgba(45, 45, 45, 0.92);
+  --scrim: rgba(0, 0, 0, 0.5);
+  --sheet: #363636;
+  --group: rgba(var(--text-rgb), 0.052);
+  --field: rgba(var(--text-rgb), 0.078);
+  --field-strong: rgba(var(--text-rgb), 0.15);
+  --chip-on: rgba(var(--text-rgb), 0.15);
+  --chip-shadow: none;
+  --outline: rgba(255, 255, 255, 0.156);
+  --shadow-m: 0 0 0 0.5px var(--border), 0 8px 16px -4px rgba(0, 0, 0, 0.35);
+  --shadow-l: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --shadow-xl: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --shadow-sheet: var(--shadow-xl);
+  --shadow-popover: var(--shadow-m);
+
+  --avatar-user: #444c56;
+  --avatar-space-a: #4f86c6;
+  --avatar-space-b: #689970;
+  --avatar-fg: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  html[data-theme='light'],
+  html[data-theme='dark'] {
+    --hover: 0s;
+    --fade: 0s;
+    --press: 0s;
+    --morph: 0s;
+    --layout: 0s;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--window-chrome);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-body);
+  font-weight: 430;
+  line-height: var(--leading-body);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  cursor: default;
+  overflow-wrap: break-word;
+}
+
+/* No scroll bars anywhere. */
+::-webkit-scrollbar {
+  display: none;
+}
+
+* {
+  scrollbar-width: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: inherit;
+}
+
+/* Anything clickable shows the pointing hand; :where keeps it below each view's own cursor. */
+:where(button:not(:disabled), a[href], [role='button'], [role='tab'], [role='switch'], [role='menuitem'], [role='menuitemradio'], [role='option'], select, summary) {
+  cursor: pointer;
+}
+
+.pointer-dragging,
+.pointer-dragging *,
+.pointer-dragging *::after {
+  cursor: grabbing !important;
+}
+
+.col-resizing,
+.col-resizing *,
+.col-resizing *::after {
+  cursor: col-resize !important;
+}
+
+button:focus-visible,
+[role='separator']:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: -2px;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  resize: none;
+}
+
+input {
+  text-overflow: ellipsis;
+}
+
+input:focus::placeholder {
+  mask-image: linear-gradient(to left, transparent, #000 1em);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--tertiary);
+}
+
+code,
+pre {
+  font-family: var(--mono);
+}
+
+.selectable {
+  user-select: text;
+  cursor: text;
+}
+
+::selection {
+  background: var(--selection);
+}
+
+a {
+  color: inherit;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Layout and text primitives */
+.hstack {
+  display: flex;
+}
+
+.vstack {
+  display: flex;
+  flex-direction: column;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.icon-slot {
+  flex: none;
+}
+
+.truncate {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-all;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.line-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font: inherit;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.fade-in {
+  animation: fade-in var(--fade) both;
+}
+
+.press {
+  transition: transform var(--press);
+}
+
+.press:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}

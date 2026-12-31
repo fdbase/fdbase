@@ -1,0 +1,134 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext-conn-feishu",
+  "slug": "ext-conn-feishu",
+  "version": "1.0.0",
+  "name": {
+    "en": "Feishu Workspace Connector",
+    "zh-CN": "飞书协同连接器"
+  },
+  "description": {
+    "en": "Unified Feishu Docs, Drive, Bitable, and Project connector with incremental cursor sync, ACL mirroring, antiloop echo suppression, and HITL-gated record writeback.",
+    "zh-CN": "统一飞书云文档、云盘、多维表格与飞书项目连接器，支持增量游标同步、权限镜像、防回环过滤与人工审批回写。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "healthcheck": "/status",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "requiredRole": "editor",
+    "scopes": [
+      "kb.read",
+      "kb.write",
+      "acl.read"
+    ],
+    "egressDomains": [
+      "open.feishu.cn",
+      "open.larksuite.com",
+      "project.feishu.cn"
+    ]
+  },
+  "vaultSecrets": [
+    {
+      "key": "FEISHU_APP_ID",
+      "label": "Feishu App ID",
+      "required": true,
+      "description": "Feishu Open Platform App ID used to obtain tenant_access_token."
+    },
+    {
+      "key": "FEISHU_APP_SECRET",
+      "label": "Feishu App Secret",
+      "required": true,
+      "description": "Feishu Open Platform App Secret used to obtain tenant_access_token."
+    }
+  ],
+  "events": {
+    "subscribes": [
+      "connector.sync.requested"
+    ],
+    "emits": [
+      "connector.item.synced",
+      "connector.acl.mirrored",
+      "connector.record.written"
+    ]
+  },
+  "publicRoutes": [
+    "/status",
+    "/sync/cursor",
+    "/sync/pull"
+  ],
+  "resources": {
+    "cpuMillis": 1000,
+    "memoryMib": 512,
+    "maxPids": 64,
+    "idleTimeoutSec": 300
+  },
+  "capabilities": [
+    "tools",
+    "http"
+  ],
+  "tools": [
+    {
+      "name": "feishu_sync_pull",
+      "module_id": "ext-conn-feishu",
+      "description": "Incrementally pulls Feishu Docs, Drive, Bitable, or Project items with resumable cursor state, CAS attachment metadata, and antiloop echo suppression.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["docs", "drive", "bitable", "project"]
+          },
+          "space_id": { "type": "string" },
+          "folder_token": { "type": "string" },
+          "app_token": { "type": "string" },
+          "table_id": { "type": "string" },
+          "project_key": { "type": "string" },
+          "work_item_type": { "type": "string" },
+          "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "max_pages": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "reset_cursor": { "type": "boolean" },
+          "cursor": { "type": "object" }
+        },
+        "required": ["source"]
+      }
+    },
+    {
+      "name": "feishu_mirror_acl",
+      "module_id": "ext-conn-feishu",
+      "description": "Fetches Feishu collaborator permissions for a resource and mirrors them to FDBase SpaceRole values using a fail-closed default.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "resource_token": { "type": "string" },
+          "resource_type": { "type": "string" },
+          "max_pages": { "type": "integer", "minimum": 1, "maximum": 50 }
+        },
+        "required": ["resource_token"]
+      }
+    },
+    {
+      "name": "feishu_writeback_record",
+      "module_id": "ext-conn-feishu",
+      "description": "HITL-gated writeback of a Feishu Bitable record with antiloop origin_echo metadata and header tagging.",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "app_token": { "type": "string" },
+          "table_id": { "type": "string" },
+          "record_id": { "type": "string" },
+          "fields": { "type": "object" },
+          "idempotency_key": { "type": "string" },
+          "origin_echo": { "type": "string" }
+        },
+        "required": ["app_token", "table_id", "fields"]
+      }
+    }
+  ]
+}

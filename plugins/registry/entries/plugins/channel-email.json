@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "plugin",
+  "id": "fdbase.channel-email",
+  "slug": "channel-email",
+  "version": "0.16.0",
+  "minHostVersion": "0.10.0",
+  "tier": "tier2",
+  "status": "published",
+  "certification": "gold",
+  "category": "channel",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Enterprise Email",
+    "zh-CN": "企业邮箱"
+  },
+  "description": {
+    "en": "Connect Gmail, Microsoft 365, or corporate mail servers to approve requests by email and send approval-gated threaded replies with secure attachments.",
+    "zh-CN": "连接 Gmail、Microsoft 365 或企业邮局，在邮件中快速审批待办，并按原线程安全发送带受控附件的合规回复。"
+  },
+  "egressDomains": [
+    "oauth2.googleapis.com",
+    "login.microsoftonline.com",
+    "smtp.gmail.com",
+    "imap.gmail.com",
+    "smtp.office365.com",
+    "outlook.office365.com",
+    "smtp.exmail.qq.com",
+    "imap.exmail.qq.com",
+    "smtp.qiye.aliyun.com",
+    "imap.qiye.aliyun.com",
+    "smtp.feishu.cn",
+    "imap.feishu.cn"
+  ],
+  "artifacts": {
+    "fdbpkg": {
+      "linux-amd64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-email/v0.16.0/channel-email-0.16.0-linux-amd64.fdbpkg",
+        "sha256": "926d26fbd3ce3cf46eddf453567fd14cb2fbfa81e671261be76263ecab73c7bf",
+        "sizeBytes": 3627099
+      },
+      "linux-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-email/v0.16.0/channel-email-0.16.0-linux-arm64.fdbpkg",
+        "sha256": "67c692695697724f341c3edd41c9b7f81445d8e8bb429b586d0c92004df67ae3",
+        "sizeBytes": 3305673
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/fdbase/plugins/releases/download/channel-email/v0.16.0/channel-email-0.16.0-darwin-arm64.fdbpkg",
+        "sha256": "696c8cf70299c6518b7764f8aea92953f097496fbc0268e50d7df9f1ea5b11d1",
+        "sizeBytes": 3412921
+      }
+    },
+    "oci": {
+      "image": "ghcr.io/fdbase/channel-email:0.16.0",
+      "digest": "sha256:f31a19daa80f6f51a4fcf378d5cf79e4f4c78ea8110254991e386ede3e391435"
+    }
+  }
+}
