@@ -1,5 +1,5 @@
 FDBase Open Source License
-Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)
+Copyright (c) 2026 FDBase Authors
 
 This repository is licensed under the Apache License, Version 2.0, with the
 following additional conditions (the "Additional Conditions"). In the event of
@@ -11,8 +11,7 @@ ADDITIONAL CONDITIONS (ENGLISH)
 ===============================================================================
 
 1. Single-Tenant Limitation
-   Unless explicitly authorized in writing by Ningbo Xinghe Chuangzhi
-   Technology Co., Ltd. ("Licensor"), You may NOT use the Software, or any
+   Unless explicitly authorized in writing by FDBase ("Licensor"), You may NOT use the Software, or any
    modified or derivative version thereof, to operate a multi-tenant
    environment or to provide multi-tenant SaaS, PaaS, or commercial cloud
    hosting services to multiple independent external organizations or third
@@ -86,8 +85,7 @@ ADDITIONAL CONDITIONS (ENGLISH)
    These Additional Conditions are governed by the laws of the People's
    Republic of China (excluding conflict-of-law rules). Any dispute arising
    from these Additional Conditions shall be submitted to the exclusive
-   jurisdiction of the competent People's Court at the domicile of Ningbo
-   Xinghe Chuangzhi Technology Co., Ltd. (Ningbo, Zhejiang, China). In the
+   jurisdiction of the competent People's Court at the domicile of the Licensor's domicile. In the
    event of any discrepancy between the English and Simplified Chinese texts,
    the Simplified Chinese version shall prevail.
 
@@ -103,7 +101,7 @@ For commercial licensing (multi-tenant SaaS, OEM appliances, deep white-label
 若本附加条款与下方 Apache License 2.0 正文存在任何冲突，以本附加条款为准。
 
 1. 单租户限制（Single-Tenant Limitation）
-   未经宁波星核创智科技有限公司（以下简称“许可方”）书面商业授权，您不得使用本软件
+   未经FDBase（以下简称“许可方”）书面商业授权，您不得使用本软件
    或其任何修改版、衍生版运行多租户环境，亦不得面向多个独立的外部组织或第三方提供
    多租户 SaaS、PaaS 或商业云托管服务。
 
@@ -152,7 +150,7 @@ For commercial licensing (multi-tenant SaaS, OEM appliances, deep white-label
 
 5. 适用法律、管辖与优先解释语言
    本附加条款适用中华人民共和国法律（不含冲突法规则）。因本附加条款产生的任何争议，
-   均提交宁波星核创智科技有限公司住所地（中国浙江省宁波市）有管辖权的人民法院专属
+   均提交许可方住所地有管辖权的人民法院专属
    管辖。本附加条款提供中英文双语版本，如有歧义以简体中文版本为准。
 
 商业授权（多租户 SaaS、OEM 硬件预装、深度去出处白标/自有品牌移动端打包、官方商业

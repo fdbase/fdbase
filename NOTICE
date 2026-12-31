@@ -1,7 +1,7 @@
 FDBase
-Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)
+Copyright (c) 2026 FDBase Authors
 
-This product includes software developed by Ningbo Xinghe Chuangzhi Technology Co., Ltd.
+This product includes software developed by FDBase
 and FDBase Contributors (https://github.com/fdbase/fdbase).
 
 - Core & Clients (`server/`, `apps/{web,desktop,ios,android}/`) are licensed under the

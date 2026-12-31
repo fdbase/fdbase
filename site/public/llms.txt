@@ -66,7 +66,7 @@ FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Da
 - [fdbase/ios](https://github.com/fdbase/ios): Pure-native iOS (Swift 6 + SwiftUI) client implementing native 14+9 L1 Tone IR.
 - [fdbase/android](https://github.com/fdbase/android): Pure-native Android (Kotlin 2 + Jetpack Compose) client implementing native 14+9 L1 Tone IR.
 - [fdbase/fdbase-plugins](https://github.com/fdbase/fdbase-plugins): Pure-Rust Apache-2.0 official ecosystem — `fdbase-plugin-sdk` (Wire v2 JSON-RPC 2.0), 7 curated pure-Rust sidecar plugins, 4 zero-code declarative templates, 3 OKLCH Tone UI themes, and Ed25519-signed `registry/index.json`.
-- [fdbase/site](https://github.com/fdbase/site): Official website (`https://fdbase.com`, All Rights Reserved — Ningbo Xinghe Chuangzhi Technology Co., Ltd.) and Cloudflare R2 edge gateway.
+- [fdbase/site](https://github.com/fdbase/site): Official website (`https://fdbase.com`, All Rights Reserved — FDBase) and Cloudflare R2 edge gateway.
 
 ## Verified Extensions Index (14 Curated — Ed25519 Signed)
 

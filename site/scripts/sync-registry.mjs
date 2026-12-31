@@ -1223,7 +1223,7 @@ ${presetLines}
 - [fdbase/ios](https://github.com/fdbase/ios): Pure-native iOS (Swift 6 + SwiftUI) client implementing native 14+9 L1 Tone IR.
 - [fdbase/android](https://github.com/fdbase/android): Pure-native Android (Kotlin 2 + Jetpack Compose) client implementing native 14+9 L1 Tone IR.
 - [fdbase/fdbase-plugins](https://github.com/fdbase/fdbase-plugins): Pure-Rust Apache-2.0 official ecosystem — \`fdbase-plugin-sdk\` (Wire v2 JSON-RPC 2.0), ${plugins.length} curated pure-Rust sidecar plugins, ${templates.length} zero-code declarative templates, ${themes.length} OKLCH Tone UI themes, and Ed25519-signed \`registry/index.json\`.
-- [fdbase/site](https://github.com/fdbase/site): Official website (\`https://fdbase.com\`, All Rights Reserved — Ningbo Xinghe Chuangzhi Technology Co., Ltd.) and Cloudflare R2 edge gateway.
+- [fdbase/site](https://github.com/fdbase/site): Official website (\`https://fdbase.com\`, All Rights Reserved — FDBase) and Cloudflare R2 edge gateway.
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
 
@@ -1330,7 +1330,7 @@ function generateLlmsFullTxt(snapshot) {
 
 ## 1. Platform Overview
 
-- **Website**: https://fdbase.com (Copyright © 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. — All Rights Reserved)
+- **Website**: https://fdbase.com (Copyright © 2026 FDBase — All Rights Reserved)
 - **Interactive 30-Second Playground**: https://fdbase.com/playground
 - **Industry Solutions**: https://fdbase.com/solutions
 - **Honest Architecture Comparisons**: https://fdbase.com/compare

@@ -182,7 +182,7 @@ make test-site      # site/ 快速校验套件
 
 ## 开源协议与商业授权
 
-FDBase 由 **宁波星核创智科技有限公司**（Ningbo Xinghe Chuangzhi Technology Co., Ltd.）研发并享有版权，采用清晰克制的分层许可模型：
+FDBase 由 **FDBase**研发并享有版权，采用清晰克制的分层许可模型：
 
 - **核心与多端客户端（`server/`、`apps/{web,desktop,ios,android}/`）**：采用 **FDBase Open Source License**（[`LICENSE`](LICENSE)）——以标准 Apache License 2.0 为底座，仅附加 2 条反白嫖商业护栏：
   - **永久免费**：个人本机单机、单企业无限人数私有化自用、一端连多单租户实例、FDE/垂直行业 ISV 单客户交付全部永久免费；**前台主界面零强制 `Powered by` 水印**，仅在「关于 / 帮助（About）」弹窗与 `NOTICE` 保留克制出处；

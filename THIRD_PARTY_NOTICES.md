@@ -18,7 +18,7 @@ All source code, components, brand identity, and assets in `fdbase` are authored
 ---
 
 ```text
-Copyright (c) 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)
+Copyright (c) 2026 FDBase Authors
 
 Core & Clients are licensed under the FDBase Open Source License (see LICENSE).
 SDK, protocol crates (`server/crates/fdbase-proto/`), and `plugins/` are licensed

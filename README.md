@@ -187,7 +187,7 @@ Read the repository guides before opening a pull request:
 
 ## License
 
-FDBase uses a clean, developer-friendly layered license model owned by **Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)**:
+FDBase uses a clean, developer-friendly layered license model maintained by **FDBase**:
 
 - **Core & Clients (`server/`, `apps/{web,desktop,ios,android}/`)**: **FDBase Open Source License** ([`LICENSE`](LICENSE)) — Apache License 2.0 with only 2 anti-free-rider commercial guardrails (single-tenant & vertical ISV delivery permanently free; **zero front-end `Powered by` watermark**, only quiet attribution in About / `NOTICE`; commercial license required only for multi-tenant SaaS, general-purpose platform repackaging, mass hardware OEM pre-installation, or removing About/`NOTICE` attribution). See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) and [`TRADEMARK.md`](TRADEMARK.md).
 - **SDK, Contracts & Plugin Ecosystem (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec)**: **Pure Apache License 2.0** (zero additional conditions, zero copyleft/contagion).

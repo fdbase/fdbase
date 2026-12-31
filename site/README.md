@@ -48,4 +48,4 @@ pnpm run deploy
 
 ## License
 
-**All Rights Reserved** — Copyright © 2026 **Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)**. See [LICENSE](LICENSE). This repository hosts the official FDBase website and brand assets and is not licensed for third-party cloning or commercial redistribution.
+**All Rights Reserved** — Copyright © 2026 **FDBase**. See [LICENSE](LICENSE). This repository hosts the official FDBase website and brand assets and is not licensed for third-party cloning or commercial redistribution.

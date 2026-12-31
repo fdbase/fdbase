@@ -4,7 +4,7 @@
 
 ## 1. Platform Overview
 
-- **Website**: https://fdbase.com (Copyright © 2026 Ningbo Xinghe Chuangzhi Technology Co., Ltd. — All Rights Reserved)
+- **Website**: https://fdbase.com (Copyright © 2026 FDBase — All Rights Reserved)
 - **Interactive 30-Second Playground**: https://fdbase.com/playground
 - **Industry Solutions**: https://fdbase.com/solutions
 - **Honest Architecture Comparisons**: https://fdbase.com/compare

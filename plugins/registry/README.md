@@ -87,4 +87,4 @@ python3 scripts/build_index.py \
 
 ## License
 
-Apache License 2.0 — Copyright © 2026 **Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)**. See [LICENSE](LICENSE).
+Apache License 2.0 — Copyright © 2026 **FDBase**. See [LICENSE](LICENSE).

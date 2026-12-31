@@ -14,7 +14,7 @@ rust-version = "1.88"
 license-file = "../LICENSE"
 repository = "https://github.com/fdbase/desktop"
 homepage = "https://fdbase.com"
-authors = ["Ningbo Xinghe Chuangzhi Technology Co., Ltd."]
+authors = ["FDBase"]
 
 [workspace.dependencies]
 # Async runtime & utilities

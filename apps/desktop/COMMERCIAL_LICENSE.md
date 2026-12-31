@@ -1,6 +1,6 @@
 # FDBase Commercial Licensing Guide / FDBase 商业授权说明
 
-> **版权与商标归属主体（Licensor）**：**宁波星核创智科技有限公司**（Ningbo Xinghe Chuangzhi Technology Co., Ltd.）  
+> **版权与商标归属主体（Licensor）**：**FDBase**  
 > **适用范围**：FDBase 统一 Monorepo 核心服务端与多端客户端（`server/`、`apps/{web,desktop,ios,android}/`）  
 > **官方授权联系**：`business@fdbase.com` · `https://fdbase.com`
 
@@ -35,7 +35,7 @@ FDBase 采用极度克制的 **「Apache-2.0 + 仅 2 条反白嫖护栏（FDBase
 | `server/crates/fdbase-proto/` | **纯 Apache-2.0** | 共享协议与 Wire 契约，零附加条件 |
 | `plugins/`（含 `crates/fdbase-plugin-sdk`、社区插件、`templates/`、`themes/`、`registry/`） | **纯 Apache-2.0** | 生态扩展地基，允许任意开源或闭源商用扩展，零传染 |
 | `docs/openapi.json` 与 `.fdbpkg` 规范 | **纯 Apache-2.0** | 开放协议与扩展标准 |
-| `site/`（官网与边缘分发网关） | **All Rights Reserved** | 宁波星核创智科技有限公司保留所有权利（见 `site/LICENSE`） |
+| `site/`（官网与边缘分发网关） | **All Rights Reserved** | FDBase保留所有权利（见 `site/LICENSE`） |
 | `fdbase-fitouts`（外部私有商业仓） | **Commercial / Proprietary** | 官方垂直行业商业 `.fdbpkg` 精装包（外贸、制造、律所、家装等） |
 
 ---
@@ -51,13 +51,12 @@ FDBase 采用极度克制的 **「Apache-2.0 + 仅 2 条反白嫖护栏（FDBase
 
 - **商务联系邮箱**：`business@fdbase.com`
 - **官方网站**：`https://fdbase.com`
-- **法律主体**：宁波星核创智科技有限公司（Ningbo Xinghe Chuangzhi Technology Co., Ltd.）
 
 ---
 
 ## English Summary
 
-FDBase (`server/` and `apps/{web,desktop,ios,android}/`) is licensed under the **FDBase Open Source License** (Apache License 2.0 with 2 concise anti-free-rider guardrails) by **Ningbo Xinghe Chuangzhi Technology Co., Ltd.**
+FDBase (`server/` and `apps/{web,desktop,ios,android}/`) is licensed under the **FDBase Open Source License** (Apache License 2.0 with 2 concise anti-free-rider guardrails) by **FDBase**
 
 - **Free forever (Zero Front-End Watermark)**: Personal use (including portable local instances), single-organization internal enterprise deployments (unlimited users & Spaces), connecting one client to multiple single-tenant instances, full front-end branding customization (no `Powered by FDBase` banner required on login/headers/footers/portals—only a quiet attribution in the **About / Help** dialog and `NOTICE`), single-customer consulting/deployment, vertical industry ISV single-tenant delivery, and building open-source or proprietary extensions via the **pure Apache-2.0** SDK & ecosystem (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec).
 - **Commercial license required only for**: Multi-tenant SaaS/PaaS commercial hosting, mass OEM hardware/software appliance pre-installation, repackaging as a competing general-purpose AI/low-code platform, deep white-labeling removing About/NOTICE attribution or custom-branded app store builds, and official proprietary vertical `.fdbpkg` fit-outs (`fdbase-fitouts`) & vendor SLAs.

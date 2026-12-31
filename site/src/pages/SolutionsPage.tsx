@@ -1277,7 +1277,7 @@ export function SolutionsPage({
           {activeSolution
             ? pick(activeSolution.subtitle)
             : isZh
-              ? "FDBase 核心底座与基础插件开源免费自托管；面向高频复杂垂直行业，宁波星核创智提供闭源商业精装样板房（签名 .fdbpkg），先看 1440×900 真实运行界面，再预约 1 对 1 演示与 1–2 周机房落地。"
+              ? "FDBase 核心底座与基础插件开源免费自托管；面向高频复杂垂直行业，FDBase提供闭源商业精装样板房（签名 .fdbpkg），先看 1440×900 真实运行界面，再预约 1 对 1 演示与 1–2 周机房落地。"
               : "FDBase core and base plugins are open-source and free to self-host. For demanding vertical workflows, we deliver signed commercial Fit-Out bundles (.fdbpkg)—inspect real 1440×900 live screens first, then book a 1-on-1 demo."}
         </p>
         {activeSolution && (
@@ -1346,7 +1346,7 @@ export function SolutionsPage({
                 </h2>
                 <p className="mt-1.5 text-[14px] text-[var(--tone-ink-secondary)]">
                   {isZh
-                    ? "底座 FDBase 开源透明；以下商业精装包由宁波星核创智闭源交付，按行业沉淀数据本体、零信任权限与审批闭环。"
+                    ? "底座 FDBase 开源透明；以下商业精装包由FDBase闭源交付，按行业沉淀数据本体、零信任权限与审批闭环。"
                     : "Built on the open-source FDBase core; delivered as commercially licensed, Ed25519-signed vertical bundles."}
                 </p>
               </div>
@@ -2074,8 +2074,8 @@ function SolutionDetailView({
                 </p>
                 <p className="mt-1">
                   {isZh
-                    ? "FDBase 底座与官方基础插件开源免费自托管（单一企业内部无人数限制）；本行业精装样板房（.fdbpkg）为宁波星核创智科技有限公司闭源商业交付方案，采用 Ed25519 离线签名交付。"
-                    : "FDBase core and base plugins are open-source and free to self-host internally; this vertical Fit-Out (.fdbpkg) is a proprietary commercial package delivered with Ed25519 offline signing by Ningbo Xinghe Chuangzhi Technology Co., Ltd."}
+                    ? "FDBase 底座与官方基础插件开源免费自托管（单一企业内部无人数限制）；本行业精装样板房（.fdbpkg）为FDBase闭源商业交付方案，采用 Ed25519 离线签名交付。"
+                    : "FDBase core and base plugins are open-source and free to self-host internally; this vertical Fit-Out (.fdbpkg) is a proprietary commercial package delivered with Ed25519 offline signing by FDBase"}
                 </p>
               </div>
             </div>
