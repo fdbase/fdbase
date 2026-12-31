@@ -92,9 +92,61 @@ impl From<&ChatMessage> for GatewayChatMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamTurnOutput {
     pub content: String,
+    #[serde(default)]
+    pub thinking: String,
     pub tool_calls: Vec<ToolCallRequest>,
     pub usage: CompletionUsage,
     pub finish_reason: String,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
+
+/// Normalized reasoning effort level accepted on chat and bot requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    Medium,
+    High,
+    Auto,
+}
+
+impl ReasoningEffort {
+    /// Parses an optional raw effort string (`"off" | "low" | "medium" | "high" | "auto"`).
+    #[must_use]
+    pub fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw?.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Self::Off),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// Returns the wire `reasoning_effort` string for OpenAI-compatible providers (`None` omits).
+    #[must_use]
+    pub const fn openai_value(self) -> Option<&'static str> {
+        match self {
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::Off | Self::Auto => None,
+        }
+    }
+
+    /// Returns the Anthropic `thinking.budget_tokens` value (`None` omits `thinking`).
+    #[must_use]
+    pub const fn anthropic_budget_tokens(self) -> Option<u32> {
+        match self {
+            Self::Low => Some(2048),
+            Self::Medium => Some(8192),
+            Self::High => Some(16384),
+            Self::Off | Self::Auto => None,
+        }
+    }
 }
 
 /// Request envelope for chat completion streaming.
@@ -103,6 +155,8 @@ pub struct ChatCompletionRequest {
     pub space_id: Option<SpaceId>,
     pub provider_id: Option<ProviderId>,
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub messages: Vec<ChatMessage>,
 }
 
@@ -110,6 +164,21 @@ pub struct ChatCompletionRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamChunk {
     pub delta: String,
+}
+
+/// Typed incremental delta emitted during gateway SSE streaming (text or reasoning/thinking).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamDelta {
+    Text(String),
+    Thinking(String),
+}
+
+/// Parsed text and/or thinking delta extracted from a single upstream SSE JSON frame.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct SseParsedDelta {
+    pub(super) text: Option<String>,
+    pub(super) thinking: Option<String>,
 }
 
 /// Accounting summary returned by [`crate::gateway::GatewayService::stream_chat`].
@@ -129,6 +198,7 @@ impl CompletionUsage {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.prompt_tokens.saturating_add(self.completion_tokens),
+            context_window: None,
         }
     }
 }
@@ -144,6 +214,7 @@ pub(super) struct PendingToolCall {
 /// Raw result returned by a mock or remote streaming invocation before ledger recording.
 pub(super) struct RawStreamOutcome {
     pub(super) content: String,
+    pub(super) thinking: String,
     pub(super) tool_calls: Vec<ToolCallRequest>,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
@@ -152,11 +223,13 @@ pub(super) struct RawStreamOutcome {
 }
 
 /// Builds an OpenAI-compatible (`/v1/chat/completions`) streaming request body including
-/// serialized history `tool_calls`, `tool` results, and `tools` JSON schemas when provided.
+/// serialized history `tool_calls`, `tool` results, optional `reasoning_effort`, and `tools`
+/// JSON schemas when provided.
 pub(super) fn build_openai_request_body(
     model: &str,
     messages: &[GatewayChatMessage],
     tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
 ) -> Value {
     let serialized_messages: Vec<Value> = messages
         .iter()
@@ -212,35 +285,40 @@ pub(super) fn build_openai_request_body(
         "stream": true,
     });
 
-    if !tools.is_empty()
-        && let Some(obj) = body.as_object_mut()
-    {
-        let encoded_tools: Vec<Value> = tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters_schema,
-                    }
+    if let Some(obj) = body.as_object_mut() {
+        if let Some(effort) = reasoning_effort.and_then(ReasoningEffort::openai_value) {
+            obj.insert("reasoning_effort".to_string(), json!(effort));
+        }
+        if !tools.is_empty() {
+            let encoded_tools: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters_schema,
+                        }
+                    })
                 })
-            })
-            .collect();
-        obj.insert("tools".to_string(), Value::Array(encoded_tools));
-        obj.insert("tool_choice".to_string(), json!("auto"));
+                .collect();
+            obj.insert("tools".to_string(), Value::Array(encoded_tools));
+            obj.insert("tool_choice".to_string(), json!("auto"));
+        }
     }
 
     body
 }
 
 /// Builds an Anthropic (`/v1/messages`) streaming request body with extracted top-level `system`,
-/// structured `tool_use` / `tool_result` content blocks, and `tools` definitions when provided.
+/// structured `tool_use` / `tool_result` content blocks, optional extended `thinking`, and
+/// `tools` definitions when provided.
 pub(super) fn build_anthropic_request_body(
     model: &str,
     messages: &[GatewayChatMessage],
     tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
 ) -> Value {
     let mut system_parts: Vec<&str> = Vec::new();
     let mut anthropic_messages: Vec<Value> = Vec::new();
@@ -317,14 +395,26 @@ pub(super) fn build_anthropic_request_body(
         }
     }
 
+    let thinking_budget = reasoning_effort.and_then(ReasoningEffort::anthropic_budget_tokens);
+    let max_tokens = thinking_budget.map_or(4096_u32, |budget| budget.saturating_add(4096));
+
     let mut body = json!({
         "model": model,
-        "max_tokens": 4096,
+        "max_tokens": max_tokens,
         "stream": true,
         "messages": anthropic_messages,
     });
 
     if let Some(obj) = body.as_object_mut() {
+        if let Some(budget) = thinking_budget {
+            obj.insert(
+                "thinking".to_string(),
+                json!({
+                    "type": "enabled",
+                    "budget_tokens": budget,
+                }),
+            );
+        }
         if !system_parts.is_empty() {
             obj.insert("system".to_string(), json!(system_parts.join("\n\n")));
         }
@@ -347,7 +437,7 @@ pub(super) fn build_anthropic_request_body(
 }
 
 /// Processes a single SSE `data:` JSON payload, updating pending tool-call accumulators,
-/// finish reason, and optional token usage, and returning any text delta to forward.
+/// finish reason, and optional token usage, and returning any text and/or thinking delta.
 pub(super) fn process_sse_payload(
     kind: ProviderKind,
     payload: &str,
@@ -355,8 +445,10 @@ pub(super) fn process_sse_payload(
     finish_reason: &mut Option<String>,
     reported_prompt_tokens: &mut Option<i32>,
     reported_completion_tokens: &mut Option<i32>,
-) -> Option<String> {
-    let value: Value = serde_json::from_str(payload).ok()?;
+) -> SseParsedDelta {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return SseParsedDelta::default();
+    };
 
     match kind {
         ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
@@ -377,7 +469,9 @@ pub(super) fn process_sse_payload(
                 }
             }
 
-            let choice = value.get("choices")?.get(0)?;
+            let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
+                return SseParsedDelta::default();
+            };
             if let Some(fr) = choice
                 .get("finish_reason")
                 .and_then(Value::as_str)
@@ -386,7 +480,9 @@ pub(super) fn process_sse_payload(
                 *finish_reason = Some(fr.to_string());
             }
 
-            let delta = choice.get("delta")?;
+            let Some(delta) = choice.get("delta") else {
+                return SseParsedDelta::default();
+            };
             if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for tc in tool_calls {
                     let idx = tc
@@ -419,13 +515,27 @@ pub(super) fn process_sse_payload(
                 }
             }
 
-            delta
+            let thinking = delta
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    delta
+                        .get("reasoning")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(str::to_string);
+            let text = delta
                 .get("content")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            SseParsedDelta { text, thinking }
         }
-        ProviderKind::Anthropic => match value.get("type").and_then(Value::as_str)? {
-            "message_start" => {
+        ProviderKind::Anthropic => match value.get("type").and_then(Value::as_str) {
+            Some("message_start") => {
                 if let Some(pt) = value
                     .get("message")
                     .and_then(|m| m.get("usage"))
@@ -435,11 +545,12 @@ pub(super) fn process_sse_payload(
                 {
                     *reported_prompt_tokens = Some(pt);
                 }
-                None
+                SseParsedDelta::default()
             }
-            "content_block_start" => {
-                let block = value.get("content_block")?;
-                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+            Some("content_block_start") => {
+                if let Some(block) = value.get("content_block")
+                    && block.get("type").and_then(Value::as_str) == Some("tool_use")
+                {
                     let idx = value
                         .get("index")
                         .and_then(Value::as_u64)
@@ -464,15 +575,29 @@ pub(super) fn process_sse_payload(
                         },
                     );
                 }
-                None
+                SseParsedDelta::default()
             }
-            "content_block_delta" => {
-                let delta = value.get("delta")?;
+            Some("content_block_delta") => {
+                let Some(delta) = value.get("delta") else {
+                    return SseParsedDelta::default();
+                };
                 match delta.get("type").and_then(Value::as_str) {
-                    Some("text_delta") => delta
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    Some("text_delta") => SseParsedDelta {
+                        text: delta
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        thinking: None,
+                    },
+                    Some("thinking_delta") => SseParsedDelta {
+                        text: None,
+                        thinking: delta
+                            .get("thinking")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                    },
                     Some("input_json_delta") => {
                         let idx = value
                             .get("index")
@@ -483,12 +608,12 @@ pub(super) fn process_sse_payload(
                             let entry = pending_tools.entry(idx).or_default();
                             entry.arguments_buf.push_str(partial);
                         }
-                        None
+                        SseParsedDelta::default()
                     }
-                    _ => None,
+                    _ => SseParsedDelta::default(),
                 }
             }
-            "message_delta" => {
+            Some("message_delta") => {
                 if let Some(sr) = value
                     .get("delta")
                     .and_then(|d| d.get("stop_reason"))
@@ -505,29 +630,43 @@ pub(super) fn process_sse_payload(
                 {
                     *reported_completion_tokens = Some(ct);
                 }
-                None
+                SseParsedDelta::default()
             }
-            _ => None,
+            _ => SseParsedDelta::default(),
         },
         ProviderKind::Gemini => {
-            if let Some(fr) = value
-                .get("candidates")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("finishReason"))
+            let Some(candidate) = value.get("candidates").and_then(|c| c.get(0)) else {
+                return SseParsedDelta::default();
+            };
+            if let Some(fr) = candidate
+                .get("finishReason")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
                 *finish_reason = Some(fr.to_string());
             }
-            value
-                .get("candidates")?
-                .get(0)?
-                .get("content")?
-                .get("parts")?
-                .get(0)?
-                .get("text")?
-                .as_str()
-                .map(str::to_string)
+            let Some(parts) = candidate
+                .get("content")
+                .and_then(|c| c.get("parts"))
+                .and_then(Value::as_array)
+            else {
+                return SseParsedDelta::default();
+            };
+            let mut text_buf = String::new();
+            let mut thinking_buf = String::new();
+            for part in parts {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        thinking_buf.push_str(t);
+                    } else {
+                        text_buf.push_str(t);
+                    }
+                }
+            }
+            SseParsedDelta {
+                text: (!text_buf.is_empty()).then_some(text_buf),
+                thinking: (!thinking_buf.is_empty()).then_some(thinking_buf),
+            }
         }
     }
 }
@@ -656,7 +795,7 @@ mod tests {
         format!("{scheme}://{authority}{path}")
     }
 
-    fn extract_sse_delta(kind: ProviderKind, payload: &str) -> Option<String> {
+    fn extract_sse_delta(kind: ProviderKind, payload: &str) -> SseParsedDelta {
         let mut pending = BTreeMap::new();
         let mut finish_reason = None;
         let mut pt = None;
@@ -750,21 +889,60 @@ mod tests {
     fn extracts_sse_deltas_for_all_supported_providers() {
         let openai = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
         assert_eq!(
-            extract_sse_delta(ProviderKind::OpenaiCompatible, openai).as_deref(),
+            extract_sse_delta(ProviderKind::OpenaiCompatible, openai)
+                .text
+                .as_deref(),
             Some("hello")
+        );
+
+        let openai_rc = r#"{"choices":[{"delta":{"reasoning_content":"step 1"}}]}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiCompatible, openai_rc)
+                .thinking
+                .as_deref(),
+            Some("step 1")
+        );
+
+        let openai_r = r#"{"choices":[{"delta":{"reasoning":"step 2"}}]}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiCompatible, openai_r)
+                .thinking
+                .as_deref(),
+            Some("step 2")
         );
 
         let anthropic =
             r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}"#;
         assert_eq!(
-            extract_sse_delta(ProviderKind::Anthropic, anthropic).as_deref(),
+            extract_sse_delta(ProviderKind::Anthropic, anthropic)
+                .text
+                .as_deref(),
             Some("world")
+        );
+
+        let anthropic_thinking = r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"deep thought"}}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::Anthropic, anthropic_thinking)
+                .thinking
+                .as_deref(),
+            Some("deep thought")
         );
 
         let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}"#;
         assert_eq!(
-            extract_sse_delta(ProviderKind::Gemini, gemini).as_deref(),
+            extract_sse_delta(ProviderKind::Gemini, gemini)
+                .text
+                .as_deref(),
             Some("hi")
+        );
+
+        let gemini_thought =
+            r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"}]}}]}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::Gemini, gemini_thought)
+                .thinking
+                .as_deref(),
+            Some("plan")
         );
     }
 
@@ -787,7 +965,7 @@ mod tests {
         ];
 
         // OpenAI-compatible payload verification
-        let openai = build_openai_request_body("gpt-4o", &history, &tools);
+        let openai = build_openai_request_body("gpt-4o", &history, &tools, None);
         assert_eq!(openai["model"], json!("gpt-4o"));
         assert_eq!(openai["stream"], json!(true));
         assert_eq!(openai["tool_choice"], json!("auto"));
@@ -823,7 +1001,7 @@ mod tests {
         assert_eq!(openai["messages"][4]["content"], json!("{\"hits\":2}"));
 
         // Anthropic payload verification
-        let anthropic = build_anthropic_request_body("claude-3-5-sonnet", &history, &tools);
+        let anthropic = build_anthropic_request_body("claude-3-5-sonnet", &history, &tools, None);
         assert_eq!(anthropic["model"], json!("claude-3-5-sonnet"));
         assert_eq!(anthropic["stream"], json!(true));
         assert_eq!(anthropic["system"], json!("System rule 1\n\nSystem rule 2"));
@@ -872,5 +1050,67 @@ mod tests {
             parse_tool_arguments("{bad json"),
             json!({ "_raw": "{bad json" })
         );
+    }
+
+    #[test]
+    fn request_payload_serializers_map_reasoning_effort_for_openai_and_anthropic() {
+        let history = vec![GatewayChatMessage::text("user", "Solve this carefully")];
+
+        // OpenAI: low/medium/high forwarded; off/auto/None omitted.
+        let oa_high =
+            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("high")));
+        assert_eq!(oa_high["reasoning_effort"], json!("high"));
+        let oa_off =
+            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("off")));
+        assert!(oa_off.get("reasoning_effort").is_none());
+        let oa_auto =
+            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("auto")));
+        assert!(oa_auto.get("reasoning_effort").is_none());
+
+        // Anthropic: low=2048, medium=8192, high=16384; off/auto/None omitted.
+        let ant_low = build_anthropic_request_body(
+            "claude-sonnet-4-5",
+            &history,
+            &[],
+            ReasoningEffort::parse(Some("low")),
+        );
+        assert_eq!(
+            ant_low["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 2048 })
+        );
+        assert_eq!(ant_low["max_tokens"], json!(6144));
+
+        let ant_med = build_anthropic_request_body(
+            "claude-sonnet-4-5",
+            &history,
+            &[],
+            ReasoningEffort::parse(Some("medium")),
+        );
+        assert_eq!(
+            ant_med["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 8192 })
+        );
+        assert_eq!(ant_med["max_tokens"], json!(12288));
+
+        let ant_high = build_anthropic_request_body(
+            "claude-sonnet-4-5",
+            &history,
+            &[],
+            ReasoningEffort::parse(Some("high")),
+        );
+        assert_eq!(
+            ant_high["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 16384 })
+        );
+        assert_eq!(ant_high["max_tokens"], json!(20480));
+
+        let ant_off = build_anthropic_request_body(
+            "claude-sonnet-4-5",
+            &history,
+            &[],
+            ReasoningEffort::parse(Some("off")),
+        );
+        assert!(ant_off.get("thinking").is_none());
+        assert_eq!(ant_off["max_tokens"], json!(4096));
     }
 }

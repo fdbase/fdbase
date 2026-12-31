@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
-use fdbase_core::gateway::{ChatMessage, GatewayChatMessage, ToolCallRequest};
+use fdbase_core::gateway::{ChatMessage, GatewayChatMessage, StreamDelta, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
 use fdbase_ext::{MemoryHub, SkillStore, ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
 use fdbase_mod_chat::{
     BoxFuture, ChatApprovalBridge, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge,
-    ChatToolBridge, LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
+    ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
 };
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
 use fdbase_proto::dto::events::SystemEvent;
@@ -414,6 +414,9 @@ impl ChatLlmBridge for CoreChatBridge {
                 completion_tokens: usage.completion_tokens,
                 latency_ms: usage.latency_ms,
                 model: effective_model,
+                context_window: fdbase_core::gateway::context_window_for_model(
+                    model_override.unwrap_or_default(),
+                ),
             })
         })
     }
@@ -428,6 +431,47 @@ impl ChatLlmBridge for CoreChatBridge {
         tools: Vec<ToolDescriptor>,
         cancel: CancellationToken,
         delta_tx: mpsc::Sender<String>,
+    ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
+        let (chunk_tx, mut chunk_rx) = mpsc::channel::<LlmStreamChunk>(64);
+        let forwarder = tokio::spawn(async move {
+            while let Some(chunk) = chunk_rx.recv().await {
+                if let LlmStreamChunk::Text(text) = chunk
+                    && delta_tx.send(text).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Box::pin(async move {
+            let res = self
+                .stream_turn_with_tools_and_reasoning(
+                    principal,
+                    space_id,
+                    provider_id,
+                    model_override,
+                    None,
+                    messages,
+                    tools,
+                    cancel,
+                    chunk_tx,
+                )
+                .await;
+            let _ = forwarder.await;
+            res
+        })
+    }
+
+    fn stream_turn_with_tools_and_reasoning<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        provider_id: Option<ProviderId>,
+        model_override: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+        messages: Vec<LlmTurnMessage>,
+        tools: Vec<ToolDescriptor>,
+        cancel: CancellationToken,
+        chunk_tx: mpsc::Sender<LlmStreamChunk>,
     ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
         let core = Arc::clone(&self.core);
         let memory = Arc::clone(&self.memory);
@@ -452,22 +496,38 @@ impl ChatLlmBridge for CoreChatBridge {
             let gateway_messages =
                 assemble_gateway_turn_messages(&nonce, space_id, strategy_ref, messages);
 
+            let (gw_tx, mut gw_rx) = mpsc::channel::<StreamDelta>(64);
+            let forwarder = tokio::spawn(async move {
+                while let Some(delta) = gw_rx.recv().await {
+                    let mapped = match delta {
+                        StreamDelta::Text(t) => LlmStreamChunk::Text(t),
+                        StreamDelta::Thinking(t) => LlmStreamChunk::Thinking(t),
+                    };
+                    if chunk_tx.send(mapped).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
             let turn = core
                 .gateway
-                .stream_chat_with_tools(
+                .stream_chat_with_events(
                     principal,
                     Some(space_id),
                     provider_id,
                     model_override,
+                    reasoning_effort,
                     &gateway_messages,
                     &tools,
                     cancel,
-                    delta_tx,
+                    gw_tx,
                 )
                 .await?;
+            let _ = forwarder.await;
 
             Ok(LlmTurnOutput {
                 content: turn.content,
+                thinking: turn.thinking,
                 tool_calls: turn
                     .tool_calls
                     .into_iter()
@@ -482,6 +542,7 @@ impl ChatLlmBridge for CoreChatBridge {
                     completion_tokens: turn.usage.completion_tokens,
                     latency_ms: turn.usage.latency_ms,
                     model: effective_model,
+                    context_window: turn.context_window,
                 },
                 finish_reason: turn.finish_reason,
             })

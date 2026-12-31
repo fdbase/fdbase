@@ -426,6 +426,7 @@ impl ChatService {
             provider_id: req.provider_id.or(conv.provider_id),
             model_override: normalize_optional_str(req.model_override.as_deref())
                 .or(conv.model_override.as_deref()),
+            reasoning_effort: normalize_optional_str(req.reasoning_effort.as_deref()),
             cancel: &cancel,
             llm: &llm,
             tools: tools.as_ref(),
@@ -627,11 +628,18 @@ impl ChatService {
         stream_tx: &mpsc::Sender<ChatStreamEvent>,
     ) -> Result<MessageView, AppError> {
         let (status, content, metadata, attention_dot, usage_opt, err_to_return) = match outcome {
-            StreamDriveOutcome::Completed { content, usage } => {
+            StreamDriveOutcome::Completed {
+                content,
+                thinking,
+                thinking_elapsed_ms,
+                usage,
+            } => {
                 let token_usage = usage.to_token_usage();
                 let metadata = build_completed_metadata(
                     &usage,
                     &token_usage,
+                    &thinking,
+                    thinking_elapsed_ms,
                     citation_dtos,
                     tool_outputs,
                     tool_trace,

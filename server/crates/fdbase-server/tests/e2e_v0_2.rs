@@ -155,6 +155,7 @@ async fn send_chat_stream(
         provider_id: None,
         model_override: None,
         referenced_doc_ids: vec![],
+        reasoning_effort: None,
     };
     let req = Request::builder()
         .method(Method::POST)

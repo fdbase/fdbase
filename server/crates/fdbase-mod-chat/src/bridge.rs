@@ -96,10 +96,20 @@ impl LlmTurnMessage {
     }
 }
 
+/// Typed incremental chunk streamed by an upstream LLM bridge (text or reasoning/thinking).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LlmStreamChunk {
+    Text(String),
+    Thinking(String),
+}
+
 /// Output of a single streaming LLM turn, including assembled tool calls and token usage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmTurnOutput {
     pub content: String,
+    #[serde(default)]
+    pub thinking: String,
     #[serde(default)]
     pub tool_calls: Vec<LlmToolCall>,
     pub usage: StreamUsage,
@@ -120,6 +130,8 @@ pub struct StreamUsage {
     pub completion_tokens: i32,
     pub latency_ms: i32,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 impl StreamUsage {
@@ -130,6 +142,7 @@ impl StreamUsage {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.prompt_tokens.saturating_add(self.completion_tokens),
+            context_window: self.context_window,
         }
     }
 }
@@ -201,10 +214,56 @@ pub trait ChatLlmBridge: Send + Sync {
 
             Ok(LlmTurnOutput {
                 content,
+                thinking: String::new(),
                 tool_calls: Vec::new(),
                 usage,
                 finish_reason: "stop".to_string(),
             })
+        })
+    }
+
+    /// Streams a single ReAct turn with tool schemas, optional `reasoning_effort`, and typed
+    /// [`LlmStreamChunk`] events (both thinking and text deltas).
+    ///
+    /// Default implementation delegates to [`Self::stream_turn_with_tools`] for backward
+    /// compatibility with existing bridge implementations and mocks.
+    #[allow(clippy::too_many_arguments)] // reason: multi-step ReAct LLM bridge with reasoning effort and thinking stream
+    fn stream_turn_with_tools_and_reasoning<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        provider_id: Option<ProviderId>,
+        model_override: Option<&'a str>,
+        _reasoning_effort: Option<&'a str>,
+        messages: Vec<LlmTurnMessage>,
+        tools: Vec<ToolDescriptor>,
+        cancel: CancellationToken,
+        chunk_tx: mpsc::Sender<LlmStreamChunk>,
+    ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
+        Box::pin(async move {
+            let (inner_tx, mut inner_rx) = mpsc::channel::<String>(64);
+            let fwd_tx = chunk_tx;
+            let forwarder = tokio::spawn(async move {
+                while let Some(text) = inner_rx.recv().await {
+                    if fwd_tx.send(LlmStreamChunk::Text(text)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let result = self
+                .stream_turn_with_tools(
+                    principal,
+                    space_id,
+                    provider_id,
+                    model_override,
+                    messages,
+                    tools,
+                    cancel,
+                    inner_tx,
+                )
+                .await;
+            let _ = forwarder.await;
+            result
         })
     }
 }
@@ -253,6 +312,7 @@ pub trait ChatToolBridge: Send + Sync {
 struct MockState {
     histories: Vec<Vec<ChatHistoryMessage>>,
     turn_calls: Vec<(Vec<LlmTurnMessage>, Vec<ToolDescriptor>)>,
+    reasoning_efforts: Vec<Option<String>>,
     scripted_turns: VecDeque<LlmTurnOutput>,
     approval_requests: Vec<CreateApprovalRequest>,
     created_approvals: Vec<ApprovalSummary>,
@@ -348,6 +408,12 @@ impl MockChatBridges {
         self.state.locked().turn_calls.clone()
     }
 
+    /// Returns a snapshot of all `reasoning_effort` values passed to `stream_turn_with_tools_and_reasoning`.
+    #[must_use]
+    pub fn recorded_reasoning_efforts(&self) -> Vec<Option<String>> {
+        self.state.locked().reasoning_efforts.clone()
+    }
+
     /// Returns a snapshot of all approval requests submitted to `request_approval`.
     #[must_use]
     pub fn recorded_approval_requests(&self) -> Vec<CreateApprovalRequest> {
@@ -408,6 +474,7 @@ impl ChatLlmBridge for MockChatBridges {
                                 completion_tokens: 0,
                                 latency_ms,
                                 model,
+                                context_window: None,
                             });
                         }
                         () = tokio::time::sleep(delay) => {}
@@ -418,6 +485,7 @@ impl ChatLlmBridge for MockChatBridges {
                         completion_tokens: 0,
                         latency_ms,
                         model,
+                        context_window: None,
                     });
                 }
 
@@ -431,6 +499,7 @@ impl ChatLlmBridge for MockChatBridges {
                 completion_tokens,
                 latency_ms,
                 model,
+                context_window: None,
             })
         })
     }
@@ -466,6 +535,7 @@ impl ChatLlmBridge for MockChatBridges {
                             () = cancel.cancelled() => {
                                 return Ok(LlmTurnOutput {
                                     content: String::new(),
+                                    thinking: String::new(),
                                     tool_calls: Vec::new(),
                                     usage: turn.usage,
                                     finish_reason: "cancelled".to_string(),
@@ -476,6 +546,7 @@ impl ChatLlmBridge for MockChatBridges {
                     } else if cancel.is_cancelled() {
                         return Ok(LlmTurnOutput {
                             content: String::new(),
+                            thinking: String::new(),
                             tool_calls: Vec::new(),
                             usage: turn.usage,
                             finish_reason: "cancelled".to_string(),
@@ -524,6 +595,117 @@ impl ChatLlmBridge for MockChatBridges {
 
             Ok(LlmTurnOutput {
                 content,
+                thinking: String::new(),
+                tool_calls: Vec::new(),
+                usage,
+                finish_reason: "stop".to_string(),
+            })
+        })
+    }
+
+    fn stream_turn_with_tools_and_reasoning<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        provider_id: Option<ProviderId>,
+        model_override: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+        messages: Vec<LlmTurnMessage>,
+        tools: Vec<ToolDescriptor>,
+        cancel: CancellationToken,
+        chunk_tx: mpsc::Sender<LlmStreamChunk>,
+    ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
+        let scripted = {
+            let mut guard = self.state.locked();
+            guard
+                .reasoning_efforts
+                .push(reasoning_effort.map(str::to_string));
+            guard.turn_calls.push((messages.clone(), tools.clone()));
+            guard.scripted_turns.pop_front()
+        };
+
+        if let Some(turn) = scripted {
+            let delay = self.chunk_delay;
+            let fail_with = self.fail_with.clone();
+            return Box::pin(async move {
+                if let Some(err_msg) = fail_with {
+                    return Err(AppError::Internal(err_msg));
+                }
+                if !turn.thinking.is_empty() {
+                    if !delay.is_zero() {
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => {
+                                return Ok(LlmTurnOutput {
+                                    content: String::new(),
+                                    thinking: String::new(),
+                                    tool_calls: Vec::new(),
+                                    usage: turn.usage,
+                                    finish_reason: "cancelled".to_string(),
+                                });
+                            }
+                            () = tokio::time::sleep(delay) => {}
+                        }
+                    } else if cancel.is_cancelled() {
+                        return Ok(LlmTurnOutput {
+                            content: String::new(),
+                            thinking: String::new(),
+                            tool_calls: Vec::new(),
+                            usage: turn.usage,
+                            finish_reason: "cancelled".to_string(),
+                        });
+                    }
+                    let _ = chunk_tx
+                        .send(LlmStreamChunk::Thinking(turn.thinking.clone()))
+                        .await;
+                }
+                if !turn.content.is_empty() {
+                    let _ = chunk_tx
+                        .send(LlmStreamChunk::Text(turn.content.clone()))
+                        .await;
+                }
+                Ok(turn)
+            });
+        }
+
+        let history: Vec<ChatHistoryMessage> = messages
+            .into_iter()
+            .map(|msg| ChatHistoryMessage {
+                role: msg.role,
+                content: msg.content,
+            })
+            .collect();
+
+        Box::pin(async move {
+            let (inner_tx, mut inner_rx) = mpsc::channel::<String>(64);
+            let fwd_tx = chunk_tx;
+            let collector = tokio::spawn(async move {
+                let mut content = String::new();
+                while let Some(chunk) = inner_rx.recv().await {
+                    content.push_str(&chunk);
+                    if fwd_tx.send(LlmStreamChunk::Text(chunk)).await.is_err() {
+                        break;
+                    }
+                }
+                content
+            });
+
+            let usage = self
+                .stream_reply(
+                    principal,
+                    space_id,
+                    provider_id,
+                    model_override,
+                    history,
+                    cancel,
+                    inner_tx,
+                )
+                .await?;
+            let content = collector.await.unwrap_or_default();
+
+            Ok(LlmTurnOutput {
+                content,
+                thinking: String::new(),
                 tool_calls: Vec::new(),
                 usage,
                 finish_reason: "stop".to_string(),

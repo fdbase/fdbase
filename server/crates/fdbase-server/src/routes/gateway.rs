@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, ProviderSummary, ProviderTestResponse, UpdateProviderRequest,
-    UsageSummary,
+    CreateProviderRequest, GatewayModelsResponse, ProviderSummary, ProviderTestResponse,
+    UpdateProviderRequest, UsageSummary,
 };
 use fdbase_proto::{ErrorBody, ProviderId};
 use serde::Deserialize;
@@ -147,6 +147,26 @@ pub async fn test_provider(
     let services = state.require_services()?;
     let probe = services.core.gateway.test_provider(&principal, id).await?;
     Ok(Json(probe))
+}
+
+/// Lists unified model catalog entries derived from enabled LLM providers for the caller's organization.
+#[utoipa::path(
+    get,
+    path = "/api/v1/gateway/models",
+    tag = "Gateway",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Available LLM models with inferred capabilities and effort levels", body = GatewayModelsResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody)
+    )
+)]
+pub async fn list_models(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+) -> ApiResult<Json<GatewayModelsResponse>> {
+    let services = state.require_services()?;
+    let catalog = services.core.gateway.list_models(&principal).await?;
+    Ok(Json(catalog))
 }
 
 /// Returns aggregated LLM token and latency usage for the caller's organization.

@@ -179,11 +179,28 @@ mod tests {
                 prompt_tokens: 10,
                 completion_tokens: 20,
                 total_tokens: 30,
+                context_window: Some(200_000),
             }),
         };
         let decoded_completed: chat::ChatStreamEvent =
             serde_json::from_str(&serde_json::to_string(&completed)?)?;
         assert_eq!(completed, decoded_completed);
+
+        let thinking_ev = chat::ChatStreamEvent::ThinkingDelta {
+            delta: "Analyzing options...".to_string(),
+            elapsed_ms: 420,
+        };
+        let thinking_val = serde_json::to_value(&thinking_ev)?;
+        assert_eq!(thinking_val.get("type"), Some(&json!("thinking_delta")));
+        assert_eq!(
+            thinking_val.get("delta"),
+            Some(&json!("Analyzing options..."))
+        );
+        assert_eq!(thinking_val.get("elapsed_ms"), Some(&json!(420)));
+        assert_eq!(
+            serde_json::from_value::<chat::ChatStreamEvent>(thinking_val)?,
+            thinking_ev
+        );
 
         let sys_ev = events::SystemEvent::ApprovalCreated {
             approval: approval.clone(),
@@ -330,10 +347,23 @@ mod tests {
 
         let send_req: chat::SendMessageRequest = serde_json::from_value(json!({"content": "hi"}))?;
         assert!(send_req.referenced_doc_ids.is_empty());
+        assert_eq!(send_req.reasoning_effort, None);
 
-        let send_req_with_docs: chat::SendMessageRequest =
-            serde_json::from_value(json!({"content": "hi", "referenced_doc_ids": [doc_id]}))?;
+        let send_req_with_docs: chat::SendMessageRequest = serde_json::from_value(json!({
+            "content": "hi",
+            "referenced_doc_ids": [doc_id],
+            "reasoning_effort": "high"
+        }))?;
         assert_eq!(send_req_with_docs.referenced_doc_ids, vec![doc_id]);
+        assert_eq!(send_req_with_docs.reasoning_effort.as_deref(), Some("high"));
+
+        let bot_msg_default: bots::PostBotThreadMessageRequest =
+            serde_json::from_value(json!({"content": "@analyst hi"}))?;
+        assert_eq!(bot_msg_default.reasoning_effort, None);
+        let bot_msg_effort: bots::PostBotThreadMessageRequest = serde_json::from_value(
+            json!({"content": "@analyst hi", "reasoning_effort": "medium"}),
+        )?;
+        assert_eq!(bot_msg_effort.reasoning_effort.as_deref(), Some("medium"));
 
         Ok(())
     }

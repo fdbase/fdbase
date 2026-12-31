@@ -46,6 +46,7 @@ pub struct BotReplyContext {
     pub user_prompt: String,
     pub recent_history: Vec<BotThreadMessageDto>,
     pub allowed_plugins: Vec<BotPluginBindingDto>,
+    pub reasoning_effort: Option<String>,
 }
 
 /// Context passed to [`BotReplyExecutor::generate_summary`] when 2+ bots respond in a thread.
@@ -57,6 +58,7 @@ pub struct BotSummaryContext {
     pub summarizer: BotSummary,
     pub user_prompt: String,
     pub bot_replies: Vec<(BotSummary, String)>,
+    pub reasoning_effort: Option<String>,
 }
 
 /// Decoupled execution boundary for generating named bot replies and multi-bot summaries.
@@ -448,6 +450,12 @@ impl BotsService {
         req: PostBotThreadMessageRequest,
     ) -> Result<PostBotThreadMessageResponse, AppError> {
         let content = validate_non_empty_text(&req.content, "content", MAX_MESSAGE_CHARS)?;
+        let reasoning_effort = req
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let thread = self
             .repo
             .get_thread(principal.org_id, space_id, thread_id)
@@ -490,6 +498,7 @@ impl BotsService {
             let org_id = principal.org_id;
             let prompt_content = content.clone();
             let history_snapshot = recent_history.clone();
+            let effort_snapshot = reasoning_effort.clone();
             join_set.spawn(async move {
                 let allowed_plugins = repo
                     .list_plugin_bindings(org_id, bot.id)
@@ -506,6 +515,7 @@ impl BotsService {
                         user_prompt: prompt_content,
                         recent_history: history_snapshot,
                         allowed_plugins,
+                        reasoning_effort: effort_snapshot,
                     })
                     .await?;
                 Ok((idx, bot, reply))
@@ -561,6 +571,7 @@ impl BotsService {
                     summarizer: summarizer.clone(),
                     user_prompt: content.clone(),
                     bot_replies,
+                    reasoning_effort: reasoning_effort.clone(),
                 })
                 .await?;
             batch.push(InsertMessageParams {
@@ -784,6 +795,7 @@ mod tests {
                 user_prompt: "@all review architecture".to_string(),
                 recent_history: Vec::new(),
                 allowed_plugins: Vec::new(),
+                reasoning_effort: None,
             })
             .await;
         assert!(reply.is_ok());
@@ -799,6 +811,7 @@ mod tests {
                 summarizer: rev.clone(),
                 user_prompt: "@all review architecture".to_string(),
                 bot_replies: vec![(arch, reply_text), (rev, "Looks solid".to_string())],
+                reasoning_effort: None,
             })
             .await;
         assert!(summary.is_ok());

@@ -73,3 +73,33 @@ pub struct UsageSummary {
     pub completion_tokens: i64,
     pub by_model: Vec<ModelUsageBreakdown>,
 }
+
+/// Capability flags inferred or configured for an LLM model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ModelCapabilities {
+    pub thinking: bool,
+    pub vision: bool,
+    pub tool_use: bool,
+}
+
+/// Single model entry exposed in the unified gateway model catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GatewayModelEntry {
+    pub id: String,
+    pub display_name: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub provider_kind: String,
+    pub capabilities: ModelCapabilities,
+    pub context_window: u32,
+    pub supported_effort_levels: Vec<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+}
+
+/// Response envelope for `GET /api/v1/gateway/models`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GatewayModelsResponse {
+    pub models: Vec<GatewayModelEntry>,
+}

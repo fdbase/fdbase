@@ -7,8 +7,8 @@ use fdbase_platform::db::DbPool;
 use fdbase_platform::vault::SecretStore;
 use fdbase_proto::dto::ext::ToolDescriptor;
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, ProviderSummary, ProviderTestResponse, UpdateProviderRequest,
-    UsageSummary,
+    CreateProviderRequest, GatewayModelsResponse, ProviderSummary, ProviderTestResponse,
+    UpdateProviderRequest, UsageSummary,
 };
 use fdbase_proto::{
     AppError, OrgId, Principal, ProviderId, ProviderKind, Role, SecretId, SecretScopeType, SpaceId,
@@ -19,12 +19,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::audit::AuditService;
 
+use super::catalog::{build_model_catalog, context_window_for_model};
 use super::client::{
-    build_gateway_http_client, probe_provider, stream_mock_turn, stream_remote_provider_with_client,
+    build_gateway_http_client, probe_provider, stream_mock_turn_with_events,
+    stream_remote_provider_with_events,
 };
 use super::domain::{
-    ChatMessage, CompletionUsage, GatewayChatMessage, StreamTurnOutput,
-    estimate_rich_prompt_tokens, is_mock_url, validate_provider_url_with_local_loopback,
+    ChatMessage, CompletionUsage, GatewayChatMessage, ReasoningEffort, StreamDelta,
+    StreamTurnOutput, estimate_rich_prompt_tokens, is_mock_url,
+    validate_provider_url_with_local_loopback,
 };
 use super::repo::{
     self, InsertProviderParams, ProviderRow, UpdateProviderParams, UsageLedgerEntry,
@@ -76,6 +79,15 @@ impl GatewayService {
         principal: &Principal,
     ) -> Result<Vec<ProviderSummary>, AppError> {
         repo::list_providers(&self.db, principal.org_id).await
+    }
+
+    /// Lists unified model catalog metadata derived from enabled providers for `principal.org_id`.
+    pub async fn list_models(
+        &self,
+        principal: &Principal,
+    ) -> Result<GatewayModelsResponse, AppError> {
+        let providers = repo::list_providers(&self.db, principal.org_id).await?;
+        Ok(build_model_catalog(&providers))
     }
 
     /// Registers a new LLM provider, encrypting any API key in [`SecretStore`].
@@ -399,7 +411,50 @@ impl GatewayService {
         cancel: CancellationToken,
         delta_tx: mpsc::Sender<String>,
     ) -> Result<StreamTurnOutput, AppError> {
+        let (event_tx, mut event_rx) = mpsc::channel::<StreamDelta>(64);
+        let forwarder = tokio::spawn(async move {
+            while let Some(ev) = event_rx.recv().await {
+                if let StreamDelta::Text(text) = ev
+                    && delta_tx.send(text).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let res = self
+            .stream_chat_with_events(
+                principal,
+                space_id,
+                provider_id,
+                model_override,
+                None,
+                messages,
+                tools,
+                cancel,
+                event_tx,
+            )
+            .await;
+        let _ = forwarder.await;
+        res
+    }
+
+    /// Streams a chat completion with optional tool schemas, reasoning effort mapping, and
+    /// typed text + thinking delta events.
+    #[allow(clippy::too_many_arguments)] // reason: full gateway streaming entry point with reasoning effort and typed stream deltas
+    pub async fn stream_chat_with_events(
+        &self,
+        principal: &Principal,
+        space_id: Option<SpaceId>,
+        provider_id: Option<ProviderId>,
+        model_override: Option<&str>,
+        reasoning_effort: Option<&str>,
+        messages: &[GatewayChatMessage],
+        tools: &[ToolDescriptor],
+        cancel: CancellationToken,
+        event_tx: mpsc::Sender<StreamDelta>,
+    ) -> Result<StreamTurnOutput, AppError> {
         let start = Instant::now();
+        let parsed_effort = ReasoningEffort::parse(reasoning_effort);
         let resolved = self
             .resolve_provider_for_chat(principal.org_id, provider_id)
             .await?;
@@ -411,7 +466,7 @@ impl GatewayService {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("fdbase-local-mock")
                     .to_string();
-                let res = stream_mock_turn(messages, cancel.clone(), delta_tx).await;
+                let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx).await;
                 (None, model, res)
             }
             Some(provider) => {
@@ -422,21 +477,23 @@ impl GatewayService {
                     .to_string();
                 let pid = Some(provider.summary.id);
                 if is_mock_url(&provider.summary.base_url) {
-                    let res = stream_mock_turn(messages, cancel.clone(), delta_tx).await;
+                    let res =
+                        stream_mock_turn_with_events(messages, cancel.clone(), event_tx).await;
                     (pid, model, res)
                 } else {
                     let api_key = self
                         .resolve_api_key(principal.org_id, provider.secret_id)
                         .await?;
-                    let res = stream_remote_provider_with_client(
+                    let res = stream_remote_provider_with_events(
                         self.http_for_provider(provider.summary.kind),
                         &provider.summary,
                         &model,
                         api_key.as_deref(),
                         messages,
                         tools,
+                        parsed_effort,
                         cancel.clone(),
-                        delta_tx,
+                        event_tx,
                     )
                     .await;
                     (pid, model, res)
@@ -469,6 +526,7 @@ impl GatewayService {
                 .await?;
                 Ok(StreamTurnOutput {
                     content: raw.content,
+                    thinking: raw.thinking,
                     tool_calls: raw.tool_calls,
                     usage: CompletionUsage {
                         prompt_tokens: raw.prompt_tokens,
@@ -477,6 +535,7 @@ impl GatewayService {
                         cancelled: raw.cancelled,
                     },
                     finish_reason: raw.finish_reason,
+                    context_window: context_window_for_model(&model),
                 })
             }
             Err(err) => {

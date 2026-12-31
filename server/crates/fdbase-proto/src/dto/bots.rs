@@ -156,6 +156,8 @@ pub struct BotThreadMessageDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PostBotThreadMessageRequest {
     pub content: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Response returned after posting a message to a bot thread, including concurrent bot replies

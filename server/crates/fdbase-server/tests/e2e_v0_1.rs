@@ -439,6 +439,7 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
             provider_id: None,
             model_override: None,
             referenced_doc_ids: vec![],
+            reasoning_effort: None,
         }),
     )
     .await?;
@@ -652,6 +653,7 @@ async fn cross_space_isolation_blocks_chat_kb_tables_search_and_approvals()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: vec![],
+            reasoning_effort: None,
         }),
     )
     .await?;

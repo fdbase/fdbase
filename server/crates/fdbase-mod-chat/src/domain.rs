@@ -105,6 +105,7 @@ pub(crate) struct UsageAccumulator {
     completion_tokens: i32,
     latency_ms: i32,
     last_model: String,
+    context_window: Option<u32>,
 }
 
 impl UsageAccumulator {
@@ -116,6 +117,9 @@ impl UsageAccumulator {
         self.latency_ms = self.latency_ms.saturating_add(usage.latency_ms);
         if !usage.model.is_empty() {
             self.last_model = usage.model.clone();
+        }
+        if usage.context_window.is_some() {
+            self.context_window = usage.context_window;
         }
     }
 
@@ -129,6 +133,7 @@ impl UsageAccumulator {
             } else {
                 self.last_model
             },
+            context_window: self.context_window,
         }
     }
 }
@@ -431,6 +436,8 @@ pub(crate) fn build_write_tool_approval_request(
 pub(crate) fn build_completed_metadata(
     usage: &StreamUsage,
     token_usage: &TokenUsage,
+    thinking: &str,
+    thinking_elapsed_ms: u64,
     citation_dtos: &[DocumentCitation],
     tool_outputs: &[ToolExecutionOutput],
     tool_trace: &[ToolTraceStep],
@@ -442,6 +449,18 @@ pub(crate) fn build_completed_metadata(
         "total_tokens": token_usage.total_tokens,
         "latency_ms": usage.latency_ms,
     });
+    if let Some(obj) = metadata.as_object_mut() {
+        if let Some(ctx_win) = token_usage.context_window {
+            obj.insert("context_window".to_string(), json!(ctx_win));
+        }
+        if !thinking.trim().is_empty() {
+            obj.insert("thinking".to_string(), json!(thinking));
+            obj.insert(
+                "thinking_elapsed_ms".to_string(),
+                json!(thinking_elapsed_ms),
+            );
+        }
+    }
     attach_optional_context(&mut metadata, citation_dtos, tool_outputs, tool_trace);
     metadata
 }
@@ -693,18 +712,22 @@ mod tests {
             completion_tokens: 5,
             latency_ms: 100,
             model: "gpt-4o-mini".to_string(),
+            context_window: Some(128_000),
         });
         acc.record(&StreamUsage {
             prompt_tokens: 20,
             completion_tokens: 15,
             latency_ms: 150,
             model: "gpt-4o".to_string(),
+            context_window: Some(200_000),
         });
         let total = acc.into_stream_usage();
         assert_eq!(total.prompt_tokens, 30);
         assert_eq!(total.completion_tokens, 20);
         assert_eq!(total.latency_ms, 250);
         assert_eq!(total.model, "gpt-4o");
+        assert_eq!(total.context_window, Some(200_000));
         assert_eq!(total.to_token_usage().total_tokens, 50);
+        assert_eq!(total.to_token_usage().context_window, Some(200_000));
     }
 }

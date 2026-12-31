@@ -13,10 +13,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::domain::{
-    ChatMessage, GatewayChatMessage, PendingToolCall, RawStreamOutcome,
-    build_anthropic_request_body, build_openai_request_body, estimate_rich_prompt_tokens,
-    estimate_tokens_from_chars, finalize_pending_tool_calls, process_sse_payload,
-    truncate_for_error,
+    ChatMessage, GatewayChatMessage, PendingToolCall, RawStreamOutcome, ReasoningEffort,
+    StreamDelta, build_anthropic_request_body, build_openai_request_body,
+    estimate_rich_prompt_tokens, estimate_tokens_from_chars, finalize_pending_tool_calls,
+    process_sse_payload, truncate_for_error,
 };
 
 const PROVIDER_TEST_TIMEOUT_SECS: u64 = 10;
@@ -121,15 +121,16 @@ pub(super) async fn probe_provider(
 }
 
 #[allow(clippy::too_many_arguments)] // reason: internal HTTP streaming helper parameterized by client for SSRF isolation and unit testing
-pub(super) async fn stream_remote_provider_with_client(
+pub(super) async fn stream_remote_provider_with_events(
     http: &reqwest::Client,
     provider: &ProviderSummary,
     model: &str,
     api_key: Option<&str>,
     messages: &[GatewayChatMessage],
     tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
     cancel: CancellationToken,
-    delta_tx: mpsc::Sender<String>,
+    event_tx: mpsc::Sender<StreamDelta>,
 ) -> Result<RawStreamOutcome, AppError> {
     let base = provider.base_url.trim_end_matches('/');
     let req_builder = match provider.kind {
@@ -139,7 +140,7 @@ pub(super) async fn stream_remote_provider_with_client(
             } else {
                 format!("{base}/v1/chat/completions")
             };
-            let body = build_openai_request_body(model, messages, tools);
+            let body = build_openai_request_body(model, messages, tools, reasoning_effort);
             let mut req = http.post(url).json(&body);
             if let Some(key) = api_key {
                 req = req.bearer_auth(key);
@@ -152,7 +153,7 @@ pub(super) async fn stream_remote_provider_with_client(
             } else {
                 format!("{base}/v1/messages")
             };
-            let body = build_anthropic_request_body(model, messages, tools);
+            let body = build_anthropic_request_body(model, messages, tools, reasoning_effort);
             let mut req = http
                 .post(url)
                 .header("anthropic-version", "2023-06-01")
@@ -192,6 +193,7 @@ pub(super) async fn stream_remote_provider_with_client(
         () = cancel.cancelled() => {
             return Ok(RawStreamOutcome {
                 content: String::new(),
+                thinking: String::new(),
                 tool_calls: Vec::new(),
                 prompt_tokens: estimate_rich_prompt_tokens(messages),
                 completion_tokens: 0,
@@ -217,6 +219,7 @@ pub(super) async fn stream_remote_provider_with_client(
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut content = String::new();
+    let mut thinking = String::new();
     let mut pending_tools: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
     let mut finish_reason: Option<String> = None;
     let mut reported_prompt_tokens: Option<i32> = None;
@@ -253,24 +256,46 @@ pub(super) async fn stream_remote_provider_with_client(
                 continue;
             }
 
-            if let Some(delta) = process_sse_payload(
+            let parsed = process_sse_payload(
                 provider.kind,
                 payload,
                 &mut pending_tools,
                 &mut finish_reason,
                 &mut reported_prompt_tokens,
                 &mut reported_completion_tokens,
-            ) && !delta.is_empty()
+            );
+
+            if let Some(thinking_delta) = parsed.thinking
+                && !thinking_delta.is_empty()
             {
-                completion_chars += delta.chars().count();
-                content.push_str(&delta);
+                completion_chars += thinking_delta.chars().count();
+                thinking.push_str(&thinking_delta);
                 let send_ok = tokio::select! {
                     biased;
                     () = cancel.cancelled() => {
                         cancelled = true;
                         false
                     }
-                    res = delta_tx.send(delta) => res.is_ok(),
+                    res = event_tx.send(StreamDelta::Thinking(thinking_delta)) => res.is_ok(),
+                };
+                if !send_ok {
+                    cancelled = true;
+                    break;
+                }
+            }
+
+            if let Some(text_delta) = parsed.text
+                && !text_delta.is_empty()
+            {
+                completion_chars += text_delta.chars().count();
+                content.push_str(&text_delta);
+                let send_ok = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        cancelled = true;
+                        false
+                    }
+                    res = event_tx.send(StreamDelta::Text(text_delta)) => res.is_ok(),
                 };
                 if !send_ok {
                     cancelled = true;
@@ -314,6 +339,7 @@ pub(super) async fn stream_remote_provider_with_client(
 
     Ok(RawStreamOutcome {
         content,
+        thinking,
         tool_calls,
         prompt_tokens,
         completion_tokens,
@@ -330,7 +356,18 @@ pub async fn stream_mock_chunks(
 ) -> Result<(i32, i32, bool), AppError> {
     let rich_messages: Vec<GatewayChatMessage> =
         messages.iter().map(GatewayChatMessage::from).collect();
-    let outcome = stream_mock_turn(&rich_messages, cancel, on_delta).await?;
+    let (event_tx, mut event_rx) = mpsc::channel::<StreamDelta>(64);
+    let forwarder = tokio::spawn(async move {
+        while let Some(ev) = event_rx.recv().await {
+            if let StreamDelta::Text(text) = ev
+                && on_delta.send(text).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+    let outcome = stream_mock_turn_with_events(&rich_messages, cancel, event_tx).await?;
+    let _ = forwarder.await;
     Ok((
         outcome.prompt_tokens,
         outcome.completion_tokens,
@@ -338,10 +375,10 @@ pub async fn stream_mock_chunks(
     ))
 }
 
-pub(super) async fn stream_mock_turn(
+pub(super) async fn stream_mock_turn_with_events(
     messages: &[GatewayChatMessage],
     cancel: CancellationToken,
-    on_delta: mpsc::Sender<String>,
+    on_event: mpsc::Sender<StreamDelta>,
 ) -> Result<RawStreamOutcome, AppError> {
     let last_user_msg = messages
         .iter()
@@ -382,7 +419,7 @@ pub(super) async fn stream_mock_turn(
                 cancelled = true;
                 false
             }
-            res = on_delta.send(chunk) => res.is_ok(),
+            res = on_event.send(StreamDelta::Text(chunk)) => res.is_ok(),
         };
         if !sent {
             cancelled = true;
@@ -394,6 +431,7 @@ pub(super) async fn stream_mock_turn(
     let completion_tokens = estimate_tokens_from_chars(completion_chars);
     Ok(RawStreamOutcome {
         content,
+        thinking: String::new(),
         tool_calls: Vec::new(),
         prompt_tokens,
         completion_tokens,
@@ -561,13 +599,14 @@ mod tests {
         let tools = sample_tools();
         let (tx, mut rx) = mpsc::channel(16);
 
-        let outcome = stream_remote_provider_with_client(
+        let outcome = stream_remote_provider_with_events(
             &reqwest::Client::new(),
             &provider,
             "gpt-4o-mini",
             Some("sk-test"),
             &messages,
             &tools,
+            None,
             CancellationToken::new(),
             tx,
         )
@@ -577,7 +616,9 @@ mod tests {
 
         let mut streamed_text = String::new();
         while let Some(delta) = rx.recv().await {
-            streamed_text.push_str(&delta);
+            if let StreamDelta::Text(text) = delta {
+                streamed_text.push_str(&text);
+            }
         }
 
         assert_eq!(streamed_text, "Checking both sources...");
@@ -629,13 +670,14 @@ mod tests {
         let tools = sample_tools();
         let (tx, mut rx) = mpsc::channel(16);
 
-        let outcome = stream_remote_provider_with_client(
+        let outcome = stream_remote_provider_with_events(
             &reqwest::Client::new(),
             &provider,
             "claude-3-5-sonnet-20241022",
             Some("sk-ant-test"),
             &messages,
             &tools,
+            None,
             CancellationToken::new(),
             tx,
         )
@@ -645,7 +687,9 @@ mod tests {
 
         let mut streamed_text = String::new();
         while let Some(delta) = rx.recv().await {
-            streamed_text.push_str(&delta);
+            if let StreamDelta::Text(text) = delta {
+                streamed_text.push_str(&text);
+            }
         }
 
         assert_eq!(streamed_text, "Let me look that up.");
@@ -662,6 +706,87 @@ mod tests {
                 arguments: json!({ "query": "gateway sse", "limit": 3 }),
             }]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openai_and_anthropic_sse_streams_yield_thinking_deltas()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1) OpenAI-compatible reasoning_content + reasoning + content
+        let openai_chunks = vec![
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"First check \"}}]}\n\n"
+                .to_string(),
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"the invariants.\"}}]}\n\n".to_string(),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Final answer.\"}}]}\n\n".to_string(),
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_string(),
+            "data: [DONE]\n\n".to_string(),
+        ];
+        let (oa_url, oa_server) = spawn_fragmented_sse_server(openai_chunks).await?;
+        let oa_provider = make_test_provider(ProviderKind::OpenaiCompatible, oa_url);
+        let (oa_tx, mut oa_rx) = mpsc::channel(16);
+        let oa_outcome = stream_remote_provider_with_events(
+            &reqwest::Client::new(),
+            &oa_provider,
+            "deepseek-reasoner",
+            Some("sk-test"),
+            &[GatewayChatMessage::text("user", "Think then answer")],
+            &[],
+            ReasoningEffort::parse(Some("high")),
+            CancellationToken::new(),
+            oa_tx,
+        )
+        .await?;
+        oa_server.await??;
+
+        let mut oa_thinking = String::new();
+        let mut oa_text = String::new();
+        while let Some(ev) = oa_rx.recv().await {
+            match ev {
+                StreamDelta::Thinking(t) => oa_thinking.push_str(&t),
+                StreamDelta::Text(s) => oa_text.push_str(&s),
+            }
+        }
+        assert_eq!(oa_thinking, "First check the invariants.");
+        assert_eq!(oa_outcome.thinking, "First check the invariants.");
+        assert_eq!(oa_text, "Final answer.");
+        assert_eq!(oa_outcome.content, "Final answer.");
+
+        // 2) Anthropic thinking_delta + text_delta
+        let ant_chunks = vec![
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step A -> \"}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step B\"}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n".to_string(),
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n".to_string(),
+        ];
+        let (ant_url, ant_server) = spawn_fragmented_sse_server(ant_chunks).await?;
+        let ant_provider = make_test_provider(ProviderKind::Anthropic, ant_url);
+        let (ant_tx, mut ant_rx) = mpsc::channel(16);
+        let ant_outcome = stream_remote_provider_with_events(
+            &reqwest::Client::new(),
+            &ant_provider,
+            "claude-sonnet-4-5",
+            Some("sk-ant-test"),
+            &[GatewayChatMessage::text("user", "Think then answer")],
+            &[],
+            ReasoningEffort::parse(Some("medium")),
+            CancellationToken::new(),
+            ant_tx,
+        )
+        .await?;
+        ant_server.await??;
+
+        let mut ant_thinking = String::new();
+        let mut ant_text = String::new();
+        while let Some(ev) = ant_rx.recv().await {
+            match ev {
+                StreamDelta::Thinking(t) => ant_thinking.push_str(&t),
+                StreamDelta::Text(s) => ant_text.push_str(&s),
+            }
+        }
+        assert_eq!(ant_thinking, "Step A -> Step B");
+        assert_eq!(ant_outcome.thinking, "Step A -> Step B");
+        assert_eq!(ant_text, "Done.");
+        assert_eq!(ant_outcome.content, "Done.");
         Ok(())
     }
 }

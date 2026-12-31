@@ -216,6 +216,7 @@ pub fn build_router(state: AppState) -> Router {
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())
         // LLM gateway & usage
+        .route("/api/v1/gateway/models", get(routes::gateway::list_models))
         .route(
             "/api/v1/providers",
             get(routes::gateway::list_providers).post(routes::gateway::create_provider),

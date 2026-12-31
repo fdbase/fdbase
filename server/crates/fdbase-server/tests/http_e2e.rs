@@ -254,6 +254,7 @@ async fn pg17_http_e2e_full_lifecycle_when_database_url_set()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: Vec::new(),
+            reasoning_effort: None,
         }),
     )
     .await?;
@@ -275,6 +276,7 @@ async fn pg17_http_e2e_full_lifecycle_when_database_url_set()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: Vec::new(),
+            reasoning_effort: None,
         }),
     )
     .await?;
@@ -469,6 +471,7 @@ async fn pg17_sse_50_concurrent_cancellation_stress_test() -> Result<(), Box<dyn
                 provider_id: None,
                 model_override: None,
                 referenced_doc_ids: Vec::new(),
+                reasoning_effort: None,
             };
             let req = Request::builder()
                 .method(Method::POST)
@@ -934,6 +937,7 @@ async fn pg17_http_e2e_agent_tools_and_global_search_when_database_url_set()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: Vec::new(),
+            reasoning_effort: None,
         }),
     )
     .await?;
@@ -982,6 +986,7 @@ async fn pg17_http_e2e_agent_tools_and_global_search_when_database_url_set()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: Vec::new(),
+            reasoning_effort: None,
         }),
     )
     .await?;
@@ -1168,6 +1173,7 @@ async fn pg17_http_e2e_kb_and_chat_citations_when_database_url_set()
             provider_id: None,
             model_override: None,
             referenced_doc_ids: vec![doc.id],
+            reasoning_effort: None,
         }),
     )
     .await?;

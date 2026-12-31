@@ -274,6 +274,7 @@ impl BotsService {
                 thread_id,
                 PostBotThreadMessageRequest {
                     content: rendered_prompt,
+                    reasoning_effort: None,
                 },
             )
             .await

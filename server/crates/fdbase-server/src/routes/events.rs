@@ -262,6 +262,11 @@ fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
             space_id,
             ..
         }
+        | SystemEvent::BotThinkingDelta {
+            org_id: ev_org,
+            space_id,
+            ..
+        }
         | SystemEvent::BotToolStep {
             org_id: ev_org,
             space_id,
@@ -456,6 +461,17 @@ mod tests {
                 bot_name: "分析师".to_string(),
                 delta: "chunk".to_string(),
                 done: false,
+            },
+            SystemEvent::BotThinkingDelta {
+                org_id: org_a,
+                space_id: space_1,
+                room_id: thread_id,
+                bot_id,
+                message_id: uuid::Uuid::new_v4(),
+                delta: "thinking...".to_string(),
+                done: false,
+                thread_id: Some(thread_id),
+                bot_slug: Some("analyst".to_string()),
             },
             SystemEvent::BotToolStep {
                 org_id: org_a,

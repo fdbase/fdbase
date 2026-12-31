@@ -5388,6 +5388,42 @@
         ]
       }
     },
+    "/api/v1/gateway/models": {
+      "get": {
+        "tags": [
+          "Gateway"
+        ],
+        "summary": "Lists unified model catalog entries derived from enabled LLM providers for the caller's organization.",
+        "operationId": "list_models",
+        "responses": {
+          "200": {
+            "description": "Available LLM models with inferred capabilities and effort levels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayModelsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/gitkb/check": {
       "post": {
         "tags": [
@@ -19393,6 +19429,30 @@
           {
             "type": "object",
             "required": [
+              "delta",
+              "elapsed_ms",
+              "type"
+            ],
+            "properties": {
+              "delta": {
+                "type": "string"
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "thinking_delta"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "text",
               "type"
             ],
@@ -22526,6 +22586,76 @@
           }
         }
       },
+      "GatewayModelEntry": {
+        "type": "object",
+        "description": "Single model entry exposed in the unified gateway model catalog.",
+        "required": [
+          "id",
+          "display_name",
+          "provider_id",
+          "provider_name",
+          "provider_kind",
+          "capabilities",
+          "context_window",
+          "supported_effort_levels",
+          "is_default"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
+          "context_window": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_kind": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "supported_effort_levels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GatewayModelsResponse": {
+        "type": "object",
+        "description": "Response envelope for `GET /api/v1/gateway/models`.",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GatewayModelEntry"
+            }
+          }
+        }
+      },
       "GitKbAuthKind": {
         "type": "string",
         "description": "Authentication method used when connecting to a remote GitKB repository.",
@@ -24307,6 +24437,26 @@
           }
         }
       },
+      "ModelCapabilities": {
+        "type": "object",
+        "description": "Capability flags inferred or configured for an LLM model.",
+        "required": [
+          "thinking",
+          "vision",
+          "tool_use"
+        ],
+        "properties": {
+          "thinking": {
+            "type": "boolean"
+          },
+          "tool_use": {
+            "type": "boolean"
+          },
+          "vision": {
+            "type": "boolean"
+          }
+        }
+      },
       "ModelUsageBreakdown": {
         "type": "object",
         "description": "Per-model aggregated token usage row.",
@@ -25435,6 +25585,12 @@
         "properties": {
           "content": {
             "type": "string"
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -26681,6 +26837,12 @@
               }
             ]
           },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "referenced_doc_ids": {
             "type": "array",
             "items": {
@@ -27627,6 +27789,64 @@
             "required": [
               "org_id",
               "space_id",
+              "room_id",
+              "bot_id",
+              "message_id",
+              "delta",
+              "done",
+              "type"
+            ],
+            "properties": {
+              "bot_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "bot_slug": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "delta": {
+                "type": "string"
+              },
+              "done": {
+                "type": "boolean"
+              },
+              "message_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "room_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "thread_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bot_thinking_delta"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
+              "space_id",
               "thread_id",
               "bot_id",
               "bot_slug",
@@ -28350,6 +28570,14 @@
           "completion_tokens": {
             "type": "integer",
             "format": "int32"
+          },
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           },
           "prompt_tokens": {
             "type": "integer",

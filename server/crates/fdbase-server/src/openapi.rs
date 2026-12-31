@@ -26,8 +26,9 @@ use fdbase_proto::dto::collab::{
     UpdateCollabThreadStatusRequest,
 };
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, ModelUsageBreakdown, ProviderSummary, ProviderTestResponse,
-    UpdateProviderRequest, UsageSummary,
+    CreateProviderRequest, GatewayModelEntry, GatewayModelsResponse, ModelCapabilities,
+    ModelUsageBreakdown, ProviderSummary, ProviderTestResponse, UpdateProviderRequest,
+    UsageSummary,
 };
 use fdbase_proto::dto::gitkb::{
     GitKbFileSnapshot, GitKbPullRequest, GitKbPushRequest, GitKbRemoteCheckRequest,
@@ -235,6 +236,7 @@ impl Modify for BearerSecurityAddon {
         bot_triggers::delete_bot_trigger,
         bot_triggers::run_bot_trigger,
         bot_triggers::list_bot_trigger_runs,
+        gateway::list_models,
         gateway::list_providers,
         gateway::create_provider,
         gateway::update_provider,
@@ -550,6 +552,9 @@ impl Modify for BearerSecurityAddon {
         WorkspaceNodeReorderItem,
         ReorderWorkspaceNodesRequest,
         // Gateway
+        ModelCapabilities,
+        GatewayModelEntry,
+        GatewayModelsResponse,
         ProviderSummary,
         CreateProviderRequest,
         UpdateProviderRequest,

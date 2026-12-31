@@ -76,6 +76,8 @@ pub struct SendMessageRequest {
     pub model_override: Option<String>,
     #[serde(default)]
     pub referenced_doc_ids: Vec<DocumentId>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Token consumption metrics for a completed generation turn.
@@ -84,6 +86,8 @@ pub struct TokenUsage {
     pub prompt_tokens: i32,
     pub completion_tokens: i32,
     pub total_tokens: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 /// Server-sent event frames emitted during a chat streaming response.
@@ -93,6 +97,10 @@ pub enum ChatStreamEvent {
     MessageStarted {
         message_id: MessageId,
         conversation_id: ConversationId,
+    },
+    ThinkingDelta {
+        delta: String,
+        elapsed_ms: u64,
     },
     Delta {
         text: String,

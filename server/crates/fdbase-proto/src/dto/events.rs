@@ -84,6 +84,19 @@ pub enum SystemEvent {
         delta: String,
         done: bool,
     },
+    BotThinkingDelta {
+        org_id: OrgId,
+        space_id: SpaceId,
+        room_id: uuid::Uuid,
+        bot_id: uuid::Uuid,
+        message_id: uuid::Uuid,
+        delta: String,
+        done: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<uuid::Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_slug: Option<String>,
+    },
     BotToolStep {
         org_id: OrgId,
         space_id: SpaceId,
@@ -205,6 +218,29 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<SystemEvent>(activity_json)?,
             activity
+        );
+
+        let message_id = uuid::Uuid::new_v4();
+        let thinking = SystemEvent::BotThinkingDelta {
+            org_id,
+            space_id,
+            room_id: thread_id,
+            bot_id,
+            message_id,
+            delta: "先检索空间知识库...".to_string(),
+            done: false,
+            thread_id: Some(thread_id),
+            bot_slug: Some("analyst".to_string()),
+        };
+        let thinking_json = serde_json::to_value(&thinking)?;
+        assert_eq!(thinking_json["type"], "bot_thinking_delta");
+        assert_eq!(thinking_json["room_id"], thread_id.to_string());
+        assert_eq!(thinking_json["message_id"], message_id.to_string());
+        assert_eq!(thinking_json["delta"], "先检索空间知识库...");
+        assert_eq!(thinking_json["done"], false);
+        assert_eq!(
+            serde_json::from_value::<SystemEvent>(thinking_json)?,
+            thinking
         );
 
         Ok(())

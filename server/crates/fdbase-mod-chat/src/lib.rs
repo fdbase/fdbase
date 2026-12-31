@@ -12,8 +12,8 @@ pub mod service;
 
 pub use bridge::{
     BoxFuture, ChatApprovalBridge, ChatCitationContext, ChatEventBridge, ChatHistoryMessage,
-    ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, LlmTurnOutput, MockChatBridges,
-    StreamUsage,
+    ChatLlmBridge, ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput,
+    MockChatBridges, StreamUsage,
 };
 pub use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
@@ -409,6 +409,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 CancellationToken::new(),
                 mock_bridges.clone(),
@@ -452,6 +453,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 CancellationToken::new(),
                 mock_bridges.clone(),
@@ -474,6 +476,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 CancellationToken::new(),
                 mock_bridges.clone(),
@@ -531,6 +534,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 cancel,
                 slow_mock.clone(),
@@ -687,12 +691,14 @@ mod tests {
     fn scripted_turn(content: &str, tool_calls: Vec<LlmToolCall>) -> LlmTurnOutput {
         LlmTurnOutput {
             content: content.to_string(),
+            thinking: String::new(),
             tool_calls,
             usage: StreamUsage {
                 prompt_tokens: 15,
                 completion_tokens: 10,
                 latency_ms: 12,
                 model: "mock-react".to_string(),
+                context_window: None,
             },
             finish_reason: "stop".to_string(),
         }
@@ -764,6 +770,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 Vec::new(),
                 CancellationToken::new(),
@@ -889,6 +896,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 Vec::new(),
                 CancellationToken::new(),
@@ -986,6 +994,7 @@ mod tests {
                     provider_id: None,
                     model_override: None,
                     referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
                 },
                 Vec::new(),
                 CancellationToken::new(),

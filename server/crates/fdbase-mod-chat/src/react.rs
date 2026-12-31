@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
     ChatCitationContext, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge, ChatToolBridge,
-    LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
+    LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
 };
 use crate::domain::{
     ToolTraceStep, UsageAccumulator, build_citation_system_context, build_resume_plan,
@@ -33,6 +33,8 @@ use crate::repo::ChatRepo;
 pub(crate) enum StreamDriveOutcome {
     Completed {
         content: String,
+        thinking: String,
+        thinking_elapsed_ms: u64,
         usage: StreamUsage,
     },
     Cancelled {
@@ -74,6 +76,7 @@ pub(crate) struct ReactParams<'a> {
     pub(crate) citations: &'a [ChatCitationContext],
     pub(crate) provider_id: Option<ProviderId>,
     pub(crate) model_override: Option<&'a str>,
+    pub(crate) reasoning_effort: Option<&'a str>,
     pub(crate) cancel: &'a CancellationToken,
     pub(crate) llm: &'a Arc<dyn ChatLlmBridge>,
     pub(crate) tools: Option<&'a Arc<dyn ChatToolBridge>>,
@@ -84,6 +87,8 @@ pub(crate) struct ReactParams<'a> {
 enum PumpOutcome<T> {
     Completed {
         accumulated: String,
+        accumulated_thinking: String,
+        thinking_elapsed_ms: u64,
         result: T,
     },
     Cancelled {
@@ -95,9 +100,9 @@ enum PumpOutcome<T> {
     },
 }
 
-async fn pump_llm_stream<T, F>(
+async fn pump_llm_chunk_stream<T, F>(
     llm_fut: F,
-    mut delta_rx: mpsc::Receiver<String>,
+    mut chunk_rx: mpsc::Receiver<LlmStreamChunk>,
     cancel: &CancellationToken,
     stream_tx: &mpsc::Sender<ChatStreamEvent>,
 ) -> PumpOutcome<T>
@@ -105,6 +110,10 @@ where
     F: Future<Output = Result<T, AppError>>,
 {
     let mut accumulated = String::new();
+    let mut accumulated_thinking = String::new();
+    let mut thinking_started_at: Option<Instant> = None;
+    let mut thinking_elapsed_ms: u64 = 0;
+
     if cancel.is_cancelled() {
         return PumpOutcome::Cancelled {
             partial_content: accumulated,
@@ -122,8 +131,21 @@ where
                 was_cancelled = true;
                 break;
             }
-            maybe_chunk = delta_rx.recv() => match maybe_chunk {
-                Some(chunk) => {
+            maybe_chunk = chunk_rx.recv() => match maybe_chunk {
+                Some(LlmStreamChunk::Thinking(delta)) => {
+                    if !delta.is_empty() {
+                        let started = thinking_started_at.get_or_insert_with(Instant::now);
+                        thinking_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        accumulated_thinking.push_str(&delta);
+                        let _ = stream_tx
+                            .send(ChatStreamEvent::ThinkingDelta {
+                                delta,
+                                elapsed_ms: thinking_elapsed_ms,
+                            })
+                            .await;
+                    }
+                }
+                Some(LlmStreamChunk::Text(chunk)) => {
                     if !chunk.is_empty() {
                         accumulated.push_str(&chunk);
                         let _ = stream_tx.send(ChatStreamEvent::Delta { text: chunk }).await;
@@ -142,10 +164,24 @@ where
             },
             res = &mut llm_fut, if llm_result.is_none() => {
                 llm_result = Some(res);
-                while let Ok(chunk) = delta_rx.try_recv() {
-                    if !chunk.is_empty() {
-                        accumulated.push_str(&chunk);
-                        let _ = stream_tx.send(ChatStreamEvent::Delta { text: chunk }).await;
+                while let Ok(item) = chunk_rx.try_recv() {
+                    match item {
+                        LlmStreamChunk::Thinking(delta) if !delta.is_empty() => {
+                            let started = thinking_started_at.get_or_insert_with(Instant::now);
+                            thinking_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            accumulated_thinking.push_str(&delta);
+                            let _ = stream_tx
+                                .send(ChatStreamEvent::ThinkingDelta {
+                                    delta,
+                                    elapsed_ms: thinking_elapsed_ms,
+                                })
+                                .await;
+                        }
+                        LlmStreamChunk::Text(chunk) if !chunk.is_empty() => {
+                            accumulated.push_str(&chunk);
+                            let _ = stream_tx.send(ChatStreamEvent::Delta { text: chunk }).await;
+                        }
+                        _ => {}
                     }
                 }
                 break;
@@ -161,6 +197,8 @@ where
     match llm_result {
         Some(Ok(result)) => PumpOutcome::Completed {
             accumulated,
+            accumulated_thinking,
+            thinking_elapsed_ms,
             result,
         },
         Some(Err(error)) => PumpOutcome::Failed {
@@ -187,7 +225,15 @@ pub(crate) async fn drive_llm_stream(
     cancel: &CancellationToken,
     stream_tx: &mpsc::Sender<ChatStreamEvent>,
 ) -> StreamDriveOutcome {
-    let (delta_tx, delta_rx) = mpsc::channel::<String>(64);
+    let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
+    let (chunk_tx, chunk_rx) = mpsc::channel::<LlmStreamChunk>(64);
+    let forwarder = tokio::spawn(async move {
+        while let Some(text) = delta_rx.recv().await {
+            if chunk_tx.send(LlmStreamChunk::Text(text)).await.is_err() {
+                break;
+            }
+        }
+    });
     let llm_fut = llm.stream_reply(
         principal,
         space_id,
@@ -197,12 +243,18 @@ pub(crate) async fn drive_llm_stream(
         cancel.clone(),
         delta_tx,
     );
-    match pump_llm_stream(llm_fut, delta_rx, cancel, stream_tx).await {
+    let pumped = pump_llm_chunk_stream(llm_fut, chunk_rx, cancel, stream_tx).await;
+    forwarder.abort();
+    match pumped {
         PumpOutcome::Completed {
             accumulated,
+            accumulated_thinking,
+            thinking_elapsed_ms,
             result,
         } => StreamDriveOutcome::Completed {
             content: accumulated,
+            thinking: accumulated_thinking,
+            thinking_elapsed_ms,
             usage: result,
         },
         PumpOutcome::Cancelled { partial_content } => {
@@ -363,31 +415,49 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
     let mut tool_outputs: Vec<ToolExecutionOutput> = Vec::new();
     let mut tool_trace: Vec<ToolTraceStep> = Vec::new();
     let mut final_content = String::new();
+    let mut final_thinking = String::new();
+    let mut total_thinking_elapsed_ms: u64 = 0;
 
     for step_idx in 0..=MAX_REACT_STEPS {
         if step_idx == MAX_REACT_STEPS {
             active_tools.clear();
         }
 
-        let (delta_tx, delta_rx) = mpsc::channel::<String>(64);
-        let llm_fut = params.llm.stream_turn_with_tools(
+        let (chunk_tx, chunk_rx) = mpsc::channel::<LlmStreamChunk>(64);
+        let llm_fut = params.llm.stream_turn_with_tools_and_reasoning(
             params.principal,
             params.conv.space_id,
             params.provider_id,
             params.model_override,
+            params.reasoning_effort,
             messages.clone(),
             active_tools.clone(),
             params.cancel.clone(),
-            delta_tx,
+            chunk_tx,
         );
         let turn: LlmTurnOutput =
-            match pump_llm_stream(llm_fut, delta_rx, params.cancel, params.stream_tx).await {
+            match pump_llm_chunk_stream(llm_fut, chunk_rx, params.cancel, params.stream_tx).await {
                 PumpOutcome::Completed {
                     accumulated,
+                    accumulated_thinking,
+                    thinking_elapsed_ms,
                     mut result,
                 } => {
                     if result.content.is_empty() && !accumulated.is_empty() {
                         result.content = accumulated;
+                    }
+                    let step_thinking = if !accumulated_thinking.is_empty() {
+                        accumulated_thinking
+                    } else {
+                        result.thinking.clone()
+                    };
+                    if !step_thinking.is_empty() {
+                        if !final_thinking.is_empty() {
+                            final_thinking.push('\n');
+                        }
+                        final_thinking.push_str(&step_thinking);
+                        total_thinking_elapsed_ms =
+                            total_thinking_elapsed_ms.saturating_add(thinking_elapsed_ms);
                     }
                     result
                 }
@@ -514,6 +584,8 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
     Ok(ReactOutcome::Stream(
         StreamDriveOutcome::Completed {
             content: final_content,
+            thinking: final_thinking,
+            thinking_elapsed_ms: total_thinking_elapsed_ms,
             usage: usage_acc.into_stream_usage(),
         },
         tool_outputs,
@@ -719,4 +791,70 @@ pub(crate) async fn resume_after_approval(
     }
 
     Ok(persisted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pump_llm_chunk_stream_emits_thinking_delta_with_elapsed_ms_before_text() {
+        let (chunk_tx, chunk_rx) = mpsc::channel::<LlmStreamChunk>(8);
+        let (stream_tx, mut stream_rx) = mpsc::channel::<ChatStreamEvent>(16);
+        let cancel = CancellationToken::new();
+
+        let llm_fut = async move {
+            let _ = chunk_tx
+                .send(LlmStreamChunk::Thinking("Step 1: ".to_string()))
+                .await;
+            let _ = chunk_tx
+                .send(LlmStreamChunk::Thinking("verify invariants".to_string()))
+                .await;
+            let _ = chunk_tx
+                .send(LlmStreamChunk::Text("Ready.".to_string()))
+                .await;
+            Ok::<_, AppError>(StreamUsage {
+                prompt_tokens: 12,
+                completion_tokens: 6,
+                latency_ms: 15,
+                model: "claude-sonnet-4-5".to_string(),
+                context_window: Some(200_000),
+            })
+        };
+
+        let outcome = pump_llm_chunk_stream(llm_fut, chunk_rx, &cancel, &stream_tx).await;
+        drop(stream_tx);
+
+        let mut events = Vec::new();
+        while let Some(ev) = stream_rx.recv().await {
+            events.push(ev);
+        }
+
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            ChatStreamEvent::ThinkingDelta { delta, .. } if delta == "Step 1: "
+        ));
+        assert!(matches!(
+            &events[1],
+            ChatStreamEvent::ThinkingDelta { delta, .. } if delta == "verify invariants"
+        ));
+        assert!(matches!(
+            &events[2],
+            ChatStreamEvent::Delta { text } if text == "Ready."
+        ));
+        match outcome {
+            PumpOutcome::Completed {
+                accumulated,
+                accumulated_thinking,
+                result,
+                ..
+            } => {
+                assert_eq!(accumulated, "Ready.");
+                assert_eq!(accumulated_thinking, "Step 1: verify invariants");
+                assert_eq!(result.context_window, Some(200_000));
+            }
+            other => panic!("expected Completed outcome, got {other:?}"),
+        }
+    }
 }

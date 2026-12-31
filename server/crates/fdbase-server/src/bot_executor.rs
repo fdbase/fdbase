@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fdbase_core::CoreServices;
-use fdbase_core::gateway::GatewayChatMessage;
+use fdbase_core::gateway::{GatewayChatMessage, StreamDelta};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, sanitize_untrusted_data};
 use fdbase_ext::MemoryHub;
 use fdbase_mod_bots::{
@@ -254,7 +254,7 @@ impl GatewayBotReplyExecutor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    // reason: streams a single gateway turn while coalescing BotReplyDelta SSE events
+    // reason: streams a single gateway turn while coalescing BotThinkingDelta & BotReplyDelta SSE events
     async fn stream_turn_with_sse(
         core: &CoreServices,
         principal: &Principal,
@@ -265,33 +265,87 @@ impl GatewayBotReplyExecutor {
         bot_name: &str,
         provider_id: fdbase_proto::ProviderId,
         model_override: Option<&str>,
+        reasoning_effort: Option<&str>,
         messages: &[GatewayChatMessage],
         tools: &[fdbase_proto::ToolDescriptor],
     ) -> Result<(fdbase_core::gateway::StreamTurnOutput, String), fdbase_proto::AppError> {
-        let (delta_tx, mut delta_rx) = mpsc::channel::<String>(128);
+        let (event_tx, mut event_rx) = mpsc::channel::<StreamDelta>(128);
         let events = core.events.clone();
         let org_id = principal.org_id;
         let slug = bot_slug.to_string();
         let name = bot_name.to_string();
+        let message_id = Uuid::new_v4();
 
         let drain = async move {
             let mut full_streamed = String::new();
-            let mut buffered = String::new();
+            let mut buffered_text = String::new();
+            let mut buffered_thinking = String::new();
+            let mut emitted_thinking = false;
+            let mut thinking_closed = false;
             let mut tick = tokio::time::interval(Duration::from_millis(DELTA_FLUSH_INTERVAL_MS));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             loop {
                 tokio::select! {
-                    maybe_chunk = delta_rx.recv() => {
+                    maybe_chunk = event_rx.recv() => {
                         match maybe_chunk {
-                            Some(chunk) => {
+                            Some(StreamDelta::Thinking(chunk)) => {
                                 if chunk.is_empty() {
                                     continue;
                                 }
+                                emitted_thinking = true;
+                                buffered_thinking.push_str(&chunk);
+                                if buffered_thinking.chars().count() >= DELTA_FLUSH_CHARS {
+                                    let out = std::mem::take(&mut buffered_thinking);
+                                    events.publish(SystemEvent::BotThinkingDelta {
+                                        org_id,
+                                        space_id,
+                                        room_id: thread_id,
+                                        bot_id,
+                                        message_id,
+                                        delta: out,
+                                        done: false,
+                                        thread_id: Some(thread_id),
+                                        bot_slug: Some(slug.clone()),
+                                    });
+                                }
+                            }
+                            Some(StreamDelta::Text(chunk)) => {
+                                if chunk.is_empty() {
+                                    continue;
+                                }
+                                if emitted_thinking && !thinking_closed {
+                                    if !buffered_thinking.is_empty() {
+                                        let out = std::mem::take(&mut buffered_thinking);
+                                        events.publish(SystemEvent::BotThinkingDelta {
+                                            org_id,
+                                            space_id,
+                                            room_id: thread_id,
+                                            bot_id,
+                                            message_id,
+                                            delta: out,
+                                            done: false,
+                                            thread_id: Some(thread_id),
+                                            bot_slug: Some(slug.clone()),
+                                        });
+                                    }
+                                    events.publish(SystemEvent::BotThinkingDelta {
+                                        org_id,
+                                        space_id,
+                                        room_id: thread_id,
+                                        bot_id,
+                                        message_id,
+                                        delta: String::new(),
+                                        done: true,
+                                        thread_id: Some(thread_id),
+                                        bot_slug: Some(slug.clone()),
+                                    });
+                                    thinking_closed = true;
+                                }
                                 full_streamed.push_str(&chunk);
-                                buffered.push_str(&chunk);
-                                if buffered.chars().count() >= DELTA_FLUSH_CHARS {
-                                    let out = std::mem::take(&mut buffered);
+                                buffered_text.push_str(&chunk);
+                                if buffered_text.chars().count() >= DELTA_FLUSH_CHARS {
+                                    let out = std::mem::take(&mut buffered_text);
                                     events.publish(SystemEvent::BotReplyDelta {
                                         org_id,
                                         space_id,
@@ -305,8 +359,35 @@ impl GatewayBotReplyExecutor {
                                 }
                             }
                             None => {
-                                if !buffered.is_empty() {
-                                    let out = std::mem::take(&mut buffered);
+                                if emitted_thinking && !thinking_closed {
+                                    if !buffered_thinking.is_empty() {
+                                        let out = std::mem::take(&mut buffered_thinking);
+                                        events.publish(SystemEvent::BotThinkingDelta {
+                                            org_id,
+                                            space_id,
+                                            room_id: thread_id,
+                                            bot_id,
+                                            message_id,
+                                            delta: out,
+                                            done: false,
+                                            thread_id: Some(thread_id),
+                                            bot_slug: Some(slug.clone()),
+                                        });
+                                    }
+                                    events.publish(SystemEvent::BotThinkingDelta {
+                                        org_id,
+                                        space_id,
+                                        room_id: thread_id,
+                                        bot_id,
+                                        message_id,
+                                        delta: String::new(),
+                                        done: true,
+                                        thread_id: Some(thread_id),
+                                        bot_slug: Some(slug.clone()),
+                                    });
+                                }
+                                if !buffered_text.is_empty() {
+                                    let out = std::mem::take(&mut buffered_text);
                                     events.publish(SystemEvent::BotReplyDelta {
                                         org_id,
                                         space_id,
@@ -323,8 +404,22 @@ impl GatewayBotReplyExecutor {
                         }
                     }
                     _ = tick.tick() => {
-                        if !buffered.is_empty() {
-                            let out = std::mem::take(&mut buffered);
+                        if !buffered_thinking.is_empty() {
+                            let out = std::mem::take(&mut buffered_thinking);
+                            events.publish(SystemEvent::BotThinkingDelta {
+                                org_id,
+                                space_id,
+                                room_id: thread_id,
+                                bot_id,
+                                message_id,
+                                delta: out,
+                                done: false,
+                                thread_id: Some(thread_id),
+                                bot_slug: Some(slug.clone()),
+                            });
+                        }
+                        if !buffered_text.is_empty() {
+                            let out = std::mem::take(&mut buffered_text);
                             events.publish(SystemEvent::BotReplyDelta {
                                 org_id,
                                 space_id,
@@ -343,15 +438,16 @@ impl GatewayBotReplyExecutor {
         };
 
         let (completion_res, streamed) = tokio::join!(
-            core.gateway.stream_chat_with_tools(
+            core.gateway.stream_chat_with_events(
                 principal,
                 Some(space_id),
                 Some(provider_id),
                 model_override,
+                reasoning_effort,
                 messages,
                 tools,
                 CancellationToken::new(),
-                delta_tx,
+                event_tx,
             ),
             drain,
         );
@@ -388,6 +484,7 @@ impl GatewayBotReplyExecutor {
                 &ctx.bot.name,
                 provider_id,
                 ctx.bot.model.as_deref(),
+                ctx.reasoning_effort.as_deref(),
                 &messages,
                 active_tools,
             )
@@ -584,6 +681,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                     &ctx.summarizer.name,
                     provider_id,
                     ctx.summarizer.model.as_deref(),
+                    ctx.reasoning_effort.as_deref(),
                     &messages,
                     &[],
                 )
@@ -690,6 +788,7 @@ mod tests {
             user_prompt: "How do we store memories?".to_string(),
             recent_history: Vec::new(),
             allowed_plugins: vec![sample_binding("core.memory", &["memory.read"], true)],
+            reasoning_effort: None,
         };
 
         let nonce = PromptNonce::from_fixed("0123456789abcdef0123456789abcdef");
