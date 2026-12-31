@@ -4,13 +4,14 @@
 //! `CoreServices::events`, and read-only `MemoryHub::recall` in `fdbase-server` without
 //! introducing any cross-module dependency inside `fdbase-mod-bots`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use fdbase_agent_zeroclaw::AgentMessage;
 use fdbase_core::CoreServices;
 use fdbase_core::gateway::{GatewayChatMessage, StreamDelta};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, sanitize_untrusted_data};
-use fdbase_ext::MemoryHub;
+use fdbase_ext::{MemoryHub, ToolRegistry};
 use fdbase_mod_bots::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, SyntheticBotReplyExecutor,
 };
@@ -28,6 +29,9 @@ use uuid::Uuid;
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, build_bot_tool_descriptors, execute_bot_tool,
     running_summary_for_tool,
+};
+use crate::zeroclaw_bridge::{
+    BotExecutionEngine, resolve_bot_execution_engine, run_bot_zeroclaw_completion,
 };
 
 const MAX_REACT_ROUNDS: usize = 4;
@@ -51,11 +55,12 @@ pub struct GatewayBotReplyExecutor {
     core: Arc<CoreServices>,
     memory: Arc<MemoryHub>,
     tools: BotToolServices,
+    tool_registry: Arc<OnceLock<Arc<ToolRegistry>>>,
 }
 
 impl GatewayBotReplyExecutor {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         core: Arc<CoreServices>,
         memory: Arc<MemoryHub>,
         kb: Arc<KbService>,
@@ -66,7 +71,14 @@ impl GatewayBotReplyExecutor {
             core,
             memory,
             tools: BotToolServices::new(kb, tables, projects),
+            tool_registry: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Attaches the shared space [`ToolRegistry`] after server bootstrap so ZeroClaw bots can
+    /// invoke any RBAC-authorized FDBase space plugin tools (never host shell/filesystem tools).
+    pub fn attach_tool_registry(&self, registry: Arc<ToolRegistry>) {
+        let _ = self.tool_registry.set(registry);
     }
 
     fn service_principal(org_id: OrgId, user_id: UserId) -> Principal {
@@ -617,6 +629,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
         let core = Arc::clone(&self.core);
         let memory = Arc::clone(&self.memory);
         let tools = self.tools.clone();
+        let tool_registry = self.tool_registry.get().cloned();
         Box::pin(async move {
             let principal = Self::service_principal(ctx.org_id, ctx.bot.created_by);
             let recalled_hits = Self::recall_space_memories(&core, &memory, &principal, &ctx).await;
@@ -624,21 +637,53 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
             let system_prompt =
                 Self::build_bot_system_prompt_with_memories(&ctx, &recalled_hits, nonce);
 
-            let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
-            messages.push(GatewayChatMessage::text("system", system_prompt));
-            for msg in &ctx.recent_history {
-                let role = if msg.sender_type == "user" {
-                    "user"
-                } else {
-                    "assistant"
-                };
-                messages.push(GatewayChatMessage::text(role, msg.content.clone()));
-            }
-            messages.push(GatewayChatMessage::text("user", ctx.user_prompt.clone()));
+            let engine = resolve_bot_execution_engine(&ctx.bot.harness_engine);
+            let maybe_reply = match engine {
+                BotExecutionEngine::ZeroClaw => {
+                    if let Some(provider_id) =
+                        Self::resolve_enabled_provider(&core, &principal).await
+                    {
+                        let mut initial_messages = Vec::with_capacity(ctx.recent_history.len() + 2);
+                        initial_messages.push(AgentMessage::system(system_prompt));
+                        for msg in &ctx.recent_history {
+                            if msg.sender_type == "user" {
+                                initial_messages.push(AgentMessage::user(msg.content.clone()));
+                            } else {
+                                initial_messages.push(AgentMessage::assistant(msg.content.clone()));
+                            }
+                        }
+                        initial_messages.push(AgentMessage::user(ctx.user_prompt.clone()));
+                        run_bot_zeroclaw_completion(
+                            &core,
+                            &tools,
+                            tool_registry,
+                            &principal,
+                            &ctx,
+                            provider_id,
+                            initial_messages,
+                        )
+                        .await
+                    } else {
+                        None
+                    }
+                }
+                BotExecutionEngine::React => {
+                    let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
+                    messages.push(GatewayChatMessage::text("system", system_prompt));
+                    for msg in &ctx.recent_history {
+                        let role = if msg.sender_type == "user" {
+                            "user"
+                        } else {
+                            "assistant"
+                        };
+                        messages.push(GatewayChatMessage::text(role, msg.content.clone()));
+                    }
+                    messages.push(GatewayChatMessage::text("user", ctx.user_prompt.clone()));
+                    Self::try_react_completion(&core, &tools, &principal, &ctx, messages).await
+                }
+            };
 
-            if let Some(reply) =
-                Self::try_react_completion(&core, &tools, &principal, &ctx, messages).await
-            {
+            if let Some(reply) = maybe_reply {
                 return Ok(reply);
             }
 

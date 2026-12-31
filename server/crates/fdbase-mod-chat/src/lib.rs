@@ -9,6 +9,8 @@ pub mod guard;
 mod react;
 mod repo;
 pub mod service;
+pub mod zeroclaw;
+mod zeroclaw_adapters;
 
 pub use bridge::{
     BoxFuture, ChatApprovalBridge, ChatCitationContext, ChatEventBridge, ChatHistoryMessage,
@@ -24,6 +26,7 @@ pub use service::{
     ApprovalTrigger, ChatService, ToolTraceStep, detect_approval_trigger, detect_tool_command,
     make_preview,
 };
+pub use zeroclaw::{ChatEngine, ENV_CHAT_ENGINE, ZeroClawChatOptions};
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 
@@ -841,7 +844,8 @@ mod tests {
 
         let suffix = Uuid::new_v4().simple().to_string();
         let (principal, space_id) = seed_org_user_space(&db, &suffix).await?;
-        let service = ChatService::new(db.clone());
+        // Explicit React fallback engine test verifying legacy RepeatToolGuard behavior.
+        let service = ChatService::new(db.clone()).with_engine(ChatEngine::React);
         let pg_approvals: Arc<dyn ChatApprovalBridge> =
             Arc::new(PgTestApprovalBridge { db: db.clone() });
 

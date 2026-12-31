@@ -15,6 +15,8 @@ pub mod search;
 mod spa;
 pub mod state;
 pub mod tools;
+mod zeroclaw_bot_adapters;
+pub mod zeroclaw_bridge;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;

@@ -34,6 +34,7 @@ use crate::domain::{
 };
 use crate::react::{self, ReactOutcome, ReactParams};
 use crate::repo::ChatRepo;
+use crate::zeroclaw::{self, ChatEngine, ZeroClawChatOptions};
 
 pub use crate::domain::{
     ApprovalTrigger, ToolTraceStep, detect_approval_trigger, detect_tool_command, make_preview,
@@ -114,15 +115,42 @@ pub fn compact_history_for_llm(
 #[derive(Debug, Clone)]
 pub struct ChatService {
     repo: ChatRepo,
+    engine_override: Option<ChatEngine>,
+    zeroclaw_options: Option<ZeroClawChatOptions>,
 }
 
 impl ChatService {
     /// Creates a new `ChatService` backed by the provided PG17 connection pool.
+    ///
+    /// Defaults to [`ChatEngine::ZeroClaw`] unless overridden via `FDBASE_CHAT_ENGINE=react`
+    /// or [`Self::with_engine`].
     #[must_use]
     pub const fn new(db: DbPool) -> Self {
         Self {
             repo: ChatRepo::new(db),
+            engine_override: None,
+            zeroclaw_options: None,
         }
+    }
+
+    /// Overrides the execution engine (`ZeroClaw` default or `React` lightweight fallback).
+    #[must_use]
+    pub const fn with_engine(mut self, engine: ChatEngine) -> Self {
+        self.engine_override = Some(engine);
+        self
+    }
+
+    /// Customizes ZeroClaw runtime options (step budget, compaction budget, parse retries).
+    #[must_use]
+    pub fn with_zeroclaw_options(mut self, options: ZeroClawChatOptions) -> Self {
+        self.zeroclaw_options = Some(options);
+        self
+    }
+
+    /// Returns the effective execution engine for this service instance.
+    #[must_use]
+    pub fn effective_engine(&self) -> ChatEngine {
+        self.engine_override.unwrap_or_else(ChatEngine::from_env)
     }
 
     /// Returns a reference to the underlying database pool.
@@ -443,7 +471,13 @@ impl ChatService {
                 }
             }
         } else {
-            react::run_react_loop(params).await?
+            match self.effective_engine() {
+                ChatEngine::ZeroClaw => {
+                    let options = self.zeroclaw_options.clone().unwrap_or_default();
+                    zeroclaw::run_zeroclaw_loop(params, &options).await?
+                }
+                ChatEngine::React => react::run_react_loop(params).await?,
+            }
         };
 
         match react_outcome {
@@ -536,17 +570,36 @@ impl ChatService {
         tools: Option<Arc<dyn ChatToolBridge>>,
         events: Arc<dyn ChatEventBridge>,
     ) -> Result<MessageView, AppError> {
-        react::resume_after_approval(
-            &self.repo,
-            principal,
-            conversation_id,
-            approval,
-            tool_output,
-            llm,
-            tools,
-            events,
-        )
-        .await
+        match self.effective_engine() {
+            ChatEngine::ZeroClaw => {
+                let options = self.zeroclaw_options.clone().unwrap_or_default();
+                zeroclaw::resume_after_approval(
+                    &self.repo,
+                    principal,
+                    conversation_id,
+                    approval,
+                    tool_output,
+                    llm,
+                    tools,
+                    events,
+                    &options,
+                )
+                .await
+            }
+            ChatEngine::React => {
+                react::resume_after_approval(
+                    &self.repo,
+                    principal,
+                    conversation_id,
+                    approval,
+                    tool_output,
+                    llm,
+                    tools,
+                    events,
+                )
+                .await
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+fdbase-agent-zeroclaw.workspace = true
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
 serde.workspace = true

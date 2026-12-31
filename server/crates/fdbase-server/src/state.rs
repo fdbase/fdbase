@@ -171,15 +171,16 @@ impl AppState {
             core.db.pool().clone(),
             Some(Arc::clone(&mcp)),
         ));
-        let bots = Arc::new(
-            bots.with_executor_override(Arc::new(GatewayBotReplyExecutor::new(
-                Arc::clone(&core),
-                Arc::clone(&memory),
-                Arc::clone(&kb),
-                Arc::clone(&tables),
-                Arc::clone(&projects),
-            ))),
-        );
+        let bot_executor = Arc::new(GatewayBotReplyExecutor::new(
+            Arc::clone(&core),
+            Arc::clone(&memory),
+            Arc::clone(&kb),
+            Arc::clone(&tables),
+            Arc::clone(&projects),
+        ));
+        let bots = Arc::new(bots.with_executor_override(
+            Arc::clone(&bot_executor) as Arc<dyn fdbase_mod_bots::BotReplyExecutor>
+        ));
         let tools = match build_default_tool_registry(
             Arc::clone(&kb),
             Arc::clone(&tables),
@@ -201,6 +202,7 @@ impl AppState {
                 Arc::new(ToolRegistry::new())
             }
         };
+        bot_executor.attach_tool_registry(Arc::clone(&tools));
         let search = match build_default_search_hub(
             Arc::clone(&chat),
             Arc::clone(&kb),
