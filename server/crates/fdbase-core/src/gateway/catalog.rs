@@ -215,6 +215,14 @@ const KNOWN_MODEL_RULES: &[KnownModelRule] = &[
     },
     // DeepSeek
     KnownModelRule {
+        prefix: "deepseek-v4",
+        display_name: None,
+        thinking: true,
+        vision: false,
+        tool_use: true,
+        context_window: 128_000,
+    },
+    KnownModelRule {
         prefix: "deepseek-reasoner",
         display_name: Some("DeepSeek Reasoner"),
         thinking: true,
@@ -702,6 +710,13 @@ mod tests {
         assert!(r1.capabilities.thinking);
         assert!(!r1.capabilities.vision);
         assert_eq!(r1.context_window, 128_000);
+
+        let v4 = infer_model_metadata("deepseek-v4.1-flash", "deepseek");
+        assert!(v4.capabilities.thinking);
+        assert_eq!(
+            v4.supported_effort_levels,
+            vec!["off", "low", "medium", "high"]
+        );
 
         let glm = infer_model_metadata("glm-4.7", "zhipu");
         assert_eq!(glm.display_name, "GLM-4.7");
