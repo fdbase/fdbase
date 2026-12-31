@@ -5576,7 +5576,7 @@
         "tags": [
           "Knowledge Base"
         ],
-        "summary": "Updates a document's title, folder, or markdown body (increments version).",
+        "summary": "Updates a document's title, folder, or markdown body (increments version) and asynchronously dispatches `page.updated` bot triggers.",
         "operationId": "update_document",
         "parameters": [
           {
@@ -6024,7 +6024,7 @@
         "tags": [
           "Knowledge Base"
         ],
-        "summary": "Uploads a binary or UTF-8 text file via `multipart/form-data` (`space_id`, optional `folder_id`, `file`).",
+        "summary": "Uploads a binary or UTF-8 text file via `multipart/form-data` (`space_id`, optional `folder_id`, `file`) and asynchronously dispatches `file.ingested` bot triggers.",
         "operationId": "upload_file",
         "requestBody": {
           "content": {

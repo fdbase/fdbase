@@ -19,7 +19,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use utoipa::IntoParams;
 
+use std::sync::Arc;
+
 use crate::auth::AuthPrincipal;
+use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
 
@@ -479,6 +482,17 @@ pub async fn webhook_trigger(
             None,
         )
         .await;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        wf.space_id,
+        "webhook.received",
+        format!(
+            "Workflow '{}' ({}) webhook received (run {})",
+            wf.name, id, detail.run.id
+        ),
+    );
 
     Ok(Json(detail))
 }

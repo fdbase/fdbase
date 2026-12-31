@@ -361,6 +361,7 @@ impl BotsService {
     }
 
     /// Dispatches all enabled event triggers in `space_id` matching `event_type`.
+    /// Individual trigger failures are isolated and logged via `tracing::warn!`.
     pub async fn dispatch_event_triggers(
         &self,
         principal: &Principal,
@@ -376,7 +377,7 @@ impl BotsService {
 
         let mut results = Vec::with_capacity(triggers.len());
         for trigger in triggers {
-            let resp = self
+            match self
                 .run_trigger_now(
                     principal,
                     space_id,
@@ -386,8 +387,19 @@ impl BotsService {
                         source: Some("event".to_string()),
                     },
                 )
-                .await?;
-            results.push(resp);
+                .await
+            {
+                Ok(resp) => results.push(resp),
+                Err(err) => {
+                    tracing::warn!(
+                        trigger_id = %trigger.id,
+                        space_id = %space_id,
+                        event_type = %norm_event,
+                        error = %err,
+                        "event bot trigger execution failed"
+                    );
+                }
+            }
         }
         Ok(results)
     }
@@ -397,10 +409,33 @@ impl BotsService {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<RunBotTriggerResponse>, AppError> {
+        self.poll_due_cron_triggers_filtered(now, |_, _| async { true })
+            .await
+    }
+
+    /// Polls and executes all enabled cron triggers whose `next_run_at <= now`, skipping any
+    /// trigger whose `(org_id, space_id)` does not satisfy `is_space_enabled`.
+    pub async fn poll_due_cron_triggers_filtered<F, Fut>(
+        &self,
+        now: DateTime<Utc>,
+        mut is_space_enabled: F,
+    ) -> Result<Vec<RunBotTriggerResponse>, AppError>
+    where
+        F: FnMut(fdbase_proto::OrgId, SpaceId) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         let due = self.repo().list_due_cron_triggers(now).await?;
         let mut results = Vec::with_capacity(due.len());
 
         for trigger in due {
+            if !is_space_enabled(trigger.org_id, trigger.space_id).await {
+                tracing::debug!(
+                    trigger_id = %trigger.id,
+                    space_id = %trigger.space_id,
+                    "skipping due cron bot trigger because core.bots is disabled in space"
+                );
+                continue;
+            }
             let scheduler_principal = Principal {
                 user_id: trigger.created_by,
                 org_id: trigger.org_id,

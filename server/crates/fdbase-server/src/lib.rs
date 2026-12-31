@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod bot_executor;
+pub mod bot_trigger_scheduler;
 pub mod compat_state;
 pub mod error;
 pub mod middleware;
@@ -41,6 +42,10 @@ use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
 pub use auth::{AuthPrincipal, AuthToken};
+pub use bot_trigger_scheduler::{
+    BotTriggerSchedulerConfig, fire_bot_event_triggers_async, run_single_bot_trigger_tick,
+    spawn_bot_trigger_scheduler,
+};
 pub use error::{ApiError, ApiResult};
 pub use openapi::{ApiDoc, openapi_spec};
 pub use state::{AppState, CoreChatBridge, GatewayBotReplyExecutor, RuntimeServices, ServerState};

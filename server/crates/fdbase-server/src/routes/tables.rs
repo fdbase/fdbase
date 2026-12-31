@@ -12,14 +12,19 @@ use fdbase_proto::dto::tables::{
     CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
     TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
-use fdbase_proto::{ErrorBody, FieldId, RecordId, SpaceId, SpaceRole, TableId};
+use std::sync::Arc;
+
+use fdbase_proto::{
+    AppError, ErrorBody, FieldId, Principal, RecordId, SpaceId, SpaceRole, TableId,
+};
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::IntoParams;
 
 use crate::auth::AuthPrincipal;
+use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeServices};
 
 /// Query parameters for `GET /api/v1/tables`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -45,6 +50,35 @@ pub struct QueryRecordsParams {
     pub limit: Option<i64>,
     /// Pagination offset (default 0).
     pub offset: Option<i64>,
+}
+
+async fn authorize_table_access(
+    services: &RuntimeServices,
+    principal: &Principal,
+    id: TableId,
+    role: SpaceRole,
+) -> Result<TableSummary, AppError> {
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
+        .await?;
+    let existing = services.tables.get_table_summary(principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(
+            principal.org_id,
+            Some(existing.space_id),
+            CORE_PLUGIN_TABLES,
+        )
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(principal, existing.space_id, role)
+        .await?;
+    Ok(existing)
 }
 
 /// Lists structured tables in the caller's organization, optionally filtered by space.
@@ -614,26 +648,7 @@ pub async fn create_record(
     Json(req): Json<CreateRecordRequest>,
 ) -> ApiResult<(StatusCode, Json<TableRecordView>)> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let record = services.tables.create_record(&principal, id, req).await?;
 
@@ -652,6 +667,17 @@ pub async fn create_record(
             None,
         )
         .await;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        existing.space_id,
+        "table.row_created",
+        format!(
+            "Table '{}' ({}) row created: {}",
+            existing.name, id, record.id
+        ),
+    );
 
     Ok((StatusCode::CREATED, Json(record)))
 }
@@ -681,26 +707,7 @@ pub async fn update_record(
     Json(req): Json<UpdateRecordRequest>,
 ) -> ApiResult<Json<TableRecordView>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let updated = services
         .tables
@@ -748,26 +755,7 @@ pub async fn delete_record(
     Path((id, record_id)): Path<(TableId, RecordId)>,
 ) -> ApiResult<StatusCode> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     services
         .tables
@@ -815,26 +803,7 @@ pub async fn bulk_import_records(
     Json(req): Json<BulkImportRecordsRequest>,
 ) -> ApiResult<(StatusCode, Json<BulkImportRecordsResponse>)> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let res = services
         .tables

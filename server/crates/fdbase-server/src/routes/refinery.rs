@@ -16,7 +16,10 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
+use std::sync::Arc;
+
 use crate::auth::AuthPrincipal;
+use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
 
@@ -362,6 +365,17 @@ pub async fn upload_file(
             None,
         )
         .await;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        detail.document.space_id,
+        "file.ingested",
+        format!(
+            "Refinery file ingested: {} ({}, {} bytes)",
+            detail.document.title, detail.document.mime_type, detail.document.size_bytes
+        ),
+    );
 
     Ok((StatusCode::ACCEPTED, Json(detail)))
 }

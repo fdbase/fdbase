@@ -545,3 +545,307 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
     cleanup_tenant(&db, &owner, &tmp_dir).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn e2e_v0_8_bot_trigger_scheduler_and_async_event_dispatch()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use chrono::Utc;
+    use fdbase_server::{
+        BotTriggerSchedulerConfig, fire_bot_event_triggers_async, run_single_bot_trigger_tick,
+        spawn_bot_trigger_scheduler,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+
+    let owner = seed_isolated_org_and_login(&app, &db, "e2e-v08-sched").await?;
+    let bots_base = format!("/api/v1/spaces/{}/bots", owner.space_id);
+    let services = state.require_services()?;
+
+    let owner_principal = Principal {
+        user_id: owner.user_id,
+        org_id: owner.org_id,
+        role: Role::Owner,
+        email: owner.email.clone(),
+        display_name: "Scheduler Owner".to_string(),
+        session_id: SessionId::new(),
+    };
+
+    // Ensure `core.bots` is enabled in this space and create a duty bot.
+    let _enabled: PluginSummary = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(&owner.token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_BOTS.to_string(),
+            space_id: Some(owner.space_id),
+            enabled: Some(true),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let duty_bot: BotSummary = send_json(
+        &app,
+        Method::POST,
+        &bots_base,
+        Some(&owner.token),
+        Some(&CreateBotRequest {
+            slug: "dutybot".to_string(),
+            name: "Duty Bot".to_string(),
+            description: Some("24/7 autonomous duty bot".to_string()),
+            avatar_emoji: None,
+            system_prompt: Some("Report concise operational status.".to_string()),
+            harness_engine: Some("react".to_string()),
+            model: None,
+            enabled: Some(true),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // 1. Tick with no due triggers returns 0.
+    assert_eq!(run_single_bot_trigger_tick(services, Utc::now()).await, 0);
+
+    // 2. Create a Cron trigger, rewind `next_run_at` to the past, and verify tick executes it,
+    //    writes `bot_trigger_runs` + thread messages, and advances `next_run_at` into the future.
+    let create_trigger_url = format!("{bots_base}/{}/triggers", duty_bot.id);
+    let cron_trigger: BotTriggerDto = send_json(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "Every 5m Health Check".to_string(),
+            kind: "cron".to_string(),
+            cron_expr: Some("*/5 * * * *".to_string()),
+            event_type: None,
+            thread_id: None,
+            prompt_template: "Run scheduled health summary".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(false),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // Future next_run_at -> tick returns 0.
+    assert_eq!(run_single_bot_trigger_tick(services, Utc::now()).await, 0);
+
+    // Rewind next_run_at into the past -> tick executes 1 trigger.
+    sqlx::query("UPDATE bot_triggers SET next_run_at = NOW() - INTERVAL '2 minutes' WHERE id = $1")
+        .bind(cron_trigger.id)
+        .execute(db.pool())
+        .await?;
+
+    let tick_now = Utc::now();
+    let executed = run_single_bot_trigger_tick(services, tick_now).await;
+    assert_eq!(executed, 1);
+
+    // Subsequent immediate tick is idempotent and returns 0.
+    assert_eq!(run_single_bot_trigger_tick(services, Utc::now()).await, 0);
+
+    let triggers_after: Vec<BotTriggerDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{bots_base}/triggers?bot_id={}", duty_bot.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let updated_cron = triggers_after
+        .iter()
+        .find(|t| t.id == cron_trigger.id)
+        .ok_or("missing updated cron trigger")?;
+    assert_eq!(updated_cron.last_status, "succeeded");
+    assert!(
+        updated_cron
+            .next_run_at
+            .is_some_and(|next_at| next_at > tick_now),
+        "next_run_at must advance into the future"
+    );
+    let duty_thread_id = updated_cron
+        .thread_id
+        .ok_or("cron tick must auto-create and bind duty thread")?;
+
+    let cron_runs: Vec<BotTriggerRunDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{bots_base}/triggers/{}/runs", cron_trigger.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(cron_runs.len(), 1);
+    assert_eq!(cron_runs[0].status, "succeeded");
+    assert_eq!(cron_runs[0].trigger_source, "cron");
+
+    let thread_msgs: Vec<BotThreadMessageDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{bots_base}/threads/{duty_thread_id}/messages"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        thread_msgs.len() >= 2,
+        "cron execution must post prompt and bot reply messages"
+    );
+
+    // 3. Create event triggers (`file.ingested` and `table.row_created`) and verify
+    //    `fire_bot_event_triggers_async` persists succeeded run records.
+    let file_trigger: BotTriggerDto = send_json(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "On File Ingested".to_string(),
+            kind: "event".to_string(),
+            cron_expr: None,
+            event_type: Some("file.ingested".to_string()),
+            thread_id: Some(duty_thread_id),
+            prompt_template: "Review newly ingested file: {{input_context}}".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(false),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let row_trigger: BotTriggerDto = send_json(
+        &app,
+        Method::POST,
+        &create_trigger_url,
+        Some(&owner.token),
+        Some(&CreateBotTriggerRequest {
+            name: "On Table Row Created".to_string(),
+            kind: "event".to_string(),
+            cron_expr: None,
+            event_type: Some("table.row_created".to_string()),
+            thread_id: Some(duty_thread_id),
+            prompt_template: "Inspect new table row: {{input_context}}".to_string(),
+            enabled: Some(true),
+            require_hitl: Some(false),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        owner_principal.clone(),
+        owner.space_id,
+        "file.ingested",
+        "Uploaded quarterly-report.pdf".to_string(),
+    )
+    .await?;
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        owner_principal.clone(),
+        owner.space_id,
+        "table.row_created",
+        "Table 'Leads' row created".to_string(),
+    )
+    .await?;
+
+    let file_runs: Vec<BotTriggerRunDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{bots_base}/triggers/{}/runs", file_trigger.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(file_runs.len(), 1);
+    assert_eq!(file_runs[0].status, "succeeded");
+    assert_eq!(file_runs[0].trigger_source, "event");
+
+    let row_runs: Vec<BotTriggerRunDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{bots_base}/triggers/{}/runs", row_trigger.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(row_runs.len(), 1);
+    assert_eq!(row_runs[0].status, "succeeded");
+    assert_eq!(row_runs[0].trigger_source, "event");
+
+    // 4. Disable `core.bots` for this space -> both Cron polling and async event dispatch skip.
+    let _disabled: PluginSummary = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(&owner.token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_BOTS.to_string(),
+            space_id: Some(owner.space_id),
+            enabled: Some(false),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    sqlx::query("UPDATE bot_triggers SET next_run_at = NOW() - INTERVAL '2 minutes' WHERE id = $1")
+        .bind(cron_trigger.id)
+        .execute(db.pool())
+        .await?;
+
+    assert_eq!(
+        run_single_bot_trigger_tick(services, Utc::now()).await,
+        0,
+        "cron tick must skip spaces where core.bots is disabled"
+    );
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        owner_principal,
+        owner.space_id,
+        "file.ingested",
+        "Ignored while disabled".to_string(),
+    )
+    .await?;
+
+    let cron_run_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_trigger_runs WHERE trigger_id = $1")
+            .bind(cron_trigger.id)
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(cron_run_count, 1);
+
+    let file_run_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bot_trigger_runs WHERE trigger_id = $1")
+            .bind(file_trigger.id)
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(file_run_count, 1);
+
+    // 5. Verify background scheduler task exits promptly on CancellationToken cancellation.
+    let sched_cancel = CancellationToken::new();
+    let sched_handle = spawn_bot_trigger_scheduler(
+        Arc::clone(services),
+        BotTriggerSchedulerConfig::default(),
+        sched_cancel.clone(),
+    );
+    sched_cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(1), sched_handle).await??;
+
+    state.shutdown.cancel();
+    cleanup_tenant(&db, &owner, &tmp_dir).await;
+    Ok(())
+}

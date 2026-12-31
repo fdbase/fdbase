@@ -16,7 +16,10 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
+use std::sync::Arc;
+
 use crate::auth::AuthPrincipal;
+use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::AppState;
 
@@ -399,7 +402,7 @@ pub async fn get_document(
     Ok(Json(doc))
 }
 
-/// Updates a document's title, folder, or markdown body (increments version).
+/// Updates a document's title, folder, or markdown body (increments version) and asynchronously dispatches `page.updated` bot triggers.
 #[utoipa::path(
     patch,
     path = "/api/v1/kb/documents/{id}",
@@ -438,6 +441,16 @@ pub async fn update_document(
         .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
         .await?;
     let updated = services.kb.update_document(&principal, id, req).await?;
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        updated.space_id,
+        "page.updated",
+        format!(
+            "Knowledge Base page updated: {} (v{})",
+            updated.title, updated.version
+        ),
+    );
     Ok(Json(updated))
 }
 
@@ -506,7 +519,7 @@ pub async fn delete_document(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Uploads a binary or UTF-8 text file via `multipart/form-data` (`space_id`, optional `folder_id`, `file`).
+/// Uploads a binary or UTF-8 text file via `multipart/form-data` (`space_id`, optional `folder_id`, `file`) and asynchronously dispatches `file.ingested` bot triggers.
 #[utoipa::path(
     post,
     path = "/api/v1/kb/upload",
@@ -625,6 +638,17 @@ pub async fn upload_file(
             None,
         )
         .await;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        doc.space_id,
+        "file.ingested",
+        format!(
+            "Knowledge Base file uploaded: {} ({}, {} bytes)",
+            doc.title, doc.mime_type, doc.size_bytes
+        ),
+    );
 
     Ok((StatusCode::CREATED, Json(doc)))
 }

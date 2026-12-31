@@ -38,7 +38,7 @@ use fdbase_platform::jobs::{
 };
 use fdbase_platform::vault::{MASTER_KEY_FILENAME, MasterVault};
 use fdbase_proto::{AppError, VersionInfo};
-use fdbase_server::AppState;
+use fdbase_server::{AppState, BotTriggerSchedulerConfig, spawn_bot_trigger_scheduler};
 use fdbase_updater::UpdaterService;
 use serde::Serialize;
 use sqlx::Row;
@@ -138,17 +138,35 @@ fn default_health_url() -> String {
     format!("{}://{DEFAULT_HEALTH_HOST}", "http")
 }
 
+pub(crate) struct BackgroundWorkers {
+    pub refinery_worker: tokio::task::JoinHandle<()>,
+    pub bot_trigger_scheduler: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl BackgroundWorkers {
+    pub(crate) async fn join(self) {
+        let _ = self.refinery_worker.await;
+        if let Some(scheduler) = self.bot_trigger_scheduler {
+            let _ = scheduler.await;
+        }
+    }
+
+    pub(crate) async fn join_with_timeout(self, timeout: Duration) {
+        let _ = tokio::time::timeout(timeout, self.join()).await;
+    }
+}
+
 async fn run_serve() -> Result<(), AppError> {
     let config = PlatformConfig::from_env()?;
     let database_url = require_database_url(&config)?.to_string();
     let shutdown = CancellationToken::new();
     spawn_shutdown_signal_listener(shutdown.clone());
 
-    let (state, refinery_worker) =
+    let (state, workers) =
         bootstrap_server_state(config, &database_url, false, None, shutdown.clone()).await?;
     let serve_res = fdbase_server::serve_with_state(state).await;
     shutdown.cancel();
-    let _ = refinery_worker.await;
+    workers.join().await;
     serve_res
 }
 
@@ -158,7 +176,7 @@ pub(crate) async fn bootstrap_server_state(
     local_mode: bool,
     local_bootstrap_token: Option<String>,
     shutdown: CancellationToken,
-) -> Result<(AppState, tokio::task::JoinHandle<()>), AppError> {
+) -> Result<(AppState, BackgroundWorkers), AppError> {
     let migrations_dir = resolve_migrations_dir();
     let app_version = env!("CARGO_PKG_VERSION");
 
@@ -291,6 +309,7 @@ pub(crate) async fn bootstrap_server_state(
         }
     });
 
+    let scheduler_shutdown = shutdown.clone();
     let state = AppState::new(
         config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
         workflows, ontology, connectors, channels, devstudio, bots, updater, modules, blobs,
@@ -298,7 +317,21 @@ pub(crate) async fn bootstrap_server_state(
     )
     .with_local_bootstrap_token(local_bootstrap_token);
 
-    Ok((state, refinery_worker))
+    let bot_trigger_scheduler = state.services.as_ref().map(|svc| {
+        spawn_bot_trigger_scheduler(
+            Arc::clone(svc),
+            BotTriggerSchedulerConfig::from_env(),
+            scheduler_shutdown,
+        )
+    });
+
+    Ok((
+        state,
+        BackgroundWorkers {
+            refinery_worker,
+            bot_trigger_scheduler,
+        },
+    ))
 }
 
 async fn run_migrate() -> Result<(), AppError> {

@@ -114,7 +114,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
     )
     .await;
 
-    let (state, refinery_worker) = match bootstrap_res {
+    let (state, workers) = match bootstrap_res {
         Ok(pair) => pair,
         Err(err) => {
             if let Some(pg) = managed_pg {
@@ -129,7 +129,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
         && let Err(err) = ensure_local_workspace_initialized(services).await
     {
         shutdown.cancel();
-        let _ = refinery_worker.await;
+        workers.join().await;
         if let Some(pg) = managed_pg {
             pg.shutdown().await;
         }
@@ -137,7 +137,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
     }
 
     if shutdown.is_cancelled() {
-        let _ = refinery_worker.await;
+        workers.join().await;
         if let Some(pg) = managed_pg {
             pg.shutdown().await;
         }
@@ -149,7 +149,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
         Ok(l) => l,
         Err(err) => {
             shutdown.cancel();
-            let _ = refinery_worker.await;
+            workers.join().await;
             if let Some(pg) = managed_pg {
                 pg.shutdown().await;
             }
@@ -174,7 +174,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
 
     let serve_res = fdbase_server::serve_with_listener(state, listener).await;
     shutdown.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(1), refinery_worker).await;
+    workers.join_with_timeout(Duration::from_secs(1)).await;
     if let Some(pg) = managed_pg {
         pg.shutdown().await;
     }
