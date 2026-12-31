@@ -12,6 +12,19 @@
     "zh-CN": "纯 Rust 零外网出站 Office 文档边车：将 DOCX/XLSX/PPTX/PDF 解析为结构化 DocIr，并支持离线生成标准 OOXML DOCX 与 XLSX 文档。"
   },
   "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "sidecar",
+  "capabilitySlots": [
+    "data",
+    "tools",
+    "ui"
+  ],
+  "uiSlots": [
+    "context_action",
+    "file_renderer",
+    "chat_artifact",
+    "inspector"
+  ],
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
@@ -22,7 +35,11 @@
       "tools",
       "http"
     ],
-    "egressDomains": []
+    "egressDomains": [],
+    "read": [
+      "fdb://<space>/file/*"
+    ],
+    "network": "none"
   },
   "vaultSecrets": [],
   "publicRoutes": [

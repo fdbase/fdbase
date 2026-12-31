@@ -12,6 +12,16 @@
     "zh-CN": "高性能纯 Rust 签名 Webhook 接入、声明式点路径字段映射与工作流触发 Sidecar，内置常量时间 HMAC-SHA256 验签、防重放与回环保护。"
   },
   "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "sidecar",
+  "capabilitySlots": [
+    "data",
+    "tools"
+  ],
+  "uiSlots": [
+    "inspector",
+    "standalone_page"
+  ],
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
@@ -24,7 +34,11 @@
       "tables.write",
       "workflows.trigger"
     ],
-    "egressDomains": []
+    "egressDomains": [],
+    "writeViaHitl": [
+      "fdb://<space>/table/*"
+    ],
+    "network": "none"
   },
   "vaultSecrets": [
     {

@@ -11,8 +11,9 @@ pub use client::{
 };
 pub use error::SdkError;
 pub use manifest::{
-    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, PermissionsSpec,
-    PgIsolationMode, ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, VaultSecretDecl,
+    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, NetworkPolicy,
+    PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver, PluginGrade,
+    ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, UiSlot, VaultSecretDecl,
 };
 pub use protocol::{
     MAX_WIRE_FRAME_BYTES, ToolDescriptor, ToolRiskLevel, WIRE_JSONRPC_VERSION,

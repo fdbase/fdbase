@@ -51,6 +51,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name,
         description: Some(description),
         license: "Apache-2.0".to_string(),
+        grade: None,
+        driver: None,
+        capability_slots: Vec::new(),
+        ui_slots: Vec::new(),
         runtime: RuntimeSpec {
             tier: RuntimeTier::Sidecar,
             transport: TransportType::ReverseWs,

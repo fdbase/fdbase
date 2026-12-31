@@ -58,6 +58,63 @@ pub enum PgIsolationMode {
     SeparateDb,
 }
 
+/// Freedom and stability grade defined by ADR-0002 (§5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PluginGrade {
+    #[serde(rename = "G0", alias = "g0")]
+    G0,
+    #[serde(rename = "G1", alias = "g1")]
+    G1,
+    #[serde(rename = "G2", alias = "g2")]
+    G2,
+    #[serde(rename = "G3", alias = "g3")]
+    G3,
+}
+
+/// Runtime driver carrier defined by ADR-0002 (§4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDriver {
+    Skill,
+    Mcp,
+    Harness,
+    Sidecar,
+    Wasm,
+    Builtin,
+}
+
+/// Canonical plugin capability slot defined by ADR-0002 (§4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCapabilitySlot {
+    Data,
+    Tools,
+    Agent,
+    Memory,
+    Ui,
+}
+
+/// Controlled frontend UI extension slot defined by ADR-0002 (§5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiSlot {
+    ContextAction,
+    FileRenderer,
+    TableView,
+    ChatArtifact,
+    Inspector,
+    StandalonePage,
+}
+
+/// Outbound network access policy for a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkPolicy {
+    None,
+    Allowlist,
+    Unrestricted,
+}
+
 /// Runtime tier, transport, and healthcheck specification inside [`ManifestV2`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeSpec {
@@ -101,6 +158,12 @@ pub struct PermissionsSpec {
     pub scopes: Vec<String>,
     #[serde(default, alias = "egressDomains")]
     pub egress_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    #[serde(default, alias = "writeViaHitl", skip_serializing_if = "Vec::is_empty")]
+    pub write_via_hitl: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkPolicy>,
 }
 
 /// Event subscription and emission declarations for an extension.
@@ -141,6 +204,18 @@ pub struct ManifestV2 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<HashMap<String, String>>,
     pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<PluginGrade>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<PluginDriver>,
+    #[serde(
+        default,
+        alias = "capabilitySlots",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub capability_slots: Vec<PluginCapabilitySlot>,
+    #[serde(default, alias = "uiSlots", skip_serializing_if = "Vec::is_empty")]
+    pub ui_slots: Vec<UiSlot>,
     pub runtime: RuntimeSpec,
     #[serde(default)]
     pub permissions: PermissionsSpec,
@@ -159,8 +234,37 @@ pub struct ManifestV2 {
 }
 
 impl ManifestV2 {
-    /// Validates all structural, identifier, SemVer, SSRF egress, event anti-storm,
-    /// Vault secret, public route, and resource quota invariants.
+    /// Returns the declared [`PluginDriver`] or derives a legacy default from [`RuntimeTier`].
+    #[must_use]
+    pub fn effective_driver(&self) -> PluginDriver {
+        if let Some(driver) = self.driver {
+            return driver;
+        }
+        match self.runtime.tier {
+            RuntimeTier::Declarative => PluginDriver::Skill,
+            RuntimeTier::InProcess => PluginDriver::Builtin,
+            RuntimeTier::Sidecar | RuntimeTier::Container => PluginDriver::Sidecar,
+        }
+    }
+
+    /// Returns the declared [`PluginGrade`] or derives a legacy default from the effective driver.
+    #[must_use]
+    pub fn effective_grade(&self) -> PluginGrade {
+        if let Some(grade) = self.grade {
+            return grade;
+        }
+        match self.effective_driver() {
+            PluginDriver::Skill => PluginGrade::G0,
+            PluginDriver::Mcp
+            | PluginDriver::Sidecar
+            | PluginDriver::Wasm
+            | PluginDriver::Builtin => PluginGrade::G1,
+            PluginDriver::Harness => PluginGrade::G3,
+        }
+    }
+
+    /// Validates all structural, identifier, SemVer, ADR-0002 constitution, SSRF egress,
+    /// event anti-storm, Vault secret, public route, and resource quota invariants.
     pub fn validate(&self) -> Result<(), SdkError> {
         if self.schema_version != MANIFEST_SCHEMA_VERSION_V2 {
             return Err(SdkError::InvalidManifest(format!(
@@ -223,6 +327,57 @@ impl ManifestV2 {
             }
         }
 
+        if self.permissions.network == Some(NetworkPolicy::None)
+            && !self.permissions.egress_domains.is_empty()
+        {
+            return Err(SdkError::InvalidManifest(
+                "permissions.network = 'none' forbids declaring egress_domains".to_string(),
+            ));
+        }
+
+        let grade = self.effective_grade();
+        let driver = self.effective_driver();
+
+        if grade == PluginGrade::G0
+            && matches!(
+                driver,
+                PluginDriver::Sidecar | PluginDriver::Wasm | PluginDriver::Harness
+            )
+        {
+            return Err(SdkError::InvalidManifest(
+                "grade G0 plugins cannot use executable sidecar, wasm, or harness drivers"
+                    .to_string(),
+            ));
+        }
+
+        if grade == PluginGrade::G1 && self.permissions.network == Some(NetworkPolicy::Unrestricted)
+        {
+            return Err(SdkError::InvalidManifest(
+                "grade G1 plugins cannot request unrestricted network access".to_string(),
+            ));
+        }
+
+        if grade == PluginGrade::G3 {
+            let is_privileged = self
+                .permissions
+                .required_role
+                .as_deref()
+                .map(|r| r.trim().to_ascii_lowercase())
+                .is_some_and(|r| r == "admin" || r == "owner");
+            if !is_privileged {
+                return Err(SdkError::InvalidManifest(
+                    "grade G3 plugins require permissions.required_role to be 'admin' or 'owner'"
+                        .to_string(),
+                ));
+            }
+        }
+
+        validate_resource_patterns("permissions.read", &self.permissions.read)?;
+        validate_resource_patterns(
+            "permissions.write_via_hitl",
+            &self.permissions.write_via_hitl,
+        )?;
+
         for domain in &self.permissions.egress_domains {
             validate_egress_domain(domain)?;
         }
@@ -236,6 +391,23 @@ impl ManifestV2 {
 
         Ok(())
     }
+}
+
+fn validate_resource_patterns(field: &str, patterns: &[String]) -> Result<(), SdkError> {
+    for pattern in patterns {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return Err(SdkError::InvalidManifest(format!(
+                "{field} must not contain blank entries"
+            )));
+        }
+        if trimmed.contains("..") || trimmed.contains('\0') {
+            return Err(SdkError::InvalidManifest(format!(
+                "{field} entry '{pattern}' must not contain '..' traversal or NUL bytes"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn is_valid_manifest_id(id: &str) -> bool {
@@ -570,6 +742,10 @@ mod tests {
             name,
             description: None,
             license: "Apache-2.0".to_string(),
+            grade: None,
+            driver: None,
+            capability_slots: Vec::new(),
+            ui_slots: Vec::new(),
             runtime: RuntimeSpec {
                 tier: RuntimeTier::Sidecar,
                 transport: TransportType::ReverseWs,
@@ -581,6 +757,9 @@ mod tests {
                 required_role: Some("admin".to_string()),
                 scopes: vec!["kb.read".to_string()],
                 egress_domains: vec!["open.feishu.cn".to_string(), "*.github.com".to_string()],
+                read: Vec::new(),
+                write_via_hitl: Vec::new(),
+                network: None,
             },
             vault_secrets: vec![VaultSecretDecl {
                 key: "FEISHU_APP_SECRET".to_string(),
@@ -809,5 +988,162 @@ mod tests {
             ..Default::default()
         });
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn constitution_fields_aliases_and_legacy_defaults() -> Result<(), Box<dyn std::error::Error>> {
+        let legacy = valid_manifest();
+        assert_eq!(legacy.effective_driver(), PluginDriver::Sidecar);
+        assert_eq!(legacy.effective_grade(), PluginGrade::G1);
+        legacy.validate()?;
+
+        let mut decl = valid_manifest();
+        decl.runtime.tier = RuntimeTier::Declarative;
+        decl.permissions.egress_domains.clear();
+        assert_eq!(decl.effective_driver(), PluginDriver::Skill);
+        assert_eq!(decl.effective_grade(), PluginGrade::G0);
+        decl.validate()?;
+
+        let mut builtin = valid_manifest();
+        builtin.runtime.tier = RuntimeTier::InProcess;
+        assert_eq!(builtin.effective_driver(), PluginDriver::Builtin);
+        assert_eq!(builtin.effective_grade(), PluginGrade::G1);
+        builtin.validate()?;
+
+        let raw = json!({
+            "schemaVersion": "fdbase.ext/v2",
+            "id": "ext.matrix-extractor",
+            "slug": "ext-matrix-extractor",
+            "version": "1.0.0",
+            "name": { "en": "Matrix Extractor" },
+            "license": "Apache-2.0",
+            "grade": "g1",
+            "driver": "sidecar",
+            "capabilitySlots": ["data", "tools", "ui"],
+            "uiSlots": ["context_action", "chat_artifact", "inspector"],
+            "runtime": {
+                "tier": "sidecar",
+                "transport": "reverse_ws"
+            },
+            "permissions": {
+                "read": ["fdb://<space>/file/*"],
+                "writeViaHitl": ["fdb://<space>/table/*"],
+                "network": "none"
+            }
+        });
+        let parsed: ManifestV2 = serde_json::from_value(raw)?;
+        parsed.validate()?;
+        assert_eq!(parsed.effective_grade(), PluginGrade::G1);
+        assert_eq!(parsed.effective_driver(), PluginDriver::Sidecar);
+        assert_eq!(
+            parsed.capability_slots,
+            vec![
+                PluginCapabilitySlot::Data,
+                PluginCapabilitySlot::Tools,
+                PluginCapabilitySlot::Ui,
+            ]
+        );
+        assert_eq!(
+            parsed.ui_slots,
+            vec![
+                UiSlot::ContextAction,
+                UiSlot::ChatArtifact,
+                UiSlot::Inspector
+            ]
+        );
+        assert_eq!(parsed.permissions.read, vec!["fdb://<space>/file/*"]);
+        assert_eq!(
+            parsed.permissions.write_via_hitl,
+            vec!["fdb://<space>/table/*"]
+        );
+        assert_eq!(parsed.permissions.network, Some(NetworkPolicy::None));
+        Ok(())
+    }
+
+    #[test]
+    fn constitution_invariants_reject_invalid_combinations() {
+        // network: none with non-empty egress_domains
+        let mut m = valid_manifest();
+        m.permissions.network = Some(NetworkPolicy::None);
+        assert!(m.validate().is_err());
+
+        // G0 with executable drivers (sidecar, wasm, harness)
+        for exec_driver in [
+            PluginDriver::Sidecar,
+            PluginDriver::Wasm,
+            PluginDriver::Harness,
+        ] {
+            let mut m = valid_manifest();
+            m.grade = Some(PluginGrade::G0);
+            m.driver = Some(exec_driver);
+            assert!(
+                m.validate().is_err(),
+                "expected G0 with driver {exec_driver:?} to be rejected"
+            );
+        }
+
+        // G0 with skill or mcp driver is allowed
+        for non_exec_driver in [PluginDriver::Skill, PluginDriver::Mcp] {
+            let mut m = valid_manifest();
+            m.grade = Some(PluginGrade::G0);
+            m.driver = Some(non_exec_driver);
+            assert!(
+                m.validate().is_ok(),
+                "expected G0 with driver {non_exec_driver:?} to pass"
+            );
+        }
+
+        // G1 with network: unrestricted
+        let mut m = valid_manifest();
+        m.grade = Some(PluginGrade::G1);
+        m.permissions.network = Some(NetworkPolicy::Unrestricted);
+        assert!(m.validate().is_err());
+
+        // G2 with network: unrestricted is allowed
+        let mut m = valid_manifest();
+        m.grade = Some(PluginGrade::G2);
+        m.permissions.network = Some(NetworkPolicy::Unrestricted);
+        assert!(m.validate().is_ok());
+
+        // G3 without admin/owner required_role
+        for bad_role in [None, Some("member"), Some("guest"), Some("   ")] {
+            let mut m = valid_manifest();
+            m.grade = Some(PluginGrade::G3);
+            m.driver = Some(PluginDriver::Harness);
+            m.permissions.required_role = bad_role.map(str::to_string);
+            assert!(
+                m.validate().is_err(),
+                "expected G3 with required_role {bad_role:?} to be rejected"
+            );
+        }
+
+        // G3 with admin or owner passes
+        for good_role in ["admin", "owner"] {
+            let mut m = valid_manifest();
+            m.grade = Some(PluginGrade::G3);
+            m.driver = Some(PluginDriver::Harness);
+            m.permissions.required_role = Some(good_role.to_string());
+            assert!(
+                m.validate().is_ok(),
+                "expected G3 with required_role '{good_role}' to pass"
+            );
+        }
+
+        // Blank or '..' traversal in permissions.read and permissions.write_via_hitl
+        for bad_pat in ["", "   ", "fdb://<space>/../secret", "../etc/passwd"] {
+            let mut m = valid_manifest();
+            m.permissions.read = vec![bad_pat.to_string()];
+            assert!(
+                m.validate().is_err(),
+                "expected permissions.read '{bad_pat}' to be rejected"
+            );
+
+            let mut m = valid_manifest();
+            m.permissions.write_via_hitl = vec![bad_pat.to_string()];
+            assert!(
+                m.validate().is_err(),
+                "expected permissions.write_via_hitl '{bad_pat}' to be rejected"
+            );
+        }
     }
 }

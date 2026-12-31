@@ -12,6 +12,18 @@
     "zh-CN": "高性能纯 Rust 并发提取引擎，从中英双语合同、发票、形式发票（PI）、提单（B/L）和报价单中批量抽取结构化字段，为每个单元格附带精确来源溯源并输出必填项缺失诊断。"
   },
   "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "sidecar",
+  "capabilitySlots": [
+    "data",
+    "tools",
+    "ui"
+  ],
+  "uiSlots": [
+    "context_action",
+    "chat_artifact",
+    "inspector"
+  ],
   "runtime": {
     "tier": "sidecar",
     "transport": "reverse_ws",
@@ -24,7 +36,14 @@
       "space:read",
       "space:write"
     ],
-    "egressDomains": []
+    "egressDomains": [],
+    "read": [
+      "fdb://<space>/file/*"
+    ],
+    "writeViaHitl": [
+      "fdb://<space>/table/*"
+    ],
+    "network": "none"
   },
   "vaultSecrets": [],
   "publicRoutes": [
