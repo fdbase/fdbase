@@ -29,7 +29,7 @@ import {
   getFieldChoices,
   parseChoicesInput,
 } from '../../hooks/useTables';
-import { Sheet } from '../../primitives';
+import { Select, Sheet } from '../../primitives';
 import { MarkdownText } from '../../views/chat/MarkdownText';
 import './row-page-drawer.css';
 
@@ -208,20 +208,16 @@ export function RowPageDrawer({
       const choices = getFieldChoices(field);
       const current = typeof value === 'string' ? value : '';
       return (
-        <select
-          className="rpd-input"
+        <Select
+          ariaLabel={field.name}
           value={current}
           disabled={isBusy}
-          aria-label={field.name}
-          onChange={(e) => onChangeField(field.key, e.target.value)}
-        >
-          <option value="">（未选择）</option>
-          {choices.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+          onChange={(nextValue) => onChangeField(field.key, nextValue)}
+          options={[
+            { value: '', label: '（未选择）' },
+            ...choices.map((c) => ({ value: c, label: c })),
+          ]}
+        />
       );
     }
 

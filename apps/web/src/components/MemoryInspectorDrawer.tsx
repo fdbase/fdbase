@@ -16,7 +16,7 @@ import type {
   SpaceId,
 } from '../api/types';
 import { useMemoryHub } from '../hooks/useMemoryHub';
-import { Sheet } from '../primitives';
+import { Select, Sheet } from '../primitives';
 import './memory-inspector-drawer.css';
 
 export interface MemoryInspectorDrawerProps {
@@ -394,19 +394,18 @@ export function MemoryInspectorDrawer({
                   <label className="mem-field-label" htmlFor="mem-new-kind">
                     类型
                   </label>
-                  <select
+                  <Select
                     id="mem-new-kind"
+                    ariaLabel="记忆类型"
                     className="mem-select"
                     value={newKind}
-                    onChange={(e) => setNewKind(e.target.value as MemoryKind)}
+                    onChange={(nextKind) => setNewKind(nextKind as MemoryKind)}
+                    options={KIND_OPTIONS.map((opt) => ({
+                      value: opt.id,
+                      label: opt.label,
+                    }))}
                     disabled={isSavingIngest}
-                  >
-                    {KIND_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <textarea
@@ -551,21 +550,19 @@ export function MemoryInspectorDrawer({
 
                       {isEditing ? (
                         <div className="mem-edit-box">
-                          <select
+                          <Select
+                            ariaLabel="编辑记忆类型"
                             className="mem-select"
                             value={editKind}
-                            onChange={(e) =>
-                              setEditKind(e.target.value as MemoryKind)
+                            onChange={(nextKind) =>
+                              setEditKind(nextKind as MemoryKind)
                             }
-                            aria-label="编辑记忆类型"
+                            options={KIND_OPTIONS.map((opt) => ({
+                              value: opt.id,
+                              label: opt.label,
+                            }))}
                             disabled={isBusy}
-                          >
-                            {KIND_OPTIONS.map((opt) => (
-                              <option key={opt.id} value={opt.id}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                          />
                           <textarea
                             className="mem-textarea"
                             value={editContent}
@@ -745,20 +742,21 @@ export function MemoryInspectorDrawer({
                   <label className="mem-field-label" htmlFor="mem-mcp-select">
                     绑定 MCP 服务器
                   </label>
-                  <select
+                  <Select
                     id="mem-mcp-select"
+                    ariaLabel="绑定 MCP 服务器"
                     className="mem-select"
                     value={draftMcpServerId}
-                    onChange={(e) => setDraftMcpServerId(e.target.value)}
+                    onChange={setDraftMcpServerId}
+                    options={[
+                      { value: '', label: '请选择空间 MCP 服务器…' },
+                      ...hub.mcpServers.map((server) => ({
+                        value: server.id,
+                        label: `${server.name} (${server.transport})`,
+                      })),
+                    ]}
                     disabled={isSavingConfig}
-                  >
-                    <option value="">请选择空间 MCP 服务器…</option>
-                    {hub.mcpServers.map((server) => (
-                      <option key={server.id} value={server.id}>
-                        {server.name} ({server.transport})
-                      </option>
-                    ))}
-                  </select>
+                  />
                   {hub.mcpServers.length === 0 ? (
                     <p className="mem-field-hint">
                       当前空间尚未配置 MCP 服务器，请先在「扩展中心」添加。
@@ -774,20 +772,21 @@ export function MemoryInspectorDrawer({
                 <label className="mem-field-label" htmlFor="mem-skill-select">
                   空间策略剧本
                 </label>
-                <select
+                <Select
                   id="mem-skill-select"
+                  ariaLabel="空间策略剧本"
                   className="mem-select"
                   value={draftSkillSlug}
-                  onChange={(e) => setDraftSkillSlug(e.target.value)}
+                  onChange={setDraftSkillSlug}
+                  options={[
+                    { value: '', label: '默认内建策略（不绑定特定 SKILL.md）' },
+                    ...hub.skills.map((skill) => ({
+                      value: skill.slug,
+                      label: `${skill.name} (${skill.slug})`,
+                    })),
+                  ]}
                   disabled={isSavingConfig}
-                >
-                  <option value="">默认内建策略（不绑定特定 SKILL.md）</option>
-                  {hub.skills.map((skill) => (
-                    <option key={skill.id} value={skill.slug}>
-                      {skill.name} ({skill.slug})
-                    </option>
-                  ))}
-                </select>
+                />
                 <p className="mem-field-hint">
                   通过纯声明式 SKILL.md 定制记忆提炼口径、去重规则与遗忘周期。
                 </p>

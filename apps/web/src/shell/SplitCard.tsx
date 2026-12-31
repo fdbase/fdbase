@@ -21,7 +21,7 @@ import type {
   UpdateCheckResponse,
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
-import { Dialog, Popover } from '../primitives';
+import { Dialog, Popover, Select } from '../primitives';
 import { DotMatrixAvatar } from './DotMatrixAvatar';
 import { UpdateNeededCard } from './UpdateNeededCard';
 import './split-card.css';
@@ -552,25 +552,24 @@ export function SplitCard({
                   >
                     所属空间
                   </label>
-                  <select
+                  <Select
                     id="new-conv-space"
-                    className="roster-dialog-input"
+                    ariaLabel="所属空间"
                     value={createDialog?.spaceId ?? ''}
-                    onChange={(e) =>
-                      updateCreateField('spaceId', e.target.value)
+                    onChange={(nextSpaceId) =>
+                      updateCreateField('spaceId', nextSpaceId)
                     }
+                    options={spaces.map((space) => ({
+                      value: space.id,
+                      label: space.name,
+                    }))}
+                    placeholder="选择空间"
                     disabled={
                       createDialog?.phase === 'submitting' ||
                       spaces.length === 0
                     }
                     required
-                  >
-                    {spaces.map((space) => (
-                      <option key={space.id} value={space.id}>
-                        {space.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <div className="roster-dialog-field">

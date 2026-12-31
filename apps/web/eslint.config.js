@@ -79,4 +79,29 @@ export default tseslint.config(
       'fdbase/no-scattered-loading-booleans': 'error',
     },
   },
+  {
+    // Permanent guardrail: ban native OS <select> across apps/web/src/**.
+    // @verifier: delete the temporary R2 parallel-branch ignores below after
+    // merging swarm/r2-ext-plugins and swarm/r2-chat-harness into main.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/views/SettingsView.tsx',
+      'src/views/ExtensionsView.tsx',
+      'src/views/SetupView.tsx',
+      'src/views/ChatCanvas.tsx',
+      'src/views/BotsMatrixView.tsx',
+      'src/components/extensions/UnifiedCatalogTab.tsx',
+      'src/components/DesktopInspectorDrawer.tsx',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'JSXOpeningElement[name.name="select"]',
+          message:
+            'Native <select> bypasses Tone UI and renders inconsistent OS dropdowns. Fix: import { Select } from src/primitives/ instead.',
+        },
+      ],
+    },
+  },
 );

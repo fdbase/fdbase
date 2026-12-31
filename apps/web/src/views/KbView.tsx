@@ -35,7 +35,7 @@ import { GitKbSyncDrawer } from '../components/GitKbSyncDrawer';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
-import { Dialog, Popover } from '../primitives';
+import { Dialog, Popover, Select } from '../primitives';
 import { useAppState } from '../state/app-store';
 import { MarkdownText } from './chat/MarkdownText';
 import './kb-view.css';
@@ -381,18 +381,16 @@ export function KbView({
 
           {kb.spaces.length > 0 ? (
             <div className="kb-space-bar">
-              <select
+              <Select
                 className="kb-space-select"
-                aria-label="选择所属空间"
+                ariaLabel="选择所属空间"
                 value={kb.effectiveSpaceId}
-                onChange={(e) => kb.handleSelectSpace(e.target.value)}
-              >
-                {kb.spaces.map((space) => (
-                  <option key={space.id} value={space.id}>
-                    {space.name}
-                  </option>
-                ))}
-              </select>
+                onChange={kb.handleSelectSpace}
+                options={kb.spaces.map((space) => ({
+                  value: space.id,
+                  label: space.name,
+                }))}
+              />
             </div>
           ) : null}
 
@@ -795,22 +793,22 @@ export function KbView({
                     >
                       上级目录
                     </label>
-                    <select
+                    <Select
                       id="kb-new-folder-parent"
-                      className="roster-dialog-input"
+                      ariaLabel="上级目录"
                       value={modal.parentId}
-                      onChange={(e) =>
-                        kb.updateNewFolderField('parentId', e.target.value)
+                      onChange={(nextParentId) =>
+                        kb.updateNewFolderField('parentId', nextParentId)
                       }
+                      options={[
+                        { value: '', label: '空间根目录' },
+                        ...kb.folders.map((folder) => ({
+                          value: folder.id,
+                          label: folder.name,
+                        })),
+                      ]}
                       disabled={modal.phase === 'submitting'}
-                    >
-                      <option value="">空间根目录</option>
-                      {kb.folders.map((folder) => (
-                        <option key={folder.id} value={folder.id}>
-                          {folder.name}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   <div className="roster-dialog-field">
@@ -894,22 +892,22 @@ export function KbView({
                     >
                       所在文件夹
                     </label>
-                    <select
+                    <Select
                       id="kb-new-doc-folder"
-                      className="roster-dialog-input"
+                      ariaLabel="所在文件夹"
                       value={modal.folderId}
-                      onChange={(e) =>
-                        kb.updateNewDocField('folderId', e.target.value)
+                      onChange={(nextFolderId) =>
+                        kb.updateNewDocField('folderId', nextFolderId)
                       }
+                      options={[
+                        { value: '', label: '空间根目录' },
+                        ...kb.folders.map((folder) => ({
+                          value: folder.id,
+                          label: folder.name,
+                        })),
+                      ]}
                       disabled={modal.phase === 'submitting'}
-                    >
-                      <option value="">空间根目录</option>
-                      {kb.folders.map((folder) => (
-                        <option key={folder.id} value={folder.id}>
-                          {folder.name}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   <div className="roster-dialog-field">

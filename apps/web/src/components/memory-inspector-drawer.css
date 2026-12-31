@@ -217,8 +217,7 @@
   line-height: var(--leading-tight);
 }
 
-.mem-input,
-.mem-select {
+.mem-input {
   width: 100%;
   height: 32px;
   padding: 0 var(--space-10);
@@ -230,10 +229,16 @@
   transition: background-color var(--hover);
 }
 
-.mem-input:focus,
-.mem-select:focus {
+.mem-input:focus {
   background-color: var(--field-strong);
   outline: none;
+}
+
+.mem-select {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 var(--space-10);
+  font-size: var(--text-caption);
 }
 
 .mem-textarea {

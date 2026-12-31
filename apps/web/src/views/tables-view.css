@@ -54,21 +54,11 @@
 }
 
 .tables-space-select {
-  width: 100%;
   height: 32px;
+  min-height: 32px;
   padding: 0 var(--space-10);
-  border-radius: var(--radius-s);
-  border: 1px solid var(--stroke-strong);
-  background-color: transparent;
-  color: var(--text);
   font-size: var(--text-caption);
   font-weight: 500;
-  cursor: pointer;
-  transition: border-color var(--hover), background-color var(--hover);
-}
-
-.tables-space-select:hover {
-  border-color: var(--outline);
 }
 
 .tables-search-wrap {
@@ -495,21 +485,18 @@
 }
 
 .tables-toolbar-select {
+  width: auto;
   height: 30px;
-  max-width: 104px;
-  padding: 0 var(--space-8);
+  min-height: 30px;
+  min-width: 96px;
+  max-width: 152px;
+  padding: 0 var(--space-10);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-caption);
-  cursor: pointer;
   flex-shrink: 1;
-  min-width: 72px;
-  transition: background-color var(--hover);
-}
-
-.tables-toolbar-select:hover {
-  background-color: var(--field-strong);
 }
 
 .tables-banner-error {
@@ -849,21 +836,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Exact vertical centering for native <select> inside 40px flex cell */
+/* Borderless Tone UI Select trigger inside 40px flex cell */
 .tables-cell-select {
-  width: 100%;
   height: 32px;
-  border: none;
-  outline: none;
+  min-height: 32px;
+  border-color: transparent;
   background-color: transparent;
-  padding: 0 var(--space-4);
-  margin: 0;
-  color: var(--text);
+  padding: 0 var(--space-6);
   font-size: var(--text-callout);
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  cursor: pointer;
+}
+
+.tables-cell-select:hover:not([data-disabled]) {
+  background-color: var(--field);
 }
 
 .tables-bool-toggle {

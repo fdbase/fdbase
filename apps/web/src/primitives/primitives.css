@@ -310,29 +310,34 @@
   background-color: var(--border);
 }
 
-/* Select */
-.tone-select-wrap {
-  position: relative;
+/* Select — Base UI Tone UI Popover Select (no native dropdown) */
+.tone-select {
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
   width: 100%;
-}
-
-.tone-select {
-  width: 100%;
-  appearance: none;
+  min-width: 0;
+  min-height: 32px;
+  padding: var(--space-6) var(--space-10);
   background-color: var(--field);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
-  padding: var(--space-8) var(--space-32) var(--space-8) var(--space-12);
   font-size: var(--text-callout);
   line-height: var(--leading-tight);
-  transition: background-color var(--hover), border-color var(--hover);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--hover), border-color var(--hover), color var(--hover);
 }
 
-.tone-select:hover:not(:disabled) {
+.tone-select:hover:not([data-disabled]) {
   background-color: var(--field-strong);
+}
+
+.tone-select[data-popup-open] {
+  background-color: var(--field-strong);
+  border-color: var(--outline);
 }
 
 .tone-select:focus-visible {
@@ -340,18 +345,118 @@
   outline-offset: -2px;
 }
 
-.tone-select:disabled {
+.tone-select[data-disabled] {
   color: var(--tertiary);
+  opacity: 0.45;
   cursor: default;
 }
 
+.tone-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tone-select-value.is-placeholder {
+  color: var(--tertiary);
+}
+
 .tone-select-chevron {
-  position: absolute;
-  right: var(--space-10);
-  pointer-events: none;
+  flex: none;
   color: var(--secondary);
   display: inline-flex;
   align-items: center;
+  transition: transform var(--hover), color var(--hover);
+}
+
+.tone-select[data-popup-open] .tone-select-chevron {
+  color: var(--text);
+  transform: rotate(180deg);
+}
+
+.tone-select-positioner {
+  z-index: 400;
+  outline: none;
+}
+
+.tone-select-popup {
+  min-width: max(var(--anchor-width), 148px);
+  max-width: min(360px, calc(100vw - var(--space-16)));
+  max-height: min(280px, var(--available-height));
+  overflow-y: auto;
+  padding: var(--space-6);
+  background-color: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-m);
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--fade), transform var(--morph);
+}
+
+.tone-select-popup[data-starting-style],
+.tone-select-popup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.tone-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  outline: none;
+}
+
+.tone-select-item {
+  width: 100%;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+  color: var(--text);
+  text-align: left;
+  outline: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tone-select-item[data-highlighted] {
+  background-color: var(--field);
+}
+
+.tone-select-item[data-selected] {
+  background-color: var(--field-strong);
+  font-weight: 500;
+}
+
+.tone-select-item[data-disabled] {
+  color: var(--tertiary);
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tone-select-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tone-select-item-indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
 }
 
 /* Text */

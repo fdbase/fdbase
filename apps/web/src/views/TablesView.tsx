@@ -47,7 +47,7 @@ import {
   parseChoicesInput,
   useTables,
 } from '../hooks/useTables';
-import { Dialog, Popover } from '../primitives';
+import { Dialog, Popover, Select } from '../primitives';
 
 const TABLE_VIEW_TABS: Array<{ kind: TableViewKind; label: string }> = [
   { kind: 'grid', label: '表格' },
@@ -109,19 +109,16 @@ function renderFormControl(
     const choices = getFieldChoices(field);
     const current = typeof value === 'string' ? value : '';
     return (
-      <select
-        className="roster-dialog-input"
+      <Select
+        ariaLabel={field.name}
         value={current}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value="">（未选择）</option>
-        {choices.map((c) => (
-          <option key={c} value={c}>
-            {c}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        options={[
+          { value: '', label: '（未选择）' },
+          ...choices.map((c) => ({ value: c, label: c })),
+        ]}
+      />
     );
   }
 
@@ -267,22 +264,19 @@ export function TablesView({
       const current = typeof raw === 'string' ? raw : '';
       return (
         <div className="tables-cell">
-          <select
+          <Select
             className="tables-cell-select"
-            aria-label={field.name}
+            ariaLabel={field.name}
             value={current}
-            onChange={(e) => {
-              const nextVal = e.target.value.trim();
+            onChange={(nextRaw) => {
+              const nextVal = nextRaw.trim();
               void state.patchCellValue(record, field, nextVal || null);
             }}
-          >
-            <option value="">—</option>
-            {choices.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: '—' },
+              ...choices.map((c) => ({ value: c, label: c })),
+            ]}
+          />
         </div>
       );
     }
@@ -453,18 +447,16 @@ export function TablesView({
 
           {spaces.length > 0 ? (
             <div className="tables-space-bar">
-              <select
+              <Select
                 className="tables-space-select"
-                aria-label="选择所属空间"
+                ariaLabel="选择所属空间"
                 value={state.effectiveSpaceId}
-                onChange={(e) => state.handleSpaceChange(e.target.value)}
-              >
-                {spaces.map((space) => (
-                  <option key={space.id} value={space.id}>
-                    {space.name}
-                  </option>
-                ))}
-              </select>
+                onChange={state.handleSpaceChange}
+                options={spaces.map((space) => ({
+                  value: space.id,
+                  label: space.name,
+                }))}
+              />
             </div>
           ) : null}
 
@@ -693,19 +685,19 @@ export function TablesView({
                 ) : null}
               </div>
 
-              <select
+              <Select
                 className="tables-toolbar-select"
-                aria-label="排序字段"
+                ariaLabel="排序字段"
                 value={state.sortField}
-                onChange={(e) => state.handleSortFieldChange(e.target.value)}
-              >
-                <option value="">默认排序</option>
-                {state.orderedFields.map((f) => (
-                  <option key={f.id} value={f.key}>
-                    按 {f.name}
-                  </option>
-                ))}
-              </select>
+                onChange={state.handleSortFieldChange}
+                options={[
+                  { value: '', label: '默认排序' },
+                  ...state.orderedFields.map((f) => ({
+                    value: f.key,
+                    label: `按 ${f.name}`,
+                  })),
+                ]}
+              />
 
               {state.sortField ? (
                 <button
@@ -733,25 +725,24 @@ export function TablesView({
                   <Popover.Positioner side="bottom" align="end" sideOffset={6}>
                     <Popover.Popup className="tables-filter-popover">
                       <div className="tables-filter-title">按字段精确筛选</div>
-                      <select
-                        className="roster-dialog-input"
-                        aria-label="筛选字段"
+                      <Select
+                        ariaLabel="筛选字段"
                         value={
                           popover.kind === 'filter' ? popover.draftField : ''
                         }
-                        onChange={(e) =>
+                        onChange={(nextField) =>
                           state.updateFilterDraft({
-                            draftField: e.target.value,
+                            draftField: nextField,
                           })
                         }
-                      >
-                        <option value="">选择字段</option>
-                        {state.orderedFields.map((f) => (
-                          <option key={f.id} value={f.key}>
-                            {f.name}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: '', label: '选择字段' },
+                          ...state.orderedFields.map((f) => ({
+                            value: f.key,
+                            label: f.name,
+                          })),
+                        ]}
+                      />
                       <input
                         type="text"
                         className="roster-dialog-input"
@@ -1133,24 +1124,19 @@ export function TablesView({
                       >
                         所属空间
                       </label>
-                      <select
+                      <Select
                         id="tbl-create-space"
-                        className="roster-dialog-input"
+                        ariaLabel="所属空间"
                         value={modal.spaceId || state.effectiveSpaceId}
-                        onChange={(e) =>
-                          state.updateCreateTableField(
-                            'spaceId',
-                            e.target.value,
-                          )
+                        onChange={(nextSpaceId) =>
+                          state.updateCreateTableField('spaceId', nextSpaceId)
                         }
+                        options={spaces.map((s) => ({
+                          value: s.id,
+                          label: s.name,
+                        }))}
                         disabled={modal.phase === 'submitting'}
-                      >
-                        {spaces.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
                   ) : null}
 
@@ -1461,23 +1447,21 @@ export function TablesView({
                     >
                       字段类型
                     </label>
-                    <select
+                    <Select
                       id="tbl-field-type"
-                      className="roster-dialog-input"
+                      ariaLabel="字段类型"
                       value={modal.fieldType}
-                      onChange={(e) =>
+                      onChange={(nextType) =>
                         state.updateFieldDialog({
-                          fieldType: e.target.value as FieldType,
+                          fieldType: nextType as FieldType,
                         })
                       }
+                      options={FIELD_TYPE_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: opt.label,
+                      }))}
                       disabled={modal.phase === 'submitting'}
-                    >
-                      {FIELD_TYPE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </div>
 
                   {modal.fieldType === 'select' ||
