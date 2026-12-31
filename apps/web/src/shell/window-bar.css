@@ -15,6 +15,19 @@
   user-select: none;
 }
 
+.window-bar.is-desktop-embedded {
+  -webkit-app-region: drag;
+}
+
+.window-bar.is-desktop-mac {
+  padding-left: calc(var(--space-40) * 2);
+}
+
+.window-bar.is-desktop-embedded button,
+.window-bar.is-desktop-embedded .workspace-switcher {
+  -webkit-app-region: no-drag;
+}
+
 .window-bar-left {
   display: flex;
   align-items: center;

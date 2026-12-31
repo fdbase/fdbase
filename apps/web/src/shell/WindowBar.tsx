@@ -126,8 +126,17 @@ export function WindowBar({
     void openTeamServerLauncher();
   };
 
+  const isMacDesktop = useMemo(() => {
+    if (!isEmbeddedDesktop || typeof window === 'undefined') return false;
+    const plat = (window as { fdbase?: { platform?: string } }).fdbase?.platform;
+    return plat ? plat === 'darwin' : /mac/i.test(navigator.userAgent);
+  }, [isEmbeddedDesktop]);
+
   return (
-    <header className="window-bar" role="banner">
+    <header
+      className={`window-bar${isEmbeddedDesktop ? ' is-desktop-embedded' : ''}${isMacDesktop ? ' is-desktop-mac' : ''}`}
+      role="banner"
+    >
       <div className="window-bar-left">
         <span className="window-brand">
           <span className="window-brand-mark" aria-hidden="true">
@@ -143,7 +152,7 @@ export function WindowBar({
               <circle cx="340" cy="340" r="66" />
             </svg>
           </span>
-          <span>{siteName || 'FDBase'}</span>
+          {!isEmbeddedDesktop && <span>{siteName || 'FDBase'}</span>}
         </span>
         {isEmbeddedDesktop ? (
           <div className="workspace-switcher" ref={switcherRef}>
