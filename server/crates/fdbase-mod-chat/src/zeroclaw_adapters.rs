@@ -476,5 +476,6 @@ pub(crate) fn agent_usage_to_stream_usage(usage: &AgentUsage) -> StreamUsage {
         } else {
             usage.model.clone()
         },
+        context_window: None,
     }
 }

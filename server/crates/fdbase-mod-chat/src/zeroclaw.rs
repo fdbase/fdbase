@@ -208,6 +208,8 @@ pub(crate) async fn run_zeroclaw_loop(
             Ok(ReactOutcome::Stream(
                 StreamDriveOutcome::Completed {
                     content: text,
+                    thinking: String::new(),
+                    thinking_elapsed_ms: 0,
                     usage: stream_usage,
                 },
                 tool_outputs,
@@ -523,12 +525,14 @@ mod tests {
     fn scripted(content: &str, tool_calls: Vec<LlmToolCall>) -> LlmTurnOutput {
         LlmTurnOutput {
             content: content.to_string(),
+            thinking: String::new(),
             tool_calls,
             usage: StreamUsage {
                 prompt_tokens: 20,
                 completion_tokens: 10,
                 latency_ms: 15,
                 model: "mock-zc".to_string(),
+                context_window: None,
             },
             finish_reason: "stop".to_string(),
         }

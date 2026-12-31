@@ -650,6 +650,7 @@ async fn send_chat_stream(
         reply_to_id: None,
         provider_id: None,
         model_override: None,
+        reasoning_effort: None,
         referenced_doc_ids: Vec::new(),
     })?;
     let req = Request::builder()
@@ -1067,6 +1068,7 @@ async fn pg17_e2e_zeroclaw_bots_rbac_hitl_and_all_fanout_summary()
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@zc-bot 请向多维表新增一条记录".to_string(),
+            reasoning_effort: None,
         }),
         StatusCode::CREATED,
     )
@@ -1117,6 +1119,7 @@ async fn pg17_e2e_zeroclaw_bots_rbac_hitl_and_all_fanout_summary()
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@all 请汇总上线准备度".to_string(),
+            reasoning_effort: None,
         }),
         StatusCode::CREATED,
     )
