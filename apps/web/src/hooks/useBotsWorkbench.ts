@@ -5,26 +5,23 @@ import {
   postBotThreadMessage, updateBot, upsertBotBinding,
   type BotBindingRole, type BotCapabilityBinding, type BotSummary,
   type BotTeamTask, type BotThreadMessage, type BotThreadSummary,
+  type RunBotTriggerResponse,
 } from '../api/bots';
 import { humanizeApiError } from '../api/client';
 import { isDesktopRuntime } from '../api/desktopBridge';
 import { useAppState } from '../state/app-store';
 import {
-  loadEnabledLocalHarnesses,
-  subscribeLocalHarnessPrefsChanged,
-  type EnabledLocalHarness,
+  loadEnabledLocalHarnesses, subscribeLocalHarnessPrefsChanged, type EnabledLocalHarness,
 } from '../views/chat-local-harness';
-import {
-  deriveBotHandle,
-  extractMentions,
-  findDirectThreadForBot,
-} from './botsWorkbenchHelpers';
+import { deriveBotHandle, extractMentions, findDirectThreadForBot } from './botsWorkbenchHelpers';
+import { useBotTriggers } from './useBotTriggers';
 
 export type ActiveWorkbenchTarget =
   | { readonly kind: 'thread'; readonly threadId: string }
   | { readonly kind: 'bot'; readonly botId: string }
   | null;
-export type InspectorMode = 'closed' | 'bot' | 'tasks';
+export type InspectorMode = 'closed' | 'bot' | 'triggers' | 'tasks';
+export type OpenInspectorTab = 'bot' | 'triggers' | 'tasks';
 export type DialogMode = 'closed' | 'create-bot' | 'create-room';
 export type WorkbenchPhase = 'idle' | 'loading' | 'saving' | 'sending';
 export interface CreateBotPayload {
@@ -59,7 +56,6 @@ export function useBotsWorkbench() {
   const [bindings, setBindings] = useState<readonly BotCapabilityBinding[]>([]);
   const [teamTasks, setTeamTasks] = useState<readonly BotTeamTask[]>([]);
   const [localHarnesses, setLocalHarnesses] = useState<readonly EnabledLocalHarness[]>([]);
-
   const [activeTarget, setActiveTarget] = useState<ActiveWorkbenchTarget>(null);
   const [inspectedBotId, setInspectedBotId] = useState<string | null>(null);
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>('closed');
@@ -73,17 +69,12 @@ export function useBotsWorkbench() {
     let cancelled = false;
     const sync = () => {
       void loadEnabledLocalHarnesses()
-        .then(({ agents }) => {
-          if (!cancelled) setLocalHarnesses(agents);
-        })
+        .then(({ agents }) => { if (!cancelled) setLocalHarnesses(agents); })
         .catch(() => {});
     };
     sync();
     const unsub = subscribeLocalHarnessPrefsChanged(sync);
-    return () => {
-      cancelled = true;
-      unsub();
-    };
+    return () => { cancelled = true; unsub(); };
   }, [desktop]);
 
   const botEngineOptions = useMemo(
@@ -115,11 +106,8 @@ export function useBotsWorkbench() {
 
   useEffect(() => {
     if (!activeSpaceId) {
-      setBots([]);
-      setThreads([]);
-      setTeamTasks([]);
-      setActiveTarget(null);
-      setInspectedBotId(null);
+      setBots([]); setThreads([]); setTeamTasks([]);
+      setActiveTarget(null); setInspectedBotId(null);
       return;
     }
     void runMutation('loading', async () => {
@@ -146,6 +134,46 @@ export function useBotsWorkbench() {
 
   const activeThreadId = activeTarget?.kind === 'thread' ? activeTarget.threadId : null;
 
+  const handleTriggerPostedMessages = useCallback(
+    (res: RunBotTriggerResponse) => {
+      const targetThreadId = res.run.thread_id ?? res.trigger.thread_id;
+      if (!targetThreadId || res.posted_messages.length === 0) return;
+      const latest = res.posted_messages[res.posted_messages.length - 1];
+      if (targetThreadId === activeThreadId) {
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          const fresh = res.posted_messages.filter((m) => !seen.has(m.id));
+          return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        });
+      } else if (activeSpaceId) {
+        void listBotThreads(activeSpaceId)
+          .then((list) => {
+            setThreads(list);
+            if (list.some((t) => t.id === targetThreadId)) {
+              setActiveTarget({ kind: 'thread', threadId: targetThreadId });
+            }
+          })
+          .catch(() => {});
+      }
+      if (latest) {
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, last_message_preview: latest.content.slice(0, 80), updated_at: latest.created_at }
+              : t,
+          ),
+        );
+      }
+    },
+    [activeSpaceId, activeThreadId],
+  );
+
+  const triggersState = useBotTriggers({
+    spaceId: activeSpaceId,
+    onError: setError,
+    onPostedMessages: handleTriggerPostedMessages,
+  });
+
   useEffect(() => {
     if (!activeSpaceId || !activeThreadId) { setMessages([]); return; }
     let cancelled = false;
@@ -170,9 +198,7 @@ export function useBotsWorkbench() {
   );
 
   const activeBot = useMemo(() => {
-    if (activeTarget?.kind === 'bot') {
-      return bots.find((b) => b.id === activeTarget.botId) ?? null;
-    }
+    if (activeTarget?.kind === 'bot') return bots.find((b) => b.id === activeTarget.botId) ?? null;
     if (activeThread && activeThread.participant_bot_ids.length === 1) {
       return bots.find((b) => b.id === activeThread.participant_bot_ids[0]) ?? null;
     }
@@ -188,9 +214,7 @@ export function useBotsWorkbench() {
     (threadId: string) => {
       setActiveTarget({ kind: 'thread', threadId });
       const firstId = threads.find((t) => t.id === threadId)?.participant_bot_ids[0];
-      if (firstId && bots.some((b) => b.id === firstId)) {
-        setInspectedBotId(firstId);
-      }
+      if (firstId && bots.some((b) => b.id === firstId)) setInspectedBotId(firstId);
     },
     [threads, bots],
   );
@@ -230,9 +254,7 @@ export function useBotsWorkbench() {
     async (botId: string, patch: { readonly enabled?: boolean; readonly model_hint?: string }) => {
       if (!activeSpaceId) return;
       const updated = await runMutation('saving', () => updateBot(activeSpaceId, botId, patch));
-      if (updated) {
-        setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      }
+      if (updated) setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
     },
     [activeSpaceId, runMutation],
   );
@@ -244,22 +266,12 @@ export function useBotsWorkbench() {
       patch: { readonly enabled: boolean; readonly role: BotBindingRole; readonly require_hitl: boolean },
     ) => {
       if (!activeSpaceId) return;
-      const updated = await runMutation('saving', () =>
-        upsertBotBinding(activeSpaceId, botId, {
-          plugin_id: pluginId,
-          role: patch.role,
-          require_hitl: patch.require_hitl,
-          enabled: patch.enabled,
-        }),
+      const updatedList = await runMutation('saving', () =>
+        upsertBotBinding(activeSpaceId, botId, { plugin_id: pluginId, ...patch }, bindings),
       );
-      if (!updated) return;
-      setBindings((prev) =>
-        prev.some((b) => b.plugin_id === updated.plugin_id)
-          ? prev.map((b) => (b.plugin_id === updated.plugin_id ? updated : b))
-          : [...prev, updated],
-      );
+      if (updatedList) setBindings(updatedList);
     },
-    [activeSpaceId, runMutation],
+    [activeSpaceId, bindings, runMutation],
   );
 
   const handleCreateRoom = useCallback(
@@ -270,10 +282,7 @@ export function useBotsWorkbench() {
           ? payload.participantBotIds
           : bots.filter((b) => b.enabled).map((b) => b.id);
       const created = await runMutation('saving', () =>
-        createBotThread(activeSpaceId, {
-          title: payload.title.trim(),
-          participant_bot_ids: participantIds,
-        }),
+        createBotThread(activeSpaceId, { title: payload.title.trim(), participant_bot_ids: participantIds }),
       );
       if (!created) return false;
       setThreads((prev) => [created, ...prev]);
@@ -288,17 +297,11 @@ export function useBotsWorkbench() {
     async (botId: string): Promise<BotThreadSummary | null> => {
       if (!activeSpaceId) return null;
       const existing = findDirectThreadForBot(threads, botId);
-      if (existing) {
-        setActiveTarget({ kind: 'thread', threadId: existing.id });
-        return existing;
-      }
+      if (existing) { setActiveTarget({ kind: 'thread', threadId: existing.id }); return existing; }
       const bot = bots.find((b) => b.id === botId);
       if (!bot) return null;
       const created = await runMutation('saving', () =>
-        createBotThread(activeSpaceId, {
-          title: `与 ${bot.display_name} 的直聊`,
-          participant_bot_ids: [bot.id],
-        }),
+        createBotThread(activeSpaceId, { title: `与 ${bot.display_name} 的直聊`, participant_bot_ids: [bot.id] }),
       );
       if (!created) return null;
       setThreads((prev) => [created, ...prev]);
@@ -315,13 +318,11 @@ export function useBotsWorkbench() {
       const result = await runMutation('sending', async () => {
         let targetThreadId = activeThreadId;
         let mentions = extractMentions(content);
-
         if (!targetThreadId && activeTarget?.kind === 'bot') {
           const bot = bots.find((b) => b.id === activeTarget.botId);
           if (!bot) return false;
           const created = await createBotThread(activeSpaceId, {
-            title: `与 ${bot.display_name} 的直聊`,
-            participant_bot_ids: [bot.id],
+            title: `与 ${bot.display_name} 的直聊`, participant_bot_ids: [bot.id],
           });
           setThreads((prev) => [created, ...prev]);
           setActiveTarget({ kind: 'thread', threadId: created.id });
@@ -329,11 +330,7 @@ export function useBotsWorkbench() {
           if (mentions.length === 0) mentions = [bot.handle];
         }
         if (!targetThreadId) return false;
-
-        const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, {
-          content,
-          mentions,
-        });
+        const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, { content, mentions });
         setMessages((prev) => [...prev, ...appended]);
         const latest = appended[appended.length - 1];
         if (latest) {
@@ -354,9 +351,7 @@ export function useBotsWorkbench() {
 
   const handleCreateTeamTask = useCallback(
     async (payload: CreateTeamTaskPayload): Promise<boolean> => {
-      if (!activeSpaceId || !payload.fromBotId || !payload.toBotId || !payload.title.trim()) {
-        return false;
-      }
+      if (!activeSpaceId || !payload.fromBotId || !payload.toBotId || !payload.title.trim()) return false;
       const created = await runMutation('saving', () =>
         createBotTeamTask(activeSpaceId, {
           from_bot_id: payload.fromBotId,
@@ -372,7 +367,7 @@ export function useBotsWorkbench() {
     [activeSpaceId, runMutation],
   );
 
-  const toggleInspector = useCallback((mode: 'bot' | 'tasks') => {
+  const toggleInspector = useCallback((mode: OpenInspectorTab) => {
     setInspectorMode((prev) => (prev === mode ? 'closed' : mode));
   }, []);
 
@@ -384,5 +379,6 @@ export function useBotsWorkbench() {
     toggleInspector, selectThread, selectBot, startDirectChat,
     handleCreateBot, handleUpdateBot, handleUpsertBinding, handleCreateRoom,
     handleSendMessage, handleCreateTeamTask,
+    ...triggersState,
   };
 }

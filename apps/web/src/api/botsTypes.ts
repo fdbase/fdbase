@@ -1,0 +1,257 @@
+import type { SpaceId } from './types';
+
+export type BotPluginTarget =
+  | 'core.kb'
+  | 'core.tables'
+  | 'core.projects'
+  | 'core.gitkb'
+  | 'mcp'
+  | 'skill'
+  | 'sidecar'
+  | 'wasm';
+
+export type BotBindingRole = 'read' | 'write' | 'admin';
+
+export type BotTriggerKind = 'cron' | 'event' | 'manual';
+
+export type BotTriggerEventType =
+  | 'file.ingested'
+  | 'table.row_created'
+  | 'webhook.received'
+  | 'page.updated';
+
+export type BotTriggerStatus = 'idle' | 'running' | 'succeeded' | 'failed';
+
+export const ALLOWED_HARNESS_ENGINES = [
+  'react',
+  'claude',
+  'codex',
+  'pi',
+  'acp',
+  'pty',
+] as const;
+
+export const ALLOWED_PLUGIN_DRIVERS = [
+  'core',
+  'builtin',
+  'wire',
+  'sidecar',
+  'wasm',
+  'mcp',
+  'skill',
+] as const;
+
+export interface BotCapabilityBinding {
+  readonly id: string;
+  readonly bot_id: string;
+  readonly plugin_id: string;
+  readonly plugin_driver?: string;
+  readonly allowed_capabilities?: readonly string[];
+  readonly required_role?: string;
+  readonly role: BotBindingRole;
+  readonly require_hitl: boolean;
+  readonly enabled: boolean;
+  readonly updated_at?: string;
+}
+
+export interface BotSummary {
+  readonly id: string;
+  readonly space_id: SpaceId;
+  readonly handle: string;
+  readonly display_name: string;
+  readonly description?: string;
+  readonly harness_engine?: string;
+  readonly model?: string | null;
+  readonly model_hint?: string;
+  readonly system_prompt?: string;
+  readonly enabled: boolean;
+  readonly bindings?: readonly BotCapabilityBinding[];
+  readonly created_at?: string;
+  readonly updated_at?: string;
+}
+
+export interface CreateBotRequest {
+  readonly handle: string;
+  readonly display_name: string;
+  readonly description?: string;
+  readonly harness_engine?: string;
+  readonly model?: string;
+  readonly model_hint?: string;
+  readonly system_prompt?: string;
+  readonly enabled?: boolean;
+}
+
+export interface UpdateBotRequest {
+  readonly display_name?: string;
+  readonly description?: string;
+  readonly harness_engine?: string;
+  readonly model?: string;
+  readonly model_hint?: string;
+  readonly system_prompt?: string;
+  readonly enabled?: boolean;
+}
+
+export interface UpsertBotBindingRequest {
+  readonly plugin_id: string;
+  readonly plugin_driver?: string;
+  readonly allowed_capabilities?: readonly string[];
+  readonly required_role?: string;
+  readonly role: BotBindingRole;
+  readonly require_hitl: boolean;
+  readonly enabled: boolean;
+}
+
+export interface BotPluginBindingInput {
+  readonly plugin_id: string;
+  readonly plugin_driver: string;
+  readonly allowed_capabilities: readonly string[];
+  readonly required_role: string;
+  readonly hitl_required: boolean;
+  readonly enabled: boolean;
+}
+
+export interface BotThreadSummary {
+  readonly id: string;
+  readonly space_id: SpaceId;
+  readonly title: string;
+  readonly participant_bot_ids: readonly string[];
+  readonly summarizer_bot_id?: string | null;
+  readonly rev?: number;
+  readonly message_count?: number;
+  readonly last_message_preview?: string;
+  readonly created_at?: string;
+  readonly updated_at?: string;
+}
+
+export interface CreateBotThreadRequest {
+  readonly title: string;
+  readonly participant_bot_ids?: readonly string[];
+  readonly summarizer_bot_id?: string | null;
+}
+
+export interface BotThreadMessage {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly sender_kind: 'user' | 'bot' | 'system';
+  readonly sender_id: string;
+  readonly sender_name: string;
+  readonly content: string;
+  readonly mentions?: readonly string[];
+  readonly is_summary?: boolean;
+  readonly rev?: number;
+  readonly created_at: string;
+}
+
+export interface PostBotThreadMessageRequest {
+  readonly content: string;
+  readonly mentions?: readonly string[];
+}
+
+export interface BotTeamTask {
+  readonly id: string;
+  readonly space_id: SpaceId;
+  readonly thread_id?: string | null;
+  readonly from_bot_id: string;
+  readonly to_bot_id: string;
+  readonly title: string;
+  readonly status:
+    | 'pending'
+    | 'in_progress'
+    | 'queued'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | string;
+  readonly result_text?: string | null;
+  readonly created_at: string;
+  readonly updated_at?: string;
+}
+
+export interface CreateBotTeamTaskRequest {
+  readonly thread_id?: string;
+  readonly from_bot_id?: string;
+  readonly to_bot_id: string;
+  readonly title: string;
+  readonly instructions?: string;
+  readonly payload?: Record<string, unknown>;
+}
+
+export interface BotTrigger {
+  readonly id: string;
+  readonly org_id?: string;
+  readonly space_id: SpaceId;
+  readonly bot_id: string;
+  readonly thread_id: string | null;
+  readonly name: string;
+  readonly kind: BotTriggerKind;
+  readonly cron_expr: string | null;
+  readonly event_type: BotTriggerEventType | null;
+  readonly prompt_template: string;
+  readonly enabled: boolean;
+  readonly require_hitl: boolean;
+  readonly last_run_at: string | null;
+  readonly next_run_at: string | null;
+  readonly last_status: BotTriggerStatus;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface BotTriggerRun {
+  readonly id: string;
+  readonly trigger_id: string;
+  readonly bot_id: string;
+  readonly thread_id: string | null;
+  readonly status: BotTriggerStatus | string;
+  readonly trigger_source: string;
+  readonly summary: string | null;
+  readonly output_message_id: string | null;
+  readonly error_message: string | null;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+}
+
+export interface CreateBotTriggerRequest {
+  readonly name: string;
+  readonly kind: BotTriggerKind;
+  readonly thread_id?: string | null;
+  readonly cron_expr?: string | null;
+  readonly event_type?: BotTriggerEventType | null;
+  readonly prompt_template: string;
+  readonly enabled?: boolean;
+  readonly require_hitl?: boolean;
+}
+
+export interface UpdateBotTriggerRequest {
+  readonly name?: string;
+  readonly kind?: BotTriggerKind;
+  readonly thread_id?: string | null;
+  readonly cron_expr?: string | null;
+  readonly event_type?: BotTriggerEventType | null;
+  readonly prompt_template?: string;
+  readonly enabled?: boolean;
+  readonly require_hitl?: boolean;
+}
+
+export interface RunBotTriggerResponse {
+  readonly trigger: BotTrigger;
+  readonly run: BotTriggerRun;
+  readonly posted_messages: readonly BotThreadMessage[];
+}
+
+export interface BotPluginCatalogEntry {
+  readonly id: BotPluginTarget;
+  readonly label: string;
+  readonly category: 'core' | 'extension';
+}
+
+export const BOT_PLUGIN_CATALOG: readonly BotPluginCatalogEntry[] = [
+  { id: 'core.kb', label: '知识库', category: 'core' },
+  { id: 'core.tables', label: '数据表', category: 'core' },
+  { id: 'core.projects', label: '项目管理', category: 'core' },
+  { id: 'core.gitkb', label: 'Git 知识库', category: 'core' },
+  { id: 'mcp', label: '外部 MCP', category: 'extension' },
+  { id: 'skill', label: 'SKILL.md', category: 'extension' },
+  { id: 'sidecar', label: 'Wire v2 Sidecar', category: 'extension' },
+  { id: 'wasm', label: 'Wasmtime 工具', category: 'extension' },
+] as const;

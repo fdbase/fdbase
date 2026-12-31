@@ -1,172 +1,79 @@
 import { apiFetch } from './client';
 import type { SpaceId } from './types';
+import {
+  normalizeBotBinding,
+  normalizeBotSummary,
+  normalizeBotTeamTask,
+  normalizeBotThreadMessage,
+  normalizeBotThreadSummary,
+  normalizePostMessageResponse,
+  toBotBindingInput,
+  toCreateBotPayload,
+  toCreateTeamTaskPayload,
+  toUpdateBotPayload,
+  type BotCapabilityBinding,
+  type BotSummary,
+  type BotTeamTask,
+  type BotThreadMessage,
+  type BotThreadSummary,
+  type BotTrigger,
+  type BotTriggerRun,
+  type CreateBotRequest,
+  type CreateBotTeamTaskRequest,
+  type CreateBotThreadRequest,
+  type CreateBotTriggerRequest,
+  type PostBotThreadMessageRequest,
+  type RunBotTriggerResponse,
+  type UpdateBotRequest,
+  type UpdateBotTriggerRequest,
+  type UpsertBotBindingRequest,
+} from './botsContract';
 
-export type BotPluginTarget =
-  | 'core.kb'
-  | 'core.tables'
-  | 'core.projects'
-  | 'core.gitkb'
-  | 'mcp'
-  | 'skill'
-  | 'sidecar'
-  | 'wasm';
-
-export type BotBindingRole = 'read' | 'write' | 'admin';
-
-export interface BotCapabilityBinding {
-  readonly id: string;
-  readonly bot_id: string;
-  readonly plugin_id: string;
-  readonly role: BotBindingRole;
-  readonly require_hitl: boolean;
-  readonly enabled: boolean;
-  readonly updated_at?: string;
-}
-
-export interface BotSummary {
-  readonly id: string;
-  readonly space_id: SpaceId;
-  readonly handle: string;
-  readonly display_name: string;
-  readonly description?: string;
-  readonly model_hint?: string;
-  readonly system_prompt?: string;
-  readonly enabled: boolean;
-  readonly bindings?: readonly BotCapabilityBinding[];
-  readonly created_at?: string;
-  readonly updated_at?: string;
-}
-
-export interface CreateBotRequest {
-  readonly handle: string;
-  readonly display_name: string;
-  readonly description?: string;
-  readonly model_hint?: string;
-  readonly system_prompt?: string;
-}
-
-export interface UpdateBotRequest {
-  readonly display_name?: string;
-  readonly description?: string;
-  readonly model_hint?: string;
-  readonly system_prompt?: string;
-  readonly enabled?: boolean;
-}
-
-export interface UpsertBotBindingRequest {
-  readonly plugin_id: string;
-  readonly role: BotBindingRole;
-  readonly require_hitl: boolean;
-  readonly enabled: boolean;
-}
-
-export interface BotThreadSummary {
-  readonly id: string;
-  readonly space_id: SpaceId;
-  readonly title: string;
-  readonly participant_bot_ids: readonly string[];
-  readonly message_count?: number;
-  readonly last_message_preview?: string;
-  readonly created_at?: string;
-  readonly updated_at?: string;
-}
-
-export interface CreateBotThreadRequest {
-  readonly title: string;
-  readonly participant_bot_ids?: readonly string[];
-}
-
-export interface BotThreadMessage {
-  readonly id: string;
-  readonly thread_id: string;
-  readonly sender_kind: 'user' | 'bot' | 'system';
-  readonly sender_id: string;
-  readonly sender_name: string;
-  readonly content: string;
-  readonly mentions?: readonly string[];
-  readonly created_at: string;
-}
-
-export interface PostBotThreadMessageRequest {
-  readonly content: string;
-  readonly mentions?: readonly string[];
-}
-
-export interface BotTeamTask {
-  readonly id: string;
-  readonly space_id: SpaceId;
-  readonly from_bot_id: string;
-  readonly to_bot_id: string;
-  readonly title: string;
-  readonly status: 'queued' | 'running' | 'completed' | 'failed' | string;
-  readonly created_at: string;
-  readonly updated_at?: string;
-}
-
-export interface CreateBotTeamTaskRequest {
-  readonly from_bot_id: string;
-  readonly to_bot_id: string;
-  readonly title: string;
-  readonly instructions?: string;
-}
-
-export interface BotPluginCatalogEntry {
-  readonly id: BotPluginTarget;
-  readonly label: string;
-  readonly category: 'core' | 'extension';
-}
-
-export const BOT_PLUGIN_CATALOG: readonly BotPluginCatalogEntry[] = [
-  { id: 'core.kb', label: '知识库', category: 'core' },
-  { id: 'core.tables', label: '数据表', category: 'core' },
-  { id: 'core.projects', label: '项目管理', category: 'core' },
-  { id: 'core.gitkb', label: 'Git 知识库', category: 'core' },
-  { id: 'mcp', label: '外部 MCP', category: 'extension' },
-  { id: 'skill', label: 'SKILL.md', category: 'extension' },
-  { id: 'sidecar', label: 'Wire v2 Sidecar', category: 'extension' },
-  { id: 'wasm', label: 'Wasmtime 工具', category: 'extension' },
-] as const;
+export * from './botsContract';
 
 function spaceBotsBase(spaceId: SpaceId): string {
   return `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`;
 }
 
-export function listBots(
+export async function listBots(
   spaceId: SpaceId,
   signal?: AbortSignal,
 ): Promise<BotSummary[]> {
-  return apiFetch<BotSummary[]>(spaceBotsBase(spaceId), {
+  const rows = await apiFetch<Record<string, unknown>[]>(spaceBotsBase(spaceId), {
     method: 'GET',
     signal,
   });
+  return rows.map(normalizeBotSummary);
 }
 
-export function createBot(
+export async function createBot(
   spaceId: SpaceId,
   req: CreateBotRequest,
   signal?: AbortSignal,
 ): Promise<BotSummary> {
-  return apiFetch<BotSummary>(spaceBotsBase(spaceId), {
+  const raw = await apiFetch<Record<string, unknown>>(spaceBotsBase(spaceId), {
     method: 'POST',
-    body: JSON.stringify(req),
+    body: JSON.stringify(toCreateBotPayload(req)),
     signal,
   });
+  return normalizeBotSummary(raw);
 }
 
-export function updateBot(
+export async function updateBot(
   spaceId: SpaceId,
   botId: string,
   req: UpdateBotRequest,
   signal?: AbortSignal,
 ): Promise<BotSummary> {
-  return apiFetch<BotSummary>(
+  const raw = await apiFetch<Record<string, unknown>>(
     `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}`,
     {
       method: 'PATCH',
-      body: JSON.stringify(req),
+      body: JSON.stringify(toUpdateBotPayload(req)),
       signal,
     },
   );
+  return normalizeBotSummary(raw);
 }
 
 export function deleteBot(
@@ -183,95 +90,188 @@ export function deleteBot(
   );
 }
 
-export function listBotBindings(
+export async function listBotBindings(
   spaceId: SpaceId,
   botId: string,
   signal?: AbortSignal,
 ): Promise<BotCapabilityBinding[]> {
-  return apiFetch<BotCapabilityBinding[]>(
+  const rows = await apiFetch<Record<string, unknown>[]>(
     `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/bindings`,
     {
       method: 'GET',
       signal,
     },
   );
+  return rows.map(normalizeBotBinding);
 }
 
-export function upsertBotBinding(
+export async function setBotBindings(
   spaceId: SpaceId,
   botId: string,
-  req: UpsertBotBindingRequest,
+  bindings: readonly UpsertBotBindingRequest[],
   signal?: AbortSignal,
-): Promise<BotCapabilityBinding> {
-  return apiFetch<BotCapabilityBinding>(
+): Promise<BotCapabilityBinding[]> {
+  const rows = await apiFetch<Record<string, unknown>[]>(
     `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/bindings`,
     {
       method: 'PUT',
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        bindings: bindings.map(toBotBindingInput),
+      }),
       signal,
     },
   );
+  return rows.map(normalizeBotBinding);
 }
 
-export function deleteBotBinding(
+export async function upsertBotBinding(
   spaceId: SpaceId,
   botId: string,
-  bindingId: string,
+  req: UpsertBotBindingRequest,
+  existingBindings: readonly BotCapabilityBinding[] = [],
   signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(
-    `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/bindings/${encodeURIComponent(bindingId)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
-  );
+): Promise<BotCapabilityBinding[]> {
+  const merged: UpsertBotBindingRequest[] = [
+    ...existingBindings
+      .filter((b) => b.plugin_id !== req.plugin_id)
+      .map((b) => ({
+        plugin_id: b.plugin_id,
+        plugin_driver: b.plugin_driver,
+        allowed_capabilities: b.allowed_capabilities,
+        required_role: b.required_role,
+        role: b.role,
+        require_hitl: b.require_hitl,
+        enabled: b.enabled,
+      })),
+    req,
+  ];
+  return setBotBindings(spaceId, botId, merged, signal);
 }
 
-export function listBotThreads(
+export async function listBotThreads(
   spaceId: SpaceId,
   signal?: AbortSignal,
 ): Promise<BotThreadSummary[]> {
-  return apiFetch<BotThreadSummary[]>(`${spaceBotsBase(spaceId)}/threads`, {
-    method: 'GET',
-    signal,
-  });
+  const rows = await apiFetch<Record<string, unknown>[]>(
+    `${spaceBotsBase(spaceId)}/threads`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  return rows.map(normalizeBotThreadSummary);
 }
 
-export function createBotThread(
+export async function createBotThread(
   spaceId: SpaceId,
   req: CreateBotThreadRequest,
   signal?: AbortSignal,
 ): Promise<BotThreadSummary> {
-  return apiFetch<BotThreadSummary>(`${spaceBotsBase(spaceId)}/threads`, {
-    method: 'POST',
-    body: JSON.stringify(req),
-    signal,
-  });
+  const raw = await apiFetch<Record<string, unknown>>(
+    `${spaceBotsBase(spaceId)}/threads`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        title: req.title,
+        participant_bot_ids: req.participant_bot_ids ?? [],
+        ...(req.summarizer_bot_id !== undefined
+          ? { summarizer_bot_id: req.summarizer_bot_id }
+          : {}),
+      }),
+      signal,
+    },
+  );
+  return normalizeBotThreadSummary(raw);
 }
 
-export function listBotThreadMessages(
+export async function listBotThreadMessages(
   spaceId: SpaceId,
   threadId: string,
   signal?: AbortSignal,
+  sinceRev?: number,
 ): Promise<BotThreadMessage[]> {
-  return apiFetch<BotThreadMessage[]>(
-    `${spaceBotsBase(spaceId)}/threads/${encodeURIComponent(threadId)}/messages`,
+  const qs = sinceRev !== undefined ? `?since_rev=${encodeURIComponent(String(sinceRev))}` : '';
+  const rows = await apiFetch<Record<string, unknown>[]>(
+    `${spaceBotsBase(spaceId)}/threads/${encodeURIComponent(threadId)}/messages${qs}`,
     {
       method: 'GET',
       signal,
     },
   );
+  return rows.map(normalizeBotThreadMessage);
 }
 
-export function postBotThreadMessage(
+export async function postBotThreadMessage(
   spaceId: SpaceId,
   threadId: string,
   req: PostBotThreadMessageRequest,
   signal?: AbortSignal,
 ): Promise<BotThreadMessage[]> {
-  return apiFetch<BotThreadMessage[]>(
+  const raw = await apiFetch<unknown>(
     `${spaceBotsBase(spaceId)}/threads/${encodeURIComponent(threadId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ content: req.content }),
+      signal,
+    },
+  );
+  return normalizePostMessageResponse(raw);
+}
+
+export async function listBotTeamTasks(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<BotTeamTask[]> {
+  const rows = await apiFetch<Record<string, unknown>[]>(
+    `${spaceBotsBase(spaceId)}/team-tasks`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  return rows.map(normalizeBotTeamTask);
+}
+
+export async function createBotTeamTask(
+  spaceId: SpaceId,
+  req: CreateBotTeamTaskRequest,
+  signal?: AbortSignal,
+): Promise<BotTeamTask> {
+  const raw = await apiFetch<Record<string, unknown>>(
+    `${spaceBotsBase(spaceId)}/team-tasks`,
+    {
+      method: 'POST',
+      body: JSON.stringify(toCreateTeamTaskPayload(req)),
+      signal,
+    },
+  );
+  return normalizeBotTeamTask(raw);
+}
+
+// ============================================================================
+// Autonomous On-Duty Bot Triggers API
+// ============================================================================
+
+export function listBotTriggers(
+  spaceId: SpaceId,
+  botId?: string,
+  signal?: AbortSignal,
+): Promise<BotTrigger[]> {
+  const qs = botId ? `?bot_id=${encodeURIComponent(botId)}` : '';
+  return apiFetch<BotTrigger[]>(`${spaceBotsBase(spaceId)}/triggers${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function createBotTrigger(
+  spaceId: SpaceId,
+  botId: string,
+  req: CreateBotTriggerRequest,
+  signal?: AbortSignal,
+): Promise<BotTrigger> {
+  return apiFetch<BotTrigger>(
+    `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/triggers`,
     {
       method: 'POST',
       body: JSON.stringify(req),
@@ -280,24 +280,70 @@ export function postBotThreadMessage(
   );
 }
 
-export function listBotTeamTasks(
+export function updateBotTrigger(
   spaceId: SpaceId,
+  triggerId: string,
+  req: UpdateBotTriggerRequest,
   signal?: AbortSignal,
-): Promise<BotTeamTask[]> {
-  return apiFetch<BotTeamTask[]>(`${spaceBotsBase(spaceId)}/team-tasks`, {
-    method: 'GET',
-    signal,
-  });
+): Promise<BotTrigger> {
+  return apiFetch<BotTrigger>(
+    `${spaceBotsBase(spaceId)}/triggers/${encodeURIComponent(triggerId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
 }
 
-export function createBotTeamTask(
+export function deleteBotTrigger(
   spaceId: SpaceId,
-  req: CreateBotTeamTaskRequest,
+  triggerId: string,
   signal?: AbortSignal,
-): Promise<BotTeamTask> {
-  return apiFetch<BotTeamTask>(`${spaceBotsBase(spaceId)}/team-tasks`, {
+): Promise<void> {
+  return apiFetch<void>(
+    `${spaceBotsBase(spaceId)}/triggers/${encodeURIComponent(triggerId)}`,
+    {
+      method: 'DELETE',
+      signal,
+    },
+  );
+}
+
+export async function runBotTrigger(
+  spaceId: SpaceId,
+  triggerId: string,
+  signal?: AbortSignal,
+): Promise<RunBotTriggerResponse> {
+  const raw = await apiFetch<{
+    readonly trigger: BotTrigger;
+    readonly run: BotTriggerRun;
+    readonly posted_messages?: readonly Record<string, unknown>[];
+  }>(`${spaceBotsBase(spaceId)}/triggers/${encodeURIComponent(triggerId)}/run`, {
     method: 'POST',
-    body: JSON.stringify(req),
     signal,
   });
+  return {
+    trigger: raw.trigger,
+    run: raw.run,
+    posted_messages: Array.isArray(raw.posted_messages)
+      ? raw.posted_messages.map(normalizeBotThreadMessage)
+      : [],
+  };
+}
+
+export function listBotTriggerRuns(
+  spaceId: SpaceId,
+  triggerId: string,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<BotTriggerRun[]> {
+  const qs = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : '';
+  return apiFetch<BotTriggerRun[]>(
+    `${spaceBotsBase(spaceId)}/triggers/${encodeURIComponent(triggerId)}/runs${qs}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
 }

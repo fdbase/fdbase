@@ -1,0 +1,293 @@
+import type { SpaceId } from './types';
+import {
+  ALLOWED_HARNESS_ENGINES,
+  ALLOWED_PLUGIN_DRIVERS,
+  type BotBindingRole,
+  type BotCapabilityBinding,
+  type BotPluginBindingInput,
+  type BotSummary,
+  type BotTeamTask,
+  type BotThreadMessage,
+  type BotThreadSummary,
+  type CreateBotRequest,
+  type CreateBotTeamTaskRequest,
+  type UpdateBotRequest,
+  type UpsertBotBindingRequest,
+} from './botsTypes.ts';
+
+export * from './botsTypes.ts';
+
+type RawRecord = Record<string, unknown>;
+
+function isHarnessEngine(val: string): boolean {
+  return (ALLOWED_HARNESS_ENGINES as readonly string[]).includes(val.toLowerCase());
+}
+
+export function inferPluginDriver(pluginId: string): string {
+  const norm = pluginId.trim().toLowerCase();
+  if (norm.startsWith('core.')) return 'core';
+  if ((ALLOWED_PLUGIN_DRIVERS as readonly string[]).includes(norm)) return norm;
+  return 'core';
+}
+
+export function capabilitiesForRole(role: BotBindingRole): string[] {
+  if (role === 'admin') return ['*'];
+  if (role === 'write') return ['read', 'search', 'write'];
+  return ['read', 'search'];
+}
+
+export function roleFromBackendBinding(raw: RawRecord): BotBindingRole {
+  const explicit = raw.role;
+  if (explicit === 'read' || explicit === 'write' || explicit === 'admin') {
+    return explicit;
+  }
+  const requiredRole = typeof raw.required_role === 'string' ? raw.required_role.toLowerCase() : '';
+  const caps = Array.isArray(raw.allowed_capabilities)
+    ? raw.allowed_capabilities.map((c) => String(c).toLowerCase())
+    : [];
+  if (
+    requiredRole === 'admin' ||
+    requiredRole === 'owner' ||
+    caps.includes('*') ||
+    caps.includes('admin')
+  ) {
+    return 'admin';
+  }
+  if (caps.includes('write') || caps.includes('execute') || caps.includes('push')) {
+    return 'write';
+  }
+  return 'read';
+}
+
+export function normalizeBotSummary(raw: RawRecord): BotSummary {
+  const harnessEngine =
+    typeof raw.harness_engine === 'string' && raw.harness_engine.trim()
+      ? raw.harness_engine.trim()
+      : undefined;
+  const model =
+    typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
+  const explicitHint =
+    typeof raw.model_hint === 'string' && raw.model_hint.trim()
+      ? raw.model_hint.trim()
+      : undefined;
+  const modelHint =
+    explicitHint ??
+    (harnessEngine && harnessEngine !== 'react' ? harnessEngine : (model ?? undefined));
+
+  const rawBindings = Array.isArray(raw.bindings)
+    ? raw.bindings
+        .filter((b): b is RawRecord => typeof b === 'object' && b !== null)
+        .map(normalizeBotBinding)
+    : undefined;
+
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? '') as SpaceId,
+    handle: String(raw.slug ?? raw.handle ?? ''),
+    display_name: String(raw.name ?? raw.display_name ?? ''),
+    description:
+      typeof raw.description === 'string' && raw.description ? raw.description : undefined,
+    harness_engine: harnessEngine,
+    model,
+    model_hint: modelHint,
+    system_prompt:
+      typeof raw.system_prompt === 'string' && raw.system_prompt ? raw.system_prompt : undefined,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    bindings: rawBindings,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+export function toCreateBotPayload(req: CreateBotRequest): Record<string, unknown> {
+  const hint = req.model_hint?.trim();
+  const harness =
+    req.harness_engine?.trim() || (hint && isHarnessEngine(hint) ? hint.toLowerCase() : undefined);
+  const model = req.model?.trim() || (hint && !isHarnessEngine(hint) ? hint : undefined);
+
+  const payload: Record<string, unknown> = {
+    slug: req.handle.trim(),
+    name: req.display_name.trim(),
+  };
+  if (req.description !== undefined) payload.description = req.description;
+  if (req.system_prompt !== undefined) payload.system_prompt = req.system_prompt;
+  if (harness !== undefined) payload.harness_engine = harness;
+  if (model !== undefined) payload.model = model;
+  if (req.enabled !== undefined) payload.enabled = req.enabled;
+  return payload;
+}
+
+export function toUpdateBotPayload(req: UpdateBotRequest): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  if (req.display_name !== undefined) payload.name = req.display_name;
+  if (req.description !== undefined) payload.description = req.description;
+  if (req.system_prompt !== undefined) payload.system_prompt = req.system_prompt;
+  if (req.enabled !== undefined) payload.enabled = req.enabled;
+  if (req.harness_engine !== undefined) {
+    payload.harness_engine = req.harness_engine.trim() || 'react';
+  } else if (req.model_hint !== undefined) {
+    const hint = req.model_hint.trim();
+    if (!hint) {
+      payload.harness_engine = 'react';
+    } else if (isHarnessEngine(hint)) {
+      payload.harness_engine = hint.toLowerCase();
+    } else {
+      payload.model = hint;
+    }
+  }
+  if (req.model !== undefined) payload.model = req.model;
+  return payload;
+}
+
+export function normalizeBotBinding(raw: RawRecord): BotCapabilityBinding {
+  const pluginId = String(raw.plugin_id ?? '');
+  const role = roleFromBackendBinding(raw);
+  const allowedCapabilities = Array.isArray(raw.allowed_capabilities)
+    ? raw.allowed_capabilities.map((c) => String(c))
+    : capabilitiesForRole(role);
+  const hitl =
+    typeof raw.hitl_required === 'boolean'
+      ? raw.hitl_required
+      : typeof raw.require_hitl === 'boolean'
+        ? raw.require_hitl
+        : true;
+
+  return {
+    id: String(raw.id ?? `${raw.bot_id ?? ''}:${pluginId}`),
+    bot_id: String(raw.bot_id ?? ''),
+    plugin_id: pluginId,
+    plugin_driver:
+      typeof raw.plugin_driver === 'string' && raw.plugin_driver
+        ? raw.plugin_driver
+        : inferPluginDriver(pluginId),
+    allowed_capabilities: allowedCapabilities,
+    required_role:
+      typeof raw.required_role === 'string' && raw.required_role
+        ? raw.required_role
+        : role === 'admin'
+          ? 'admin'
+          : 'member',
+    role,
+    require_hitl: hitl,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+export function toBotBindingInput(req: UpsertBotBindingRequest): BotPluginBindingInput {
+  return {
+    plugin_id: req.plugin_id,
+    plugin_driver: req.plugin_driver ?? inferPluginDriver(req.plugin_id),
+    allowed_capabilities: req.allowed_capabilities ?? capabilitiesForRole(req.role),
+    required_role: req.required_role ?? (req.role === 'admin' ? 'admin' : 'member'),
+    hitl_required: req.require_hitl,
+    enabled: req.enabled,
+  };
+}
+
+export function normalizeBotThreadSummary(raw: RawRecord): BotThreadSummary {
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? '') as SpaceId,
+    title: String(raw.title ?? ''),
+    participant_bot_ids: Array.isArray(raw.participant_bot_ids)
+      ? raw.participant_bot_ids.map((id) => String(id))
+      : [],
+    summarizer_bot_id:
+      typeof raw.summarizer_bot_id === 'string' ? raw.summarizer_bot_id : null,
+    rev: typeof raw.rev === 'number' ? raw.rev : undefined,
+    message_count: typeof raw.message_count === 'number' ? raw.message_count : undefined,
+    last_message_preview:
+      typeof raw.last_message_preview === 'string' ? raw.last_message_preview : undefined,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+export function normalizeBotThreadMessage(raw: RawRecord): BotThreadMessage {
+  const rawKind = String(raw.sender_type ?? raw.sender_kind ?? 'bot').toLowerCase();
+  const senderKind: 'user' | 'bot' | 'system' =
+    rawKind === 'user' || rawKind === 'system' ? rawKind : 'bot';
+  const senderId = String(
+    raw.sender_bot_id ?? raw.sender_user_id ?? raw.sender_id ?? '',
+  );
+  const senderName =
+    typeof raw.sender_name === 'string' && raw.sender_name.trim()
+      ? raw.sender_name.trim()
+      : senderKind === 'user'
+        ? '我'
+        : senderKind === 'system'
+          ? '系统'
+          : senderId || 'AI 同事';
+  const mentions = Array.isArray(raw.mentioned_bot_slugs)
+    ? raw.mentioned_bot_slugs.map((m) => String(m))
+    : Array.isArray(raw.mentions)
+      ? raw.mentions.map((m) => String(m))
+      : [];
+
+  return {
+    id: String(raw.id ?? ''),
+    thread_id: String(raw.thread_id ?? ''),
+    sender_kind: senderKind,
+    sender_id: senderId,
+    sender_name: senderName,
+    content: String(raw.content ?? ''),
+    mentions,
+    is_summary: Boolean(raw.is_summary),
+    rev: typeof raw.rev === 'number' ? raw.rev : undefined,
+    created_at: String(raw.created_at ?? ''),
+  };
+}
+
+export function normalizePostMessageResponse(raw: unknown): BotThreadMessage[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((m): m is RawRecord => typeof m === 'object' && m !== null)
+      .map(normalizeBotThreadMessage);
+  }
+  if (typeof raw !== 'object' || raw === null) return [];
+  const obj = raw as RawRecord;
+  const out: RawRecord[] = [];
+  if (typeof obj.user_message === 'object' && obj.user_message !== null) {
+    out.push(obj.user_message as RawRecord);
+  }
+  if (Array.isArray(obj.dispatched_bot_replies)) {
+    for (const item of obj.dispatched_bot_replies) {
+      if (typeof item === 'object' && item !== null) out.push(item as RawRecord);
+    }
+  }
+  if (typeof obj.summary_message === 'object' && obj.summary_message !== null) {
+    out.push(obj.summary_message as RawRecord);
+  }
+  return out.map(normalizeBotThreadMessage);
+}
+
+export function normalizeBotTeamTask(raw: RawRecord): BotTeamTask {
+  return {
+    id: String(raw.id ?? ''),
+    space_id: String(raw.space_id ?? '') as SpaceId,
+    thread_id: typeof raw.thread_id === 'string' ? raw.thread_id : null,
+    from_bot_id: typeof raw.from_bot_id === 'string' ? raw.from_bot_id : '',
+    to_bot_id: String(raw.to_bot_id ?? ''),
+    title: String(raw.title ?? ''),
+    status: String(raw.status ?? 'pending'),
+    result_text: typeof raw.result_text === 'string' ? raw.result_text : null,
+    created_at: String(raw.created_at ?? ''),
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+export function toCreateTeamTaskPayload(req: CreateBotTeamTaskRequest): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    to_bot_id: req.to_bot_id,
+    title: req.title,
+  };
+  if (req.thread_id) payload.thread_id = req.thread_id;
+  if (req.from_bot_id) payload.from_bot_id = req.from_bot_id;
+  if (req.payload) {
+    payload.payload = req.payload;
+  } else if (req.instructions?.trim()) {
+    payload.payload = { instructions: req.instructions.trim() };
+  }
+  return payload;
+}

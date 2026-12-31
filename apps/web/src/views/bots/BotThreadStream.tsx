@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Loader2, MessageSquarePlus, Sparkles } from 'lucide-react';
 import type {
   BotSummary,
@@ -36,6 +36,10 @@ export function BotThreadStream({
   onOpenCreateBot,
 }: BotThreadStreamProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const botNameById = useMemo(
+    () => new Map(bots.map((b) => [b.id, b.display_name])),
+    [bots],
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -144,13 +148,13 @@ export function BotThreadStream({
               <div className="bots-message-head">
                 {!isUser ? (
                   <CodyncAvatar
-                    seed={msg.sender_name || msg.sender_id}
+                    seed={botNameById.get(msg.sender_id) ?? (msg.sender_name || msg.sender_id)}
                     size="sm"
                     variant="bot"
                   />
                 ) : null}
                 <span className="bots-message-sender">
-                  {isUser ? '我' : msg.sender_name}
+                  {isUser ? '我' : (botNameById.get(msg.sender_id) ?? msg.sender_name)}
                 </span>
                 <span className="bots-message-time tabular-nums">
                   {formatMessageTime(msg.created_at)}

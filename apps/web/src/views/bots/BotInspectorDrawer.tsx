@@ -1,23 +1,17 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import {
-  BOT_PLUGIN_CATALOG,
-  type BotBindingRole,
-  type BotCapabilityBinding,
-  type BotSummary,
-  type BotTeamTask,
+  BOT_PLUGIN_CATALOG, type BotBindingRole, type BotCapabilityBinding,
+  type BotSummary, type BotTeamTask, type BotTrigger, type BotTriggerRun,
+  type CreateBotTriggerRequest, type RunBotTriggerResponse,
 } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
-import {
-  formatMessageTime,
-  isImeComposing,
-  PLUGIN_COPY,
-} from '../../hooks/botsWorkbenchHelpers';
+import { formatMessageTime, isImeComposing, PLUGIN_COPY } from '../../hooks/botsWorkbenchHelpers';
 import type {
-  CreateTeamTaskPayload,
-  InspectorMode,
+  CreateTeamTaskPayload, InspectorMode, OpenInspectorTab,
 } from '../../hooks/useBotsWorkbench';
 import { BaseSwitch, Select, type SelectOption } from '../../primitives';
+import { BotTriggersPanel } from './BotTriggersPanel';
 
 export interface BotInspectorDrawerProps {
   readonly mode: InspectorMode;
@@ -25,10 +19,14 @@ export interface BotInspectorDrawerProps {
   readonly inspectedBot: BotSummary | null;
   readonly bindings: readonly BotCapabilityBinding[];
   readonly teamTasks: readonly BotTeamTask[];
+  readonly triggers: readonly BotTrigger[];
+  readonly runsByTriggerId: Readonly<Record<string, readonly BotTriggerRun[]>>;
+  readonly loadingRunsId: string | null;
+  readonly runningTriggerId: string | null;
   readonly engineOptions: SelectOption[];
   readonly saving: boolean;
   readonly onClose: () => void;
-  readonly onSwitchMode: (mode: 'bot' | 'tasks') => void;
+  readonly onSwitchMode: (mode: OpenInspectorTab) => void;
   readonly onSelectInspectedBot: (botId: string) => void;
   readonly onUpdateBot: (
     botId: string,
@@ -37,13 +35,14 @@ export interface BotInspectorDrawerProps {
   readonly onUpsertBinding: (
     botId: string,
     pluginId: string,
-    patch: {
-      readonly enabled: boolean;
-      readonly role: BotBindingRole;
-      readonly require_hitl: boolean;
-    },
+    patch: { readonly enabled: boolean; readonly role: BotBindingRole; readonly require_hitl: boolean },
   ) => Promise<void>;
   readonly onCreateTeamTask: (payload: CreateTeamTaskPayload) => Promise<boolean>;
+  readonly onCreateTrigger: (botId: string, req: CreateBotTriggerRequest) => Promise<boolean>;
+  readonly onToggleTrigger: (triggerId: string, enabled: boolean) => Promise<void>;
+  readonly onDeleteTrigger: (triggerId: string) => Promise<void>;
+  readonly onRunTrigger: (triggerId: string) => Promise<RunBotTriggerResponse | null>;
+  readonly onLoadRuns: (triggerId: string) => Promise<void>;
 }
 
 const ROLE_OPTIONS: SelectOption[] = [
@@ -53,34 +52,30 @@ const ROLE_OPTIONS: SelectOption[] = [
 ];
 
 function taskDotClass(status: string): string {
-  if (status === 'failed') return 'is-failed';
-  if (status === 'running' || status === 'queued') return 'is-waiting';
+  if (status === 'failed' || status === 'cancelled') return 'is-failed';
+  if (status === 'running' || status === 'in_progress' || status === 'queued' || status === 'pending') {
+    return 'is-waiting';
+  }
   return 'is-done';
 }
 
 function taskStatusLabel(status: string): string {
-  if (status === 'queued') return '排队中';
-  if (status === 'running') return '执行中';
+  if (status === 'queued' || status === 'pending') return '排队中';
+  if (status === 'running' || status === 'in_progress') return '执行中';
   if (status === 'completed') return '已完成';
   if (status === 'failed') return '失败';
+  if (status === 'cancelled') return '已取消';
   return status;
 }
 
-export function BotInspectorDrawer({
-  mode,
-  bots,
-  inspectedBot,
-  bindings,
-  teamTasks,
-  engineOptions,
-  saving,
-  onClose,
-  onSwitchMode,
-  onSelectInspectedBot,
-  onUpdateBot,
-  onUpsertBinding,
-  onCreateTeamTask,
-}: BotInspectorDrawerProps) {
+export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
+  const {
+    mode, bots, inspectedBot, bindings, teamTasks, triggers, runsByTriggerId,
+    loadingRunsId, runningTriggerId, engineOptions, saving, onClose, onSwitchMode,
+    onSelectInspectedBot, onUpdateBot, onUpsertBinding, onCreateTeamTask,
+    onCreateTrigger, onToggleTrigger, onDeleteTrigger, onRunTrigger, onLoadRuns,
+  } = props;
+
   const [fromBotId, setFromBotId] = useState('');
   const [toBotId, setToBotId] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
@@ -98,9 +93,7 @@ export function BotInspectorDrawer({
   const submitTeamTask = async () => {
     if (!effectiveFromId || !effectiveToId || !taskTitle.trim()) return;
     const ok = await onCreateTeamTask({
-      fromBotId: effectiveFromId,
-      toBotId: effectiveToId,
-      title: taskTitle.trim(),
+      fromBotId: effectiveFromId, toBotId: effectiveToId, title: taskTitle.trim(),
     });
     if (ok) setTaskTitle('');
   };
@@ -116,39 +109,28 @@ export function BotInspectorDrawer({
   const open = mode !== 'closed';
 
   return (
-    <aside
-      className={`bots-inspector${open ? ' is-open' : ''}`}
-      aria-label="同事设定与协作检查器"
-      aria-hidden={!open}
-    >
+    <aside className={`bots-inspector${open ? ' is-open' : ''}`} aria-label="同事设定与协作检查器" aria-hidden={!open}>
       <div className="bots-inspector-inner">
         <div className="bots-inspector-header">
           <div className="bots-inspector-tabs" role="tablist" aria-label="抽屉视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'bot'}
-              className={`bots-inspector-tab${mode === 'bot' ? ' is-active' : ''}`}
-              onClick={() => onSwitchMode('bot')}
-            >
-              设定与权限
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'tasks'}
-              className={`bots-inspector-tab${mode === 'tasks' ? ' is-active' : ''}`}
-              onClick={() => onSwitchMode('tasks')}
-            >
-              协作派活
-            </button>
+            {([
+              ['bot', '设定与权限'],
+              ['triggers', '值班触发'],
+              ['tasks', '协作派活'],
+            ] as const).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                role="tab"
+                aria-selected={mode === tabId}
+                className={`bots-inspector-tab${mode === tabId ? ' is-active' : ''}`}
+                onClick={() => onSwitchMode(tabId)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <button
-            type="button"
-            className="bots-close-btn"
-            aria-label="收起侧边抽屉"
-            onClick={onClose}
-          >
+          <button type="button" className="bots-close-btn" aria-label="收起侧边抽屉" onClick={onClose}>
             <X size={15} strokeWidth={1.75} />
           </button>
         </div>
@@ -175,11 +157,7 @@ export function BotInspectorDrawer({
 
                 <section className="bots-inspector-card" aria-label="同事概况">
                   <div className="bots-profile-head">
-                    <CodyncAvatar
-                      seed={inspectedBot.handle || inspectedBot.id}
-                      size="md"
-                      variant="bot"
-                    />
+                    <CodyncAvatar seed={inspectedBot.handle || inspectedBot.id} size="md" variant="bot" />
                     <div className="bots-profile-meta">
                       <span className="bots-profile-name truncate">{inspectedBot.display_name}</span>
                       <span className="bots-profile-handle truncate">@{inspectedBot.handle}</span>
@@ -187,25 +165,17 @@ export function BotInspectorDrawer({
                     <BaseSwitch
                       checked={inspectedBot.enabled}
                       ariaLabel={`启用或停用 ${inspectedBot.display_name}`}
-                      onCheckedChange={(checked) =>
-                        void onUpdateBot(inspectedBot.id, { enabled: checked })
-                      }
+                      onCheckedChange={(checked) => void onUpdateBot(inspectedBot.id, { enabled: checked })}
                     />
                   </div>
-
-                  {inspectedBot.description ? (
-                    <p className="bots-profile-desc">{inspectedBot.description}</p>
-                  ) : null}
-
+                  {inspectedBot.description ? <p className="bots-profile-desc">{inspectedBot.description}</p> : null}
                   <div className="bots-inspector-field">
                     <span className="bots-inspector-label">执行引擎</span>
                     <Select
                       ariaLabel="选择执行引擎"
                       className="bots-engine-select"
                       value={inspectedBot.model_hint ?? ''}
-                      onChange={(nextVal) =>
-                        void onUpdateBot(inspectedBot.id, { model_hint: nextVal })
-                      }
+                      onChange={(nextVal) => void onUpdateBot(inspectedBot.id, { model_hint: nextVal })}
                       options={engineOptions}
                       disabled={saving}
                     />
@@ -221,7 +191,6 @@ export function BotInspectorDrawer({
                       const role: BotBindingRole = current?.role ?? 'read';
                       const requireHitl = current?.require_hitl ?? true;
                       const copy = PLUGIN_COPY[plugin.id] ?? { label: plugin.label, summary: '空间能力权限' };
-
                       return (
                         <div key={plugin.id} className="bots-matrix-row">
                           <div className="bots-matrix-row-top">
@@ -237,16 +206,13 @@ export function BotInspectorDrawer({
                               disabled={saving}
                               onClick={() =>
                                 void onUpsertBinding(inspectedBot.id, plugin.id, {
-                                  enabled: !enabled,
-                                  role,
-                                  require_hitl: requireHitl,
+                                  enabled: !enabled, role, require_hitl: requireHitl,
                                 })
                               }
                             >
                               {enabled ? '已授权' : '未授权'}
                             </button>
                           </div>
-
                           <div className="bots-matrix-controls">
                             <Select
                               ariaLabel={`${copy.label}权限级别`}
@@ -256,9 +222,7 @@ export function BotInspectorDrawer({
                               options={ROLE_OPTIONS}
                               onChange={(nextVal) =>
                                 void onUpsertBinding(inspectedBot.id, plugin.id, {
-                                  enabled,
-                                  role: nextVal as BotBindingRole,
-                                  require_hitl: requireHitl,
+                                  enabled, role: nextVal as BotBindingRole, require_hitl: requireHitl,
                                 })
                               }
                             />
@@ -270,9 +234,7 @@ export function BotInspectorDrawer({
                               disabled={saving || !enabled}
                               onClick={() =>
                                 void onUpsertBinding(inspectedBot.id, plugin.id, {
-                                  enabled,
-                                  role,
-                                  require_hitl: !requireHitl,
+                                  enabled, role, require_hitl: !requireHitl,
                                 })
                               }
                             >
@@ -287,6 +249,22 @@ export function BotInspectorDrawer({
                 </section>
               </>
             )
+          ) : mode === 'triggers' ? (
+            <BotTriggersPanel
+              bots={bots}
+              inspectedBot={inspectedBot}
+              triggers={triggers}
+              runsByTriggerId={runsByTriggerId}
+              loadingRunsId={loadingRunsId}
+              runningTriggerId={runningTriggerId}
+              saving={saving}
+              onSelectInspectedBot={onSelectInspectedBot}
+              onCreateTrigger={onCreateTrigger}
+              onToggleTrigger={onToggleTrigger}
+              onDeleteTrigger={onDeleteTrigger}
+              onRunTrigger={onRunTrigger}
+              onLoadRuns={onLoadRuns}
+            />
           ) : (
             <section className="bots-inspector-section" aria-label="团队协作派活">
               <div className="bots-inspector-card">
@@ -296,22 +274,8 @@ export function BotInspectorDrawer({
                 ) : (
                   <>
                     <div className="bots-task-pair">
-                      <Select
-                        ariaLabel="发起同事"
-                        className="bots-engine-select"
-                        value={effectiveFromId}
-                        onChange={setFromBotId}
-                        options={botSelectOptions}
-                        disabled={saving}
-                      />
-                      <Select
-                        ariaLabel="接收同事"
-                        className="bots-engine-select"
-                        value={effectiveToId}
-                        onChange={setToBotId}
-                        options={botSelectOptions}
-                        disabled={saving}
-                      />
+                      <Select ariaLabel="发起同事" className="bots-engine-select" value={effectiveFromId} onChange={setFromBotId} options={botSelectOptions} disabled={saving} />
+                      <Select ariaLabel="接收同事" className="bots-engine-select" value={effectiveToId} onChange={setToBotId} options={botSelectOptions} disabled={saving} />
                     </div>
                     <input
                       type="text"
@@ -324,12 +288,7 @@ export function BotInspectorDrawer({
                       disabled={saving}
                     />
                     <div className="bots-form-actions">
-                      <button
-                        type="button"
-                        className="bots-primary-btn"
-                        disabled={saving || !taskTitle.trim()}
-                        onClick={() => void submitTeamTask()}
-                      >
+                      <button type="button" className="bots-primary-btn" disabled={saving || !taskTitle.trim()} onClick={() => void submitTeamTask()}>
                         派发任务
                       </button>
                     </div>
@@ -346,15 +305,11 @@ export function BotInspectorDrawer({
                     <div key={task.id} className="bots-task-row">
                       <div className="bots-task-top">
                         <span className="bots-task-title truncate">{task.title}</span>
-                        <span
-                          className={`bots-status-dot ${taskDotClass(task.status)}`}
-                          title={taskStatusLabel(task.status)}
-                          aria-label={taskStatusLabel(task.status)}
-                        />
+                        <span className={`bots-status-dot ${taskDotClass(task.status)}`} title={taskStatusLabel(task.status)} aria-label={taskStatusLabel(task.status)} />
                       </div>
                       <div className="bots-task-meta">
                         <span className="truncate">
-                          {botNameMap.get(task.from_bot_id) ?? task.from_bot_id}
+                          {(task.from_bot_id ? botNameMap.get(task.from_bot_id) : '成员') ?? task.from_bot_id}
                           {' → '}
                           {botNameMap.get(task.to_bot_id) ?? task.to_bot_id}
                         </span>

@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import {
+  Clock,
   ListTodo,
   PanelRight,
   X,
@@ -63,6 +64,7 @@ export function BotsMatrixView() {
         desktop={wb.desktop}
         bots={wb.bots}
         threads={wb.threads}
+        onDutyBotIds={wb.onDutyBotIds}
         activeTarget={wb.activeTarget}
         searchQuery={wb.searchQuery}
         loading={wb.phase === 'loading'}
@@ -97,6 +99,18 @@ export function BotsMatrixView() {
           </div>
 
           <div className="bots-header-actions">
+            <ActionTooltip label="定时与事件值班" side="bottom">
+              <button
+                type="button"
+                className={`bots-circle-btn${wb.inspectorMode === 'triggers' ? ' is-active' : ''}`}
+                aria-label="定时与事件值班"
+                aria-pressed={wb.inspectorMode === 'triggers'}
+                onClick={() => wb.toggleInspector('triggers')}
+              >
+                <Clock size={15} strokeWidth={1.75} />
+              </button>
+            </ActionTooltip>
+
             <ActionTooltip label="协作派活" side="bottom">
               <button
                 type="button"
@@ -165,14 +179,23 @@ export function BotsMatrixView() {
             inspectedBot={wb.inspectedBot}
             bindings={wb.bindings}
             teamTasks={wb.teamTasks}
+            triggers={wb.triggers}
+            runsByTriggerId={wb.runsByTriggerId}
+            loadingRunsId={wb.loadingRunsId}
+            runningTriggerId={wb.runningTriggerId}
             engineOptions={wb.botEngineOptions}
-            saving={wb.phase === 'saving'}
+            saving={wb.phase === 'saving' || wb.savingTrigger}
             onClose={() => wb.setInspectorMode('closed')}
             onSwitchMode={(mode) => wb.setInspectorMode(mode)}
             onSelectInspectedBot={wb.setInspectedBotId}
             onUpdateBot={wb.handleUpdateBot}
             onUpsertBinding={wb.handleUpsertBinding}
             onCreateTeamTask={wb.handleCreateTeamTask}
+            onCreateTrigger={wb.handleCreateTrigger}
+            onToggleTrigger={wb.handleToggleTrigger}
+            onDeleteTrigger={wb.handleDeleteTrigger}
+            onRunTrigger={wb.handleRunTrigger}
+            onLoadRuns={wb.handleLoadRuns}
           />
         </div>
       </main>

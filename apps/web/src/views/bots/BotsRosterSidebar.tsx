@@ -1,5 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { Bot, Folder, Laptop, MessageSquarePlus, Plus, Search, X } from 'lucide-react';
+import { Bot, Clock, Folder, Laptop, MessageSquarePlus, Plus, Search, X } from 'lucide-react';
 import type { BotSummary, BotThreadSummary } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
@@ -14,6 +14,7 @@ export interface BotsRosterSidebarProps {
   readonly desktop: boolean;
   readonly bots: readonly BotSummary[];
   readonly threads: readonly BotThreadSummary[];
+  readonly onDutyBotIds?: ReadonlySet<string>;
   readonly activeTarget: ActiveWorkbenchTarget;
   readonly searchQuery: string;
   readonly loading: boolean;
@@ -29,6 +30,7 @@ export function BotsRosterSidebar({
   desktop,
   bots,
   threads,
+  onDutyBotIds,
   activeTarget,
   searchQuery,
   loading,
@@ -294,9 +296,17 @@ export function BotsRosterSidebar({
                       <span className="bots-item-name truncate">
                         {bot.display_name}
                       </span>
-                      <span className="bots-item-handle truncate">
-                        @{bot.handle}
-                        {bot.model_hint ? ` · ${bot.model_hint}` : ''}
+                      <span className="bots-item-sub-row">
+                        <span className="bots-item-handle truncate">
+                          @{bot.handle}
+                          {bot.model_hint ? ` · ${bot.model_hint}` : ''}
+                        </span>
+                        {onDutyBotIds?.has(bot.id) ? (
+                          <span className="bots-on-duty-label">
+                            <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
+                            <span>值班中</span>
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                     {!bot.enabled ? (

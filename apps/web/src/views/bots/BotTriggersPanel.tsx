@@ -1,0 +1,272 @@
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Clock, Loader2, Play, Plus, Trash2 } from 'lucide-react';
+import type {
+  BotSummary,
+  BotTrigger,
+  BotTriggerKind,
+  BotTriggerRun,
+  CreateBotTriggerRequest,
+  RunBotTriggerResponse,
+} from '../../api/bots';
+import {
+  BOT_TRIGGER_EVENT_LABELS,
+  formatTriggerDateTime,
+} from '../../hooks/botsWorkbenchHelpers';
+import { ActionTooltip, BaseSwitch, Select, type SelectOption } from '../../primitives';
+import { BotTriggerCreateForm } from './BotTriggerCreateForm';
+
+export interface BotTriggersPanelProps {
+  readonly bots: readonly BotSummary[];
+  readonly inspectedBot: BotSummary | null;
+  readonly triggers: readonly BotTrigger[];
+  readonly runsByTriggerId: Readonly<Record<string, readonly BotTriggerRun[]>>;
+  readonly loadingRunsId: string | null;
+  readonly runningTriggerId: string | null;
+  readonly saving: boolean;
+  readonly onSelectInspectedBot: (botId: string) => void;
+  readonly onCreateTrigger: (botId: string, req: CreateBotTriggerRequest) => Promise<boolean>;
+  readonly onToggleTrigger: (triggerId: string, enabled: boolean) => Promise<void>;
+  readonly onDeleteTrigger: (triggerId: string) => Promise<void>;
+  readonly onRunTrigger: (triggerId: string) => Promise<RunBotTriggerResponse | null>;
+  readonly onLoadRuns: (triggerId: string) => Promise<void>;
+}
+
+function triggerKindLabel(kind: BotTriggerKind): string {
+  if (kind === 'cron') return '定时';
+  if (kind === 'event') return '事件';
+  return '手动';
+}
+
+function statusDotClass(status: string): string {
+  if (status === 'failed') return 'is-failed';
+  if (status === 'running') return 'is-waiting';
+  if (status === 'succeeded' || status === 'completed') return 'is-done';
+  return 'is-idle';
+}
+
+function statusLabel(status: string): string {
+  if (status === 'running') return '运行中';
+  if (status === 'succeeded' || status === 'completed') return '上次成功';
+  if (status === 'failed') return '上次失败';
+  return '尚未运行';
+}
+
+export function BotTriggersPanel({
+  bots,
+  inspectedBot,
+  triggers,
+  runsByTriggerId,
+  loadingRunsId,
+  runningTriggerId,
+  saving,
+  onSelectInspectedBot,
+  onCreateTrigger,
+  onToggleTrigger,
+  onDeleteTrigger,
+  onRunTrigger,
+  onLoadRuns,
+}: BotTriggersPanelProps) {
+  const [formOpen, setFormOpen] = useState(false);
+  const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
+  const [feedbackById, setFeedbackById] = useState<Readonly<Record<string, string>>>({});
+
+  const botSelectOptions = useMemo<SelectOption[]>(
+    () => bots.map((b) => ({ value: b.id, label: `${b.display_name} (@${b.handle})` })),
+    [bots],
+  );
+
+  const botTriggers = useMemo(
+    () => (inspectedBot ? triggers.filter((t) => t.bot_id === inspectedBot.id) : []),
+    [triggers, inspectedBot],
+  );
+
+  const handleToggleRuns = (triggerId: string) => {
+    if (expandedRunsId === triggerId) {
+      setExpandedRunsId(null);
+      return;
+    }
+    setExpandedRunsId(triggerId);
+    void onLoadRuns(triggerId);
+  };
+
+  const handleRun = async (triggerId: string) => {
+    const res = await onRunTrigger(triggerId);
+    if (!res) return;
+    const msg =
+      res.posted_messages.length > 0
+        ? '已试跑并同步至对话流'
+        : res.run.status === 'failed'
+          ? '试跑失败，请展开查看原因'
+          : '已试跑完成';
+    setFeedbackById((prev) => ({ ...prev, [triggerId]: msg }));
+  };
+
+  if (!inspectedBot) {
+    return <div className="bots-empty-note">暂无可配置值班的同事，请先创建 AI 同事。</div>;
+  }
+
+  return (
+    <section className="bots-inspector-section" aria-label="自主值班触发器">
+      {bots.length > 1 ? (
+        <div className="bots-inspector-field">
+          <span className="bots-inspector-label">当前检视同事</span>
+          <Select
+            ariaLabel="选择检视的 AI 同事"
+            className="bots-engine-select"
+            value={inspectedBot.id}
+            onChange={onSelectInspectedBot}
+            options={botSelectOptions}
+            disabled={saving}
+          />
+        </div>
+      ) : null}
+
+      <div className="bots-trigger-toolbar">
+        <span className="bots-inspector-section-title">值班触发器</span>
+        <button
+          type="button"
+          className="bots-ghost-btn"
+          aria-expanded={formOpen}
+          onClick={() => setFormOpen((prev) => !prev)}
+        >
+          <Plus size={13} strokeWidth={1.75} />
+          <span>{formOpen ? '收起表单' : '新建触发器'}</span>
+        </button>
+      </div>
+
+      {formOpen ? (
+        <BotTriggerCreateForm
+          botId={inspectedBot.id}
+          saving={saving}
+          onCancel={() => setFormOpen(false)}
+          onSubmit={onCreateTrigger}
+        />
+      ) : null}
+
+      {botTriggers.length === 0 ? (
+        <div className="bots-empty-note">
+          尚未配置值班触发器，点击上方按钮或选择预设即可让 {inspectedBot.display_name} 自动值班。
+        </div>
+      ) : (
+        <div className="bots-task-list">
+          {botTriggers.map((trig) => {
+            const running = runningTriggerId === trig.id;
+            const expanded = expandedRunsId === trig.id;
+            const runs = runsByTriggerId[trig.id] ?? [];
+            const loadingRuns = loadingRunsId === trig.id;
+            const feedback = feedbackById[trig.id];
+            const scheduleText =
+              trig.kind === 'cron'
+                ? trig.cron_expr || '未设置 Cron'
+                : trig.kind === 'event' && trig.event_type
+                  ? (BOT_TRIGGER_EVENT_LABELS[trig.event_type] ?? trig.event_type)
+                  : '手动点击试跑';
+
+            return (
+              <article key={trig.id} className="bots-trigger-card">
+                <div className="bots-task-top">
+                  <div className="bots-trigger-title-group">
+                    <span
+                      className={`bots-status-dot ${statusDotClass(trig.last_status)}`}
+                      title={statusLabel(trig.last_status)}
+                      aria-label={statusLabel(trig.last_status)}
+                    />
+                    <span className="bots-task-title truncate">{trig.name}</span>
+                  </div>
+                  <BaseSwitch
+                    checked={trig.enabled}
+                    ariaLabel={`启用或停用触发器 ${trig.name}`}
+                    onCheckedChange={(checked) => void onToggleTrigger(trig.id, checked)}
+                  />
+                </div>
+
+                <div className="bots-trigger-meta">
+                  <span className="bots-trigger-kind">{triggerKindLabel(trig.kind)}</span>
+                  <span className={trig.kind === 'cron' ? 'bots-trigger-code truncate' : 'truncate'}>
+                    {scheduleText}
+                  </span>
+                </div>
+
+                <div className="bots-trigger-times tabular-nums">
+                  <span>上次：{formatTriggerDateTime(trig.last_run_at)}</span>
+                  {trig.kind === 'cron' && trig.next_run_at ? (
+                    <span>下次：{formatTriggerDateTime(trig.next_run_at)}</span>
+                  ) : null}
+                </div>
+
+                {feedback ? <div className="bots-trigger-feedback">{feedback}</div> : null}
+
+                <div className="bots-trigger-actions">
+                  <button
+                    type="button"
+                    className="bots-pill-toggle"
+                    disabled={running || saving}
+                    onClick={() => void handleRun(trig.id)}
+                  >
+                    {running ? (
+                      <Loader2 size={12} strokeWidth={2} className="bots-spin" />
+                    ) : (
+                      <Play size={12} strokeWidth={1.75} />
+                    )}
+                    <span>{running ? '试跑中…' : '立即试跑'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="bots-disclosure-btn"
+                    aria-expanded={expanded}
+                    onClick={() => handleToggleRuns(trig.id)}
+                  >
+                    <Clock size={12} strokeWidth={1.75} />
+                    <span>最近记录</span>
+                    {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                  </button>
+
+                  <ActionTooltip label="删除触发器" side="left">
+                    <button
+                      type="button"
+                      className="bots-close-btn"
+                      aria-label={`删除触发器 ${trig.name}`}
+                      disabled={saving}
+                      onClick={() => void onDeleteTrigger(trig.id)}
+                    >
+                      <Trash2 size={13} strokeWidth={1.75} />
+                    </button>
+                  </ActionTooltip>
+                </div>
+
+                {expanded ? (
+                  <div className="bots-trigger-runs" aria-label="最近运行记录">
+                    {loadingRuns ? (
+                      <div className="bots-trigger-run-empty">正在加载运行记录…</div>
+                    ) : runs.length === 0 ? (
+                      <div className="bots-trigger-run-empty">暂无运行记录</div>
+                    ) : (
+                      runs.map((run) => (
+                        <div key={run.id} className="bots-trigger-run-row">
+                          <span
+                            className={`bots-status-dot ${statusDotClass(run.status)}`}
+                            title={statusLabel(run.status)}
+                            aria-label={statusLabel(run.status)}
+                          />
+                          <div className="bots-trigger-run-body">
+                            <span className="bots-trigger-run-summary truncate">
+                              {run.error_message || run.summary || run.trigger_source}
+                            </span>
+                            <span className="bots-trigger-run-time tabular-nums">
+                              {formatTriggerDateTime(run.started_at)}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

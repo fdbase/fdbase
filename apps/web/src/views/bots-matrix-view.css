@@ -248,6 +248,20 @@
   background-color: var(--accent-fill);
 }
 
+.bots-status-dot.is-idle {
+  background-color: var(--tertiary);
+}
+
+.bots-on-duty-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .bots-empty-inline {
   padding: var(--space-8) var(--space-14);
   font-size: var(--text-caption);
@@ -724,8 +738,9 @@
 }
 
 .bots-inspector-tabs {
+  flex: 1;
   display: grid;
-  grid-template-columns: repeat(2, 96px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: var(--space-2);
   border-radius: var(--radius-pill);
   background-color: var(--field);
@@ -1087,4 +1102,145 @@
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-m);
   background-color: var(--group);
+}
+
+/* ==========================================================================
+   Autonomous On-Duty Triggers Panel
+   ========================================================================== */
+
+.bots-trigger-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.bots-trigger-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.bots-trigger-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.bots-trigger-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  min-width: 0;
+}
+
+.bots-trigger-kind {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  flex-shrink: 0;
+}
+
+.bots-trigger-code,
+.bots-mono-input {
+  font-family: var(--font-mono);
+}
+
+.bots-trigger-times {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-trigger-feedback {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-trigger-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+
+.bots-trigger-textarea {
+  width: 100%;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+  resize: vertical;
+  transition: background-color var(--hover);
+}
+
+.bots-trigger-textarea:focus {
+  background-color: var(--field-strong);
+}
+
+.bots-trigger-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.bots-field-error {
+  font-size: var(--text-caption);
+  color: var(--danger);
+}
+
+.bots-trigger-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border);
+}
+
+.bots-trigger-run-empty {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-trigger-run-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.bots-trigger-run-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-width: 0;
+  flex: 1;
+}
+
+.bots-trigger-run-summary {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  min-width: 0;
+}
+
+.bots-trigger-run-time {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  flex-shrink: 0;
 }
