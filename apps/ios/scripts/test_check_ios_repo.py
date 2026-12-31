@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -83,6 +85,67 @@ class TestCheckIOSRepoUIGuards(unittest.TestCase):
         self.assertIn("bare `.fixedSize()`", joined)
         self.assertIn(".fixedSize(horizontal: true", joined)
         self.assertIn("cornerRadius: 6.0", joined)
+
+
+class TestIOSFastCheckGates(unittest.TestCase):
+    def _create_monorepo_fixture(self, tmp: str, repo_check_exit: int = 0) -> Path:
+        mono_root = Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=str(mono_root), check=True)
+        subprocess.run(["git", "config", "user.email", "test@fdbase.invalid"], cwd=str(mono_root), check=True)
+        subprocess.run(["git", "config", "user.name", "FDBase Test"], cwd=str(mono_root), check=True)
+
+        app_root = mono_root / "apps" / "ios"
+        scripts_dir = app_root / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(__file__).resolve().parent / "fast-check.sh", scripts_dir / "fast-check.sh")
+
+        (scripts_dir / "check-ios-repo.py").write_text(
+            f"import sys\nsys.exit({repo_check_exit})\n", encoding="utf-8"
+        )
+        (scripts_dir / "check-ios-tooling-config.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        (scripts_dir / "verify-ios-release-bundle.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        for test_name in (
+            "test_generate_tone_tokens.py",
+            "test_check_ios_repo.py",
+            "test_check_ios_openapi_parity.py",
+            "test_check_ios_tooling_config.py",
+            "test_verify_ios_release_bundle.py",
+        ):
+            (scripts_dir / test_name).write_text("import unittest\n", encoding="utf-8")
+
+        docs_dir = app_root / "docs"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        (docs_dir / "note.md").write_text("clean baseline\n", encoding="utf-8")
+
+        subprocess.run(["git", "add", "."], cwd=str(mono_root), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(mono_root), check=True)
+        return app_root
+
+    def test_fast_check_propagates_first_hygiene_subcheck_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = self._create_monorepo_fixture(tmp, repo_check_exit=1)
+            proc = subprocess.run(
+                ["bash", "scripts/fast-check.sh"],
+                cwd=str(app_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, f"Expected non-zero exit, stdout={proc.stdout}")
+            self.assertIn("FAIL [repo-hygiene]", proc.stderr)
+
+    def test_fast_check_uses_relative_git_diff_in_monorepo_subdir(self) -> None:
+        leaked_home = "/" + "Users" + "/dev/secret"
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = self._create_monorepo_fixture(tmp, repo_check_exit=0)
+            (app_root / "docs" / "note.md").write_text(f"leaked: {leaked_home}\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", "scripts/fast-check.sh"],
+                cwd=str(app_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, f"Expected secret-scan failure, stdout={proc.stdout}")
+            self.assertIn("Workstation path leaked in docs/note.md:1", proc.stderr)
 
 
 if __name__ == "__main__":

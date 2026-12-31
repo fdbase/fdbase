@@ -138,6 +138,14 @@ SANITIZATION_ALLOWLIST = frozenset({
     "contracts/diagnostics-redaction-golden.json",
 })
 
+STALE_IOS_PATH_ALLOWLIST = frozenset({
+    # Root-synced license/legal files legitimately declare sibling-platform scope.
+    "LICENSE",
+    "COMMERCIAL_LICENSE.md",
+    "TRADEMARK.md",
+    "NOTICE",
+})
+
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 USES_LINE_RE = re.compile(r"^\s*(?:-\s*)?uses\s*:\s*([^\s#]+)")
@@ -511,7 +519,7 @@ def check_sanitization(repo_root: Path, errors: list[str]) -> None:
                 errors.append(f"Private key material detected in {rel}:{lineno}")
             if SECRET_TOKEN_RE.search(line):
                 errors.append(f"High-confidence secret token detected in {rel}:{lineno}")
-            if STALE_IOS_PATH_RE.search(line):
+            if rel not in STALE_IOS_PATH_ALLOWLIST and STALE_IOS_PATH_RE.search(line):
                 errors.append(f"Stale sibling-platform path reference detected in {rel}:{lineno}")
     print(f"PASS: sanitization & standalone hygiene scan checked {checked} text file(s)")
 

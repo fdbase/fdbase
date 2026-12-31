@@ -54,7 +54,7 @@ run_stage() {
   fi
 }
 
-# Collect changed files (staged, unstaged, untracked) in a bash 3.2 compatible way.
+# Collect changed files (staged, unstaged, untracked) relative to apps/android/ (bash 3.2 compatible).
 CHANGED_FILES=()
 if [ "${RUN_ALL}" -eq 0 ]; then
   while IFS= read -r f; do
@@ -62,8 +62,10 @@ if [ "${RUN_ALL}" -eq 0 ]; then
     CHANGED_FILES+=("${f}")
   done <<EOF
 $( {
-  git diff --name-only HEAD 2>/dev/null || git diff --name-only --cached 2>/dev/null || true
-  git ls-files --others --exclude-standard 2>/dev/null || true
+  git -c core.quotePath=false diff --relative --name-only HEAD 2>/dev/null \
+    || git -c core.quotePath=false diff --relative --name-only --cached 2>/dev/null \
+    || true
+  git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null || true
 } | sort -u )
 EOF
 fi
@@ -148,29 +150,41 @@ PY
 stage_workflow_yaml() {
   local wf
   local count=0
+  local failed=0
   for wf in .github/workflows/*.yml .github/workflows/*.yaml; do
     [ -f "${wf}" ] || continue
     count=$((count + 1))
     if python3 -c "import yaml" >/dev/null 2>&1; then
-      python3 -c 'import sys, yaml; data = yaml.safe_load(open(sys.argv[1], encoding="utf-8")); assert data is not None' "${wf}"
+      if ! python3 -c 'import sys, yaml; data = yaml.safe_load(open(sys.argv[1], encoding="utf-8")); assert data is not None' "${wf}"; then
+        failed=1
+      fi
     elif command -v ruby >/dev/null 2>&1; then
-      ruby -ryaml -e 'data = YAML.safe_load_file(ARGV[0], aliases: true); raise "empty YAML" if data.nil?' "${wf}"
+      if ! ruby -ryaml -e 'data = YAML.safe_load_file(ARGV[0], aliases: true); raise "empty YAML" if data.nil?' "${wf}"; then
+        failed=1
+      fi
     else
       echo "WARN: neither PyYAML nor ruby available for YAML parse of ${wf}" >&2
     fi
   done
+  if [ "${failed}" -ne 0 ]; then
+    return 1
+  fi
   echo "Validated YAML syntax for ${count} workflow file(s)."
 }
 
 stage_repo_hygiene() {
-  python3 scripts/check-android-repo.py
-  python3 scripts/check-android-constitution.py
-  python3 scripts/check-openapi-contract-parity.py
+  local rc=0
+  python3 scripts/check-android-repo.py || rc=1
+  python3 scripts/check-android-constitution.py || rc=1
+  python3 scripts/check-openapi-contract-parity.py || rc=1
+  return "${rc}"
 }
 
 stage_script_tests() {
   python3 -m unittest \
     scripts/test_generate_tone_tokens.py \
+    scripts/test_check_android_repo.py \
+    scripts/test_check_android_constitution.py \
     scripts/test_check_openapi_contract_parity.py
 }
 
