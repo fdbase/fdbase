@@ -36,6 +36,7 @@ import { MOTION, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../ui";
 
 const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   home: "nav.home",
+  workspace: "nav.workspace",
   pages: "nav.pages",
   tables: "nav.tables",
   files: "nav.files",

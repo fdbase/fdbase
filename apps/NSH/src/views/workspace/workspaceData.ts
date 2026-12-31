@@ -11,6 +11,8 @@ import type {
   TableFieldType,
   TableRecord,
   TableSchema,
+  WorkspaceFilterKind,
+  WorkspaceNode,
 } from "../../lib/types";
 
 export interface MarkdownHeading {
@@ -338,11 +340,311 @@ export function getRecordTitle(record: TableRecord, fields: TableField[]): strin
   return t("tables.recordFallback", { id: record.id.slice(0, 8) });
 }
 
+export interface RelationLinkItem {
+  label: string;
+  uri: string | null;
+  raw: string;
+}
+
+export type ColumnAggregationSummary =
+  | {
+      fieldKey: string;
+      fieldName: string;
+      kind: "number";
+      count: number;
+      sum: number;
+      avg: number;
+    }
+  | {
+      fieldKey: string;
+      fieldName: string;
+      kind: "boolean";
+      checked: number;
+      total: number;
+    };
+
+export interface ParsedTargetUri {
+  space: string | null;
+  kind: string | null;
+  targetId: string | null;
+  recordId: string | null;
+}
+
+/** Parses `fdb://<space>/<kind>/<id>[/records/<recordId>]` into components. */
+export function parseTargetUri(uri: string | null | undefined): ParsedTargetUri {
+  if (!uri) return { space: null, kind: null, targetId: null, recordId: null };
+  const trimmed = uri.trim();
+  const match = /^fdb:\/\/([^/]+)\/([^/]+)\/([^/?#]+)(?:\/records\/([^/?#]+))?/i.exec(trimmed);
+  if (!match) return { space: null, kind: null, targetId: null, recordId: null };
+  return {
+    space: decodeURIComponent(match[1]),
+    kind: match[2].toLowerCase(),
+    targetId: decodeURIComponent(match[3]),
+    recordId: match[4] ? decodeURIComponent(match[4]) : null,
+  };
+}
+
+export function extractTargetIdFromNode(node: WorkspaceNode): string {
+  const parsed = parseTargetUri(node.target_uri);
+  return parsed.targetId || node.id;
+}
+
+/**
+ * Fallback synthesizer when `GET /api/v1/spaces/{space_id}/workspace/nodes` returns 404 or empty.
+ * Aggregates `listKbTree` (folders/pages/files) and `listTables` into unified `WorkspaceNode[]`.
+ */
+export function synthesizeWorkspaceNodesFromFallback(
+  spaceId: string,
+  kbNodes: KbNode[],
+  tables: TableSchema[],
+): WorkspaceNode[] {
+  const result: WorkspaceNode[] = [];
+  const flatKb = flattenKbNodes(kbNodes);
+  let pos = 1000;
+
+  for (const kb of flatKb) {
+    const kind = kb.kind === "folder" || kb.kind === "file" ? kb.kind : "page";
+    result.push({
+      id: `kb:${kb.id}`,
+      space_id: kb.space_id || spaceId,
+      parent_id: kb.parent_id ?? kb.folder_id ? `kb:${kb.parent_id ?? kb.folder_id}` : null,
+      position: pos,
+      provider_plugin: "core.kb",
+      node_kind: kind,
+      target_uri: `fdb://${spaceId}/${kind}/${kb.id}`,
+      title_cache: kb.title,
+      icon: null,
+      is_pinned: Boolean(kb.pinned),
+      archived_at: null,
+      created_at: kb.created_at,
+      updated_at: kb.updated_at,
+    });
+    pos += 1000;
+  }
+
+  for (const tbl of tables) {
+    result.push({
+      id: `tbl:${tbl.id}`,
+      space_id: tbl.space_id || spaceId,
+      parent_id: null,
+      position: pos,
+      provider_plugin: "core.tables",
+      node_kind: "table",
+      target_uri: `fdb://${spaceId}/table/${tbl.id}`,
+      title_cache: tbl.name,
+      icon: "table-2",
+      is_pinned: false,
+      archived_at: null,
+      updated_at: tbl.updated_at,
+    });
+    pos += 1000;
+  }
+
+  return result;
+}
+
+/**
+ * Filters unified workspace nodes by plugin enablement, node kind capsule, and search query.
+ * Preserves ancestor folder/parent nodes when a descendant matches so tree nesting stays intact.
+ */
+export function filterWorkspaceNodes(
+  nodes: WorkspaceNode[],
+  opts: {
+    kindFilter: WorkspaceFilterKind;
+    query?: string;
+    disabledPlugins?: ReadonlySet<string>;
+  },
+): WorkspaceNode[] {
+  const disabled = opts.disabledPlugins ?? new Set<string>();
+  const activeNodes = nodes.filter(
+    (n) => !n.archived_at && !disabled.has(n.provider_plugin),
+  );
+  const query = (opts.query ?? "").trim().toLowerCase();
+  const kindFilter = opts.kindFilter;
+
+  if (kindFilter === "all" && !query) {
+    return activeNodes;
+  }
+
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of activeNodes) byId.set(n.id, n);
+
+  const matchesLeaf = (node: WorkspaceNode): boolean => {
+    const kindOk =
+      kindFilter === "all"
+        ? true
+        : kindFilter === "page"
+          ? node.node_kind === "page"
+          : kindFilter === "table"
+            ? node.node_kind === "table"
+            : node.node_kind === "file";
+    if (!kindOk) return false;
+    if (!query) return true;
+    return node.title_cache.toLowerCase().includes(query);
+  };
+
+  const keepIds = new Set<string>();
+  for (const node of activeNodes) {
+    if (!matchesLeaf(node)) continue;
+    keepIds.add(node.id);
+    // Walk ancestors so nested matching nodes keep their parent context
+    let cursor = node.parent_id ?? null;
+    const visited = new Set<string>([node.id]);
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const parent = byId.get(cursor);
+      if (!parent) break;
+      keepIds.add(parent.id);
+      cursor = parent.parent_id ?? null;
+    }
+  }
+
+  return activeNodes.filter((n) => keepIds.has(n.id));
+}
+
+/** Builds hierarchical NSH `TreeItem[]` from unified `WorkspaceNode[]` (mixed nesting supported). */
+export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of nodes) byId.set(n.id, n);
+
+  const childrenByParent = new Map<string, WorkspaceNode[]>();
+  const roots: WorkspaceNode[] = [];
+
+  for (const n of nodes) {
+    const parentId = n.parent_id ?? null;
+    if (parentId && byId.has(parentId) && parentId !== n.id) {
+      const list = childrenByParent.get(parentId) ?? [];
+      list.push(n);
+      childrenByParent.set(parentId, list);
+    } else {
+      roots.push(n);
+    }
+  }
+
+  const sortNodes = (list: WorkspaceNode[]): WorkspaceNode[] =>
+    [...list].sort((a, b) => {
+      if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
+      if (a.node_kind === "folder" && b.node_kind !== "folder") return -1;
+      if (a.node_kind !== "folder" && b.node_kind === "folder") return 1;
+      if (a.position !== b.position) return a.position - b.position;
+      return compareLocaleText(a.title_cache, b.title_cache);
+    });
+
+  const visited = new Set<string>();
+  const toTreeItem = (node: WorkspaceNode): TreeItem => {
+    visited.add(node.id);
+    const rawKids = (childrenByParent.get(node.id) ?? []).filter((k) => !visited.has(k.id));
+    const kids = sortNodes(rawKids);
+    if (node.node_kind === "folder" || kids.length > 0) {
+      return {
+        id: node.id,
+        label: node.title_cache || t("pages.untitled"),
+        expandable: true,
+        children: kids.map(toTreeItem),
+      };
+    }
+    return {
+      id: node.id,
+      label: node.title_cache || t("pages.untitled"),
+    };
+  };
+
+  return sortNodes(roots).map(toTreeItem);
+}
+
+/** Parses `relation` cell values into clickable chips (`[[Title]]`, `fdb://...`, or `Label|fdb://...`). */
+export function parseRelationLinks(raw: unknown): RelationLinkItem[] {
+  if (raw === null || raw === undefined || raw === "") return [];
+  const entries = Array.isArray(raw)
+    ? raw.map((item) => String(item).trim()).filter(Boolean)
+    : String(raw)
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  return entries.map((entry) => {
+    const pipeIdx = entry.indexOf("|");
+    if (pipeIdx > 0) {
+      const left = entry.slice(0, pipeIdx).trim();
+      const right = entry.slice(pipeIdx + 1).trim();
+      if (right.startsWith("fdb://")) {
+        return { label: left || right, uri: right, raw: entry };
+      }
+    }
+    const wikiMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(entry);
+    if (wikiMatch) {
+      const target = wikiMatch[1].trim();
+      const alias = wikiMatch[2]?.trim();
+      return { label: alias || target, uri: null, raw: entry };
+    }
+    if (entry.startsWith("fdb://")) {
+      const parsed = parseTargetUri(entry);
+      const label = parsed.recordId
+        ? `${parsed.kind ?? "item"}:${parsed.recordId.slice(0, 8)}`
+        : (parsed.targetId ?? entry);
+      return { label, uri: entry, raw: entry };
+    }
+    return { label: entry, uri: null, raw: entry };
+  });
+}
+
+/** Computes Grid bottom-bar aggregations (number sum/avg, boolean checked/total). */
+export function computeTableAggregations(
+  fields: TableField[],
+  records: TableRecord[],
+): ColumnAggregationSummary[] {
+  const summaries: ColumnAggregationSummary[] = [];
+  for (const field of fields) {
+    if (field.type === "number") {
+      let sum = 0;
+      let count = 0;
+      for (const rec of records) {
+        const val = rec.cells[field.key];
+        if (typeof val === "number" && Number.isFinite(val)) {
+          sum += val;
+          count += 1;
+        } else if (typeof val === "string" && val.trim() !== "") {
+          const parsed = Number(val);
+          if (Number.isFinite(parsed)) {
+            sum += parsed;
+            count += 1;
+          }
+        }
+      }
+      summaries.push({
+        fieldKey: field.key,
+        fieldName: field.name,
+        kind: "number",
+        count,
+        sum,
+        avg: count > 0 ? sum / count : 0,
+      });
+    } else if (field.type === "boolean") {
+      let checked = 0;
+      for (const rec of records) {
+        if (Boolean(rec.cells[field.key])) checked += 1;
+      }
+      summaries.push({
+        fieldKey: field.key,
+        fieldName: field.name,
+        kind: "boolean",
+        checked,
+        total: records.length,
+      });
+    }
+  }
+  return summaries;
+}
+
 export function formatCellValue(field: TableField, raw: unknown): string {
   if (raw === null || raw === undefined || raw === "") return "";
   if (field.type === "boolean") return raw ? t("common.yes") : t("common.no");
   if (field.type === "number" && typeof raw === "number") {
     return raw.toLocaleString(resolvedBcp47());
+  }
+  if (field.type === "relation") {
+    const links = parseRelationLinks(raw);
+    return links.map((l) => l.label).join(" · ");
   }
   if (Array.isArray(raw)) {
     return raw.map((item) => String(item)).filter(Boolean).join(" · ");

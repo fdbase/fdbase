@@ -20,11 +20,13 @@ import type {
   CreateBotRequest,
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
+  CreateWorkspaceNodeRequest,
   KbNode,
   MemoryEntry,
   PluginItem,
   PostBotThreadMessageResponse,
   RecordMarkdownProjection,
+  ReorderWorkspaceNodeItem,
   SearchHit,
   SpaceItem,
   SystemEvent,
@@ -36,6 +38,8 @@ import type {
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
   UpdateBotRequest,
+  UpdateWorkspaceNodeRequest,
+  WorkspaceNode,
 } from "./types";
 
 export class ApiError extends Error {
@@ -255,7 +259,7 @@ function mapDocToKbNode(doc: ServerDocument): KbNode {
   };
 }
 
-function toServerFieldType(raw: string): TableFieldType {
+function toServerFieldType(raw: string): Exclude<TableFieldType, "relation"> {
   switch (raw) {
     case "number":
     case "boolean":
@@ -268,13 +272,21 @@ function toServerFieldType(raw: string): TableFieldType {
     case "checkbox":
       return "boolean";
     case "person":
+    case "relation":
       return "text";
     default:
       return "text";
   }
 }
 
-function mapFieldType(raw: string): TableFieldType {
+function mapFieldType(raw: string, optionsJson?: Record<string, unknown>): TableFieldType {
+  if (
+    raw === "relation" ||
+    optionsJson?.semantic_type === "relation" ||
+    optionsJson?.kind === "relation"
+  ) {
+    return "relation";
+  }
   return toServerFieldType(raw);
 }
 
@@ -283,14 +295,21 @@ function mapServerField(f: ServerTableField): TableField {
   const options = Array.isArray(rawOpts)
     ? rawOpts.map((o) => (typeof o === "string" ? o : String((o as { label?: string; value?: string })?.label ?? o)))
     : undefined;
+  const relationTarget =
+    typeof f.options_json?.relation_target === "string"
+      ? f.options_json.relation_target
+      : typeof f.options_json?.target_table_id === "string"
+        ? f.options_json.target_table_id
+        : null;
   return {
     id: f.id,
     key: f.key,
     name: f.name,
-    type: mapFieldType(f.field_type),
+    type: mapFieldType(f.field_type, f.options_json),
     width: f.width_px || 150,
     required: f.required,
     options,
+    relation_target: relationTarget,
   };
 }
 
@@ -533,6 +552,51 @@ export const apiClient = {
     return { items: mapped };
   },
 
+  /* ── Unified Workspace Nodes (`/api/v1/spaces/{id}/workspace/nodes`) ─ */
+  listWorkspaceNodes: async (spaceId: string): Promise<{ nodes: WorkspaceNode[] }> => {
+    const raw = await request<WorkspaceNode[] | { nodes?: WorkspaceNode[] }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes`,
+    );
+    const nodes = Array.isArray(raw) ? raw : (raw.nodes ?? []);
+    return { nodes };
+  },
+
+  createWorkspaceNode: (spaceId: string, body: CreateWorkspaceNodeRequest) =>
+    request<WorkspaceNode>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes`,
+      body,
+    ),
+
+  updateWorkspaceNode: (nodeId: string, body: UpdateWorkspaceNodeRequest) =>
+    request<WorkspaceNode>(
+      "PATCH",
+      `/api/v1/workspace/nodes/${encodeURIComponent(nodeId)}`,
+      body,
+    ),
+
+  deleteWorkspaceNode: async (nodeId: string): Promise<{ deleted: boolean }> => {
+    const res = await request<{ deleted?: boolean } | undefined>(
+      "DELETE",
+      `/api/v1/workspace/nodes/${encodeURIComponent(nodeId)}`,
+    );
+    return { deleted: res?.deleted ?? true };
+  },
+
+  reorderWorkspaceNodes: async (
+    spaceId: string,
+    items: ReorderWorkspaceNodeItem[],
+  ): Promise<{ nodes: WorkspaceNode[] }> => {
+    const raw = await request<WorkspaceNode[] | { nodes?: WorkspaceNode[] }>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes/reorder`,
+      { items },
+    );
+    const nodes = Array.isArray(raw) ? raw : (raw.nodes ?? []);
+    return { nodes };
+  },
+
   /* ── Knowledge Base (`/api/v1/kb/{folders,documents,upload,search}`) ─ */
   listKbFolders: (spaceId: string) =>
     request<ServerFolder[]>("GET", `/api/v1/kb/folders?space_id=${encodeURIComponent(spaceId)}`),
@@ -751,6 +815,14 @@ export const apiClient = {
             fields: body.fields.map((f) => ({
               ...f,
               field_type: toServerFieldType(f.field_type),
+              ...(f.field_type === "relation"
+                ? {
+                    options_json: {
+                      ...(f.options_json ?? {}),
+                      semantic_type: "relation",
+                    },
+                  }
+                : {}),
             })),
           }
         : {}),
@@ -776,7 +848,18 @@ export const apiClient = {
     request<ServerTableField>(
       "POST",
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
-      { ...body, field_type: toServerFieldType(body.field_type) },
+      {
+        ...body,
+        field_type: toServerFieldType(body.field_type),
+        ...(body.field_type === "relation"
+          ? {
+              options_json: {
+                ...(body.options_json ?? {}),
+                semantic_type: "relation",
+              },
+            }
+          : {}),
+      },
     ).then(mapServerField),
 
   updateTableField: (
@@ -797,6 +880,14 @@ export const apiClient = {
         ...body,
         ...(body.field_type !== undefined
           ? { field_type: toServerFieldType(body.field_type) }
+          : {}),
+        ...(body.field_type === "relation"
+          ? {
+              options_json: {
+                ...(body.options_json ?? {}),
+                semantic_type: "relation",
+              },
+            }
           : {}),
       },
     ).then(mapServerField),

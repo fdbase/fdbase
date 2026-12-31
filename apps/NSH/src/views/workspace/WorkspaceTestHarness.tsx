@@ -3,15 +3,16 @@
  * Mocks `fdbase-native` via `setNativeBridgeMock` while real HTTP calls go through
  * `nsh/test`'s `open(..., { network })` stubs to test exact OpenAPI paths & DTO mapping.
  */
-import { mount, signal, Text, View } from "nsh";
+import { effect, mount, signal, Text, View } from "nsh";
 import { setNativeBridgeMock } from "../../lib/native";
-import { activeRoute, navigate } from "../../lib/store";
+import { activeRoute, activeRouteParams, navigate } from "../../lib/store";
 import { ToneButton, ToneToastHost } from "../../ui";
 import { FilesView } from "../FilesView";
 import { HomeView } from "../HomeView";
 import { MemoryView } from "../MemoryView";
 import { PagesView } from "../PagesView";
 import { TablesView } from "../TablesView";
+import { WorkspaceView } from "../WorkspaceView";
 
 setNativeBridgeMock({
   trustList: async () => [
@@ -41,8 +42,32 @@ setNativeBridgeMock({
   },
 });
 
+type HarnessPane = "home" | "workspace" | "pages" | "tables" | "files" | "memory";
+
 function WorkspaceTestHarness() {
   const ready = signal(true);
+  const isolatedPane = signal<HarnessPane | null>(null);
+
+  // Sync harness pane when code inside views calls `navigate(...)` (e.g. MemoryView fdb:// jump)
+  effect(() => {
+    const _route = activeRoute();
+    const _params = activeRouteParams();
+    if (isolatedPane() !== null) {
+      void Promise.resolve().then(() => isolatedPane.set(null));
+    }
+  });
+
+  const activePane = (): HarnessPane => {
+    const override = isolatedPane();
+    if (override) return override;
+    const r = activeRoute();
+    if (r === "workspace" || r === "pages" || r === "tables" || r === "files") {
+      return "workspace";
+    }
+    if (r === "memory") return "memory";
+    return "home";
+  };
+
   return (
     <View class="flex-1 bg-background flex-col" testID="workspace-harness">
       <View class="flex-row items-center gap-1.5 px-3 py-2 border-b border-border bg-surface">
@@ -51,35 +76,60 @@ function WorkspaceTestHarness() {
           size="sm"
           variant="ghost"
           testID="harness-nav-home"
-          onPress={() => navigate("home")}
+          onPress={() => {
+            navigate("home");
+            isolatedPane.set("home");
+          }}
+        />
+        <ToneButton
+          label="知识库"
+          size="sm"
+          variant="ghost"
+          testID="harness-nav-workspace"
+          onPress={() => {
+            navigate("workspace");
+            isolatedPane.set("workspace");
+          }}
         />
         <ToneButton
           label="文档"
           size="sm"
           variant="ghost"
           testID="harness-nav-pages"
-          onPress={() => navigate("pages")}
+          onPress={() => {
+            navigate("pages");
+            isolatedPane.set("pages");
+          }}
         />
         <ToneButton
           label="表格"
           size="sm"
           variant="ghost"
           testID="harness-nav-tables"
-          onPress={() => navigate("tables")}
+          onPress={() => {
+            navigate("tables");
+            isolatedPane.set("tables");
+          }}
         />
         <ToneButton
           label="文件"
           size="sm"
           variant="ghost"
           testID="harness-nav-files"
-          onPress={() => navigate("files")}
+          onPress={() => {
+            navigate("files");
+            isolatedPane.set("files");
+          }}
         />
         <ToneButton
           label="记忆"
           size="sm"
           variant="ghost"
           testID="harness-nav-memory"
-          onPress={() => navigate("memory")}
+          onPress={() => {
+            navigate("memory");
+            isolatedPane.set("memory");
+          }}
         />
         <Text class="text-xs text-ink-tertiary ml-auto" testID="harness-route">
           {`active:${activeRoute()}`}
@@ -88,19 +138,22 @@ function WorkspaceTestHarness() {
 
       <If when={ready()}>
         <View class="flex-1 overflow-hidden">
-          <If when={activeRoute() === "home"}>
+          <If when={activePane() === "home"}>
             <HomeView />
           </If>
-          <If when={activeRoute() === "pages"}>
+          <If when={activePane() === "workspace"}>
+            <WorkspaceView />
+          </If>
+          <If when={activePane() === "pages"}>
             <PagesView />
           </If>
-          <If when={activeRoute() === "tables"}>
+          <If when={activePane() === "tables"}>
             <TablesView />
           </If>
-          <If when={activeRoute() === "files"}>
+          <If when={activePane() === "files"}>
             <FilesView />
           </If>
-          <If when={activeRoute() === "memory"}>
+          <If when={activePane() === "memory"}>
             <MemoryView />
           </If>
         </View>

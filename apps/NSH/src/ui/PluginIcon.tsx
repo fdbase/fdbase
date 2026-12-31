@@ -23,6 +23,7 @@ import coreProjectsSvg from "../../assets/icons/extensions/core-projects.svg";
 import coreRefinerySvg from "../../assets/icons/extensions/core-refinery.svg";
 import coreTablesSvg from "../../assets/icons/extensions/core-tables.svg";
 import coreWorkflowsSvg from "../../assets/icons/extensions/core-workflows.svg";
+import coreWorkspaceSvg from "../../assets/icons/extensions/core-workspace.svg";
 import crmPipelineSvg from "../../assets/icons/extensions/crm-pipeline.svg";
 import extMatrixExtractorSvg from "../../assets/icons/extensions/ext-matrix-extractor.svg";
 import extOfficeRefinerySvg from "../../assets/icons/extensions/ext-office-refinery.svg";
@@ -51,6 +52,7 @@ export type PluginIconKey =
   | "tone-obsidian-dark"
   | "tone-slate-pro"
   | "core-chat"
+  | "core-workspace"
   | "core-kb"
   | "core-tables"
   | "core-calendar"
@@ -78,6 +80,7 @@ export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
   "tone-obsidian-dark": toneObsidianDarkSvg,
   "tone-slate-pro": toneSlateProSvg,
   "core-chat": coreChatSvg,
+  "core-workspace": coreWorkspaceSvg,
   "core-kb": coreKbSvg,
   "core-tables": coreTablesSvg,
   "core-calendar": coreCalendarSvg,
@@ -96,6 +99,7 @@ export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
 
 const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
   chat: "core-chat",
+  workspace: "core-workspace",
   kb: "core-kb",
   tables: "core-tables",
   calendar: "core-calendar",

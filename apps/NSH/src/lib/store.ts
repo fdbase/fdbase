@@ -54,6 +54,7 @@ const PREF_ROUTE = "fdbase.pref.activeRoute";
 
 const VALID_ROUTES = new Set<WorkbenchRoute>([
   "home",
+  "workspace",
   "pages",
   "tables",
   "files",
@@ -63,6 +64,32 @@ const VALID_ROUTES = new Set<WorkbenchRoute>([
   "plugins",
   "settings",
 ]);
+
+/** Maps legacy parallel routes (`pages`/`tables`/`files`) into the unified `workspace` route. */
+export function resolveCanonicalRoute(
+  route: WorkbenchRoute,
+  params: RouteParams = {},
+): { route: WorkbenchRoute; params: RouteParams } {
+  if (route === "pages") {
+    return {
+      route: "workspace",
+      params: { ...params, workspaceKind: params.workspaceKind ?? "page" },
+    };
+  }
+  if (route === "tables") {
+    return {
+      route: "workspace",
+      params: { ...params, workspaceKind: params.workspaceKind ?? "table" },
+    };
+  }
+  if (route === "files") {
+    return {
+      route: "workspace",
+      params: { ...params, workspaceKind: params.workspaceKind ?? "file" },
+    };
+  }
+  return { route, params };
+}
 
 const DEFAULT_LOCAL_SERVER_NAMES = new Set(["", "我的本机", "Local Machine", "This Mac"]);
 const DEFAULT_PERSONAL_SPACE_NAMES = new Set(["", "个人空间", "Personal Space"]);
@@ -139,18 +166,23 @@ export function toggleInspector(): void {
 }
 
 export function navigate(route: WorkbenchRoute, params: RouteParams = {}): void {
+  const canonical = resolveCanonicalRoute(route, params);
   batch(() => {
     const stack = historyStack().slice(0, historyIndex() + 1);
     const current = stack[stack.length - 1];
-    if (current && current.route === route && JSON.stringify(current.params) === JSON.stringify(params)) {
+    if (
+      current &&
+      current.route === canonical.route &&
+      JSON.stringify(current.params) === JSON.stringify(canonical.params)
+    ) {
       return;
     }
-    const nextStack = [...stack, { route, params }].slice(-64);
+    const nextStack = [...stack, canonical].slice(-64);
     historyStack.set(nextStack);
     historyIndex.set(nextStack.length - 1);
   });
-  void Storage.setItem(PREF_ROUTE, route).catch(() => undefined);
-  void nativeBridge.appStatePatch({ activeRoute: route }).catch(() => undefined);
+  void Storage.setItem(PREF_ROUTE, canonical.route).catch(() => undefined);
+  void nativeBridge.appStatePatch({ activeRoute: canonical.route }).catch(() => undefined);
 }
 
 export function goBack(): void {
@@ -241,7 +273,15 @@ const rawSpaces = signal<SpaceItem[]>([
     id: "default",
     name: "",
     slug: "personal",
-    enabled_plugins: ["core.chat", "core.kb", "core.tables", "core.bots", "core.meetings"],
+    enabled_plugins: [
+      "core.workspace",
+      "core.chat",
+      "core.kb",
+      "core.tables",
+      "core.bots",
+      "core.meetings",
+      "core.calendar",
+    ],
   },
 ]);
 const localizedSpaces = computed<SpaceItem[]>(() => rawSpaces().map(localizeSpace));
@@ -950,7 +990,8 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     }
     const route = prefs.activeRoute ?? savedRoute;
     if (route && VALID_ROUTES.has(route as WorkbenchRoute)) {
-      historyStack.set([{ route: route as WorkbenchRoute, params: {} }]);
+      const canonical = resolveCanonicalRoute(route as WorkbenchRoute, {});
+      historyStack.set([canonical]);
       historyIndex.set(0);
     }
     return prefs;

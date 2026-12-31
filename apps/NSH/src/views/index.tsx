@@ -1,7 +1,7 @@
 /**
  * Workbench view router barrel.
- * Imports the 5 Knowledge/Data views (`@ui-workspace`) and 2 Agent/Control views (`@ui-agent`),
- * mounting ONLY the active view via `<If>` so inactive views hold zero shortcuts or focus scopes.
+ * Mounts ONLY the active view via `<If>` so inactive views hold zero shortcuts or focus scopes.
+ * Legacy `pages` / `tables` / `files` routes automatically map into the unified `WorkspaceView`.
  */
 import { type JSX, View } from "nsh";
 import { activeRoute } from "../lib/store";
@@ -13,7 +13,8 @@ import { MemoryView } from "./MemoryView";
 import { PagesView } from "./PagesView";
 import { PluginsView } from "./PluginsView";
 import { SettingsView } from "./SettingsView";
-import { TablesView } from "./TablesView";
+import { TableCanvas, TablesView } from "./TablesView";
+import { WorkspaceView } from "./WorkspaceView";
 
 export {
   AgentWorkbenchView,
@@ -24,8 +25,14 @@ export {
   PagesView,
   PluginsView,
   SettingsView,
+  TableCanvas,
   TablesView,
+  WorkspaceView,
 };
+
+function isWorkspaceRoute(route: string): boolean {
+  return route === "workspace" || route === "pages" || route === "tables" || route === "files";
+}
 
 export function WorkbenchViewRouter(): JSX.Element {
   return (
@@ -33,14 +40,8 @@ export function WorkbenchViewRouter(): JSX.Element {
       <If when={activeRoute() === "home"}>
         <HomeView />
       </If>
-      <If when={activeRoute() === "pages"}>
-        <PagesView />
-      </If>
-      <If when={activeRoute() === "tables"}>
-        <TablesView />
-      </If>
-      <If when={activeRoute() === "files"}>
-        <FilesView />
+      <If when={isWorkspaceRoute(activeRoute())}>
+        <WorkspaceView />
       </If>
       <If when={activeRoute() === "memory"}>
         <MemoryView />

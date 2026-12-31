@@ -78,8 +78,8 @@ function buildStoreNetwork(): Record<string, StubResponse> {
 }
 
 describe("Plugin Marketplace icon coverage & catalog merge", () => {
-  test("maps all 15 built-in core modules and 10 official Registry entries to dedicated SVG assets", () => {
-    expect(CORE_PLUGIN_META.length).toBe(15);
+  test("maps all 16 built-in core modules and 10 official Registry entries to dedicated SVG assets", () => {
+    expect(CORE_PLUGIN_META.length).toBe(16);
     expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(10);
     expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(9);
 
@@ -188,8 +188,13 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     expect(byKey("skill.contract-reviewer")?.marketGroup).toBe("ai_agents");
 
     // 2. knowledge_docs
+    expect(byKey("core.workspace")?.marketGroup).toBe("knowledge_docs");
+    expect(byKey("core.workspace")?.openRoute).toBe("workspace");
+    expect(byKey("core.workspace")?.enabled).toBe(true);
+    expect(byKey("core.workspace")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.kb")?.marketGroup).toBe("knowledge_docs");
-    expect(byKey("core.kb")?.openRoute).toBe("pages");
+    expect(byKey("core.kb")?.openRoute).toBe("workspace");
+    expect(byKey("core.kb")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.refinery")?.marketGroup).toBe("knowledge_docs");
     expect(byKey("ext-office-refinery")?.marketGroup).toBe("knowledge_docs");
     expect(byKey("ext-office-refinery")?.status).toBe("connected");
@@ -198,12 +203,18 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
 
     // 3. data_extraction
     expect(byKey("core.tables")?.marketGroup).toBe("data_extraction");
+    expect(byKey("core.tables")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.ontology")?.marketGroup).toBe("data_extraction");
     expect(byKey("ext-matrix-extractor")?.marketGroup).toBe("data_extraction");
 
     // 4. team_collab
     expect(byKey("core.projects")?.marketGroup).toBe("team_collab");
+    expect(byKey("core.projects")?.enabled).toBe(false);
+    expect(byKey("core.projects")?.title).toBe("研发工单 / Issue 追踪");
+    expect(byKey("core.projects")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.calendar")?.marketGroup).toBe("team_collab");
+    expect(byKey("core.calendar")?.uiSlots).toContain("workspace_node");
+    expect(byKey("core.meetings")?.uiSlots).toContain("workspace_node");
     const collab = byKey("core.collab");
     expect(collab?.enabled).toBe(false);
     expect(collab?.title).toBe("协同评论与批注");
@@ -282,7 +293,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
 
     // Clicking "打开" on an enabled module navigates directly to its workbench route
     await app.press("id:plugin-open-route-core.kb");
-    await app.waitFor("text:route:pages");
+    await app.waitFor("text:route:workspace");
 
     // Orthogonal Capsule Tab: Templates (only templates, not themes or core)
     await app.press("id:plugins-tab-template");
