@@ -10,7 +10,7 @@ import { BotsView } from "./BotsView";
 import { FilesView } from "./FilesView";
 import { HomeView } from "./HomeView";
 import { MemoryView } from "./MemoryView";
-import { PagesView } from "./PagesView";
+import { PageEditorCanvas, PagesView } from "./PagesView";
 import { PluginsView } from "./PluginsView";
 import { SettingsView } from "./SettingsView";
 import { TableCanvas, TablesView } from "./TablesView";
@@ -22,6 +22,7 @@ export {
   FilesView,
   HomeView,
   MemoryView,
+  PageEditorCanvas,
   PagesView,
   PluginsView,
   SettingsView,

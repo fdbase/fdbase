@@ -20,6 +20,7 @@ import {
   dataRefreshTick,
   navigate,
   newItemRequest,
+  openDeepLink,
   pushToast,
 } from "../lib/store";
 import type {
@@ -40,13 +41,14 @@ import {
   ToneTooltip,
 } from "../ui";
 import { FilesView } from "./FilesView";
-import { PagesView } from "./PagesView";
+import { PageEditorCanvas } from "./PagesView";
 import { TableCanvas } from "./TablesView";
 import {
   buildWorkspaceTreeItems,
   extractTargetIdFromNode,
   filterWorkspaceNodes,
   getTableStarterPresets,
+  parseTargetUri,
   synthesizeWorkspaceNodesFromFallback,
   type TableStarterPreset,
 } from "./workspace/workspaceData";
@@ -879,9 +881,43 @@ export function WorkspaceView(): JSX.Element {
       {/* Right Main Canvas: seamlessly renders Page / Table / File canvas by selected node kind */}
       <View class="flex-1 flex-col overflow-hidden bg-background" testID="workspace-canvas">
         <If when={activeCanvasKind() === "page"}>
-          {/* TODO(verifier): switch to <PageEditorCanvas hideSidebar={true} pageId={selectedPageTargetId()} onSelectPageId={(id) => navigate("workspace", { workspaceKind: "page", pageId: id })} /> after merging feat/adr0005-nsh-editor */}
           <View class="flex-1 overflow-hidden" testID={`workspace-page-canvas-${selectedPageTargetId() ?? "default"}`}>
-            <PagesView />
+            <PageEditorCanvas
+              hideSidebar={true}
+              pageId={selectedPageTargetId()}
+              onSelectPageId={(pageId) => {
+                const matched = nodes().find(
+                  (n) => n.node_kind === "page" && extractTargetIdFromNode(n) === pageId,
+                );
+                if (matched) selectedNodeId.set(matched.id);
+                navigate("workspace", {
+                  workspaceKind: "page",
+                  pageId,
+                  ...(matched ? { nodeId: matched.id } : {}),
+                });
+              }}
+              onOpenEmbedUri={(uri) => {
+                const parsed = parseTargetUri(uri);
+                if (parsed.kind === "table" || parsed.kind === "tables") {
+                  navigate("workspace", {
+                    workspaceKind: "table",
+                    ...(parsed.targetId ? { tableId: parsed.targetId } : {}),
+                  });
+                } else if (parsed.kind === "file" || parsed.kind === "files") {
+                  navigate("workspace", {
+                    workspaceKind: "file",
+                    ...(parsed.targetId ? { fileId: parsed.targetId } : {}),
+                  });
+                } else if (parsed.kind === "page" || parsed.kind === "kb" || parsed.kind === "document") {
+                  navigate("workspace", {
+                    workspaceKind: "page",
+                    ...(parsed.targetId ? { pageId: parsed.targetId } : {}),
+                  });
+                } else {
+                  openDeepLink(uri);
+                }
+              }}
+            />
           </View>
         </If>
 

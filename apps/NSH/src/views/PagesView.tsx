@@ -201,6 +201,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
 
   let titleInputRef: InputRef | null = null;
   let editorRef: RichEditorRef | null = null;
+  let disposed = false;
   let suppressSessionSync = false;
   let lastSavedTitle = "";
   let lastSavedMarkdown = "";
@@ -379,7 +380,9 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const closeWikiPopup = () => {
     wikiTrigger.set(null);
     wikiActiveIndex.set(0);
-    wikiKeyPlugin.capturing = false;
+    if (!disposed) {
+      wikiKeyPlugin.capturing = false;
+    }
   };
 
   const handleExecuteSlashCommand = (cmdId: SlashCommandId) => {
@@ -410,7 +413,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   };
 
   const syncOverlaysFromSession = () => {
-    if (suppressSessionSync || editorComposing()) {
+    if (disposed || suppressSessionSync || editorComposing()) {
       return;
     }
 
@@ -497,6 +500,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   });
 
   cleanup(() => {
+    disposed = true;
     stopTransactionListener();
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
@@ -506,6 +510,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   });
 
   const loadPageIntoEditor = (page: KbNode | null) => {
+    if (disposed) return;
     if (autoSaveTimer) {
       clearTimeout(autoSaveTimer);
       autoSaveTimer = null;
@@ -543,6 +548,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   };
 
   const selectPageById = (pageId: string, opts?: { notifyParent?: boolean }) => {
+    if (disposed) return;
     const target = allNodes().find((n) => n.id === pageId && n.kind === "page");
     if (!target) {
       // Controlled mode: page may exist on server before local tree cache includes it

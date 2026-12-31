@@ -521,12 +521,14 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
       network: buildTestNetwork(),
     });
     await app.press("id:harness-nav-pages");
-    await app.waitFor("id:pages-view");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:page-editor-canvas");
     await app.waitFor("id:pages-rich-editor");
+    expect(app.count("id:pages-sidebar")).toBe(0);
     expect(app.texts()).toContain("已保存");
 
-    await app.press("id:pages-search-toggle");
-    await app.waitFor("id:pages-tree-search");
+    await app.press("id:workspace-search-toggle");
+    await app.waitFor("id:workspace-tree-search");
 
     await app.press("id:pages-outline-btn");
     await app.waitFor("id:pages-outline-section");
@@ -637,9 +639,10 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("text:撤销");
     await app.waitFor("id:memory-entry-mem-2");
 
-    // Clicking fdb:// source URI navigates to workspace -> pages canvas
+    // Clicking fdb:// source URI navigates to workspace -> embedded PageEditorCanvas
     await app.press("id:memory-source-mem-1");
-    await app.waitFor("id:pages-view");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:page-editor-canvas");
   });
 
   test("WorkspaceView falls back to aggregated KB+Tables tree on 404, filters by kind, and embeds hideSidebar TableCanvas", async () => {
@@ -775,11 +778,12 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("text:进行中看板");
     await app.waitFor("id:tables-kanban-view");
 
-    // 4. Relation chip in Row-as-Page sheet jumps directly to linked document
+    // 4. Relation chip in Row-as-Page sheet jumps directly to linked document in PageEditorCanvas
     await app.press("id:tables-kanban-card-rec-1");
     await app.waitFor("id:tables-row-sheet-body");
     await app.waitFor("id:tables-relation-chip-spec-0");
     await app.press("id:tables-relation-chip-spec-0");
-    await app.waitFor("id:pages-view");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:page-editor-canvas");
   });
 });
