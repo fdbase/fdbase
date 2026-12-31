@@ -9,7 +9,9 @@ import {
   getUnifiedExtensionCatalog,
   humanizeApiError,
 } from '../../api/client';
+import { desktopBridge } from '../../api/desktopBridge';
 import type { SpaceId } from '../../api/types';
+import { Select } from '../../primitives';
 import { DeclarativeCardRenderer } from '../../plugins/DeclarativeCardRenderer';
 import { SandboxCanvasFrame } from '../../plugins/SandboxCanvasFrame';
 import {
@@ -35,6 +37,7 @@ import {
   FALLBACK_UNIFIED_CATALOG,
   SANDBOX_BRIDGE_DEMO_SRCDOC,
 } from './sandboxDemos';
+import { LocalHarnessSection } from './LocalHarnessSection';
 import './unified-catalog.css';
 
 type DriverFilter = 'all' | PluginDriver;
@@ -68,6 +71,7 @@ export function UnifiedCatalogTab({
   const [cardFeedback, setCardFeedback] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
+  const isDesktop = desktopBridge.isDesktopRuntime();
 
   const effectiveSpaceId = useMemo<SpaceId>(() => {
     if (selectedSpaceId && spaces.some((s) => s.id === selectedSpaceId)) {
@@ -176,18 +180,18 @@ export function UnifiedCatalogTab({
         </div>
         <div className="ext-header-actions">
           {spaces.length > 0 ? (
-            <select
-              className="ext-select-compact"
-              aria-label="选择目录所属空间"
-              value={effectiveSpaceId}
-              onChange={(e) => setSelectedSpaceId(e.target.value)}
-            >
-              {spaces.map((space) => (
-                <option key={space.id} value={space.id}>
-                  {space.name}
-                </option>
-              ))}
-            </select>
+            <div className="ext-select-compact-wrap">
+              <Select
+                className="ext-select-compact"
+                ariaLabel="选择目录所属空间"
+                value={effectiveSpaceId}
+                onChange={(val) => setSelectedSpaceId(val)}
+                options={spaces.map((space) => ({
+                  value: space.id,
+                  label: space.name,
+                }))}
+              />
+            </div>
           ) : null}
           <button
             type="button"
@@ -211,6 +215,11 @@ export function UnifiedCatalogTab({
         <div className="ext-notice is-error" role="alert">
           {loadState.message}
         </div>
+      ) : null}
+
+      {/* Desktop Local Harness Plugins (First-Class Section) */}
+      {isDesktop && (driverFilter === 'all' || driverFilter === 'harness') ? (
+        <LocalHarnessSection compact />
       ) : null}
 
       {/* 6 UI Slots Occupancy Summary */}

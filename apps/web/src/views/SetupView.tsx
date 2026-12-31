@@ -21,7 +21,7 @@ import {
 import { humanizeApiError, setStoredToken } from '../api/client';
 import { createProvider, initSetup, testProvider } from '../api/endpoints';
 import type { ProviderKind, SetupInitResponse } from '../api/types';
-import { ActionTooltip } from '../primitives/BasePrimitives';
+import { ActionTooltip, Select } from '../primitives';
 import './auth-views.css';
 
 export interface SetupViewProps {
@@ -682,24 +682,25 @@ export function SetupView({
                     >
                       协议类型
                     </label>
-                    <select
+                    <Select
                       id="setup-provider-protocol"
-                      className="auth-input auth-select"
+                      ariaLabel="协议类型"
+                      className="auth-select"
                       value={providerProtocol}
-                      onChange={(e) =>
-                        handleProtocolChange(
-                          e.target.value as SetupProviderProtocol,
-                        )
+                      onChange={(val) =>
+                        handleProtocolChange(val as SetupProviderProtocol)
                       }
                       disabled={isBusy}
-                    >
-                      <option value="openai_compatible">
-                        OpenAI 兼容 (openai_compatible)
-                      </option>
-                      <option value="openai">OpenAI (openai)</option>
-                      <option value="anthropic">Anthropic (anthropic)</option>
-                      <option value="ollama">Ollama 本地 (ollama)</option>
-                    </select>
+                      options={[
+                        {
+                          value: 'openai_compatible',
+                          label: 'OpenAI 兼容 (openai_compatible)',
+                        },
+                        { value: 'openai', label: 'OpenAI (openai)' },
+                        { value: 'anthropic', label: 'Anthropic (anthropic)' },
+                        { value: 'ollama', label: 'Ollama 本地 (ollama)' },
+                      ]}
+                    />
                   </div>
                 </div>
 

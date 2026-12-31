@@ -207,3 +207,101 @@
   font-size: var(--text-caption);
   color: var(--attention);
 }
+
+/* Local Harness Plugins Section */
+.lh-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.lh-heading-compact {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.lh-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.lh-default-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lh-cmd-line {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.lh-telemetry-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.lh-telemetry-hint.is-warn {
+  color: var(--attention);
+}
+
+.ext-action-btn.is-active-default {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.lh-more-wrap {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.lh-more-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  width: 100%;
+  padding: var(--space-12) var(--space-16);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.lh-more-toggle:hover {
+  background-color: var(--field);
+}
+
+.lh-more-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.lh-more-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.lh-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}

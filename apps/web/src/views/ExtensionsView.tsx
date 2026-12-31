@@ -9,6 +9,7 @@ import {
 import {
   Check,
   Copy,
+  Laptop,
   Layers,
   Pencil,
   Plug,
@@ -36,6 +37,7 @@ import {
   updateMcpServer,
   updateSkill,
 } from '../api/client';
+import { desktopBridge } from '../api/desktopBridge';
 import type {
   McpServerSummary,
   McpTransport,
@@ -45,8 +47,9 @@ import type {
   SpaceId,
   WirePluginInfo,
 } from '../api/types';
+import { LocalHarnessSection } from '../components/extensions/LocalHarnessSection';
 import { UnifiedCatalogTab } from '../components/extensions/UnifiedCatalogTab';
-import { BaseSwitch } from '../primitives/BasePrimitives';
+import { BaseSwitch, Select } from '../primitives';
 import { useAppState } from '../state/app-store';
 import './extensions-view.css';
 
@@ -54,7 +57,7 @@ import './extensions-view.css';
    Shared Types & Helpers
    ========================================================================== */
 
-type ExtensionsTab = 'catalog' | 'mcp' | 'skills' | 'wire';
+type ExtensionsTab = 'catalog' | 'local-harness' | 'mcp' | 'skills' | 'wire';
 
 type AsyncStatus =
   | { kind: 'idle' }
@@ -607,15 +610,16 @@ function McpConnectorsTab() {
                 <label className="ext-label" htmlFor="mcp-transport-select">
                   传输协议
                 </label>
-                <select
+                <Select
                   id="mcp-transport-select"
-                  className="ext-select"
+                  ariaLabel="传输协议"
                   value={transport}
-                  onChange={(e) => setTransport(e.target.value as McpTransport)}
-                >
-                  <option value="http">HTTP (Streamable HTTP / SSE)</option>
-                  <option value="stdio">STDIO (本地子进程)</option>
-                </select>
+                  onChange={(val) => setTransport(val as McpTransport)}
+                  options={[
+                    { value: 'http', label: 'HTTP (Streamable HTTP / SSE)' },
+                    { value: 'stdio', label: 'STDIO (本地子进程)' },
+                  ]}
+                />
               </div>
 
               {transport === 'http' ? (
@@ -667,19 +671,19 @@ function McpConnectorsTab() {
                 <label className="ext-label" htmlFor="mcp-space-select">
                   作用域空间（可选）
                 </label>
-                <select
+                <Select
                   id="mcp-space-select"
-                  className="ext-select"
+                  ariaLabel="作用域空间"
                   value={spaceId}
-                  onChange={(e) => setSpaceId(e.target.value)}
-                >
-                  <option value="">全组织共享</option>
-                  {spaces.map((space) => (
-                    <option key={space.id} value={space.id}>
-                      {space.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSpaceId(val)}
+                  options={[
+                    { value: '', label: '全组织共享' },
+                    ...spaces.map((space) => ({
+                      value: space.id,
+                      label: space.name,
+                    })),
+                  ]}
+                />
               </div>
             </div>
 
@@ -925,18 +929,18 @@ function SpaceSkillsTab() {
         </div>
         <div className="ext-header-actions">
           {spaces.length > 0 ? (
-            <select
-              className="ext-select-compact"
-              aria-label="选择技能所属空间"
-              value={effectiveSpaceId}
-              onChange={(e) => setSelectedSpaceId(e.target.value)}
-            >
-              {spaces.map((space) => (
-                <option key={space.id} value={space.id}>
-                  {space.name}
-                </option>
-              ))}
-            </select>
+            <div className="ext-select-compact-wrap">
+              <Select
+                className="ext-select-compact"
+                ariaLabel="选择技能所属空间"
+                value={effectiveSpaceId}
+                onChange={(val) => setSelectedSpaceId(val)}
+                options={spaces.map((space) => ({
+                  value: space.id,
+                  label: space.name,
+                }))}
+              />
+            </div>
           ) : null}
           <button
             type="button"
@@ -1400,8 +1404,15 @@ const EXT_NAV_ITEMS: Array<{
   id: ExtensionsTab;
   label: string;
   icon: typeof Plug;
+  desktopOnly?: boolean;
 }> = [
   { id: 'catalog', label: '统一插件目录', icon: Layers },
+  {
+    id: 'local-harness',
+    label: '本机助手引擎',
+    icon: Laptop,
+    desktopOnly: true,
+  },
   { id: 'mcp', label: 'MCP 连接器', icon: Plug },
   { id: 'skills', label: '空间技能', icon: Sparkles },
   { id: 'wire', label: 'Wire 插件与反向 MCP', icon: Radio },
@@ -1413,12 +1424,17 @@ export interface ExtensionsViewProps {
 
 export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
   const [activeTab, setActiveTab] = useState<ExtensionsTab>('catalog');
+  const isDesktop = desktopBridge.isDesktopRuntime();
+  const visibleNavItems = useMemo(
+    () => EXT_NAV_ITEMS.filter((item) => !item.desktopOnly || isDesktop),
+    [isDesktop],
+  );
 
   return (
     <div className="ext-shell">
       <nav className="ext-nav" aria-label="扩展中心分组">
         <span className="ext-nav-label">扩展中心</span>
-        {EXT_NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (
@@ -1440,6 +1456,9 @@ export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
         <div className="ext-inner">
           {activeTab === 'catalog' ? (
             <UnifiedCatalogTab onOpenApprovals={onOpenApprovals} />
+          ) : null}
+          {activeTab === 'local-harness' && isDesktop ? (
+            <LocalHarnessSection />
           ) : null}
           {activeTab === 'mcp' ? <McpConnectorsTab /> : null}
           {activeTab === 'skills' ? <SpaceSkillsTab /> : null}

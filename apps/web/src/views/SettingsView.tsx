@@ -41,7 +41,7 @@ import {
   useSettingsSpaces,
   type LiveSettingsSection,
 } from '../hooks/useSettings';
-import { BaseSwitch, Dialog } from '../primitives';
+import { BaseSwitch, Dialog, Select } from '../primitives';
 import { WhatsNewSheet } from '../shell/WhatsNewSheet';
 import type { ThemePreference } from '../state/app-store';
 import './settings-view.css';
@@ -446,19 +446,19 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       选择成员
                     </label>
-                    <select
+                    <Select
                       id="space-member-user"
-                      className="settings-select"
+                      ariaLabel="选择成员"
                       value={membersDialog.selectedUserId}
-                      onChange={(e) => setSelectedUserId(e.target.value)}
-                    >
-                      <option value="">选择组织成员…</option>
-                      {orgMembers.map((member) => (
-                        <option key={member.id} value={member.id}>
-                          {member.display_name} ({member.email})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setSelectedUserId(val)}
+                      options={[
+                        { value: '', label: '选择组织成员…' },
+                        ...orgMembers.map((member) => ({
+                          value: member.id,
+                          label: `${member.display_name} (${member.email})`,
+                        })),
+                      ]}
+                    />
                   </div>
                   <div className="settings-field">
                     <label
@@ -467,18 +467,19 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       空间角色
                     </label>
-                    <select
+                    <Select
                       id="space-member-role"
-                      className="settings-select"
+                      ariaLabel="空间角色"
                       value={membersDialog.selectedRole}
-                      onChange={(e) =>
-                        setSelectedSpaceRole(e.target.value as SpaceRole)
+                      onChange={(val) =>
+                        setSelectedSpaceRole(val as SpaceRole)
                       }
-                    >
-                      <option value="admin">空间管理员</option>
-                      <option value="editor">可编辑</option>
-                      <option value="viewer">只读</option>
-                    </select>
+                      options={[
+                        { value: 'admin', label: '空间管理员' },
+                        { value: 'editor', label: '可编辑' },
+                        { value: 'viewer', label: '只读' },
+                      ]}
+                    />
                   </div>
                   <div className="settings-field is-full">
                     <button
@@ -510,21 +511,22 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
                       <div className="settings-row-actions">
                         {isAdmin ? (
                           <>
-                            <select
+                            <Select
                               className="settings-select-compact"
-                              aria-label={`${member.display_name} 的空间角色`}
+                              ariaLabel={`${member.display_name} 的空间角色`}
                               value={member.role}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 void handleChangeMemberRole(
                                   member,
-                                  e.target.value as SpaceRole,
+                                  val as SpaceRole,
                                 )
                               }
-                            >
-                              <option value="admin">空间管理员</option>
-                              <option value="editor">可编辑</option>
-                              <option value="viewer">只读</option>
-                            </select>
+                              options={[
+                                { value: 'admin', label: '空间管理员' },
+                                { value: 'editor', label: '可编辑' },
+                                { value: 'viewer', label: '只读' },
+                              ]}
+                            />
                             <button
                               type="button"
                               className="settings-action-btn is-danger"
@@ -705,19 +707,20 @@ function MembersSection({
                 <div className="settings-row-actions">
                   {isAdmin ? (
                     <>
-                      <select
+                      <Select
                         className="settings-select-compact"
-                        aria-label={`${member.display_name} 的组织角色`}
+                        ariaLabel={`${member.display_name} 的组织角色`}
                         value={member.role}
                         disabled={isBusy || isSelf}
-                        onChange={(e) =>
-                          void handleRoleChange(member, e.target.value as Role)
+                        onChange={(val) =>
+                          void handleRoleChange(member, val as Role)
                         }
-                      >
-                        <option value="owner">所有者</option>
-                        <option value="admin">管理员</option>
-                        <option value="member">成员</option>
-                      </select>
+                        options={[
+                          { value: 'owner', label: '所有者' },
+                          { value: 'admin', label: '管理员' },
+                          { value: 'member', label: '成员' },
+                        ]}
+                      />
                       <button
                         type="button"
                         className={`settings-action-btn${
@@ -815,16 +818,17 @@ function MembersSection({
                     >
                       组织角色
                     </label>
-                    <select
+                    <Select
                       id="member-role-select"
-                      className="settings-select"
+                      ariaLabel="组织角色"
                       value={inviteDialog.role}
-                      onChange={(e) => setInviteRole(e.target.value as Role)}
-                    >
-                      <option value="member">成员</option>
-                      <option value="admin">管理员</option>
-                      <option value="owner">所有者</option>
-                    </select>
+                      onChange={(val) => setInviteRole(val as Role)}
+                      options={[
+                        { value: 'member', label: '成员' },
+                        { value: 'admin', label: '管理员' },
+                        { value: 'owner', label: '所有者' },
+                      ]}
+                    />
                   </div>
                 </div>
               </div>
@@ -1161,23 +1165,21 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       协议类型
                     </label>
-                    <select
+                    <Select
                       id="provider-kind-select"
-                      className="settings-select"
+                      ariaLabel="协议类型"
                       value={editor.kind}
                       disabled={Boolean(editor.editingProvider)}
-                      onChange={(e) =>
-                        updateEditorField(
-                          'kind',
-                          e.target.value as ProviderKind,
-                        )
+                      onChange={(val) =>
+                        updateEditorField('kind', val as ProviderKind)
                       }
-                    >
-                      <option value="openai_compatible">OpenAI 兼容</option>
-                      <option value="anthropic">Anthropic</option>
-                      <option value="ollama">Ollama</option>
-                      <option value="gemini">Gemini</option>
-                    </select>
+                      options={[
+                        { value: 'openai_compatible', label: 'OpenAI 兼容' },
+                        { value: 'anthropic', label: 'Anthropic' },
+                        { value: 'ollama', label: 'Ollama' },
+                        { value: 'gemini', label: 'Gemini' },
+                      ]}
+                    />
                   </div>
                   <div className="settings-field is-full">
                     <label
@@ -1614,17 +1616,18 @@ function GeneralUpdatesSection({
               >
                 组织默认主题
               </label>
-              <select
+              <Select
                 id="settings-default-theme"
-                className="settings-select"
+                ariaLabel="组织默认主题"
                 value={form.defaultTheme}
-                onChange={(e) => updateFormField('defaultTheme', e.target.value)}
+                onChange={(val) => updateFormField('defaultTheme', val)}
                 disabled={!isAdmin || isLoading}
-              >
-                <option value="system">跟随系统</option>
-                <option value="light">浅色</option>
-                <option value="dark">深色</option>
-              </select>
+                options={[
+                  { value: 'system', label: '跟随系统' },
+                  { value: 'light', label: '浅色' },
+                  { value: 'dark', label: '深色' },
+                ]}
+              />
             </div>
             <div className="settings-field">
               <label
@@ -1633,19 +1636,18 @@ function GeneralUpdatesSection({
               >
                 更新通道
               </label>
-              <select
+              <Select
                 id="settings-update-channel"
-                className="settings-select"
+                ariaLabel="更新通道"
                 value={form.updateChannel}
-                onChange={(e) =>
-                  updateFormField('updateChannel', e.target.value)
-                }
+                onChange={(val) => updateFormField('updateChannel', val)}
                 disabled={!isAdmin || isLoading}
-              >
-                <option value="stable">stable（稳定版）</option>
-                <option value="beta">beta（预览版）</option>
-                <option value="nightly">nightly（每日构建）</option>
-              </select>
+                options={[
+                  { value: 'stable', label: 'stable（稳定版）' },
+                  { value: 'beta', label: 'beta（预览版）' },
+                  { value: 'nightly', label: 'nightly（每日构建）' },
+                ]}
+              />
             </div>
             <div className="settings-field">
               <label
@@ -1820,18 +1822,16 @@ function CorePluginsSection({
             </div>
           ) : null}
           {effectiveScope === 'space' && spaces.length > 0 ? (
-            <select
+            <Select
               className="settings-select-compact"
-              aria-label="选择配置空间"
+              ariaLabel="选择配置空间"
               value={effectiveSpaceId ?? ''}
-              onChange={(e) => setSelectedSpaceId(e.target.value || null)}
-            >
-              {spaces.map((space) => (
-                <option key={space.id} value={space.id}>
-                  {space.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setSelectedSpaceId(val || null)}
+              options={spaces.map((space) => ({
+                value: space.id,
+                label: space.name,
+              }))}
+            />
           ) : null}
           <button
             type="button"
@@ -2397,20 +2397,24 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     <label className="settings-label" htmlFor="api-token-scope">
                       权限作用域
                     </label>
-                    <select
+                    <Select
                       id="api-token-scope"
-                      className="settings-select"
+                      ariaLabel="权限作用域"
                       value={tokenForm.scopePreset}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         updateTokenField(
                           'scopePreset',
-                          e.target.value as 'read' | 'read_write',
+                          val as 'read' | 'read_write',
                         )
                       }
-                    >
-                      <option value="read">read（仅只读）</option>
-                      <option value="read_write">read + write（读写权限）</option>
-                    </select>
+                      options={[
+                        { value: 'read', label: 'read（仅只读）' },
+                        {
+                          value: 'read_write',
+                          label: 'read + write（读写权限）',
+                        },
+                      ]}
+                    />
                   </div>
                   <div className="settings-field">
                     <label className="settings-label" htmlFor="api-token-days">
@@ -2481,21 +2485,17 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       所属空间
                     </label>
-                    <select
+                    <Select
                       id="share-space-select"
-                      className="settings-select"
+                      ariaLabel="所属空间"
                       value={shareForm.spaceId}
-                      onChange={(e) =>
-                        updateShareField('spaceId', e.target.value)
-                      }
+                      onChange={(val) => updateShareField('spaceId', val)}
                       required
-                    >
-                      {spaces.map((space) => (
-                        <option key={space.id} value={space.id}>
-                          {space.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={spaces.map((space) => ({
+                        value: space.id,
+                        label: space.name,
+                      }))}
+                    />
                   </div>
                   <div className="settings-field">
                     <label
@@ -2504,20 +2504,21 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       资源类型
                     </label>
-                    <select
+                    <Select
                       id="share-kind-select"
-                      className="settings-select"
+                      ariaLabel="资源类型"
                       value={shareForm.resourceKind}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         updateShareField(
                           'resourceKind',
-                          e.target.value as ShareResourceKind,
+                          val as ShareResourceKind,
                         )
                       }
-                    >
-                      <option value="kb_document">知识库文档</option>
-                      <option value="table">数据表</option>
-                    </select>
+                      options={[
+                        { value: 'kb_document', label: '知识库文档' },
+                        { value: 'table', label: '数据表' },
+                      ]}
+                    />
                   </div>
                   <div className="settings-field is-full">
                     <label
@@ -2526,38 +2527,31 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       目标资源
                     </label>
-                    <select
+                    <Select
                       id="share-resource-select"
-                      className="settings-select"
+                      ariaLabel="目标资源"
                       value={shareForm.resourceId}
                       disabled={isLoadingShareResources}
-                      onChange={(e) =>
-                        updateShareField('resourceId', e.target.value)
-                      }
+                      onChange={(val) => updateShareField('resourceId', val)}
                       required
-                    >
-                      {isLoadingShareResources ? (
-                        <option value="">正在加载资源列表…</option>
-                      ) : shareForm.resourceKind === 'kb_document' ? (
-                        shareResources.docs.length === 0 ? (
-                          <option value="">当前空间暂无知识库文档</option>
-                        ) : (
-                          shareResources.docs.map((doc) => (
-                            <option key={doc.id} value={doc.id}>
-                              {doc.title}
-                            </option>
-                          ))
-                        )
-                      ) : shareResources.tables.length === 0 ? (
-                        <option value="">当前空间暂无数据表</option>
-                      ) : (
-                        shareResources.tables.map((table) => (
-                          <option key={table.id} value={table.id}>
-                            {table.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      options={
+                        isLoadingShareResources
+                          ? [{ value: '', label: '正在加载资源列表…' }]
+                          : shareForm.resourceKind === 'kb_document'
+                            ? shareResources.docs.length === 0
+                              ? [{ value: '', label: '当前空间暂无知识库文档' }]
+                              : shareResources.docs.map((doc) => ({
+                                  value: doc.id,
+                                  label: doc.title,
+                                }))
+                            : shareResources.tables.length === 0
+                              ? [{ value: '', label: '当前空间暂无数据表' }]
+                              : shareResources.tables.map((table) => ({
+                                  value: table.id,
+                                  label: table.name,
+                                }))
+                      }
+                    />
                   </div>
                   <div className="settings-field is-full">
                     <label
@@ -2602,22 +2596,23 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     >
                       有效期
                     </label>
-                    <select
+                    <Select
                       id="share-expires-select"
-                      className="settings-select"
+                      ariaLabel="有效期"
                       value={shareForm.expiresPreset}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         updateShareField(
                           'expiresPreset',
-                          e.target.value as '24' | '168' | '720' | 'never',
+                          val as '24' | '168' | '720' | 'never',
                         )
                       }
-                    >
-                      <option value="24">24 小时</option>
-                      <option value="168">7 天（168 小时）</option>
-                      <option value="720">30 天（720 小时）</option>
-                      <option value="never">永不过期</option>
-                    </select>
+                      options={[
+                        { value: '24', label: '24 小时' },
+                        { value: '168', label: '7 天（168 小时）' },
+                        { value: '720', label: '30 天（720 小时）' },
+                        { value: 'never', label: '永不过期' },
+                      ]}
+                    />
                   </div>
                 </div>
               </div>
