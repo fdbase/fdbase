@@ -52,4 +52,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.29"
