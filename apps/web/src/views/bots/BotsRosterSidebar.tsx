@@ -7,6 +7,7 @@ import {
   isImeComposing,
 } from '../../hooks/botsWorkbenchHelpers';
 import type { ActiveWorkbenchTarget } from '../../hooks/useBotsWorkbench';
+import type { BotAttentionDot } from '../../hooks/useBotsRealtime';
 import { ActionTooltip } from '../../primitives';
 
 export interface BotsRosterSidebarProps {
@@ -15,6 +16,8 @@ export interface BotsRosterSidebarProps {
   readonly bots: readonly BotSummary[];
   readonly threads: readonly BotThreadSummary[];
   readonly onDutyBotIds?: ReadonlySet<string>;
+  readonly dotByBotId?: Readonly<Record<string, BotAttentionDot>>;
+  readonly dotByThreadId?: Readonly<Record<string, BotAttentionDot>>;
   readonly activeTarget: ActiveWorkbenchTarget;
   readonly searchQuery: string;
   readonly loading: boolean;
@@ -25,12 +28,43 @@ export interface BotsRosterSidebarProps {
   readonly onOpenCreateRoom: () => void;
 }
 
+function renderAttentionDot(dot: BotAttentionDot | undefined) {
+  if (!dot) return null;
+  if (dot === 'pending_approval') {
+    return (
+      <span
+        className="notification-dot needs-you"
+        title="等待审批"
+        aria-label="等待审批"
+      />
+    );
+  }
+  if (dot === 'failed') {
+    return (
+      <span
+        className="notification-dot failed"
+        title="执行失败"
+        aria-label="执行失败"
+      />
+    );
+  }
+  return (
+    <span
+      className="notification-dot unread"
+      title="有未读动态"
+      aria-label="有未读动态"
+    />
+  );
+}
+
 export function BotsRosterSidebar({
   spaceName,
   desktop,
   bots,
   threads,
   onDutyBotIds,
+  dotByBotId,
+  dotByThreadId,
   activeTarget,
   searchQuery,
   loading,
@@ -239,6 +273,7 @@ export function BotsRosterSidebar({
                         ) : null}
                       </span>
                     </span>
+                    {renderAttentionDot(dotByThreadId?.[thread.id])}
                   </button>
                 );
               })}
@@ -309,13 +344,15 @@ export function BotsRosterSidebar({
                         ) : null}
                       </span>
                     </span>
-                    {!bot.enabled ? (
-                      <span
-                        className="bots-status-dot is-paused"
-                        title="已暂停"
-                        aria-label="已暂停"
-                      />
-                    ) : null}
+                    {dotByBotId?.[bot.id]
+                      ? renderAttentionDot(dotByBotId[bot.id])
+                      : !bot.enabled ? (
+                          <span
+                            className="bots-status-dot is-paused"
+                            title="已暂停"
+                            aria-label="已暂停"
+                          />
+                        ) : null}
                   </button>
                 );
               })}

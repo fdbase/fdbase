@@ -414,6 +414,42 @@ export type ChatStreamEvent =
 
 export type AttentionDot = 'none' | 'unread' | 'pending_approval' | 'failed';
 
+export interface BotReplyDeltaEvent {
+  type: 'bot_reply_delta';
+  rev?: number;
+  space_id: SpaceId;
+  thread_id: string;
+  bot_id: string;
+  bot_slug: string;
+  bot_name: string;
+  delta: string;
+  done: boolean;
+}
+
+export interface BotToolStepEvent {
+  type: 'bot_tool_step';
+  rev?: number;
+  space_id: SpaceId;
+  thread_id: string;
+  bot_id: string;
+  bot_slug: string;
+  tool_name: string;
+  summary: string;
+  status: 'running' | 'completed' | 'failed' | 'pending_approval' | string;
+  approval_id?: string | null;
+}
+
+export interface BotActivityEvent {
+  type: 'bot_activity';
+  rev?: number;
+  space_id: SpaceId;
+  thread_id?: string | null;
+  bot_id?: string | null;
+  action: string;
+  summary: string;
+  attention_dot?: AttentionDot;
+}
+
 export type SystemEvent =
   | {
       type: 'approval_created';
@@ -433,6 +469,9 @@ export type SystemEvent =
       conversation: ConversationSummary;
       attention_dot?: AttentionDot;
     }
+  | BotReplyDeltaEvent
+  | BotToolStepEvent
+  | BotActivityEvent
   | CollabActivityEvent
   | {
       type: 'removed';

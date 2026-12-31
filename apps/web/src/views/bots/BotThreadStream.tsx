@@ -1,51 +1,110 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { Loader2, MessageSquarePlus, Sparkles } from 'lucide-react';
-import type {
-  BotSummary,
-  BotThreadMessage,
-  BotThreadSummary,
-} from '../../api/bots';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown, Check, Copy, Loader2, MessageSquarePlus, Reply, Sparkles,
+} from 'lucide-react';
+import type { BotSummary, BotThreadMessage, BotThreadSummary } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
-  extractMentions,
-  formatMessageTime,
-  parseBotMessageTrace,
+  buildQuoteExcerpt, extractMentions, formatMessageTime,
+  parseBotMessageTrace, type QuotedBotMessage,
 } from '../../hooks/botsWorkbenchHelpers';
+import type { BotStreamingDraft } from '../../hooks/useBotsRealtime';
 import { MarkdownText } from '../chat/MarkdownText';
 import { ThinkingRow } from '../chat/ThinkingRow';
+import { BotInlineApprovalCard } from './BotInlineApprovalCard';
 
 export interface BotThreadStreamProps {
   readonly activeThread: BotThreadSummary | null;
   readonly activeBot: BotSummary | null;
   readonly bots: readonly BotSummary[];
   readonly messages: readonly BotThreadMessage[];
+  readonly streamingDrafts: readonly BotStreamingDraft[];
   readonly sending: boolean;
   readonly onStartDirectChat: (botId: string) => void;
   readonly onOpenCreateRoom: () => void;
   readonly onOpenCreateBot: () => void;
+  readonly onQuoteMessage: (quoted: QuotedBotMessage) => void;
+  readonly onApprovalResolved?: () => void;
+}
+
+const NEAR_BOTTOM_PX = 84;
+
+async function copyPlainText(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const helper = document.createElement('textarea');
+  helper.value = text;
+  helper.setAttribute('readonly', '');
+  helper.style.position = 'fixed';
+  helper.style.opacity = '0';
+  document.body.appendChild(helper);
+  helper.select();
+  document.execCommand('copy');
+  document.body.removeChild(helper);
 }
 
 export function BotThreadStream({
-  activeThread,
-  activeBot,
-  bots,
-  messages,
-  sending,
-  onStartDirectChat,
-  onOpenCreateRoom,
-  onOpenCreateBot,
+  activeThread, activeBot, bots, messages, streamingDrafts, sending,
+  onStartDirectChat, onOpenCreateRoom, onOpenCreateBot, onQuoteMessage, onApprovalResolved,
 }: BotThreadStreamProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const botNameById = useMemo(
-    () => new Map(bots.map((b) => [b.id, b.display_name])),
-    [bots],
+  const isNearBottomRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.display_name])), [bots]);
+  const draftSignature = useMemo(
+    () => streamingDrafts.map((d) => `${d.key}:${d.content.length}:${d.steps.length}`).join('|'),
+    [streamingDrafts],
   );
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, sending, activeThread?.id]);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
-  // Case 1: Empty workspace — no rooms and no bots yet
+  useEffect(() => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [activeThread?.id]);
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, draftSignature, sending]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+    isNearBottomRef.current = near;
+    setShowScrollBottom(!near);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, []);
+
+  const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
+    try {
+      await copyPlainText(text);
+      setCopiedMsgId(msgId);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMsgId(null);
+        copyTimerRef.current = null;
+      }, 1500);
+    } catch {
+      // Ignore clipboard errors silently.
+    }
+  }, []);
+
   if (!activeThread && !activeBot) {
     return (
       <div className="bots-stream-empty">
@@ -55,20 +114,12 @@ export function BotThreadStream({
           为不同岗位创建具名 AI 同事，或在协作房间里用 @ 提及多位同事分工配合。
         </p>
         <div className="bots-empty-actions">
-          <button
-            type="button"
-            className="bots-primary-btn"
-            onClick={onOpenCreateBot}
-          >
+          <button type="button" className="bots-primary-btn" onClick={onOpenCreateBot}>
             <Sparkles size={14} strokeWidth={1.75} />
             <span>新建 AI 同事</span>
           </button>
           {bots.length > 0 ? (
-            <button
-              type="button"
-              className="bots-ghost-btn"
-              onClick={onOpenCreateRoom}
-            >
+            <button type="button" className="bots-ghost-btn" onClick={onOpenCreateRoom}>
               <MessageSquarePlus size={14} strokeWidth={1.75} />
               <span>新建协作房间</span>
             </button>
@@ -78,30 +129,19 @@ export function BotThreadStream({
     );
   }
 
-  // Case 2: A bot is selected and has no 1:1 direct thread yet
   if (!activeThread && activeBot) {
     return (
       <div className="bots-stream-empty">
-        <CodyncAvatar
-          seed={activeBot.handle || activeBot.id}
-          size="lg"
-          variant="bot"
-        />
+        <CodyncAvatar seed={activeBot.handle || activeBot.id} size="lg" variant="bot" />
         <h2 className="bots-empty-title">{activeBot.display_name}</h2>
         <p className="bots-empty-meta">
-          @{activeBot.handle}
-          {activeBot.model_hint ? ` · ${activeBot.model_hint}` : ''}
+          @{activeBot.handle}{activeBot.model_hint ? ` · ${activeBot.model_hint}` : ''}
         </p>
         <p className="bots-empty-desc">
-          {activeBot.description ||
-            '在下方直接输入消息，或点击按钮开启与这位同事的专属直聊。'}
+          {activeBot.description || '在下方直接输入消息，或点击按钮开启与这位同事的专属直聊。'}
         </p>
         <div className="bots-empty-actions">
-          <button
-            type="button"
-            className="bots-primary-btn"
-            onClick={() => onStartDirectChat(activeBot.id)}
-          >
+          <button type="button" className="bots-primary-btn" onClick={() => onStartDirectChat(activeBot.id)}>
             发起直聊
           </button>
         </div>
@@ -109,95 +149,166 @@ export function BotThreadStream({
     );
   }
 
-  // Case 3: Active thread transcript
   return (
-    <div className="bots-messages-scroll" aria-live="polite">
-      {messages.length === 0 ? (
-        <div className="bots-empty-note">
-          房间已就绪，输入 <code>@all</code> 或 <code>@同事标识</code>{' '}
-          发起协作讨论。
-        </div>
-      ) : (
-        messages.map((msg) => {
-          const isUser = msg.sender_kind === 'user';
-          const isSystem = msg.sender_kind === 'system';
-          const parsed = isUser
-            ? { cleanContent: msg.content, steps: [] }
-            : parseBotMessageTrace(msg.content);
-          const mentions =
-            msg.mentions && msg.mentions.length > 0
-              ? msg.mentions
-              : extractMentions(msg.content);
+    <div className="bots-stream-shell">
+      <div ref={scrollRef} className="bots-messages-scroll" aria-live="polite" onScroll={handleScroll}>
+        <div className="bots-messages-inner">
+          {messages.length === 0 && streamingDrafts.length === 0 ? (
+            <div className="bots-empty-note">
+              房间已就绪，输入 <code>@all</code> 或 <code>@同事标识</code> 发起协作讨论。
+            </div>
+          ) : null}
 
-          if (isSystem) {
-            return (
-              <div key={msg.id} className="bots-system-notice">
-                <span>{msg.content}</span>
-                <span className="bots-message-time tabular-nums">
-                  {formatMessageTime(msg.created_at)}
-                </span>
-              </div>
-            );
-          }
-
-          return (
-            <article
-              key={msg.id}
-              className={`bots-message-row${isUser ? ' is-user' : ' is-agent'}`}
-            >
-              <div className="bots-message-head">
-                {!isUser ? (
-                  <CodyncAvatar
-                    seed={botNameById.get(msg.sender_id) ?? (msg.sender_name || msg.sender_id)}
-                    size="sm"
-                    variant="bot"
-                  />
-                ) : null}
-                <span className="bots-message-sender">
-                  {isUser ? '我' : (botNameById.get(msg.sender_id) ?? msg.sender_name)}
-                </span>
-                <span className="bots-message-time tabular-nums">
-                  {formatMessageTime(msg.created_at)}
-                </span>
-              </div>
-
-              {parsed.steps.length > 0 ? (
-                <div className="bots-trace-wrap">
-                  <ThinkingRow steps={parsed.steps} />
+          {messages.map((msg) => {
+            const isUser = msg.sender_kind === 'user';
+            if (msg.sender_kind === 'system') {
+              return (
+                <div key={msg.id} className="bots-system-notice">
+                  <span>{msg.content}</span>
+                  <span className="bots-message-time tabular-nums">{formatMessageTime(msg.created_at)}</span>
                 </div>
-              ) : null}
+              );
+            }
+            const parsed = isUser ? { cleanContent: msg.content, steps: [] } : parseBotMessageTrace(msg.content);
+            const mentions = msg.mentions && msg.mentions.length > 0 ? msg.mentions : extractMentions(msg.content);
+            const senderLabel = isUser ? '我' : (botNameById.get(msg.sender_id) ?? msg.sender_name);
+            const copyPayload = parsed.cleanContent || msg.content;
+            const approvalSteps = parsed.steps.filter((s) => Boolean(s.approval_id));
 
-              <div
-                className={`bots-message-bubble${isUser ? ' is-user' : ' is-agent'}`}
-              >
-                {mentions.length > 0 ? (
-                  <div className="bots-message-mentions">
-                    {mentions.map((handle) => (
-                      <span key={handle} className="bots-mention-tag">
-                        @{handle}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {parsed.cleanContent ? (
-                  <MarkdownText
-                    content={parsed.cleanContent}
-                    className="bots-markdown selectable"
-                  />
-                ) : null}
-              </div>
-            </article>
-          );
-        })
-      )}
+            return (
+              <article key={msg.id} className={`bots-message-row${isUser ? ' is-user' : ' is-agent'}`}>
+                <div className="bots-message-head">
+                  {!isUser ? (
+                    <CodyncAvatar
+                      seed={botNameById.get(msg.sender_id) ?? (msg.sender_name || msg.sender_id)}
+                      size="sm"
+                      variant="bot"
+                    />
+                  ) : null}
+                  <span className="bots-message-sender">{senderLabel}</span>
+                  <span className="bots-message-time tabular-nums">{formatMessageTime(msg.created_at)}</span>
+                </div>
 
-      {sending ? (
-        <div className="bots-sending-row" role="status">
-          <Loader2 size={14} strokeWidth={2} className="bots-spin" />
-          <span>同事正在协作处理中…</span>
+                {parsed.steps.length > 0 ? (
+                  <div className="bots-trace-wrap"><ThinkingRow steps={parsed.steps} /></div>
+                ) : null}
+
+                {approvalSteps.map((step, idx) =>
+                  step.approval_id ? (
+                    <BotInlineApprovalCard
+                      key={`${msg.id}-approval-${step.approval_id}-${idx}`}
+                      approvalId={step.approval_id}
+                      toolName={step.tool_name}
+                      summary={step.summary}
+                      onDecided={() => onApprovalResolved?.()}
+                    />
+                  ) : null,
+                )}
+
+                <div className={`bots-message-bubble${isUser ? ' is-user' : ' is-agent'}`}>
+                  {mentions.length > 0 ? (
+                    <div className="bots-message-mentions">
+                      {mentions.map((handle) => <span key={handle} className="bots-mention-tag">@{handle}</span>)}
+                    </div>
+                  ) : null}
+                  {parsed.cleanContent ? (
+                    <MarkdownText content={parsed.cleanContent} className="bots-markdown selectable" />
+                  ) : null}
+                </div>
+
+                <div className="bots-message-actions" role="toolbar" aria-label="消息快捷操作">
+                  <button
+                    type="button"
+                    className={`bots-msg-action-btn${copiedMsgId === msg.id ? ' is-copied' : ''}`}
+                    aria-label={copiedMsgId === msg.id ? '已复制正文' : '复制正文'}
+                    onClick={() => void handleCopyMessage(msg.id, copyPayload)}
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <><Check size={12} strokeWidth={2} aria-hidden="true" /><span>已复制</span></>
+                    ) : (
+                      <><Copy size={12} strokeWidth={1.75} aria-hidden="true" /><span>复制</span></>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="bots-msg-action-btn"
+                    aria-label="引用回复"
+                    onClick={() =>
+                      onQuoteMessage({
+                        id: msg.id,
+                        senderName: senderLabel,
+                        excerpt: buildQuoteExcerpt(copyPayload),
+                      })
+                    }
+                  >
+                    <Reply size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>引用回复</span>
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+
+          {streamingDrafts.map((draft) => {
+            const displayName = botNameById.get(draft.botId) ?? draft.botName;
+            const approvalSteps = draft.steps.filter((s) => Boolean(s.approval_id));
+            return (
+              <article key={draft.key} className="bots-message-row is-agent">
+                <div className="bots-message-head">
+                  <CodyncAvatar seed={draft.botSlug || draft.botId} size="sm" variant="bot" />
+                  <span className="bots-message-sender">{displayName}</span>
+                  <span className="bots-message-time">回复中…</span>
+                </div>
+
+                {draft.steps.length > 0 ? (
+                  <div className="bots-trace-wrap"><ThinkingRow steps={[...draft.steps]} isStreaming /></div>
+                ) : null}
+
+                {approvalSteps.map((step, idx) =>
+                  step.approval_id ? (
+                    <BotInlineApprovalCard
+                      key={`${draft.key}-approval-${step.approval_id}-${idx}`}
+                      approvalId={step.approval_id}
+                      toolName={step.tool_name}
+                      summary={step.summary}
+                      onDecided={() => onApprovalResolved?.()}
+                    />
+                  ) : null,
+                )}
+
+                <div className="bots-message-bubble is-agent">
+                  {draft.content ? (
+                    <MarkdownText content={draft.content} className="bots-markdown selectable" />
+                  ) : (
+                    <div className="chat-streaming-indicator" aria-label="正在生成回复">
+                      <span className="chat-streaming-dot" />
+                      <span className="chat-streaming-dot" />
+                      <span className="chat-streaming-dot" />
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+
+          {sending && streamingDrafts.length === 0 ? (
+            <div className="bots-sending-row" role="status">
+              <Loader2 size={14} strokeWidth={2} className="bots-spin" />
+              <span>同事正在协作处理中…</span>
+            </div>
+          ) : null}
+          <div ref={bottomRef} />
+        </div>
+      </div>
+
+      {showScrollBottom ? (
+        <div className="bots-scroll-bottom-wrap">
+          <button type="button" className="bots-scroll-bottom-btn" onClick={scrollToBottom} aria-label="回到底部">
+            <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
+            <span>回到底部</span>
+          </button>
         </div>
       ) : null}
-      <div ref={bottomRef} />
     </div>
   );
 }

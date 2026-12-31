@@ -22,14 +22,22 @@ import {
   PLUGIN_COPY,
   applyMentionCandidate,
   buildMentionCandidates,
+  buildQuoteExcerpt,
   deriveBotHandle,
   extractMentions,
   findDirectThreadForBot,
+  formatQuotedReply,
   getActiveMentionQuery,
   isImeComposing,
   parseBotMessageTrace,
   validateCronExpr,
 } from '../src/hooks/botsWorkbenchHelpers.ts';
+import {
+  INITIAL_BOTS_REALTIME_STATE,
+  clearTargetAttentionDots,
+  mergeBotAttentionDot,
+  reduceBotsRealtimeEvent,
+} from '../src/hooks/botsRealtimeReducer.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webSrcDir = path.resolve(__dirname, '../src');
@@ -282,17 +290,154 @@ test('presets and 8 capability plugin copy entries are complete', () => {
   assert.equal(Object.keys(PLUGIN_COPY).length, 8);
 });
 
+test('parseBotMessageTrace extracts approval_id and formatQuotedReply formats quotes', () => {
+  const raw = [
+    '```tool_trace',
+    JSON.stringify([
+      {
+        tool_name: 'core.tables.update_record',
+        status: 'pending_approval',
+        summary: '更新报价表第 3 行金额',
+        approval_id: 'apr-9001',
+      },
+    ]),
+    '```',
+    '',
+    '等待审批通过后继续执行。',
+  ].join('\n');
+
+  const parsed = parseBotMessageTrace(raw);
+  assert.equal(parsed.steps.length, 1);
+  assert.equal(parsed.steps[0].approval_id, 'apr-9001');
+  assert.equal(parsed.steps[0].status, 'pending_approval');
+  assert.equal(parsed.cleanContent, '等待审批通过后继续执行。');
+
+  const excerpt = buildQuoteExcerpt('  第一行\n第二行   正文  ');
+  assert.equal(excerpt, '第一行 第二行 正文');
+  const quoted = formatQuotedReply(
+    { id: 'm-1', senderName: '架构审查员', excerpt },
+    '请补充边界测试',
+  );
+  assert.equal(quoted, '> 架构审查员：第一行 第二行 正文\n\n请补充边界测试');
+  assert.equal(formatQuotedReply(null, '  纯文本  '), '纯文本');
+});
+
+test('useBotsRealtime reducer handles bot_reply_delta, bot_tool_step, and bot_activity', () => {
+  const ctx = { spaceId: 'sp-1', activeThreadId: 'th-1', now: 1000 };
+
+  let res = reduceBotsRealtimeEvent(
+    INITIAL_BOTS_REALTIME_STATE,
+    {
+      type: 'bot_reply_delta',
+      space_id: 'sp-1',
+      thread_id: 'th-1',
+      bot_id: 'b-1',
+      bot_slug: 'reviewer',
+      bot_name: '架构审查员',
+      delta: '你好，',
+      done: false,
+    },
+    ctx,
+  );
+  res = reduceBotsRealtimeEvent(
+    res.state,
+    {
+      type: 'bot_reply_delta',
+      space_id: 'sp-1',
+      thread_id: 'th-1',
+      bot_id: 'b-1',
+      bot_slug: 'reviewer',
+      bot_name: '架构审查员',
+      delta: '已完成检查。',
+      done: false,
+    },
+    ctx,
+  );
+  assert.equal(res.state.draftsByKey['th-1:b-1'].content, '你好，已完成检查。');
+
+  res = reduceBotsRealtimeEvent(
+    res.state,
+    {
+      type: 'bot_tool_step',
+      space_id: 'sp-1',
+      thread_id: 'th-1',
+      bot_id: 'b-1',
+      bot_slug: 'reviewer',
+      tool_name: 'core.kb.write',
+      summary: '准备写入架构评审纪要',
+      status: 'pending_approval',
+      approval_id: 'apr-42',
+    },
+    ctx,
+  );
+  assert.equal(res.state.draftsByKey['th-1:b-1'].steps.length, 1);
+  assert.equal(res.state.draftsByKey['th-1:b-1'].steps[0].approval_id, 'apr-42');
+  assert.equal(res.state.dotByBotId['b-1'], 'pending_approval');
+  assert.equal(res.state.dotByThreadId['th-1'], 'pending_approval');
+
+  res = reduceBotsRealtimeEvent(
+    res.state,
+    {
+      type: 'bot_reply_delta',
+      space_id: 'sp-1',
+      thread_id: 'th-1',
+      bot_id: 'b-1',
+      bot_slug: 'reviewer',
+      bot_name: '架构审查员',
+      delta: '',
+      done: true,
+    },
+    ctx,
+  );
+  assert.equal(res.state.draftsByKey['th-1:b-1'], undefined);
+  assert.equal(res.shouldRefreshThreadId, 'th-1');
+
+  res = reduceBotsRealtimeEvent(
+    res.state,
+    {
+      type: 'bot_activity',
+      space_id: 'sp-1',
+      thread_id: 'th-2',
+      bot_id: 'b-2',
+      action: 'trigger.completed',
+      summary: '每日早报已发布',
+      attention_dot: 'unread',
+    },
+    ctx,
+  );
+  assert.equal(res.state.dotByBotId['b-2'], 'unread');
+  assert.equal(res.state.dotByThreadId['th-2'], 'unread');
+  assert.equal(res.shouldRefreshThreads, true);
+  assert.equal(mergeBotAttentionDot('unread', 'failed'), 'failed');
+  assert.equal(mergeBotAttentionDot('pending_approval', 'unread'), 'pending_approval');
+
+  const afterOpen = clearTargetAttentionDots(res.state, { botId: 'b-2', threadId: 'th-2' });
+  assert.equal(afterOpen.dotByBotId['b-2'], undefined);
+  assert.equal(afterOpen.dotByThreadId['th-2'], undefined);
+  const keptApproval = clearTargetAttentionDots(afterOpen, { botId: 'b-1', threadId: 'th-1' });
+  assert.equal(keptApproval.dotByBotId['b-1'], 'pending_approval');
+  const clearedApproval = clearTargetAttentionDots(keptApproval, {
+    botId: 'b-1',
+    threadId: 'th-1',
+    includePendingApproval: true,
+  });
+  assert.equal(clearedApproval.dotByBotId['b-1'], undefined);
+});
+
 test('thin-view architecture constraints: all bots files <= 400 lines', () => {
   const files = [
     'api/botsTypes.ts',
     'api/botsContract.ts',
     'api/bots.ts',
     'hooks/botsWorkbenchHelpers.ts',
+    'hooks/botsRealtimeReducer.ts',
+    'hooks/useBotsRealtime.ts',
     'hooks/useBotTriggers.ts',
     'hooks/useBotsWorkbench.ts',
     'views/BotsMatrixView.tsx',
     'views/bots/BotsRosterSidebar.tsx',
     'views/bots/BotThreadStream.tsx',
+    'views/bots/BotInlineApprovalCard.tsx',
     'views/bots/BotComposer.tsx',
     'views/bots/BotInspectorDrawer.tsx',
     'views/bots/BotTriggersPanel.tsx',
@@ -304,6 +449,14 @@ test('thin-view architecture constraints: all bots files <= 400 lines', () => {
     const lines = fs.readFileSync(abs, 'utf8').split('\n').length;
     assert.ok(lines <= 400, `${rel} has ${lines} lines (limit 400)`);
   }
+  const realtimeLines = fs
+    .readFileSync(path.join(webSrcDir, 'hooks/useBotsRealtime.ts'), 'utf8')
+    .split('\n').length;
+  assert.ok(realtimeLines <= 260, `useBotsRealtime.ts has ${realtimeLines} lines (limit 260)`);
+  const approvalCardLines = fs
+    .readFileSync(path.join(webSrcDir, 'views/bots/BotInlineApprovalCard.tsx'), 'utf8')
+    .split('\n').length;
+  assert.ok(approvalCardLines <= 180, `BotInlineApprovalCard.tsx has ${approvalCardLines} lines (limit 180)`);
   const triggerLines = fs
     .readFileSync(path.join(webSrcDir, 'views/bots/BotTriggersPanel.tsx'), 'utf8')
     .split('\n').length;

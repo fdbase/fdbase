@@ -270,6 +270,30 @@ export function formatMessageTime(iso?: string): string {
   return `${hh}:${mm}`;
 }
 
+export interface QuotedBotMessage {
+  readonly id: string;
+  readonly senderName: string;
+  readonly excerpt: string;
+}
+
+export function buildQuoteExcerpt(raw: string, maxLength = 120): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength).trimEnd()}…`;
+}
+
+export function formatQuotedReply(
+  quoted: QuotedBotMessage | null | undefined,
+  body: string,
+): string {
+  const trimmed = body.trim();
+  if (!quoted || !trimmed) return trimmed;
+  const excerpt = buildQuoteExcerpt(quoted.excerpt, 140);
+  if (!excerpt) return trimmed;
+  const sender = quoted.senderName.trim() || '消息';
+  return `> ${sender}：${excerpt}\n\n${trimmed}`;
+}
+
 export interface ParsedBotMessage {
   readonly cleanContent: string;
   readonly steps: ToolTraceStep[];
@@ -301,6 +325,10 @@ export function parseBotMessageTrace(raw: string): ParsedBotMessage {
           rawStatus === 'pending_approval'
             ? rawStatus
             : 'completed';
+        const approvalId =
+          typeof item.approval_id === 'string' && item.approval_id.trim()
+            ? item.approval_id.trim()
+            : undefined;
         return {
           id: typeof item.id === 'string' ? item.id : `trace-${idx}`,
           tool_name: String(item.tool_name ?? item.tool ?? '协作步骤'),
@@ -311,6 +339,7 @@ export function parseBotMessageTrace(raw: string): ParsedBotMessage {
             typeof item.duration_ms === 'number' ? item.duration_ms : undefined,
           arguments: item.arguments,
           output: item.output,
+          approval_id: approvalId,
         };
       });
   } catch {

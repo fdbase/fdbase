@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { DiffPatchArtifactCard } from '../../components/DiffPatchArtifactCard';
 import { parseChatArtifacts } from '../../plugins/chatArtifactParser';
@@ -239,6 +239,15 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = useCallback(async () => {
     try {
@@ -256,30 +265,38 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         document.body.removeChild(helper);
       }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
     } catch {
       // Ignore clipboard permission errors silently.
     }
   }, [code]);
 
+  const displayLang = language.trim().toLowerCase() || 'text';
+
   return (
     <div className="md-code-card">
       <div className="md-code-header">
-        <span className="md-code-lang">{language || 'text'}</span>
+        <span className="md-code-lang">{displayLang}</span>
         <button
           type="button"
-          className="md-code-copy-btn"
+          className={`md-code-copy-btn${copied ? ' is-copied' : ''}`}
           onClick={() => void handleCopy()}
-          aria-label="复制代码"
+          aria-label={copied ? '已复制代码' : '复制代码'}
         >
           {copied ? (
             <>
-              <Check size={12} strokeWidth={2} />
+              <Check size={12} strokeWidth={2} aria-hidden="true" />
               <span>已复制</span>
             </>
           ) : (
             <>
-              <Copy size={12} strokeWidth={1.75} />
+              <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
               <span>复制</span>
             </>
           )}

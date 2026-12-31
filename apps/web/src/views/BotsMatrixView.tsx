@@ -65,6 +65,8 @@ export function BotsMatrixView() {
         bots={wb.bots}
         threads={wb.threads}
         onDutyBotIds={wb.onDutyBotIds}
+        dotByBotId={wb.dotByBotId}
+        dotByThreadId={wb.dotByThreadId}
         activeTarget={wb.activeTarget}
         searchQuery={wb.searchQuery}
         loading={wb.phase === 'loading'}
@@ -158,10 +160,13 @@ export function BotsMatrixView() {
               activeBot={wb.activeBot}
               bots={wb.bots}
               messages={wb.messages}
+              streamingDrafts={wb.streamingDrafts}
               sending={wb.phase === 'sending'}
               onStartDirectChat={(botId) => void wb.startDirectChat(botId)}
               onOpenCreateRoom={() => wb.setDialogMode('create-room')}
               onOpenCreateBot={() => wb.setDialogMode('create-bot')}
+              onQuoteMessage={wb.setQuotedMessage}
+              onApprovalResolved={wb.handleApprovalResolved}
             />
 
             <BotComposer
@@ -169,7 +174,10 @@ export function BotsMatrixView() {
               disabled={composerDisabled}
               sending={wb.phase === 'sending'}
               placeholder={composerPlaceholder}
+              quotedMessage={wb.quotedMessage}
+              onClearQuote={() => wb.setQuotedMessage(null)}
               onSend={wb.handleSendMessage}
+              onStop={wb.handleStopSending}
             />
           </div>
 

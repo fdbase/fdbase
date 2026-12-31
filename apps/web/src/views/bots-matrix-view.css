@@ -429,14 +429,28 @@
   margin-top: var(--space-6);
 }
 
+.bots-stream-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .bots-messages-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding: var(--space-8) var(--space-4) var(--space-20);
+}
+
+.bots-messages-inner {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-14);
-  padding: var(--space-8) var(--space-4);
 }
 
 .bots-empty-note {
@@ -492,6 +506,216 @@
 
 .bots-trace-wrap {
   max-width: min(640px, 100%);
+}
+
+.bots-message-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  opacity: 0;
+  transition: opacity var(--hover);
+}
+
+.bots-message-row:hover .bots-message-actions,
+.bots-message-row:focus-within .bots-message-actions {
+  opacity: 1;
+}
+
+.bots-msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  min-width: 58px;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  white-space: nowrap;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-msg-action-btn:hover,
+.bots-msg-action-btn.is-copied {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.bots-scroll-bottom-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--space-12);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.bots-scroll-bottom-btn {
+  pointer-events: auto;
+  height: 30px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-m);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.bots-scroll-bottom-btn:hover {
+  background-color: var(--surface);
+}
+
+.bots-scroll-bottom-btn:active {
+  transform: scale(0.98);
+}
+
+/* Inline HITL Approval Card — Width-locked Codync Asking / Settled Card */
+.bots-inline-approval {
+  width: 100%;
+  max-width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-14) var(--space-16);
+  border-radius: var(--radius-xl);
+  background-color: var(--group);
+}
+
+.bots-inline-approval.is-settled {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-l);
+}
+
+.bots-inline-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.bots-inline-approval-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--attention);
+  flex-shrink: 0;
+}
+
+.bots-inline-approval-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--warning);
+  flex-shrink: 0;
+}
+
+.bots-inline-approval.is-approved .bots-inline-approval-badge {
+  color: var(--text);
+}
+
+.bots-inline-approval.is-approved .bots-inline-approval-dot {
+  background-color: var(--accent-fill);
+}
+
+.bots-inline-approval.is-rejected .bots-inline-approval-badge {
+  color: var(--danger);
+}
+
+.bots-inline-approval.is-rejected .bots-inline-approval-dot {
+  background-color: var(--dot-failed);
+}
+
+.bots-inline-approval-tool {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.bots-inline-approval-settled-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-inline-approval-well {
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-size: var(--text-callout);
+  color: var(--text);
+  line-height: var(--leading-body);
+  user-select: text;
+}
+
+.bots-inline-approval-error {
+  font-size: var(--text-caption);
+  color: var(--danger);
+}
+
+.bots-inline-approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.bots-inline-approval-reject,
+.bots-inline-approval-approve {
+  min-width: 72px;
+  height: 30px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.bots-inline-approval-reject {
+  background-color: var(--field);
+  color: var(--danger);
+}
+
+.bots-inline-approval-reject:hover:not(:disabled) {
+  background-color: var(--danger-tint);
+}
+
+.bots-inline-approval-approve {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-inline-approval-reject:active:not(:disabled),
+.bots-inline-approval-approve:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.bots-inline-approval-reject:disabled,
+.bots-inline-approval-approve:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+  cursor: not-allowed;
 }
 
 .bots-message-bubble {
@@ -561,6 +785,9 @@
 .bots-composer-wrap {
   position: relative;
   flex-shrink: 0;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
 }
 
 .bots-mention-popover {
@@ -639,7 +866,68 @@
   border-color: var(--focus);
 }
 
+.bots-composer-quote {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+
+.bots-quote-icon {
+  flex-shrink: 0;
+  color: var(--tertiary);
+}
+
+.bots-composer-quote-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.bots-composer-quote-close {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-composer-quote-close:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.bots-textarea {
+  width: 100%;
+  min-height: 26px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: var(--space-2) 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  user-select: text;
+}
+
+.bots-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
 .bots-mention-bar {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -661,38 +949,44 @@
   color: var(--text);
 }
 
-.bots-composer-row {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--space-10);
+.bots-composer-slot {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.bots-textarea {
-  flex: 1;
-  min-height: 28px;
-  max-height: 140px;
-  padding: var(--space-4) 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-body);
-  line-height: var(--leading-body);
-  user-select: text;
-}
-
-.bots-send-btn {
+.bots-send-btn,
+.bots-stop-btn {
   width: 32px;
   height: 32px;
   border-radius: var(--radius-pill);
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: opacity var(--hover), transform var(--press);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
-.bots-send-btn:active:not(:disabled) {
+.bots-send-btn {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-stop-btn {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-stop-btn:hover {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-send-btn:active:not(:disabled),
+.bots-stop-btn:active {
   transform: scale(0.95);
 }
 

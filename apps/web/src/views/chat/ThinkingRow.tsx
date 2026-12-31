@@ -21,6 +21,7 @@ export interface ToolTraceStep {
   summary?: string;
   duration_ms?: number;
   output?: unknown;
+  approval_id?: string;
 }
 
 export interface ThinkingRowProps {

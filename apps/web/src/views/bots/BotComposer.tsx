@@ -1,11 +1,12 @@
 import {
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowUp, Loader2 } from 'lucide-react';
+import { ArrowUp, CornerDownRight, Square, X } from 'lucide-react';
 import type { BotSummary } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
@@ -14,6 +15,7 @@ import {
   getActiveMentionQuery,
   isImeComposing,
   type MentionRange,
+  type QuotedBotMessage,
 } from '../../hooks/botsWorkbenchHelpers';
 
 export interface BotComposerProps {
@@ -21,15 +23,23 @@ export interface BotComposerProps {
   readonly disabled: boolean;
   readonly sending: boolean;
   readonly placeholder: string;
+  readonly quotedMessage: QuotedBotMessage | null;
+  readonly onClearQuote: () => void;
   readonly onSend: (content: string) => Promise<boolean>;
+  readonly onStop?: () => void;
 }
+
+const MAX_TEXTAREA_HEIGHT_PX = 160;
 
 export function BotComposer({
   bots,
   disabled,
   sending,
   placeholder,
+  quotedMessage,
+  onClearQuote,
   onSend,
+  onStop,
 }: BotComposerProps) {
   const [text, setText] = useState('');
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
@@ -47,6 +57,13 @@ export function BotComposer({
     mentionCandidates.length > 0
       ? Math.min(highlightIndex, mentionCandidates.length - 1)
       : 0;
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT_PX)}px`;
+  }, [text]);
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const nextValue = event.target.value;
@@ -182,53 +199,80 @@ export function BotComposer({
       ) : null}
 
       <div className="bots-composer">
-        <div className="bots-mention-bar">
-          <button
-            type="button"
-            className="bots-mention-chip"
-            disabled={disabled}
-            onClick={() => insertQuickMention('all')}
-          >
-            @all
-          </button>
-          {enabledBots.slice(0, 6).map((bot) => (
+        {quotedMessage ? (
+          <div className="bots-composer-quote" role="status">
+            <CornerDownRight size={13} strokeWidth={1.75} className="bots-quote-icon" aria-hidden="true" />
+            <span className="bots-composer-quote-text truncate">
+              回复 {quotedMessage.senderName}：{quotedMessage.excerpt}
+            </span>
             <button
-              key={bot.id}
+              type="button"
+              className="bots-composer-quote-close"
+              aria-label="取消引用"
+              onClick={onClearQuote}
+            >
+              <X size={12} strokeWidth={2} />
+            </button>
+          </div>
+        ) : null}
+
+        <textarea
+          ref={textareaRef}
+          className="bots-textarea"
+          rows={1}
+          value={text}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
+          placeholder={placeholder}
+          aria-label="协作消息输入框"
+          disabled={disabled || sending}
+        />
+
+        <div className="bots-composer-toolbar">
+          <div className="bots-mention-bar">
+            <button
               type="button"
               className="bots-mention-chip"
               disabled={disabled}
-              onClick={() => insertQuickMention(bot.handle)}
+              onClick={() => insertQuickMention('all')}
             >
-              @{bot.handle}
+              @all
             </button>
-          ))}
-        </div>
+            {enabledBots.slice(0, 6).map((bot) => (
+              <button
+                key={bot.id}
+                type="button"
+                className="bots-mention-chip"
+                disabled={disabled}
+                onClick={() => insertQuickMention(bot.handle)}
+              >
+                @{bot.handle}
+              </button>
+            ))}
+          </div>
 
-        <div className="bots-composer-row">
-          <textarea
-            ref={textareaRef}
-            className="bots-textarea"
-            rows={1}
-            value={text}
-            onChange={handleChange}
-            onKeyDown={handleKeyDown}
-            placeholder={placeholder}
-            aria-label="协作消息输入框"
-            disabled={disabled || sending}
-          />
-          <button
-            type="button"
-            className="bots-send-btn"
-            aria-label="发送协作消息"
-            disabled={disabled || sending || !text.trim()}
-            onClick={() => void submit()}
-          >
-            {sending ? (
-              <Loader2 size={15} strokeWidth={2} className="bots-spin" />
+          <div className="bots-composer-slot">
+            {sending && onStop ? (
+              <button
+                type="button"
+                className="bots-stop-btn"
+                aria-label="停止发送"
+                onClick={onStop}
+              >
+                <Square size={12} strokeWidth={2.2} />
+              </button>
             ) : (
-              <ArrowUp size={16} strokeWidth={2.1} />
+              <button
+                type="button"
+                className="bots-send-btn"
+                aria-label="发送协作消息"
+                disabled={disabled || sending || !text.trim()}
+                onClick={() => void submit()}
+              >
+                <ArrowUp size={16} strokeWidth={2.1} />
+              </button>
             )}
-          </button>
+          </div>
         </div>
       </div>
     </div>
