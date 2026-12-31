@@ -1,4 +1,4 @@
-import { ApiRequestError, apiFetch, getStoredToken } from './client';
+import { apiFetch, apiFetchRaw } from './client';
 import type {
   ApprovalId,
   ApprovalStatus,
@@ -725,31 +725,13 @@ export async function downloadKbDocument(
   filename: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const headers = new Headers();
-  const token = getStoredToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  const res = await fetch(
+  const res = await apiFetchRaw(
     `/api/v1/kb/documents/${encodeURIComponent(id)}/download`,
     {
       method: 'GET',
-      headers,
       signal,
     },
   );
-  if (!res.ok) {
-    let code = `http_${res.status}`;
-    let message = res.statusText || `HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as { code?: unknown; message?: unknown };
-      if (typeof parsed.code === 'string') code = parsed.code;
-      if (typeof parsed.message === 'string') message = parsed.message;
-    } catch {
-      // Keep HTTP fallback message.
-    }
-    throw new ApiRequestError(res.status, code, message);
-  }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   try {
@@ -968,31 +950,13 @@ export async function exportTableCsv(
   filename: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const headers = new Headers();
-  const token = getStoredToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  const res = await fetch(
+  const res = await apiFetchRaw(
     `/api/v1/tables/${encodeURIComponent(tableId)}/export.csv`,
     {
       method: 'GET',
-      headers,
       signal,
     },
   );
-  if (!res.ok) {
-    let code = `http_${res.status}`;
-    let message = res.statusText || `HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as { code?: unknown; message?: unknown };
-      if (typeof parsed.code === 'string') code = parsed.code;
-      if (typeof parsed.message === 'string') message = parsed.message;
-    } catch {
-      // Keep HTTP fallback message.
-    }
-    throw new ApiRequestError(res.status, code, message);
-  }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   try {

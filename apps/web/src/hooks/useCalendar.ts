@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createCalendar,
   createCalendarEvent,
@@ -27,6 +27,7 @@ import type {
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from '../api/types';
+import { useAppState } from '../state/app-store';
 
 export type CalendarViewMode = 'month' | 'week';
 export type CalendarPhase =
@@ -85,6 +86,7 @@ export function computeCalendarRange(
 }
 
 export function useCalendar(spaceId: SpaceId | null) {
+  const { resyncEpoch } = useAppState();
   const [viewMode, setViewMode] = useState<CalendarViewMode>('month');
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [selectedCalendarId, setSelectedCalendarId] =
@@ -163,6 +165,17 @@ export function useCalendar(spaceId: SpaceId | null) {
     void loadData(controller.signal);
     return () => controller.abort();
   }, [loadData]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    const controller = new AbortController();
+    void loadData(controller.signal);
+    return () => controller.abort();
+  }, [loadData, resyncEpoch]);
 
   const refresh = useCallback(async () => {
     await loadData();

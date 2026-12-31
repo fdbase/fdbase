@@ -151,7 +151,7 @@ function getDownloadFilename(doc: DocumentDetail | DocumentSummary): string {
    ========================================================================== */
 
 export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
-  const { spaces } = useAppState();
+  const { spaces, resyncEpoch } = useAppState();
 
   const defaultSpaceId = useMemo<SpaceId>(() => {
     const found = spaces.find((s) => s.is_default) ?? spaces[0];
@@ -252,6 +252,18 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     void loadSpaceTree(effectiveSpaceId, controller.signal);
     return () => controller.abort();
   }, [effectiveSpaceId, loadSpaceTree]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    if (!effectiveSpaceId) return;
+    const controller = new AbortController();
+    void loadSpaceTree(effectiveSpaceId, controller.signal);
+    return () => controller.abort();
+  }, [effectiveSpaceId, loadSpaceTree, resyncEpoch]);
 
   const reloadWorkspace = useCallback(async () => {
     if (!effectiveSpaceId) return;

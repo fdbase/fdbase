@@ -145,6 +145,7 @@ export interface AppStateContextValue {
   attentionDots: Record<string, AttentionDot>;
   collabEventSeq: number;
   lastCollabEvent: CollabActivityEvent | null;
+  resyncEpoch: number;
   updateCheck: UpdateCheckResponse | null;
   theme: ThemePreference;
   resolvedTheme: 'light' | 'dark';
@@ -188,6 +189,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [collabEventSeq, setCollabEventSeq] = useState<number>(0);
   const [lastCollabEvent, setLastCollabEvent] =
     useState<CollabActivityEvent | null>(null);
+  const [resyncEpoch, setResyncEpoch] = useState<number>(0);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(
     null,
   );
@@ -406,6 +408,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setAttentionDots({});
       setCollabEventSeq(0);
       setLastCollabEvent(null);
+      setResyncEpoch(0);
       setUpdateCheck(null);
       setSessionExpired(true);
       setBootState((prev) => (prev === 'setup' ? 'setup' : 'unauthenticated'));
@@ -545,6 +548,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             lastEventRevRef.current,
             ev.current_rev,
           );
+          setResyncEpoch((prev) => prev + 1);
           void Promise.all([
             refreshAll(),
             apiClient
@@ -634,6 +638,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAttentionDots({});
     setCollabEventSeq(0);
     setLastCollabEvent(null);
+    setResyncEpoch(0);
     setUpdateCheck(null);
     setSessionExpired(false);
     setBootState('unauthenticated');
@@ -706,6 +711,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       attentionDots,
       collabEventSeq,
       lastCollabEvent,
+      resyncEpoch,
       updateCheck,
       theme,
       resolvedTheme,
@@ -744,6 +750,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshSpaces,
       refreshUpdates,
       resolvedTheme,
+      resyncEpoch,
       sessionExpired,
       setActiveSpaceId,
       setPluginEnabled,

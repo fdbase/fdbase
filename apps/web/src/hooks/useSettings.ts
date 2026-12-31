@@ -813,7 +813,10 @@ export function useSettingsProviders() {
     [],
   );
 
+  const showDevMockHint = import.meta.env.DEV;
+
   const fillMockLocal = useCallback(() => {
+    if (!import.meta.env.DEV) return;
     setEditor((prev) => ({
       ...prev,
       name: prev.name.trim() || '本地模拟网关',
@@ -940,6 +943,7 @@ export function useSettingsProviders() {
     loadData,
     openCreateDialog,
     openEditDialog,
+    showDevMockHint,
     setEditorOpen,
     updateEditorField,
     fillMockLocal,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeApiError } from '../api/client';
 import {
   batchTransitionTasks,
@@ -36,6 +36,7 @@ import type {
   UpdateProjectRequest,
   UpdateTaskRequest,
 } from '../api/types';
+import { useAppState } from '../state/app-store';
 
 export type ProjectsViewMode = 'list' | 'board';
 export type ProjectsSortKey = 'position' | 'priority' | 'due_at' | 'updated_at';
@@ -100,6 +101,7 @@ function sortTasks(
 }
 
 export function useProjects(spaceId: SpaceId | null) {
+  const { resyncEpoch } = useAppState();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [selectedProjectId, setSelectedProjectId] =
     useState<ProjectId | null>(null);
@@ -206,6 +208,20 @@ export function useProjects(spaceId: SpaceId | null) {
     void loadDetail(selectedProjectId, controller.signal);
     return () => controller.abort();
   }, [loadDetail, selectedProjectId]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    const controller = new AbortController();
+    void loadProjects(controller.signal);
+    if (selectedProjectId) {
+      void loadDetail(selectedProjectId, controller.signal);
+    }
+    return () => controller.abort();
+  }, [loadDetail, loadProjects, resyncEpoch, selectedProjectId]);
 
   const refresh = useCallback(async () => {
     const list = await loadProjects();

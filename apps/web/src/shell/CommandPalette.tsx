@@ -478,6 +478,7 @@ export function CommandPalette({
     }
 
     if (e.key === 'Enter') {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       const target = entries[clampedActiveIndex];
       if (target) {

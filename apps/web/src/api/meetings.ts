@@ -1,4 +1,4 @@
-import { ApiRequestError, apiFetch, getStoredToken } from './client';
+import { apiFetch, apiFetchRaw } from './client';
 import type {
   CreateMeetingActionItemRequest,
   CreateMeetingRequest,
@@ -116,31 +116,10 @@ export async function downloadMeetingAudio(
   filename: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const headers = new Headers();
-  const token = getStoredToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  const res = await fetch(getMeetingAudioUrl(meetingId), {
+  const res = await apiFetchRaw(getMeetingAudioUrl(meetingId), {
     method: 'GET',
-    headers,
     signal,
   });
-  if (!res.ok) {
-    let code = `http_${res.status}`;
-    let message = res.statusText || `HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as {
-        code?: unknown;
-        message?: unknown;
-      };
-      if (typeof parsed.code === 'string') code = parsed.code;
-      if (typeof parsed.message === 'string') message = parsed.message;
-    } catch {
-      // Keep HTTP fallback message.
-    }
-    throw new ApiRequestError(res.status, code, message);
-  }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   try {

@@ -1,4 +1,4 @@
-import { ApiRequestError, apiFetch, getStoredToken } from './client';
+import { apiFetch, apiFetchRaw } from './client';
 import type {
   CalendarEventId,
   CalendarEventSummary,
@@ -174,35 +174,13 @@ export async function exportCalendarIcs(
   calendarId: CalendarId,
   signal?: AbortSignal,
 ): Promise<string> {
-  const headers = new Headers({
-    Accept: 'text/calendar, text/plain',
-  });
-  const token = getStoredToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  const res = await fetch(
+  const res = await apiFetchRaw(
     `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/export.ics`,
     {
       method: 'GET',
-      headers,
+      headers: { Accept: 'text/calendar, text/plain' },
       signal,
     },
   );
-  if (!res.ok) {
-    let code = `http_${res.status}`;
-    let message = res.statusText || `HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as {
-        code?: unknown;
-        message?: unknown;
-      };
-      if (typeof parsed.code === 'string') code = parsed.code;
-      if (typeof parsed.message === 'string') message = parsed.message;
-    } catch {
-      // Keep HTTP status fallback.
-    }
-    throw new ApiRequestError(res.status, code, message);
-  }
   return res.text();
 }

@@ -38,6 +38,7 @@ import type {
   TableRecordView,
   TableSummary,
 } from '../api/types';
+import { useAppState } from '../state/app-store';
 
 /* ==========================================================================
    Constants & Starter Presets
@@ -427,6 +428,7 @@ export function useTables({
   selectedTableId,
   onSelectTable,
 }: UseTablesOptions) {
+  const { resyncEpoch } = useAppState();
   const defaultSpaceId = useMemo<SpaceId>(() => {
     const found = spaces.find((s) => s.is_default) ?? spaces[0];
     return found?.id ?? '';
@@ -656,6 +658,30 @@ export function useTables({
     void loadRecords(controller.signal);
     return () => controller.abort();
   }, [loadRecords, selectedTableId]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    const controller = new AbortController();
+    if (effectiveSpaceId) {
+      void loadTablesList(effectiveSpaceId, controller.signal);
+    }
+    if (selectedTableId) {
+      void loadTableDetail(selectedTableId, controller.signal);
+      void loadRecords(controller.signal);
+    }
+    return () => controller.abort();
+  }, [
+    effectiveSpaceId,
+    loadRecords,
+    loadTableDetail,
+    loadTablesList,
+    resyncEpoch,
+    selectedTableId,
+  ]);
 
   const orderedFields = useMemo(() => {
     if (!tableDetail) return [];

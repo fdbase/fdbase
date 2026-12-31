@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { humanizeApiError } from '../api/client';
 import {
   createMeeting,
@@ -25,6 +25,7 @@ import type {
   UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
 } from '../api/types';
+import { useAppState } from '../state/app-store';
 
 export type MeetingStatusFilter = 'all' | MeetingStatus;
 export type MeetingsPhase =
@@ -35,6 +36,7 @@ export type MeetingsPhase =
   | 'uploading';
 
 export function useMeetings(spaceId: SpaceId | null) {
+  const { resyncEpoch } = useAppState();
   const [statusFilter, setStatusFilter] = useState<MeetingStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
@@ -117,6 +119,20 @@ export function useMeetings(spaceId: SpaceId | null) {
     void loadDetail(selectedMeetingId, controller.signal);
     return () => controller.abort();
   }, [loadDetail, selectedMeetingId]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    const controller = new AbortController();
+    void loadList(controller.signal);
+    if (selectedMeetingId) {
+      void loadDetail(selectedMeetingId, controller.signal);
+    }
+    return () => controller.abort();
+  }, [loadDetail, loadList, resyncEpoch, selectedMeetingId]);
 
   const submitSearch = useCallback(() => {
     setAppliedQuery(searchQuery);

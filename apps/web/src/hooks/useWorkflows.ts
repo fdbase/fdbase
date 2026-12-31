@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeApiError } from '../api/client';
 import type { SpaceId } from '../api/types';
 import {
@@ -19,6 +19,7 @@ import {
   type WorkflowRunId,
   type WorkflowRunSummary,
 } from '../api/workflows';
+import { useAppState } from '../state/app-store';
 
 export type WorkflowsPhase =
   | 'idle'
@@ -29,6 +30,7 @@ export type WorkflowsPhase =
   | 'deleting';
 
 export function useWorkflows(spaceId: SpaceId | null) {
+  const { resyncEpoch } = useAppState();
   const [workflows, setWorkflows] = useState<WorkflowDefinitionSummary[]>([]);
   const [selectedWorkflowId, setSelectedWorkflowId] =
     useState<WorkflowId | null>(null);
@@ -122,6 +124,19 @@ export function useWorkflows(spaceId: SpaceId | null) {
     void loadRuns(selectedWorkflowId, controller.signal);
     return () => controller.abort();
   }, [loadRuns, selectedWorkflowId, spaceId]);
+
+  const lastResyncEpochRef = useRef(resyncEpoch);
+  useEffect(() => {
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
+      return;
+    }
+    lastResyncEpochRef.current = resyncEpoch;
+    if (!spaceId) return;
+    const controller = new AbortController();
+    void loadWorkflows(controller.signal);
+    void loadRuns(selectedWorkflowId, controller.signal);
+    return () => controller.abort();
+  }, [loadRuns, loadWorkflows, resyncEpoch, selectedWorkflowId, spaceId]);
 
   const refresh = useCallback(async () => {
     const list = await loadWorkflows();

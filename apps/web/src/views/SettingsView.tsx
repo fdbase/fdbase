@@ -66,6 +66,20 @@ const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
   gemini: 'Gemini',
 };
 
+const PROVIDER_URL_PLACEHOLDERS: Record<ProviderKind, string> = {
+  openai_compatible: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com',
+  ollama: 'http://localhost:11434',
+  gemini: 'https://generativelanguage.googleapis.com',
+};
+
+const PROVIDER_MODEL_PLACEHOLDERS: Record<ProviderKind, string> = {
+  openai_compatible: '例如：gpt-4.1',
+  anthropic: '例如：claude-sonnet-4-20250514',
+  ollama: '例如：qwen2.5:14b',
+  gemini: '例如：gemini-2.5-pro',
+};
+
 const ROLE_LABELS: Record<Role, string> = {
   owner: '所有者',
   admin: '管理员',
@@ -854,6 +868,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
     loadData,
     openCreateDialog,
     openEditDialog,
+    showDevMockHint,
     setEditorOpen,
     updateEditorField,
     fillMockLocal,
@@ -990,8 +1005,14 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
           <div className="settings-empty-state">正在加载模型供应商…</div>
         ) : providers.length === 0 ? (
           <div className="settings-empty-state">
-            尚未配置模型供应商。可使用 <code>mock://local</code>{' '}
-            快速体验本地测试模式。
+            {showDevMockHint ? (
+              <>
+                尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、Anthropic、Ollama，或使用{' '}
+                <code>mock://local</code> 进行本地测试。
+              </>
+            ) : (
+              '尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、Anthropic、Gemini 或 Ollama。'
+            )}
           </div>
         ) : (
           providers.map((provider) => {
@@ -1100,10 +1121,10 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
             </div>
             <form onSubmit={(e) => void handleSaveProvider(e)}>
               <div className="settings-dialog-body">
-                {!editor.editingProvider ? (
+                {!editor.editingProvider && showDevMockHint ? (
                   <div className="settings-tip-box">
                     <span>
-                      本地测试提示：将 Base URL 设为 <code>mock://local</code>{' '}
+                      本地开发提示：将 Base URL 设为 <code>mock://local</code>{' '}
                       即可免密钥验证流式对话。
                     </span>
                     <button
@@ -1172,7 +1193,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       onChange={(e) =>
                         updateEditorField('baseUrl', e.target.value)
                       }
-                      placeholder="输入供应商 API 基址，或使用 mock://local"
+                      placeholder={PROVIDER_URL_PLACEHOLDERS[editor.kind]}
                       required
                     />
                   </div>
@@ -1190,7 +1211,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       onChange={(e) =>
                         updateEditorField('defaultModel', e.target.value)
                       }
-                      placeholder="例如：gpt-4.1 / claude-sonnet-4"
+                      placeholder={PROVIDER_MODEL_PLACEHOLDERS[editor.kind]}
                       required
                     />
                   </div>
@@ -1230,7 +1251,9 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       placeholder={
                         editor.editingProvider?.has_api_key
                           ? '••••••••（已配置密钥）'
-                          : '输入 API Key（mock://local 可留空）'
+                          : showDevMockHint
+                            ? '输入 API Key（本地 Ollama 或 mock://local 可留空）'
+                            : '输入 API Key（本地 Ollama 可留空）'
                       }
                       autoComplete="new-password"
                     />

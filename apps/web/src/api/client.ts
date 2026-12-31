@@ -227,25 +227,13 @@ async function parseErrorResponse(res: Response): Promise<ApiRequestError> {
   }
 }
 
-export async function apiFetch<T>(
+export async function apiFetchRaw(
   path: string,
   init?: ApiFetchOptions,
-): Promise<T> {
+): Promise<Response> {
   const { skipAuth, skipUnauthorizedHandler, headers: rawHeaders, ...rest } =
     init ?? {};
   const headers = new Headers(rawHeaders);
-
-  if (!headers.has('Accept')) {
-    headers.set('Accept', 'application/json');
-  }
-
-  if (
-    rest.body !== undefined &&
-    !(rest.body instanceof FormData) &&
-    !headers.has('Content-Type')
-  ) {
-    headers.set('Content-Type', 'application/json');
-  }
 
   if (!skipAuth && !headers.has('Authorization')) {
     const token = getStoredToken();
@@ -269,6 +257,33 @@ export async function apiFetch<T>(
     }
     throw apiErr;
   }
+
+  return res;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: ApiFetchOptions,
+): Promise<T> {
+  const { headers: rawHeaders, ...rest } = init ?? {};
+  const headers = new Headers(rawHeaders);
+
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
+
+  if (
+    rest.body !== undefined &&
+    !(rest.body instanceof FormData) &&
+    !headers.has('Content-Type')
+  ) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await apiFetchRaw(path, {
+    ...rest,
+    headers,
+  });
 
   if (res.status === 204) {
     return undefined as T;
@@ -407,7 +422,6 @@ export async function streamChatMessage(
 const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000] as const;
 
 const activeEventStreams = new Set<() => void>();
-let pagehideCleanupRegistered = false;
 
 export function closeAllActiveEventStreams(): void {
   const cleanups = Array.from(activeEventStreams);
@@ -417,25 +431,42 @@ export function closeAllActiveEventStreams(): void {
   }
 }
 
-function ensurePagehideCleanupRegistered(): void {
-  if (
-    pagehideCleanupRegistered ||
-    typeof window === 'undefined' ||
-    typeof window.addEventListener !== 'function'
-  ) {
-    return;
-  }
-  window.addEventListener('pagehide', closeAllActiveEventStreams);
-  pagehideCleanupRegistered = true;
-}
-
-ensurePagehideCleanupRegistered();
-
 export interface SubscribeSystemEventsOptions {
   spaceId?: string | null;
   initialRev?: number;
   onRev?: (rev: number) => void;
   onError?: () => void;
+}
+
+function parseSystemSseFrame(
+  rawFrame: string,
+): { data: string; lastEventId: string } | null {
+  const trimmed = rawFrame.trim();
+  if (!trimmed) return null;
+
+  const dataLines: string[] = [];
+  let lastEventId = '';
+
+  for (const line of rawFrame.split('\n')) {
+    if (line.startsWith(':')) {
+      continue;
+    }
+    if (line.startsWith('data:')) {
+      const value = line.slice(5);
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
+    } else if (line.startsWith('id:')) {
+      const value = line.slice(3);
+      const normalized = value.startsWith(' ') ? value.slice(1) : value;
+      if (!normalized.includes('\0')) {
+        lastEventId = normalized.trim();
+      }
+    }
+  }
+
+  if (dataLines.length === 0) return null;
+  const data = dataLines.join('\n').trim();
+  if (!data) return null;
+  return { data, lastEventId };
 }
 
 export function subscribeSystemEvents(
@@ -454,7 +485,8 @@ export function subscribeSystemEvents(
       : 0;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let source: EventSource | null = null;
+  let currentController: AbortController | null = null;
+  let pausedByPagehide = false;
   let disposed = false;
 
   const advanceRev = (candidate: number): void => {
@@ -469,26 +501,38 @@ export function subscribeSystemEvents(
   };
 
   const buildUrl = (): string => {
-    let url = `/api/v1/events/stream?token=${encodeURIComponent(token)}`;
+    const params = new URLSearchParams();
     if (lastRev > 0) {
-      url += `&since=${lastRev}`;
+      params.set('since', String(lastRev));
     }
     if (opts.spaceId && opts.spaceId.trim().length > 0) {
-      url += `&space_id=${encodeURIComponent(opts.spaceId.trim())}`;
+      params.set('space_id', opts.spaceId.trim());
     }
-    return url;
+    const qs = params.toString();
+    return qs ? `/api/v1/events/stream?${qs}` : '/api/v1/events/stream';
   };
 
-  const handleRawEvent = (event: MessageEvent<string>) => {
-    if (
-      disposed ||
-      typeof event.data !== 'string' ||
-      event.data.trim().length === 0
-    ) {
-      return;
+  const clearReconnectTimer = (): void => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
+  };
+
+  const abortCurrentConnection = (): void => {
+    if (!currentController) return;
+    const controller = currentController;
+    currentController = null;
+    controller.abort();
+  };
+
+  const handleRawFrame = (rawFrame: string): void => {
+    if (disposed) return;
+    const frame = parseSystemSseFrame(rawFrame);
+    if (!frame) return;
+
     try {
-      const parsed = JSON.parse(event.data) as SystemEvent;
+      const parsed = JSON.parse(frame.data) as SystemEvent;
       if (!parsed || typeof parsed.type !== 'string') {
         return;
       }
@@ -503,8 +547,8 @@ export function subscribeSystemEvents(
       } else if (parsed.type !== 'heartbeat') {
         if (typeof parsed.rev === 'number') {
           advanceRev(parsed.rev);
-        } else if (event.lastEventId) {
-          const parsedId = Number(event.lastEventId);
+        } else if (frame.lastEventId) {
+          const parsedId = Number(frame.lastEventId);
           if (Number.isFinite(parsedId) && parsedId > 0) {
             advanceRev(parsedId);
           }
@@ -517,64 +561,191 @@ export function subscribeSystemEvents(
     }
   };
 
-  const closeCurrentSource = (): void => {
-    if (!source) return;
-    source.removeEventListener('system', handleRawEvent as EventListener);
-    source.removeEventListener('message', handleRawEvent as EventListener);
-    source.onopen = null;
-    source.onerror = null;
-    source.close();
-    source = null;
+  const scheduleReconnect = (): void => {
+    if (disposed || pausedByPagehide || reconnectTimer !== null) {
+      return;
+    }
+    const delay =
+      SSE_RECONNECT_DELAYS_MS[
+        Math.min(reconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)
+      ];
+    reconnectAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay);
   };
 
   const connect = (): void => {
-    if (disposed) return;
-    closeCurrentSource();
+    if (disposed || pausedByPagehide) return;
+    clearReconnectTimer();
+    abortCurrentConnection();
 
-    const nextSource = new EventSource(buildUrl());
-    source = nextSource;
+    const controller = new AbortController();
+    currentController = controller;
 
-    nextSource.onopen = () => {
-      reconnectAttempt = 0;
-    };
-    nextSource.addEventListener('system', handleRawEvent as EventListener);
-    nextSource.addEventListener('message', handleRawEvent as EventListener);
-    nextSource.onerror = () => {
-      if (source === nextSource) {
-        closeCurrentSource();
-      } else {
-        nextSource.close();
+    const headers = new Headers({
+      Accept: 'text/event-stream',
+      'Cache-Control': 'no-cache',
+    });
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    void (async () => {
+      try {
+        const res = await fetch(buildUrl(), {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+
+        if (currentController !== controller || disposed) {
+          return;
+        }
+
+        if (res.status === 401) {
+          dispose();
+          notifyUnauthorized();
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream HTTP ${res.status}`);
+        }
+
+        reconnectAttempt = 0;
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let pendingCarriageReturn = false;
+
+        try {
+          while (!disposed && currentController === controller) {
+            const { value, done } = await reader.read();
+            if (done) {
+              buffer += decoder.decode();
+              break;
+            }
+
+            let chunk = decoder.decode(value, { stream: true });
+            if (pendingCarriageReturn) {
+              if (chunk.startsWith('\n')) {
+                chunk = chunk.slice(1);
+              }
+              pendingCarriageReturn = false;
+            }
+            if (chunk.endsWith('\r')) {
+              pendingCarriageReturn = true;
+              chunk = chunk.slice(0, -1) + '\n';
+            }
+
+            buffer += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+            let boundaryIdx = buffer.indexOf('\n\n');
+            while (boundaryIdx !== -1) {
+              const frame = buffer.slice(0, boundaryIdx);
+              buffer = buffer.slice(boundaryIdx + 2);
+              handleRawFrame(frame);
+              boundaryIdx = buffer.indexOf('\n\n');
+            }
+          }
+
+          if (
+            !disposed &&
+            currentController === controller &&
+            buffer.trim().length > 0
+          ) {
+            handleRawFrame(buffer);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+
+        if (currentController === controller) {
+          currentController = null;
+          if (!disposed && !pausedByPagehide) {
+            scheduleReconnect();
+          }
+        }
+      } catch (err) {
+        if (currentController !== controller) {
+          return;
+        }
+        currentController = null;
+        if (disposed || pausedByPagehide || isAbortError(err)) {
+          return;
+        }
+        opts.onError?.();
+        scheduleReconnect();
       }
-
-      opts.onError?.();
-      if (disposed || reconnectTimer !== null) {
-        return;
-      }
-
-      const delay =
-        SSE_RECONNECT_DELAYS_MS[
-          Math.min(reconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)
-        ];
-      reconnectAttempt += 1;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connect();
-      }, delay);
-    };
+    })();
   };
+
+  const reconnectNow = (): void => {
+    if (disposed) return;
+    pausedByPagehide = false;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
+    connect();
+  };
+
+  const handleVisibilityChange = (): void => {
+    if (disposed) return;
+    if (document.visibilityState === 'visible') {
+      reconnectNow();
+    }
+  };
+
+  const handleOnline = (): void => {
+    reconnectNow();
+  };
+
+  const handlePageShow = (): void => {
+    reconnectNow();
+  };
+
+  const handlePageHide = (): void => {
+    if (disposed) return;
+    pausedByPagehide = true;
+    clearReconnectTimer();
+    abortCurrentConnection();
+  };
+
+  const hasWindow =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  const hasDocument =
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function';
+
+  if (hasDocument) {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+  if (hasWindow) {
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('pagehide', handlePageHide);
+  }
 
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+    pausedByPagehide = false;
+    clearReconnectTimer();
+    abortCurrentConnection();
+    if (hasDocument) {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
-    closeCurrentSource();
+    if (hasWindow) {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('pagehide', handlePageHide);
+    }
     activeEventStreams.delete(dispose);
   };
 
-  ensurePagehideCleanupRegistered();
   activeEventStreams.add(dispose);
   connect();
 
