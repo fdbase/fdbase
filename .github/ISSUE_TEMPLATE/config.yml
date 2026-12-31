@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Community Discussions
+    url: https://github.com/fdbase/fdbase/discussions
+    about: Ask questions, share workflows, or discuss ideas with the FDBase community.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/fdbase/fdbase/blob/main/SECURITY.md
+    about: Report security issues privately instead of opening a public issue.

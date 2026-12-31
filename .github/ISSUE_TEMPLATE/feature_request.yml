@@ -1,0 +1,38 @@
+name: Feature Request
+description: Propose a new capability, plugin, or UX improvement for FDBase.
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - server / Core Plugins
+        - plugins / MCP / Skills / Fit-Out
+        - apps/web
+        - apps/desktop
+        - apps/ios / apps/android
+        - deploy / ops
+        - docs / DX
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What workflow or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior, API, or UI experience.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional workarounds or alternative designs you considered.

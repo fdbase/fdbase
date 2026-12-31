@@ -1,0 +1,54 @@
+name: Bug Report
+description: Report a reproducible defect in FDBase (server, plugins, web, desktop, mobile, or deploy).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please follow [`SECURITY.md`](https://github.com/fdbase/fdbase/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - server (Rust core / API / PG17)
+        - plugins (SDK / Wire v2 sidecars)
+        - apps/web (React workspace UI)
+        - apps/desktop (Electron + edge-core)
+        - apps/ios (SwiftUI)
+        - apps/android (Jetpack Compose)
+        - deploy / install.sh / Docker / Helm
+        - docs / tooling
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FDBase Version / Commit
+      placeholder: "e.g. v1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start FDBase with ...
+        2. Run / click ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Environment & Relevant Logs
+      description: OS, PostgreSQL version, deployment topology, and redacted error logs (never paste secrets or tokens).
+      render: shell

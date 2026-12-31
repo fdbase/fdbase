@@ -40,6 +40,9 @@ jobs:
       - name: Install web dependencies
         run: pnpm --dir apps/web install --frozen-lockfile
 
+      - name: Install Playwright Chromium for tooling tests
+        run: pnpm --dir apps/web exec playwright install chromium
+
       - name: Tooling unit tests
         run: make test-tools
 

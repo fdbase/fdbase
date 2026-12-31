@@ -184,7 +184,8 @@ impl Modify for BearerSecurityAddon {
     info(
         title = "FDBase API",
         version = env!("CARGO_PKG_VERSION"),
-        description = "FDBase Rust microkernel HTTP & SSE API"
+        description = "FDBase Rust microkernel HTTP & SSE API",
+        license(name = "Apache-2.0", identifier = "Apache-2.0")
     ),
     modifiers(&BearerSecurityAddon),
     paths(
