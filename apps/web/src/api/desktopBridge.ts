@@ -103,13 +103,28 @@ export interface AcpRegistryAgent {
   readonly name: string;
   readonly version?: string;
   readonly description?: string;
+  readonly binary?: string;
+  readonly binaryPath?: string;
   readonly command?: string;
   readonly args?: readonly string[];
   readonly installed?: boolean;
   readonly available?: boolean;
   readonly protocol?: string;
+  readonly tier?: 'l1' | 'l2' | string;
+  readonly builtin?: boolean;
+  readonly source?: 'built_in' | 'user_registry' | string;
   readonly homepage?: string;
   readonly capabilities?: readonly string[];
+}
+
+export interface UpsertHarnessAgentInput {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+  readonly binary?: string;
+  readonly args?: readonly string[];
+  readonly homepage?: string;
+  readonly description?: string;
 }
 
 export interface HarnessRegistrySnapshot {
@@ -118,6 +133,57 @@ export interface HarnessRegistrySnapshot {
   readonly agents: readonly AcpRegistryAgent[];
   readonly installedCount?: number;
   readonly totalCount?: number;
+}
+
+export interface LocalRunStartInput {
+  readonly serverId?: string;
+  readonly runId: string;
+  readonly conversationId?: string;
+  readonly engine: string;
+  readonly prompt: string;
+  readonly cwd?: string;
+  readonly billingMode?: 'byos_local' | 'byok' | 'api' | string;
+  readonly allowPersonalCliOptIn?: boolean;
+  readonly leaseEpoch?: number;
+  readonly externalMessageId?: string;
+  readonly timeoutMs?: number;
+  readonly args?: readonly string[];
+}
+
+export interface LocalRunStartResult {
+  readonly runId: string;
+  readonly engine?: string;
+  readonly cwd?: string;
+  readonly started?: boolean;
+  readonly externalSessionId?: string;
+}
+
+export interface LocalRunEvent {
+  readonly serverId?: string;
+  readonly runId: string;
+  readonly seq?: number;
+  readonly kind?: string;
+  readonly type?: string;
+  readonly timestamp?: string;
+  readonly text?: string;
+  readonly delta?: string;
+  readonly content?: string;
+  readonly payload?: unknown;
+}
+
+export type LocalPermissionDecision =
+  | 'allow'
+  | 'allow_once'
+  | 'allow_always'
+  | 'deny';
+
+export interface LocalPermissionResponseInput {
+  readonly serverId?: string;
+  readonly runId: string;
+  readonly requestId: string;
+  readonly decision: LocalPermissionDecision;
+  readonly nonce?: string;
+  readonly reason?: string;
 }
 
 export interface WorktreeThreadInfo {
@@ -242,7 +308,25 @@ interface RawDesktopBridge {
   readonly openLauncher?: () => Promise<boolean>;
   readonly openServerLauncher?: () => Promise<boolean>;
   readonly showServerSwitcher?: () => Promise<boolean>;
-  readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshot>;
+  readonly getHarnessRegistry?: () => Promise<unknown>;
+  readonly upsertHarnessAgent?: (
+    entry: UpsertHarnessAgentInput,
+  ) => Promise<AcpRegistryAgent | null>;
+  readonly removeHarnessAgent?: (id: string) => Promise<boolean>;
+  readonly pickLocalDirectory?: () => Promise<unknown>;
+  readonly startLocalRun?: (
+    input: LocalRunStartInput,
+  ) => Promise<LocalRunStartResult>;
+  readonly cancelLocalRun?: (
+    runId: string,
+    reason?: string,
+  ) => Promise<boolean>;
+  readonly respondLocalPermission?: (
+    input: LocalPermissionResponseInput,
+  ) => Promise<boolean>;
+  readonly onLocalRunEvent?: (
+    listener: (ev: LocalRunEvent) => void,
+  ) => (() => void) | void;
   readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntry[]>;
   readonly grantFolderTrust?: (
     input: GrantFolderTrustInput,
@@ -503,13 +587,320 @@ export async function openWorkspaceLauncher(): Promise<boolean> {
   }
 }
 
+const L1_DISPLAY_NAMES: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  pi: 'Pi Agent',
+};
+
+function normalizeHarnessAgent(raw: unknown): AcpRegistryAgent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+  if (!id) return null;
+  const binary =
+    typeof rec.binary === 'string' && rec.binary.trim().length > 0
+      ? rec.binary.trim()
+      : undefined;
+  const command =
+    typeof rec.command === 'string' && rec.command.trim().length > 0
+      ? rec.command.trim()
+      : binary;
+  const binaryPath =
+    typeof rec.binaryPath === 'string' && rec.binaryPath.trim().length > 0
+      ? rec.binaryPath.trim()
+      : typeof rec.binary_path === 'string' && rec.binary_path.trim().length > 0
+        ? rec.binary_path.trim()
+        : undefined;
+  const available =
+    typeof rec.available === 'boolean'
+      ? rec.available
+      : typeof rec.installed === 'boolean'
+        ? rec.installed
+        : undefined;
+  const installed =
+    typeof rec.installed === 'boolean' ? rec.installed : available;
+  const source = typeof rec.source === 'string' ? rec.source : undefined;
+  const builtin =
+    typeof rec.builtin === 'boolean'
+      ? rec.builtin
+      : source === 'user_registry'
+        ? false
+        : source === 'built_in'
+          ? true
+          : undefined;
+  const name =
+    typeof rec.name === 'string' && rec.name.trim().length > 0
+      ? rec.name.trim()
+      : L1_DISPLAY_NAMES[id] ?? id;
+  return {
+    id,
+    name,
+    version: typeof rec.version === 'string' ? rec.version : undefined,
+    description:
+      typeof rec.description === 'string' ? rec.description : undefined,
+    binary,
+    binaryPath,
+    command,
+    args: Array.isArray(rec.args)
+      ? rec.args.filter((item): item is string => typeof item === 'string')
+      : undefined,
+    installed,
+    available,
+    protocol: typeof rec.protocol === 'string' ? rec.protocol : undefined,
+    tier: typeof rec.tier === 'string' ? rec.tier : undefined,
+    builtin,
+    source,
+    homepage: typeof rec.homepage === 'string' ? rec.homepage : undefined,
+    capabilities: Array.isArray(rec.capabilities)
+      ? rec.capabilities.filter(
+          (item): item is string => typeof item === 'string',
+        )
+      : undefined,
+  };
+}
+
+function normalizeHarnessRegistry(raw: unknown): HarnessRegistrySnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const agents: AcpRegistryAgent[] = [];
+  const seen = new Set<string>();
+
+  const pushRaw = (item: unknown) => {
+    const normalized = normalizeHarnessAgent(item);
+    if (!normalized || seen.has(normalized.id)) return;
+    seen.add(normalized.id);
+    agents.push(normalized);
+  };
+
+  if (Array.isArray(rec.agents)) {
+    for (const item of rec.agents) pushRaw(item);
+  }
+  if (Array.isArray(rec.acpAgents)) {
+    for (const item of rec.acpAgents) pushRaw(item);
+  }
+  if (Array.isArray(rec.l1Engines)) {
+    for (const engine of rec.l1Engines) {
+      if (typeof engine === 'string') {
+        const id = engine.trim();
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          agents.unshift({
+            id,
+            name: L1_DISPLAY_NAMES[id] ?? id,
+            binary: id,
+            command: id,
+            protocol: 'native-l1',
+            tier: 'l1',
+            builtin: true,
+            source: 'built_in',
+            available: false,
+            installed: false,
+          });
+        }
+      } else {
+        pushRaw(engine);
+      }
+    }
+  }
+
+  const installedCount =
+    typeof rec.installedCount === 'number'
+      ? rec.installedCount
+      : agents.filter((a) => Boolean(a.available ?? a.installed)).length;
+  const totalCount =
+    typeof rec.totalCount === 'number' ? rec.totalCount : agents.length;
+
+  return {
+    updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined,
+    source: typeof rec.source === 'string' ? rec.source : undefined,
+    agents,
+    installedCount,
+    totalCount,
+  };
+}
+
 export async function getHarnessRegistry(): Promise<HarnessRegistrySnapshot | null> {
   const fn = resolveBridgeMethod('getHarnessRegistry');
-  if (!fn) return null;
   try {
-    return (await fn()) ?? null;
+    const raw = fn
+      ? await fn()
+      : await invokeChannel('fdb:harness:registry:get');
+    return normalizeHarnessRegistry(raw);
   } catch {
     return null;
+  }
+}
+
+export async function upsertHarnessAgent(
+  entry: UpsertHarnessAgentInput,
+): Promise<AcpRegistryAgent | null> {
+  const trimmedId = entry.id.trim();
+  const trimmedCommand = entry.command.trim() || entry.binary?.trim() || '';
+  if (!trimmedId || !trimmedCommand) return null;
+  const payload: UpsertHarnessAgentInput = {
+    id: trimmedId,
+    name: entry.name.trim() || trimmedId,
+    command: trimmedCommand,
+    binary: entry.binary?.trim() || trimmedCommand,
+    args: Array.isArray(entry.args)
+      ? entry.args.map((arg) => arg.trim()).filter(Boolean)
+      : [],
+    homepage: entry.homepage?.trim() || undefined,
+    description: entry.description?.trim() || undefined,
+  };
+  const fn = resolveBridgeMethod('upsertHarnessAgent');
+  try {
+    const raw = fn
+      ? await fn(payload)
+      : await invokeChannel('fdb:harness:upsert-agent', payload);
+    return normalizeHarnessAgent(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function removeHarnessAgent(id: string): Promise<boolean> {
+  const trimmed = id.trim();
+  if (!trimmed) return false;
+  const fn = resolveBridgeMethod('removeHarnessAgent');
+  try {
+    const raw = fn
+      ? await fn(trimmed)
+      : await invokeChannel('fdb:harness:remove-agent', trimmed);
+    if (typeof raw === 'boolean') return raw;
+    if (raw && typeof raw === 'object') {
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.removed === 'boolean') return rec.removed;
+      if (typeof rec.deleted === 'boolean') return rec.deleted;
+      if (typeof rec.ok === 'boolean') return rec.ok;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function pickLocalDirectory(): Promise<string | null> {
+  const fn = resolveBridgeMethod('pickLocalDirectory');
+  try {
+    const raw = fn
+      ? await fn()
+      : await invokeChannel('fdb:trust:pick-directory');
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const rec = raw as Record<string, unknown>;
+      if (rec.canceled === true) return null;
+      const candidate =
+        typeof rec.path === 'string'
+          ? rec.path
+          : typeof rec.selectedPath === 'string'
+            ? rec.selectedPath
+            : '';
+      const trimmed = candidate.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startLocalRun(
+  input: LocalRunStartInput,
+): Promise<LocalRunStartResult | null> {
+  const runId = input.runId.trim();
+  const engine = input.engine.trim();
+  const prompt = input.prompt.trim();
+  if (!runId || !engine || !prompt) return null;
+  const payload: LocalRunStartInput = {
+    ...input,
+    runId,
+    engine,
+    prompt,
+    cwd: input.cwd?.trim() || undefined,
+  };
+  const fn = resolveBridgeMethod('startLocalRun');
+  try {
+    const raw = fn
+      ? await fn(payload)
+      : await invokeChannel('fdbase:local-run:start', payload);
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    return {
+      runId: typeof rec.runId === 'string' ? rec.runId : runId,
+      engine: typeof rec.engine === 'string' ? rec.engine : engine,
+      cwd: typeof rec.cwd === 'string' ? rec.cwd : payload.cwd,
+      started: typeof rec.started === 'boolean' ? rec.started : true,
+      externalSessionId:
+        typeof rec.externalSessionId === 'string'
+          ? rec.externalSessionId
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function cancelLocalRun(
+  runId: string,
+  reason?: string,
+): Promise<boolean> {
+  const trimmed = runId.trim();
+  if (!trimmed) return false;
+  const fn = resolveBridgeMethod('cancelLocalRun');
+  try {
+    const raw = fn
+      ? await fn(trimmed, reason)
+      : await invokeChannel('fdbase:local-run:cancel', trimmed, reason);
+    return Boolean(raw);
+  } catch {
+    return false;
+  }
+}
+
+export async function respondLocalPermission(
+  input: LocalPermissionResponseInput,
+): Promise<boolean> {
+  const runId = input.runId.trim();
+  const requestId = input.requestId.trim();
+  if (!runId || !requestId) return false;
+  const payload: LocalPermissionResponseInput = {
+    ...input,
+    runId,
+    requestId,
+  };
+  const fn = resolveBridgeMethod('respondLocalPermission');
+  try {
+    const raw = fn
+      ? await fn(payload)
+      : await invokeChannel('fdbase:local-run:permission', payload);
+    return Boolean(raw);
+  } catch {
+    return false;
+  }
+}
+
+export function onLocalRunEvent(
+  listener: (ev: LocalRunEvent) => void,
+): () => void {
+  const fn = resolveBridgeMethod('onLocalRunEvent');
+  if (!fn || typeof listener !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = fn((ev) => {
+      if (!ev || typeof ev !== 'object' || typeof ev.runId !== 'string') {
+        return;
+      }
+      listener(ev);
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
   }
 }
 
@@ -746,6 +1137,13 @@ export const desktopBridge = {
   switchWorkspace,
   openWorkspaceLauncher,
   getHarnessRegistry,
+  upsertHarnessAgent,
+  removeHarnessAgent,
+  pickLocalDirectory,
+  startLocalRun,
+  cancelLocalRun,
+  respondLocalPermission,
+  onLocalRunEvent,
   listTrustedFolders,
   grantFolderTrust,
   revokeFolderTrust,

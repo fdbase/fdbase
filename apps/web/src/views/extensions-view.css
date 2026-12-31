@@ -387,13 +387,15 @@
   cursor: not-allowed;
 }
 
+.ext-select-compact-wrap {
+  min-width: 132px;
+  max-width: 220px;
+}
+
 .ext-select-compact {
-  height: 30px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-s);
-  border: 1px solid var(--stroke-strong);
-  background-color: transparent;
-  color: var(--text);
+  min-height: 30px;
+  padding-top: var(--space-4);
+  padding-bottom: var(--space-4);
   font-size: var(--text-caption);
 }
 
