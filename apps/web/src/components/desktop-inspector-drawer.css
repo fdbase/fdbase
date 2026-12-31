@@ -140,20 +140,38 @@
   font-family: var(--font-mono);
 }
 
-.desk-insp-select {
-  height: 30px;
+.desk-insp-pick-btn {
+  height: 32px;
   padding: 0 var(--space-10);
-  border: none;
   border-radius: var(--radius-s);
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-caption);
-  transition: background-color var(--hover);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
 }
 
-.desk-insp-select:hover,
-.desk-insp-select:focus {
+.desk-insp-pick-btn:hover:not(:disabled) {
   background-color: var(--field-strong);
+}
+
+.desk-insp-pick-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.desk-insp-pick-btn:disabled {
+  opacity: 0.4;
+}
+
+.desk-insp-trust-select {
+  min-width: 112px;
+  height: 30px;
+  font-size: var(--text-caption);
 }
 
 .desk-insp-icon-btn {

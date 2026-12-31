@@ -1,13 +1,25 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   ArrowDown,
   ArrowUp,
   AtSign,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   CornerUpLeft,
   File,
   FileText,
+  FolderOpen,
+  FolderPlus,
   MessageSquareQuote,
   Mic,
   Plus,
@@ -22,7 +34,11 @@ import {
 } from 'lucide-react';
 import {
   getVoiceDictationStatus,
+  grantFolderTrust,
   isDesktopRuntime,
+  listTrustedFolders,
+  subscribeEdgeEvents,
+  type TrustedFolderEntry,
   type VoiceDictationStatus,
 } from '../api/desktopBridge';
 import { createConversation } from '../api/endpoints';
@@ -35,6 +51,7 @@ import type {
   DocumentId,
 } from '../api/types';
 import { CodyncAvatar } from '../components/codync-avatar';
+import { DiffPatchArtifactCard } from '../components/DiffPatchArtifactCard';
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import {
   extractCitations,
@@ -45,9 +62,24 @@ import type {
   DeclarativeCardAction,
   DeclarativeCardSpec,
 } from '../plugins/types';
-import { Popover } from '../primitives';
+import { Popover, Select } from '../primitives';
 import type { NavSection } from '../shell/NavRail';
 import { useAppState } from '../state/app-store';
+import {
+  applyLocalRunEventToTurn,
+  basenamePath,
+  cancelLocalHarnessRun,
+  extractFallbackNotice,
+  loadEnabledLocalHarnesses,
+  pickLocalDirectory,
+  respondLocalHarnessPermission,
+  startLocalHarnessRun,
+  subscribeLocalHarnessPrefsChanged,
+  subscribeLocalHarnessRunEvents,
+  type EnabledLocalHarness,
+  type LocalRunPermissionItem,
+  type LocalRunTurn,
+} from './chat-local-harness';
 import { MarkdownText } from './chat/MarkdownText';
 import { ThinkingRow, type ToolTraceStep } from './chat/ThinkingRow';
 import './chat-canvas.css';
@@ -280,6 +312,227 @@ function InlineApprovalCard({
 }
 
 /* ==========================================================================
+   Inline Local Harness Run Turn (Streaming Text, Thinking, Tools, Diff, HITL)
+   ========================================================================== */
+
+interface LocalRunTurnViewProps {
+  turn: LocalRunTurn;
+  onRespondPermission: (
+    runId: string,
+    permission: LocalRunPermissionItem,
+    decision: 'allow_once' | 'deny',
+  ) => void;
+  onArtifactAction: (
+    action: DeclarativeCardAction,
+    spec: DeclarativeCardSpec,
+  ) => void;
+}
+
+function LocalRunTurnView({
+  turn,
+  onRespondPermission,
+  onArtifactAction,
+}: LocalRunTurnViewProps) {
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+
+  return (
+    <div className="chat-turn-group">
+      <article className="chat-row is-user">
+        <div className="chat-meta is-user-meta">
+          <span className="chat-meta-time tabular-nums">
+            {formatMessageTime(turn.createdAt)}
+          </span>
+        </div>
+        <div className="chat-bubble is-user">
+          <p className="chat-text">{turn.prompt}</p>
+        </div>
+      </article>
+
+      <article className="chat-row is-agent">
+        <div className="chat-meta is-agent-meta">
+          <CodyncAvatar seed={turn.engineId} size="sm" variant="bot" />
+          <span className="chat-meta-author">{turn.engineLabel}</span>
+          <span className="chat-meta-tag">本机</span>
+          {turn.cwd ? (
+            <span className="chat-meta-tag" title={turn.cwd}>
+              {basenamePath(turn.cwd)}
+            </span>
+          ) : null}
+          <span className="chat-meta-time tabular-nums">
+            {formatMessageTime(turn.createdAt)}
+          </span>
+          {turn.status === 'cancelled' ? (
+            <span className="chat-meta-tag">已停止</span>
+          ) : null}
+          {turn.status === 'failed' ? (
+            <span className="chat-meta-tag is-failed">失败</span>
+          ) : null}
+        </div>
+
+        <div className="chat-bubble is-agent">
+          {turn.fallbackNotice ? (
+            <div className="chat-local-fallback-notice" role="status">
+              <span className="chat-approval-dot" aria-hidden="true" />
+              <span>{turn.fallbackNotice}</span>
+            </div>
+          ) : null}
+
+          {turn.thinking ? (
+            <div className="chat-local-thinking">
+              <button
+                type="button"
+                className="chat-local-thinking-trigger"
+                aria-expanded={thinkingOpen}
+                onClick={() => setThinkingOpen((prev) => !prev)}
+              >
+                {thinkingOpen ? (
+                  <ChevronDown size={13} strokeWidth={1.75} />
+                ) : (
+                  <ChevronRight size={13} strokeWidth={1.75} />
+                )}
+                <span>
+                  {turn.status === 'streaming' && !turn.content
+                    ? '正在思考…'
+                    : '思考过程'}
+                </span>
+              </button>
+              {thinkingOpen ? (
+                <p className="chat-local-thinking-body selectable">
+                  {turn.thinking}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {turn.toolSteps.length > 0 ? (
+            <ThinkingRow
+              steps={[...turn.toolSteps]}
+              isStreaming={turn.status === 'streaming'}
+            />
+          ) : null}
+
+          {turn.content ? (
+            <MarkdownText
+              content={turn.content}
+              onArtifactAction={onArtifactAction}
+            />
+          ) : turn.status === 'streaming' &&
+            turn.toolSteps.length === 0 &&
+            !turn.thinking ? (
+            <span className="chat-streaming-indicator" aria-label="正在执行">
+              <span className="chat-streaming-dot" />
+              <span className="chat-streaming-dot" />
+              <span className="chat-streaming-dot" />
+            </span>
+          ) : null}
+
+          {turn.diffPatches.map((patch) => (
+            <DiffPatchArtifactCard
+              key={patch.id}
+              path={patch.path}
+              diff={patch.diff}
+              worktreeId={patch.worktreeId}
+              language={patch.language}
+            />
+          ))}
+
+          {turn.permissions.map((perm) => {
+            const isPending =
+              perm.status === 'pending' || perm.status === 'submitting';
+            if (!isPending) {
+              const settledTone =
+                perm.status === 'allowed' ? 'is-approved' : 'is-rejected';
+              return (
+                <div
+                  key={perm.requestId}
+                  className={`chat-inline-approval is-settled ${settledTone}`}
+                  role="region"
+                  aria-label={`操作确认结果：${perm.title}`}
+                >
+                  <span className="chat-inline-approval-badge">
+                    <span className="chat-approval-dot" aria-hidden="true" />
+                    <span>{perm.status === 'allowed' ? '已允许' : '已拒绝'}</span>
+                  </span>
+                  <span className="chat-inline-approval-settled-title truncate">
+                    {perm.title}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={perm.requestId}
+                className="chat-inline-approval is-pending"
+                role="region"
+                aria-label={`本机操作确认：${perm.title}`}
+              >
+                <div className="chat-inline-approval-head">
+                  <span className="chat-inline-approval-badge">
+                    <span className="chat-approval-dot" aria-hidden="true" />
+                    <span>等待确认</span>
+                  </span>
+                  <span className="chat-risk-pill">{perm.toolName}</span>
+                </div>
+
+                <div className="chat-inline-approval-title">{perm.title}</div>
+                {perm.description ? (
+                  <div className="chat-inline-approval-well">
+                    {perm.description}
+                  </div>
+                ) : null}
+                {perm.inputPreview ? (
+                  <pre className="chat-local-perm-pre">{perm.inputPreview}</pre>
+                ) : null}
+                {perm.error ? (
+                  <div className="chat-inline-error" role="alert">
+                    {perm.error}
+                  </div>
+                ) : null}
+
+                <div className="chat-inline-approval-footer">
+                  <div className="chat-inline-approval-actions">
+                    <button
+                      type="button"
+                      className="chat-approval-btn-reject"
+                      disabled={perm.status === 'submitting'}
+                      onClick={() =>
+                        onRespondPermission(turn.runId, perm, 'deny')
+                      }
+                    >
+                      拒绝
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-approval-btn-approve"
+                      disabled={perm.status === 'submitting'}
+                      onClick={() =>
+                        onRespondPermission(turn.runId, perm, 'allow_once')
+                      }
+                    >
+                      <Check size={13} strokeWidth={2} />
+                      <span>
+                        {perm.status === 'submitting' ? '处理中…' : '允许本次'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {turn.errorMessage ? (
+            <div className="composer-error-bar" role="alert">
+              <ShieldAlert size={13} strokeWidth={1.75} />
+              <span>{turn.errorMessage}</span>
+            </div>
+          ) : null}
+        </div>
+      </article>
+    </div>
+  );
+}
+
+/* ==========================================================================
    Live Real-API ChatCanvas
    ========================================================================== */
 
@@ -297,6 +550,8 @@ const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set([
   'extensions',
   'settings',
 ]);
+
+type ComposerMenu = 'none' | 'attach' | 'cwd';
 
 export interface LiveChatCanvasProps {
   conversation: ConversationSummary | null;
@@ -320,13 +575,65 @@ export function LiveChatCanvas({
   const [startingStarterId, setStartingStarterId] = useState<string | null>(
     null,
   );
-  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [composerMenu, setComposerMenu] = useState<ComposerMenu>('none');
   const [voiceStatus, setVoiceStatus] = useState<VoiceDictationStatus | null>(
     null,
   );
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
+  // Local Harness plugin state (Desktop runtime)
+  const [localHarnesses, setLocalHarnesses] = useState<
+    readonly EnabledLocalHarness[]
+  >([]);
+  const [selectedEngine, setSelectedEngine] = useState<string>('builtin');
+  const [trustedFolders, setTrustedFolders] = useState<
+    readonly TrustedFolderEntry[]
+  >([]);
+  const [selectedCwd, setSelectedCwd] = useState<string>('');
+  const [localTurns, setLocalTurns] = useState<readonly LocalRunTurn[]>([]);
+  const [activeLocalRunId, setActiveLocalRunId] = useState<string | null>(null);
+  const [localRunError, setLocalRunError] = useState<string | null>(null);
+  const engineTouchedRef = useRef(false);
+  const activeLocalRunIdRef = useRef<string | null>(null);
+
   const desktop = isDesktopRuntime();
+
+  useEffect(() => {
+    activeLocalRunIdRef.current = activeLocalRunId;
+  }, [activeLocalRunId]);
+
+  const refreshLocalHarnesses = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      const { agents, defaultEngineId } = await loadEnabledLocalHarnesses();
+      setLocalHarnesses(agents);
+      setSelectedEngine((prev) => {
+        if (prev !== 'builtin' && !agents.some((a) => a.id === prev)) {
+          return defaultEngineId ?? 'builtin';
+        }
+        if (!engineTouchedRef.current && defaultEngineId) {
+          return defaultEngineId;
+        }
+        return prev;
+      });
+    } catch {
+      // Non-blocking: falls back to built-in assistant cleanly.
+    }
+  }, [desktop]);
+
+  const refreshFolders = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      const folders = await listTrustedFolders();
+      setTrustedFolders(folders);
+      setSelectedCwd((prev) => {
+        if (prev) return prev;
+        return folders[0]?.path ?? '';
+      });
+    } catch {
+      // Non-blocking: user can pick a directory at any time.
+    }
+  }, [desktop]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -335,11 +642,59 @@ export function LiveChatCanvas({
       .then((res) => {
         if (!cancelled) setVoiceStatus(res);
       })
-      .catch(() => {
-        // Non-blocking: voice indicator stays quiet.
-      });
+      .catch(() => {});
+    void refreshLocalHarnesses();
+    void refreshFolders();
+    const unsubPrefs = subscribeLocalHarnessPrefsChanged(() => {
+      void refreshLocalHarnesses();
+    });
     return () => {
       cancelled = true;
+      unsubPrefs();
+    };
+  }, [desktop, refreshFolders, refreshLocalHarnesses]);
+
+  // Subscribe to live local harness run events & fallback notices.
+  useEffect(() => {
+    if (!desktop) return;
+    const unsubRun = subscribeLocalHarnessRunEvents((ev) => {
+      const runId = typeof ev.runId === 'string' ? ev.runId : '';
+      if (!runId) return;
+      setLocalTurns((prev) => {
+        let matched = false;
+        const next = prev.map((turn) => {
+          if (turn.runId !== runId) return turn;
+          matched = true;
+          const updated = applyLocalRunEventToTurn(turn, ev);
+          if (
+            updated.status !== 'streaming' &&
+            activeLocalRunIdRef.current === runId
+          ) {
+            setActiveLocalRunId(null);
+          }
+          return updated;
+        });
+        return matched ? next : prev;
+      });
+    });
+
+    const unsubEdge = subscribeEdgeEvents((ev) => {
+      const notice = extractFallbackNotice(ev);
+      if (!notice) return;
+      const targetRunId = notice.runId ?? activeLocalRunIdRef.current;
+      if (!targetRunId) return;
+      setLocalTurns((prev) =>
+        prev.map((turn) =>
+          turn.runId === targetRunId
+            ? { ...turn, fallbackNotice: notice.message }
+            : turn,
+        ),
+      );
+    });
+
+    return () => {
+      unsubRun();
+      unsubEdge();
     };
   }, [desktop]);
 
@@ -425,6 +780,26 @@ export function LiveChatCanvas({
     handleModelSelectChange,
   } = useChatCanvas(conversation);
 
+  const isLocalEngineSelected = desktop && selectedEngine !== 'builtin';
+  const activeHarness = useMemo(
+    () => localHarnesses.find((h) => h.id === selectedEngine) ?? null,
+    [localHarnesses, selectedEngine],
+  );
+  const conversationLocalTurns = useMemo(
+    () =>
+      conversation
+        ? localTurns.filter((t) => t.conversationId === conversation.id)
+        : [],
+    [conversation, localTurns],
+  );
+
+  // Keep stream scrolled to bottom when local harness events arrive.
+  useEffect(() => {
+    if (conversationLocalTurns.length > 0) {
+      requestAnimationFrame(() => scrollToBottom('auto'));
+    }
+  }, [conversationLocalTurns, scrollToBottom]);
+
   const fillComposerDraft = (text: string) => {
     handleComposerChange({
       target: { value: text, selectionStart: text.length },
@@ -476,6 +851,174 @@ export function LiveChatCanvas({
     }
   };
 
+  const handlePickCwd = async () => {
+    setComposerMenu('none');
+    const picked = await pickLocalDirectory();
+    if (!picked) return;
+    setSelectedCwd(picked);
+    try {
+      await grantFolderTrust({ path: picked, trustLevel: 'standard' });
+      await refreshFolders();
+    } catch {
+      // Directory is still selected locally even if trust persistence fails.
+    }
+  };
+
+  const handleSendLocalRun = async () => {
+    if (!conversation || activeLocalRunId) return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+
+    const runId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const engineLabel = activeHarness?.label ?? selectedEngine;
+    const targetCwd = selectedCwd.trim() || undefined;
+
+    const newTurn: LocalRunTurn = {
+      runId,
+      conversationId: conversation.id,
+      engineId: selectedEngine,
+      engineLabel,
+      cwd: targetCwd,
+      prompt: trimmed,
+      createdAt: new Date().toISOString(),
+      status: 'streaming',
+      content: '',
+      thinking: '',
+      toolSteps: [],
+      diffPatches: [],
+      permissions: [],
+    };
+
+    setLocalRunError(null);
+    setActiveLocalRunId(runId);
+    setLocalTurns((prev) => [...prev, newTurn]);
+    handleComposerChange({
+      target: { value: '', selectionStart: 0 },
+    } as ChangeEvent<HTMLTextAreaElement>);
+    requestAnimationFrame(() => scrollToBottom('smooth'));
+
+    try {
+      const started = await startLocalHarnessRun({
+        runId,
+        conversationId: conversation.id,
+        engine: selectedEngine,
+        prompt: trimmed,
+        cwd: targetCwd,
+        allowPersonalCliOptIn: true,
+      });
+      if (!started) {
+        throw new Error('桌面本地引擎桥接暂不可用，请确认桌面端运行正常。');
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : '启动本机引擎失败，请检查工作目录与引擎配置。';
+      setActiveLocalRunId((prev) => (prev === runId ? null : prev));
+      setLocalRunError(message);
+      setLocalTurns((prev) =>
+        prev.map((turn) =>
+          turn.runId === runId
+            ? { ...turn, status: 'failed', errorMessage: message }
+            : turn,
+        ),
+      );
+    }
+  };
+
+  const handleStopLocalRun = async () => {
+    const runId = activeLocalRunId;
+    if (!runId) return;
+    setActiveLocalRunId(null);
+    setLocalTurns((prev) =>
+      prev.map((turn) =>
+        turn.runId === runId && turn.status === 'streaming'
+          ? { ...turn, status: 'cancelled' }
+          : turn,
+      ),
+    );
+    await cancelLocalHarnessRun(runId, 'user_cancelled');
+  };
+
+  const handleRespondLocalPermission = async (
+    runId: string,
+    permission: LocalRunPermissionItem,
+    decision: 'allow_once' | 'deny',
+  ) => {
+    setLocalTurns((prev) =>
+      prev.map((turn) =>
+        turn.runId === runId
+          ? {
+              ...turn,
+              permissions: turn.permissions.map((p) =>
+                p.requestId === permission.requestId
+                  ? { ...p, status: 'submitting', error: undefined }
+                  : p,
+              ),
+            }
+          : turn,
+      ),
+    );
+
+    try {
+      await respondLocalHarnessPermission({
+        runId,
+        requestId: permission.requestId,
+        decision,
+        nonce: permission.nonce,
+      });
+      const finalStatus = decision === 'deny' ? 'denied' : 'allowed';
+      setLocalTurns((prev) =>
+        prev.map((turn) =>
+          turn.runId === runId
+            ? {
+                ...turn,
+                permissions: turn.permissions.map((p) =>
+                  p.requestId === permission.requestId
+                    ? { ...p, status: finalStatus }
+                    : p,
+                ),
+              }
+            : turn,
+        ),
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : '提交确认失败';
+      setLocalTurns((prev) =>
+        prev.map((turn) =>
+          turn.runId === runId
+            ? {
+                ...turn,
+                permissions: turn.permissions.map((p) =>
+                  p.requestId === permission.requestId
+                    ? { ...p, status: 'pending', error: msg }
+                    : p,
+                ),
+              }
+            : turn,
+        ),
+      );
+    }
+  };
+
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (
+      isLocalEngineSelected &&
+      !slashOpen &&
+      !skillPickerOpen &&
+      !mentionOpen &&
+      e.key === 'Enter' &&
+      !e.shiftKey
+    ) {
+      e.preventDefault();
+      void handleSendLocalRun();
+      return;
+    }
+    handleComposerKeyDown(e);
+  };
+
   const handleVoiceClick = async () => {
     if (!desktop) {
       setVoiceNotice('离线语音听写仅在桌面客户端可用');
@@ -492,12 +1035,35 @@ export function LiveChatCanvas({
     }
   };
 
+  const engineOptions = useMemo(
+    () => [
+      { value: 'builtin', label: '内置助手' },
+      ...localHarnesses.map((h) => ({
+        value: h.id,
+        label: h.isDefault ? `${h.label}（默认）` : h.label,
+      })),
+    ],
+    [localHarnesses],
+  );
+
+  const modelSelectOptions = useMemo(
+    () => [
+      { value: '', label: '默认模型' },
+      ...modelOptions.map((opt) => ({
+        value: opt.value,
+        label: opt.label,
+      })),
+    ],
+    [modelOptions],
+  );
+
   if (!conversation) {
     const activeSpaceName =
       spaces.find((s) => s.id === activeSpaceId)?.name ??
       spaces[0]?.name ??
       '本地工作区';
-    const botsAvailable = isPluginEnabled('core.bots') && Boolean(onNavigateSection);
+    const botsAvailable =
+      isPluginEnabled('core.bots') && Boolean(onNavigateSection);
 
     return (
       <div className="chat-canvas chat-canvas-empty">
@@ -516,7 +1082,11 @@ export function LiveChatCanvas({
             </p>
           </div>
 
-          <div className="chat-starter-grid" role="list" aria-label="快捷开场模板">
+          <div
+            className="chat-starter-grid"
+            role="list"
+            aria-label="快捷开场模板"
+          >
             {STARTER_PROMPTS.map((starter) => {
               const isBusy = startingStarterId === starter.id;
               return (
@@ -574,6 +1144,12 @@ export function LiveChatCanvas({
         : '离线语音听写已就绪'
       : '离线语音听写未启用';
 
+  const isAnyStreaming = isLocalEngineSelected
+    ? activeLocalRunId !== null
+    : isStreaming;
+
+  const activeError = localRunError || streamError;
+
   return (
     <div className="chat-canvas">
       <div
@@ -604,7 +1180,9 @@ export function LiveChatCanvas({
             </div>
           ) : null}
 
-          {loadingMessages && messages.length === 0 ? (
+          {loadingMessages &&
+          messages.length === 0 &&
+          conversationLocalTurns.length === 0 ? (
             <div className="chat-status-hint" role="status">
               正在加载会话消息…
             </div>
@@ -624,10 +1202,17 @@ export function LiveChatCanvas({
             </div>
           ) : null}
 
-          {!loadingMessages && !loadError && messages.length === 0 ? (
+          {!loadingMessages &&
+          !loadError &&
+          messages.length === 0 &&
+          conversationLocalTurns.length === 0 ? (
             <div className="chat-thread-welcome">
               <CodyncAvatar
-                seed={conversation.agent_name || conversation.title || conversation.id}
+                seed={
+                  conversation.agent_name ||
+                  conversation.title ||
+                  conversation.id
+                }
                 variant="bot"
                 size="lg"
               />
@@ -685,7 +1270,8 @@ export function LiveChatCanvas({
                 : (liveSteps ?? []);
 
             const senderName =
-              msg.author_name || (isUser ? '我' : conversation.agent_name || '助手');
+              msg.author_name ||
+              (isUser ? '我' : conversation.agent_name || '助手');
 
             return (
               <div key={msg.id} className="chat-turn-group">
@@ -772,7 +1358,9 @@ export function LiveChatCanvas({
                           aria-hidden="true"
                         />
                         <span className="chat-quote-excerpt truncate">
-                          “{quotedMsg.content.replace(/\s+/g, ' ').slice(0, 100)}”
+                          “
+                          {quotedMsg.content.replace(/\s+/g, ' ').slice(0, 100)}
+                          ”
                         </span>
                       </div>
                     ) : msg.reply_to_id ? (
@@ -863,6 +1451,17 @@ export function LiveChatCanvas({
               </div>
             );
           })}
+
+          {conversationLocalTurns.map((turn) => (
+            <LocalRunTurnView
+              key={turn.runId}
+              turn={turn}
+              onRespondPermission={(runId, perm, decision) =>
+                void handleRespondLocalPermission(runId, perm, decision)
+              }
+              onArtifactAction={handleArtifactAction}
+            />
+          ))}
 
           {unattachedApprovals.map((item) => (
             <div key={item.id} className="chat-unattached-approval">
@@ -1103,14 +1702,17 @@ export function LiveChatCanvas({
             </div>
           ) : null}
 
-          {streamError ? (
+          {activeError ? (
             <div className="composer-error-bar" role="alert">
               <ShieldAlert size={13} strokeWidth={1.75} />
-              <span>{streamError}</span>
+              <span>{activeError}</span>
               <button
                 type="button"
                 className="composer-reply-close"
-                onClick={clearStreamError}
+                onClick={() => {
+                  setLocalRunError(null);
+                  clearStreamError();
+                }}
                 aria-label="关闭错误提示"
               >
                 <X size={12} strokeWidth={1.75} />
@@ -1198,21 +1800,27 @@ export function LiveChatCanvas({
             className="composer-textarea"
             rows={1}
             value={draft}
-            placeholder="输入消息，/ 调用技能或工具，@ 引用知识库，Enter 发送…"
+            placeholder={
+              isLocalEngineSelected
+                ? `向本机 ${activeHarness?.label ?? selectedEngine} 发送任务，Enter 执行…`
+                : '输入消息，/ 调用技能或工具，@ 引用知识库，Enter 发送…'
+            }
             onChange={handleComposerChange}
             onCompositionStart={handleComposerCompositionStart}
             onCompositionEnd={handleComposerCompositionEnd}
-            onKeyDown={handleComposerKeyDown}
+            onKeyDown={handleTextareaKeyDown}
           />
 
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
               <Popover.Root
-                open={attachMenuOpen}
-                onOpenChange={setAttachMenuOpen}
+                open={composerMenu === 'attach'}
+                onOpenChange={(open) =>
+                  setComposerMenu(open ? 'attach' : 'none')
+                }
               >
                 <Popover.Trigger
-                  className={`composer-plus-btn${attachMenuOpen || slashOpen || skillPickerOpen || mentionOpen ? ' is-active' : ''}`}
+                  className={`composer-plus-btn${composerMenu === 'attach' || slashOpen || skillPickerOpen || mentionOpen ? ' is-active' : ''}`}
                   aria-label="添加上下文或命令"
                   title="添加知识库引用、技能或命令"
                 >
@@ -1225,7 +1833,7 @@ export function LiveChatCanvas({
                         type="button"
                         className="composer-attach-menu-item"
                         onClick={() => {
-                          setAttachMenuOpen(false);
+                          setComposerMenu('none');
                           toggleMentionPicker();
                         }}
                       >
@@ -1236,7 +1844,7 @@ export function LiveChatCanvas({
                         type="button"
                         className="composer-attach-menu-item"
                         onClick={() => {
-                          setAttachMenuOpen(false);
+                          setComposerMenu('none');
                           toggleSkillPicker();
                         }}
                       >
@@ -1247,7 +1855,7 @@ export function LiveChatCanvas({
                         type="button"
                         className="composer-attach-menu-item"
                         onClick={() => {
-                          setAttachMenuOpen(false);
+                          setComposerMenu('none');
                           toggleSlashPopover();
                         }}
                       >
@@ -1259,20 +1867,96 @@ export function LiveChatCanvas({
                 </Popover.Portal>
               </Popover.Root>
 
-              {modelOptions.length > 0 ? (
-                <select
-                  className="composer-model-select"
-                  aria-label="选择模型"
-                  value={currentModelSelectValue}
-                  onChange={(e) => handleModelSelectChange(e.target.value)}
+              {desktop && localHarnesses.length > 0 ? (
+                <Select
+                  ariaLabel="选择执行引擎"
+                  className="composer-select"
+                  value={selectedEngine}
+                  onChange={(val) => {
+                    engineTouchedRef.current = true;
+                    setSelectedEngine(val);
+                    setLocalRunError(null);
+                  }}
+                  options={engineOptions}
+                />
+              ) : null}
+
+              {isLocalEngineSelected ? (
+                <Popover.Root
+                  open={composerMenu === 'cwd'}
+                  onOpenChange={(open) =>
+                    setComposerMenu(open ? 'cwd' : 'none')
+                  }
                 >
-                  <option value="">默认模型</option>
-                  {modelOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  <Popover.Trigger
+                    className={`composer-cwd-pill${composerMenu === 'cwd' ? ' is-active' : ''}`}
+                    aria-label="选择本机工作目录"
+                    title={selectedCwd || '选择本机工作目录'}
+                  >
+                    <FolderOpen size={13} strokeWidth={1.75} />
+                    <span className="truncate">
+                      {selectedCwd ? basenamePath(selectedCwd) : '工作目录'}
+                    </span>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Positioner side="top" align="start" sideOffset={8}>
+                      <Popover.Popup className="composer-cwd-menu">
+                        <div className="composer-cwd-header">本机工作目录</div>
+                        {trustedFolders.length > 0 ? (
+                          <div className="composer-cwd-list">
+                            {trustedFolders.map((folder) => {
+                              const isCurrent = selectedCwd === folder.path;
+                              return (
+                                <button
+                                  key={folder.path}
+                                  type="button"
+                                  className={`composer-cwd-option${isCurrent ? ' is-selected' : ''}`}
+                                  onClick={() => {
+                                    setSelectedCwd(folder.path);
+                                    setComposerMenu('none');
+                                  }}
+                                >
+                                  <span className="composer-cwd-option-body">
+                                    <span className="composer-cwd-option-name truncate">
+                                      {folder.label || basenamePath(folder.path)}
+                                    </span>
+                                    <span className="composer-cwd-option-path truncate">
+                                      {folder.path}
+                                    </span>
+                                  </span>
+                                  {isCurrent ? (
+                                    <Check size={13} strokeWidth={2} />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="composer-cwd-empty">
+                            暂无已授权目录，点击下方选择本机文件夹
+                          </div>
+                        )}
+                        <div className="composer-cwd-divider" />
+                        <button
+                          type="button"
+                          className="composer-attach-menu-item"
+                          onClick={() => void handlePickCwd()}
+                        >
+                          <FolderPlus size={14} strokeWidth={1.75} />
+                          <span>选择本机目录…</span>
+                        </button>
+                      </Popover.Popup>
+                    </Popover.Positioner>
+                  </Popover.Portal>
+                </Popover.Root>
+              ) : modelOptions.length > 0 ? (
+                <Select
+                  ariaLabel="选择模型"
+                  className="composer-select"
+                  value={currentModelSelectValue}
+                  onChange={handleModelSelectChange}
+                  options={modelSelectOptions}
+                />
               ) : conversation.model_override ? (
                 <span className="composer-model-pill">
                   {conversation.model_override}
@@ -1291,13 +1975,17 @@ export function LiveChatCanvas({
                 <Mic size={14} strokeWidth={1.75} />
               </button>
 
-              {isStreaming ? (
+              {isAnyStreaming ? (
                 <button
                   type="button"
                   className="composer-stop-circle-btn"
                   aria-label="停止生成"
                   title="停止生成"
-                  onClick={() => void handleStopStream()}
+                  onClick={() =>
+                    void (isLocalEngineSelected
+                      ? handleStopLocalRun()
+                      : handleStopStream())
+                  }
                 >
                   <Square size={11} strokeWidth={2.2} fill="currentColor" />
                 </button>
@@ -1308,7 +1996,11 @@ export function LiveChatCanvas({
                   aria-label="发送消息"
                   title="发送消息 (Enter)"
                   disabled={draft.trim().length === 0}
-                  onClick={() => void handleSend()}
+                  onClick={() =>
+                    void (isLocalEngineSelected
+                      ? handleSendLocalRun()
+                      : handleSend())
+                  }
                 >
                   <ArrowUp size={16} strokeWidth={2.1} />
                 </button>

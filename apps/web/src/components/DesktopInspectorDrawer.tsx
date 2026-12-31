@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
 import {
   FolderCheck,
+  FolderOpen,
   GitBranch,
   Mic,
   Plus,
@@ -50,7 +51,8 @@ import {
   type WorktreeThreadInfo,
 } from '../api/desktopBridge';
 import type { SpaceId } from '../api/types';
-import { Sheet } from '../primitives';
+import { Select, Sheet } from '../primitives';
+import { pickLocalDirectory } from '../views/chat-local-harness';
 import { CodyncAvatar } from './codync-avatar';
 import { DiffPatchArtifactCard } from './DiffPatchArtifactCard';
 import './desktop-inspector-drawer.css';
@@ -88,6 +90,12 @@ const TRUST_LEVEL_LABELS: Record<FolderTrustLevel, string> = {
   standard: '标准',
   full_agent: '完全代理',
 };
+
+const TRUST_LEVEL_OPTIONS: Array<{ value: FolderTrustLevel; label: string }> = [
+  { value: 'read_only', label: '只读' },
+  { value: 'standard', label: '标准' },
+  { value: 'full_agent', label: '完全代理' },
+];
 
 const ROLE_TEXT: Record<string, string> = {
   read: '只读',
@@ -447,6 +455,22 @@ export function DesktopInspectorDrawer({
     [desktop, repoRoot],
   );
 
+  const handlePickTrustDirectory = useCallback(async () => {
+    if (!desktop || actionPhase !== 'idle') return;
+    const picked = await pickLocalDirectory();
+    if (picked) {
+      setTrustPathInput(picked);
+    }
+  }, [actionPhase, desktop]);
+
+  const handlePickRepoDirectory = useCallback(async () => {
+    if (!desktop || loadPhase === 'worktree') return;
+    const picked = await pickLocalDirectory();
+    if (picked) {
+      setRepoRoot(picked);
+    }
+  }, [desktop, loadPhase]);
+
   const handleAddTrust = useCallback(async () => {
     const trimmed = trustPathInput.trim();
     if (!desktop || !trimmed || actionPhase !== 'idle') return;
@@ -748,9 +772,19 @@ export function DesktopInspectorDrawer({
                   value={repoRoot}
                   onChange={(e) => setRepoRoot(e.target.value)}
                   onKeyDown={handleRepoKeyDown}
-                  placeholder="输入本地代码仓库路径，按 Enter 加载变更…"
+                  placeholder="输入或选择本地代码仓库路径，按 Enter 加载变更…"
                   aria-label="本地代码仓库路径"
                 />
+                <button
+                  type="button"
+                  className="desk-insp-icon-btn"
+                  onClick={() => void handlePickRepoDirectory()}
+                  disabled={loadingWorktree}
+                  aria-label="选择本地代码仓库文件夹"
+                  title="选择文件夹"
+                >
+                  <FolderOpen size={14} strokeWidth={1.75} />
+                </button>
                 <button
                   type="button"
                   className="desk-insp-icon-btn"
@@ -862,28 +896,37 @@ export function DesktopInspectorDrawer({
               </div>
 
               <div className="desk-insp-trust-form">
-                <input
-                  type="text"
-                  className="desk-insp-input"
-                  value={trustPathInput}
-                  onChange={(e) => setTrustPathInput(e.target.value)}
-                  onKeyDown={handleTrustKeyDown}
-                  placeholder="输入要授权的本地目录路径…"
-                  aria-label="受信任目录路径"
-                />
-                <div className="desk-insp-form-controls">
-                  <select
-                    className="desk-insp-select"
-                    value={trustLevelInput}
-                    onChange={(e) =>
-                      setTrustLevelInput(e.target.value as FolderTrustLevel)
-                    }
-                    aria-label="目录信任等级"
+                <div className="desk-insp-input-row">
+                  <input
+                    type="text"
+                    className="desk-insp-input"
+                    value={trustPathInput}
+                    onChange={(e) => setTrustPathInput(e.target.value)}
+                    onKeyDown={handleTrustKeyDown}
+                    placeholder="输入或选择要授权的本地目录路径…"
+                    aria-label="受信任目录路径"
+                  />
+                  <button
+                    type="button"
+                    className="desk-insp-pick-btn"
+                    onClick={() => void handlePickTrustDirectory()}
+                    disabled={mutatingTrust}
                   >
-                    <option value="read_only">只读</option>
-                    <option value="standard">标准</option>
-                    <option value="full_agent">完全代理</option>
-                  </select>
+                    <FolderOpen size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>选择文件夹</span>
+                  </button>
+                </div>
+                <div className="desk-insp-form-controls">
+                  <Select
+                    ariaLabel="目录信任等级"
+                    className="desk-insp-trust-select"
+                    value={trustLevelInput}
+                    onChange={(val) =>
+                      setTrustLevelInput(val as FolderTrustLevel)
+                    }
+                    options={TRUST_LEVEL_OPTIONS}
+                    disabled={mutatingTrust}
+                  />
                   <button
                     type="button"
                     className="desk-insp-action-btn"
