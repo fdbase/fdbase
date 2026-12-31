@@ -33,6 +33,7 @@ import {
   openDeepLink,
   pushToast,
   toastUndo,
+  typographyPrefs,
 } from "../lib/store";
 import type {
   TableField,
@@ -58,6 +59,13 @@ import {
   ToneTooltip,
 } from "../ui";
 import { resolvedBcp47, t } from "../lib/i18n";
+import { chromeCopy } from "./workspace/chrome/chromeI18n";
+import { galleryCardBackdropForId } from "./workspace/chrome/coverPresets";
+import {
+  type ChromeBreadcrumb,
+  type PageChromeMeta,
+  WorkspacePageChrome,
+} from "./workspace/chrome/WorkspacePageChrome";
 import { StyledSelect } from "./workspace/StyledSelect";
 import {
   buildRecordMarkdownProjection,
@@ -250,6 +258,24 @@ export interface TableCanvasProps {
   hideSidebar?: boolean;
   tableId?: string | null;
   onSelectTableId?: (tableId: string) => void;
+  /** Optional external node chrome metadata (passed by unified WorkspaceView). */
+  nodeMeta?: PageChromeMeta | null;
+  /** Optional external breadcrumbs (passed by unified WorkspaceView). */
+  externalBreadcrumbs?: ChromeBreadcrumb[] | null;
+  onExternalBreadcrumbPress?: (id: string) => void;
+  /** Fires whenever icon, cover, cover position, or pin state changes. */
+  onUpdateNodeMeta?: (patch: {
+    icon?: string | null;
+    cover_url?: string | null;
+    cover_position?: number;
+    is_pinned?: boolean;
+  }) => void;
+  onDuplicateTable?: () => void;
+  onDeleteTable?: () => void;
+}
+
+function tableChromeStorageKey(tableId: string): string {
+  return `fdbase.table.chrome.${tableId}`;
 }
 
 export function TableCanvas(props: TableCanvasProps): JSX.Element {
@@ -276,6 +302,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const saveViewDialogOpen = signal<boolean>(false);
   const saveViewName = signal<string>("");
   const saveViewError = signal<string | null>(null);
+
+  // Local fallback chrome state (when standalone without external `nodeMeta`)
+  const localIcon = signal<string | null>(null);
+  const localCoverUrl = signal<string | null>(null);
+  const localCoverPosition = signal<number>(0.5);
+  const localIsPinned = signal<boolean>(false);
 
   // Direct Cell Inline Editing bar for selected DataTable row/cell
   const selectedRowIndex = signal<number | null>(null);
@@ -337,6 +369,102 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     return tables().find((t) => t.id === id) ?? null;
   });
 
+  const effectiveIcon = computed<string | null>(() => {
+    if (props.nodeMeta && props.nodeMeta.icon !== undefined) return props.nodeMeta.icon ?? null;
+    return localIcon();
+  });
+
+  const effectiveCoverUrl = computed<string | null>(() => {
+    if (props.nodeMeta && props.nodeMeta.coverUrl !== undefined) {
+      return props.nodeMeta.coverUrl ?? null;
+    }
+    return localCoverUrl();
+  });
+
+  const effectiveCoverPosition = computed<number>(() => {
+    if (props.nodeMeta && typeof props.nodeMeta.coverPosition === "number") {
+      return props.nodeMeta.coverPosition;
+    }
+    return localCoverPosition();
+  });
+
+  const effectiveIsPinned = computed<boolean>(() => {
+    if (props.nodeMeta && typeof props.nodeMeta.isPinned === "boolean") {
+      return props.nodeMeta.isPinned;
+    }
+    return localIsPinned();
+  });
+
+  const tableBreadcrumbs = computed<ChromeBreadcrumb[]>(() => {
+    if (props.externalBreadcrumbs && props.externalBreadcrumbs.length > 0) {
+      return props.externalBreadcrumbs;
+    }
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return [
+      { id: "tables-root", title: t("tables.title") },
+      { id: tbl.id, title: tbl.name, icon: effectiveIcon() ?? "icon:table-2" },
+    ];
+  });
+
+  const loadLocalTableChrome = async (tableId: string) => {
+    try {
+      const raw = await Storage.getItem(tableChromeStorageKey(tableId));
+      if (activeTableId() !== tableId) return;
+      if (!raw) {
+        localIcon.set(null);
+        localCoverUrl.set(null);
+        localCoverPosition.set(0.5);
+        localIsPinned.set(false);
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        icon?: string | null;
+        coverUrl?: string | null;
+        coverPosition?: number;
+        isPinned?: boolean;
+      };
+      localIcon.set(parsed.icon ?? null);
+      localCoverUrl.set(parsed.coverUrl ?? null);
+      localCoverPosition.set(typeof parsed.coverPosition === "number" ? parsed.coverPosition : 0.5);
+      localIsPinned.set(Boolean(parsed.isPinned));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const updateTableChromeMeta = (patch: {
+    icon?: string | null;
+    cover_url?: string | null;
+    cover_position?: number;
+    is_pinned?: boolean;
+  }) => {
+    const nextIcon = patch.icon !== undefined ? patch.icon : effectiveIcon();
+    const nextCoverUrl = patch.cover_url !== undefined ? patch.cover_url : effectiveCoverUrl();
+    const nextCoverPos =
+      patch.cover_position !== undefined ? patch.cover_position : effectiveCoverPosition();
+    const nextPinned = patch.is_pinned !== undefined ? patch.is_pinned : effectiveIsPinned();
+
+    localIcon.set(nextIcon);
+    localCoverUrl.set(nextCoverUrl);
+    localCoverPosition.set(nextCoverPos);
+    localIsPinned.set(nextPinned);
+
+    const tid = activeTableId();
+    if (tid) {
+      void Storage.setItem(
+        tableChromeStorageKey(tid),
+        JSON.stringify({
+          icon: nextIcon,
+          coverUrl: nextCoverUrl,
+          coverPosition: nextCoverPos,
+          isPinned: nextPinned,
+        }),
+      ).catch(() => undefined);
+    }
+    props.onUpdateNodeMeta?.(patch);
+  };
+
   const loadSavedViewsForTable = async (spaceId: string, tableId: string) => {
     activeSavedViewId.set(null);
     try {
@@ -368,6 +496,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     tableSelection.set(null);
     selectedRowIndex.set(null);
     void loadSavedViewsForTable(activeSpaceId(), tableId);
+    void loadLocalTableChrome(tableId);
     try {
       const res = await apiClient.listTableRecords(tableId);
       records.set(res.records ?? []);
@@ -1156,168 +1285,278 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             </View>
           }
         >
-          {/* Single-row 54px Header with Native Sliding Tabs Indicator */}
-          <View class="h-[54px] flex-row items-center justify-between px-5 border-b border-border gap-3">
-            <View class="flex-row items-center gap-3">
-              <Text class="text-base font-semibold text-foreground" testID="tables-active-name">
-                {activeTable()?.name ?? ""}
-              </Text>
-
-              <ToneSegmented
-                items={viewSegments()}
-                value={viewMode}
-                accessibilityLabel={t("tables.viewSwitchA11y")}
-                onChange={(mode) => viewMode.set(mode)}
-              />
-            </View>
-
-            <View class="flex-row items-center gap-2">
-              <Button
-                testID="tables-filter-toggle"
-                accessibilityLabel={t("tables.filterRecords")}
-                tooltip={<ToneTooltip label={t("tables.filterRecords")} />}
-                style={MOTION.press}
-                class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${filterBarOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
-                onPress={() => {
-                  animateLayout(180);
-                  filterBarOpen.update((v) => !v);
-                }}
-              >
-                <ToneIcon name="search" size={14} />
-              </Button>
-              <ToneButton
-                label={t("tables.exportObsidian")}
-                variant="ghost"
-                size="sm"
-                testID="tables-export-obsidian-btn"
-                onPress={() => void handleExportTableObsidian()}
-              />
-              <ToneButton
-                label={t("tables.fields")}
-                variant="ghost"
-                size="sm"
-                testID="tables-manage-fields-btn"
-                onPress={() => {
+          {/* Unified Notion Page Chrome (Cover + Icon + 45px Top Bar + Bold Database Title + Single-row View Bar) */}
+          <WorkspacePageChrome
+            breadcrumbs={tableBreadcrumbs()}
+            breadcrumbsTestID="tables-breadcrumbs"
+            contentMaxWidthClass="w-full"
+            headerPaddingClass="px-6"
+            icon={effectiveIcon()}
+            coverUrl={effectiveCoverUrl()}
+            coverPosition={effectiveCoverPosition()}
+            isPinned={effectiveIsPinned()}
+            updatedAt={props.nodeMeta?.updatedAt ?? activeTable()?.updated_at ?? null}
+            shareUri={
+              props.nodeMeta?.shareUri ??
+              (activeTable() ? `fdb://${activeSpaceId()}/table/${activeTable()!.id}` : null)
+            }
+            onBreadcrumbPress={(id) => {
+              if (props.onExternalBreadcrumbPress) {
+                props.onExternalBreadcrumbPress(id);
+              }
+            }}
+            onChangeIcon={(icon) => updateTableChromeMeta({ icon })}
+            onChangeCover={(coverUrl, coverPosition) =>
+              updateTableChromeMeta({
+                cover_url: coverUrl,
+                ...(coverPosition !== undefined ? { cover_position: coverPosition } : {}),
+              })
+            }
+            onTogglePin={() => updateTableChromeMeta({ is_pinned: !effectiveIsPinned() })}
+            onDuplicate={props.onDuplicateTable}
+            onDelete={() => {
+              if (props.onDeleteTable) {
+                props.onDeleteTable();
+                return;
+              }
+              const tbl = activeTable();
+              if (tbl) deleteTableTarget.set(tbl);
+            }}
+            extraMoreActions={[
+              {
+                id: "fields",
+                label: t("tables.fields"),
+                onPress: () => {
                   editingFieldId.set(null);
                   newFieldName.set("");
                   newFieldOptions.set("");
                   fieldError.set(null);
                   fieldDialogOpen.set(true);
-                }}
-              />
-              <ToneButton
-                label={t("common.rename")}
-                variant="ghost"
-                size="sm"
-                testID="tables-rename-table-btn"
-                onPress={() => {
+                },
+              },
+              {
+                id: "rename",
+                label: t("common.rename"),
+                onPress: () => {
                   const tbl = activeTable();
                   if (!tbl) return;
                   renameTableName.set(tbl.name);
                   renameTableError.set(null);
                   renameTableOpen.set(true);
-                }}
-              />
-              <ToneButton
-                label={t("common.delete")}
-                variant="ghost"
-                size="sm"
-                testID="tables-delete-table-btn"
-                onPress={() => {
-                  const tbl = activeTable();
-                  if (tbl) deleteTableTarget.set(tbl);
-                }}
-              />
-              <ToneButton
-                label={t("tables.newRecord")}
-                variant="primary"
-                size="sm"
-                testID="tables-create-record-btn"
-                onPress={() => {
-                  createRecTitle.set("");
-                  createRecStatus.set("");
-                  createRecError.set(null);
-                  createRecOpen.set(true);
-                }}
-              />
-            </View>
-          </View>
+                },
+              },
+              {
+                id: "export",
+                label: t("tables.exportObsidian"),
+                onPress: () => void handleExportTableObsidian(),
+              },
+            ]}
+            headerSlot={
+              <View class="flex-col gap-2">
+                {/* Large Bold Notion Database Title */}
+                <View class="flex-row items-center gap-2 pt-0.5">
+                  <Text
+                    style={{
+                      fontSize: 30,
+                      lineHeight: 38,
+                      fontWeight: typographyPrefs().headingFontWeight,
+                    }}
+                    class="text-3xl font-bold text-foreground truncate"
+                    testID="tables-active-name"
+                  >
+                    {activeTable()?.name ?? ""}
+                  </Text>
+                </View>
 
-          {/* Saved Views Strip (Named Views: mode + filter + sort) */}
-          <View
-            class="h-[36px] flex-row items-center justify-between px-5 border-b border-border bg-background gap-2"
-            testID="tables-saved-views-bar"
-          >
-            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-              <Button
-                testID="tables-saved-view-default"
-                selected={activeSavedViewId() === null}
-                style={MOTION.press}
-                class={`px-2.5 py-0.5 rounded-full active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
-                  activeSavedViewId() === null ? "bg-tint-strong" : "hover:bg-tint-field"
-                }`}
-                onPress={handleResetToDefaultView}
-              >
-                <Text
-                  class={`text-xs ${
-                    activeSavedViewId() === null ? "font-medium text-foreground" : "text-ink-secondary"
-                  }`}
+                {/* Single-row Notion Database View Bar: Left (View Switcher + Saved Views + `+`) · Right (Compact Icon Actions + Primary `New` CTA) */}
+                <View
+                  class="h-[40px] flex-row items-center justify-between gap-2 border-b border-border"
+                  testID="tables-saved-views-bar"
                 >
-                  {t("tables.savedViews.default")}
-                </Text>
-              </Button>
+                  <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
+                    <ToneSegmented
+                      items={viewSegments()}
+                      value={viewMode}
+                      accessibilityLabel={t("tables.viewSwitchA11y")}
+                      onChange={(mode) => viewMode.set(mode)}
+                    />
 
-              <Each of={savedViews()} key={(sv) => sv.id}>
-                {(sv) => {
-                  const isActive = () => activeSavedViewId() === sv().id;
-                  return (
-                    <View
-                      class={`flex-row items-center rounded-full ${
-                        isActive() ? "bg-tint-strong" : "bg-tint-group"
+                    <View class="w-[1px] h-4 bg-border mx-1 shrink-0" />
+
+                    <Button
+                      testID="tables-saved-view-default"
+                      selected={activeSavedViewId() === null}
+                      style={MOTION.press}
+                      class={`px-2 py-0.5 rounded-[6px] shrink-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+                        activeSavedViewId() === null ? "bg-tint-strong" : "hover:bg-tint-field"
                       }`}
+                      onPress={handleResetToDefaultView}
                     >
-                      <Button
-                        testID={`tables-saved-view-${sv().id}`}
-                        selected={isActive()}
-                        style={MOTION.press}
-                        class="pl-2.5 pr-1.5 py-0.5 rounded-l-full hover:bg-tint-field active:scale-[0.97]"
-                        onPress={() => handleApplySavedView(sv())}
+                      <Text
+                        class={`text-xs ${
+                          activeSavedViewId() === null
+                            ? "font-medium text-foreground"
+                            : "text-ink-secondary"
+                        }`}
                       >
-                        <Text
-                          class={`text-xs ${
-                            isActive() ? "font-medium text-foreground" : "text-ink-secondary"
-                          }`}
-                        >
-                          {sv().name}
-                        </Text>
-                      </Button>
-                      <Button
-                        testID={`tables-saved-view-delete-${sv().id}`}
-                        accessibilityLabel={t("tables.savedViews.deleteA11y", { name: sv().name })}
-                        style={MOTION.press}
-                        class="h-5 w-5 items-center justify-center rounded-full hover:bg-tint-field active:scale-[0.94] mr-0.5"
-                        onPress={() => handleDeleteSavedView(sv())}
-                      >
-                        <ToneIcon name="x" size={11} class="tint-ink-tertiary" />
-                      </Button>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
+                        {t("tables.savedViews.default")}
+                      </Text>
+                    </Button>
 
-            <ToneButton
-              label={t("tables.savedViews.saveCurrent")}
-              variant="ghost"
-              size="sm"
-              testID="tables-save-view-btn"
-              onPress={() => {
-                saveViewName.set("");
-                saveViewError.set(null);
-                saveViewDialogOpen.set(true);
-              }}
-            />
-          </View>
+                    <Each of={savedViews()} key={(sv) => sv.id}>
+                      {(sv) => {
+                        const isActive = () => activeSavedViewId() === sv().id;
+                        return (
+                          <View
+                            class={`flex-row items-center rounded-[6px] shrink-0 ${
+                              isActive() ? "bg-tint-strong" : "bg-tint-group"
+                            }`}
+                          >
+                            <Button
+                              testID={`tables-saved-view-${sv().id}`}
+                              selected={isActive()}
+                              style={MOTION.press}
+                              class="pl-2 pr-1 py-0.5 rounded-l-[6px] hover:bg-tint-field active:scale-[0.97]"
+                              onPress={() => handleApplySavedView(sv())}
+                            >
+                              <Text
+                                class={`text-xs ${
+                                  isActive()
+                                    ? "font-medium text-foreground"
+                                    : "text-ink-secondary"
+                                }`}
+                              >
+                                {sv().name}
+                              </Text>
+                            </Button>
+                            <Button
+                              testID={`tables-saved-view-delete-${sv().id}`}
+                              accessibilityLabel={t("tables.savedViews.deleteA11y", {
+                                name: sv().name,
+                              })}
+                              style={MOTION.press}
+                              class="h-5 w-5 items-center justify-center rounded-full hover:bg-tint-field active:scale-[0.94] mr-0.5"
+                              onPress={() => handleDeleteSavedView(sv())}
+                            >
+                              <ToneIcon name="x" size={11} class="tint-ink-tertiary" />
+                            </Button>
+                          </View>
+                        );
+                      }}
+                    </Each>
+
+                    <Button
+                      testID="tables-save-view-btn"
+                      accessibilityLabel={chromeCopy().tableSaveViewA11y}
+                      tooltip={<ToneTooltip label={t("tables.savedViews.saveCurrent")} />}
+                      style={MOTION.press}
+                      class="h-6 w-6 rounded-[6px] items-center justify-center shrink-0 hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                      onPress={() => {
+                        saveViewName.set("");
+                        saveViewError.set(null);
+                        saveViewDialogOpen.set(true);
+                      }}
+                    >
+                      <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
+                    </Button>
+                  </View>
+
+                  {/* Right: Compact Monochrome Icon Actions + Single Primary CTA */}
+                  <View class="flex-row items-center gap-1 shrink-0">
+                    <Button
+                      testID="tables-filter-toggle"
+                      accessibilityLabel={t("tables.filterRecords")}
+                      tooltip={<ToneTooltip label={t("tables.filterRecords")} />}
+                      style={MOTION.press}
+                      class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
+                        filterBarOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
+                      }`}
+                      onPress={() => {
+                        animateLayout(180);
+                        filterBarOpen.update((v) => !v);
+                      }}
+                    >
+                      <ToneIcon name="search" size={14} class="tint-ink-secondary" />
+                    </Button>
+
+                    <Button
+                      testID="tables-manage-fields-btn"
+                      accessibilityLabel={t("tables.fields")}
+                      tooltip={<ToneTooltip label={t("tables.fields")} />}
+                      style={MOTION.press}
+                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                      onPress={() => {
+                        editingFieldId.set(null);
+                        newFieldName.set("");
+                        newFieldOptions.set("");
+                        fieldError.set(null);
+                        fieldDialogOpen.set(true);
+                      }}
+                    >
+                      <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
+                    </Button>
+
+                    <Button
+                      testID="tables-export-obsidian-btn"
+                      accessibilityLabel={t("tables.exportObsidian")}
+                      tooltip={<ToneTooltip label={t("tables.exportObsidian")} />}
+                      style={MOTION.press}
+                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                      onPress={() => void handleExportTableObsidian()}
+                    >
+                      <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
+                    </Button>
+
+                    <Button
+                      testID="tables-rename-table-btn"
+                      accessibilityLabel={t("common.rename")}
+                      tooltip={<ToneTooltip label={t("common.rename")} />}
+                      style={MOTION.press}
+                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                      onPress={() => {
+                        const tbl = activeTable();
+                        if (!tbl) return;
+                        renameTableName.set(tbl.name);
+                        renameTableError.set(null);
+                        renameTableOpen.set(true);
+                      }}
+                    >
+                      <ToneIcon name="settings" size={14} class="tint-ink-secondary" />
+                    </Button>
+
+                    <Button
+                      testID="tables-delete-table-btn"
+                      accessibilityLabel={t("common.delete")}
+                      tooltip={<ToneTooltip label={t("common.delete")} />}
+                      style={MOTION.press}
+                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                      onPress={() => {
+                        const tbl = activeTable();
+                        if (tbl) deleteTableTarget.set(tbl);
+                      }}
+                    >
+                      <ToneIcon name="x" size={13} class="tint-ink-tertiary" />
+                    </Button>
+
+                    <View class="w-[1px] h-4 bg-border mx-0.5" />
+
+                    <ToneButton
+                      label={t("tables.newRecord")}
+                      variant="primary"
+                      size="sm"
+                      testID="tables-create-record-btn"
+                      onPress={() => {
+                        createRecTitle.set("");
+                        createRecStatus.set("");
+                        createRecError.set(null);
+                        createRecOpen.set(true);
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+            }
+          >
 
           {/* On-demand Filter Row */}
           <If when={filterBarOpen()}>
@@ -1752,10 +1991,10 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             </Scroll>
           </If>
 
-          {/* View 3: Gallery Cards */}
+          {/* View 3: Notion-grade Gallery Cards with Soft Preview Header */}
           <If when={viewMode() === "gallery"}>
-            <Scroll class="flex-1" contentClass="p-5" testID="tables-gallery-view">
-              <View class="flex-row flex-wrap gap-3.5">
+            <Scroll class="flex-1" contentClass="p-6" testID="tables-gallery-view">
+              <View class="flex-row flex-wrap gap-4">
                 <Each of={visibleRecords()} key={(r) => r.id}>
                   {(rec) => (
                     <Button
@@ -1763,30 +2002,53 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                       accessibilityLabel={t("tables.openRecordA11y", {
                         title: getRecordTitle(rec(), activeTable()?.fields ?? []),
                       })}
-                      style={MOTION.press}
-                      class="rounded-[16px] bg-surface p-4 gap-2.5 w-[280px] items-start hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
+                      style={{ ...G2, ...MOTION.press }}
+                      class="rounded-[12px] bg-panel border border-border overflow-hidden w-[272px] flex-col items-start hover:border-outline active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-ring"
                       onPress={() => openRowDrawer(rec())}
                     >
-                      <Text class="text-sm font-semibold text-foreground">
-                        {getRecordTitle(rec(), activeTable()?.fields ?? [])}
-                      </Text>
-                      <View class="gap-1 w-full">
-                        <Each of={(activeTable()?.fields ?? []).slice(1, 4)} key={(f) => f.key}>
-                          {(field) => (
-                            <View class="flex-row items-center justify-between gap-2">
-                              <Text class="text-xs text-ink-tertiary">{field().name}</Text>
-                              <Text class="text-xs text-foreground tabular-nums truncate">
-                                {formatCellValue(field(), rec().cells[field().key]) || "—"}
-                              </Text>
-                            </View>
-                          )}
-                        </Each>
-                      </View>
-                      <If when={Boolean(rec().body_markdown?.trim())}>
-                        <Text class="text-xs text-ink-secondary line-clamp-2">
-                          {stripMarkdownSummary(rec().body_markdown, 80)}
-                        </Text>
+                      {/* Soft Notion Gallery Preview Header (Markdown excerpt or subtle tonal backdrop) */}
+                      <If
+                        when={Boolean(rec().body_markdown?.trim())}
+                        else={
+                          <View
+                            testID={`tables-gallery-preview-${rec().id}`}
+                            style={{ backgroundImage: galleryCardBackdropForId(rec().id) }}
+                            class="w-full h-[108px] border-b border-border items-center justify-center"
+                          >
+                            <ToneIcon name="file-text" size={20} class="tint-ink-tertiary" />
+                          </View>
+                        }
+                      >
+                        <View
+                          testID={`tables-gallery-preview-${rec().id}`}
+                          class="w-full h-[108px] bg-surface border-b border-border p-3.5 justify-start overflow-hidden"
+                        >
+                          <Text class="text-xs text-ink-secondary line-clamp-4">
+                            {stripMarkdownSummary(rec().body_markdown, 140)}
+                          </Text>
+                        </View>
                       </If>
+
+                      {/* Card Title + Property Rows */}
+                      <View class="w-full px-3.5 py-3 gap-2">
+                        <Text class="text-sm font-semibold text-foreground truncate">
+                          {getRecordTitle(rec(), activeTable()?.fields ?? [])}
+                        </Text>
+                        <View class="gap-1 w-full">
+                          <Each of={(activeTable()?.fields ?? []).slice(1, 4)} key={(f) => f.key}>
+                            {(field) => (
+                              <View class="flex-row items-center justify-between gap-2">
+                                <Text class="text-xs text-ink-tertiary truncate">
+                                  {field().name}
+                                </Text>
+                                <Text class="text-xs text-foreground tabular-nums truncate">
+                                  {formatCellValue(field(), rec().cells[field().key]) || "—"}
+                                </Text>
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </View>
                     </Button>
                   )}
                 </Each>
@@ -1831,6 +2093,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               </Each>
             </Scroll>
           </If>
+          </WorkspacePageChrome>
         </If>
       </View>
 
