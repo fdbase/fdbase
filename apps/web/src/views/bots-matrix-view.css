@@ -1,7 +1,7 @@
 /* ==========================================================================
-   BotsMatrixView — Codync-Aligned 2-Pane Bots Workspace
-   Strictly theme.css tokens only: zero raw hex, explicit transitions,
-   54px aligned headers, fill OR border (never both).
+   BotsMatrixView — Codync-Style AI Colleagues & Group Collaboration Workbench
+   Strictly theme.css tokens only: zero raw hex, explicit transitions only,
+   54px aligned headers, fill OR border (never both), Three Dots restraint.
    ========================================================================== */
 
 .bots-view {
@@ -24,7 +24,7 @@
 }
 
 /* ==========================================================================
-   Left Roster Column (Aligned with Codync Bots Roster)
+   Left Roster Column (Rooms + AI Colleagues)
    ========================================================================== */
 
 .bots-sidebar {
@@ -65,7 +65,8 @@
   white-space: nowrap;
 }
 
-.bots-sidebar-actions {
+.bots-sidebar-actions,
+.bots-header-actions {
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -103,99 +104,51 @@
   padding: 0 var(--space-12) var(--space-8);
 }
 
-.bots-create-card {
-  margin: 0 var(--space-12) var(--space-10);
+.bots-roster-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-12);
-  border-radius: var(--radius-m);
-  background-color: var(--group);
+  gap: var(--space-14);
+  padding: var(--space-4) 0 var(--space-16);
 }
 
-.bots-input {
-  width: 100%;
-  height: 32px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-s);
-  background-color: var(--field);
-  border: none;
-  color: var(--text);
-  font-size: var(--text-caption);
-  transition: background-color var(--hover);
-}
-
-.bots-input:focus {
-  background-color: var(--field-strong);
-  outline: none;
-}
-
-.bots-engine-select {
-  width: 100%;
-  height: 32px;
-  font-size: var(--text-caption);
-}
-
-.bots-role-select {
-  min-width: 84px;
-  height: 30px;
-  font-size: var(--text-caption);
-}
-
-.bots-form-actions {
+.bots-roster-section {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-6);
+  flex-direction: column;
+  gap: var(--space-4);
 }
 
-.bots-primary-btn {
-  height: 28px;
-  padding: 0 var(--space-12);
-  border-radius: var(--radius-pill);
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  transition: opacity var(--hover), transform var(--press);
-}
-
-.bots-primary-btn:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.bots-primary-btn:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
-.bots-primary-btn:disabled {
-  background-color: var(--field);
-  color: var(--tertiary);
-}
-
-.bots-ghost-btn {
-  height: 28px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-  color: var(--secondary);
-  font-size: var(--text-caption);
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.bots-ghost-btn:hover:not(:disabled) {
-  background-color: var(--field-strong);
-  color: var(--text);
-}
-
-.bots-group-header {
+.bots-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
-  padding: var(--space-6) var(--space-14);
-  font-size: var(--text-caption);
+  padding: 0 var(--space-14);
   color: var(--secondary);
+  font-size: var(--text-caption);
+}
+
+.bots-section-title {
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.bots-section-icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-section-icon-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
 }
 
 .bots-group-label {
@@ -204,22 +157,14 @@
   gap: var(--space-6);
   min-width: 0;
   font-weight: 500;
-  color: var(--text);
+  color: var(--secondary);
 }
 
-.bots-group-status {
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-  flex-shrink: 0;
-}
-
-.bots-list {
+.bots-roster-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-4) var(--space-8) var(--space-12);
-  overflow-y: auto;
-  flex: 1;
+  padding: 0 var(--space-8);
 }
 
 .bots-list-item {
@@ -248,6 +193,15 @@
   flex: 1;
 }
 
+.bots-item-top-row,
+.bots-item-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
 .bots-item-name {
   font-size: var(--text-body);
   font-weight: 500;
@@ -255,27 +209,69 @@
   color: var(--text);
 }
 
+.bots-item-time {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.bots-item-preview,
 .bots-item-handle {
   font-size: var(--text-caption);
   color: var(--secondary);
 }
 
-.bots-item-muted-tag {
-  font-size: var(--badge-text);
-  color: var(--tertiary);
+.bots-mini-avatars {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
-.bots-empty-note {
-  padding: var(--space-24) var(--space-12);
-  text-align: center;
+.bots-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.bots-status-dot.is-paused,
+.bots-status-dot.is-waiting {
+  background-color: var(--warning);
+}
+
+.bots-status-dot.is-failed {
+  background-color: var(--dot-failed);
+}
+
+.bots-status-dot.is-done {
+  background-color: var(--accent-fill);
+}
+
+.bots-empty-inline {
+  padding: var(--space-8) var(--space-14);
   font-size: var(--text-caption);
   color: var(--tertiary);
-  line-height: var(--leading-body);
+}
+
+.bots-empty-cta {
+  margin: 0 var(--space-12);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  text-align: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-empty-cta:hover {
+  background-color: var(--field);
+  color: var(--text);
 }
 
 /* ==========================================================================
-   Right Workspace — Aligned 54px Single-Row Header & Tonal Body
+   Main Conversation Stage + Collapsible Right Inspector
    ========================================================================== */
 
 .bots-main {
@@ -296,79 +292,56 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* Locked-width top-aligned segmented tabs — high contrast in Light & Dark */
-.bots-tabs {
-  display: grid;
-  grid-template-columns: repeat(2, 116px);
-  padding: var(--space-2);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-}
-
-.bots-tab {
-  height: 28px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-pill);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  color: var(--secondary);
-  text-align: center;
-  white-space: nowrap;
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.bots-tab:hover {
-  color: var(--text);
-}
-
-.bots-tab.is-active {
-  background-color: var(--chip-on);
-  color: var(--text);
-  box-shadow: var(--chip-shadow);
-}
-
-.bots-active-summary {
+.bots-header-identity {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-8);
+  gap: var(--space-10);
   min-width: 0;
 }
 
-.bots-active-name {
-  font-size: var(--text-callout);
-  font-weight: 500;
+.bots-header-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.bots-header-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: var(--leading-tight);
   color: var(--text);
 }
 
-.bots-active-handle {
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-  flex-shrink: 0;
+.bots-header-participants {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  overflow: hidden;
 }
 
-.bots-main-body {
+.bots-header-handle {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  white-space: nowrap;
+}
+
+.bots-workspace-body {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.bots-stage {
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
-  padding: var(--space-16) var(--space-20);
-}
-
-.bots-close-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-pill);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: inherit;
-  flex-shrink: 0;
-  transition: background-color var(--hover);
-}
-
-.bots-close-btn:hover {
-  background-color: var(--field);
+  padding: var(--space-14) var(--space-24) var(--space-16);
 }
 
 .bots-error-banner {
@@ -383,143 +356,63 @@
   font-size: var(--text-caption);
 }
 
-/* ==========================================================================
-   Permission Matrix
-   ========================================================================== */
-
-.bots-matrix-wrap {
-  flex: 1;
-  overflow-y: auto;
-}
-
-.bots-matrix-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  max-width: 780px;
-}
-
-.bots-matrix-row {
-  display: flex;
+.bots-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  padding: var(--space-12) var(--space-14);
-  border-radius: var(--radius-m);
-  background-color: var(--group);
-}
-
-.bots-matrix-plugin {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.bots-matrix-plugin-name {
-  font-size: var(--text-body);
-  font-weight: 500;
-  color: var(--text);
-}
-
-.bots-matrix-plugin-desc {
-  font-size: var(--text-caption);
+  justify-content: center;
   color: var(--secondary);
-}
-
-.bots-matrix-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
   flex-shrink: 0;
-}
-
-.bots-pill-toggle {
-  height: 30px;
-  padding: 0 var(--space-12);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-  color: var(--secondary);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
   transition: background-color var(--hover), color var(--hover);
 }
 
-.bots-pill-toggle:hover:not(:disabled) {
-  background-color: var(--field-strong);
+.bots-close-btn:hover {
+  background-color: var(--field);
   color: var(--text);
-}
-
-.bots-pill-toggle.is-on {
-  background-color: var(--attention-tint);
-  color: var(--attention);
-}
-
-.bots-pill-toggle.is-enabled {
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
-}
-
-.bots-pill-toggle:disabled {
-  opacity: 0.4;
 }
 
 /* ==========================================================================
-   Group Threads — Codync Bubbles & 22px Floating Composer
+   Transcript Stream & Empty Welcome States
    ========================================================================== */
 
-.bots-threads-pane {
+.bots-stream-empty {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  gap: var(--space-12);
-}
-
-.bots-thread-bar {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-10);
-  flex-wrap: wrap;
+  padding: var(--space-40) var(--space-24);
+  text-align: center;
 }
 
-.bots-thread-chips {
+.bots-empty-title {
+  font-size: var(--text-title2);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bots-empty-meta {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-empty-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: var(--text-callout);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+}
+
+.bots-empty-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-6);
-}
-
-.bots-thread-chip {
-  height: 30px;
-  padding: 0 var(--space-12);
-  border-radius: var(--radius-pill);
-  background-color: var(--group);
-  color: var(--secondary);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.bots-thread-chip:hover {
-  background-color: var(--field);
-  color: var(--text);
-}
-
-.bots-thread-chip.is-active {
-  background-color: var(--field-strong);
-  color: var(--text);
-}
-
-.bots-thread-new {
-  width: 220px;
+  gap: var(--space-8);
+  margin-top: var(--space-6);
 }
 
 .bots-messages-scroll {
@@ -530,6 +423,24 @@
   flex-direction: column;
   gap: var(--space-14);
   padding: var(--space-8) var(--space-4);
+}
+
+.bots-empty-note {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  line-height: var(--leading-body);
+}
+
+.bots-system-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-12);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
 }
 
 .bots-message-row {
@@ -565,24 +476,138 @@
   color: var(--tertiary);
 }
 
+.bots-trace-wrap {
+  max-width: min(640px, 100%);
+}
+
 .bots-message-bubble {
-  max-width: min(620px, 100%);
+  max-width: min(640px, 100%);
   padding: var(--space-10) var(--space-16);
   border-radius: var(--radius-l);
   background-color: var(--chat-agent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
 }
 
 .bots-message-bubble.is-user {
   background-color: var(--chat-user);
 }
 
-.bots-message-body {
-  margin: 0;
+.bots-message-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.bots-mention-tag {
+  height: 20px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+}
+
+.bots-markdown {
   font-size: var(--text-body);
   line-height: var(--leading-body);
   color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
+}
+
+.bots-sending-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  align-self: flex-start;
+}
+
+@keyframes bots-spin-keyframes {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bots-spin {
+  animation: bots-spin-keyframes 0.9s linear infinite;
+}
+
+/* ==========================================================================
+   Floating Composer + @mention Autocomplete Popover
+   ========================================================================== */
+
+.bots-composer-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.bots-mention-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--space-8));
+  max-height: 240px;
+  overflow-y: auto;
+  padding: var(--space-6);
+  border-radius: var(--radius-l);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  z-index: 20;
+}
+
+.bots-mention-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-m);
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.bots-mention-option:hover,
+.bots-mention-option.is-highlighted {
+  background-color: var(--field);
+}
+
+.bots-mention-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.bots-mention-option-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-mention-option-handle {
+  font-size: var(--text-caption);
+  font-weight: 430;
+  color: var(--tertiary);
+}
+
+.bots-mention-option-sub {
+  font-size: var(--text-caption);
+  color: var(--secondary);
 }
 
 .bots-composer {
@@ -617,7 +642,7 @@
   transition: background-color var(--hover), color var(--hover);
 }
 
-.bots-mention-chip:hover {
+.bots-mention-chip:hover:not(:disabled) {
   background-color: var(--field-strong);
   color: var(--text);
 }
@@ -658,6 +683,408 @@
 }
 
 .bots-send-btn:disabled {
-  opacity: 0.35;
+  background-color: var(--field);
+  color: var(--tertiary);
   cursor: not-allowed;
+}
+
+/* ==========================================================================
+   Collapsible Right Inspector Drawer (Profile + RBAC Matrix + Team Tasks)
+   ========================================================================== */
+
+.bots-inspector {
+  width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-left: 1px solid transparent;
+  background-color: var(--surface);
+  transition: width var(--layout), border-color var(--fade);
+}
+
+.bots-inspector.is-open {
+  width: 336px;
+  border-left-color: var(--border);
+}
+
+.bots-inspector-inner {
+  width: 336px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bots-inspector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-14);
+  border-bottom: 1px solid var(--border);
+}
+
+.bots-inspector-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 96px);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+}
+
+.bots-inspector-tab {
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  text-align: center;
+  white-space: nowrap;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-inspector-tab:hover {
+  color: var(--text);
+}
+
+.bots-inspector-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.bots-inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  padding: var(--space-14);
+}
+
+.bots-inspector-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.bots-inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.bots-inspector-section-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.bots-inspector-field,
+.bots-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.bots-inspector-label {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-profile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.bots-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.bots-profile-name {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-profile-handle {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-profile-desc {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+}
+
+.bots-matrix-list,
+.bots-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.bots-matrix-row,
+.bots-task-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.bots-matrix-row-top,
+.bots-task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.bots-matrix-plugin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.bots-matrix-plugin-name,
+.bots-task-title {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-matrix-plugin-desc,
+.bots-task-meta {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.bots-matrix-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.bots-task-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.bots-pill-toggle {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-pill-toggle:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-pill-toggle.is-on {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.bots-pill-toggle.is-enabled {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-pill-toggle:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+}
+
+/* ==========================================================================
+   Shared Inputs, Buttons & Create Dialog
+   ========================================================================== */
+
+.bots-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  transition: background-color var(--hover);
+}
+
+.bots-input:focus {
+  background-color: var(--field-strong);
+}
+
+.bots-engine-select {
+  width: 100%;
+  height: 32px;
+  font-size: var(--text-caption);
+}
+
+.bots-role-select {
+  min-width: 80px;
+  height: 28px;
+  font-size: var(--text-caption);
+}
+
+.bots-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-6);
+}
+
+.bots-primary-btn {
+  height: 30px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: transform var(--press), background-color var(--hover);
+}
+
+.bots-primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.bots-primary-btn:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+}
+
+.bots-ghost-btn {
+  height: 30px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-ghost-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.bots-dialog-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.bots-dialog-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.bots-dialog-preview-name {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bots-dialog-preview-handle {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.bots-preset-chip {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-preset-chip:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-preset-chip.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-disclosure-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  align-self: flex-start;
+  transition: color var(--hover);
+}
+
+.bots-disclosure-btn:hover {
+  color: var(--text);
+}
+
+.bots-advanced-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
 }
