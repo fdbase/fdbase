@@ -22,16 +22,38 @@ pub const MDNS_FDBASE_SERVICE_TYPE: &str = "_fdbase._tcp.local.";
 pub const DEFAULT_CLI_PROBE_TIMEOUT_MS: u64 = 3_000;
 pub const DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS: u64 = 1_500;
 pub const DEFAULT_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+pub const LOGIN_SHELL_PATH_CACHE_TTL: Duration = Duration::from_secs(300);
+pub const LOGIN_SHELL_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub const LOGIN_SHELL_PATH_START_SENTINEL: &str = "__FDBASE_PATH_START__";
+pub const LOGIN_SHELL_PATH_END_SENTINEL: &str = "__FDBASE_PATH_END__";
 pub const LOCAL_ASR_ENGINE_ID: &str = "ext-local-asr";
 pub const DEFAULT_LOCAL_ASR_BASE_URL: &str = "http://127.0.0.1:18095";
 pub const LOCAL_ASR_CLI_BINARY: &str = "local-asr";
 
+const MAX_LOGIN_SHELL_STDOUT_BYTES: u64 = 64 * 1024;
+
+type LoginShellPathCacheEntry = (Instant, Vec<PathBuf>);
+type LoginShellPathCache = std::sync::RwLock<Option<LoginShellPathCacheEntry>>;
+
 static LOOPBACK_HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 static DISCOVERY_CACHE: OnceLock<RwLock<Option<(Instant, LocalIntelligenceDiscoveryResult)>>> =
     OnceLock::new();
+static LOGIN_SHELL_PATH_CACHE: OnceLock<LoginShellPathCache> = OnceLock::new();
 
 fn discovery_cache() -> &'static RwLock<Option<(Instant, LocalIntelligenceDiscoveryResult)>> {
     DISCOVERY_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn login_shell_path_cache() -> &'static LoginShellPathCache {
+    LOGIN_SHELL_PATH_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Clears the 5-minute in-memory login shell `PATH` probe cache.
+pub fn invalidate_login_shell_path_cache() {
+    let mut guard = login_shell_path_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = None;
 }
 
 /// Builds a lightweight loopback-only `reqwest::Client` without loading the OS TLS root store.
@@ -627,27 +649,221 @@ fn discover_lan_fdbase_services_blocking(
     Ok(list)
 }
 
-fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
-    let Some(path_var) = std::env::var_os("PATH") else {
+/// Extracts the `PATH` value enclosed between [`LOGIN_SHELL_PATH_START_SENTINEL`] and
+/// [`LOGIN_SHELL_PATH_END_SENTINEL`] from noisy login-shell stdout.
+pub fn extract_sentinel_path(stdout: &str) -> Option<String> {
+    let start_idx = stdout.find(LOGIN_SHELL_PATH_START_SENTINEL)?;
+    let after_start = &stdout[start_idx + LOGIN_SHELL_PATH_START_SENTINEL.len()..];
+    let end_idx = after_start.find(LOGIN_SHELL_PATH_END_SENTINEL)?;
+    let extracted = &after_start[..end_idx];
+    if extracted.trim().is_empty() {
+        return None;
+    }
+    Some(extracted.to_string())
+}
+
+/// Splits a raw `PATH` string into deduplicated, non-empty directory entries preserving order.
+pub fn parse_deduped_path_dirs(raw_path: &str) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut dirs = Vec::new();
+    for dir in std::env::split_paths(raw_path) {
+        if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+#[cfg(unix)]
+fn validate_login_shell_candidate(raw: &str) -> Option<(PathBuf, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || !trimmed.starts_with('/')
+    {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    let file_name = candidate.file_name().and_then(|n| n.to_str())?;
+    if !matches!(file_name, "zsh" | "bash" | "fish" | "sh") {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !is_executable_file(&canonical) {
+        return None;
+    }
+    Some((canonical, file_name == "fish"))
+}
+
+#[cfg(unix)]
+fn resolve_allowlisted_login_shell() -> Option<(PathBuf, bool)> {
+    if let Ok(shell_env) = std::env::var("SHELL")
+        && let Some(valid) = validate_login_shell_candidate(&shell_env)
+    {
+        return Some(valid);
+    }
+    for fallback in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+        if let Some(valid) = validate_login_shell_candidate(fallback) {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn login_shell_probe_disabled() -> bool {
+    std::env::var("FDBASE_DISABLE_LOGIN_SHELL_PROBE")
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+#[cfg(unix)]
+fn probe_login_shell_path_uncached() -> Vec<PathBuf> {
+    use std::io::Read;
+    use std::process::{Command as StdCommand, Stdio};
+
+    let Some((shell_path, is_fish)) = resolve_allowlisted_login_shell() else {
         return Vec::new();
     };
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    let probe_cmd = if is_fish {
+        format!(
+            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' (string join ':' $PATH)"
+        )
+    } else {
+        format!(
+            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' \"$PATH\""
+        )
+    };
+
+    let sanitized_env = build_sanitized_env(&[]);
+    let mut cmd = StdCommand::new(&shell_path);
+    cmd.args(["-l", "-c", &probe_cmd])
+        .env_clear()
+        .envs(&sanitized_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+
+    let stdout_reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout
+                .take(MAX_LOGIN_SHELL_STDOUT_BYTES)
+                .read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + LOGIN_SHELL_PROBE_TIMEOUT;
+    let mut exited = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                exited = true;
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    if !exited {
+        return Vec::new();
+    }
+
+    let raw_bytes = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stdout_str = String::from_utf8_lossy(&raw_bytes);
+    extract_sentinel_path(&stdout_str)
+        .map(|raw| parse_deduped_path_dirs(&raw))
+        .unwrap_or_default()
+}
+
+/// Probes the user's allowlisted login shell for its `PATH` directories on Unix, cached for 5
+/// minutes. Returns an empty vector on Windows or when `FDBASE_DISABLE_LOGIN_SHELL_PROBE=1`.
+pub fn probe_login_shell_path() -> Vec<PathBuf> {
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+    #[cfg(unix)]
+    {
+        if login_shell_probe_disabled() {
+            return Vec::new();
+        }
+        {
+            let guard = login_shell_path_cache()
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_at, ref dirs)) = *guard
+                && cached_at.elapsed() < LOGIN_SHELL_PATH_CACHE_TTL
+            {
+                return dirs.clone();
+            }
+        }
+        let probed = probe_login_shell_path_uncached();
+        let mut guard = login_shell_path_cache()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some((Instant::now(), probed.clone()));
+        probed
+    }
+}
+
+pub(crate) fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            dirs.push(p);
+        }
+    };
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&path_var) {
+            push_unique(p);
+        }
+    }
 
     #[cfg(unix)]
     {
+        for p in probe_login_shell_path() {
+            push_unique(p);
+        }
         for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            let p = PathBuf::from(extra);
-            if !dirs.contains(&p) {
-                dirs.push(p);
-            }
+            push_unique(PathBuf::from(extra));
         }
         if let Some(home) = home_dir {
-            for rel in [".local/bin", ".cargo/bin", ".bun/bin", "go/bin"] {
-                let p = home.join(rel);
-                if !dirs.contains(&p) {
-                    dirs.push(p);
-                }
+            for rel in [
+                ".volta/bin",
+                ".fnm/current/bin",
+                ".local/share/mise/shims",
+                ".asdf/shims",
+                ".bun/bin",
+                ".cargo/bin",
+                ".local/bin",
+                "go/bin",
+            ] {
+                push_unique(home.join(rel));
             }
         }
     }
@@ -657,7 +873,7 @@ fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn resolve_binary_in_dirs(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn resolve_binary_in_dirs(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     if binary_name.is_empty()
         || binary_name.contains('/')
         || binary_name.contains('\\')
@@ -1629,5 +1845,92 @@ mod tests {
         assert!(probed.latency_ms.is_some());
 
         handle.abort();
+    }
+
+    #[test]
+    fn extract_sentinel_path_handles_noisy_output_missing_sentinels_and_empty_path() {
+        let noisy = format!(
+            "Welcome to zsh!\nLast login: Mon Dec 30\n{LOGIN_SHELL_PATH_START_SENTINEL}/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin{LOGIN_SHELL_PATH_END_SENTINEL}\nbye!\n"
+        );
+        let extracted = extract_sentinel_path(&noisy).unwrap();
+        assert_eq!(
+            extracted,
+            "/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin"
+        );
+
+        let deduped = parse_deduped_path_dirs(&extracted);
+        assert_eq!(
+            deduped,
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+            ]
+        );
+
+        // Missing start or end sentinel -> None
+        assert!(extract_sentinel_path("plain motd output without markers").is_none());
+        assert!(
+            extract_sentinel_path(&format!("{LOGIN_SHELL_PATH_START_SENTINEL}/usr/bin")).is_none()
+        );
+        assert!(
+            extract_sentinel_path(&format!("/usr/bin{LOGIN_SHELL_PATH_END_SENTINEL}")).is_none()
+        );
+
+        // Empty or whitespace-only PATH between sentinels -> None
+        assert!(
+            extract_sentinel_path(&format!(
+                "{LOGIN_SHELL_PATH_START_SENTINEL}{LOGIN_SHELL_PATH_END_SENTINEL}"
+            ))
+            .is_none()
+        );
+        assert!(
+            extract_sentinel_path(&format!(
+                "{LOGIN_SHELL_PATH_START_SENTINEL}   \n\t {LOGIN_SHELL_PATH_END_SENTINEL}"
+            ))
+            .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_shell_allowlist_cache_invalidation_and_well_known_dirs_work() {
+        // Reject relative, non-allowlisted, or control-char shell paths
+        assert!(validate_login_shell_candidate("zsh").is_none());
+        assert!(validate_login_shell_candidate("/bin/tcsh").is_none());
+        assert!(validate_login_shell_candidate("/usr/bin/python3").is_none());
+        assert!(validate_login_shell_candidate("/bin/sh\nwhoami").is_none());
+        assert!(validate_login_shell_candidate("/nonexistent/path/zsh").is_none());
+        assert!(validate_login_shell_candidate("/bin/sh").is_some());
+
+        // Cache invalidation & warm hit
+        invalidate_login_shell_path_cache();
+        let first = probe_login_shell_path();
+        let second = probe_login_shell_path();
+        assert_eq!(first, second);
+        invalidate_login_shell_path_cache();
+
+        // Well-known developer tool paths are merged and deduplicated
+        let fake_home = Path::new("/tmp/fdbase-test-home");
+        let dirs = collect_path_search_dirs(Some(fake_home));
+        for expected in [
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            fake_home.join(".volta/bin"),
+            fake_home.join(".fnm/current/bin"),
+            fake_home.join(".local/share/mise/shims"),
+            fake_home.join(".asdf/shims"),
+            fake_home.join(".bun/bin"),
+            fake_home.join(".cargo/bin"),
+            fake_home.join(".local/bin"),
+        ] {
+            assert!(
+                dirs.contains(&expected),
+                "expected collect_path_search_dirs to contain {}",
+                expected.display()
+            );
+        }
+        let unique_count: HashSet<&PathBuf> = dirs.iter().collect();
+        assert_eq!(unique_count.len(), dirs.len());
     }
 }

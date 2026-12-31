@@ -1,6 +1,8 @@
 //! Pure-Rust ACP (Agent Client Protocol) JSON-RPC 2.0 over stdio adapter supporting
-//! `agy`, `omp`, `opencode`, `goose`, `dsh`, `cline`, `gemini`, `qwen`, `codex-acp`,
-//! and `claude-agent-acp`.
+//! 30+ built-in ACP coding agents plus user-configured ACP Registry entries.
+
+#[path = "acp_registry.rs"]
+pub mod registry;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -177,15 +179,17 @@ impl AcpStdioAdapter {
     pub const PROTOCOL: LocalHarnessProtocol = LocalHarnessProtocol::AcpStdio;
 
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
-        let spec = get_acp_engine_spec(&ctx.request.engine).ok_or_else(|| EdgeError::Harness {
-            code: "UNSUPPORTED_ENGINE",
-            message: format!(
-                "engine '{}' is not registered for ACP stdio adapter",
-                ctx.request.engine
-            ),
+        let spec = registry::resolve_acp_engine(&ctx.request.engine).ok_or_else(|| {
+            EdgeError::Harness {
+                code: "UNSUPPORTED_ENGINE",
+                message: format!(
+                    "engine '{}' is not registered for ACP stdio adapter",
+                    ctx.request.engine
+                ),
+            }
         })?;
 
-        let mut args: Vec<String> = spec.args.iter().map(|s| (*s).to_string()).collect();
+        let mut args: Vec<String> = spec.args;
         args.extend(sanitize_extra_args(&ctx.request.args)?);
         let initial_ext_sid = match ctx.request.external_session_id {
             Some(ref sid) => Some(sanitize_cli_option_value("external_session_id", sid)?),
@@ -195,7 +199,7 @@ impl AcpStdioAdapter {
 
         // Enforce ADR-08 env scrubbing for codex-acp and claude-agent-acp, and block dangerous
         // env keys across ALL ACP engines.
-        let (env, effective_billing) = match spec.engine {
+        let (env, effective_billing) = match spec.id.as_str() {
             "codex-acp" => {
                 build_codex_child_env_async(
                     &ctx.env,
