@@ -10,6 +10,10 @@ export interface BotStreamingDraft {
   readonly botSlug: string;
   readonly botName: string;
   readonly content: string;
+  readonly thinking?: string;
+  readonly isThinking?: boolean;
+  readonly thinkingStartedAt?: number;
+  readonly thinkingElapsedMs?: number;
   readonly steps: readonly ToolTraceStep[];
   readonly updatedAt: number;
 }
@@ -102,6 +106,11 @@ export function reduceBotsRealtimeEvent(
       };
     }
     const existing = state.draftsByKey[key];
+    const stopThinking = Boolean(event.delta) && Boolean(existing?.isThinking);
+    const nextThinkingElapsed =
+      stopThinking && typeof existing?.thinkingStartedAt === 'number'
+        ? Math.max(existing.thinkingElapsedMs ?? 0, now - existing.thinkingStartedAt)
+        : existing?.thinkingElapsedMs;
     const nextDraft: BotStreamingDraft = {
       key,
       threadId: event.thread_id,
@@ -109,6 +118,36 @@ export function reduceBotsRealtimeEvent(
       botSlug: event.bot_slug,
       botName: event.bot_name || existing?.botName || event.bot_slug || 'AI 同事',
       content: `${existing?.content ?? ''}${event.delta}`,
+      thinking: existing?.thinking,
+      isThinking: stopThinking ? false : existing?.isThinking,
+      thinkingStartedAt: existing?.thinkingStartedAt,
+      thinkingElapsedMs: nextThinkingElapsed,
+      steps: existing?.steps ?? [],
+      updatedAt: now,
+    };
+    return { state: { ...state, draftsByKey: { ...state.draftsByKey, [key]: nextDraft } } };
+  }
+
+  if (event.type === 'bot_thinking_delta') {
+    if (event.space_id !== ctx.spaceId) return { state };
+    const threadId = event.room_id || event.thread_id || '';
+    if (!threadId) return { state };
+    const botSlug = event.bot_slug || '';
+    const key = draftKey(threadId, event.bot_id, botSlug);
+    const existing = state.draftsByKey[key];
+    const startedAt = existing?.thinkingStartedAt ?? now;
+    const elapsedMs = Math.max(existing?.thinkingElapsedMs ?? 0, now - startedAt);
+    const nextDraft: BotStreamingDraft = {
+      key,
+      threadId,
+      botId: event.bot_id,
+      botSlug: existing?.botSlug || botSlug,
+      botName: event.bot_name || existing?.botName || botSlug || 'AI 同事',
+      content: existing?.content ?? '',
+      thinking: `${existing?.thinking ?? ''}${event.delta}`,
+      isThinking: !event.done,
+      thinkingStartedAt: startedAt,
+      thinkingElapsedMs: elapsedMs,
       steps: existing?.steps ?? [],
       updatedAt: now,
     };
@@ -152,6 +191,10 @@ export function reduceBotsRealtimeEvent(
       botSlug: event.bot_slug,
       botName: existing?.botName || event.bot_slug || 'AI 同事',
       content: existing?.content ?? '',
+      thinking: existing?.thinking,
+      isThinking: existing?.isThinking,
+      thinkingStartedAt: existing?.thinkingStartedAt,
+      thinkingElapsedMs: existing?.thinkingElapsedMs,
       steps: updatedSteps,
       updatedAt: now,
     };

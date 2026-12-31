@@ -297,14 +297,28 @@ export function formatQuotedReply(
 export interface ParsedBotMessage {
   readonly cleanContent: string;
   readonly steps: ToolTraceStep[];
+  readonly thinking?: string;
 }
 
 const TRACE_FENCE_RE = /```(?:tool_trace|trace)\s*\n([\s\S]*?)```/i;
+const THINK_BLOCK_RE = /<think>([\s\S]*?)<\/think>/i;
 
 export function parseBotMessageTrace(raw: string): ParsedBotMessage {
-  const match = raw.match(TRACE_FENCE_RE);
+  let working = raw;
+  let thinking: string | undefined;
+
+  const thinkMatch = working.match(THINK_BLOCK_RE);
+  if (thinkMatch) {
+    const extracted = thinkMatch[1]?.trim();
+    if (extracted) thinking = extracted;
+    working = working.replace(THINK_BLOCK_RE, '').trim();
+  }
+
+  const match = working.match(TRACE_FENCE_RE);
   if (!match) {
-    return { cleanContent: raw, steps: [] };
+    return thinking
+      ? { cleanContent: working, steps: [], thinking }
+      : { cleanContent: raw, steps: [] };
   }
 
   const blockBody = match[1]?.trim() ?? '';
@@ -343,9 +357,13 @@ export function parseBotMessageTrace(raw: string): ParsedBotMessage {
         };
       });
   } catch {
-    return { cleanContent: raw, steps: [] };
+    return thinking
+      ? { cleanContent: working, steps: [], thinking }
+      : { cleanContent: raw, steps: [] };
   }
 
-  const cleanContent = raw.replace(TRACE_FENCE_RE, '').trim();
-  return { cleanContent, steps };
+  const cleanContent = working.replace(TRACE_FENCE_RE, '').trim();
+  return thinking
+    ? { cleanContent, steps, thinking }
+    : { cleanContent, steps };
 }

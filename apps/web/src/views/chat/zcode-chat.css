@@ -1,0 +1,767 @@
+/* ==========================================================================
+   ZCode Conversation UX Styles — Strictly Tone UI 11 Principles & theme.css
+   Zero raw hex/rgba/color-mix, explicit transition properties only, zero
+   opacity-dimmed text, fill OR border (never both), tabular-nums for timers.
+   ========================================================================== */
+
+.tone-focus:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* ==========================================================================
+   Working Shimmer Text (active streaming only)
+   ========================================================================== */
+
+@keyframes zcode-shimmer-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+.zcode-shimmer-text {
+  background-image: linear-gradient(
+    90deg,
+    var(--tertiary) 0%,
+    var(--text) 50%,
+    var(--tertiary) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: zcode-shimmer-sweep 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zcode-shimmer-text {
+    animation: none;
+    background-image: none;
+    color: var(--secondary);
+  }
+}
+
+/* ==========================================================================
+   ReasoningBlock (ZCode-Style Streaming Thinking Panel)
+   ========================================================================== */
+
+.zcode-reasoning {
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.zcode-reasoning-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  text-align: left;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-reasoning-trigger:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.zcode-reasoning-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+
+.zcode-reasoning.is-streaming .zcode-reasoning-icon {
+  color: var(--text);
+}
+
+.zcode-reasoning-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.zcode-reasoning-title {
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.zcode-reasoning-timer {
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.zcode-reasoning-preview {
+  min-width: 0;
+  flex: 1;
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-reasoning-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.zcode-reasoning-body {
+  padding: var(--space-8) var(--space-12) var(--space-10);
+  border-top: 1px solid var(--border);
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+  color: var(--secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ==========================================================================
+   ToolGroupBlock (Consecutive Read/Search Grouping + Prominent Write/HITL)
+   ========================================================================== */
+
+.zcode-tool-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  font-variant-numeric: tabular-nums;
+}
+
+.zcode-tool-group {
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.zcode-tool-group-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  text-align: left;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-tool-group-trigger:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.zcode-tool-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-8) var(--space-8);
+  border-top: 1px solid var(--border);
+}
+
+.zcode-tool-item {
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.zcode-tool-item.is-nested {
+  background-color: transparent;
+}
+
+.zcode-tool-item.is-failed {
+  background-color: var(--danger-tint);
+}
+
+.zcode-tool-item-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  text-align: left;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-tool-item-trigger:hover:not(:disabled) {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.zcode-tool-item-trigger:disabled {
+  cursor: default;
+}
+
+.zcode-tool-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+
+.zcode-tool-item.is-completed .zcode-tool-status-icon {
+  color: var(--text);
+}
+
+.zcode-tool-item.is-failed .zcode-tool-status-icon {
+  color: var(--danger);
+}
+
+.zcode-tool-name {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.zcode-tool-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-tool-item.is-pending_approval .zcode-tool-summary {
+  color: var(--attention);
+}
+
+.zcode-tool-item.is-failed .zcode-tool-summary {
+  color: var(--danger);
+}
+
+.zcode-tool-duration {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.zcode-tool-payloads {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10) var(--space-10);
+  border-top: 1px solid var(--border);
+}
+
+.zcode-tool-payload-label {
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+  margin-bottom: var(--space-2);
+}
+
+.zcode-tool-payload-pre {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: 1.5;
+  color: var(--text);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.zcode-tool-item.is-failed .zcode-tool-payload-pre {
+  color: var(--danger);
+}
+
+/* ==========================================================================
+   Streaming Markdown GFM Table & Width-Locked Copy Button
+   ========================================================================== */
+
+.md-code-copy-btn {
+  min-width: 64px;
+  justify-content: center;
+}
+
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table th,
+.md-table td {
+  padding: var(--space-8) var(--space-10);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.md-table th {
+  font-weight: 600;
+  color: var(--text);
+  background-color: var(--field);
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.md-table td {
+  color: var(--text);
+}
+
+.md-table .is-align-center {
+  text-align: center;
+}
+
+.md-table .is-align-right {
+  text-align: right;
+}
+
+/* ==========================================================================
+   ZCode Unified Single-Box Composer
+   ========================================================================== */
+
+.zcode-composer-region {
+  position: relative;
+  flex-shrink: 0;
+  padding: var(--space-10) var(--space-24) var(--space-16);
+}
+
+.zcode-composer-card {
+  position: relative;
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--composer-fill);
+  box-shadow: var(--shadow-s);
+  padding: var(--space-10) var(--space-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  transition: border-color var(--hover);
+}
+
+.zcode-composer-card:focus-within {
+  border-color: var(--focus);
+}
+
+.zcode-composer-textarea {
+  width: 100%;
+  min-height: 24px;
+  max-height: 180px;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+.zcode-composer-textarea::placeholder {
+  color: var(--tertiary);
+}
+
+.zcode-composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.zcode-composer-toolbar-left,
+.zcode-composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+/* ==========================================================================
+   Message Queue Preview Strip
+   ========================================================================== */
+
+.zcode-queue-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.zcode-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.zcode-queue-clear-btn {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-queue-clear-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.zcode-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zcode-queue-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--text);
+}
+
+.zcode-queue-item-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-queue-remove-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-queue-remove-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   ZCodeModelSelector (Provider-Grouped Popover)
+   ========================================================================== */
+
+.zcode-model-trigger {
+  height: 28px;
+  max-width: 210px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-model-trigger:hover:not(:disabled),
+.zcode-model-trigger[data-popup-open] {
+  background-color: var(--field-strong);
+}
+
+.zcode-model-trigger:disabled {
+  color: var(--tertiary);
+  cursor: default;
+}
+
+.zcode-model-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zcode-model-positioner {
+  z-index: 410;
+  outline: none;
+}
+
+.zcode-model-popover {
+  width: 320px;
+  max-width: calc(100vw - var(--space-24));
+  max-height: 380px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--fade), transform var(--morph);
+}
+
+.zcode-model-popover[data-starting-style],
+.zcode-model-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.zcode-model-search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-bottom: 1px solid var(--border);
+  color: var(--tertiary);
+}
+
+.zcode-model-search-input {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-callout);
+  color: var(--text);
+}
+
+.zcode-model-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.zcode-model-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10) var(--space-2);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.zcode-model-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-l);
+  text-align: left;
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.zcode-model-option:hover {
+  background-color: var(--field);
+}
+
+.zcode-model-option.is-selected {
+  background-color: var(--field-strong);
+}
+
+.zcode-model-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zcode-model-option-name {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-model-option-sub {
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-model-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+
+.zcode-model-cap-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+}
+
+.zcode-model-ctx {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.zcode-model-empty {
+  padding: var(--space-16) var(--space-12);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+/* ==========================================================================
+   ThoughtLevelControl & Context Usage Pill
+   ========================================================================== */
+
+.zcode-effort-btn {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.zcode-effort-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.zcode-effort-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.zcode-effort-btn.is-active {
+  color: var(--text);
+}
+
+.zcode-effort-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  height: 10px;
+}
+
+.zcode-effort-bar {
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-dim);
+  transition: background-color var(--hover);
+}
+
+.zcode-effort-bar.is-b1 {
+  height: 4px;
+}
+
+.zcode-effort-bar.is-b2 {
+  height: 7px;
+}
+
+.zcode-effort-bar.is-b3 {
+  height: 10px;
+}
+
+.zcode-effort-bar.is-lit {
+  background-color: var(--text);
+}
+
+.zcode-context-pill {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.zcode-context-pill.is-high {
+  color: var(--attention);
+}
+
+.zcode-queue-submit-btn {
+  height: 30px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.zcode-queue-submit-btn:hover {
+  background-color: var(--field-strong);
+}
+
+.zcode-queue-submit-btn:active {
+  transform: scale(0.97);
+}

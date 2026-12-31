@@ -26,6 +26,7 @@ import type {
   FieldId,
   FolderId,
   FolderSummary,
+  GatewayModelsResponse,
   GlobalSearchResponse,
   HealthResponse,
   KbSearchHit,
@@ -285,6 +286,15 @@ export function listProviders(
   signal?: AbortSignal,
 ): Promise<ProviderSummary[]> {
   return apiFetch<ProviderSummary[]>('/api/v1/providers', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function listGatewayModels(
+  signal?: AbortSignal,
+): Promise<GatewayModelsResponse> {
+  return apiFetch<GatewayModelsResponse>('/api/v1/gateway/models', {
     method: 'GET',
     signal,
   });

@@ -207,11 +207,15 @@ export async function postBotThreadMessage(
   req: PostBotThreadMessageRequest,
   signal?: AbortSignal,
 ): Promise<BotThreadMessage[]> {
+  const payload: Record<string, unknown> = { content: req.content };
+  if (req.reasoning_effort) {
+    payload.reasoning_effort = req.reasoning_effort;
+  }
   const raw = await apiFetch<unknown>(
     `${spaceBotsBase(spaceId)}/threads/${encodeURIComponent(threadId)}/messages`,
     {
       method: 'POST',
-      body: JSON.stringify({ content: req.content }),
+      body: JSON.stringify(payload),
       signal,
     },
   );

@@ -31,6 +31,7 @@ export type ProviderKind =
   | 'anthropic'
   | 'ollama'
   | 'gemini';
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high' | 'auto';
 export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 export type ApprovalDecision = 'approve' | 'reject';
@@ -233,6 +234,29 @@ export interface ProviderTestResponse {
   message: string;
 }
 
+export interface GatewayModelCapabilities {
+  thinking: boolean;
+  vision: boolean;
+  tool_use: boolean;
+}
+
+export interface GatewayModelEntry {
+  id: string;
+  display_name: string;
+  provider_id: ProviderId;
+  provider_name: string;
+  provider_kind: string;
+  capabilities: GatewayModelCapabilities;
+  context_window: number;
+  supported_effort_levels: string[];
+  default_effort?: string | null;
+  is_default: boolean;
+}
+
+export interface GatewayModelsResponse {
+  models: GatewayModelEntry[];
+}
+
 export interface ModelUsageBreakdown {
   model: string;
   requests: number;
@@ -363,6 +387,7 @@ export interface SendMessageRequest {
   provider_id?: ProviderId | null;
   model_override?: string | null;
   referenced_doc_ids?: DocumentId[];
+  reasoning_effort?: ReasoningEffort | null;
 }
 
 export interface StopStreamResponse {
@@ -372,7 +397,8 @@ export interface StopStreamResponse {
 export interface TokenUsage {
   prompt_tokens: number;
   completion_tokens: number;
-  total_tokens: number;
+  total_tokens?: number;
+  context_window?: number | null;
 }
 
 export type ChatStreamEvent =
@@ -384,6 +410,11 @@ export type ChatStreamEvent =
   | {
       type: 'delta';
       text: string;
+    }
+  | {
+      type: 'thinking_delta';
+      delta: string;
+      elapsed_ms?: number;
     }
   | {
       type: 'tool_started';
@@ -401,6 +432,10 @@ export type ChatStreamEvent =
   | {
       type: 'completed';
       message: MessageView;
+      usage?: TokenUsage | null;
+    }
+  | {
+      type: 'done';
       usage?: TokenUsage | null;
     }
   | {
@@ -422,6 +457,20 @@ export interface BotReplyDeltaEvent {
   bot_id: string;
   bot_slug: string;
   bot_name: string;
+  delta: string;
+  done: boolean;
+}
+
+export interface BotThinkingDeltaEvent {
+  type: 'bot_thinking_delta';
+  rev?: number;
+  space_id: SpaceId;
+  room_id?: string;
+  thread_id?: string;
+  bot_id: string;
+  bot_slug?: string;
+  bot_name?: string;
+  message_id?: string;
   delta: string;
   done: boolean;
 }
@@ -470,6 +519,7 @@ export type SystemEvent =
       attention_dot?: AttentionDot;
     }
   | BotReplyDeltaEvent
+  | BotThinkingDeltaEvent
   | BotToolStepEvent
   | BotActivityEvent
   | CollabActivityEvent

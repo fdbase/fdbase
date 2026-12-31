@@ -1,4 +1,4 @@
-import type { SpaceId } from './types';
+import type { ReasoningEffort, SpaceId } from './types';
 
 export type BotPluginTarget =
   | 'core.kb'
@@ -145,6 +145,7 @@ export interface BotThreadMessage {
 export interface PostBotThreadMessageRequest {
   readonly content: string;
   readonly mentions?: readonly string[];
+  readonly reasoning_effort?: ReasoningEffort | null;
 }
 
 export interface BotTeamTask {

@@ -9,16 +9,23 @@ import {
 } from '../api/bots';
 import { humanizeApiError } from '../api/client';
 import { isDesktopRuntime } from '../api/desktopBridge';
+import type { ReasoningEffort } from '../api/types';
 import { useAppState } from '../state/app-store';
 import {
   loadEnabledLocalHarnesses, subscribeLocalHarnessPrefsChanged, type EnabledLocalHarness,
 } from '../views/chat-local-harness';
+import { findSelectedModel, syncEffortWithModel } from '../views/chat/modelCatalog';
 import {
   deriveBotHandle, extractMentions, findDirectThreadForBot,
   formatQuotedReply, type QuotedBotMessage,
 } from './botsWorkbenchHelpers';
+import {
+  dequeueComposerMessage, enqueueComposerMessage, removeQueuedComposerMessage,
+  type QueuedComposerMessage,
+} from './streamCoalescer';
 import { useBotsRealtime } from './useBotsRealtime';
 import { useBotTriggers } from './useBotTriggers';
+import { useGatewayModels } from './useGatewayModels';
 
 export type ActiveWorkbenchTarget =
   | { readonly kind: 'thread'; readonly threadId: string }
@@ -71,7 +78,20 @@ export function useBotsWorkbench() {
   const [searchQuery, setSearchQuery] = useState('');
   const [phase, setPhase] = useState<WorkbenchPhase>('idle');
   const [error, setError] = useState<string | null>(null);
+  const [selectedModelKey, setSelectedModelKey] = useState('');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
+  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedComposerMessage[]>([]);
   const sendAbortRef = useRef<AbortController | null>(null);
+  const manualStopRef = useRef(false);
+  const { models: gatewayModels, recentKeys: recentModelKeys, markRecentModel } = useGatewayModels();
+  const activeModelEntry = useMemo(
+    () => findSelectedModel(gatewayModels, selectedModelKey),
+    [gatewayModels, selectedModelKey],
+  );
+  const effortSync = useMemo(
+    () => syncEffortWithModel(reasoningEffort, activeModelEntry),
+    [reasoningEffort, activeModelEntry],
+  );
 
   useEffect(() => {
     if (!desktop) return;
@@ -260,11 +280,32 @@ export function useBotsWorkbench() {
     return created;
   }, [activeSpaceId, bots, threads, runMutation]);
 
-  const handleStopSending = useCallback(() => { sendAbortRef.current?.abort(); }, []);
+  const handleSelectModelKey = useCallback((nextKey: string) => {
+    setSelectedModelKey(nextKey);
+    if (nextKey) markRecentModel(nextKey);
+  }, [markRecentModel]);
+
+  const handleQueueMessage = useCallback((rawContent: string) => {
+    setQueuedMessages((prev) => enqueueComposerMessage(prev, rawContent));
+  }, []);
+
+  const handleRemoveQueued = useCallback((id: string) => {
+    setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id));
+  }, []);
+
+  const handleClearQueued = useCallback(() => {
+    setQueuedMessages([]);
+  }, []);
+
+  const handleStopSending = useCallback(() => {
+    manualStopRef.current = true;
+    sendAbortRef.current?.abort();
+  }, []);
 
   const handleSendMessage = useCallback(async (rawContent: string): Promise<boolean> => {
     const content = formatQuotedReply(quotedMessage, rawContent);
     if (!activeSpaceId || !content) return false;
+    manualStopRef.current = false;
     const controller = new AbortController();
     sendAbortRef.current = controller;
     const result = await runMutation('sending', async () => {
@@ -279,7 +320,16 @@ export function useBotsWorkbench() {
         if (mentions.length === 0) mentions = [bot.handle];
       }
       if (!targetThreadId) return false;
-      const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, { content, mentions }, controller.signal);
+      const appended = await postBotThreadMessage(
+        activeSpaceId,
+        targetThreadId,
+        {
+          content,
+          mentions,
+          reasoning_effort: effortSync.visible ? effortSync.effectiveEffort : undefined,
+        },
+        controller.signal,
+      );
       setMessages((prev) => appendUniqueMessages(prev, appended));
       setQuotedMessage(null);
       bumpThreadPreview(targetThreadId, appended[appended.length - 1]);
@@ -287,7 +337,19 @@ export function useBotsWorkbench() {
     });
     if (sendAbortRef.current === controller) sendAbortRef.current = null;
     return Boolean(result);
-  }, [activeSpaceId, activeTarget, activeThreadId, bots, bumpThreadPreview, quotedMessage, runMutation]);
+  }, [
+    activeSpaceId, activeTarget, activeThreadId, bots, bumpThreadPreview,
+    effortSync.effectiveEffort, effortSync.visible, quotedMessage, runMutation,
+  ]);
+
+  useEffect(() => {
+    const busy = phase === 'sending' || realtime.activeDrafts.length > 0;
+    if (busy || manualStopRef.current || queuedMessages.length === 0) return;
+    const { next, remaining } = dequeueComposerMessage(queuedMessages);
+    if (!next) return;
+    setQueuedMessages(remaining);
+    void handleSendMessage(next.text);
+  }, [handleSendMessage, phase, queuedMessages, realtime.activeDrafts.length]);
 
   const handleCreateTeamTask = useCallback(async (payload: CreateTeamTaskPayload): Promise<boolean> => {
     if (!activeSpaceId || !payload.fromBotId || !payload.toBotId || !payload.title.trim()) return false;
@@ -313,6 +375,10 @@ export function useBotsWorkbench() {
     setQuotedMessage, toggleInspector, selectThread, selectBot, startDirectChat,
     handleCreateBot, handleUpdateBot, handleUpsertBinding, handleCreateRoom,
     handleSendMessage, handleStopSending, handleCreateTeamTask, handleApprovalResolved,
+    gatewayModels, recentModelKeys, selectedModelKey, handleSelectModelKey,
+    reasoningEffort: effortSync.effectiveEffort, supportedEffortLevels: effortSync.supportedLevels,
+    setReasoningEffort, activeContextWindow: activeModelEntry?.context_window ?? null,
+    queuedMessages, handleQueueMessage, handleRemoveQueued, handleClearQueued,
     ...triggersState,
   };
 }

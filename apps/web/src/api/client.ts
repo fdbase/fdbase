@@ -398,12 +398,16 @@ function dispatchSseFrame(
   if (!trimmed) return;
 
   const dataLines: string[] = [];
+  let eventName = '';
   for (const line of rawFrame.split('\n')) {
     if (line.startsWith(':')) {
       // SSE comment / keep-alive line
       continue;
     }
-    if (line.startsWith('data:')) {
+    if (line.startsWith('event:')) {
+      const value = line.slice(6);
+      eventName = (value.startsWith(' ') ? value.slice(1) : value).trim();
+    } else if (line.startsWith('data:')) {
       const value = line.slice(5);
       dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
     }
@@ -415,9 +419,13 @@ function dispatchSseFrame(
   if (!payload) return;
 
   try {
-    const parsed = JSON.parse(payload) as ChatStreamEvent;
-    if (parsed && typeof parsed.type === 'string') {
-      onEvent(parsed);
+    const rawParsed = JSON.parse(payload) as Record<string, unknown> | null;
+    if (rawParsed && typeof rawParsed === 'object') {
+      if (typeof rawParsed.type === 'string') {
+        onEvent(rawParsed as ChatStreamEvent);
+      } else if (eventName) {
+        onEvent({ type: eventName, ...rawParsed } as ChatStreamEvent);
+      }
     }
   } catch {
     // Ignore malformed non-JSON SSE frames gracefully.
@@ -530,18 +538,22 @@ export interface SubscribeSystemEventsOptions {
 
 function parseSystemSseFrame(
   rawFrame: string,
-): { data: string; lastEventId: string } | null {
+): { data: string; lastEventId: string; eventName: string } | null {
   const trimmed = rawFrame.trim();
   if (!trimmed) return null;
 
   const dataLines: string[] = [];
   let lastEventId = '';
+  let eventName = '';
 
   for (const line of rawFrame.split('\n')) {
     if (line.startsWith(':')) {
       continue;
     }
-    if (line.startsWith('data:')) {
+    if (line.startsWith('event:')) {
+      const value = line.slice(6);
+      eventName = (value.startsWith(' ') ? value.slice(1) : value).trim();
+    } else if (line.startsWith('data:')) {
       const value = line.slice(5);
       dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
     } else if (line.startsWith('id:')) {
@@ -556,7 +568,7 @@ function parseSystemSseFrame(
   if (dataLines.length === 0) return null;
   const data = dataLines.join('\n').trim();
   if (!data) return null;
-  return { data, lastEventId };
+  return { data, lastEventId, eventName };
 }
 
 export function subscribeSystemEvents(
@@ -622,7 +634,17 @@ export function subscribeSystemEvents(
     if (!frame) return;
 
     try {
-      const parsed = JSON.parse(frame.data) as SystemEvent;
+      const rawParsed = JSON.parse(frame.data) as Record<string, unknown> | null;
+      if (!rawParsed || typeof rawParsed !== 'object') {
+        return;
+      }
+      const parsed = (
+        typeof rawParsed.type === 'string'
+          ? rawParsed
+          : frame.eventName
+            ? { type: frame.eventName, ...rawParsed }
+            : null
+      ) as SystemEvent | null;
       if (!parsed || typeof parsed.type !== 'string') {
         return;
       }

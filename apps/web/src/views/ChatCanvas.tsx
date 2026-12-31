@@ -9,12 +9,9 @@ import {
 } from 'react';
 import {
   ArrowDown,
-  ArrowUp,
   AtSign,
   Bot,
   Check,
-  ChevronDown,
-  ChevronRight,
   CornerUpLeft,
   File,
   FileText,
@@ -27,7 +24,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Square,
   Terminal,
   Wrench,
   X,
@@ -55,6 +51,7 @@ import { DiffPatchArtifactCard } from '../components/DiffPatchArtifactCard';
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import {
   extractCitations,
+  extractPersistedThinking,
   extractPersistedToolSteps,
   useChatCanvas,
 } from '../hooks/useChatCanvas';
@@ -81,7 +78,10 @@ import {
   type LocalRunTurn,
 } from './chat-local-harness';
 import { MarkdownText } from './chat/MarkdownText';
-import { ThinkingRow, type ToolTraceStep } from './chat/ThinkingRow';
+import { ReasoningBlock } from './chat/ReasoningBlock';
+import type { ToolTraceStep } from './chat/ThinkingRow';
+import { ToolGroupBlock } from './chat/ToolGroupBlock';
+import { ZCodeComposer } from './chat/ZCodeComposer';
 import './chat-canvas.css';
 
 /* ==========================================================================
@@ -333,8 +333,6 @@ function LocalRunTurnView({
   onRespondPermission,
   onArtifactAction,
 }: LocalRunTurnViewProps) {
-  const [thinkingOpen, setThinkingOpen] = useState(false);
-
   return (
     <div className="chat-turn-group">
       <article className="chat-row is-user">
@@ -378,35 +376,15 @@ function LocalRunTurnView({
           ) : null}
 
           {turn.thinking ? (
-            <div className="chat-local-thinking">
-              <button
-                type="button"
-                className="chat-local-thinking-trigger"
-                aria-expanded={thinkingOpen}
-                onClick={() => setThinkingOpen((prev) => !prev)}
-              >
-                {thinkingOpen ? (
-                  <ChevronDown size={13} strokeWidth={1.75} />
-                ) : (
-                  <ChevronRight size={13} strokeWidth={1.75} />
-                )}
-                <span>
-                  {turn.status === 'streaming' && !turn.content
-                    ? '正在思考…'
-                    : '思考过程'}
-                </span>
-              </button>
-              {thinkingOpen ? (
-                <p className="chat-local-thinking-body selectable">
-                  {turn.thinking}
-                </p>
-              ) : null}
-            </div>
+            <ReasoningBlock
+              content={turn.thinking}
+              isStreaming={turn.status === 'streaming' && !turn.content}
+            />
           ) : null}
 
           {turn.toolSteps.length > 0 ? (
-            <ThinkingRow
-              steps={[...turn.toolSteps]}
+            <ToolGroupBlock
+              steps={turn.toolSteps}
               isStreaming={turn.status === 'streaming'}
             />
           ) : null}
@@ -414,6 +392,7 @@ function LocalRunTurnView({
           {turn.content ? (
             <MarkdownText
               content={turn.content}
+              isStreaming={turn.status === 'streaming'}
               onArtifactAction={onArtifactAction}
             />
           ) : turn.status === 'streaming' &&
@@ -764,6 +743,7 @@ export function LiveChatCanvas({
     handleComposerCompositionEnd,
     handleComposerKeyDown,
     streamedToolTraces,
+    streamedThinking,
     messageById,
     approvalById,
     unattachedApprovals,
@@ -772,12 +752,22 @@ export function LiveChatCanvas({
     handleDecideInline,
     handleStopStream,
     handleSend,
+    queuedMessages,
+    handleQueueDraft,
+    handleRemoveQueued,
+    handleClearQueued,
     showScrollBottom,
     scrollToBottom,
     handleStreamScroll,
-    modelOptions,
+    gatewayModels,
+    recentModelKeys,
     currentModelSelectValue,
     handleModelSelectChange,
+    reasoningEffort,
+    supportedEffortLevels,
+    setReasoningEffort,
+    usedTokens,
+    contextWindow,
   } = useChatCanvas(conversation);
 
   const isLocalEngineSelected = desktop && selectedEngine !== 'builtin';
@@ -1046,17 +1036,6 @@ export function LiveChatCanvas({
     [localHarnesses],
   );
 
-  const modelSelectOptions = useMemo(
-    () => [
-      { value: '', label: '默认模型' },
-      ...modelOptions.map((opt) => ({
-        value: opt.value,
-        label: opt.label,
-      })),
-    ],
-    [modelOptions],
-  );
-
   if (!conversation) {
     const activeSpaceName =
       spaces.find((s) => s.id === activeSpaceId)?.name ??
@@ -1253,6 +1232,11 @@ export function LiveChatCanvas({
             const msgCitations = extractCitations(msg.metadata_json);
             const persistedSteps = extractPersistedToolSteps(msg.metadata_json);
             const liveSteps = streamedToolTraces[msg.id];
+            const persistedThinking = extractPersistedThinking(msg.metadata_json);
+            const liveThinking = streamedThinking[msg.id];
+            const thinkingContent = liveThinking?.content || persistedThinking?.content || '';
+            const thinkingIsStreaming = Boolean(liveThinking?.isStreaming);
+            const thinkingElapsedMs = liveThinking?.elapsedMs ?? persistedThinking?.elapsedMs;
             const msgToolSteps: ToolTraceStep[] =
               persistedSteps.length > 0
                 ? persistedSteps.map((step, idx) => ({
@@ -1377,8 +1361,16 @@ export function LiveChatCanvas({
                       </div>
                     ) : null}
 
+                    {!isUser && (thinkingContent || thinkingIsStreaming) ? (
+                      <ReasoningBlock
+                        content={thinkingContent}
+                        isStreaming={thinkingIsStreaming}
+                        elapsedMs={thinkingElapsedMs}
+                      />
+                    ) : null}
+
                     {!isUser && msgToolSteps.length > 0 ? (
-                      <ThinkingRow
+                      <ToolGroupBlock
                         steps={msgToolSteps}
                         isStreaming={msg.status === 'streaming'}
                       />
@@ -1390,11 +1382,14 @@ export function LiveChatCanvas({
                       ) : (
                         <MarkdownText
                           content={msg.content}
+                          isStreaming={msg.status === 'streaming'}
                           onArtifactAction={handleArtifactAction}
                         />
                       )
                     ) : msg.status === 'streaming' &&
-                      msgToolSteps.length === 0 ? (
+                      msgToolSteps.length === 0 &&
+                      !thinkingContent &&
+                      !thinkingIsStreaming ? (
                       <span
                         className="chat-streaming-indicator"
                         aria-label="正在生成"
@@ -1492,523 +1487,502 @@ export function LiveChatCanvas({
         </div>
       ) : null}
 
-      <div className="composer-region">
-        <div className="composer-shell">
-          {slashOpen ? (
-            <div
-              className="composer-mention-popover"
-              role="listbox"
-              aria-label="选择斜杠命令或助手工具"
-            >
-              <div className="composer-mention-header">
-                <span>空间技能与斜杠命令</span>
-                <button
-                  type="button"
-                  className="composer-reply-close"
-                  aria-label="关闭命令选择器"
-                  onClick={closePopover}
-                >
-                  <X size={12} strokeWidth={1.75} />
-                </button>
-              </div>
-              {filteredSlashOptions.length === 0 ? (
-                <div className="composer-mention-empty">
-                  没有匹配的技能、命令或工具
+      <ZCodeComposer
+        textareaRef={textareaRef}
+        value={draft}
+        placeholder={
+          isLocalEngineSelected
+            ? `向本机 ${activeHarness?.label ?? selectedEngine} 发送任务，Enter 执行…`
+            : '输入消息，/ 调用技能或工具，@ 引用知识库，Enter 发送…'
+        }
+        isStreaming={isAnyStreaming}
+        models={gatewayModels}
+        selectedModelKey={currentModelSelectValue}
+        recentModelKeys={recentModelKeys}
+        fallbackModelLabel={conversation.model_override ?? undefined}
+        hideModelSelector={isLocalEngineSelected}
+        onModelChange={handleModelSelectChange}
+        reasoningEffort={reasoningEffort}
+        supportedEffortLevels={supportedEffortLevels}
+        onReasoningEffortChange={setReasoningEffort}
+        usedTokens={usedTokens}
+        contextWindow={contextWindow}
+        queuedMessages={isLocalEngineSelected ? [] : queuedMessages}
+        onRemoveQueued={handleRemoveQueued}
+        onClearQueued={handleClearQueued}
+        onChange={handleComposerChange}
+        onCompositionStart={handleComposerCompositionStart}
+        onCompositionEnd={handleComposerCompositionEnd}
+        onKeyDown={handleTextareaKeyDown}
+        onSubmit={() =>
+          void (isLocalEngineSelected ? handleSendLocalRun() : handleSend())
+        }
+        onQueueSubmit={isLocalEngineSelected ? undefined : handleQueueDraft}
+        onStop={() =>
+          void (isLocalEngineSelected ? handleStopLocalRun() : handleStopStream())
+        }
+        popoverSlot={
+          <>
+            {slashOpen ? (
+              <div
+                className="composer-mention-popover"
+                role="listbox"
+                aria-label="选择斜杠命令或助手工具"
+              >
+                <div className="composer-mention-header">
+                  <span>空间技能与斜杠命令</span>
+                  <button
+                    type="button"
+                    className="composer-reply-close"
+                    aria-label="关闭命令选择器"
+                    onClick={closePopover}
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
                 </div>
-              ) : (
-                <div className="composer-mention-list">
-                  {filteredSlashOptions.map((opt, idx) => {
-                    const isActive = idx === clampedSlashIdx;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        className={`composer-mention-item${isActive ? ' is-active' : ''}`}
-                        onMouseEnter={() => setPopoverActiveIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          handleSelectSlashOption(opt);
-                        }}
-                      >
-                        <span
-                          className="composer-mention-icon"
-                          aria-hidden="true"
+                {filteredSlashOptions.length === 0 ? (
+                  <div className="composer-mention-empty">
+                    没有匹配的技能、命令或工具
+                  </div>
+                ) : (
+                  <div className="composer-mention-list">
+                    {filteredSlashOptions.map((opt, idx) => {
+                      const isActive = idx === clampedSlashIdx;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          className={`composer-mention-item${isActive ? ' is-active' : ''}`}
+                          onMouseEnter={() => setPopoverActiveIdx(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectSlashOption(opt);
+                          }}
                         >
-                          {opt.skill ? (
+                          <span
+                            className="composer-mention-icon"
+                            aria-hidden="true"
+                          >
+                            {opt.skill ? (
+                              <Sparkles size={13} strokeWidth={1.75} />
+                            ) : opt.isBuiltin ? (
+                              <ShieldCheck size={13} strokeWidth={1.75} />
+                            ) : (
+                              <Wrench size={13} strokeWidth={1.75} />
+                            )}
+                          </span>
+                          <span className="composer-mention-body">
+                            <span className="composer-slash-title-row">
+                              <span className="composer-slash-cmd">
+                                {opt.display}
+                              </span>
+                              <span
+                                className={`composer-slash-badge is-${opt.riskLevel}`}
+                              >
+                                {opt.badge}
+                              </span>
+                            </span>
+                            <span className="composer-mention-excerpt">
+                              {opt.description}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {skillPickerOpen ? (
+              <div
+                className="composer-mention-popover"
+                role="listbox"
+                aria-label="选择当前空间技能"
+              >
+                <div className="composer-mention-header">
+                  <span>当前空间技能</span>
+                  <button
+                    type="button"
+                    className="composer-reply-close"
+                    aria-label="关闭技能选择器"
+                    onClick={closePopover}
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                </div>
+                {spaceSkills.length === 0 ? (
+                  <div className="composer-mention-empty">
+                    当前空间暂无已启用的技能，可前往「扩展中心」创建
+                  </div>
+                ) : (
+                  <div className="composer-mention-list">
+                    {spaceSkills.map((skill, idx) => {
+                      const isActive = idx === clampedSkillIdx;
+                      return (
+                        <button
+                          key={skill.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          className={`composer-mention-item${isActive ? ' is-active' : ''}`}
+                          onMouseEnter={() => setPopoverActiveIdx(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectSkill(skill, draft.trim() === '/');
+                          }}
+                        >
+                          <span
+                            className="composer-mention-icon"
+                            aria-hidden="true"
+                          >
                             <Sparkles size={13} strokeWidth={1.75} />
-                          ) : opt.isBuiltin ? (
-                            <ShieldCheck size={13} strokeWidth={1.75} />
-                          ) : (
-                            <Wrench size={13} strokeWidth={1.75} />
-                          )}
-                        </span>
-                        <span className="composer-mention-body">
-                          <span className="composer-slash-title-row">
-                            <span className="composer-slash-cmd">
-                              {opt.display}
-                            </span>
-                            <span
-                              className={`composer-slash-badge is-${opt.riskLevel}`}
-                            >
-                              {opt.badge}
-                            </span>
                           </span>
-                          <span className="composer-mention-excerpt">
-                            {opt.description}
+                          <span className="composer-mention-body">
+                            <span className="composer-slash-title-row">
+                              <span className="composer-slash-cmd">
+                                /{skill.slug}
+                              </span>
+                              <span className="composer-slash-badge is-read_only">
+                                {skill.name}
+                              </span>
+                            </span>
+                            {skill.description ? (
+                              <span className="composer-mention-excerpt">
+                                {skill.description}
+                              </span>
+                            ) : null}
                           </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
 
-          {skillPickerOpen ? (
-            <div
-              className="composer-mention-popover"
-              role="listbox"
-              aria-label="选择当前空间技能"
-            >
-              <div className="composer-mention-header">
-                <span>当前空间技能</span>
+            {mentionOpen ? (
+              <div
+                className="composer-mention-popover"
+                role="listbox"
+                aria-label="选择要引用的知识库文档"
+              >
+                <div className="composer-mention-header">
+                  <span>引用当前空间知识库文档</span>
+                  <button
+                    type="button"
+                    className="composer-reply-close"
+                    aria-label="关闭文档选择器"
+                    onClick={closePopover}
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                </div>
+                {filteredMentionDocs.length === 0 ? (
+                  <div className="composer-mention-empty">
+                    {spaceDocs.length === 0
+                      ? '当前空间暂无可引用的知识库文档'
+                      : '没有匹配的知识库文档'}
+                  </div>
+                ) : (
+                  <div className="composer-mention-list">
+                    {filteredMentionDocs.slice(0, 8).map((doc, idx) => {
+                      const isActive = idx === clampedMentionIdx;
+                      return (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          className={`composer-mention-item${isActive ? ' is-active' : ''}`}
+                          onMouseEnter={() => setPopoverActiveIdx(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectMentionDoc(doc);
+                          }}
+                        >
+                          <span
+                            className="composer-mention-icon"
+                            aria-hidden="true"
+                          >
+                            {doc.kind === 'markdown' ? (
+                              <FileText size={13} strokeWidth={1.75} />
+                            ) : (
+                              <File size={13} strokeWidth={1.75} />
+                            )}
+                          </span>
+                          <span className="composer-mention-body">
+                            <span className="composer-mention-title">
+                              {doc.title}
+                            </span>
+                            {doc.excerpt ? (
+                              <span className="composer-mention-excerpt">
+                                {doc.excerpt}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </>
+        }
+        bannerSlot={
+          <>
+            {activeError ? (
+              <div className="composer-error-bar" role="alert">
+                <ShieldAlert size={13} strokeWidth={1.75} />
+                <span>{activeError}</span>
                 <button
                   type="button"
                   className="composer-reply-close"
-                  aria-label="关闭技能选择器"
-                  onClick={closePopover}
+                  onClick={() => {
+                    setLocalRunError(null);
+                    clearStreamError();
+                  }}
+                  aria-label="关闭错误提示"
                 >
                   <X size={12} strokeWidth={1.75} />
                 </button>
               </div>
-              {spaceSkills.length === 0 ? (
-                <div className="composer-mention-empty">
-                  当前空间暂无已启用的技能，可前往「扩展中心」创建
-                </div>
-              ) : (
-                <div className="composer-mention-list">
-                  {spaceSkills.map((skill, idx) => {
-                    const isActive = idx === clampedSkillIdx;
-                    return (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        className={`composer-mention-item${isActive ? ' is-active' : ''}`}
-                        onMouseEnter={() => setPopoverActiveIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          handleSelectSkill(skill, draft.trim() === '/');
-                        }}
-                      >
-                        <span
-                          className="composer-mention-icon"
-                          aria-hidden="true"
-                        >
-                          <Sparkles size={13} strokeWidth={1.75} />
-                        </span>
-                        <span className="composer-mention-body">
-                          <span className="composer-slash-title-row">
-                            <span className="composer-slash-cmd">
-                              /{skill.slug}
-                            </span>
-                            <span className="composer-slash-badge is-read_only">
-                              {skill.name}
-                            </span>
-                          </span>
-                          {skill.description ? (
-                            <span className="composer-mention-excerpt">
-                              {skill.description}
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {mentionOpen ? (
-            <div
-              className="composer-mention-popover"
-              role="listbox"
-              aria-label="选择要引用的知识库文档"
-            >
-              <div className="composer-mention-header">
-                <span>引用当前空间知识库文档</span>
+            ) : null}
+            {voiceNotice ? (
+              <div className="composer-reply-preview" role="status">
+                <span className="composer-reply-text">{voiceNotice}</span>
                 <button
                   type="button"
                   className="composer-reply-close"
-                  aria-label="关闭文档选择器"
-                  onClick={closePopover}
+                  onClick={() => setVoiceNotice(null)}
+                  aria-label="关闭语音提示"
                 >
                   <X size={12} strokeWidth={1.75} />
                 </button>
               </div>
-              {filteredMentionDocs.length === 0 ? (
-                <div className="composer-mention-empty">
-                  {spaceDocs.length === 0
-                    ? '当前空间暂无可引用的知识库文档'
-                    : '没有匹配的知识库文档'}
-                </div>
-              ) : (
-                <div className="composer-mention-list">
-                  {filteredMentionDocs.slice(0, 8).map((doc, idx) => {
-                    const isActive = idx === clampedMentionIdx;
-                    return (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        className={`composer-mention-item${isActive ? ' is-active' : ''}`}
-                        onMouseEnter={() => setPopoverActiveIdx(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          handleSelectMentionDoc(doc);
-                        }}
-                      >
-                        <span
-                          className="composer-mention-icon"
-                          aria-hidden="true"
-                        >
-                          {doc.kind === 'markdown' ? (
-                            <FileText size={13} strokeWidth={1.75} />
-                          ) : (
-                            <File size={13} strokeWidth={1.75} />
-                          )}
-                        </span>
-                        <span className="composer-mention-body">
-                          <span className="composer-mention-title">
-                            {doc.title}
-                          </span>
-                          {doc.excerpt ? (
-                            <span className="composer-mention-excerpt">
-                              {doc.excerpt}
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : null}
+            ) : null}
+          </>
+        }
+        topSlot={
+          <>
+            {replyTo ? (
+              <div className="composer-reply-preview">
+                <span className="composer-reply-text">
+                  引用 {replyTo.author}：{replyTo.excerpt}
+                </span>
+                <button
+                  type="button"
+                  className="composer-reply-close"
+                  onClick={() => setReplyTo(null)}
+                  aria-label="取消引用"
+                >
+                  <X size={13} strokeWidth={1.75} />
+                </button>
+              </div>
+            ) : null}
 
-          {activeError ? (
-            <div className="composer-error-bar" role="alert">
-              <ShieldAlert size={13} strokeWidth={1.75} />
-              <span>{activeError}</span>
-              <button
-                type="button"
-                className="composer-reply-close"
-                onClick={() => {
+            {activeSkill || citedDocs.length > 0 ? (
+              <div
+                className="composer-citation-chips"
+                aria-label="已附加技能与引用文档"
+              >
+                {activeSkill ? (
+                  <span className="composer-skill-chip">
+                    <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
+                    <span className="composer-skill-chip-slug">
+                      /{activeSkill.slug}
+                    </span>
+                    <span className="composer-citation-chip-title">
+                      {activeSkill.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="composer-citation-chip-remove"
+                      aria-label={`移除技能 /${activeSkill.slug}`}
+                      onClick={() => setActiveSkill(null)}
+                    >
+                      <X size={11} strokeWidth={2} />
+                    </button>
+                  </span>
+                ) : null}
+                {citedDocs.map((doc) => (
+                  <span key={doc.id} className="composer-citation-chip">
+                    <span className="composer-citation-at" aria-hidden="true">
+                      @
+                    </span>
+                    <span className="composer-citation-chip-title">
+                      {doc.title}
+                    </span>
+                    <button
+                      type="button"
+                      className="composer-citation-chip-remove"
+                      aria-label={`移除引用 ${doc.title}`}
+                      onClick={() => removeCitedDoc(doc.id)}
+                    >
+                      <X size={11} strokeWidth={2} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </>
+        }
+        leftActions={
+          <>
+            <Popover.Root
+              open={composerMenu === 'attach'}
+              onOpenChange={(open) =>
+                setComposerMenu(open ? 'attach' : 'none')
+              }
+            >
+              <Popover.Trigger
+                className={`composer-plus-btn${composerMenu === 'attach' || slashOpen || skillPickerOpen || mentionOpen ? ' is-active' : ''}`}
+                aria-label="添加上下文或命令"
+                title="添加知识库引用、技能或命令"
+              >
+                <Plus size={15} strokeWidth={1.9} />
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner side="top" align="start" sideOffset={8}>
+                  <Popover.Popup className="composer-attach-menu">
+                    <button
+                      type="button"
+                      className="composer-attach-menu-item"
+                      onClick={() => {
+                        setComposerMenu('none');
+                        toggleMentionPicker();
+                      }}
+                    >
+                      <AtSign size={14} strokeWidth={1.75} />
+                      <span>引用知识库文档</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-attach-menu-item"
+                      onClick={() => {
+                        setComposerMenu('none');
+                        toggleSkillPicker();
+                      }}
+                    >
+                      <Sparkles size={14} strokeWidth={1.75} />
+                      <span>选用空间技能</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-attach-menu-item"
+                      onClick={() => {
+                        setComposerMenu('none');
+                        toggleSlashPopover();
+                      }}
+                    >
+                      <Terminal size={14} strokeWidth={1.75} />
+                      <span>斜杠命令与工具</span>
+                    </button>
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+
+            {desktop && localHarnesses.length > 0 ? (
+              <Select
+                ariaLabel="选择执行引擎"
+                className="composer-select"
+                value={selectedEngine}
+                onChange={(val) => {
+                  engineTouchedRef.current = true;
+                  setSelectedEngine(val);
                   setLocalRunError(null);
-                  clearStreamError();
                 }}
-                aria-label="关闭错误提示"
-              >
-                <X size={12} strokeWidth={1.75} />
-              </button>
-            </div>
-          ) : null}
+                options={engineOptions}
+              />
+            ) : null}
 
-          {voiceNotice ? (
-            <div className="composer-reply-preview" role="status">
-              <span className="composer-reply-text">{voiceNotice}</span>
-              <button
-                type="button"
-                className="composer-reply-close"
-                onClick={() => setVoiceNotice(null)}
-                aria-label="关闭语音提示"
-              >
-                <X size={12} strokeWidth={1.75} />
-              </button>
-            </div>
-          ) : null}
-
-          {replyTo ? (
-            <div className="composer-reply-preview">
-              <span className="composer-reply-text">
-                引用 {replyTo.author}：{replyTo.excerpt}
-              </span>
-              <button
-                type="button"
-                className="composer-reply-close"
-                onClick={() => setReplyTo(null)}
-                aria-label="取消引用"
-              >
-                <X size={13} strokeWidth={1.75} />
-              </button>
-            </div>
-          ) : null}
-
-          {activeSkill || citedDocs.length > 0 ? (
-            <div
-              className="composer-citation-chips"
-              aria-label="已附加技能与引用文档"
-            >
-              {activeSkill ? (
-                <span className="composer-skill-chip">
-                  <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
-                  <span className="composer-skill-chip-slug">
-                    /{activeSkill.slug}
-                  </span>
-                  <span className="composer-citation-chip-title">
-                    {activeSkill.name}
-                  </span>
-                  <button
-                    type="button"
-                    className="composer-citation-chip-remove"
-                    aria-label={`移除技能 /${activeSkill.slug}`}
-                    onClick={() => setActiveSkill(null)}
-                  >
-                    <X size={11} strokeWidth={2} />
-                  </button>
-                </span>
-              ) : null}
-              {citedDocs.map((doc) => (
-                <span key={doc.id} className="composer-citation-chip">
-                  <span className="composer-citation-at" aria-hidden="true">
-                    @
-                  </span>
-                  <span className="composer-citation-chip-title">
-                    {doc.title}
-                  </span>
-                  <button
-                    type="button"
-                    className="composer-citation-chip-remove"
-                    aria-label={`移除引用 ${doc.title}`}
-                    onClick={() => removeCitedDoc(doc.id)}
-                  >
-                    <X size={11} strokeWidth={2} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          <textarea
-            ref={textareaRef}
-            className="composer-textarea"
-            rows={1}
-            value={draft}
-            placeholder={
-              isLocalEngineSelected
-                ? `向本机 ${activeHarness?.label ?? selectedEngine} 发送任务，Enter 执行…`
-                : '输入消息，/ 调用技能或工具，@ 引用知识库，Enter 发送…'
-            }
-            onChange={handleComposerChange}
-            onCompositionStart={handleComposerCompositionStart}
-            onCompositionEnd={handleComposerCompositionEnd}
-            onKeyDown={handleTextareaKeyDown}
-          />
-
-          <div className="composer-toolbar">
-            <div className="composer-toolbar-left">
+            {isLocalEngineSelected ? (
               <Popover.Root
-                open={composerMenu === 'attach'}
+                open={composerMenu === 'cwd'}
                 onOpenChange={(open) =>
-                  setComposerMenu(open ? 'attach' : 'none')
+                  setComposerMenu(open ? 'cwd' : 'none')
                 }
               >
                 <Popover.Trigger
-                  className={`composer-plus-btn${composerMenu === 'attach' || slashOpen || skillPickerOpen || mentionOpen ? ' is-active' : ''}`}
-                  aria-label="添加上下文或命令"
-                  title="添加知识库引用、技能或命令"
+                  className={`composer-cwd-pill${composerMenu === 'cwd' ? ' is-active' : ''}`}
+                  aria-label="选择本机工作目录"
+                  title={selectedCwd || '选择本机工作目录'}
                 >
-                  <Plus size={15} strokeWidth={1.9} />
+                  <FolderOpen size={13} strokeWidth={1.75} />
+                  <span className="truncate">
+                    {selectedCwd ? basenamePath(selectedCwd) : '工作目录'}
+                  </span>
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Positioner side="top" align="start" sideOffset={8}>
-                    <Popover.Popup className="composer-attach-menu">
+                    <Popover.Popup className="composer-cwd-menu">
+                      <div className="composer-cwd-header">本机工作目录</div>
+                      {trustedFolders.length > 0 ? (
+                        <div className="composer-cwd-list">
+                          {trustedFolders.map((folder) => {
+                            const isCurrent = selectedCwd === folder.path;
+                            return (
+                              <button
+                                key={folder.path}
+                                type="button"
+                                className={`composer-cwd-option${isCurrent ? ' is-selected' : ''}`}
+                                onClick={() => {
+                                  setSelectedCwd(folder.path);
+                                  setComposerMenu('none');
+                                }}
+                              >
+                                <span className="composer-cwd-option-body">
+                                  <span className="composer-cwd-option-name truncate">
+                                    {folder.label || basenamePath(folder.path)}
+                                  </span>
+                                  <span className="composer-cwd-option-path truncate">
+                                    {folder.path}
+                                  </span>
+                                </span>
+                                {isCurrent ? (
+                                  <Check size={13} strokeWidth={2} />
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="composer-cwd-empty">
+                          暂无已授权目录，点击下方选择本机文件夹
+                        </div>
+                      )}
+                      <div className="composer-cwd-divider" />
                       <button
                         type="button"
                         className="composer-attach-menu-item"
-                        onClick={() => {
-                          setComposerMenu('none');
-                          toggleMentionPicker();
-                        }}
+                        onClick={() => void handlePickCwd()}
                       >
-                        <AtSign size={14} strokeWidth={1.75} />
-                        <span>引用知识库文档</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="composer-attach-menu-item"
-                        onClick={() => {
-                          setComposerMenu('none');
-                          toggleSkillPicker();
-                        }}
-                      >
-                        <Sparkles size={14} strokeWidth={1.75} />
-                        <span>选用空间技能</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="composer-attach-menu-item"
-                        onClick={() => {
-                          setComposerMenu('none');
-                          toggleSlashPopover();
-                        }}
-                      >
-                        <Terminal size={14} strokeWidth={1.75} />
-                        <span>斜杠命令与工具</span>
+                        <FolderPlus size={14} strokeWidth={1.75} />
+                        <span>选择本机目录…</span>
                       </button>
                     </Popover.Popup>
                   </Popover.Positioner>
                 </Popover.Portal>
               </Popover.Root>
-
-              {desktop && localHarnesses.length > 0 ? (
-                <Select
-                  ariaLabel="选择执行引擎"
-                  className="composer-select"
-                  value={selectedEngine}
-                  onChange={(val) => {
-                    engineTouchedRef.current = true;
-                    setSelectedEngine(val);
-                    setLocalRunError(null);
-                  }}
-                  options={engineOptions}
-                />
-              ) : null}
-
-              {isLocalEngineSelected ? (
-                <Popover.Root
-                  open={composerMenu === 'cwd'}
-                  onOpenChange={(open) =>
-                    setComposerMenu(open ? 'cwd' : 'none')
-                  }
-                >
-                  <Popover.Trigger
-                    className={`composer-cwd-pill${composerMenu === 'cwd' ? ' is-active' : ''}`}
-                    aria-label="选择本机工作目录"
-                    title={selectedCwd || '选择本机工作目录'}
-                  >
-                    <FolderOpen size={13} strokeWidth={1.75} />
-                    <span className="truncate">
-                      {selectedCwd ? basenamePath(selectedCwd) : '工作目录'}
-                    </span>
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Positioner side="top" align="start" sideOffset={8}>
-                      <Popover.Popup className="composer-cwd-menu">
-                        <div className="composer-cwd-header">本机工作目录</div>
-                        {trustedFolders.length > 0 ? (
-                          <div className="composer-cwd-list">
-                            {trustedFolders.map((folder) => {
-                              const isCurrent = selectedCwd === folder.path;
-                              return (
-                                <button
-                                  key={folder.path}
-                                  type="button"
-                                  className={`composer-cwd-option${isCurrent ? ' is-selected' : ''}`}
-                                  onClick={() => {
-                                    setSelectedCwd(folder.path);
-                                    setComposerMenu('none');
-                                  }}
-                                >
-                                  <span className="composer-cwd-option-body">
-                                    <span className="composer-cwd-option-name truncate">
-                                      {folder.label || basenamePath(folder.path)}
-                                    </span>
-                                    <span className="composer-cwd-option-path truncate">
-                                      {folder.path}
-                                    </span>
-                                  </span>
-                                  {isCurrent ? (
-                                    <Check size={13} strokeWidth={2} />
-                                  ) : null}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="composer-cwd-empty">
-                            暂无已授权目录，点击下方选择本机文件夹
-                          </div>
-                        )}
-                        <div className="composer-cwd-divider" />
-                        <button
-                          type="button"
-                          className="composer-attach-menu-item"
-                          onClick={() => void handlePickCwd()}
-                        >
-                          <FolderPlus size={14} strokeWidth={1.75} />
-                          <span>选择本机目录…</span>
-                        </button>
-                      </Popover.Popup>
-                    </Popover.Positioner>
-                  </Popover.Portal>
-                </Popover.Root>
-              ) : modelOptions.length > 0 ? (
-                <Select
-                  ariaLabel="选择模型"
-                  className="composer-select"
-                  value={currentModelSelectValue}
-                  onChange={handleModelSelectChange}
-                  options={modelSelectOptions}
-                />
-              ) : conversation.model_override ? (
-                <span className="composer-model-pill">
-                  {conversation.model_override}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="composer-toolbar-right">
-              <button
-                type="button"
-                className={`composer-voice-btn${voiceStatus?.active ? ' is-listening' : ''}`}
-                aria-label={voiceTitle}
-                title={voiceTitle}
-                onClick={() => void handleVoiceClick()}
-              >
-                <Mic size={14} strokeWidth={1.75} />
-              </button>
-
-              {isAnyStreaming ? (
-                <button
-                  type="button"
-                  className="composer-stop-circle-btn"
-                  aria-label="停止生成"
-                  title="停止生成"
-                  onClick={() =>
-                    void (isLocalEngineSelected
-                      ? handleStopLocalRun()
-                      : handleStopStream())
-                  }
-                >
-                  <Square size={11} strokeWidth={2.2} fill="currentColor" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="composer-send-circle-btn"
-                  aria-label="发送消息"
-                  title="发送消息 (Enter)"
-                  disabled={draft.trim().length === 0}
-                  onClick={() =>
-                    void (isLocalEngineSelected
-                      ? handleSendLocalRun()
-                      : handleSend())
-                  }
-                >
-                  <ArrowUp size={16} strokeWidth={2.1} />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+            ) : null}
+          </>
+        }
+        rightActions={
+          <button
+            type="button"
+            className={`composer-voice-btn${voiceStatus?.active ? ' is-listening' : ''}`}
+            aria-label={voiceTitle}
+            title={voiceTitle}
+            onClick={() => void handleVoiceClick()}
+          >
+            <Mic size={14} strokeWidth={1.75} />
+          </button>
+        }
+      />
 
       {previewCitation ? (
         <SourcePreviewSheet

@@ -9,8 +9,10 @@ import {
   parseBotMessageTrace, type QuotedBotMessage,
 } from '../../hooks/botsWorkbenchHelpers';
 import type { BotStreamingDraft } from '../../hooks/useBotsRealtime';
+import { useSmartScrollAnchor } from '../../hooks/useSmartScrollAnchor';
 import { MarkdownText } from '../chat/MarkdownText';
-import { ThinkingRow } from '../chat/ThinkingRow';
+import { ReasoningBlock } from '../chat/ReasoningBlock';
+import { ToolGroupBlock } from '../chat/ToolGroupBlock';
 import { BotInlineApprovalCard } from './BotInlineApprovalCard';
 
 export interface BotThreadStreamProps {
@@ -26,8 +28,6 @@ export interface BotThreadStreamProps {
   readonly onQuoteMessage: (quoted: QuotedBotMessage) => void;
   readonly onApprovalResolved?: () => void;
 }
-
-const NEAR_BOTTOM_PX = 84;
 
 async function copyPlainText(text: string): Promise<void> {
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -49,46 +49,30 @@ export function BotThreadStream({
   activeThread, activeBot, bots, messages, streamingDrafts, sending,
   onStartDirectChat, onOpenCreateRoom, onOpenCreateBot, onQuoteMessage, onApprovalResolved,
 }: BotThreadStreamProps) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.display_name])), [bots]);
-  const draftSignature = useMemo(
-    () => streamingDrafts.map((d) => `${d.key}:${d.content.length}:${d.steps.length}`).join('|'),
-    [streamingDrafts],
-  );
+  const contentSignature = useMemo(() => {
+    const draftsSig = streamingDrafts
+      .map((d) => `${d.key}:${d.content.length}:${d.thinking?.length ?? 0}:${d.steps.length}`)
+      .join('|');
+    return `${messages.length}:${draftsSig}:${sending ? 1 : 0}`;
+  }, [messages.length, streamingDrafts, sending]);
+
+  const {
+    containerRef: scrollRef,
+    showScrollBottom,
+    handleScroll,
+    scrollToBottom,
+  } = useSmartScrollAnchor({
+    resetKey: activeThread?.id ?? null,
+    contentSignature,
+    thresholdPx: 84,
+  });
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-  }, []);
-
-  useEffect(() => {
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
-  }, [activeThread?.id]);
-
-  useEffect(() => {
-    if (!isNearBottomRef.current) return;
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, draftSignature, sending]);
-
-  const handleScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
-    isNearBottomRef.current = near;
-    setShowScrollBottom(!near);
-  }, []);
-
-  const scrollToBottom = useCallback(() => {
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, []);
 
   const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
@@ -173,7 +157,6 @@ export function BotThreadStream({
             const mentions = msg.mentions && msg.mentions.length > 0 ? msg.mentions : extractMentions(msg.content);
             const senderLabel = isUser ? '我' : (botNameById.get(msg.sender_id) ?? msg.sender_name);
             const copyPayload = parsed.cleanContent || msg.content;
-            const approvalSteps = parsed.steps.filter((s) => Boolean(s.approval_id));
 
             return (
               <article key={msg.id} className={`bots-message-row${isUser ? ' is-user' : ' is-agent'}`}>
@@ -189,21 +172,30 @@ export function BotThreadStream({
                   <span className="bots-message-time tabular-nums">{formatMessageTime(msg.created_at)}</span>
                 </div>
 
-                {parsed.steps.length > 0 ? (
-                  <div className="bots-trace-wrap"><ThinkingRow steps={parsed.steps} /></div>
+                {!isUser && parsed.thinking ? (
+                  <div className="bots-trace-wrap">
+                    <ReasoningBlock content={parsed.thinking} isStreaming={false} />
+                  </div>
                 ) : null}
 
-                {approvalSteps.map((step, idx) =>
-                  step.approval_id ? (
-                    <BotInlineApprovalCard
-                      key={`${msg.id}-approval-${step.approval_id}-${idx}`}
-                      approvalId={step.approval_id}
-                      toolName={step.tool_name}
-                      summary={step.summary}
-                      onDecided={() => onApprovalResolved?.()}
+                {parsed.steps.length > 0 ? (
+                  <div className="bots-trace-wrap">
+                    <ToolGroupBlock
+                      steps={parsed.steps}
+                      renderInlineApproval={(step, idx) =>
+                        step.approval_id ? (
+                          <BotInlineApprovalCard
+                            key={`${msg.id}-approval-${step.approval_id}-${idx}`}
+                            approvalId={step.approval_id}
+                            toolName={step.tool_name}
+                            summary={step.summary}
+                            onDecided={() => onApprovalResolved?.()}
+                          />
+                        ) : null
+                      }
                     />
-                  ) : null,
-                )}
+                  </div>
+                ) : null}
 
                 <div className={`bots-message-bubble${isUser ? ' is-user' : ' is-agent'}`}>
                   {mentions.length > 0 ? (
@@ -251,7 +243,6 @@ export function BotThreadStream({
 
           {streamingDrafts.map((draft) => {
             const displayName = botNameById.get(draft.botId) ?? draft.botName;
-            const approvalSteps = draft.steps.filter((s) => Boolean(s.approval_id));
             return (
               <article key={draft.key} className="bots-message-row is-agent">
                 <div className="bots-message-head">
@@ -260,32 +251,46 @@ export function BotThreadStream({
                   <span className="bots-message-time">回复中…</span>
                 </div>
 
-                {draft.steps.length > 0 ? (
-                  <div className="bots-trace-wrap"><ThinkingRow steps={[...draft.steps]} isStreaming /></div>
+                {draft.thinking || draft.isThinking ? (
+                  <div className="bots-trace-wrap">
+                    <ReasoningBlock
+                      content={draft.thinking ?? ''}
+                      isStreaming={Boolean(draft.isThinking)}
+                      elapsedMs={draft.thinkingElapsedMs}
+                    />
+                  </div>
                 ) : null}
 
-                {approvalSteps.map((step, idx) =>
-                  step.approval_id ? (
-                    <BotInlineApprovalCard
-                      key={`${draft.key}-approval-${step.approval_id}-${idx}`}
-                      approvalId={step.approval_id}
-                      toolName={step.tool_name}
-                      summary={step.summary}
-                      onDecided={() => onApprovalResolved?.()}
+                {draft.steps.length > 0 ? (
+                  <div className="bots-trace-wrap">
+                    <ToolGroupBlock
+                      steps={draft.steps}
+                      isStreaming
+                      renderInlineApproval={(step, idx) =>
+                        step.approval_id ? (
+                          <BotInlineApprovalCard
+                            key={`${draft.key}-approval-${step.approval_id}-${idx}`}
+                            approvalId={step.approval_id}
+                            toolName={step.tool_name}
+                            summary={step.summary}
+                            onDecided={() => onApprovalResolved?.()}
+                          />
+                        ) : null
+                      }
                     />
-                  ) : null,
-                )}
+                  </div>
+                ) : null}
 
                 <div className="bots-message-bubble is-agent">
                   {draft.content ? (
-                    <MarkdownText content={draft.content} className="bots-markdown selectable" />
-                  ) : (
+                    <MarkdownText content={draft.content} isStreaming className="bots-markdown selectable" />
+                  ) : !draft.thinking && !draft.isThinking ? (
                     <div className="chat-streaming-indicator" aria-label="正在生成回复">
                       <span className="chat-streaming-dot" />
                       <span className="chat-streaming-dot" />
                       <span className="chat-streaming-dot" />
                     </div>
-                  )}
+                  ) : null}
                 </div>
               </article>
             );
@@ -297,13 +302,17 @@ export function BotThreadStream({
               <span>同事正在协作处理中…</span>
             </div>
           ) : null}
-          <div ref={bottomRef} />
         </div>
       </div>
 
       {showScrollBottom ? (
         <div className="bots-scroll-bottom-wrap">
-          <button type="button" className="bots-scroll-bottom-btn" onClick={scrollToBottom} aria-label="回到底部">
+          <button
+            type="button"
+            className="bots-scroll-bottom-btn tone-focus"
+            onClick={() => scrollToBottom('smooth')}
+            aria-label="回到底部"
+          >
             <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
             <span>回到底部</span>
           </button>

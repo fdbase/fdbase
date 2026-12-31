@@ -7,156 +7,25 @@ import type {
   DeclarativeCardAction,
   DeclarativeCardSpec,
 } from '../../plugins/types';
+import {
+  isWebLink,
+  parseMarkdownBlocks,
+  sanitizeHref,
+  type MarkdownBlock,
+} from './streamingMarkdown';
+import './zcode-chat.css';
 
-interface MarkdownTextProps {
+// eslint-disable-next-line react-refresh/only-export-components -- Re-export URL guard for PublicShareView.
+export { isWebLink };
+
+export interface MarkdownTextProps {
   content: string;
   className?: string;
+  isStreaming?: boolean;
   onArtifactAction?: (
     action: DeclarativeCardAction,
     spec: DeclarativeCardSpec,
   ) => void;
-}
-
-type Block =
-  | { type: 'code'; language: string; code: string }
-  | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
-  | { type: 'blockquote'; lines: string[] }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
-  | { type: 'paragraph'; lines: string[] };
-
-function sanitizeHref(raw: string): string {
-  let cleaned = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (
-      code <= 0x1f ||
-      code === 0x7f ||
-      (code >= 0x80 && code <= 0x9f) ||
-      code === 0xfeff ||
-      (code >= 0x200b && code <= 0x200d)
-    ) {
-      continue;
-    }
-    cleaned += raw[i];
-  }
-  return cleaned.trim();
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- Pure URL protocol guard exported alongside MarkdownText.
-export function isWebLink(href: string): boolean {
-  const cleaned = sanitizeHref(href);
-  if (!cleaned) return false;
-  if (!/^(?:https?:\/\/|mailto:)/i.test(cleaned)) {
-    return false;
-  }
-  try {
-    const url = new URL(cleaned);
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      return url.hostname.length > 0;
-    }
-    if (url.protocol === 'mailto:') {
-      return cleaned.slice('mailto:'.length).trim().length > 0;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function parseBlocks(raw: string): Block[] {
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.split('\n');
-  const blocks: Block[] = [];
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-
-    // Fenced code block
-    const fenceMatch = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      const language = fenceMatch[1] ?? '';
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].match(/^```\s*$/)) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        i += 1; // skip closing fence
-      }
-      blocks.push({ type: 'code', language, code: codeLines.join('\n') });
-      continue;
-    }
-
-    // Heading (# .. ####)
-    const headingMatch = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length as 1 | 2 | 3 | 4;
-      blocks.push({ type: 'heading', level, text: headingMatch[2] });
-      i += 1;
-      continue;
-    }
-
-    // Blockquote
-    if (line.match(/^>\s?/)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].match(/^>\s?/)) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'blockquote', lines: quoteLines });
-      continue;
-    }
-
-    // Unordered list
-    if (line.match(/^\s*[-*+]\s+/)) {
-      const items: string[] = [];
-      while (i < lines.length && lines[i].match(/^\s*[-*+]\s+/)) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-
-    // Ordered list
-    if (line.match(/^\s*\d+\.\s+/)) {
-      const items: string[] = [];
-      while (i < lines.length && lines[i].match(/^\s*\d+\.\s+/)) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ol', items });
-      continue;
-    }
-
-    // Paragraph: consume until blank line or next structural block
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !lines[i].match(/^```/) &&
-      !lines[i].match(/^#{1,4}\s+/) &&
-      !lines[i].match(/^>\s?/) &&
-      !lines[i].match(/^\s*[-*+]\s+/) &&
-      !lines[i].match(/^\s*\d+\.\s+/)
-    ) {
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    if (paraLines.length > 0) {
-      blocks.push({ type: 'paragraph', lines: paraLines });
-    }
-  }
-
-  return blocks;
 }
 
 const INLINE_TOKEN_RE =
@@ -178,14 +47,12 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     tokenIdx += 1;
 
     if (match[1]) {
-      // Inline code
       nodes.push(
         <code key={key} className="md-inline-code">
           {match[1].slice(1, -1)}
         </code>,
       );
     } else if (match[2]) {
-      // Link
       const label = match[3] ?? '';
       const href = match[4] ?? '';
       if (isWebLink(href)) {
@@ -285,7 +152,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         <span className="md-code-lang">{displayLang}</span>
         <button
           type="button"
-          className={`md-code-copy-btn${copied ? ' is-copied' : ''}`}
+          className={`md-code-copy-btn tone-focus${copied ? ' is-copied' : ''}`}
           onClick={() => void handleCopy()}
           aria-label={copied ? '已复制代码' : '复制代码'}
         >
@@ -309,9 +176,118 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+function renderBlock(block: MarkdownBlock, key: string): ReactNode {
+  switch (block.type) {
+    case 'code': {
+      const normalizedLang = block.language.trim().toLowerCase();
+      if (!block.unclosed && (normalizedLang === 'diff' || normalizedLang === 'patch')) {
+        const headerMatch = block.code.match(/^(?:\+\+\+|diff --git a\/.+? b\/)\s*(.+)$/m);
+        const inferredPath = headerMatch?.[1]?.replace(/^b\//, '').trim() || 'diff.patch';
+        return (
+          <DiffPatchArtifactCard
+            key={key}
+            path={inferredPath}
+            language={normalizedLang}
+            diff={block.code}
+          />
+        );
+      }
+      return <CodeBlock key={key} language={block.language} code={block.code} />;
+    }
+    case 'table':
+      return (
+        <div key={key} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>
+                {block.headers.map((header, colIdx) => {
+                  const align = block.alignments[colIdx] ?? 'left';
+                  return (
+                    <th
+                      key={`${key}-th-${colIdx}`}
+                      className={align !== 'left' ? `is-align-${align}` : undefined}
+                    >
+                      {renderInline(header, `${key}-th-${colIdx}`)}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIdx) => (
+                <tr key={`${key}-tr-${rowIdx}`}>
+                  {row.map((cell, colIdx) => {
+                    const align = block.alignments[colIdx] ?? 'left';
+                    return (
+                      <td
+                        key={`${key}-td-${rowIdx}-${colIdx}`}
+                        className={align !== 'left' ? `is-align-${align}` : undefined}
+                      >
+                        {renderInline(cell, `${key}-td-${rowIdx}-${colIdx}`)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    case 'heading': {
+      const inner = renderInline(block.text, key);
+      if (block.level === 1) return <h1 key={key} className="md-h1">{inner}</h1>;
+      if (block.level === 2) return <h2 key={key} className="md-h2">{inner}</h2>;
+      if (block.level === 3) return <h3 key={key} className="md-h3">{inner}</h3>;
+      return <h4 key={key} className="md-h4">{inner}</h4>;
+    }
+    case 'blockquote':
+      return (
+        <blockquote key={key} className="md-blockquote">
+          {block.lines.map((line, lineIdx) => (
+            <p key={`${key}-q-${lineIdx}`} className="md-paragraph">
+              {renderInline(line, `${key}-q-${lineIdx}`)}
+            </p>
+          ))}
+        </blockquote>
+      );
+    case 'ul':
+      return (
+        <ul key={key} className="md-list md-ul">
+          {block.items.map((item, itemIdx) => (
+            <li key={`${key}-u-${itemIdx}`}>
+              {renderInline(item, `${key}-u-${itemIdx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+    case 'ol':
+      return (
+        <ol key={key} className="md-list md-ol">
+          {block.items.map((item, itemIdx) => (
+            <li key={`${key}-o-${itemIdx}`}>
+              {renderInline(item, `${key}-o-${itemIdx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+    case 'paragraph':
+      return (
+        <p key={key} className="md-paragraph">
+          {block.lines.map((line, lineIdx) => (
+            <Fragment key={`${key}-l-${lineIdx}`}>
+              {lineIdx > 0 ? <br /> : null}
+              {renderInline(line, `${key}-l-${lineIdx}`)}
+            </Fragment>
+          ))}
+        </p>
+      );
+  }
+}
+
 export function MarkdownText({
   content,
   className,
+  isStreaming = false,
   onArtifactAction,
 }: MarkdownTextProps) {
   const segments = parseChatArtifacts(content);
@@ -334,104 +310,10 @@ export function MarkdownText({
           );
         }
 
-        const blocks = parseBlocks(segment.content);
-        return blocks.map((block, index) => {
-        const key = `s-${segIdx}-b-${index}`;
-        switch (block.type) {
-          case 'code': {
-            const normalizedLang = block.language.trim().toLowerCase();
-            if (normalizedLang === 'diff' || normalizedLang === 'patch') {
-              const headerMatch = block.code.match(/^(?:\+\+\+|diff --git a\/.+? b\/)\s*(.+)$/m);
-              const inferredPath = headerMatch?.[1]?.replace(/^b\//, '').trim() || 'diff.patch';
-              return (
-                <DiffPatchArtifactCard
-                  key={key}
-                  path={inferredPath}
-                  language={normalizedLang}
-                  diff={block.code}
-                />
-              );
-            }
-            return (
-              <CodeBlock
-                key={key}
-                language={block.language}
-                code={block.code}
-              />
-            );
-          }
-          case 'heading': {
-            const inner = renderInline(block.text, key);
-            if (block.level === 1) {
-              return (
-                <h1 key={key} className="md-h1">
-                  {inner}
-                </h1>
-              );
-            }
-            if (block.level === 2) {
-              return (
-                <h2 key={key} className="md-h2">
-                  {inner}
-                </h2>
-              );
-            }
-            if (block.level === 3) {
-              return (
-                <h3 key={key} className="md-h3">
-                  {inner}
-                </h3>
-              );
-            }
-            return (
-              <h4 key={key} className="md-h4">
-                {inner}
-              </h4>
-            );
-          }
-          case 'blockquote':
-            return (
-              <blockquote key={key} className="md-blockquote">
-                {block.lines.map((line, lineIdx) => (
-                  <p key={`${key}-q-${lineIdx}`} className="md-paragraph">
-                    {renderInline(line, `${key}-q-${lineIdx}`)}
-                  </p>
-                ))}
-              </blockquote>
-            );
-          case 'ul':
-            return (
-              <ul key={key} className="md-list md-ul">
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-u-${itemIdx}`}>
-                    {renderInline(item, `${key}-u-${itemIdx}`)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case 'ol':
-            return (
-              <ol key={key} className="md-list md-ol">
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-o-${itemIdx}`}>
-                    {renderInline(item, `${key}-o-${itemIdx}`)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case 'paragraph':
-            return (
-              <p key={key} className="md-paragraph">
-                {block.lines.map((line, lineIdx) => (
-                  <Fragment key={`${key}-l-${lineIdx}`}>
-                    {lineIdx > 0 ? <br /> : null}
-                    {renderInline(line, `${key}-l-${lineIdx}`)}
-                  </Fragment>
-                ))}
-              </p>
-            );
-        }
-        });
+        const blocks = parseMarkdownBlocks(segment.content, isStreaming);
+        return blocks.map((block, index) =>
+          renderBlock(block, `s-${segIdx}-b-${index}`),
+        );
       })}
     </div>
   );

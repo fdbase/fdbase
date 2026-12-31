@@ -172,12 +172,24 @@ export function BotsMatrixView() {
             <BotComposer
               bots={participantBots.length > 0 ? participantBots : wb.bots}
               disabled={composerDisabled}
-              sending={wb.phase === 'sending'}
+              sending={wb.phase === 'sending' || wb.streamingDrafts.length > 0}
               placeholder={composerPlaceholder}
               quotedMessage={wb.quotedMessage}
               onClearQuote={() => wb.setQuotedMessage(null)}
               onSend={wb.handleSendMessage}
               onStop={wb.handleStopSending}
+              models={wb.gatewayModels}
+              selectedModelKey={wb.selectedModelKey}
+              recentModelKeys={wb.recentModelKeys}
+              onModelChange={wb.handleSelectModelKey}
+              reasoningEffort={wb.reasoningEffort}
+              supportedEffortLevels={wb.supportedEffortLevels}
+              onReasoningEffortChange={wb.setReasoningEffort}
+              contextWindow={wb.activeContextWindow}
+              queuedMessages={wb.queuedMessages}
+              onQueueMessage={wb.handleQueueMessage}
+              onRemoveQueued={wb.handleRemoveQueued}
+              onClearQueued={wb.handleClearQueued}
             />
           </div>
 
