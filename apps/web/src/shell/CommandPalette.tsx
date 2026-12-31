@@ -14,12 +14,15 @@ import {
   BookOpen,
   Bot,
   Brain,
+  CalendarDays,
   FileText,
   Folder,
+  FolderKanban,
   GitBranch,
   Laptop,
   LayoutPanelLeft,
   MessageSquare,
+  Mic,
   Moon,
   Plus,
   Search,
@@ -27,7 +30,9 @@ import {
   ShieldCheck,
   Sun,
   Table2,
+  Terminal,
   Users,
+  Workflow,
 } from 'lucide-react';
 import { globalSearch } from '../api/endpoints';
 import type {
@@ -128,6 +133,7 @@ export function CommandPalette({
     pendingApprovalCount,
     resolvedTheme,
     toggleTheme,
+    isPluginEnabled,
     isEmbeddedDesktop,
     switchToWorkspace,
     openTeamServerLauncher,
@@ -299,6 +305,88 @@ export function CommandPalette({
           onNavigate?.('tables');
         },
       },
+      ...(isPluginEnabled('core.calendar')
+        ? [
+            {
+              id: 'action-calendar',
+              title: '打开日程日历',
+              subtitle: '查看日程安排与时间表',
+              keywords: 'calendar schedule 日程 日历 排期',
+              icon: <CalendarDays size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('calendar');
+              },
+            },
+          ]
+        : []),
+      ...(isPluginEnabled('core.meetings')
+        ? [
+            {
+              id: 'action-meetings',
+              title: '打开会议纪要',
+              subtitle: '录音转写、会议总结与待办提取',
+              keywords: 'meetings notes minutes 会议 纪要 录音',
+              icon: <Mic size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('meetings');
+              },
+            },
+          ]
+        : []),
+      ...(isPluginEnabled('core.projects')
+        ? [
+            {
+              id: 'action-projects',
+              title: '打开项目管理',
+              subtitle: '追踪项目里程碑、任务与看板进度',
+              keywords: 'projects tasks kanban 项目 管理 任务 看板',
+              icon: <FolderKanban size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('projects');
+              },
+            },
+          ]
+        : []),
+      ...(isPluginEnabled('core.workflows') || isPluginEnabled('core.ontology')
+        ? [
+            {
+              id: 'action-workflows',
+              title: '打开工作流',
+              subtitle: '编排自动化流程与业务规则',
+              keywords: 'workflows automation ontology 工作流 自动化 流程',
+              icon: <Workflow size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('workflows');
+              },
+            },
+          ]
+        : []),
+      ...(isPluginEnabled('core.devstudio') ||
+      isPluginEnabled('core.connectors') ||
+      isPluginEnabled('core.channels')
+        ? [
+            {
+              id: 'action-devstudio',
+              title: '打开开发台',
+              subtitle: '管理连接器、外部通道与脚本调试',
+              keywords: 'devstudio connectors channels 开发台 连接器 通道 调试',
+              icon: <Terminal size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('devstudio');
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'action-extensions',
+        title: '打开扩展中心',
+        subtitle: '浏览、安装与按空间启停插件能力',
+        keywords: 'extensions plugins marketplace 扩展 插件 中心',
+        icon: <Blocks size={15} strokeWidth={1.75} />,
+        run: () => {
+          onNavigate?.('extensions');
+        },
+      },
       {
         id: 'action-settings',
         title: '打开系统设置',
@@ -313,7 +401,7 @@ export function CommandPalette({
         ? [
             {
               id: 'action-memory-hub',
-              title: '打开空间记忆（MemoryHub）',
+              title: '打开空间记忆',
               subtitle: '查看、纠偏、遗忘空间记忆与配置记忆驱动',
               keywords:
                 'memory memoryhub recall forget skill mcp 记忆 空间记忆 召回 遗忘 溯源',
@@ -328,8 +416,8 @@ export function CommandPalette({
         ? [
             {
               id: 'action-desktop-inspector',
-              title: '打开桌面工作台 Inspector',
-              subtitle: '查看 Worktree Diff、额度降级与 Bot 权限矩阵',
+              title: '打开桌面工作台',
+              subtitle: '查看代码变更、目录终端、额度健康与助手权限',
               keywords:
                 'desktop inspector workbench harness 桌面 工作台 检查器 抽屉',
               icon: <LayoutPanelLeft size={15} strokeWidth={1.75} />,
@@ -569,6 +657,7 @@ export function CommandPalette({
     conversations,
     effectiveQuery,
     isEmbeddedDesktop,
+    isPluginEnabled,
     onCreateConversation,
     botsEnabled,
     onNavigate,

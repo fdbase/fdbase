@@ -11,7 +11,7 @@ import {
   type DesktopInspectorTab,
 } from './components/DesktopInspectorDrawer';
 import { TooltipProvider } from './primitives';
-import { NavRail, type NavSection } from './shell/NavRail';
+import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
 import { WindowBar } from './shell/WindowBar';
@@ -106,6 +106,24 @@ const CORE_PLUGIN_SECTIONS: NavSection[] = [
   'devstudio',
 ];
 
+const MAX_NAV_HISTORY = 50;
+
+interface NavHistoryEntry {
+  section: NavSection;
+  conversationId: ConversationId | null;
+}
+
+interface NavHistoryState {
+  entries: NavHistoryEntry[];
+  index: number;
+}
+
+interface DesktopOsCommandBridge {
+  onOsCommand?: (
+    listener: (ev: { command?: string }) => void,
+  ) => (() => void) | void;
+}
+
 type OverlayState =
   | { kind: 'none' }
   | { kind: 'command_palette' }
@@ -143,6 +161,8 @@ function WorkspaceApp() {
     bootState,
     bootError,
     sessionExpired,
+    isEmbeddedDesktop,
+    activeWorkspaceId,
     setupStatus,
     versionInfo,
     user,
@@ -153,6 +173,7 @@ function WorkspaceApp() {
     enabledPlugins,
     isPluginEnabled,
     conversations,
+    attentionDots,
     updateCheck,
     resolvedTheme,
     pendingApprovalCount,
@@ -169,6 +190,10 @@ function WorkspaceApp() {
   const [activeSection, setActiveSection] = useState<NavSection>('chat');
   const [selectedConversationId, setSelectedConversationId] =
     useState<ConversationId | null>(null);
+  const [navHistory, setNavHistory] = useState<NavHistoryState>({
+    entries: [{ section: 'chat', conversationId: null }],
+    index: 0,
+  });
   const [selectedApprovalId, setSelectedApprovalId] =
     useState<ApprovalId | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] =
@@ -180,8 +205,11 @@ function WorkspaceApp() {
     string | null
   >(null);
   const [filterSpaceId, setFilterSpaceId] = useState<SpaceId | null>(null);
+  const [rosterSearchFocusSeq, setRosterSearchFocusSeq] = useState(0);
 
   const rosterCollapsed = rosterLayout === 'collapsed';
+  const isLocalWorkspace =
+    isEmbeddedDesktop && (!activeWorkspaceId || activeWorkspaceId === 'local');
 
   const isSectionEnabled = useCallback(
     (section: NavSection): boolean => {
@@ -216,12 +244,111 @@ function WorkspaceApp() {
     ? activeSection
     : fallbackSection;
 
+  const pushNavHistory = useCallback(
+    (section: NavSection, conversationId: ConversationId | null) => {
+      setNavHistory((prev) => {
+        const current = prev.entries[prev.index];
+        if (
+          current &&
+          current.section === section &&
+          current.conversationId === conversationId
+        ) {
+          return prev;
+        }
+        const trimmed = prev.entries.slice(0, prev.index + 1);
+        const nextEntries = [...trimmed, { section, conversationId }].slice(
+          -MAX_NAV_HISTORY,
+        );
+        return {
+          entries: nextEntries,
+          index: nextEntries.length - 1,
+        };
+      });
+    },
+    [],
+  );
+
   const handleNavigateSection = useCallback(
     (next: NavSection) => {
-      setActiveSection(isSectionEnabled(next) ? next : fallbackSection);
+      const target = isSectionEnabled(next) ? next : fallbackSection;
+      setActiveSection(target);
+      pushNavHistory(
+        target,
+        target === 'chat' ? selectedConversationId : null,
+      );
     },
-    [fallbackSection, isSectionEnabled],
+    [fallbackSection, isSectionEnabled, pushNavHistory, selectedConversationId],
   );
+
+  const handleSelectConversationWithHistory = useCallback(
+    (convId: ConversationId, spaceId?: SpaceId) => {
+      if (!isSectionEnabled('chat')) {
+        setActiveSection(fallbackSection);
+        return;
+      }
+      setSelectedConversationId(convId);
+      if (spaceId) {
+        setActiveSpaceId(spaceId);
+      }
+      setActiveSection('chat');
+      pushNavHistory('chat', convId);
+    },
+    [fallbackSection, isSectionEnabled, pushNavHistory, setActiveSpaceId],
+  );
+
+  const canGoBack = navHistory.index > 0;
+  const canGoForward = navHistory.index < navHistory.entries.length - 1;
+
+  const handleGoBack = useCallback(() => {
+    if (navHistory.index <= 0) return;
+    const nextIndex = navHistory.index - 1;
+    const target = navHistory.entries[nextIndex];
+    setNavHistory((prev) => ({
+      ...prev,
+      index: Math.max(0, prev.index - 1),
+    }));
+    if (target) {
+      const resolvedSec = isSectionEnabled(target.section)
+        ? target.section
+        : fallbackSection;
+      setActiveSection(resolvedSec);
+      if (resolvedSec === 'chat') {
+        setSelectedConversationId(target.conversationId);
+      }
+    }
+  }, [fallbackSection, isSectionEnabled, navHistory]);
+
+  const handleGoForward = useCallback(() => {
+    if (navHistory.index >= navHistory.entries.length - 1) return;
+    const nextIndex = navHistory.index + 1;
+    const target = navHistory.entries[nextIndex];
+    setNavHistory((prev) => ({
+      ...prev,
+      index: Math.min(prev.entries.length - 1, prev.index + 1),
+    }));
+    if (target) {
+      const resolvedSec = isSectionEnabled(target.section)
+        ? target.section
+        : fallbackSection;
+      setActiveSection(resolvedSec);
+      if (resolvedSec === 'chat') {
+        setSelectedConversationId(target.conversationId);
+      }
+    }
+  }, [fallbackSection, isSectionEnabled, navHistory]);
+
+  const showRosterToggle =
+    effectiveSection === 'chat' ||
+    effectiveSection === 'kb' ||
+    effectiveSection === 'tables' ||
+    effectiveSection === 'workflows' ||
+    effectiveSection === 'devstudio';
+
+  const handleToggleRoster = useCallback(() => {
+    setRosterLayout((prev) =>
+      prev === 'collapsed' ? 'expanded' : 'collapsed',
+    );
+  }, []);
 
   // Smoothly fall back when the currently active core plugin is disabled.
   useEffect(() => {
@@ -230,27 +357,117 @@ function WorkspaceApp() {
     }
   }, [activeSection, fallbackSection, isSectionEnabled]);
 
-  // Global Cmd+K / Ctrl+K listener (IME-safe) when authenticated
+  // Global IME-safe shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+[, Cmd/Ctrl+], Cmd/Ctrl+,, Cmd/Ctrl+Shift+S
   useEffect(() => {
     if (bootState !== 'ready') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'k'
-      ) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+
+      const key = event.key.toLowerCase();
+      if (key === 'k' && !event.shiftKey) {
         event.preventDefault();
         setOverlay((prev) =>
           prev.kind === 'command_palette'
             ? { kind: 'none' }
             : { kind: 'command_palette' },
         );
+        return;
+      }
+
+      if (key === '[' && !event.shiftKey) {
+        event.preventDefault();
+        handleGoBack();
+        return;
+      }
+
+      if (key === ']' && !event.shiftKey) {
+        event.preventDefault();
+        handleGoForward();
+        return;
+      }
+
+      if (key === ',' && !event.shiftKey) {
+        event.preventDefault();
+        handleNavigateSection('settings');
+        return;
+      }
+
+      if (key === 's' && event.shiftKey && showRosterToggle) {
+        event.preventDefault();
+        handleToggleRoster();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bootState]);
+  }, [
+    bootState,
+    handleGoBack,
+    handleGoForward,
+    handleNavigateSection,
+    handleToggleRoster,
+    showRosterToggle,
+  ]);
+
+  // Subscribe defensively to Electron OS commands (safe no-op in regular browsers).
+  useEffect(() => {
+    if (bootState !== 'ready' || typeof window === 'undefined') return;
+    const g = window as unknown as {
+      fdbaseDesktop?: DesktopOsCommandBridge;
+      fdbaseRemote?: DesktopOsCommandBridge;
+    };
+    const onOsCommand =
+      g.fdbaseDesktop?.onOsCommand ?? g.fdbaseRemote?.onOsCommand;
+    if (typeof onOsCommand !== 'function') return;
+
+    const unsubscribe = onOsCommand((ev) => {
+      const cmd = ev?.command;
+      switch (cmd) {
+        case 'toggle-command-palette':
+          setOverlay((prev) =>
+            prev.kind === 'command_palette'
+              ? { kind: 'none' }
+              : { kind: 'command_palette' },
+          );
+          break;
+        case 'go-home':
+          handleNavigateSection('chat');
+          break;
+        case 'focus-search':
+          if (effectiveSection === 'chat') {
+            setRosterLayout('expanded');
+            setRosterSearchFocusSeq((prev) => prev + 1);
+          } else {
+            setOverlay({ kind: 'command_palette' });
+          }
+          break;
+        case 'nav-back':
+          handleGoBack();
+          break;
+        case 'nav-forward':
+          handleGoForward();
+          break;
+        case 'toggle-zen-mode':
+          handleToggleRoster();
+          break;
+        default:
+          break;
+      }
+    });
+
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+    };
+  }, [
+    bootState,
+    effectiveSection,
+    handleGoBack,
+    handleGoForward,
+    handleNavigateSection,
+    handleToggleRoster,
+  ]);
 
   // Keep selected conversation valid when conversations load or change
   const selectedConversation = useMemo(() => {
@@ -261,6 +478,23 @@ function WorkspaceApp() {
     }
     return conversations[0];
   }, [conversations, selectedConversationId]);
+
+  // Compute highest-priority Three Dots indicator for the Chat NavRail icon.
+  const chatNavDot = useMemo<NavDotKind | null>(() => {
+    let best: NavDotKind | null = null;
+    for (const conv of conversations) {
+      const dot = attentionDots[conv.id];
+      if (conv.pending_approval_count > 0 || dot === 'pending_approval') {
+        return 'needs-you';
+      }
+      if (dot === 'failed') {
+        best = 'failed';
+      } else if (dot === 'unread' && best === null) {
+        best = 'unread';
+      }
+    }
+    return best;
+  }, [attentionDots, conversations]);
 
   const handleFilterSpaceChange = useCallback(
     (spaceId: SpaceId | null) => {
@@ -318,9 +552,9 @@ function WorkspaceApp() {
         return;
       }
       setSelectedDocumentId(docId);
-      setActiveSection('kb');
+      handleNavigateSection('kb');
     },
-    [fallbackSection, isSectionEnabled],
+    [fallbackSection, handleNavigateSection, isSectionEnabled],
   );
 
   const handleOpenTable = useCallback(
@@ -330,9 +564,9 @@ function WorkspaceApp() {
         return;
       }
       setSelectedTableId(tableId);
-      setActiveSection('tables');
+      handleNavigateSection('tables');
     },
-    [fallbackSection, isSectionEnabled],
+    [fallbackSection, handleNavigateSection, isSectionEnabled],
   );
 
   if (bootState === 'loading' || bootState === 'local_starting') {
@@ -411,10 +645,6 @@ function WorkspaceApp() {
     );
   }
 
-  const activeSpaceName = selectedConversation
-    ? spaceNameMap.get(selectedConversation.space_id)
-    : undefined;
-
   const contextTitle =
     effectiveSection === 'chat'
       ? selectedConversation?.title || '对话工作台'
@@ -423,31 +653,29 @@ function WorkspaceApp() {
         : effectiveSection === 'bots'
           ? '多 Bot 协作'
           : effectiveSection === 'kb'
-          ? '知识库'
-          : effectiveSection === 'tables'
-            ? '数据表'
-            : effectiveSection === 'calendar'
-              ? '日程日历'
-              : effectiveSection === 'meetings'
-                ? '会议纪要'
-                : effectiveSection === 'projects'
-                  ? '项目管理'
-                  : effectiveSection === 'workflows'
-                    ? '工作流'
-                    : effectiveSection === 'devstudio'
-                      ? '开发台'
-                      : effectiveSection === 'extensions'
-                        ? '扩展中心'
-                        : '系统设置';
+            ? '知识库'
+            : effectiveSection === 'tables'
+              ? '数据表'
+              : effectiveSection === 'calendar'
+                ? '日程日历'
+                : effectiveSection === 'meetings'
+                  ? '会议纪要'
+                  : effectiveSection === 'projects'
+                    ? '项目管理'
+                    : effectiveSection === 'workflows'
+                      ? '工作流'
+                      : effectiveSection === 'devstudio'
+                        ? '开发台'
+                        : effectiveSection === 'extensions'
+                          ? '扩展中心'
+                          : '系统设置';
 
-  const contextSubtitle =
-    effectiveSection === 'chat'
-      ? activeSpaceName
-      : effectiveSection === 'approvals'
-        ? pendingApprovalCount > 0
-          ? `${pendingApprovalCount} 待审批`
-          : org?.name
-        : org?.name;
+  const contextAvatarSeed =
+    effectiveSection === 'chat' && selectedConversation
+      ? selectedConversation.agent_name ||
+        selectedConversation.title ||
+        selectedConversation.id
+      : null;
 
   const hasAttention =
     effectiveSection === 'chat'
@@ -468,20 +696,13 @@ function WorkspaceApp() {
         <WindowBar
           siteName={siteName}
           contextTitle={contextTitle}
-          contextSubtitle={contextSubtitle}
+          contextAvatarSeed={contextAvatarSeed}
           hasAttention={hasAttention}
-          versionLabel={versionLabel}
-          resolvedTheme={resolvedTheme}
-          onToggleTheme={toggleTheme}
+          canGoBack={canGoBack}
+          canGoForward={canGoForward}
+          onGoBack={handleGoBack}
+          onGoForward={handleGoForward}
           onOpenCommandPalette={() => setOverlay({ kind: 'command_palette' })}
-          memoryInspectorOpen={overlay.kind === 'memory_inspector'}
-          onOpenMemoryInspector={() =>
-            setOverlay((prev) =>
-              prev.kind === 'memory_inspector'
-                ? { kind: 'none' }
-                : { kind: 'memory_inspector' },
-            )
-          }
           desktopInspectorOpen={overlay.kind === 'desktop_inspector'}
           onOpenDesktopInspector={() =>
             setOverlay((prev) =>
@@ -490,19 +711,9 @@ function WorkspaceApp() {
                 : { kind: 'desktop_inspector', tab: 'worktree' },
             )
           }
-          showRosterToggle={
-            effectiveSection === 'chat' ||
-            effectiveSection === 'kb' ||
-            effectiveSection === 'tables' ||
-            effectiveSection === 'workflows' ||
-            effectiveSection === 'devstudio'
-          }
+          showRosterToggle={showRosterToggle}
           rosterCollapsed={rosterCollapsed}
-          onToggleRoster={() =>
-            setRosterLayout((prev) =>
-              prev === 'collapsed' ? 'expanded' : 'collapsed',
-            )
-          }
+          onToggleRoster={handleToggleRoster}
         />
 
         <div className="app-body">
@@ -511,7 +722,18 @@ function WorkspaceApp() {
             onSelectSection={handleNavigateSection}
             enabledPlugins={enabledPlugins}
             pendingApprovalCount={pendingApprovalCount}
+            chatDot={chatNavDot}
             updateCheck={updateCheck}
+            versionLabel={versionLabel}
+            resolvedTheme={resolvedTheme}
+            onToggleTheme={toggleTheme}
+            onOpenMemoryInspector={() =>
+              setOverlay((prev) =>
+                prev.kind === 'memory_inspector'
+                  ? { kind: 'none' }
+                  : { kind: 'memory_inspector' },
+              )
+            }
             onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
             onCheckUpdates={handleCheckUpdatesFromMenu}
             user={user}
@@ -522,24 +744,17 @@ function WorkspaceApp() {
           <SplitCard
             showRoster={effectiveSection === 'chat'}
             rosterCollapsed={rosterCollapsed}
+            isLocalWorkspace={isLocalWorkspace}
             spaces={spaces}
             conversations={conversations}
+            attentionDots={attentionDots}
             selectedConversationId={selectedConversation?.id ?? null}
             onSelectConversation={(id) => {
-              if (!isSectionEnabled('chat')) {
-                setActiveSection(fallbackSection);
-                return;
-              }
-              setSelectedConversationId(id);
               const matched = conversations.find((c) => c.id === id);
-              if (matched) {
-                setActiveSpaceId(matched.space_id);
-              }
-              setActiveSection('chat');
+              handleSelectConversationWithHistory(id, matched?.space_id);
             }}
             onConversationCreated={(created) => {
-              setSelectedConversationId(created.id);
-              setActiveSpaceId(created.space_id);
+              handleSelectConversationWithHistory(created.id, created.space_id);
               void refreshConversations();
             }}
             onConversationUpdated={() => {
@@ -582,6 +797,7 @@ function WorkspaceApp() {
             }
             filterSpaceId={filterSpaceId}
             onFilterSpaceIdChange={handleFilterSpaceChange}
+            searchFocusTrigger={rosterSearchFocusSeq}
             mainContent={
               effectiveSection === 'chat' ? (
                 <ChatCanvas
@@ -591,7 +807,7 @@ function WorkspaceApp() {
                     if (approvalId) {
                       setSelectedApprovalId(approvalId);
                     }
-                    setActiveSection('approvals');
+                    handleNavigateSection('approvals');
                   }}
                   onOpenDocument={handleOpenDocument}
                   onNavigateSection={handleNavigateSection}
@@ -609,12 +825,7 @@ function WorkspaceApp() {
                       selectedApprovalId={selectedApprovalId}
                       onSelectApproval={setSelectedApprovalId}
                       onJumpToConversation={(convId) => {
-                        if (!isSectionEnabled('chat')) {
-                          setActiveSection(fallbackSection);
-                          return;
-                        }
-                        setSelectedConversationId(convId);
-                        setActiveSection('chat');
+                        handleSelectConversationWithHistory(convId);
                       }}
                     />
                   ) : effectiveSection === 'bots' ? (
@@ -671,21 +882,10 @@ function WorkspaceApp() {
                 )
               }
               onSelectConversation={(conv) => {
-                if (!isSectionEnabled('chat')) {
-                  setActiveSection(fallbackSection);
-                  return;
-                }
-                setSelectedConversationId(conv.id);
-                setActiveSpaceId(conv.space_id);
-                setActiveSection('chat');
+                handleSelectConversationWithHistory(conv.id, conv.space_id);
               }}
               onSelectConversationId={(convId) => {
-                if (!isSectionEnabled('chat')) {
-                  setActiveSection(fallbackSection);
-                  return;
-                }
-                setSelectedConversationId(convId);
-                setActiveSection('chat');
+                handleSelectConversationWithHistory(convId);
               }}
               onSelectSpace={(space) => {
                 setFilterSpaceId(space.id);
