@@ -8,7 +8,6 @@ import {
   RotateCcw,
   Send,
   Server,
-  Shield,
   Terminal,
   Trash2,
   X,
@@ -18,6 +17,7 @@ import {
   listBotBindings,
   listBots,
   type BotCapabilityBinding,
+  type BotPluginTarget,
   type BotSummary,
 } from '../api/bots';
 import { humanizeApiError } from '../api/client';
@@ -51,6 +51,7 @@ import {
 } from '../api/desktopBridge';
 import type { SpaceId } from '../api/types';
 import { Sheet } from '../primitives';
+import { CodyncAvatar } from './codync-avatar';
 import { DiffPatchArtifactCard } from './DiffPatchArtifactCard';
 import './desktop-inspector-drawer.css';
 
@@ -94,19 +95,71 @@ const ROLE_TEXT: Record<string, string> = {
   admin: '管理',
 };
 
+const PLUGIN_LABELS: Record<BotPluginTarget, string> = {
+  'core.kb': '知识库',
+  'core.tables': '数据表',
+  'core.projects': '项目管理',
+  'core.gitkb': 'Git 知识库',
+  mcp: '外部工具',
+  skill: '空间技能',
+  sidecar: '扩展服务',
+  wasm: '沙箱工具',
+};
+
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
+}
+
+function translateHealthStatus(raw: string): string {
+  switch (raw.trim().toLowerCase()) {
+    case 'healthy':
+    case 'ok':
+    case 'ready':
+    case 'available':
+      return '正常';
+    case 'cooldown':
+    case 'cooling_down':
+    case 'rate_limited':
+      return '冷却中';
+    case 'degraded':
+    case 'fallback':
+      return '已降级';
+    case 'unavailable':
+    case 'unhealthy':
+    case 'offline':
+      return '不可用';
+    case 'error':
+    case 'failed':
+      return '异常';
+    default:
+      return raw;
+  }
 }
 
 function formatHealthLabel(
   health: string | Readonly<Record<string, unknown>>,
 ): string {
-  if (typeof health === 'string') return health;
-  if ('kind' in health && typeof health.kind === 'string') return health.kind;
-  if ('status' in health && typeof health.status === 'string') {
-    return health.status;
+  if (typeof health === 'string') return translateHealthStatus(health);
+  if ('kind' in health && typeof health.kind === 'string') {
+    return translateHealthStatus(health.kind);
   }
-  return '降级中';
+  if ('status' in health && typeof health.status === 'string') {
+    return translateHealthStatus(health.status);
+  }
+  return '已降级';
+}
+
+function formatPtyStatus(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case 'running':
+      return '运行中';
+    case 'exited':
+      return '已退出';
+    case 'closed':
+      return '已关闭';
+    default:
+      return status;
+  }
 }
 
 function formatTokens(value: number): string {
@@ -219,8 +272,8 @@ function formatEdgeBannerMessage(ev: DesktopEdgeEvent): LiveEventBanner | null {
     return {
       kind: 'fallback',
       message: target
-        ? `已触发 Fallback 降级切换至 ${target}${reason}，已自动刷新额度与健康度。`
-        : `检测到 Fallback 降级事件${reason}，已自动刷新额度与健康度。`,
+        ? `已自动切换至备用模型线路 ${target}${reason}，额度与健康状态已刷新。`
+        : `检测到模型线路自动切换${reason}，额度与健康状态已刷新。`,
     };
   }
 
@@ -233,7 +286,7 @@ function formatEdgeBannerMessage(ev: DesktopEdgeEvent): LiveEventBanner | null {
       kind: 'voice',
       message: preview
         ? `离线听写已分发：「${preview}」`
-        : '离线听写已分发，运行时状态已同步更新。',
+        : '离线听写已分发，状态已同步更新。',
     };
   }
 
@@ -254,12 +307,19 @@ export function DesktopInspectorDrawer({
   const [loadPhase, setLoadPhase] = useState<
     'idle' | 'worktree' | 'terminal' | 'limits' | 'bots'
   >('idle');
+  const [actionPhase, setActionPhase] = useState<
+    'idle' | 'trust' | 'spawn_pty' | 'send_pty'
+  >('idle');
+
   const loadingWorktree = loadPhase === 'worktree';
   const loadingTerminal = loadPhase === 'terminal';
   const loadingLimits = loadPhase === 'limits';
   const loadingBots = loadPhase === 'bots';
+  const mutatingTrust = actionPhase === 'trust';
+  const spawningPty = actionPhase === 'spawn_pty';
+  const sendingPty = actionPhase === 'send_pty';
 
-  // Worktree Diff & Live SSE Diff Stream state
+  // Isolated code changes & Live SSE Diff Stream state
   const [repoRoot, setRepoRoot] = useState('');
   const [worktrees, setWorktrees] = useState<readonly WorktreeThreadInfo[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -271,23 +331,20 @@ export function DesktopInspectorDrawer({
   >([]);
   const [liveBanner, setLiveBanner] = useState<LiveEventBanner | null>(null);
 
-  // Folder Trust & L3 PTY state
+  // Trusted folders & local terminal state
   const [trustedFolders, setTrustedFolders] = useState<
     readonly TrustedFolderEntry[]
   >([]);
   const [trustPathInput, setTrustPathInput] = useState('');
   const [trustLevelInput, setTrustLevelInput] =
     useState<FolderTrustLevel>('standard');
-  const [mutatingTrust, setMutatingTrust] = useState(false);
 
   const [ptySessions, setPtySessions] = useState<readonly PtySessionInfo[]>([]);
   const [activePtyId, setActivePtyId] = useState<string | null>(null);
   const [ptyCommandInput, setPtyCommandInput] = useState('');
-  const [spawningPty, setSpawningPty] = useState(false);
-  const [sendingPty, setSendingPty] = useState(false);
   const [ptyNotice, setPtyNotice] = useState<string | null>(null);
 
-  // Limits & Fallback state
+  // Usage limits & health state
   const [usageLimits, setUsageLimits] = useState<UsageLimitsResponse | null>(
     null,
   );
@@ -302,7 +359,7 @@ export function DesktopInspectorDrawer({
     null,
   );
 
-  // Bot Permission Matrix state
+  // Assistant permissions state
   const [bots, setBots] = useState<readonly BotSummary[]>([]);
   const [bindingsByBot, setBindingsByBot] = useState<
     Record<string, readonly BotCapabilityBinding[]>
@@ -392,8 +449,8 @@ export function DesktopInspectorDrawer({
 
   const handleAddTrust = useCallback(async () => {
     const trimmed = trustPathInput.trim();
-    if (!desktop || !trimmed || mutatingTrust) return;
-    setMutatingTrust(true);
+    if (!desktop || !trimmed || actionPhase !== 'idle') return;
+    setActionPhase('trust');
     try {
       const added = await grantFolderTrust({
         path: trimmed,
@@ -405,14 +462,14 @@ export function DesktopInspectorDrawer({
         setTrustedFolders(folders);
       }
     } finally {
-      setMutatingTrust(false);
+      setActionPhase('idle');
     }
-  }, [desktop, mutatingTrust, trustLevelInput, trustPathInput]);
+  }, [actionPhase, desktop, trustLevelInput, trustPathInput]);
 
   const handleRevokeTrust = useCallback(
     async (folderPath: string) => {
-      if (!desktop || mutatingTrust) return;
-      setMutatingTrust(true);
+      if (!desktop || actionPhase !== 'idle') return;
+      setActionPhase('trust');
       try {
         const revoked = await revokeFolderTrust(folderPath);
         if (revoked) {
@@ -420,14 +477,14 @@ export function DesktopInspectorDrawer({
           setTrustedFolders(folders);
         }
       } finally {
-        setMutatingTrust(false);
+        setActionPhase('idle');
       }
     },
-    [desktop, mutatingTrust],
+    [actionPhase, desktop],
   );
 
   const handleSpawnPty = useCallback(async () => {
-    if (!desktop || spawningPty) return;
+    if (!desktop || actionPhase !== 'idle') return;
     const selectedWorktree = worktrees.find(
       (wt) => wt.threadId === selectedThreadId,
     );
@@ -437,7 +494,7 @@ export function DesktopInspectorDrawer({
       trustedFolders[0]?.path ||
       undefined;
 
-    setSpawningPty(true);
+    setActionPhase('spawn_pty');
     setPtyNotice(null);
     try {
       const created = await spawnPty({
@@ -451,27 +508,27 @@ export function DesktopInspectorDrawer({
       setPtySessions(sessions);
       if (created?.sessionId) {
         setActivePtyId(created.sessionId);
-        setPtyNotice(`已启动终端会话 ${created.sessionId}`);
+        setPtyNotice(`已打开本机终端会话 ${created.sessionId}`);
       }
     } finally {
-      setSpawningPty(false);
+      setActionPhase('idle');
     }
-  }, [desktop, repoRoot, selectedThreadId, spawningPty, trustedFolders, worktrees]);
+  }, [actionPhase, desktop, repoRoot, selectedThreadId, trustedFolders, worktrees]);
 
   const handleSendPtyCommand = useCallback(async () => {
     const command = ptyCommandInput.trim();
-    if (!desktop || !activePtyId || !command || sendingPty) return;
-    setSendingPty(true);
+    if (!desktop || !activePtyId || !command || actionPhase !== 'idle') return;
+    setActionPhase('send_pty');
     try {
       const ok = await writePtyInput(activePtyId, `${command}\n`);
       if (ok) {
         setPtyCommandInput('');
-        setPtyNotice(`已发送命令至 ${activePtyId}`);
+        setPtyNotice(`已发送命令至终端 ${activePtyId}`);
       }
     } finally {
-      setSendingPty(false);
+      setActionPhase('idle');
     }
-  }, [activePtyId, desktop, ptyCommandInput, sendingPty]);
+  }, [actionPhase, activePtyId, desktop, ptyCommandInput]);
 
   const handleClosePty = useCallback(
     async (sessionId: string) => {
@@ -550,7 +607,7 @@ export function DesktopInspectorDrawer({
     open,
   ]);
 
-  // Live Edge SSE subscription inside Electron desktop runtime
+  // Live desktop event subscription inside Electron desktop runtime
   useEffect(() => {
     if (!desktop) return;
     let patchCounter = 0;
@@ -605,7 +662,7 @@ export function DesktopInspectorDrawer({
   };
 
   const description = desktop
-    ? `${spaceName || '当前工作区'} · 本地桌面运行时已连接`
+    ? `${spaceName || '当前工作区'} · 本机桌面已连接`
     : `${spaceName || '当前工作区'} · 浏览器模式`;
 
   return (
@@ -629,7 +686,7 @@ export function DesktopInspectorDrawer({
             className={`desk-insp-tab${activeTab === 'worktree' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('worktree')}
           >
-            Worktree Diff
+            代码变更
           </button>
           <button
             type="button"
@@ -638,7 +695,7 @@ export function DesktopInspectorDrawer({
             className={`desk-insp-tab${activeTab === 'terminal' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('terminal')}
           >
-            终端与信任
+            目录与终端
           </button>
           <button
             type="button"
@@ -647,7 +704,7 @@ export function DesktopInspectorDrawer({
             className={`desk-insp-tab${activeTab === 'limits' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('limits')}
           >
-            额度与降级
+            额度与健康
           </button>
           <button
             type="button"
@@ -656,7 +713,7 @@ export function DesktopInspectorDrawer({
             className={`desk-insp-tab${activeTab === 'bots' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('bots')}
           >
-            Bot 权限矩阵
+            助手权限
           </button>
         </div>
 
@@ -680,7 +737,7 @@ export function DesktopInspectorDrawer({
         {activeTab === 'worktree' ? (
           !desktop ? (
             <div className="desk-insp-empty">
-              当前运行在浏览器模式，未检测到本地桌面桥接。请在 FDBase 桌面端打开以查看 Git Worktree 实时 Diff。
+              当前运行在浏览器模式。请在 FDBase 桌面端打开以查看本地隔离分支代码变更。
             </div>
           ) : (
             <div className="desk-insp-panel">
@@ -691,15 +748,15 @@ export function DesktopInspectorDrawer({
                   value={repoRoot}
                   onChange={(e) => setRepoRoot(e.target.value)}
                   onKeyDown={handleRepoKeyDown}
-                  placeholder="输入本地 Git 仓库路径，按 Enter 加载 Worktree…"
-                  aria-label="本地 Git 仓库路径"
+                  placeholder="输入本地代码仓库路径，按 Enter 加载变更…"
+                  aria-label="本地代码仓库路径"
                 />
                 <button
                   type="button"
                   className="desk-insp-icon-btn"
                   onClick={() => void loadWorktreeList()}
                   disabled={loadingWorktree || !repoRoot.trim()}
-                  aria-label="刷新 Worktree 列表"
+                  aria-label="刷新变更列表"
                 >
                   <RefreshCw size={14} strokeWidth={1.75} />
                 </button>
@@ -726,8 +783,8 @@ export function DesktopInspectorDrawer({
               ) : (
                 <div className="desk-insp-empty">
                   {loadingWorktree
-                    ? '正在读取活跃 Worktree…'
-                    : '输入仓库路径并回车，即可检索并发任务创建的 Git Worktree 与变更 Diff。'}
+                    ? '正在读取隔离工作区变更…'
+                    : '输入仓库路径并回车，即可检视并发任务隔离分支的实时代码变更。'}
                 </div>
               )}
 
@@ -748,7 +805,7 @@ export function DesktopInspectorDrawer({
                     />
                   ) : (
                     <div className="desk-insp-empty">
-                      当前 Worktree 暂无未提交改动。
+                      当前分支暂无未提交改动。
                     </div>
                   )}
                 </div>
@@ -758,7 +815,7 @@ export function DesktopInspectorDrawer({
                 <div className="desk-insp-diff-stack">
                   <div className="desk-insp-section-head">
                     <h3 className="desk-insp-section-title tabular-nums">
-                      实时 Diff 流（{liveDiffPatches.length}/
+                      实时变更流（{liveDiffPatches.length}/
                       {MAX_LIVE_DIFF_PATCHES}）
                     </h3>
                     <button
@@ -787,7 +844,7 @@ export function DesktopInspectorDrawer({
         ) : activeTab === 'terminal' ? (
           !desktop ? (
             <div className="desk-insp-empty">
-              当前运行在浏览器模式。受信任目录管理与 L3 Worktree PTY 终端仅在 FDBase 桌面端可用。
+              当前运行在浏览器模式。受信任目录管理与本机终端仅在 FDBase 桌面端可用。
             </div>
           ) : (
             <div className="desk-insp-panel">
@@ -811,7 +868,7 @@ export function DesktopInspectorDrawer({
                   value={trustPathInput}
                   onChange={(e) => setTrustPathInput(e.target.value)}
                   onKeyDown={handleTrustKeyDown}
-                  placeholder="输入要信任的本地目录路径…"
+                  placeholder="输入要授权的本地目录路径…"
                   aria-label="受信任目录路径"
                 />
                 <div className="desk-insp-form-controls">
@@ -886,12 +943,12 @@ export function DesktopInspectorDrawer({
                 <div className="desk-insp-empty">
                   {loadingTerminal
                     ? '正在读取受信任目录…'
-                    : '暂无受信任目录。添加后，本地 Agent 将按授权等级访问该目录。'}
+                    : '暂无受信任目录。添加后，本机协作助手将按授权等级访问该目录。'}
                 </div>
               )}
 
               <div className="desk-insp-section-head">
-                <h3 className="desk-insp-section-title">L3 终端（Worktree PTY）</h3>
+                <h3 className="desk-insp-section-title">本机终端</h3>
                 <button
                   type="button"
                   className="desk-insp-action-btn"
@@ -899,7 +956,7 @@ export function DesktopInspectorDrawer({
                   disabled={spawningPty}
                 >
                   <Terminal size={12} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{spawningPty ? '启动中…' : '启动终端'}</span>
+                  <span>{spawningPty ? '启动中…' : '新建终端'}</span>
                 </button>
               </div>
 
@@ -925,10 +982,12 @@ export function DesktopInspectorDrawer({
                             className="desk-insp-session-pick"
                             onClick={() => setActivePtyId(session.sessionId)}
                           >
-                            <span
-                              className={`desk-insp-dot ${isRunning ? 'is-ok' : 'is-warn'}`}
-                              aria-hidden="true"
-                            />
+                            {!isRunning ? (
+                              <span
+                                className="desk-insp-dot is-warn"
+                                aria-hidden="true"
+                              />
+                            ) : null}
                             <span className="desk-insp-card-title">
                               {session.command}
                             </span>
@@ -951,8 +1010,13 @@ export function DesktopInspectorDrawer({
                           >
                             {session.cwd || '默认目录'}
                           </span>
-                          <span>
-                            {session.cols}×{session.rows} · {session.status}
+                          <span
+                            className={
+                              isRunning ? undefined : 'desk-insp-warn-text'
+                            }
+                          >
+                            {session.cols}×{session.rows} ·{' '}
+                            {formatPtyStatus(session.status)}
                           </span>
                         </div>
                       </div>
@@ -962,8 +1026,8 @@ export function DesktopInspectorDrawer({
               ) : (
                 <div className="desk-insp-empty">
                   {loadingTerminal
-                    ? '正在读取活跃 PTY 会话…'
-                    : '暂无活跃终端会话，点击「启动终端」将在当前 Worktree 或受信任目录拉起 L3 PTY。'}
+                    ? '正在读取活跃终端会话…'
+                    : '暂无活跃终端会话，点击「新建终端」将在当前工作区或受信任目录打开会话。'}
                 </div>
               )}
 
@@ -975,7 +1039,7 @@ export function DesktopInspectorDrawer({
                     value={ptyCommandInput}
                     onChange={(e) => setPtyCommandInput(e.target.value)}
                     onKeyDown={handlePtyKeyDown}
-                    placeholder={`向 ${activePtyId} 发送命令，按 Enter 执行…`}
+                    placeholder={`向终端 ${activePtyId} 发送命令，按 Enter 执行…`}
                     aria-label="向终端发送命令"
                   />
                   <button
@@ -994,18 +1058,18 @@ export function DesktopInspectorDrawer({
         ) : activeTab === 'limits' ? (
           !desktop ? (
             <div className="desk-insp-empty">
-              当前运行在浏览器模式。本地无调用 Usage Limits 采集、Fallback 降级链健康度与 SSH 节点仅在 FDBase 桌面端可用。
+              当前运行在浏览器模式。本地额度概览、模型可用性与远程主机节点仅在 FDBase 桌面端可用。
             </div>
           ) : (
             <div className="desk-insp-panel">
               <div className="desk-insp-section-head">
-                <h3 className="desk-insp-section-title">Fallback 降级链健康度</h3>
+                <h3 className="desk-insp-section-title">模型可用性与自动切换</h3>
                 <button
                   type="button"
                   className="desk-insp-icon-btn"
                   onClick={() => void loadLimitsAndRuntime()}
                   disabled={loadingLimits}
-                  aria-label="刷新额度与降级状态"
+                  aria-label="刷新额度与健康状态"
                 >
                   <RefreshCw size={14} strokeWidth={1.75} />
                 </button>
@@ -1019,10 +1083,12 @@ export function DesktopInspectorDrawer({
                       <div key={snap.profile.id} className="desk-insp-card">
                         <div className="desk-insp-card-row">
                           <div className="desk-insp-title-wrap">
-                            <span
-                              className={`desk-insp-dot ${snap.isAvailable ? 'is-ok' : 'is-warn'}`}
-                              aria-hidden="true"
-                            />
+                            {!snap.isAvailable ? (
+                              <span
+                                className="desk-insp-dot is-warn"
+                                aria-hidden="true"
+                              />
+                            ) : null}
                             <span className="desk-insp-card-title">
                               {snap.profile.label || snap.profile.engine}
                             </span>
@@ -1047,9 +1113,19 @@ export function DesktopInspectorDrawer({
                         </div>
                         <div className="desk-insp-meta-row tabular-nums">
                           <span>{snap.profile.engine}</span>
-                          <span>状态：{formatHealthLabel(snap.health)}</span>
+                          <span
+                            className={
+                              snap.isAvailable
+                                ? undefined
+                                : 'desk-insp-warn-text'
+                            }
+                          >
+                            状态：{formatHealthLabel(snap.health)}
+                          </span>
                           {snap.cooldownRemainingSecs ? (
-                            <span>冷却剩余 {snap.cooldownRemainingSecs}s</span>
+                            <span className="desk-insp-warn-text">
+                              冷却剩余 {snap.cooldownRemainingSecs}s
+                            </span>
                           ) : null}
                         </div>
                       </div>
@@ -1058,12 +1134,14 @@ export function DesktopInspectorDrawer({
                 </div>
               ) : (
                 <div className="desk-insp-empty">
-                  {loadingLimits ? '正在读取 Fallback 状态…' : '暂未配置 Fallback 链路。'}
+                  {loadingLimits
+                    ? '正在读取模型线路状态…'
+                    : '暂未配置备用模型线路。'}
                 </div>
               )}
 
               <div className="desk-insp-section-head">
-                <h3 className="desk-insp-section-title">无调用 Usage Limits</h3>
+                <h3 className="desk-insp-section-title">额度概览</h3>
               </div>
 
               {usageLimits && usageLimits.providers.length > 0 ? (
@@ -1107,7 +1185,7 @@ export function DesktopInspectorDrawer({
               <div className="desk-insp-runtime-strip tabular-nums">
                 <span className="desk-insp-runtime-item">
                   <Server size={13} strokeWidth={1.75} aria-hidden="true" />
-                  <span>SSH 节点 {sshNodes.length}</span>
+                  <span>远程节点 {sshNodes.length}</span>
                 </span>
                 <span className="desk-insp-runtime-item">
                   <Mic size={13} strokeWidth={1.75} aria-hidden="true" />
@@ -1126,13 +1204,13 @@ export function DesktopInspectorDrawer({
         ) : (
           <div className="desk-insp-panel">
             <div className="desk-insp-section-head">
-              <h3 className="desk-insp-section-title">当前空间 Bot × 插件权限</h3>
+              <h3 className="desk-insp-section-title">当前空间助手能力权限</h3>
               <button
                 type="button"
                 className="desk-insp-icon-btn"
                 onClick={() => void loadBotsMatrix()}
                 disabled={loadingBots || !spaceId || !botsEnabled}
-                aria-label="刷新 Bot 权限矩阵"
+                aria-label="刷新助手权限"
               >
                 <RefreshCw size={14} strokeWidth={1.75} />
               </button>
@@ -1140,7 +1218,7 @@ export function DesktopInspectorDrawer({
 
             {!botsEnabled ? (
               <div className="desk-insp-empty">
-                当前空间未启用 core.bots 插件，请在扩展中心开启后查看 Bot 权限矩阵。
+                当前空间尚未开启多助手协作插件，请在扩展中心启用后查看权限配置。
               </div>
             ) : !spaceId ? (
               <div className="desk-insp-empty">请先选择工作空间。</div>
@@ -1150,11 +1228,11 @@ export function DesktopInspectorDrawer({
               </div>
             ) : loadingBots && bots.length === 0 ? (
               <div className="desk-insp-empty" role="status">
-                正在加载 Bot 权限矩阵…
+                正在加载助手权限…
               </div>
             ) : bots.length === 0 ? (
               <div className="desk-insp-empty">
-                当前空间暂无 Named Bot，可前往左侧「多 Bot 协作」创建并分配插件权限。
+                当前空间暂无协作助手，可前往左侧「协作助手」创建并分配能力权限。
               </div>
             ) : (
               <div className="desk-insp-card-list">
@@ -1166,11 +1244,10 @@ export function DesktopInspectorDrawer({
                     <div key={bot.id} className="desk-insp-card">
                       <div className="desk-insp-card-row">
                         <div className="desk-insp-title-wrap">
-                          <Shield
-                            size={13}
-                            strokeWidth={1.75}
-                            className="desk-insp-muted-icon"
-                            aria-hidden="true"
+                          <CodyncAvatar
+                            seed={bot.handle || bot.id}
+                            size="sm"
+                            variant="bot"
                           />
                           <span className="desk-insp-card-title">
                             {bot.display_name}
@@ -1187,12 +1264,13 @@ export function DesktopInspectorDrawer({
                           const match = bindings.find(
                             (b) => b.plugin_id === plugin.id,
                           );
+                          const label = PLUGIN_LABELS[plugin.id] ?? plugin.label;
                           return (
                             <div
                               key={plugin.id}
                               className={`desk-insp-binding-cell${match ? ' is-granted' : ''}`}
                             >
-                              <span>{plugin.label}</span>
+                              <span>{label}</span>
                               <span className="desk-insp-binding-role">
                                 {match
                                   ? `${ROLE_TEXT[match.role] ?? match.role}${match.require_hitl ? ' · 审批' : ''}`

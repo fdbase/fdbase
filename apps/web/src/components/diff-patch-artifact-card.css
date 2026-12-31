@@ -1,23 +1,25 @@
 /* ==========================================================================
-   DiffPatchArtifactCard — ADR-0001 UI Slot 3 (Chat Artifact Diff Renderer)
-   Strictly theme.css tokens only: zero raw hex, explicit transitions only, >= 12px text.
+   DiffPatchArtifactCard — Codync-Aligned Code Diff Artifact Card
+   Strictly theme.css tokens only: zero raw hex, explicit transitions, >= 12px text.
    ========================================================================== */
 
 .diff-card {
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-m);
+  border-radius: var(--radius-l);
   background-color: var(--code-background);
   overflow: hidden;
 }
 
 .diff-card-header {
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
   padding: var(--space-8) var(--space-12);
   background-color: var(--group);
+  border-bottom: 1px solid var(--border);
 }
 
 .diff-card-title-group {
@@ -46,7 +48,7 @@
 .diff-card-meta {
   font-size: var(--text-caption);
   color: var(--tertiary);
-  padding: 0 var(--space-6);
+  padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-xs);
   background-color: var(--field);
   white-space: nowrap;
@@ -75,19 +77,23 @@
 }
 
 .diff-card-icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--secondary);
-  transition: background-color var(--hover), color var(--hover);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
 .diff-card-icon-btn:hover {
   background-color: var(--field-strong);
   color: var(--text);
+}
+
+.diff-card-icon-btn:active {
+  transform: scale(0.96);
 }
 
 .diff-card-body {
@@ -103,8 +109,9 @@
 .diff-line {
   display: grid;
   grid-template-columns: 38px 38px minmax(0, 1fr);
-  padding: 0 var(--space-10);
+  padding: 0 var(--space-12);
   white-space: pre;
+  transition: background-color var(--hover);
 }
 
 .diff-line-no {
@@ -149,6 +156,7 @@
 .diff-card-expand-btn {
   width: 100%;
   padding: var(--space-8) var(--space-12);
+  border-top: 1px solid var(--border);
   background-color: var(--group);
   color: var(--secondary);
   font-size: var(--text-caption);

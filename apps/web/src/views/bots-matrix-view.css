@@ -1,6 +1,7 @@
 /* ==========================================================================
-   BotsMatrixView — ADR-0001 Phase 3 (core.bots 2-pane Tone UI Workspace)
-   Strictly theme.css tokens only: zero raw hex, explicit transitions only, >= 12px text.
+   BotsMatrixView — Codync-Aligned 2-Pane Bots Workspace
+   Strictly theme.css tokens only: zero raw hex, explicit transitions,
+   54px aligned headers, fill OR border (never both).
    ========================================================================== */
 
 .bots-view {
@@ -22,72 +23,99 @@
   text-align: center;
 }
 
-/* Left Sidebar */
+/* ==========================================================================
+   Left Roster Column (Aligned with Codync Bots Roster)
+   ========================================================================== */
+
 .bots-sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
-  padding: var(--space-12);
   background-color: var(--surface);
+  border-right: 1px solid var(--border);
   min-height: 0;
   overflow: hidden;
 }
 
 .bots-sidebar-header {
+  height: var(--roster-header-height);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
-  padding: var(--space-4) var(--space-4);
+  padding: 0 var(--space-14);
 }
 
-.bots-sidebar-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+.bots-sidebar-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
   min-width: 0;
 }
 
+.bots-sidebar-title-icon {
+  color: var(--text);
+  flex-shrink: 0;
+}
+
 .bots-sidebar-title {
-  font-size: var(--text-body);
+  font-size: var(--text-title3);
   font-weight: 600;
   color: var(--text);
+  white-space: nowrap;
 }
 
-.bots-sidebar-count {
-  font-size: var(--text-caption);
-  color: var(--tertiary);
+.bots-sidebar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
 }
 
-.bots-icon-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-s);
-  background-color: var(--field);
+.bots-circle-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--chrome-stroke);
   color: var(--secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: background-color var(--hover), color var(--hover);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
-.bots-icon-btn:hover:not(:disabled) {
+.bots-circle-btn:hover:not(:disabled) {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.bots-circle-btn.is-active {
   background-color: var(--field-strong);
   color: var(--text);
 }
 
+.bots-circle-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.bots-search-wrap {
+  padding: 0 var(--space-12) var(--space-8);
+}
+
 .bots-create-card {
+  margin: 0 var(--space-12) var(--space-10);
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  padding: var(--space-10);
+  padding: var(--space-12);
   border-radius: var(--radius-m);
   background-color: var(--group);
 }
 
 .bots-input,
 .bots-select {
+  width: 100%;
   height: 32px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-s);
@@ -96,6 +124,10 @@
   color: var(--text);
   font-size: var(--text-caption);
   transition: background-color var(--hover);
+}
+
+.bots-select {
+  width: auto;
 }
 
 .bots-input:focus,
@@ -119,7 +151,11 @@
   color: var(--on-accent);
   font-size: var(--text-caption);
   font-weight: 500;
-  transition: transform var(--press);
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.bots-primary-btn:hover:not(:disabled) {
+  opacity: 0.9;
 }
 
 .bots-primary-btn:active:not(:disabled) {
@@ -146,10 +182,36 @@
   color: var(--text);
 }
 
+.bots-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-14);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-group-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-group-status {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
 .bots-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-8) var(--space-12);
   overflow-y: auto;
   flex: 1;
 }
@@ -159,7 +221,7 @@
   align-items: center;
   gap: var(--space-10);
   padding: var(--space-8) var(--space-10);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   color: var(--text);
   transition: background-color var(--hover);
 }
@@ -172,72 +234,69 @@
   background-color: var(--roster-selected);
 }
 
-.bots-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-s);
-  background-color: var(--field-strong);
-  color: var(--text);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
 .bots-item-body {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
+  flex: 1;
 }
 
 .bots-item-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
+  line-height: var(--leading-tight);
   color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .bots-item-handle {
   font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-item-muted-tag {
+  font-size: var(--badge-text);
   color: var(--tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bots-empty-note {
-  padding: var(--space-20) var(--space-10);
+  padding: var(--space-24) var(--space-12);
   text-align: center;
   font-size: var(--text-caption);
   color: var(--tertiary);
+  line-height: var(--leading-body);
 }
 
-/* Right Workspace */
+/* ==========================================================================
+   Right Workspace — Aligned 54px Single-Row Header & Tonal Body
+   ========================================================================== */
+
 .bots-main {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: var(--space-16);
-  gap: var(--space-14);
 }
 
 .bots-main-header {
+  height: var(--roster-header-height);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-12);
+  padding: 0 var(--space-20);
+  border-bottom: 1px solid var(--border);
 }
 
-/* Locked-width top-aligned segmented tabs */
+/* Locked-width top-aligned segmented tabs — high contrast in Light & Dark */
 .bots-tabs {
   display: grid;
-  grid-template-columns: repeat(2, 132px);
+  grid-template-columns: repeat(2, 116px);
   padding: var(--space-2);
   border-radius: var(--radius-pill);
-  background-color: var(--bubble-user);
+  background-color: var(--field);
 }
 
 .bots-tab {
@@ -263,8 +322,47 @@
 }
 
 .bots-active-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.bots-active-name {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-active-handle {
   font-size: var(--text-caption);
-  color: var(--secondary);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.bots-main-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16) var(--space-20);
+}
+
+.bots-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  flex-shrink: 0;
+  transition: background-color var(--hover);
+}
+
+.bots-close-btn:hover {
+  background-color: var(--field);
 }
 
 .bots-error-banner {
@@ -279,7 +377,10 @@
   font-size: var(--text-caption);
 }
 
-/* Permission Matrix */
+/* ==========================================================================
+   Permission Matrix
+   ========================================================================== */
+
 .bots-matrix-wrap {
   flex: 1;
   overflow-y: auto;
@@ -289,6 +390,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  max-width: 780px;
 }
 
 .bots-matrix-row {
@@ -296,7 +398,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-12);
-  padding: var(--space-10) var(--space-14);
+  padding: var(--space-12) var(--space-14);
   border-radius: var(--radius-m);
   background-color: var(--group);
 }
@@ -309,15 +411,14 @@
 }
 
 .bots-matrix-plugin-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
-.bots-matrix-plugin-id {
-  font-family: var(--mono);
+.bots-matrix-plugin-desc {
   font-size: var(--text-caption);
-  color: var(--tertiary);
+  color: var(--secondary);
 }
 
 .bots-matrix-controls {
@@ -329,7 +430,7 @@
 
 .bots-pill-toggle {
   height: 30px;
-  padding: 0 var(--space-10);
+  padding: 0 var(--space-12);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
@@ -357,10 +458,13 @@
 }
 
 .bots-pill-toggle:disabled {
-  color: var(--tertiary);
+  opacity: 0.4;
 }
 
-/* Group Threads */
+/* ==========================================================================
+   Group Threads — Codync Bubbles & 22px Floating Composer
+   ========================================================================== */
+
 .bots-threads-pane {
   display: flex;
   flex-direction: column;
@@ -385,12 +489,13 @@
 }
 
 .bots-thread-chip {
-  height: 28px;
-  padding: 0 var(--space-10);
+  height: 30px;
+  padding: 0 var(--space-12);
   border-radius: var(--radius-pill);
   background-color: var(--group);
   color: var(--secondary);
   font-size: var(--text-caption);
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -413,36 +518,39 @@
 
 .bots-messages-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-4) 0;
+  gap: var(--space-14);
+  padding: var(--space-8) var(--space-4);
 }
 
-.bots-message {
+.bots-message-row {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  padding: var(--space-10) var(--space-12);
-  border-radius: var(--radius-m);
-  background-color: var(--bubble-agent);
+  gap: var(--space-6);
 }
 
-.bots-message.is-user {
-  background-color: var(--bubble-user);
+.bots-message-row.is-user {
+  align-items: flex-end;
+  padding-left: var(--space-40);
+}
+
+.bots-message-row.is-agent {
+  align-items: flex-start;
+  padding-right: var(--space-40);
 }
 
 .bots-message-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-8);
 }
 
 .bots-message-sender {
   font-size: var(--text-caption);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
 }
 
@@ -451,9 +559,21 @@
   color: var(--tertiary);
 }
 
+.bots-message-bubble {
+  max-width: min(620px, 100%);
+  padding: var(--space-10) var(--space-16);
+  border-radius: var(--radius-l);
+  background-color: var(--chat-agent);
+}
+
+.bots-message-bubble.is-user {
+  background-color: var(--chat-user);
+}
+
 .bots-message-body {
   margin: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
@@ -463,9 +583,15 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  padding: var(--space-10);
-  border-radius: var(--radius-m);
-  background-color: var(--group);
+  padding: var(--space-12) var(--space-14) var(--space-10) var(--space-16);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--composer-fill);
+  transition: border-color var(--hover);
+}
+
+.bots-composer:focus-within {
+  border-color: var(--focus);
 }
 
 .bots-mention-bar {
@@ -493,29 +619,24 @@
 .bots-composer-row {
   display: flex;
   align-items: flex-end;
-  gap: var(--space-8);
+  gap: var(--space-10);
 }
 
 .bots-textarea {
   flex: 1;
-  min-height: 52px;
-  padding: var(--space-8) var(--space-10);
-  border-radius: var(--radius-s);
-  background-color: var(--field);
+  min-height: 28px;
+  max-height: 140px;
+  padding: var(--space-4) 0;
+  background: transparent;
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-body);
   user-select: text;
-  transition: background-color var(--hover);
-}
-
-.bots-textarea:focus {
-  background-color: var(--field-strong);
 }
 
 .bots-send-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
@@ -523,14 +644,14 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: transform var(--press);
+  transition: opacity var(--hover), transform var(--press);
 }
 
 .bots-send-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .bots-send-btn:disabled {
-  background-color: var(--field);
-  color: var(--tertiary);
+  opacity: 0.35;
+  cursor: not-allowed;
 }

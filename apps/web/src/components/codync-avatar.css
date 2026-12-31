@@ -1,0 +1,87 @@
+/* ==========================================================================
+   CodyncAvatar — Deterministic 8x8 Dot-Matrix Identity Avatar
+   Uses theme.css tokens strictly (zero raw colors, zero off-scale radii).
+   Color appears ONLY on identity avatars per docs/design/visual-language.md.
+   ========================================================================== */
+
+.codync-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
+  color: var(--avatar-space-a);
+  --codync-avatar-accent: var(--avatar-space-b);
+}
+
+.codync-avatar--xs {
+  width: 18px;
+  height: 18px;
+}
+
+.codync-avatar--sm {
+  width: 20px;
+  height: 20px;
+}
+
+.codync-avatar--md {
+  width: 32px;
+  height: 32px;
+}
+
+.codync-avatar--lg {
+  width: 40px;
+  height: 40px;
+}
+
+.codync-avatar--room {
+  background-color: var(--field);
+  border-radius: var(--radius-s);
+  padding: var(--space-4);
+}
+
+/* 6 deterministic Light/Dark-tuned identity tones (harmonized with Codync palette) */
+.codync-avatar--tone-0 {
+  color: var(--avatar-blue, var(--avatar-space-a));
+  --codync-avatar-accent: var(--avatar-purple, var(--pr-merged));
+}
+
+.codync-avatar--tone-1 {
+  color: var(--avatar-purple, var(--pr-merged));
+  --codync-avatar-accent: var(--avatar-blue, var(--avatar-space-a));
+}
+
+.codync-avatar--tone-2 {
+  color: var(--avatar-green, var(--pr-open));
+  --codync-avatar-accent: var(--avatar-teal, var(--avatar-space-b));
+}
+
+.codync-avatar--tone-3 {
+  color: var(--avatar-orange, var(--warning));
+  --codync-avatar-accent: var(--avatar-pink, var(--dot-failed));
+}
+
+.codync-avatar--tone-4 {
+  color: var(--avatar-pink, var(--dot-failed));
+  --codync-avatar-accent: var(--avatar-purple, var(--pr-merged));
+}
+
+.codync-avatar--tone-5 {
+  color: var(--avatar-teal, var(--avatar-space-b));
+  --codync-avatar-accent: var(--avatar-blue, var(--avatar-space-a));
+}
+
+.codync-avatar-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.codync-avatar-dot {
+  fill: currentColor;
+}
+
+.codync-avatar-dot.is-secondary {
+  fill: var(--codync-avatar-accent);
+  opacity: 0.72;
+}
