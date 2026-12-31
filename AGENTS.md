@@ -19,7 +19,7 @@ description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、
 | `apps/android/**` | `apps/android/AGENTS.md` + `apps/android/CODEBASE_MAP.md` |
 | `site/**` | `site/AGENTS.md` + `site/CODEBASE_MAP.md` |
 | 文档体系与运行态快照 | [docs/README.md](docs/README.md)、[docs/STATUS.md](docs/STATUS.md) |
-| 决策流水与重大架构 ADR | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[docs/adr/0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md)、[docs/adr/0003](docs/adr/0003-nsh-native-desktop-architecture.md)、[docs/adr/0004](docs/adr/0004-composable-widget-canvas-and-home.md) |
+| 决策流水与重大架构 ADR | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[docs/adr/0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md)、[docs/adr/0003](docs/adr/0003-nsh-native-desktop-architecture.md)、[docs/adr/0004](docs/adr/0004-composable-widget-canvas-and-home.md)、[docs/adr/0005](docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md) |
 | 长期路线图、代码评审与契约 | [ROADMAP.md](ROADMAP.md)、[REVIEW.md](REVIEW.md)、`docs/openapi.json` |
 | 门禁、增量测试与提交规范 | `tools/repo-lint.mjs`、`tools/smart-test.mjs`、`tools/run-gate.mjs`、`tools/commit-msg.mjs` |
 
