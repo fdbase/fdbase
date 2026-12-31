@@ -1,29 +1,44 @@
 /**
- * PagesView — Codync / Notion-grade Knowledge Base view wired to real `/api/v1/kb/*` endpoints.
+ * PagesView & PageEditorCanvas — Notion-grade low-friction pure-Markdown editor wired to real `/api/v1/kb/*`.
  *
- * Features:
- * - Real nested folder & page hierarchy CRUD (create inside selected folder, rename folder/page, delete with Undo)
- * - Native `Tree` with `reveal={true}` spring expand/collapse + smooth chevron rotation
- * - Width-locked save status indicator (`保存中…` / `已保存` / `未保存`), `⌘S` + debounced auto-save
- * - `⌘N` contextual new page, `Esc` dismisses search, CJK IME `onCompositionChange` guard
- * - Outline & Backlinks `ToneSheet` drawer with WikiLinks navigation/creation
+ * Features (ADR-0005 Phase 1):
+ * - Reusable `PageEditorCanvas` export (`hideSidebar` embeds right canvas + outline drawer into unified WorkspaceView)
+ * - `/` Slash command menu (H1/H2/H3, lists, task list, blockquote, code block, divider, table, `fdb-embed`)
+ * - Native `RichEditor` `bubbleMenu` floating selection format bar (B/I/S/Code/Link + H1/H2/Paragraph)
+ * - `[[` WikiLink autocomplete popup with keyboard navigation (`↑`/`↓`/`Enter`/`Esc`)
+ * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
+ * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, computed, effect, type JSX, keymap, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type InputRef, type JSX, keymap, signal, Text, View } from "nsh";
 import {
   Button,
   CodeBlockHighlight,
   createRichEditor,
+  exitSuggestion,
   Input,
   RichEditor,
+  type RichEditorPastedFiles,
+  RichEditorPlugin,
+  type RichEditorRef,
+  type RichEditorSelection,
   type RichEditorSession,
   RichImage,
   RichLink,
+  type RichNodeJSON,
+  type RichRange,
+  setLink,
+  setNode,
+  setSuggestionOpen,
   StarterKit,
+  suggestion,
   TableKit,
   TaskList,
+  toggleMark,
+  toggleNode,
   Tree,
   type TreeEntry,
   type TreeItem,
+  unsetLink,
 } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -51,18 +66,59 @@ import {
   ToneTooltip,
 } from "../ui";
 import {
+  applyWikiLinkCompletion,
+  type BreadcrumbSegment,
+  buildNodeBreadcrumbs,
+  buildPastedFileMarkdown,
+  detectWikiLinkInSession,
+  type DocHeadingPosition,
+  EMPTY_SELECTION_FORMAT,
+  executeSlashCommand,
+  extractFdbEmbeds,
+  extractHeadingPositionsFromDoc,
+  type FdbEmbedItem,
+  filterSlashCommands,
+  filterWikiLinkCandidates,
+  getSessionMarkdown,
+  isImageMime,
+  jumpToHeadingPosition,
+  parseLocalFileUri,
+  readSelectionFormatState,
+  type SelectionFormatState,
+  shouldShowBubbleMenu,
+  type SlashCommandDef,
+  type SlashCommandId,
+  type WikiLinkCandidate,
+  type WikiLinkTriggerMatch,
+} from "./workspace/editor/editorHelpers";
+import { editorCopy, formatEditorText } from "./workspace/editor/editorI18n";
+import { SelectionBubbleBar } from "./workspace/editor/SelectionBubbleBar";
+import { SlashMenu } from "./workspace/editor/SlashMenu";
+import { WikiLinkPopup } from "./workspace/editor/WikiLinkPopup";
+import {
   buildKbTreeItems,
   extractMarkdownHeadings,
   extractWikiLinks,
   findBacklinks,
   flattenKbNodes,
-  type MarkdownHeading,
   type PageBacklink,
 } from "./workspace/workspaceData";
 
 type SaveStatus = "saved" | "dirty" | "saving";
 
-function createPageRichSession(initialMarkdown: string): RichEditorSession {
+export interface PageEditorCanvasProps {
+  pageId?: string | null;
+  hideSidebar?: boolean;
+  onSelectPageId?: (id: string) => void;
+  onOpenEmbedUri?: (uri: string) => void;
+}
+
+const SLASH_SUGGESTION_KEY = "slash";
+
+function createPageRichSession(
+  initialMarkdown: string,
+  extraPlugins: RichEditorPlugin[] = [],
+): RichEditorSession {
   return createRichEditor({
     content: initialMarkdown,
     format: "markdown",
@@ -80,10 +136,20 @@ function createPageRichSession(initialMarkdown: string): RichEditorSession {
       RichLink,
       RichImage.configure({ inline: true }),
     ],
+    plugins: [
+      suggestion({
+        key: SLASH_SUGGESTION_KEY,
+        char: "/",
+        allowSpaces: false,
+        allowedPrefixes: [" "],
+        captureKeys: ["ArrowUp", "ArrowDown", "Enter", "Tab"],
+      }),
+      ...extraPlugins,
+    ],
   });
 }
 
-export function PagesView(): JSX.Element {
+export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const allNodes = signal<KbNode[]>([]);
   const loading = signal<boolean>(true);
   const selectedPageId = signal<string | null>(null);
@@ -96,15 +162,36 @@ export function PagesView(): JSX.Element {
   const treeSearchCommitted = signal<string>("");
   const pageTitle = signal<string>("");
   const markdownMirror = signal<string>("");
+  const docSnapshot = signal<RichNodeJSON | null>(null);
   const saveStatus = signal<SaveStatus>("saved");
   const editorComposing = signal<boolean>(false);
   const outlineDrawerOpen = signal<boolean>(false);
+  const creatingPage = signal<boolean>(false);
 
-  // Create Page / Folder dialog signals
-  const createDialogKind = signal<"none" | "page" | "folder">("none");
-  const createName = signal<string>("");
-  const createError = signal<string | null>(null);
-  const creating = signal<boolean>(false);
+  // Slash command menu signals
+  const slashActive = signal<boolean>(false);
+  const slashQuery = signal<string>("");
+  const slashRange = signal<RichRange | null>(null);
+  const slashActiveIndex = signal<number>(0);
+  const slashPosition = signal<{ top: number; left: number }>({ top: 44, left: 16 });
+
+  // WikiLink `[[` autocomplete signals
+  const wikiTrigger = signal<WikiLinkTriggerMatch | null>(null);
+  const wikiActiveIndex = signal<number>(0);
+  const wikiPosition = signal<{ top: number; left: number }>({ top: 44, left: 16 });
+
+  // Selection bubble bar format state
+  const selectionFormat = signal<SelectionFormatState>(EMPTY_SELECTION_FORMAT);
+
+  // Scroll viewport tracking for floating menus
+  const editorScrollY = signal<number>(0);
+  const editorViewportHeight = signal<number>(480);
+
+  // Create Folder dialog signals (New Page is now instant, no blocking dialog)
+  const createFolderDialogOpen = signal<boolean>(false);
+  const createFolderName = signal<string>("");
+  const createFolderError = signal<string | null>(null);
+  const creatingFolder = signal<boolean>(false);
 
   // Rename Folder / Page dialog signals
   const renameTarget = signal<KbNode | null>(null);
@@ -112,20 +199,75 @@ export function PagesView(): JSX.Element {
   const renameError = signal<string | null>(null);
   const renaming = signal<boolean>(false);
 
-  const editorSession = createPageRichSession("");
+  let titleInputRef: InputRef | null = null;
+  let editorRef: RichEditorRef | null = null;
   let suppressSessionSync = false;
   let lastSavedTitle = "";
   let lastSavedMarkdown = "";
   let titleComposing = false;
   let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSlashDecoId: string | null = null;
+  let lastSlashKeyCount = 0;
+  let wikiDismissedRangeKey: string | null = null;
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  cleanup(() => {
-    if (autoSaveTimer) clearTimeout(autoSaveTimer);
-    for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
-    pendingDeleteTimers.clear();
-    editorSession.dispose();
-  });
+  const wikiKeyPlugin = new RichEditorPlugin("wikilink-keys").captureKeys(
+    ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"],
+    (key) => {
+      const trigger = wikiTrigger();
+      if (!trigger) return false;
+      if (key === "Escape") {
+        wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
+        wikiTrigger.set(null);
+        wikiKeyPlugin.capturing = false;
+        return true;
+      }
+      const list = wikiCandidates();
+      if (list.length === 0) return false;
+      if (key === "ArrowDown") {
+        wikiActiveIndex.update((i) => (i + 1) % list.length);
+        return true;
+      }
+      if (key === "ArrowUp") {
+        wikiActiveIndex.update((i) => (i - 1 + list.length) % list.length);
+        return true;
+      }
+      if (key === "Enter" || key === "Tab") {
+        const chosen = list[wikiActiveIndex()] ?? list[0];
+        if (chosen) {
+          handleSelectWikiCandidate(chosen);
+        }
+        return true;
+      }
+      return false;
+    },
+  );
+
+  const editorSession = createPageRichSession("", [wikiKeyPlugin]);
+
+  const computeFloatingCoords = (pos: number): { top: number; left: number } => {
+    try {
+      const rect = editorSession.coordsAtPos(pos) as {
+        x?: number;
+        y?: number;
+        height?: number;
+      } | null;
+      if (rect && typeof rect.x === "number" && typeof rect.y === "number") {
+        const relY = rect.y - editorScrollY();
+        const lineH = typeof rect.height === "number" && rect.height > 0 ? rect.height : 22;
+        let top = relY + lineH + 6;
+        const viewportH = editorViewportHeight();
+        if (top + 260 > viewportH && relY > 220) {
+          top = Math.max(8, relY - 256);
+        }
+        const left = Math.max(8, Math.min(rect.x, 420));
+        return { top: Math.max(8, top), left };
+      }
+    } catch {
+      // Fallback before view layout completes
+    }
+    return { top: 44, left: 16 };
+  };
 
   const pagesOnly = computed<KbNode[]>(() =>
     allNodes().filter((n) => n.kind === "page"),
@@ -143,6 +285,10 @@ export function PagesView(): JSX.Element {
     return allNodes().find((n) => n.id === id && n.kind === "folder") ?? null;
   });
 
+  const breadcrumbs = computed<BreadcrumbSegment[]>(() =>
+    buildNodeBreadcrumbs(allNodes(), selectedPage(), pageTitle()),
+  );
+
   const filteredTreeItems = computed<TreeItem[]>(() => {
     const q = treeSearchCommitted().trim().toLowerCase();
     const list = allNodes().filter((n) => n.kind === "folder" || n.kind === "page");
@@ -159,12 +305,43 @@ export function PagesView(): JSX.Element {
       .map((n) => ({ id: n.id, label: n.title }));
   });
 
-  const headings = computed<MarkdownHeading[]>(() =>
-    extractMarkdownHeadings(markdownMirror()),
+  const slashCommands = computed<SlashCommandDef[]>(() =>
+    filterSlashCommands(slashQuery(), editorCopy()),
   );
+
+  const wikiCandidates = computed<WikiLinkCandidate[]>(() => {
+    const trigger = wikiTrigger();
+    if (!trigger) return [];
+    return filterWikiLinkCandidates(allNodes(), trigger.query, selectedPageId());
+  });
+
+  const bubbleMenuVisible = computed<boolean>(() =>
+    shouldShowBubbleMenu(selectionFormat(), {
+      editable: Boolean(selectedPage()),
+      composing: editorComposing(),
+      slashOpen: slashActive(),
+      wikiOpen: Boolean(wikiTrigger()),
+    }),
+  );
+
+  const headings = computed<DocHeadingPosition[]>(() => {
+    const fromDoc = extractHeadingPositionsFromDoc(docSnapshot());
+    if (fromDoc.length > 0) return fromDoc;
+    return extractMarkdownHeadings(markdownMirror()).map((h, idx) => ({
+      id: h.id,
+      index: idx,
+      level: h.level,
+      text: h.text,
+      pos: 0,
+    }));
+  });
 
   const wikiLinks = computed<string[]>(() =>
     extractWikiLinks(markdownMirror()),
+  );
+
+  const fdbEmbeds = computed<FdbEmbedItem[]>(() =>
+    extractFdbEmbeds(markdownMirror()),
   );
 
   const backlinks = computed<PageBacklink[]>(() => {
@@ -173,11 +350,168 @@ export function PagesView(): JSX.Element {
     return findBacklinks(pagesOnly(), page.title, page.id);
   });
 
+  const refreshDocMirrors = () => {
+    try {
+      markdownMirror.set(getSessionMarkdown(editorSession));
+      docSnapshot.set(editorSession.getJSON());
+    } catch {
+      // ignore if session already disposed
+    }
+  };
+
+  const syncSelectionFormat = (sel?: RichEditorSelection) => {
+    try {
+      selectionFormat.set(readSelectionFormatState(editorSession, sel));
+    } catch {
+      selectionFormat.set(EMPTY_SELECTION_FORMAT);
+    }
+  };
+
+  const closeSlashMenu = () => {
+    slashActive.set(false);
+    slashQuery.set("");
+    slashRange.set(null);
+    slashActiveIndex.set(0);
+    lastSlashDecoId = null;
+    lastSlashKeyCount = 0;
+  };
+
+  const closeWikiPopup = () => {
+    wikiTrigger.set(null);
+    wikiActiveIndex.set(0);
+    wikiKeyPlugin.capturing = false;
+  };
+
+  const handleExecuteSlashCommand = (cmdId: SlashCommandId) => {
+    const range = slashRange();
+    closeSlashMenu();
+    try {
+      editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
+    } catch {
+      // ignore if already inactive
+    }
+    executeSlashCommand(editorSession, cmdId, range, { spaceId: activeSpaceId() });
+    refreshDocMirrors();
+    syncSelectionFormat();
+    scheduleAutoSave();
+    editorRef?.focus();
+  };
+
+  const handleSelectWikiCandidate = (candidate: WikiLinkCandidate) => {
+    const trigger = wikiTrigger();
+    if (!trigger) return;
+    closeWikiPopup();
+    wikiDismissedRangeKey = null;
+    applyWikiLinkCompletion(editorSession, trigger, candidate.title);
+    refreshDocMirrors();
+    syncSelectionFormat();
+    scheduleAutoSave();
+    editorRef?.focus();
+  };
+
+  const syncOverlaysFromSession = () => {
+    if (suppressSessionSync || editorComposing()) {
+      return;
+    }
+
+    syncSelectionFormat();
+
+    // 1. Sync `/` slash command suggestion state
+    const slashState = editorSession.suggestion(SLASH_SUGGESTION_KEY);
+    if (slashState?.active && !editorSession.isActive("codeBlock")) {
+      const nextQuery = slashState.query ?? "";
+      const nextDecoId = slashState.decorationId ?? null;
+      const isNewSession = nextDecoId !== lastSlashDecoId || !slashActive();
+
+      if (isNewSession) {
+        lastSlashDecoId = nextDecoId;
+        lastSlashKeyCount = slashState.keyCount;
+        slashActiveIndex.set(0);
+      } else if (nextQuery !== slashQuery()) {
+        slashActiveIndex.set(0);
+      }
+
+      slashQuery.set(nextQuery);
+      slashRange.set(slashState.range);
+      slashPosition.set(computeFloatingCoords(slashState.range.from));
+      slashActive.set(true);
+
+      const cmds = filterSlashCommands(nextQuery, editorCopy());
+      const shouldCapture = cmds.length > 0;
+      if (slashState.open !== shouldCapture) {
+        editorSession.run(setSuggestionOpen(shouldCapture, SLASH_SUGGESTION_KEY));
+      }
+
+      // Process newly captured navigation / confirm keys from Rust suggestion plugin
+      if (!isNewSession && slashState.keyCount > lastSlashKeyCount) {
+        lastSlashKeyCount = slashState.keyCount;
+        const key = slashState.lastKey;
+        if (cmds.length > 0) {
+          if (key === "ArrowDown") {
+            slashActiveIndex.update((i) => (i + 1) % cmds.length);
+          } else if (key === "ArrowUp") {
+            slashActiveIndex.update((i) => (i - 1 + cmds.length) % cmds.length);
+          } else if (key === "Enter" || key === "Tab") {
+            const target = cmds[slashActiveIndex()] ?? cmds[0];
+            if (target) {
+              handleExecuteSlashCommand(target.id);
+              return;
+            }
+          }
+        }
+      }
+
+      closeWikiPopup();
+      return;
+    }
+
+    if (slashActive()) {
+      closeSlashMenu();
+    }
+
+    // 2. Sync `[[` WikiLink autocomplete trigger
+    const wikiMatch = detectWikiLinkInSession(editorSession);
+    if (wikiMatch) {
+      const rangeKey = `${wikiMatch.from}:${wikiMatch.to}`;
+      if (rangeKey === wikiDismissedRangeKey) {
+        closeWikiPopup();
+        return;
+      }
+      const prev = wikiTrigger();
+      if (!prev || prev.query !== wikiMatch.query) {
+        wikiActiveIndex.set(0);
+      }
+      wikiTrigger.set(wikiMatch);
+      wikiPosition.set(computeFloatingCoords(wikiMatch.from));
+      wikiKeyPlugin.capturing = true;
+    } else {
+      wikiDismissedRangeKey = null;
+      if (wikiTrigger()) {
+        closeWikiPopup();
+      }
+    }
+  };
+
+  const stopTransactionListener = editorSession.on("transaction", () => {
+    syncOverlaysFromSession();
+  });
+
+  cleanup(() => {
+    stopTransactionListener();
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
+    pendingDeleteTimers.clear();
+    wikiKeyPlugin.dispose();
+    editorSession.dispose();
+  });
+
   const loadPageIntoEditor = (page: KbNode | null) => {
     if (autoSaveTimer) {
       clearTimeout(autoSaveTimer);
       autoSaveTimer = null;
     }
+    closeSlashMenu();
+    closeWikiPopup();
     suppressSessionSync = true;
     try {
       if (!page) {
@@ -185,7 +519,9 @@ export function PagesView(): JSX.Element {
         lastSavedMarkdown = "";
         pageTitle.set("");
         markdownMirror.set("");
+        docSnapshot.set(null);
         editorSession.setContent("", "markdown");
+        selectionFormat.set(EMPTY_SELECTION_FORMAT);
         saveStatus.set("saved");
         return;
       }
@@ -193,9 +529,11 @@ export function PagesView(): JSX.Element {
       lastSavedTitle = page.title;
       pageTitle.set(page.title);
       editorSession.setContent(md, "markdown");
-      const normalized = editorSession.getMarkdown();
+      const normalized = getSessionMarkdown(editorSession);
       lastSavedMarkdown = normalized;
       markdownMirror.set(normalized);
+      docSnapshot.set(editorSession.getJSON());
+      selectionFormat.set(EMPTY_SELECTION_FORMAT);
       saveStatus.set("saved");
     } finally {
       setTimeout(() => {
@@ -204,12 +542,35 @@ export function PagesView(): JSX.Element {
     }
   };
 
-  const selectPageById = (pageId: string) => {
+  const selectPageById = (pageId: string, opts?: { notifyParent?: boolean }) => {
     const target = allNodes().find((n) => n.id === pageId && n.kind === "page");
-    if (!target) return;
+    if (!target) {
+      // Controlled mode: page may exist on server before local tree cache includes it
+      selectedPageId.set(pageId);
+      void apiClient
+        .getKbNode(pageId)
+        .then((detail) => {
+          allNodes.update((list) =>
+            list.some((n) => n.id === detail.id)
+              ? list.map((n) => (n.id === detail.id ? { ...n, ...detail } : n))
+              : [detail, ...list],
+          );
+          if (selectedPageId() === detail.id) {
+            selectedFolderId.set(detail.parent_id ?? detail.folder_id ?? null);
+            loadPageIntoEditor(detail);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
     selectedPageId.set(target.id);
     selectedFolderId.set(target.parent_id ?? target.folder_id ?? null);
     loadPageIntoEditor(target);
+
+    if (opts?.notifyParent) {
+      props.onSelectPageId?.(target.id);
+    }
 
     if (target.content_markdown === undefined) {
       void apiClient
@@ -242,6 +603,17 @@ export function PagesView(): JSX.Element {
     const folderIds = loaded.filter((n) => n.kind === "folder").map((n) => n.id);
     expandedIds.set(folderIds);
 
+    // Controlled `props.pageId` takes precedence when provided
+    if (props.pageId !== undefined) {
+      if (props.pageId === null) {
+        selectedPageId.set(null);
+        loadPageIntoEditor(null);
+      } else {
+        selectPageById(props.pageId, { notifyParent: false });
+      }
+      return;
+    }
+
     const routePageId = activeRouteParams().pageId;
     const currentId = selectedPageId();
     const targetPage =
@@ -250,7 +622,7 @@ export function PagesView(): JSX.Element {
       loaded.find((n) => n.kind === "page") ??
       null;
     if (targetPage) {
-      selectPageById(targetPage.id);
+      selectPageById(targetPage.id, { notifyParent: false });
     } else {
       selectedPageId.set(null);
       loadPageIntoEditor(null);
@@ -263,12 +635,30 @@ export function PagesView(): JSX.Element {
     void Promise.resolve().then(() => loadSpaceTree(spaceId));
   });
 
+  // React to controlled `props.pageId` changes
   effect(() => {
+    const controlledId = props.pageId;
+    if (controlledId === undefined) return;
+    if (controlledId === null) {
+      if (selectedPageId() !== null) {
+        selectedPageId.set(null);
+        loadPageIntoEditor(null);
+      }
+      return;
+    }
+    if (controlledId !== selectedPageId()) {
+      void Promise.resolve().then(() => selectPageById(controlledId, { notifyParent: false }));
+    }
+  });
+
+  // Standalone route param sync
+  effect(() => {
+    if (props.pageId !== undefined) return;
     const routePageId = activeRouteParams().pageId;
     if (routePageId && routePageId !== selectedPageId()) {
       const match = allNodes().find((n) => n.id === routePageId && n.kind === "page");
       if (match) {
-        void Promise.resolve().then(() => selectPageById(match.id));
+        void Promise.resolve().then(() => selectPageById(match.id, { notifyParent: false }));
       }
     }
   });
@@ -281,8 +671,9 @@ export function PagesView(): JSX.Element {
       autoSaveTimer = null;
     }
     const nextTitle = pageTitle().trim() || current.title;
-    const nextMd = editorSession.getMarkdown();
+    const nextMd = getSessionMarkdown(editorSession);
     markdownMirror.set(nextMd);
+    docSnapshot.set(editorSession.getJSON());
     saveStatus.set("saving");
 
     try {
@@ -308,7 +699,7 @@ export function PagesView(): JSX.Element {
   };
 
   const scheduleAutoSave = () => {
-    const currentMd = editorSession.getMarkdown();
+    const currentMd = getSessionMarkdown(editorSession);
     if (
       pageTitle().trim() === lastSavedTitle.trim() &&
       currentMd.trim() === lastSavedMarkdown.trim()
@@ -324,10 +715,46 @@ export function PagesView(): JSX.Element {
     }, 1200);
   };
 
-  const openCreateDialog = (kind: "page" | "folder") => {
-    createName.set("");
-    createError.set(null);
-    createDialogKind.set(kind);
+  /**
+   * One-click instant document creation (zero modal dialog friction):
+   * immediately creates "未命名文档" / "Untitled", opens it, and focuses the title input.
+   */
+  const handleInstantCreatePage = async () => {
+    if (creatingPage()) return;
+    creatingPage.set(true);
+    const parentFolder = selectedFolderId();
+    const defaultTitle = editorCopy().untitledDoc;
+    try {
+      const created = await apiClient.createKbNode(activeSpaceId(), {
+        title: defaultTitle,
+        kind: "page",
+        parent_id: parentFolder,
+        content_markdown: "",
+      });
+      animateLayout(160);
+      allNodes.update((list) => [created, ...list]);
+      if (parentFolder && !expandedIds().includes(parentFolder)) {
+        expandedIds.update((ids) => [...ids, parentFolder]);
+      }
+      selectPageById(created.id, { notifyParent: true });
+      setTimeout(() => {
+        titleInputRef?.focus();
+        titleInputRef?.setSelection(0, created.title.length);
+      }, 20);
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : editorCopy().createDocFailed,
+        severity: "danger",
+      });
+    } finally {
+      creatingPage.set(false);
+    }
+  };
+
+  const openCreateFolderDialog = () => {
+    createFolderName.set("");
+    createFolderError.set(null);
+    createFolderDialogOpen.set(true);
   };
 
   let lastNewSeq = newItemRequest().seq;
@@ -335,8 +762,8 @@ export function PagesView(): JSX.Element {
     const req = newItemRequest();
     if (req.seq !== lastNewSeq) {
       lastNewSeq = req.seq;
-      if (req.route === "pages") {
-        void Promise.resolve().then(() => openCreateDialog("page"));
+      if (req.route === "pages" && !props.hideSidebar) {
+        void Promise.resolve().then(() => handleInstantCreatePage());
       }
     }
   });
@@ -345,6 +772,19 @@ export function PagesView(): JSX.Element {
   keymap.bind(
     "escape",
     () => {
+      if (slashActive()) {
+        closeSlashMenu();
+        editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
+        return;
+      }
+      if (wikiTrigger()) {
+        const trigger = wikiTrigger();
+        if (trigger) {
+          wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
+        }
+        closeWikiPopup();
+        return;
+      }
       if (searchOpen()) {
         animateLayout(180);
         searchOpen.set(false);
@@ -366,6 +806,9 @@ export function PagesView(): JSX.Element {
       const nextPage = remaining.find((n) => n.kind === "page") ?? null;
       selectedPageId.set(nextPage?.id ?? null);
       loadPageIntoEditor(nextPage);
+      if (nextPage) {
+        props.onSelectPageId?.(nextPage.id);
+      }
     }
 
     const timer = setTimeout(() => {
@@ -385,7 +828,7 @@ export function PagesView(): JSX.Element {
         list.some((n) => n.id === snapshot.id) ? list : [snapshot, ...list],
       );
       if (snapshot.kind === "page") {
-        selectPageById(snapshot.id);
+        selectPageById(snapshot.id, { notifyParent: true });
       } else {
         selectedFolderId.set(snapshot.id);
       }
@@ -397,7 +840,7 @@ export function PagesView(): JSX.Element {
       (p) => p.title.trim().toLowerCase() === targetTitle.trim().toLowerCase(),
     );
     if (existing) {
-      selectPageById(existing.id);
+      selectPageById(existing.id, { notifyParent: true });
       outlineDrawerOpen.set(false);
       return;
     }
@@ -410,7 +853,7 @@ export function PagesView(): JSX.Element {
       });
       animateLayout(160);
       allNodes.update((list) => [created, ...list]);
-      selectPageById(created.id);
+      selectPageById(created.id, { notifyParent: true });
       outlineDrawerOpen.set(false);
     } catch (err) {
       pushToast({
@@ -420,46 +863,32 @@ export function PagesView(): JSX.Element {
     }
   };
 
-  const handleConfirmCreate = async () => {
-    const kind = createDialogKind();
-    if (kind === "none") return;
-    const title = createName().trim();
+  const handleConfirmCreateFolder = async () => {
+    const title = createFolderName().trim();
     if (!title) {
-      createError.set(kind === "folder" ? t("pages.enterFolderName") : t("pages.enterDocTitle"));
+      createFolderError.set(t("pages.enterFolderName"));
       return;
     }
-    creating.set(true);
-    createError.set(null);
+    creatingFolder.set(true);
+    createFolderError.set(null);
     const parentFolder = selectedFolderId();
     try {
-      const created =
-        kind === "folder"
-          ? await apiClient.createKbFolder(activeSpaceId(), title, parentFolder)
-          : await apiClient.createKbNode(activeSpaceId(), {
-              title,
-              kind: "page",
-              parent_id: parentFolder,
-              content_markdown: "",
-            });
+      const created = await apiClient.createKbFolder(activeSpaceId(), title, parentFolder);
       animateLayout(160);
       allNodes.update((list) => [created, ...list]);
       if (parentFolder && !expandedIds().includes(parentFolder)) {
         expandedIds.update((ids) => [...ids, parentFolder]);
       }
-      if (kind === "page") {
-        selectPageById(created.id);
-      } else {
-        selectedFolderId.set(created.id);
-        expandedIds.update((ids) => [...ids, created.id]);
-      }
-      createDialogKind.set("none");
-      createName.set("");
+      selectedFolderId.set(created.id);
+      expandedIds.update((ids) => [...ids, created.id]);
+      createFolderDialogOpen.set(false);
+      createFolderName.set("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("common.createFailed");
-      createError.set(msg);
+      createFolderError.set(msg);
       pushToast({ title: msg, severity: "danger" });
     } finally {
-      creating.set(false);
+      creatingFolder.set(false);
     }
   };
 
@@ -484,6 +913,7 @@ export function PagesView(): JSX.Element {
       );
       if (selectedPageId() === target.id) {
         pageTitle.set(updated.title);
+        lastSavedTitle = updated.title;
       }
       renameTarget.set(null);
     } catch (err) {
@@ -491,6 +921,89 @@ export function PagesView(): JSX.Element {
     } finally {
       renaming.set(false);
     }
+  };
+
+  const handleJumpToHeading = (heading: DocHeadingPosition) => {
+    jumpToHeadingPosition(editorSession, heading.pos, (p, opts) => {
+      editorRef?.scrollToPosition(p, opts);
+    });
+    outlineDrawerOpen.set(false);
+    editorRef?.focus();
+  };
+
+  const handlePasteFiles = async (paste: RichEditorPastedFiles) => {
+    if (paste.tooLarge.length > 0) {
+      const names = paste.tooLarge.map((f) => f.name).join(", ");
+      pushToast({
+        title: formatEditorText(editorCopy().pasteTooLarge, { names }),
+        severity: "warning",
+      });
+    }
+
+    const spaceId = activeSpaceId();
+    const folderId = selectedFolderId();
+
+    const insertUploadedNode = (name: string, uploadedId: string, mime?: string | null) => {
+      const url = apiClient.getKbDownloadUrl(uploadedId);
+      if (isImageMime(mime, name)) {
+        editorSession.insertContent({
+          type: "image",
+          attrs: { src: url, alt: name },
+        });
+      } else {
+        editorSession.insertContent(buildPastedFileMarkdown(name, url, mime), "markdown");
+      }
+      refreshDocMirrors();
+      scheduleAutoSave();
+      pushToast({
+        title: formatEditorText(editorCopy().pasteUploaded, { name }),
+        severity: "success",
+      });
+    };
+
+    if (paste.files.length > 0) {
+      for (const file of paste.files) {
+        try {
+          const blobPart = new Uint8Array(file.data);
+          const uploadObj = new File([blobPart], file.name, {
+            type: file.mime || "application/octet-stream",
+          });
+          const uploaded = await apiClient.uploadKbFile(spaceId, uploadObj, folderId);
+          insertUploadedNode(file.name, uploaded.id, file.mime);
+        } catch (err) {
+          pushToast({
+            title: err instanceof Error ? err.message : editorCopy().pasteFailed,
+            severity: "danger",
+          });
+        }
+      }
+      return;
+    }
+
+    for (const uri of paste.uris) {
+      const localPath = parseLocalFileUri(uri);
+      if (!localPath) continue;
+      const filename = localPath.split("/").pop() ?? "file";
+      try {
+        const uploaded = await apiClient.uploadKbLocalFile(spaceId, localPath, folderId, {
+          filename,
+        });
+        insertUploadedNode(filename, uploaded.id, uploaded.mime_type);
+      } catch (err) {
+        pushToast({
+          title: err instanceof Error ? err.message : editorCopy().pasteFailed,
+          severity: "danger",
+        });
+      }
+    }
+  };
+
+  const runBubbleCommand = (fn: () => void) => {
+    fn();
+    refreshDocMirrors();
+    syncSelectionFormat();
+    scheduleAutoSave();
+    editorRef?.focus();
   };
 
   const renderTreeRow = (entry: TreeEntry): JSX.Element => (
@@ -530,149 +1043,155 @@ export function PagesView(): JSX.Element {
   };
 
   return (
-    <View class="flex-1 flex-row bg-background overflow-hidden" testID="pages-view">
-      {/* Left 272px Codync Roster */}
-      <View class="w-[272px] bg-sidebar border-r border-border flex-col">
-        <View class="h-[54px] px-4 flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-foreground">{t("pages.title")}</Text>
-          <View class="flex-row items-center gap-1.5">
-            <Button
-              testID="pages-search-toggle"
-              accessibilityLabel={t("pages.search")}
-              tooltip={<ToneTooltip label={t("pages.search")} />}
-              style={MOTION.press}
-              class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
-              onPress={() => {
-                animateLayout(180);
-                const next = !searchOpen();
-                searchOpen.set(next);
-                if (!next) {
-                  treeSearchRaw.set("");
-                  treeSearchCommitted.set("");
-                }
-              }}
-            >
-              <ToneIcon name="search" size={14} />
-            </Button>
-            <Button
-              testID="pages-new-folder-btn"
-              accessibilityLabel={t("pages.newFolder")}
-              tooltip={<ToneTooltip label={t("pages.newFolder")} />}
-              style={MOTION.press}
-              class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => openCreateDialog("folder")}
-            >
-              <ToneIcon name="folder" size={14} />
-            </Button>
-            <Button
-              testID="pages-new-page-btn"
-              accessibilityLabel={t("pages.newDoc")}
-              tooltip={<ToneTooltip label={t("pages.newDoc")} shortcut="⌘N" />}
-              style={MOTION.press}
-              class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => openCreateDialog("page")}
-            >
-              <ToneIcon name="plus" size={14} />
-            </Button>
+    <View
+      class="flex-1 flex-row bg-background overflow-hidden"
+      testID={props.hideSidebar ? "page-editor-canvas" : "pages-view"}
+    >
+      {/* Left 272px Codync Roster (hidden when embedded in unified WorkspaceView) */}
+      <If when={!props.hideSidebar}>
+        <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="pages-sidebar">
+          <View class="h-[54px] px-4 flex-row items-center justify-between gap-2">
+            <Text class="text-base font-semibold text-foreground">{t("pages.title")}</Text>
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                testID="pages-search-toggle"
+                accessibilityLabel={t("pages.search")}
+                tooltip={<ToneTooltip label={t("pages.search")} />}
+                style={MOTION.press}
+                class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+                onPress={() => {
+                  animateLayout(180);
+                  const next = !searchOpen();
+                  searchOpen.set(next);
+                  if (!next) {
+                    treeSearchRaw.set("");
+                    treeSearchCommitted.set("");
+                  }
+                }}
+              >
+                <ToneIcon name="search" size={14} />
+              </Button>
+              <Button
+                testID="pages-new-folder-btn"
+                accessibilityLabel={t("pages.newFolder")}
+                tooltip={<ToneTooltip label={t("pages.newFolder")} />}
+                style={MOTION.press}
+                class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+                onPress={() => openCreateFolderDialog()}
+              >
+                <ToneIcon name="folder" size={14} />
+              </Button>
+              <Button
+                testID="pages-new-page-btn"
+                accessibilityLabel={t("pages.newDoc")}
+                tooltip={<ToneTooltip label={t("pages.newDoc")} shortcut="⌘N" />}
+                disabled={creatingPage()}
+                style={MOTION.press}
+                class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+                onPress={() => void handleInstantCreatePage()}
+              >
+                <ToneIcon name="plus" size={14} />
+              </Button>
+            </View>
           </View>
-        </View>
 
-        <If when={searchOpen()}>
-          <View class="px-3 pb-2">
-            <ToneInput
-              value={treeSearchRaw()}
-              placeholder={t("pages.filterPlaceholder")}
-              autoFocus={true}
-              testID="pages-tree-search"
-              onChange={(v) => treeSearchRaw.set(v)}
-              onCommittedChange={(v) => treeSearchCommitted.set(v)}
-            />
-          </View>
-        </If>
+          <If when={searchOpen()}>
+            <View class="px-3 pb-2">
+              <ToneInput
+                value={treeSearchRaw()}
+                placeholder={t("pages.filterPlaceholder")}
+                autoFocus={true}
+                testID="pages-tree-search"
+                onChange={(v) => treeSearchRaw.set(v)}
+                onCommittedChange={(v) => treeSearchCommitted.set(v)}
+              />
+            </View>
+          </If>
 
-        {/* Active folder context pill (only when a folder is selected, allows rename/delete) */}
-        <If when={Boolean(selectedFolder())}>
-          <View class="px-3 pb-1.5 flex-row items-center justify-between gap-1">
-            <Text class="text-xs text-ink-tertiary truncate flex-1">
-              {selectedFolder()?.title ?? ""}
-            </Text>
-            <ToneButton
-              label={t("common.rename")}
-              variant="ghost"
-              size="sm"
-              testID="pages-rename-folder-btn"
-              onPress={() => {
-                const f = selectedFolder();
-                if (!f) return;
-                renameTarget.set(f);
-                renameName.set(f.title);
-                renameError.set(null);
-              }}
-            />
-            <ToneButton
-              label={t("common.delete")}
-              variant="ghost"
-              size="sm"
-              testID="pages-delete-folder-btn"
-              onPress={() => {
-                const f = selectedFolder();
-                if (f) handleDeleteNode(f);
-              }}
-            />
-          </View>
-        </If>
+          {/* Active folder context pill (only when a folder is selected, allows rename/delete) */}
+          <If when={Boolean(selectedFolder())}>
+            <View class="px-3 pb-1.5 flex-row items-center justify-between gap-1">
+              <Text class="text-xs text-ink-tertiary truncate flex-1">
+                {selectedFolder()?.title ?? ""}
+              </Text>
+              <ToneButton
+                label={t("common.rename")}
+                variant="ghost"
+                size="sm"
+                testID="pages-rename-folder-btn"
+                onPress={() => {
+                  const f = selectedFolder();
+                  if (!f) return;
+                  renameTarget.set(f);
+                  renameName.set(f.title);
+                  renameError.set(null);
+                }}
+              />
+              <ToneButton
+                label={t("common.delete")}
+                variant="ghost"
+                size="sm"
+                testID="pages-delete-folder-btn"
+                onPress={() => {
+                  const f = selectedFolder();
+                  if (f) handleDeleteNode(f);
+                }}
+              />
+            </View>
+          </If>
 
-        <View class="flex-1 overflow-hidden">
-          <If
-            when={!loading() || allNodes().length > 0}
-            else={
-              <View class="px-3 py-2 gap-1.5">
-                <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-                <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-                <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-              </View>
-            }
-          >
-            <Tree
-              class="flex-1"
-              listClass="px-2 pb-3 gap-0.5"
-              itemClass="group rounded-[8px] bg-transparent hover:bg-tint-field selected:bg-tint-strong"
-              itemStyle={G2}
-              items={filteredTreeItems()}
-              expanded={expandedIds()}
-              selected={selectedPageId() ?? selectedFolderId()}
-              reveal={true}
-              accessibilityLabel={t("pages.treeA11y")}
-              testID="pages-tree"
-              renderItem={renderTreeRow}
-              onExpandedChange={({ expanded }) => expandedIds.set(expanded)}
-              onSelectedChange={({ selected }) => {
-                const target = allNodes().find((n) => n.id === selected);
-                if (!target) return;
-                if (target.kind === "folder") {
-                  selectedFolderId.set(target.id);
-                  expandedIds.update((ids) =>
-                    ids.includes(selected)
-                      ? ids.filter((id) => id !== selected)
-                      : [...ids, selected],
-                  );
-                } else if (target.kind === "page") {
-                  selectPageById(selected);
-                }
-              }}
-              onAction={({ id }) => selectPageById(id)}
-              empty={
-                <View class="px-4 py-6">
-                  <Text class="text-xs text-ink-tertiary">{t("pages.emptyTree")}</Text>
+          <View class="flex-1 overflow-hidden">
+            <If
+              when={!loading() || allNodes().length > 0}
+              else={
+                <View class="px-3 py-2 gap-1.5">
+                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
+                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
+                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
                 </View>
               }
-            />
-          </If>
+            >
+              <Tree
+                class="flex-1"
+                listClass="px-2 pb-3 gap-0.5"
+                itemClass="group rounded-[8px] bg-transparent hover:bg-tint-field selected:bg-tint-strong"
+                itemStyle={G2}
+                items={filteredTreeItems()}
+                expanded={expandedIds()}
+                selected={selectedPageId() ?? selectedFolderId()}
+                reveal={true}
+                accessibilityLabel={t("pages.treeA11y")}
+                testID="pages-tree"
+                renderItem={renderTreeRow}
+                onExpandedChange={({ expanded }) => expandedIds.set(expanded)}
+                onSelectedChange={({ selected }) => {
+                  const target = allNodes().find((n) => n.id === selected);
+                  if (!target) return;
+                  if (target.kind === "folder") {
+                    selectedFolderId.set(target.id);
+                    expandedIds.update((ids) =>
+                      ids.includes(selected)
+                        ? ids.filter((id) => id !== selected)
+                        : [...ids, selected],
+                    );
+                  } else if (target.kind === "page") {
+                    selectPageById(selected, { notifyParent: true });
+                  }
+                }}
+                onAction={({ id }) => selectPageById(id, { notifyParent: true })}
+                empty={
+                  <View class="px-4 py-6">
+                    <Text class="text-xs text-ink-tertiary">{t("pages.emptyTree")}</Text>
+                  </View>
+                }
+              />
+            </If>
+          </View>
         </View>
-      </View>
+      </If>
 
       {/* Main Editor Canvas */}
-      <View class="flex-1 flex-col bg-background overflow-hidden">
+      <View class="flex-1 flex-col bg-background overflow-hidden" testID="pages-editor-canvas">
         <If
           when={Boolean(selectedPage())}
           else={
@@ -680,23 +1199,76 @@ export function PagesView(): JSX.Element {
               <ToneEmpty
                 title={t("pages.emptyCanvas")}
                 actionLabel={t("pages.newDoc")}
-                onAction={() => openCreateDialog("page")}
+                onAction={() => void handleInstantCreatePage()}
               />
             </View>
           }
         >
-          {/* Single Minimal 46px Top Bar with width-locked save status */}
+          {/* Single Minimal 46px Top Bar: Breadcrumbs + Width-locked save status + Actions */}
           <View class="h-[46px] flex-row items-center justify-between px-6 border-b border-border gap-3">
-            <View class="w-[72px] flex-row items-center gap-2">
-              <View
-                class={`h-1.5 w-1.5 rounded-full transition-colors duration-150 ${saveStatus() === "dirty" ? "bg-warning" : "bg-added"}`}
-              />
-              <Text class="text-xs text-ink-tertiary" testID="pages-save-status">
-                {saveLabel()}
-              </Text>
+            <View class="flex-1 flex-row items-center gap-1.5 min-w-0" testID="pages-breadcrumbs">
+              <Each of={breadcrumbs()} key={(seg) => seg.id}>
+                {(seg, index) => (
+                  <View class="flex-row items-center gap-1 min-w-0">
+                    <If when={index() > 0}>
+                      <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+                    </If>
+                    <If
+                      when={seg().kind === "folder"}
+                      else={
+                        <Text
+                          class="text-xs font-medium text-foreground truncate max-w-[260px]"
+                          testID="pages-breadcrumb-current"
+                        >
+                          {seg().title}
+                        </Text>
+                      }
+                    >
+                      <Button
+                        testID={`pages-breadcrumb-folder-${seg().id}`}
+                        accessibilityLabel={seg().title}
+                        style={MOTION.hover}
+                        class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field"
+                        onPress={() => {
+                          selectedFolderId.set(seg().id);
+                          if (!expandedIds().includes(seg().id)) {
+                            expandedIds.update((ids) => [...ids, seg().id]);
+                          }
+                        }}
+                      >
+                        <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">
+                          {seg().title}
+                        </Text>
+                      </Button>
+                    </If>
+                  </View>
+                )}
+              </Each>
             </View>
 
-            <View class="flex-row items-center gap-1.5">
+            <View class="flex-row items-center gap-2 shrink-0">
+              <View class="w-[72px] flex-row items-center justify-end gap-1.5">
+                <View
+                  class={`h-1.5 w-1.5 rounded-full transition-colors duration-150 ${saveStatus() === "dirty" ? "bg-warning" : "bg-added"}`}
+                />
+                <Text class="text-xs text-ink-tertiary tabular-nums" testID="pages-save-status">
+                  {saveLabel()}
+                </Text>
+              </View>
+
+              <ToneButton
+                label={editorCopy().renameDocBtn}
+                variant="ghost"
+                size="sm"
+                testID="pages-rename-doc-btn"
+                onPress={() => {
+                  const p = selectedPage();
+                  if (!p) return;
+                  renameTarget.set(p);
+                  renameName.set(pageTitle() || p.title);
+                  renameError.set(null);
+                }}
+              />
               <ToneButton
                 label={t("pages.outline")}
                 variant="ghost"
@@ -729,9 +1301,12 @@ export function PagesView(): JSX.Element {
             </View>
           </View>
 
-          {/* Centered Reading Column: Inline Title + Native RichEditor */}
+          {/* Centered Reading Column: Inline Title + Native RichEditor + Floating Command/Wiki Popups */}
           <View class="flex-1 px-10 pt-6 pb-4 max-w-[820px] w-full self-center flex-col gap-3 overflow-hidden">
             <Input
+              ref={(ref) => {
+                titleInputRef = ref;
+              }}
               value={pageTitle()}
               placeholder={t("pages.untitled")}
               accessibilityLabel={t("pages.docTitleA11y")}
@@ -746,65 +1321,180 @@ export function PagesView(): JSX.Element {
                 pageTitle.set(value);
                 if (!titleComposing) scheduleAutoSave();
               }}
+              onSubmit={() => {
+                if (titleComposing) return;
+                editorRef?.focus();
+              }}
             />
 
-            <RichEditor
-              class="flex-1"
-              editor={editorSession}
-              editable={true}
-              placeholder={t("pages.startWriting")}
-              accessibilityLabel={t("pages.editorA11y")}
-              testID="pages-rich-editor"
-              classes={{
-                root: "text-foreground",
-                content: "text-foreground",
-                caret: "bg-foreground",
-                placeholder: "text-ink-tertiary",
-                selection: "bg-tint-strong",
-                nodes: {
-                  "heading[level=1]": "text-2xl font-semibold text-foreground",
-                  "heading[level=2]": "text-xl font-semibold text-foreground",
-                  "heading[level=3]": "text-lg font-medium text-foreground",
-                  paragraph: "text-base text-foreground",
-                  codeBlock: "bg-code-bg rounded-md p-3 font-mono text-sm text-foreground",
-                },
-                marks: {
-                  bold: "font-semibold text-foreground",
-                  code: "bg-code-bg px-1 rounded-sm font-mono text-sm text-foreground",
-                  link: "text-cobalt underline",
-                },
-              }}
-              styles={{
-                root: { fontWeight: typographyPrefs().uiFontWeight },
-                content: { fontWeight: typographyPrefs().uiFontWeight },
-                nodes: {
-                  "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
-                  "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
-                  "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
-                  codeBlock: {
-                    fontSize: typographyPrefs().codeFontSize,
-                    fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                  },
-                },
-              }}
-              onCompositionChange={({ composing }) => {
-                editorComposing.set(composing);
-                if (!composing && !suppressSessionSync) {
-                  markdownMirror.set(editorSession.getMarkdown());
-                  scheduleAutoSave();
+            <View class="flex-1 relative overflow-hidden">
+              <RichEditor
+                ref={(ref) => {
+                  editorRef = ref;
+                }}
+                class="flex-1"
+                editor={editorSession}
+                editable={true}
+                pasteMaxSize={20 * 1024 * 1024}
+                placeholder={editorCopy().slashPlaceholderHint}
+                accessibilityLabel={t("pages.editorA11y")}
+                testID="pages-rich-editor"
+                bubbleMenuPlacement="top"
+                bubbleMenuOffset={8}
+                bubbleMenu={
+                  <If when={bubbleMenuVisible()}>
+                    <SelectionBubbleBar
+                      format={selectionFormat()}
+                      onToggleBold={() => runBubbleCommand(() => editorSession.run(toggleMark("bold")))}
+                      onToggleItalic={() => runBubbleCommand(() => editorSession.run(toggleMark("italic")))}
+                      onToggleStrike={() => runBubbleCommand(() => editorSession.run(toggleMark("strike")))}
+                      onToggleCode={() => runBubbleCommand(() => editorSession.run(toggleMark("code")))}
+                      onSetLink={(href) => runBubbleCommand(() => editorSession.run(setLink({ href })))}
+                      onUnsetLink={() => runBubbleCommand(() => editorSession.run(unsetLink()))}
+                      onTurnIntoH1={() =>
+                        runBubbleCommand(() =>
+                          editorSession.run(toggleNode("heading", "paragraph", { level: 1 })),
+                        )
+                      }
+                      onTurnIntoH2={() =>
+                        runBubbleCommand(() =>
+                          editorSession.run(toggleNode("heading", "paragraph", { level: 2 })),
+                        )
+                      }
+                      onTurnIntoParagraph={() =>
+                        runBubbleCommand(() => editorSession.run(setNode("paragraph")))
+                      }
+                    />
+                  </If>
                 }
-              }}
-              onChange={() => {
-                if (suppressSessionSync || editorComposing()) return;
-                markdownMirror.set(editorSession.getMarkdown());
-                scheduleAutoSave();
-              }}
-            />
+                classes={{
+                  root: "text-foreground",
+                  content: "text-foreground pb-24",
+                  caret: "bg-foreground",
+                  placeholder: "text-ink-tertiary",
+                  selection: "bg-tint-strong",
+                  gapCursor: "bg-foreground",
+                  dropCursor: "bg-cobalt",
+                  bulletMarker: "text-ink-tertiary",
+                  orderedMarker: "text-ink-tertiary tabular-nums",
+                  taskCheckbox:
+                    "h-4 w-4 rounded-[4px] border border-outline bg-background checked:bg-primary checked:border-primary mr-2 mt-0.5",
+                  taskCheckmark: "text-primary-foreground",
+                  selectedCell: "bg-tint-strong",
+                  tableGrip: "bg-tint-strong rounded-xs",
+                  tableResizeHandle: "bg-cobalt",
+                  tableDropIndicator: "bg-cobalt",
+                  nodes: {
+                    "heading[level=1]": "text-2xl font-semibold text-foreground mt-5 mb-2",
+                    "heading[level=2]": "text-xl font-semibold text-foreground mt-4 mb-1.5",
+                    "heading[level=3]": "text-lg font-medium text-foreground mt-3 mb-1",
+                    paragraph: "text-base text-foreground my-1",
+                    blockquote: "border-l-2 border-outline pl-3.5 py-0.5 my-2 text-ink-secondary",
+                    bulletList: "pl-5 my-1.5 gap-0.5",
+                    orderedList: "pl-5 my-1.5 gap-0.5",
+                    listItem: "my-0.5",
+                    taskList: "pl-1 my-1.5 gap-1",
+                    taskItem: "my-0.5",
+                    codeBlock:
+                      "bg-code-bg border border-border rounded-[8px] px-3.5 py-2.5 my-2 font-mono text-sm text-foreground",
+                    horizontalRule: "h-[1px] bg-border my-4",
+                    table: "my-3 border border-border rounded-[8px] overflow-hidden",
+                    tableRow: "border-b border-border",
+                    tableHeader:
+                      "bg-surface px-3 py-2 text-xs font-medium text-ink-secondary border-r border-border",
+                    tableCell: "px-3 py-2 text-sm text-foreground border-r border-border",
+                    image: "rounded-[8px] my-2 max-w-full",
+                  },
+                  marks: {
+                    bold: "font-semibold text-foreground",
+                    italic: "italic text-foreground",
+                    strike: "line-through text-ink-tertiary",
+                    underline: "underline text-foreground",
+                    code: "bg-code-bg px-1.5 py-0.5 rounded-[4px] font-mono text-sm text-foreground",
+                    link: "text-cobalt underline",
+                  },
+                }}
+                styles={{
+                  root: { fontWeight: typographyPrefs().uiFontWeight },
+                  content: { fontWeight: typographyPrefs().uiFontWeight },
+                  nodes: {
+                    "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
+                    "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
+                    "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
+                    codeBlock: {
+                      fontSize: typographyPrefs().codeFontSize,
+                      fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                    },
+                  },
+                }}
+                onScroll={({ offset, size }) => {
+                  editorScrollY.set(offset.y);
+                  if (size.height > 0) {
+                    editorViewportHeight.set(size.height);
+                  }
+                }}
+                onSelectionChange={({ selection }) => {
+                  if (suppressSessionSync) return;
+                  syncSelectionFormat(selection);
+                  syncOverlaysFromSession();
+                }}
+                onPasteFiles={({ paste }) => {
+                  void handlePasteFiles(paste);
+                }}
+                onCompositionChange={({ composing }) => {
+                  editorComposing.set(composing);
+                  if (!composing && !suppressSessionSync) {
+                    refreshDocMirrors();
+                    syncOverlaysFromSession();
+                    scheduleAutoSave();
+                  }
+                }}
+                onChange={() => {
+                  if (suppressSessionSync || editorComposing()) return;
+                  refreshDocMirrors();
+                  syncOverlaysFromSession();
+                  scheduleAutoSave();
+                }}
+              />
+
+              {/* `/` Slash Command Floating Menu */}
+              <If when={slashActive()}>
+                <SlashMenu
+                  commands={slashCommands()}
+                  activeIndex={slashActiveIndex()}
+                  query={slashQuery()}
+                  position={slashPosition()}
+                  onSelect={handleExecuteSlashCommand}
+                  onDismiss={() => {
+                    closeSlashMenu();
+                    editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
+                  }}
+                />
+              </If>
+
+              {/* `[[` WikiLink Autocomplete Floating Popup */}
+              <If when={Boolean(wikiTrigger())}>
+                <WikiLinkPopup
+                  candidates={wikiCandidates()}
+                  activeIndex={wikiActiveIndex()}
+                  query={wikiTrigger()?.query ?? ""}
+                  position={wikiPosition()}
+                  onSelect={handleSelectWikiCandidate}
+                  onDismiss={() => {
+                    const trigger = wikiTrigger();
+                    if (trigger) {
+                      wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
+                    }
+                    closeWikiPopup();
+                  }}
+                />
+              </If>
+            </View>
           </View>
         </If>
       </View>
 
-      {/* Outline & Backlinks Drawer */}
+      {/* Outline, Embeds & Backlinks Drawer */}
       <ToneSheet
         open={outlineDrawerOpen()}
         title={t("pages.outlineAndBacklinks")}
@@ -818,20 +1508,57 @@ export function PagesView(): JSX.Element {
             when={headings().length > 0}
             else={<Text class="text-xs text-ink-tertiary">{t("pages.noHeadings")}</Text>}
           >
-            <View class="gap-1">
+            <View class="gap-0.5">
               <Each of={headings()} key={(h) => h.id}>
                 {(heading) => (
-                  <View
-                    class="py-1 px-2 rounded-sm"
-                    style={{ paddingLeft: 8 + (heading().level - 1) * 14 }}
+                  <Button
+                    testID={`pages-outline-heading-${heading().index}`}
+                    accessibilityLabel={formatEditorText(editorCopy().outlineJumpA11y, {
+                      text: heading().text,
+                    })}
+                    style={{
+                      ...MOTION.hover,
+                      paddingLeft: 8 + (heading().level - 1) * 14,
+                    }}
+                    class="py-1.5 pr-2 rounded-[6px] items-start hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring"
+                    onPress={() => handleJumpToHeading(heading())}
                   >
                     <Text class="text-sm text-foreground truncate">{heading().text}</Text>
-                  </View>
+                  </Button>
                 )}
               </Each>
             </View>
           </If>
         </View>
+
+        <If when={fdbEmbeds().length > 0}>
+          <View class="gap-2 pt-3 border-t border-border" testID="pages-embeds-section">
+            <Text class="text-xs font-medium text-ink-tertiary">{editorCopy().embedsSection}</Text>
+            <View class="gap-1.5">
+              <Each of={fdbEmbeds()} key={(emb) => emb.uri}>
+                {(emb) => (
+                  <Button
+                    testID={`pages-embed-${emb().uri}`}
+                    accessibilityLabel={formatEditorText(editorCopy().openEmbedA11y, {
+                      uri: emb().uri,
+                    })}
+                    style={MOTION.press}
+                    class="rounded-[10px] bg-surface border border-border px-3 py-2 flex-row items-center justify-between gap-2 hover:bg-tint-field active:scale-[0.98]"
+                    onPress={() => {
+                      props.onOpenEmbedUri?.(emb().uri);
+                      outlineDrawerOpen.set(false);
+                    }}
+                  >
+                    <Text class="text-xs font-mono text-cobalt truncate flex-1">{emb().uri}</Text>
+                    <If when={Boolean(emb().view)}>
+                      <Text class="text-xs text-ink-tertiary">{emb().view ?? ""}</Text>
+                    </If>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </View>
+        </If>
 
         <If when={wikiLinks().length > 0}>
           <View class="gap-2 pt-3 border-t border-border">
@@ -869,7 +1596,7 @@ export function PagesView(): JSX.Element {
                     style={MOTION.press}
                     class="rounded-[12px] bg-surface p-3 gap-1 items-start hover:bg-tint-field active:scale-[0.98]"
                     onPress={() => {
-                      selectPageById(link().pageId);
+                      selectPageById(link().pageId, { notifyParent: true });
                       outlineDrawerOpen.set(false);
                     }}
                   >
@@ -885,50 +1612,46 @@ export function PagesView(): JSX.Element {
         </View>
       </ToneSheet>
 
-      {/* Create Page / Folder Dialog */}
+      {/* Create Folder Dialog (New Page is instant one-click) */}
       <ToneDialog
-        open={createDialogKind() !== "none"}
-        title={createDialogKind() === "folder" ? t("pages.newFolder") : t("pages.newDoc")}
+        open={createFolderDialogOpen()}
+        title={t("pages.newFolder")}
         description={
           selectedFolder()
             ? t("pages.underFolder", { name: selectedFolder()?.title ?? "" })
             : undefined
         }
         testID="pages-create-dialog"
-        onClose={() => createDialogKind.set("none")}
+        onClose={() => createFolderDialogOpen.set(false)}
         footer={
           <View class="flex-row items-center gap-2">
             <ToneButton
               label={t("common.cancel")}
               variant="ghost"
-              onPress={() => createDialogKind.set("none")}
+              onPress={() => createFolderDialogOpen.set(false)}
             />
             <ToneButton
               label={t("common.create")}
               variant="primary"
-              busy={creating()}
+              busy={creatingFolder()}
               testID="pages-confirm-create"
-              onPress={() => void handleConfirmCreate()}
+              onPress={() => void handleConfirmCreateFolder()}
             />
           </View>
         }
       >
         <ToneInput
-          label={createDialogKind() === "folder" ? t("pages.nameLabel") : t("pages.titleLabel")}
-          value={createName()}
-          placeholder={
-            createDialogKind() === "folder"
-              ? t("pages.folderNamePlaceholder")
-              : t("pages.docTitlePlaceholder")
-          }
-          error={createError()}
+          label={t("pages.nameLabel")}
+          value={createFolderName()}
+          placeholder={t("pages.folderNamePlaceholder")}
+          error={createFolderError()}
           autoFocus={true}
           testID="pages-create-name-input"
           onChange={(v) => {
-            createName.set(v);
-            if (createError()) createError.set(null);
+            createFolderName.set(v);
+            if (createFolderError()) createFolderError.set(null);
           }}
-          onSubmit={() => void handleConfirmCreate()}
+          onSubmit={() => void handleConfirmCreateFolder()}
         />
       </ToneDialog>
 
@@ -942,7 +1665,11 @@ export function PagesView(): JSX.Element {
         onClose={() => renameTarget.set(null)}
         footer={
           <View class="flex-row items-center gap-2">
-            <ToneButton label={t("common.cancel")} variant="ghost" onPress={() => renameTarget.set(null)} />
+            <ToneButton
+              label={t("common.cancel")}
+              variant="ghost"
+              onPress={() => renameTarget.set(null)}
+            />
             <ToneButton
               label={t("common.save")}
               variant="primary"
@@ -968,4 +1695,8 @@ export function PagesView(): JSX.Element {
       </ToneDialog>
     </View>
   );
+}
+
+export function PagesView(): JSX.Element {
+  return <PageEditorCanvas hideSidebar={false} />;
 }
