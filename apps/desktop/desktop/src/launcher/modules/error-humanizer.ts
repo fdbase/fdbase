@@ -33,6 +33,12 @@ const ERROR_CODE_DICT_KEY: Readonly<Record<string, string>> = Object.freeze({
   PERMISSION_DENIED: "errPermissionDenied",
   OFFLINE_MODE: "errOfflineMode",
   PLUGIN_NOT_INSTALLED: "errPluginMissing",
+  LOCAL_BIN_MISSING: "personalStartError",
+  LOCAL_PG_BIN_MISSING: "personalStartError",
+  LOCAL_START_TIMEOUT: "personalStartError",
+  LOCAL_EXITED_EARLY: "personalStartError",
+  LOCAL_EXITED_UNEXPECTEDLY: "personalStartError",
+  LOCAL_INSTANCE_NOT_READY: "personalStartError",
 });
 
 /**

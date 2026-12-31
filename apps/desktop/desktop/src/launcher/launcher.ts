@@ -1463,6 +1463,16 @@ document.addEventListener("keydown", (e) => {
     }
     if (currentView === "pair" && shellApi) { void shellApi.cancelPair().then(() => initLauncherView()); return; }
     if (currentView === "offline") { void initLauncherView(); return; }
+    if (currentView === "launcher" && urlInput && document.activeElement === urlInput && urlInput.value.trim()) {
+      if (probeTimer !== null) { clearTimeout(probeTimer); probeTimer = null; }
+      urlInput.value = "";
+      lastProbe = null;
+      syncClearBtnVisibility();
+      setProbeState("", "");
+      clearDiagnosticCard();
+      setConnectBtnStatus("idle", { shake: false });
+      return;
+    }
     if (shellApi && currentView === "launcher") void shellApi.returnToServer();
     return;
   }
@@ -1576,6 +1586,9 @@ async function applyShellRoute(route: ShellRouteEventIPC | null | undefined) {
     return true;
   }
   await initLauncherView();
+  if (route.tab === "url" || route.tab === "pair" || route.tab === "personal") {
+    setLauncherMode(route.tab, { focus: route.tab !== "personal" });
+  }
   return true;
 }
 

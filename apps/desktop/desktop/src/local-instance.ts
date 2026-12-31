@@ -13,7 +13,7 @@ import type {
 } from "./ipc-types.js";
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 6_000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 9_000;
 const MAX_STDERR_LINES = 24;
 const MAX_STDOUT_BUF = 64 * 1024;
 
@@ -193,6 +193,9 @@ export class LocalInstanceSupervisor {
       throw new Error(this.error);
     }
 
+    if (this.child && this.child.exitCode === null) {
+      await this.stop();
+    }
     fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.stopping = false;
     this.state = "starting";
@@ -222,6 +225,7 @@ export class LocalInstanceSupervisor {
 
     try {
       // Keep stdin open as parent-alive pipe watchdog (never call stdin.end()).
+      child.stdin?.on("error", () => {});
       child.stdin?.write(`${JSON.stringify({ bootstrap_token: token })}\n`);
     } catch (err) {
       this.logger.warn("Failed writing bootstrap token to local instance stdin:", err);
@@ -239,7 +243,14 @@ export class LocalInstanceSupervisor {
       };
 
       const timer = setTimeout(() => {
+        try { child.stdin?.end(); } catch { /* ignore */ }
         try { child.kill("SIGTERM"); } catch { /* ignore */ }
+        const forceKill = setTimeout(() => {
+          if (child.exitCode === null) {
+            try { child.kill("SIGKILL"); } catch { /* ignore */ }
+          }
+        }, this.shutdownTimeoutMs);
+        forceKill.unref?.();
         finish(false, new Error(`LOCAL_START_TIMEOUT:${this.readyTimeoutMs}ms`));
       }, this.readyTimeoutMs);
       timer.unref?.();

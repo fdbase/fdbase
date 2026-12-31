@@ -99,7 +99,7 @@ impl ManagedPg {
                 .arg("-c")
                 .arg(format!("unix_socket_directories={}", sock_dir.display()))
                 .stdin(Stdio::null())
-                .stdout(Stdio::inherit())
+                .stdout(Stdio::null())
                 .stderr(Stdio::inherit());
 
             let child = cmd.spawn().map_err(|err| {
@@ -131,7 +131,7 @@ impl ManagedPg {
                 .arg("-p")
                 .arg(port.to_string())
                 .stdin(Stdio::null())
-                .stdout(Stdio::inherit())
+                .stdout(Stdio::null())
                 .stderr(Stdio::inherit());
 
             let child = cmd.spawn().map_err(|err| {
@@ -221,14 +221,14 @@ fn acquire_exclusive_lock(data_dir: &Path) -> Result<LocalLockGuard, AppError> {
                     .ok()
                     .and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<u32>().ok()));
                 if let Some(pid) = existing_pid
-                    && is_process_alive(pid)
+                    && is_live_fdbase_process(pid)
                 {
                     return Err(AppError::Conflict(format!(
                         "another `fdbase local` instance (pid={pid}) already holds lock '{}'",
                         lock_path.display()
                     )));
                 }
-                // Stale lock from a previously terminated process; remove and retry once.
+                // Stale lock from a previously terminated process (or recycled PID); remove and retry once.
                 let _ = fs::remove_file(&lock_path);
             }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
@@ -395,22 +395,47 @@ fn is_live_postgres_process(pid: u32) -> bool {
 
     #[cfg(unix)]
     {
-        let output = std::process::Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output();
-        match output {
-            Ok(out) if out.status.success() => {
-                let comm = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-                comm.contains("postgres") || comm.contains("postmaster")
-            }
-            _ => false,
-        }
+        process_comm_matches(pid, &["postgres", "postmaster"]).unwrap_or(false)
     }
 
     #[cfg(not(unix))]
     {
         false
     }
+}
+
+fn is_live_fdbase_process(pid: u32) -> bool {
+    if !is_process_alive(pid) {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+
+    #[cfg(unix)]
+    {
+        // Conservative on `ps` errors: assume live to avoid breaking an active lock.
+        process_comm_matches(pid, &["fdbase"]).unwrap_or(true)
+    }
+
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(unix)]
+fn process_comm_matches(pid: u32, needles: &[&str]) -> Option<bool> {
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let comm = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    Some(needles.iter().any(|needle| comm.contains(needle)))
 }
 
 #[cfg(unix)]
@@ -556,7 +581,24 @@ fn prepare_private_socket_dir(data_dir: &Path) -> Result<PathBuf, AppError> {
             sock_dir.display()
         ))
     })?;
+    cleanup_stale_pg_sockets(&sock_dir);
     Ok(sock_dir)
+}
+
+#[cfg(unix)]
+fn cleanup_stale_pg_sockets(sock_dir: &Path) {
+    let Ok(entries) = fs::read_dir(sock_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with(".s.PGSQL.") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Computes the private Unix domain socket directory for PostgreSQL, falling back to
@@ -623,10 +665,11 @@ async fn wait_for_pg_ready(
             cmd.arg("-q")
                 .arg("-U")
                 .arg(pg_user)
-                .arg("-d")
-                .arg("postgres");
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             if let Some(dir) = sock_dir {
-                cmd.arg("-h").arg(dir);
+                cmd.arg("-d").arg("postgres").arg("-h").arg(dir);
             } else {
                 cmd.arg("-d").arg(admin_url);
             }
@@ -664,6 +707,7 @@ async fn ensure_fdbase_database(admin_url: &str) -> Result<(), AppError> {
             .await
             .map_err(|err| AppError::Internal(format!("failed creating fdbase database: {err}")))?;
     }
+    admin_pool.pool().close().await;
     Ok(())
 }
 
@@ -740,5 +784,50 @@ mod tests {
         let missing = PathBuf::from("/nonexistent/fdbase-pg17/bin");
         let err = resolve_pg_bin_dir_with(Some(&missing), None, None, None);
         assert!(matches!(err, Err(AppError::Config(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_stale_pg_sockets_removes_only_pgsql_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = env::temp_dir().join(format!(
+            "fdbase-pg-sock-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir)?;
+        let sock = dir.join(".s.PGSQL.5432");
+        let lock = dir.join(".s.PGSQL.5432.lock");
+        let other = dir.join("keep.txt");
+        fs::write(&sock, "")?;
+        fs::write(&lock, "999999\n")?;
+        fs::write(&other, "ok")?;
+
+        cleanup_stale_pg_sockets(&dir);
+        assert!(!sock.exists(), "stale .s.PGSQL socket should be removed");
+        assert!(!lock.exists(), "stale .s.PGSQL lock should be removed");
+        assert!(other.exists(), "unrelated files must remain untouched");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn acquire_exclusive_lock_recovers_from_dead_pid_lock() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = env::temp_dir().join(format!(
+            "fdbase-lock-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir)?;
+        let lock_path = dir.join(LOCAL_LOCK_FILENAME);
+        fs::write(&lock_path, "999999\n")?;
+
+        {
+            let _guard = acquire_exclusive_lock(&dir)?;
+            let contents = fs::read_to_string(&lock_path)?;
+            assert_eq!(contents.trim(), std::process::id().to_string());
+        }
+        assert!(!lock_path.exists(), "lock file must be removed on drop");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

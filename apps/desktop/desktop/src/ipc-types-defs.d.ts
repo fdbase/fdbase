@@ -162,7 +162,13 @@ export interface WindowBoundsState {
 export interface TitleBarInset {
   readonly left: number; readonly right: number; readonly height: number; readonly top?: number;
 }
-export type DesktopOsCommand = "go-home" | "toggle-command-palette" | "toggle-zen-mode" | "focus-search";
+export type DesktopOsCommand =
+  | "go-home"
+  | "toggle-command-palette"
+  | "toggle-zen-mode"
+  | "focus-search"
+  | "nav-back"
+  | "nav-forward";
 export interface DesktopOsCommandEventIPC { readonly command: DesktopOsCommand; }
 export interface DesktopAppInfo {
   readonly version: string; readonly platform: string; readonly arch: string;

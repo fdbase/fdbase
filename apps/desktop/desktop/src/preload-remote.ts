@@ -3,7 +3,8 @@ import type * as T from "./ipc-types.js";
 import type { ParsedFDBDeepLink } from "./security.js"; const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const VALID_DECISIONS = new Set<string>(["allow", "allow_once", "allow_always", "deny"]);
 const VALID_AUDIO_CONSENT_MODES = new Set<string>(["explicit_banner", "announced_notice", "local_private"]);
-const VALID_OS_COMMANDS = new Set<string>(["go-home", "toggle-command-palette", "toggle-zen-mode", "focus-search"]);
+const VALID_OS_COMMANDS = new Set<string>(["go-home", "toggle-command-palette", "toggle-zen-mode", "focus-search",
+  "nav-back", "nav-forward"]);
 const BUNDLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$/; const reqStr = (v: unknown, n: string): string => {
   if (typeof v !== "string" || !v.trim()) throw new Error(`[INVALID_INPUT] ${n}`); return v.trim(); };
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);

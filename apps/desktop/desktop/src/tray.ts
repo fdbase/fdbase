@@ -7,7 +7,7 @@ export function buildTrayMenuTemplate(state: TrayMenuState, a: TrayMenuActions):
   const active = state.servers.find((s) => s.id === state.activeServerId) ?? null;
   const brand = active?.brandName || state.brandName || "FDBase";
   const labelOf = (s: ServerSummary) => s.alias ||
-    (/^(local fdbase|127\.0\.0\.1|localhost)/i.test(s.name) ? t("本机工作台", "Local Workspace") : s.name);
+    (/^(local fdbase|127\.0\.0\.1|localhost)/i.test(s.name) ? t("我的本机", "Local Workspace") : s.name);
   const mk = (id: string, x: string, y: string, fn?: () => void): MenuItemConstructorOptions =>
     ({ id, label: t(x, y).trim(), ...(fn ? { click: () => fn() } : { enabled: false }) });
   const srvMenu: MenuItemConstructorOptions[] = state.servers.length ? state.servers.map((srv) => ({
@@ -38,7 +38,7 @@ export function buildTrayMenuTemplate(state: TrayMenuState, a: TrayMenuActions):
       ...(uItem ? [uItem] : [])] : [];
   return [{ id: "header", label: active ? labelOf(active) : brand, enabled: false }, { type: "separator" },
     mk("open-workbench", "打开工作台", "Open Workbench", a.onOpenWorkbench), ...(a.onGoDesktopHome
-      ? [mk("go-desktop-home", "回到桌面 Home", "Desktop Home", a.onGoDesktopHome)] : []), ...(a.onOpenQuickCapture
+      ? [mk("go-desktop-home", "回到工作台首页", "Desktop Home", a.onGoDesktopHome)] : []), ...(a.onOpenQuickCapture
       ? [mk("quick-capture", "快速速记 (⌥Space)", "Quick Capture (⌥Space)", a.onOpenQuickCapture)] : []),
     ...(state.isRecordingActive ? [mk("recording-active-status", "● 正在进行会议录音", "● Meeting Recording Active"),
       ...(a.onStopMeetingRecording ? [mk("stop-meeting-recording", "停止会议录音", "Stop Meeting Recording",
@@ -63,8 +63,10 @@ export class DesktopTrayController { private tray: TrayLike | null = null;
       this.tray.on("double-click", () => this.actions.onOpenWorkbench()); } this.update(s); }
   update(s: TrayMenuState): void { if (!this.tray) return;
     const a = s.servers.find((x) => x.id === s.activeServerId), title = a?.brandName || s.brandName || "FDBase";
-    const alias = a ? a.alias || a.name : "";
-    const rec = s.isRecordingActive ? (s.locale?.toLowerCase().startsWith("zh") ? " · 录音中" : " · Recording") : "";
+    const zh = (s.locale || "").toLowerCase().startsWith("zh");
+    const alias = a ? a.alias || (/^(local fdbase|127\.0\.0\.1|localhost)/i.test(a.name)
+      ? (zh ? "我的本机" : "Local Workspace") : a.name) : "";
+    const rec = s.isRecordingActive ? (zh ? " · 录音中" : " · Recording") : "";
     this.tray.setToolTip(`${title}${alias ? ` (${alias})` : ""}${rec}`);
     this.tray.setContextMenu(this.deps.MenuApi.buildFromTemplate(buildTrayMenuTemplate(s, this.actions))); }
   destroy(): void { this.tray?.destroy(); this.tray = null; } }

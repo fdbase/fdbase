@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
-use fdbase_core::CoreServices;
 use fdbase_platform::{BlobBackend, PlatformConfig};
-use fdbase_proto::AppError;
+use fdbase_proto::dto::bots::CreateBotRequest;
 use fdbase_proto::dto::setup::SetupInitRequest;
+use fdbase_proto::{AppError, Principal, Role, SessionId};
+use fdbase_server::RuntimeServices;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -125,7 +126,7 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
 
     // 4. Auto-initialize single-user local workspace on first run.
     if let Some(services) = state.services.as_ref()
-        && let Err(err) = ensure_local_workspace_initialized(&services.core).await
+        && let Err(err) = ensure_local_workspace_initialized(services).await
     {
         shutdown.cancel();
         let _ = refinery_worker.await;
@@ -133,6 +134,14 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
             pg.shutdown().await;
         }
         return Err(err);
+    }
+
+    if shutdown.is_cancelled() {
+        let _ = refinery_worker.await;
+        if let Some(pg) = managed_pg {
+            pg.shutdown().await;
+        }
+        return Ok(());
     }
 
     // 5. Bind HTTP listener (supporting `:0`) and emit single-line JSON ready event.
@@ -172,8 +181,8 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
     serve_res
 }
 
-async fn ensure_local_workspace_initialized(core: &CoreServices) -> Result<(), AppError> {
-    let status = core.setup.status().await?;
+async fn ensure_local_workspace_initialized(services: &RuntimeServices) -> Result<(), AppError> {
+    let status = services.core.setup.status().await?;
     if status.initialized {
         return Ok(());
     }
@@ -182,13 +191,14 @@ async fn ensure_local_workspace_initialized(core: &CoreServices) -> Result<(), A
     rand::rngs::OsRng.fill_bytes(&mut random_bytes);
     let random_password = hex::encode(random_bytes);
 
-    match core
+    match services
+        .core
         .setup
         .initialize(
             SetupInitRequest {
                 site_name: "我的本机".to_string(),
                 admin_email: "local@fdbase.local".to_string(),
-                admin_display_name: "Local Owner".to_string(),
+                admin_display_name: "本机用户".to_string(),
                 admin_password: random_password,
                 default_space_name: "个人空间".to_string(),
             },
@@ -197,7 +207,38 @@ async fn ensure_local_workspace_initialized(core: &CoreServices) -> Result<(), A
         )
         .await
     {
-        Ok(_) => {
+        Ok(init_res) => {
+            let principal = Principal {
+                user_id: init_res.user.id,
+                org_id: init_res.org.id,
+                role: Role::Owner,
+                email: init_res.user.email,
+                display_name: init_res.user.display_name,
+                session_id: SessionId::new(),
+            };
+            if let Err(err) = services
+                .bots
+                .create_bot(
+                    &principal,
+                    init_res.default_space.id,
+                    CreateBotRequest {
+                        slug: "assistant".to_string(),
+                        name: "本机助手".to_string(),
+                        description: Some("整理会议纪要、梳理本地项目与日常问答".to_string()),
+                        avatar_emoji: None,
+                        system_prompt: Some(
+                            "你是运行在本机工作台的个人协作助手，回答简洁、清晰、直接可用。"
+                                .to_string(),
+                        ),
+                        harness_engine: None,
+                        model: None,
+                        enabled: Some(true),
+                    },
+                )
+                .await
+            {
+                tracing::warn!(error = %err, "failed seeding starter local bot (non-fatal)");
+            }
             tracing::info!("initialized default local workspace (我的本机 / 个人空间)");
             Ok(())
         }

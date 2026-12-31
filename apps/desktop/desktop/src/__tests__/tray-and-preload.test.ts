@@ -77,12 +77,15 @@ test("buildTrayMenuTemplate & DesktopTrayController handle server switch, comput
     { brandName: "FDBase", servers, activeServerId: "corp", computeNode: makeComputeSnapshot(false), locale: "zh-CN" },
     {
       onOpenWorkbench: () => {},
+      onGoDesktopHome: () => calls.push("go-home-zh"),
       onOpenQuickCapture: () => calls.push("quick-capture-zh"),
       onSwitchServer: () => {},
       onToggleComputeNode: () => {},
       onQuit: () => {},
     },
   );
+  const zhHomeItem = zhMenu.find((i) => i.id === "go-desktop-home");
+  assert.equal(zhHomeItem?.label, "回到工作台首页", "ZH tray menu must use plain Chinese without mixed English");
   const zhQcItem = zhMenu.find((i) => i.id === "quick-capture");
   assert.ok(zhQcItem && zhQcItem.label?.includes("快速速记"), "ZH tray menu must expose 快速速记 item");
   zhQcItem.click?.({} as never, undefined, {} as never);

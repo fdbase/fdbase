@@ -6,8 +6,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { LocalInstanceSupervisor } from "../local-instance.js";
-import { FDBaseDesktopApp, type ElectronRuntimeLike } from "../main.js";
+import {
+  FDBaseDesktopApp,
+  TONE_WINDOW_BG_DARK,
+  TONE_WINDOW_BG_LIGHT,
+  type ElectronRuntimeLike,
+} from "../main.js";
 import { REMOTE_IPC_CHANNELS } from "../preload-remote.js";
+import { SHELL_IPC_CHANNELS } from "../preload-shell.js";
 import { SHELL_APP_ORIGIN, WORKBENCH_APP_ORIGIN } from "../security.js";
 
 function createFakeElectronRuntime(opts: { userDataDir: string }) {
@@ -324,6 +330,125 @@ test("packaged app: first launch skips onboarding launcher and opens local workb
     assert.equal(ctx.mode, "embedded");
     assert.equal(ctx.activeServerId, "local");
     assert.equal(ctx.apiBaseUrl, "http://127.0.0.1:44123");
+  } finally {
+    await app.shutdown();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+test("native craft: Codync window chrome bg, macOS traffic lights (x:14, y:14), embedded RETURN_TO_SERVER & nav-back/forward", async () => {
+  assert.equal(TONE_WINDOW_BG_LIGHT, "#ebebec");
+  assert.equal(TONE_WINDOW_BG_DARK, "#1e1e1e");
+
+  const userDataDir = makeTmpDir("fdbase-native-craft-");
+  const webDir = makeTmpDir("fdbase-native-web-");
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><html><body>OK</body></html>");
+
+  let windowOpts: any = null;
+  let appMenuItems: any[] = [];
+  const ipcHandlers = new Map<string, (ev: any, ...args: unknown[]) => unknown>();
+  const createdViews: Array<{ loadedUrls: string[]; sent: Array<{ ch: string; payload: unknown }> }> = [];
+
+  class RichView {
+    readonly loadedUrls: string[] = [];
+    readonly sent: Array<{ ch: string; payload: unknown }> = [];
+    readonly webContents: any;
+    constructor() {
+      const self = this;
+      this.webContents = {
+        id: createdViews.length + 1,
+        loadURL: async (u: string) => { self.loadedUrls.push(u); },
+        getURL: () => self.loadedUrls[self.loadedUrls.length - 1] ?? "",
+        send: (ch: string, payload: unknown) => { self.sent.push({ ch, payload }); },
+        setWindowOpenHandler: () => {},
+        on: () => self.webContents,
+        isDestroyed: () => false,
+        close: () => {},
+      };
+      createdViews.push(this);
+    }
+    setBounds() {}
+  }
+
+  class RichWindow {
+    readonly contentView = { addChildView() {}, removeChildView() {} };
+    constructor(opts?: unknown) { windowOpts = opts; }
+    getContentBounds() { return { x: 0, y: 0, width: 1280, height: 800 }; }
+    show() {} hide() {} focus() {} restore() {} isMinimized() { return false; } isDestroyed() { return false; }
+    setTitle() {} setBackgroundColor() {} on() { return this; }
+  }
+
+  const runtime: ElectronRuntimeLike = {
+    app: {
+      isPackaged: true, requestSingleInstanceLock: () => true, setAsDefaultProtocolClient: () => true,
+      whenReady: () => Promise.resolve(), getPath: () => userDataDir, getVersion: () => "0.3.0",
+      getLocale: () => "zh-CN", setName: () => {}, quit: () => {}, on: () => {},
+    },
+    BrowserWindow: class {} as never,
+    BaseWindow: RichWindow as never,
+    WebContentsView: RichView as never,
+    protocol: { handle: () => {} },
+    session: { fromPartition: () => ({ protocol: { handle: () => {} } }) },
+    Menu: {
+      buildFromTemplate: (items) => ({ items }),
+      setApplicationMenu: (menu) => { appMenuItems = (menu as { items?: any[] })?.items ?? []; },
+    },
+    Tray: class { setToolTip() {} setContextMenu() {} on() { return this; } destroy() {} } as never,
+    nativeImage: { createEmpty: () => ({ isEmpty: () => true }) },
+    nativeTheme: { shouldUseDarkColors: true },
+    shell: { openExternal: async () => {} },
+    ipcMain: { handle: (ch, fn) => { ipcHandlers.set(ch, fn); } },
+  };
+
+  const mockSup = {
+    getStatus: () => ({ state: "ready" as const, url: "http://127.0.0.1:45555", dataDir: path.join(userDataDir, "local-data"), bundledAvailable: true }),
+    start: async () => mockSup.getStatus(),
+    stop: async () => {},
+    exchangeSessionToken: async () => ({ token: "jwt-craft" }),
+  };
+
+  const app = new FDBaseDesktopApp(runtime, {
+    userDataDir,
+    embeddedWebDir: webDir,
+    disableEdgeSidecar: true,
+    localInstanceSupervisor: mockSup,
+  });
+
+  try {
+    app.start();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(windowOpts?.backgroundColor, "#1e1e1e");
+    if (process.platform === "darwin") {
+      assert.deepEqual(windowOpts?.trafficLightPosition, { x: 14, y: 14 });
+    }
+    assert.equal(app.getWorkbenchContext().mode, "embedded");
+
+    const wbEv = { senderFrame: { url: `${WORKBENCH_APP_ORIGIN}/` }, sender: { id: 1 } };
+    const shellEv = { senderFrame: { url: `${SHELL_APP_ORIGIN}/` }, sender: { id: 2 } };
+
+    // Opening launcher from local workbench switches to shell mode with tab="url"
+    await ipcHandlers.get(REMOTE_IPC_CHANNELS.SHELL_OPEN_LAUNCHER)!(wbEv);
+    assert.equal(app.getWorkbenchContext().mode, "shell");
+
+    // Returning via RETURN_TO_SERVER MUST restore embedded local workbench (NOT legacy remote server view!)
+    const returned = await ipcHandlers.get(SHELL_IPC_CHANNELS.RETURN_TO_SERVER)!(shellEv);
+    assert.equal(returned, true);
+    assert.equal(app.getWorkbenchContext().mode, "embedded");
+    assert.equal(app.getWorkbenchContext().activeServerId, "local");
+
+    // History menu Back/Forward in embedded mode dispatches nav-back / nav-forward OS commands
+    const wbView = createdViews.find((v) => v.loadedUrls.includes(`${WORKBENCH_APP_ORIGIN}/`))!;
+    wbView.sent.length = 0;
+    const histMenu = appMenuItems.find((m) => Array.isArray(m.submenu) && m.submenu.some((s: any) => s.id === "nav-back"));
+    histMenu.submenu.find((s: any) => s.id === "nav-back").click();
+    histMenu.submenu.find((s: any) => s.id === "nav-forward").click();
+    await new Promise((r) => setTimeout(r, 20));
+    const cmds = wbView.sent
+      .filter((m) => m.ch === REMOTE_IPC_CHANNELS.EVENT_OS_COMMAND)
+      .map((m) => (m.payload as { command: string }).command);
+    assert.deepEqual(cmds, ["nav-back", "nav-forward"]);
   } finally {
     await app.shutdown();
     fs.rmSync(userDataDir, { recursive: true, force: true });

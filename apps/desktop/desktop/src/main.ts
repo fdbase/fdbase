@@ -25,12 +25,12 @@ import { DesktopTrayController } from "./tray.js";
 export type { AutoUpdaterLike, BootstrapElectronDeps, DesktopLoggerLike, ElectronRuntimeLike, FDBaseDesktopAppOptions,
   NavigationHistoryLike, SessionPartitionLike, WebContentsLike };
 export { classifyVersionSkew, compareSemVer, COMPLIANCE_NOTICE_EN, COMPLIANCE_NOTICE_ZH, complianceNoticeText,
-  parseSemVer }; export const TONE_WINDOW_BG_LIGHT = "#ffffff", TONE_WINDOW_BG_DARK = "#0a0a0b";
+  parseSemVer }; export const TONE_WINDOW_BG_LIGHT = "#ebebec", TONE_WINDOW_BG_DARK = "#1e1e1e";
 export const SHELL_PARTITION = "persist:fdbase-shell", DEFAULT_MAX_ACTIVE_SERVER_VIEWS = 2;
 export const MAX_CACHE_FILE_BYTES = 100 * 1024 * 1024, MAX_FILE_CACHE_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_AUDIO_CHUNK_THRESHOLD_BYTES = 60 * 1024 * 1024;
 const QUICK_CAPTURE_ACCELERATOR = "Alt+Space", DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080";
-const EXTERNAL_RATE_WINDOW_MS = 10_000, EXTERNAL_RATE_MAX = 8, TOP_CHROME_HEIGHT = 36;
+const EXTERNAL_RATE_WINDOW_MS = 10_000, EXTERNAL_RATE_MAX = 8, TOP_CHROME_HEIGHT = 36, EMBEDDED_WINDOW_BAR_HEIGHT = 46;
 const SHELL_SPA_ROUTES = new Set(["/", "/confirm-pair", "/offline", "/preferences"]);
 const ALLOWED_PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "fullscreen"]);
 const VALID_ENV_COLORS = new Set<T.ServerEnvColor>(["prod", "personal", "dev"]);
@@ -43,7 +43,7 @@ const VALID_SHIM_DECISIONS = new Set<T.ShimHitlDecisionIPC>(["allow", "allow_onc
 const VALID_SHIM_SIGNALS = new Set<T.ShimSignalIPC>(["SIGINT", "SIGTERM", "SIGKILL"]);
 const RE_THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, RE_SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const OS_COMMANDS = new Set<T.DesktopOsCommand>(["go-home", "toggle-command-palette", "toggle-zen-mode",
-  "focus-search"]);
+  "focus-search", "nav-back", "nav-forward"]);
 const winOverlay = (dark = false) => ({ color: resolveWindowBackgroundColor(dark),
   symbolColor: dark ? "#f4f4f5" : "#18181b", height: TOP_CHROME_HEIGHT });
 const NOTIFY_CAT_PREF: Record<string, keyof T.DesktopAppPreferences> = {
@@ -306,7 +306,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         tasks.push(edge.setNodeEnabled(true, srv.id).then((s) => this.applyComputeSnapshot(s, srv.id)).catch(() =>
           {})); } } if (edge.updateDiagnosticsPreferences) {
       tasks.push(edge.updateDiagnosticsPreferences(this.diagPrefsPayload()).catch(() => {})); }
-    await Promise.all(tasks); await drainFallbackCrashFiles(this.crashDir(), edge); if (edge.flushTelemetry) {
+    await Promise.all(tasks); await drainFallbackCrashFiles(this.crashDir(), edge);
+    if (edge.flushTelemetry && !this.isOfflineUpdateMode() && this.pf.telemetryEnabled !== false
+      && Boolean(process.env["FDBASE_INGEST_URL"]?.trim())) {
       void edge.flushTelemetry({ server_count: this.st.servers.length }).catch(() => {}); } }
   private crashDir = () => path.join(this.userDataDir, "pending-crashes");
   async recordDesktopCrash(input: T.RecordCrashInputIPC): Promise<T.PendingCrashReportIPC | null> {
@@ -453,8 +455,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     this.el.globalShortcut?.unregister(QUICK_CAPTURE_ACCELERATOR);
     runCleanup(this.unsubEdge); runCleanup(this.unsubUpdater); this.tray.destroy();
     if (this.qcWin && !this.qcWin.isDestroyed()) this.qcWin.destroy();
-    this.qcWin = null; if (this.localInst) await this.localInst.stop();
-    if (this.edge) await this.edge.shutdown(); this.shutdownDone = true; }
+    this.qcWin = null;
+    await Promise.allSettled([this.localInst?.stop(), this.edge?.shutdown()]);
+    this.shutdownDone = true; }
   private async postSameOriginJson<R>(serverId: string | null, origin: string, endpointPath: string, body?: unknown,
     extraHeaders?: Record<string, string>, timeoutMs?: number, customFetch?: typeof globalThis.fetch,
   ): Promise<{ ok: true; data: R } | { ok: false; errorCode: T.DesktopErrorCode; status?: number }> {
@@ -504,7 +507,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       width: b.width, height: b.height, minWidth: 960, minHeight: 620, title: "FDBase",
       backgroundColor: resolveWindowBackgroundColor(dark),
       titleBarStyle: isMac ? ("hiddenInset" as const) : isWin ? ("hidden" as const) : undefined,
-      trafficLightPosition: isMac ? { x: 14, y: 12 } : undefined,
+      trafficLightPosition: isMac ? { x: 14, y: 14 } : undefined,
       titleBarOverlay: isWin ? winOverlay(dark) : undefined })); this.win = win;
     if (b.isMaximized) (win as BaseWindow & { maximize?(): void }).maximize?.();
     win.on("resize", () => { this.syncViewBounds(); this.schedulePersistWindowBounds(); });
@@ -665,7 +668,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const win = this.ensureBaseWindow();
     if (this.actView && this.actView !== view) { this.removeChildViewSafe(win, this.actView); }
     if (this.actView !== view) { win.contentView.addChildView(view); this.actView = view; }
-    this.activeViewMode = mode; this.syncViewBounds(); this.pushChr(); }
+    this.activeViewMode = mode; this.syncViewBounds(); this.pushChr(); this.pushTopChromeState(); }
   private syncViewBounds() { if (!this.win || this.win.isDestroyed() || !this.actView) return;
     const b = this.win.getContentBounds();
     const chrome = this.activeViewMode === "server" && this.pf.showTopChrome === true ? this.ensureChromeView() : null;
@@ -687,8 +690,20 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     try { const res = await this.probeServer(server.id, { timeoutMs: 4_000 });
       if (res.versionSkew === "hard_blocked" && this.st.activeServerId === server.id &&
           this.activeViewMode === "server") this.openShell("/"); } catch { /* non-blocking */ } }
+  private shouldUseEmbeddedWorkbench(srv: T.ServerSummary): boolean {
+    if (!this.hasEmbeddedWebBundle()) return false;
+    if (this.workbenchView && this.liveWc(this.workbenchView) && this.workbenchServerId === srv.id) return true;
+    if (srv.id === "local" && (Boolean(this.localInst) || process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1")) {
+      return true; }
+    return process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1"; }
   private async activateActiveServer(forceReload = false): Promise<boolean> {
     const a = this.getActiveServer(); if (!a) return false;
+    if (a.id === "local" && this.localInst && this.hasEmbeddedWebBundle()) {
+      const st = this.localInst.getStatus();
+      if (!forceReload && (st.state === "ready" || st.state === "running") && st.url) {
+        await this.openEmbeddedWorkbench("local"); return true; }
+      await this.startLocalInstanceAndOpen(); return true; }
+    if (this.shouldUseEmbeddedWorkbench(a)) { await this.openEmbeddedWorkbench(a.id); return true; }
     await this.activateServerView(a, forceReload || Boolean(this.offlineState)); return true; }
   private stopActiveFindInPage() { this.actWc()?.stopFindInPage?.("clearSelection"); }
   private triggerFindInPage() { if (this.activeViewMode === "shell" || !this.actWc()) return;
@@ -1351,7 +1366,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       return fn(...a); });
     hr(C.LOCAL_STATUS, () => this.getLocalInstanceStatus());
     hr(C.LOCAL_START, () => this.startLocalInstanceAndOpen());
-    hr(C.SHELL_OPEN_LAUNCHER, () => (this.openShell("/"), true));
+    hr(C.SHELL_OPEN_LAUNCHER, () => (this.openShell("/", this.st.activeServerId === "local" ? "url" : undefined),
+      true));
     wb(C.LOCAL_BOOTSTRAP_SESSION, () => this.bootstrapLocalSession());
     wb(C.WORKBENCH_LIST_SERVERS, () => ({ activeServerId: this.st.activeServerId, servers: [...this.st.servers] }));
     wb(C.WORKBENCH_SWITCH_SERVER, async (id) => {
@@ -1686,8 +1702,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private resolveTitleBarInset(): T.TitleBarInset {
     const showChrome = this.activeViewMode === "server" && this.pf.showTopChrome === true;
     if (this.isFullScreenWindow() || showChrome) return { left: 0, right: 0, height: 0 };
-    if (process.platform === "darwin") return { left: 78, right: 0, height: TOP_CHROME_HEIGHT };
-    if (process.platform === "win32") return { left: 0, right: 138, height: TOP_CHROME_HEIGHT };
+    const emb = this.activeViewMode === "embedded", h = emb ? EMBEDDED_WINDOW_BAR_HEIGHT : TOP_CHROME_HEIGHT;
+    if (process.platform === "darwin") return { left: emb ? 80 : 78, right: 0, height: h };
+    if (process.platform === "win32") return { left: 0, right: 138, height: h };
     return { left: 0, right: 0, height: 0 }; }
   private topChromePayload = (): T.TopChromeStateEventIPC => {
     const h = this.activeViewMode === "server" && this.pf.showTopChrome === true;
@@ -1698,10 +1715,13 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       this.sendTo(v, REMOTE_IPC_CHANNELS.EVENT_TOP_CHROME_STATE, p); } }
   private async dispatchOsCommand(command: T.DesktopOsCommand): Promise<boolean> {
     if (!OS_COMMANDS.has(command)) return false; this.showMainWindow();
-    if (this.activeViewMode === "shell") { const a = this.getActiveServer();
-      if (!a) return false; await this.activateServerView(a); }
+    if (this.activeViewMode === "shell") { if (!(await this.activateActiveServer())) return false; }
     const wc = this.actWc(); if (!wc) return false;
     wc.send(REMOTE_IPC_CHANNELS.EVENT_OS_COMMAND, { command }); return true; }
+  private navigateHistory(dir: "back" | "forward") {
+    if (this.activeViewMode === "embedded") {
+      void this.dispatchOsCommand(dir === "back" ? "nav-back" : "nav-forward"); return; }
+    const nav = wcNav(this.actWc()); if (dir === "back") nav.back(); else nav.fwd(); }
   private installAppMenu() { if (!this.el.Menu.setApplicationMenu) return;
     const mi = (zh: string, en: string, click: () => void, accelerator?: string, id?: string) =>
       defObj({ id, label: this.t(zh, en), accelerator, click }) as MenuItemConstructorOptions;
@@ -1719,14 +1739,14 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         mi("查找 / 搜索…", "Find…", () => this.triggerFindInPage(), "CmdOrCtrl+F", "find-in-workspace"),
         { type: "separator" }, { role: "close" }] }, { role: "editMenu" },
       { label: this.t("导航", "History"), submenu: [
-        mi("后退", "Back", () => wcNav(this.actWc()).back(), "CmdOrCtrl+[", "nav-back"),
-        mi("前进", "Forward", () => wcNav(this.actWc()).fwd(), "CmdOrCtrl+]", "nav-forward"),
+        mi("后退", "Back", () => this.navigateHistory("back"), "CmdOrCtrl+[", "nav-back"),
+        mi("前进", "Forward", () => this.navigateHistory("forward"), "CmdOrCtrl+]", "nav-forward"),
         mi("回到桌面", "Go to Desktop Home", () => void this.dispatchOsCommand("go-home"),
           "CmdOrCtrl+Shift+H", "os-go-home"),
         mi("切换禅模式", "Toggle Zen Mode", () => void this.dispatchOsCommand("toggle-zen-mode"),
           "CmdOrCtrl+Shift+Z", "os-toggle-zen"),
-        mi("命令面板…", "Command Palette…", () => void this.dispatchOsCommand("toggle-command-palette"),
-          undefined, "os-command-palette"),
+        { ...mi("命令面板…", "Command Palette…", () => void this.dispatchOsCommand("toggle-command-palette"),
+          "CmdOrCtrl+K", "os-command-palette"), registerAccelerator: false },
         { type: "separator" }, ...jump] }, { role: "viewMenu" }, { role: "windowMenu" },
       { label: this.t("帮助", "Help"), submenu: [
         mi("帮助与问题反馈…", "Help & Feedback…", () => this.openFeedbackModal(), undefined, "open-feedback")] }];
