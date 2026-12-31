@@ -409,7 +409,7 @@ test("openEmbeddedWorkbench mounts hardened WebContentsView, handles missing bun
       /PERMISSION_DENIED/,
     );
 
-    // 4. fdb:shim:spawn validates input and forwards POST /shim/spawn to EdgeSupervisor
+    // 4. fdb:shim:spawn validates input and forwards POST /v1/shim/spawn to EdgeSupervisor
     const spawnHandler = mock.ipcHandlers.get("fdb:shim:spawn");
     assert.ok(spawnHandler, "fdb:shim:spawn handler must be registered");
     const spawned = await spawnHandler(
@@ -419,7 +419,7 @@ test("openEmbeddedWorkbench mounts hardened WebContentsView, handles missing bun
     assert.deepEqual(spawned, { sessionId: "shim-1", status: "running", cwd: "/tmp/repo" });
     assert.equal(shimCalls.length, 1);
     assert.equal(shimCalls[0]?.method, "POST");
-    assert.equal(shimCalls[0]?.urlPath, "/shim/spawn");
+    assert.equal(shimCalls[0]?.urlPath, "/v1/shim/spawn");
 
     // 5. Opt-in auto-boot when FDBASE_DESKTOP_EMBEDDED_WEB=1
     const prevEnv = process.env["FDBASE_DESKTOP_EMBEDDED_WEB"];

@@ -1322,7 +1322,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         throw bad("args");
       const inp = defObj({ command: cmd, cwd, args: rawArgs as string[] | undefined,
         sessionId: raw["sessionId"] !== undefined ? safeId(raw["sessionId"], "sessionId") : undefined });
-      return this.requireEdge().requestJson<T.ShimSessionInfoIPC>("POST", "/shim/spawn", inp); });
+      return this.requireEdge().requestJson<T.ShimSessionInfoIPC>("POST", "/v1/shim/spawn", inp); });
     hr(C.SHIM_LIST, async () => (await this.requireEdge().listShimSessions()).sessions);
     hr(C.SHIM_RESOLVE_HITL, async (id, reqId, d) => {
       if (typeof d !== "string" || !VALID_SHIM_DECISIONS.has(d as T.ShimHitlDecisionIPC)) throw bad("decision");

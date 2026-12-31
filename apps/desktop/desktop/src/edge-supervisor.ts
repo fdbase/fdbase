@@ -365,48 +365,48 @@ export class EdgeSupervisor { private readonly o: EdgeSupervisorOptions; private
   submitFeedback = (i: T.FeedbackSubmitInputIPC) => this.p<T.FeedbackSubmitResultIPC>(this.dg("feedback"), i, 30_000);
   flushTelemetry = (counts?: Record<string, number>, force?: boolean) => this.p<T.EdgeFlushTelemetryRes>(
     this.dg("telemetry/flush"), counts || force ? { counts: counts ?? {}, force: Boolean(force) } : {});
-  getHarnessRegistry = () => this.g<T.HarnessRegistrySnapshotIPC>("/harness/registry");
+  getHarnessRegistry = () => this.g<T.HarnessRegistrySnapshotIPC>("/v1/harness/registry");
   upsertHarnessAgent = (i: T.UpsertHarnessAgentInputIPC) =>
-    this.p<T.AcpRegistryAgentIPC>("/harness/registry/agents", i);
-  removeHarnessAgent = (id: string) => this.d<T.EdgeDelRes>(`/harness/registry/agents/${enc(id)}`);
-  listTrustedFolders = () => this.g<{ folders: T.TrustedFolderEntryIPC[] }>("/trust/folders");
-  grantFolderTrust = (i: T.GrantFolderTrustInputIPC) => this.p<T.TrustedFolderEntryIPC>("/trust/folders/grant", i);
+    this.p<T.AcpRegistryAgentIPC>("/v1/harness/registry/agents", i);
+  removeHarnessAgent = (id: string) => this.d<T.EdgeDelRes>(`/v1/harness/registry/agents/${enc(id)}`);
+  listTrustedFolders = () => this.g<{ folders: T.TrustedFolderEntryIPC[] }>("/v1/trust/folders");
+  grantFolderTrust = (i: T.GrantFolderTrustInputIPC) => this.p<T.TrustedFolderEntryIPC>("/v1/trust/folders/grant", i);
   revokeFolderTrust = (p: string) =>
-    this.p<{ revoked?: boolean; deleted?: boolean }>("/trust/folders/revoke", { path: p });
+    this.p<{ revoked?: boolean; deleted?: boolean }>("/v1/trust/folders/revoke", { path: p });
   checkFolderTrust = (p: string, requiredLevel?: T.FolderTrustLevelIPC) =>
-    this.p<T.FolderTrustCheckResultIPC>("/trust/folders/check", defObj({ path: p, requiredLevel }));
-  createWorktree = (i: T.WorktreeCreateInputIPC) => this.p<T.WorktreeThreadInfoIPC>("/worktrees", i);
+    this.p<T.FolderTrustCheckResultIPC>("/v1/trust/folders/check", defObj({ path: p, requiredLevel }));
+  createWorktree = (i: T.WorktreeCreateInputIPC) => this.p<T.WorktreeThreadInfoIPC>("/v1/worktrees/create", i);
   listWorktrees = (repoRoot: string) =>
-    this.g<{ worktrees: T.WorktreeThreadInfoIPC[] }>(`/worktrees?repoRoot=${enc(repoRoot)}`);
+    this.g<{ worktrees: T.WorktreeThreadInfoIPC[] }>(`/v1/worktrees?repoRoot=${enc(repoRoot)}`);
   diffWorktree = (repoRoot: string, threadId: string) =>
-    this.g<T.WorktreeDiffSummaryIPC>(`/worktrees/${enc(threadId)}/diff?repoRoot=${enc(repoRoot)}`);
-  cleanupWorktree = (i: T.WorktreeCleanupInputIPC) =>
-    this.p<T.WorktreeCleanupResultIPC>(`/worktrees/${enc(i.threadId)}/cleanup`, i);
-  spawnPty = (i: T.PtySpawnInputIPC) => this.p<T.PtySessionInfoIPC>("/pty/sessions", i);
-  listPtySessions = () => this.g<{ sessions: T.PtySessionInfoIPC[] }>("/pty/sessions");
-  writePtyInput = (sessionId: string, input: string) =>
-    this.p<T.EdgeOkRes>(`/pty/sessions/${enc(sessionId)}/input`, { input });
+    this.p<T.WorktreeDiffSummaryIPC>("/v1/worktrees/diff", { repoRoot, threadId });
+  cleanupWorktree = (i: T.WorktreeCleanupInputIPC) => this.p<T.WorktreeCleanupResultIPC>("/v1/worktrees/cleanup", i);
+  spawnPty = (i: T.PtySpawnInputIPC) => this.p<T.PtySessionInfoIPC>("/v1/pty/spawn", i);
+  listPtySessions = () => this.g<{ sessions: T.PtySessionInfoIPC[] }>("/v1/pty/sessions");
+  writePtyInput = (sessionId: string, text: string) =>
+    this.p<T.EdgeOkRes>(`/v1/pty/${enc(sessionId)}/input`, { text });
   resizePty = (sessionId: string, cols: number, rows: number) =>
-    this.p<T.EdgeOkRes>(`/pty/sessions/${enc(sessionId)}/resize`, { cols, rows });
-  closePty = (sessionId: string) => this.d<T.EdgeDelRes>(`/pty/sessions/${enc(sessionId)}`);
-  listShimSessions = () => this.g<{ sessions: T.ShimSessionInfoIPC[] }>("/shim/sessions");
+    this.p<T.EdgeOkRes>(`/v1/pty/${enc(sessionId)}/resize`, { cols, rows });
+  closePty = (sessionId: string) => this.d<T.EdgeDelRes>(`/v1/pty/${enc(sessionId)}`);
+  listShimSessions = () => this.g<{ sessions: T.ShimSessionInfoIPC[] }>("/v1/shim/sessions");
   resolveShimHitl = (sessionId: string, requestId: string, decision: T.ShimHitlDecisionIPC) =>
-    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/hitl`, { requestId, decision });
+    this.p<T.EdgeOkRes>(`/v1/shim/${enc(sessionId)}/hitl/resolve`, { requestId, decision });
   signalShimSession = (sessionId: string, signal: T.ShimSignalIPC) =>
-    this.p<T.EdgeOkRes>(`/shim/sessions/${enc(sessionId)}/signal`, { signal });
-  getFallbackStatus = () => this.g<T.FallbackStatusIPC>("/fallback/status");
+    this.p<T.EdgeOkRes>(`/v1/shim/${enc(sessionId)}/signal`, { signal });
+  getFallbackStatus = () => this.g<T.FallbackStatusIPC>("/v1/fallback/status");
   setFallbackProfiles = (profiles: readonly T.FallbackProfileIPC[]) =>
-    this.p<T.FallbackStatusIPC>("/fallback/profiles", { profiles });
-  clearFallbackHealth = (profileId: string) => this.d<T.EdgeOkRes>(`/fallback/health/${enc(profileId)}`);
-  getUsageLimits = () => this.g<T.UsageLimitsResponseIPC>("/usage/limits");
-  recordUsage = (input: T.UsageRecordInputIPC) => this.p<T.EdgeOkRes>("/usage/record", input);
-  listSshNodes = () => this.g<{ nodes: T.SshNodeTargetIPC[] }>("/ssh/nodes");
-  upsertSshNode = (target: T.SshNodeTargetIPC) => this.p<T.SshNodeTargetIPC>("/ssh/nodes", target);
-  removeSshNode = (id: string) => this.d<T.EdgeDelRes>(`/ssh/nodes/${enc(id)}`);
-  probeSshNode = (id: string) => this.p<T.SshNodeProbeResultIPC>(`/ssh/nodes/${enc(id)}/probe`);
-  getVoiceDictationStatus = () => this.g<T.VoiceDictationStatusIPC>("/voice/dictation/status");
+    this.p<T.FallbackStatusIPC>("/v1/fallback/profiles", { profiles });
+  clearFallbackHealth = (profileId: string) =>
+    this.p<T.EdgeOkRes>("/v1/fallback/clear-health", { profileId });
+  getUsageLimits = () => this.g<T.UsageLimitsResponseIPC>("/v1/usage/limits");
+  recordUsage = (input: T.UsageRecordInputIPC) => this.p<T.EdgeOkRes>("/v1/usage/record", input);
+  listSshNodes = () => this.g<{ nodes: T.SshNodeTargetIPC[] }>("/v1/ssh/nodes");
+  upsertSshNode = (target: T.SshNodeTargetIPC) => this.p<T.SshNodeTargetIPC>("/v1/ssh/nodes", target);
+  removeSshNode = (id: string) => this.d<T.EdgeDelRes>(`/v1/ssh/nodes/${enc(id)}`);
+  probeSshNode = (id: string) => this.p<T.SshNodeProbeResultIPC>(`/v1/ssh/nodes/${enc(id)}/probe`);
+  getVoiceDictationStatus = () => this.g<T.VoiceDictationStatusIPC>("/v1/voice/dictation/status");
   dispatchVoiceDictation = (input: T.VoiceDictationDispatchInputIPC) =>
-    this.p<T.VoiceDictationDispatchResultIPC>("/voice/dictation/dispatch", input); }
+    this.p<T.VoiceDictationDispatchResultIPC>("/v1/voice/dictation/dispatch", input); }
 const FALLBACK_HOME_RE = new RegExp("(?:/" + "Users|/home)/[^/\\s\"'<>`:]+/", "g");
 const FALLBACK_WIN_HOME_RE = new RegExp("[A-Za-z]:\\\\\\\\" + "Users\\\\\\\\[^\\\\\\\\\\s\"'<>`:]+\\\\\\\\", "g");
 const TOKEN_REDACT_RE =

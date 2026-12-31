@@ -1039,8 +1039,10 @@
 }
 
 .composer-select {
+  width: auto;
   height: 28px;
   max-width: 196px;
+  flex-shrink: 0;
   border-radius: var(--radius-pill);
   font-size: var(--text-caption);
 }
@@ -1048,12 +1050,14 @@
 .composer-cwd-pill {
   height: 28px;
   max-width: 176px;
+  flex-shrink: 0;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-caption);
   font-weight: 500;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
