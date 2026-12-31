@@ -1374,4 +1374,117 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.waitFor("id:workspace-empty-child-wn-en-1");
     expect(app.texts()).toContain("No pages inside");
   });
+
+  test("TablesView 5th view 仪表盘 isolates table_view canvas, persists widget edits, and syncs live record updates", async () => {
+    const queriedCanvasUrls: string[] = [];
+    const savedCanvasPayloads: Record<string, unknown>[] = [];
+    let tableCanvasState = {
+      id: "cv-table-1",
+      space_id: "default",
+      scope_type: "table_view",
+      table_id: "tbl-1",
+      title: "任务表 仪表盘",
+      revision: 1,
+      is_default: true,
+      updated_at: "2026-04-02T10:00:00.000Z",
+      layout: {
+        version: 1,
+        columns: 4,
+        widgets: [
+          {
+            id: "td-stat-tbl-1",
+            source_id: "table.tbl-1.summary",
+            title: "任务表 · 概览",
+            icon: "table-2",
+            size: "2x1",
+            supported_sizes: ["1x1", "2x1", "4x1"],
+            x: 0,
+            y: 0,
+            config: { table_id: "tbl-1", mode: "summary" },
+          },
+          {
+            id: "td-chart-tbl-1",
+            source_id: "table.tbl-1",
+            title: "按状态分布",
+            icon: "blocks",
+            size: "2x1",
+            supported_sizes: ["1x1", "2x1", "2x2"],
+            x: 2,
+            y: 0,
+            config: {
+              table_id: "tbl-1",
+              chart_type: "bar",
+              agg_op: "sum",
+              metric_field: "points",
+              group_by: "status",
+            },
+          },
+        ],
+      },
+    };
+
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/canvases*": (req) => {
+          queriedCanvasUrls.push(req.url);
+          if (req.url.includes("scope_type=table_view") && req.url.includes("table_id=tbl-1")) {
+            return jsonResp({ canvases: [tableCanvasState] });
+          }
+          return jsonResp({ canvases: [] });
+        },
+        "POST */api/v1/canvases/cv-table-1/resolve": jsonResp({ error: "fallback local" }, 404),
+        "PUT */api/v1/canvases/cv-table-1": (req) => {
+          const payload = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          savedCanvasPayloads.push(payload);
+          tableCanvasState = {
+            ...tableCanvasState,
+            layout: (payload.layout as typeof tableCanvasState.layout) ?? tableCanvasState.layout,
+            revision: tableCanvasState.revision + 1,
+          };
+          return jsonResp(tableCanvasState);
+        },
+      },
+    });
+
+    await app.press("id:harness-nav-tables");
+    await app.waitFor("id:tables-grid-view");
+
+    // Switch to 5th view "仪表盘"
+    await app.press("id:tables-view-tab-dashboard");
+    await app.waitFor("id:table-dashboard-view");
+    await app.waitFor("id:bento-grid");
+    await app.waitFor("id:widget-card-td-stat-tbl-1");
+    await app.waitFor("id:widget-card-td-chart-tbl-1");
+
+    // Verify strict table_view + table_id isolation on backend query
+    expect(
+      queriedCanvasUrls.some(
+        (u) => u.includes("scope_type=table_view") && u.includes("table_id=tbl-1"),
+      ),
+    ).toBe(true);
+    const initialDashTexts = app.texts().join(" | ");
+    expect(initialDashTexts).toContain("任务表 · 专属仪表盘（2 条记录）");
+    expect(initialDashTexts).toContain("工时合计");
+    expect(initialDashTexts).toContain("6");
+
+    // Add a widget via reused WidgetGallerySheet and verify PUT persistence to table_view canvas
+    await app.press("id:table-dashboard-add-widget-btn");
+    await app.waitFor("id:widget-gallery-sheet");
+    await app.press("id:gallery-add-builtin.countdown");
+    await app.waitFor("text:已添加「版本里程碑」");
+    expect(savedCanvasPayloads.length).toBeGreaterThanOrEqual(1);
+
+    // Mutate a record via Kanban status move (returns points=10 -> total sum=12) and verify live dashboard sync
+    await app.press("id:tables-view-tab-kanban");
+    await app.waitFor("id:tables-kanban-view");
+    await app.press("id:tables-kanban-move-rec-1-已完成");
+
+    await app.press("id:tables-view-tab-dashboard");
+    await app.waitFor("id:table-dashboard-view");
+    await app.waitFor("text:12");
+  });
 });

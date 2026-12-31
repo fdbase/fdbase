@@ -67,6 +67,7 @@ import {
   WorkspacePageChrome,
 } from "./workspace/chrome/WorkspacePageChrome";
 import { StyledSelect } from "./workspace/StyledSelect";
+import { TableDashboardView } from "./tables/TableDashboardView";
 import {
   buildRecordMarkdownProjection,
   type ColumnAggregationSummary,
@@ -85,11 +86,20 @@ import {
   type TableStarterPreset,
 } from "./workspace/workspaceData";
 
-const viewSegments = (): readonly ToneSegmentedItem<TableViewMode>[] => [
+type TablesWorkbenchViewMode = TableViewMode | "dashboard";
+
+function dashboardViewLabel(): string {
+  const translated = (t as (key: string) => string)("tables.view.dashboard");
+  if (translated && translated !== "tables.view.dashboard") return translated;
+  return resolvedBcp47().toLowerCase().startsWith("zh") ? "仪表盘" : "Dashboard";
+}
+
+const viewSegments = (): readonly ToneSegmentedItem<TablesWorkbenchViewMode>[] => [
   { value: "grid", label: t("tables.view.grid"), testID: "tables-view-tab-grid" },
   { value: "kanban", label: t("tables.view.kanban"), testID: "tables-view-tab-kanban" },
   { value: "gallery", label: t("tables.view.gallery"), testID: "tables-view-tab-gallery" },
   { value: "calendar", label: t("tables.view.calendar"), testID: "tables-view-tab-calendar" },
+  { value: "dashboard", label: dashboardViewLabel(), testID: "tables-view-tab-dashboard" },
 ];
 
 const fieldTypeItems = (): SelectItem[] => [
@@ -283,7 +293,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const activeTableId = signal<string | null>(null);
   const records = signal<TableRecord[]>([]);
   const loading = signal<boolean>(true);
-  const viewMode = signal<TableViewMode>("grid");
+  const viewMode = signal<TablesWorkbenchViewMode>("grid");
 
   // Collapsible filter bar + per-field controlled signals (#7538)
   const filterBarOpen = signal<boolean>(false);
@@ -840,10 +850,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       return;
     }
     const sort = tableSort();
+    const currentMode = viewMode();
     const created: TableSavedView = {
       id: `sv-${Date.now().toString(36)}`,
       name,
-      viewMode: viewMode(),
+      viewMode: currentMode === "dashboard" ? "grid" : currentMode,
       filterField: filterFieldKey(),
       filterValue: filterValueCommitted() || filterValueRaw(),
       searchQuery: searchCommitted() || searchRaw(),
@@ -2109,6 +2120,16 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 )}
               </Each>
             </Scroll>
+          </If>
+
+          {/* View 5: Table-Scoped Composable Bento Dashboard (ADR-0004 T10) */}
+          <If when={viewMode() === "dashboard" && Boolean(activeTable())}>
+            <TableDashboardView
+              spaceId={activeSpaceId()}
+              table={activeTable()!}
+              tables={tables()}
+              records={records()}
+            />
           </If>
           </WorkspacePageChrome>
         </If>

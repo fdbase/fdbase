@@ -1,16 +1,17 @@
 /**
  * HomeView — Composable Bento Grid workspace home (ADR-0004 Phase 1).
  * Features:
- * - Space title + time-of-day greeting + top global AI input (with CJK IME guard)
- * - Canvas layout intent dispatch + Undo toast vs. regular Agent prompt jump
- * - Multi-canvas page tabs (hidden when single page)
- * - Edit layout mode (PanResponder drag, resize, reorder, remove, reset default)
- * - Right-side WidgetGallerySheet (Standard Blocks / Tables / Plugin Widgets)
- * - Graceful 404/offline fallback to local Storage + existing workspace APIs
+ * - Clean Space title + smart greeting / soft date subtitle (strips local placeholder user names)
+ * - Elevated 48px floating-paper global AI input bar (with strict CJK IME composition guard)
+ * - Canvas layout intent dispatch + Undo toast (`apiClient.undoCanvas`) vs. Agent prompt jump
+ * - Verified deep-link routing (`pageId`/`conversationId`/`tableId`) with zero dead buttons
+ * - 300ms throttled silent SSE refresh (never flashes skeleton screen)
+ * - Multi-canvas page tabs, Edit layout mode, and right-side WidgetGallerySheet
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { Button, Input } from "nsh/base";
 import { apiClient } from "../lib/api";
-import { t } from "../lib/i18n";
+import { resolvedLocale, t } from "../lib/i18n";
 import {
   activeSpace,
   activeSpaceId,
@@ -37,6 +38,7 @@ import type {
 import {
   animateLayout,
   G2,
+  MOTION,
   ToneButton,
   ToneDialog,
   ToneIcon,
@@ -60,11 +62,147 @@ import {
 } from "./home/defaults";
 import { WidgetGallerySheet } from "./home/WidgetGallerySheet";
 
-function timeGreeting(): string {
-  const hour = new Date().getHours();
+const SSE_THROTTLE_MS = 300;
+
+const PLACEHOLDER_LOCAL_USER_NAMES = new Set([
+  "",
+  "本机用户",
+  "local machine",
+  "我的本机",
+  "this mac",
+]);
+
+const ZH_WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] as const;
+const EN_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+function isZhLocale(): boolean {
+  return resolvedLocale() === "zh-CN";
+}
+
+function timeGreeting(now: Date = new Date()): string {
+  const hour = now.getHours();
   if (hour < 12) return t("home.greetingMorning");
   if (hour < 18) return t("home.greetingAfternoon");
   return t("home.greetingEvening");
+}
+
+/** Formats the soft date subtitle used when no real user nickname is configured. */
+export function formatSoftDateSubtitle(now: Date = new Date()): string {
+  if (isZhLocale()) {
+    return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 · ${ZH_WEEKDAYS[now.getDay()]}`;
+  }
+  return `${EN_WEEKDAYS[now.getDay()]}, ${EN_MONTHS[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`;
+}
+
+/**
+ * Computes the top header subtitle:
+ * - Strips placeholder local names (`本机用户` / `Local Machine` / `我的本机` / empty) → soft date subtitle.
+ * - Keeps time-of-day greeting when a real nickname is set.
+ */
+export function formatHomeSubtitle(userName?: string | null, now: Date = new Date()): string {
+  const trimmed = (userName ?? "").trim();
+  if (PLACEHOLDER_LOCAL_USER_NAMES.has(trimmed.toLowerCase())) {
+    return formatSoftDateSubtitle(now);
+  }
+  return isZhLocale() ? `${timeGreeting(now)}，${trimmed}` : `${timeGreeting(now)}, ${trimmed}`;
+}
+
+/**
+ * Verified deep-link dispatcher for Home widget items & header open buttons (T7).
+ * Guarantees exact `pageId` / `conversationId` / `tableId` passthrough and explicit
+ * navigation or Toast feedback for every plugin route (zero dead buttons).
+ */
+export function dispatchHomeWidgetUri(uri: string): void {
+  const trimmed = uri.trim();
+  if (!trimmed) return;
+  const clean = trimmed
+    .replace(/^fdb:\/\/[^/]+\//i, "")
+    .replace(/^\/?spaces\/[^/]+\//i, "")
+    .replace(/^\/+/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const section = (parts[0] ?? "").toLowerCase();
+  const id =
+    section === "kb" && parts[1]?.toLowerCase() === "documents"
+      ? parts[2]
+      : parts[1];
+
+  switch (section) {
+    case "kb":
+    case "pages":
+    case "page":
+    case "documents":
+    case "document":
+    case "workspace":
+      navigate("pages", id ? { pageId: id } : {});
+      return;
+    case "chat":
+    case "agent":
+    case "conversations":
+    case "conversation":
+      navigate("agent", id ? { conversationId: id } : {});
+      return;
+    case "tables":
+    case "table":
+      navigate("tables", id ? { tableId: id } : {});
+      return;
+    case "files":
+    case "file":
+      navigate("files", id ? { fileId: id } : {});
+      return;
+    case "bots":
+    case "bot":
+    case "triggers":
+      navigate("bots", id ? { botId: id } : {});
+      return;
+    case "memory":
+    case "memories":
+      navigate("memory");
+      return;
+    case "plugins":
+    case "plugin":
+      navigate("plugins");
+      return;
+    case "settings":
+    case "usage":
+      navigate("settings");
+      return;
+    case "calendar":
+      navigate("pages", id ? { pageId: id } : {});
+      pushToast({
+        title: isZhLocale() ? "已打开日程关联工作区" : "Opened workspace for calendar schedule",
+        severity: "neutral",
+      });
+      return;
+    case "meetings":
+      navigate("pages", id ? { pageId: id } : {});
+      pushToast({
+        title: isZhLocale() ? "已打开会议纪要工作区" : "Opened workspace for meeting notes",
+        severity: "neutral",
+      });
+      return;
+    case "workflows":
+      navigate("plugins");
+      pushToast({
+        title: isZhLocale() ? "工作流在插件中心查看与管理" : "View and manage workflows in Plugin Center",
+        severity: "neutral",
+      });
+      return;
+    case "projects":
+      navigate("tables", id ? { tableId: id } : {});
+      pushToast({
+        title: isZhLocale() ? "已打开项目多维表视图" : "Opened project tables view",
+        severity: "neutral",
+      });
+      return;
+    default:
+      pushToast({
+        title: isZhLocale()
+          ? `暂未启用「${section || trimmed}」独立视图`
+          : `No standalone view enabled for "${section || trimmed}"`,
+        severity: "neutral",
+      });
+  }
 }
 
 function detectCanvasIntent(
@@ -82,6 +220,66 @@ function detectCanvasIntent(
       nextLayout: createDefaultHomeLayout(),
       toastMessage: t("home.canvasIntentReset"),
     };
+  }
+
+  // Surface / theme flip intent (e.g. "把倒计时改为普通底色" / "make countdown inverted")
+  if (/普通底色|浅色底|默认底色|反色|深色底|inverted|default\s+surface/i.test(text)) {
+    const nextSurface: WidgetSurface = /反色|深色底|inverted/i.test(text) ? "inverted" : "default";
+    const targetWidget = layout.widgets.find((w) => {
+      const title = (w.title || "").toLowerCase();
+      return (
+        (title && lower.includes(title)) ||
+        (w.source_id.includes("countdown") && /倒计时|countdown/i.test(text))
+      );
+    });
+    if (targetWidget) {
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: layout.widgets.map((w) =>
+            w.id === targetWidget.id
+              ? { ...w, appearance: { ...w.appearance, surface: nextSurface } }
+              : w,
+          ),
+        },
+        toastMessage: isZhLocale()
+          ? `已更新「${targetWidget.title || targetWidget.source_id}」外观`
+          : `Updated "${targetWidget.title || targetWidget.source_id}" appearance`,
+      };
+    }
+  }
+
+  // Chart type switch intent (e.g. "把交付台账改成折线图")
+  const chartKind: "line" | "bar" | "area" | "donut" | null = /折线图|line\s*chart/i.test(text)
+    ? "line"
+    : /柱状图|条形图|bar\s*chart/i.test(text)
+      ? "bar"
+      : /面积图|area\s*chart/i.test(text)
+        ? "area"
+        : /环形图|饼图|donut|pie/i.test(text)
+          ? "donut"
+          : null;
+  if (chartKind && /改|换|切|变|turn|switch|change/i.test(text)) {
+    const targetWidget =
+      layout.widgets.find((w) => {
+        const title = (w.title || "").toLowerCase();
+        return (title && lower.includes(title)) || w.source_id.startsWith("table.");
+      }) ?? null;
+    if (targetWidget) {
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: layout.widgets.map((w) =>
+            w.id === targetWidget.id
+              ? { ...w, config: { ...(w.config ?? {}), chart_type: chartKind } }
+              : w,
+          ),
+        },
+        toastMessage: isZhLocale()
+          ? `已切换「${targetWidget.title || targetWidget.source_id}」图表样式`
+          : `Updated chart style for "${targetWidget.title || targetWidget.source_id}"`,
+      };
+    }
   }
 
   // Move intent (e.g. "把倒计时放到右上角" / "move countdown to top right")
@@ -232,12 +430,25 @@ export function HomeView(): JSX.Element {
   const editMode = signal<boolean>(false);
   const galleryOpen = signal<boolean>(false);
   const aiPrompt = signal<string>("");
+  const aiFocused = signal<boolean>(false);
+  const aiComposing = signal<boolean>(false);
 
   // Quick Create Page Dialog (preserves ⌘N & direct creation workflow)
   const createOpen = signal<boolean>(false);
   const draftPageTitle = signal<string>("");
   const creating = signal<boolean>(false);
   const createError = signal<string | null>(null);
+
+  let loadedSpaceId: string | null = null;
+  let lastRefreshTick = dataRefreshTick();
+  let sseThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (sseThrottleTimer) {
+      clearTimeout(sseThrottleTimer);
+      sseThrottleTimer = null;
+    }
+  });
 
   const activeCanvas = computed<CanvasRecord | null>(() => {
     const list = canvases();
@@ -277,9 +488,12 @@ export function HomeView(): JSX.Element {
     resolvedMap.set(localMap);
   };
 
-  const loadWorkspace = async (spaceId: string) => {
-    loading.set(true);
-    loadError.set(null);
+  const loadWorkspace = async (spaceId: string, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      loading.set(true);
+      loadError.set(null);
+    }
     try {
       const [docsRes, tablesRes, convsRes, approvalsRes, canvasesRes, sourcesRes] =
         await Promise.allSettled([
@@ -291,7 +505,9 @@ export function HomeView(): JSX.Element {
           apiClient.listCanvasSources(spaceId),
         ]);
 
-      animateLayout(160);
+      if (!silent) {
+        animateLayout(160);
+      }
 
       const coreErrors: string[] = [];
       const nextDocs = docsRes.status === "fulfilled" ? docsRes.value : [];
@@ -321,8 +537,10 @@ export function HomeView(): JSX.Element {
       conversations.set(nextConvs);
       approvals.set(nextApprovals);
 
-      if (coreErrors.length > 0) {
+      if (coreErrors.length > 0 && !silent) {
         loadError.set(coreErrors[0] || t("home.loadFailed"));
+      } else if (coreErrors.length === 0) {
+        loadError.set(null);
       }
 
       // Sources: backend first, graceful builtin + table + core plugin fallback
@@ -350,6 +568,7 @@ export function HomeView(): JSX.Element {
       }
       remoteCanvasAvailable.set(isRemote);
       canvases.set(loadedCanvases);
+      loadedSpaceId = spaceId;
 
       const currentId = activeCanvasId();
       const chosen =
@@ -369,16 +588,41 @@ export function HomeView(): JSX.Element {
         isRemote,
       );
     } catch (err) {
-      loadError.set(err instanceof Error ? err.message : t("home.loadFailed"));
+      if (!silent) {
+        loadError.set(err instanceof Error ? err.message : t("home.loadFailed"));
+      }
     } finally {
-      loading.set(false);
+      if (!silent) {
+        loading.set(false);
+      }
     }
   };
 
+  // Initial load / space change + 300ms throttled silent SSE refresh (T9)
   effect(() => {
     const spaceId = activeSpaceId();
-    const _tick = dataRefreshTick();
-    void Promise.resolve().then(() => loadWorkspace(spaceId));
+    const tick = dataRefreshTick();
+
+    if (loadedSpaceId !== spaceId) {
+      lastRefreshTick = tick;
+      if (sseThrottleTimer) {
+        clearTimeout(sseThrottleTimer);
+        sseThrottleTimer = null;
+      }
+      void Promise.resolve().then(() => loadWorkspace(spaceId, { silent: false }));
+      return;
+    }
+
+    if (tick !== lastRefreshTick) {
+      lastRefreshTick = tick;
+      if (sseThrottleTimer) {
+        clearTimeout(sseThrottleTimer);
+      }
+      sseThrottleTimer = setTimeout(() => {
+        sseThrottleTimer = null;
+        void loadWorkspace(spaceId, { silent: true });
+      }, SSE_THROTTLE_MS);
+    }
   });
 
   const openCreateDialog = () => {
@@ -450,6 +694,7 @@ export function HomeView(): JSX.Element {
         severity: "neutral",
         actionLabel: t("common.undo"),
         onAction: () => void handleUndo(),
+        timeout: 6000,
       });
     }
   };
@@ -619,6 +864,7 @@ export function HomeView(): JSX.Element {
   };
 
   const handleAiSubmit = () => {
+    if (aiComposing()) return;
     const text = aiPrompt().trim();
     if (!text) return;
     aiPrompt.set("");
@@ -665,6 +911,7 @@ export function HomeView(): JSX.Element {
   };
 
   const widgetHandlers = {
+    onUri: (uri: string) => dispatchHomeWidgetUri(uri),
     onCommand: (cmd: string) => {
       if (cmd === "new_doc") {
         openCreateDialog();
@@ -674,26 +921,36 @@ export function HomeView(): JSX.Element {
         navigate("bots", { openCreateBot: true });
       } else if (cmd === "quick_capture") {
         quickCaptureOpen.set(true);
+      } else {
+        pushToast({
+          title: isZhLocale() ? `未识别的快捷动作：${cmd}` : `Unknown quick action: ${cmd}`,
+          severity: "neutral",
+        });
       }
     },
     onToggleChecklist: handleToggleChecklist,
   };
 
-  const greetingLine = computed(() => {
-    const name = currentUser()?.name?.trim();
-    return name ? `${timeGreeting()}，${name}` : timeGreeting();
-  });
+  const greetingLine = computed(() => formatHomeSubtitle(currentUser()?.name));
+
+  const aiPlaceholder = computed(() =>
+    isZhLocale()
+      ? "问 AI 任何问题，或说“把交付台账改成折线图”来编排桌面…"
+      : "Ask AI anything, or say \"turn delivery ledger into a line chart\" to arrange Home…",
+  );
+
+  const hasAiInput = computed(() => aiPrompt().trim().length > 0);
 
   return (
     <View class="flex-1 bg-background" testID="home-view">
       <Scroll class="flex-1" contentClass="px-8 py-6 gap-6 max-w-[1160px] w-full self-center">
-        {/* Top Row: Space Title + Greeting + Edit / Add Controls */}
+        {/* Top Row: Space Title + Soft Date / Greeting Subtitle + Edit / Add Controls */}
         <View class="flex-row items-center justify-between gap-4 flex-wrap">
           <View class="gap-0.5">
             <Text class="text-2xl font-semibold text-foreground" testID="home-space-title">
               {activeSpace().name}
             </Text>
-            <Text class="text-xs text-ink-tertiary" testID="home-greeting">
+            <Text class="text-xs text-ink-tertiary tabular-nums" testID="home-greeting">
               {greetingLine()}
             </Text>
           </View>
@@ -743,30 +1000,53 @@ export function HomeView(): JSX.Element {
           </View>
         </View>
 
-        {/* Global AI Input Bar (with built-in CJK IME composition guard) */}
+        {/* Global AI Input Bar: Elevated 48px floating paper surface with strict CJK IME guard */}
         <View
           style={G2}
-          class="rounded-[16px] bg-surface border border-border/60 px-3 py-2 flex-row items-center gap-2"
+          class={`h-[48px] rounded-[16px] bg-surface border shadow-tone-s px-3.5 flex-row items-center gap-2.5 ${
+            aiFocused() ? "border-ring" : "border-border"
+          }`}
           testID="home-ai-bar"
         >
-          <ToneIcon name="brain" size={16} />
+          <ToneIcon name="brain" size={17} class="tint-ink-secondary" />
           <View class="flex-1 min-w-0">
-            <ToneInput
+            <Input
               value={aiPrompt()}
-              placeholder={t("home.aiPlaceholder")}
+              placeholder={aiPlaceholder()}
+              autoCorrect={false}
+              spellCheck={false}
+              submitBehavior="submit"
               accessibilityLabel={t("home.aiInputA11y")}
               testID="home-ai-input"
-              onChange={(v) => aiPrompt.set(v)}
-              onSubmit={handleAiSubmit}
+              class="w-full text-sm text-foreground placeholder:text-ink-tertiary"
+              onFocus={() => aiFocused.set(true)}
+              onBlur={() => aiFocused.set(false)}
+              onCompositionChange={({ composing }) => aiComposing.set(composing)}
+              onChange={({ value }) => aiPrompt.set(value)}
+              onSubmit={() => {
+                if (aiComposing()) return;
+                handleAiSubmit();
+              }}
             />
           </View>
-          <ToneButton
-            label={t("home.aiSend")}
-            variant="primary"
-            size="sm"
+          <Button
             testID="home-ai-send-btn"
+            accessibilityLabel={t("home.aiSend")}
+            disabled={!hasAiInput()}
+            style={MOTION.press}
+            class={`w-8 h-8 rounded-full items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
+              hasAiInput()
+                ? "bg-foreground hover:opacity-90"
+                : "bg-tint-group opacity-60"
+            }`}
             onPress={handleAiSubmit}
-          />
+          >
+            <ToneIcon
+              name="chevron-right"
+              size={15}
+              class={hasAiInput() ? "tint-background" : "tint-ink-tertiary"}
+            />
+          </Button>
         </View>
 
         {/* Multi-Canvas Page Tabs (hidden when only 1 canvas exists) */}
@@ -809,7 +1089,7 @@ export function HomeView(): JSX.Element {
               label={t("common.retry")}
               variant="ghost"
               size="sm"
-              onPress={() => void loadWorkspace(activeSpaceId())}
+              onPress={() => void loadWorkspace(activeSpaceId(), { silent: false })}
             />
           </View>
         </If>
@@ -871,16 +1151,42 @@ export function HomeView(): JSX.Element {
             onSurfaceChange={handleSurfaceChange}
             onRemoveWidget={handleRemoveWidget}
             onShiftOrder={handleShiftOrder}
-            onRetry={() => void loadWorkspace(activeSpaceId())}
+            onRetry={() => void loadWorkspace(activeSpaceId(), { silent: false })}
             onQuickAddForWidget={(w) => {
               const route = resolveWidgetQuickAddRoute(w.source_id);
-              if (route === "new_doc") openCreateDialog();
-              else if (route === "agent") navigate("agent");
-              else if (route === "tables") navigate("tables");
-              else if (route === "bots") navigate("bots", { openCreateBot: true });
-              else if (route === "memory") navigate("memory");
-              else if (route === "plugins") navigate("plugins");
-              else if (route === "pages") navigate("pages");
+              if (route === "new_doc") {
+                openCreateDialog();
+              } else if (route === "agent") {
+                navigate("agent");
+              } else if (route === "tables") {
+                const tableId =
+                  typeof w.config?.table_id === "string"
+                    ? w.config.table_id
+                    : w.source_id.startsWith("table.")
+                      ? w.source_id.slice(6)
+                      : undefined;
+                navigate("tables", tableId ? { tableId } : {});
+              } else if (route === "bots") {
+                navigate("bots", { openCreateBot: true });
+              } else if (route === "memory") {
+                navigate("memory");
+              } else if (route === "plugins") {
+                navigate("plugins");
+                pushToast({
+                  title: isZhLocale()
+                    ? "工作流在插件中心查看与管理"
+                    : "View and manage workflows in Plugin Center",
+                  severity: "neutral",
+                });
+              } else if (route === "pages") {
+                navigate("pages");
+                pushToast({
+                  title: isZhLocale()
+                    ? "已打开关联工作区视图"
+                    : "Opened linked workspace view",
+                  severity: "neutral",
+                });
+              }
             }}
           />
         </If>

@@ -6,7 +6,13 @@
  * - HomeView offline 404 fallback, edit mode CRUD + undo, widget gallery, and AI input routing
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { activeRoute, activeRouteParams, dismissToast, visibleToasts } from "../../lib/store";
 import type { CanvasWidgetItem } from "../../lib/types";
+import {
+  dispatchHomeWidgetUri,
+  formatHomeSubtitle,
+  formatSoftDateSubtitle,
+} from "../HomeView";
 import {
   computeGridRows,
   createDefaultHomeLayout,
@@ -416,5 +422,234 @@ describe("Core Plugin Widgets (ADR-0004)", () => {
     await app.press("text:插件小组件");
     await app.press("id:gallery-open-plugins-core.workflows.workflow_runs");
     await app.waitFor("text:route:plugins|prompt:");
+  });
+});
+
+describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => {
+  test("strips placeholder local user names into soft date subtitle while preserving real nicknames", () => {
+    const sampleDate = new Date(2027, 0, 1, 9, 30, 0);
+    const expectedDate = formatSoftDateSubtitle(sampleDate);
+    expect(expectedDate.length).toBeGreaterThan(4);
+
+    for (const placeholder of ["本机用户", "Local Machine", "我的本机", "This Mac", "", null, undefined]) {
+      const subtitle = formatHomeSubtitle(placeholder, sampleDate);
+      expect(subtitle).toBe(expectedDate);
+      expect(subtitle).not.toContain("本机用户");
+    }
+
+    const personalized = formatHomeSubtitle("陈大黄", sampleDate);
+    expect(personalized).toContain("陈大黄");
+    expect(personalized).not.toBe(expectedDate);
+  });
+
+  test("dispatchHomeWidgetUri passes exact pageId/conversationId/tableId and shows Toast fallback for non-standalone plugin routes", () => {
+    const clearAllToasts = () => {
+      for (const item of visibleToasts()) dismissToast(item.id);
+    };
+    clearAllToasts();
+
+    dispatchHomeWidgetUri("fdb://default/kb/doc-42");
+    expect(activeRoute()).toBe("workspace");
+    expect(activeRouteParams().pageId).toBe("doc-42");
+    expect(activeRouteParams().workspaceKind).toBe("page");
+
+    dispatchHomeWidgetUri("fdb://default/chat/conv-9");
+    expect(activeRoute()).toBe("agent");
+    expect(activeRouteParams().conversationId).toBe("conv-9");
+
+    dispatchHomeWidgetUri("fdb://default/table/tbl-7");
+    expect(activeRoute()).toBe("workspace");
+    expect(activeRouteParams().tableId).toBe("tbl-7");
+    expect(activeRouteParams().workspaceKind).toBe("table");
+
+    dispatchHomeWidgetUri("fdb://default/bots");
+    expect(activeRoute()).toBe("bots");
+
+    dispatchHomeWidgetUri("fdb://default/memory");
+    expect(activeRoute()).toBe("memory");
+
+    // Non-standalone plugin routes must never silently no-op: they navigate AND emit a Toast
+    clearAllToasts();
+    dispatchHomeWidgetUri("fdb://default/calendar");
+    expect(activeRoute()).toBe("workspace");
+    expect(visibleToasts().length).toBeGreaterThan(0);
+
+    clearAllToasts();
+    dispatchHomeWidgetUri("fdb://default/meetings");
+    expect(activeRoute()).toBe("workspace");
+    expect(visibleToasts().length).toBeGreaterThan(0);
+
+    clearAllToasts();
+    dispatchHomeWidgetUri("fdb://default/workflows");
+    expect(activeRoute()).toBe("plugins");
+    expect(visibleToasts().length).toBeGreaterThan(0);
+
+    clearAllToasts();
+    dispatchHomeWidgetUri("fdb://default/projects");
+    expect(activeRoute()).toBe("workspace");
+    expect(visibleToasts().length).toBeGreaterThan(0);
+
+    clearAllToasts();
+    dispatchHomeWidgetUri("fdb://default/unknown_plugin");
+    expect(visibleToasts().length).toBeGreaterThan(0);
+    clearAllToasts();
+  });
+
+  test("renders clean greeting without 本机用户, rolls back layout via Toast undo calling undoCanvas, and renders chart data vs empty state without skeleton flash", async () => {
+    let undoCalledCount = 0;
+    const initialWidgets: CanvasWidgetItem[] = [
+      {
+        id: "w-countdown",
+        source_id: "builtin.countdown",
+        title: "目标倒计时",
+        icon: "bell",
+        size: "1x1",
+        supported_sizes: ["1x1", "2x1"],
+        x: 0,
+        y: 0,
+        appearance: { surface: "inverted" },
+      },
+      {
+        id: "w-chart-populated",
+        source_id: "table.tbl-1",
+        title: "研发燃尽",
+        icon: "bar-chart",
+        size: "2x1",
+        supported_sizes: ["2x1"],
+        x: 1,
+        y: 0,
+      },
+      {
+        id: "w-chart-empty",
+        source_id: "table.tbl-empty",
+        title: "空表图表",
+        icon: "bar-chart",
+        size: "1x1",
+        supported_sizes: ["1x1", "2x1"],
+        x: 3,
+        y: 0,
+      },
+    ];
+
+    const serverCanvas = {
+      id: "cv-1",
+      space_id: "default",
+      scope_type: "home",
+      title: "主页",
+      revision: 1,
+      is_default: true,
+      updated_at: "2026-04-12T10:00:00Z",
+      layout: { version: 1, columns: 4, widgets: initialWidgets },
+    };
+
+    let activeCanvasState = { ...serverCanvas };
+
+    const offlineBase = buildOfflineCanvasNetwork();
+    delete offlineBase["GET */api/v1/canvases*"];
+    delete offlineBase["PUT */api/v1/canvases/*"];
+    delete offlineBase["POST */api/v1/canvases/*"];
+
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/canvases*": () => jsonResp({ canvases: [activeCanvasState] }),
+        "PUT */api/v1/canvases/cv-1": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as { layout?: CanvasWidgetItem[] | { version: number; columns: number; widgets: CanvasWidgetItem[] } };
+          const nextLayout =
+            body.layout && "widgets" in body.layout
+              ? body.layout
+              : activeCanvasState.layout;
+          activeCanvasState = {
+            ...activeCanvasState,
+            layout: nextLayout,
+            revision: activeCanvasState.revision + 1,
+          };
+          return jsonResp(activeCanvasState);
+        },
+        "POST */api/v1/canvases/cv-1/undo": () => {
+          undoCalledCount += 1;
+          activeCanvasState = {
+            ...serverCanvas,
+            revision: activeCanvasState.revision + 1,
+          };
+          return jsonResp(activeCanvasState);
+        },
+        "POST */api/v1/canvases/cv-1/resolve": () =>
+          jsonResp({
+            canvas_id: "cv-1",
+            widgets: [
+              {
+                widget_id: "w-countdown",
+                status: "ok",
+                title: "目标倒计时",
+                spec: {
+                  kind: "countdown",
+                  label: "发布节点",
+                  target_at: new Date(Date.now() + 5 * 86400 * 1000).toISOString(),
+                },
+              },
+              {
+                widget_id: "w-chart-populated",
+                status: "ok",
+                title: "研发燃尽",
+                spec: {
+                  kind: "chart",
+                  chart_type: "bar",
+                  series: [
+                    {
+                      name: "燃尽",
+                      data: [
+                        { x: "W1", y: 12 },
+                        { x: "W2", y: 19 },
+                      ],
+                    },
+                  ],
+                },
+              },
+              {
+                widget_id: "w-chart-empty",
+                status: "ok",
+                title: "空表图表",
+                spec: {
+                  kind: "chart",
+                  chart_type: "bar",
+                  empty_text: "暂无图表数据",
+                  series: [],
+                },
+              },
+            ],
+          }),
+        ...offlineBase,
+      },
+    });
+
+    await app.waitFor("id:home-view");
+    await app.waitFor("id:widget-card-w-countdown");
+    await app.waitFor("id:widget-card-w-chart-populated");
+    await app.waitFor("id:widget-card-w-chart-empty");
+    await app.waitFor("id:primitive-chart");
+
+    const rendered = app.texts().join(" | ");
+    // Greeting never renders awkward placeholder "本机用户"
+    expect(rendered).not.toContain("本机用户");
+    // Populated chart mounts primitive-chart; empty chart renders empty fallback cleanly
+    expect(app.count("id:primitive-chart")).toBeGreaterThanOrEqual(1);
+    expect(rendered).toContain("暂无图表数据");
+    // Mounted widgets do not flash loading skeletons
+    expect(app.count("id:widget-loading-w-chart-populated")).toBe(0);
+
+    // AI desktop arrangement command removes countdown and shows Undo toast
+    await app.type("id:home-ai-input", "移除倒计时");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("text:撤销");
+    expect(app.count("id:widget-card-w-countdown")).toBe(0);
+
+    // Clicking Undo calls POST /api/v1/canvases/cv-1/undo and restores countdown card
+    await app.press("text:撤销");
+    await app.waitFor("id:widget-card-w-countdown");
+    expect(undoCalledCount).toBe(1);
+    expect(app.count("id:widget-loading-w-countdown")).toBe(0);
   });
 });
