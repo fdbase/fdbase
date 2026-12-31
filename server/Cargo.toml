@@ -96,7 +96,7 @@ sqlx = { version = "0.8", default-features = false, features = [
     "chrono",
     "json",
 ] }
-object_store = "0.12"
+object_store = "0.14"
 
 # Cryptography & auth
 argon2 = "0.5"
