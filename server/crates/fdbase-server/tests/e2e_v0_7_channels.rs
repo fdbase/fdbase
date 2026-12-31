@@ -129,6 +129,7 @@ fn build_channel_router_manifest(slug: &str) -> ManifestV2 {
         capability_slots: Vec::new(),
         ui_slots: Vec::new(),
         widgets: Vec::new(),
+        depends_on: Vec::new(),
     }
 }
 

@@ -873,6 +873,7 @@ mod tests {
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
             widgets: Vec::new(),
+            depends_on: Vec::new(),
         }
     }
 

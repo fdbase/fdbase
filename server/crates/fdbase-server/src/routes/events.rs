@@ -256,6 +256,11 @@ fn event_visible_to_subscriber(
             org_id: ev_org,
             space_id,
             ..
+        }
+        | SystemEvent::WorkspaceTreeUpdated {
+            org_id: ev_org,
+            space_id,
+            ..
         } => (Some(*ev_org), Some(*space_id)),
         SystemEvent::Removed {
             org_id: ev_org,

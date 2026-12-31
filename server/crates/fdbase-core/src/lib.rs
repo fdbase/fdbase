@@ -13,6 +13,7 @@ pub mod settings;
 pub mod setup;
 pub mod shares;
 pub mod spaces;
+pub mod workspace;
 
 use approvals::ApprovalService;
 use audit::AuditService;
@@ -28,6 +29,7 @@ use settings::SettingsService;
 use setup::SetupService;
 use shares::ShareService;
 use spaces::SpaceService;
+use workspace::WorkspaceService;
 
 /// Aggregated L1 immutable microkernel services wired against PostgreSQL 17 and [`MasterVault`].
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ pub struct CoreServices {
     pub approvals: ApprovalService,
     pub oidc: OidcService,
     pub shares: ShareService,
+    pub workspace: WorkspaceService,
 }
 
 impl CoreServices {
@@ -63,6 +66,13 @@ impl CoreServices {
         let approvals = ApprovalService::new(db.clone(), audit.clone(), events.clone());
         let oidc = OidcService::new(db.clone(), secrets.clone(), auth.clone(), audit.clone());
         let shares = ShareService::new(db.clone(), spaces.clone(), audit.clone());
+        let workspace = WorkspaceService::new(
+            db.clone(),
+            spaces.clone(),
+            plugins.clone(),
+            audit.clone(),
+            events.clone(),
+        );
 
         Ok(Self {
             db,
@@ -79,6 +89,7 @@ impl CoreServices {
             approvals,
             oidc,
             shares,
+            workspace,
         })
     }
 

@@ -187,3 +187,7 @@ define_id!(
     OverlayRevisionId,
     "Unique identifier for an RFC 7396 overlay patch revision."
 );
+define_id!(
+    WorkspaceNodeId,
+    "Unique identifier for a node in the unified knowledge workspace tree."
+);

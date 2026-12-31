@@ -40,3 +40,4 @@ pub mod tables_projection;
 pub mod updater;
 pub mod wire;
 pub mod workflows;
+pub mod workspace;

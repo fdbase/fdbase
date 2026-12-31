@@ -177,6 +177,8 @@ pub struct ManifestV2 {
     pub ui_slots: Vec<UiSlot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub widgets: Vec<PluginWidgetDecl>,
+    #[serde(default, alias = "dependsOn", skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
 }
 
 impl ManifestV2 {
@@ -261,7 +263,7 @@ impl ManifestV2 {
     }
 }
 
-fn is_valid_manifest_id(id: &str) -> bool {
+pub(crate) fn is_valid_manifest_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if !(2..=128).contains(&bytes.len()) {
         return false;
@@ -632,6 +634,7 @@ mod tests {
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
             widgets: Vec::new(),
+            depends_on: Vec::new(),
         }
     }
 

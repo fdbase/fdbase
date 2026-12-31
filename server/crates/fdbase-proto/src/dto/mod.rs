@@ -35,6 +35,7 @@ pub mod spaces;
 pub mod tables;
 pub mod updater;
 pub mod workflows;
+pub mod workspace;
 
 #[cfg(test)]
 mod tests {
@@ -344,6 +345,10 @@ mod tests {
             Some(plugins::CORE_PLUGIN_CHAT)
         );
         assert_eq!(
+            plugins::plugin_id_for_module("workspace"),
+            Some(plugins::CORE_PLUGIN_WORKSPACE)
+        );
+        assert_eq!(
             plugins::plugin_id_for_module("kb"),
             Some(plugins::CORE_PLUGIN_KB)
         );
@@ -404,6 +409,10 @@ mod tests {
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_CHAT),
             Some("chat")
+        );
+        assert_eq!(
+            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_WORKSPACE),
+            Some("workspace")
         );
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_KB),

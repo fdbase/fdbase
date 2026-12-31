@@ -201,6 +201,21 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{space_id}/memory/{entry_id}",
             patch(routes::memory::update_memory).delete(routes::memory::forget_memory),
         )
+        // Unified Knowledge Workspace (`core.workspace`, ADR-0005 Phase 1)
+        .route(
+            "/api/v1/spaces/{space_id}/workspace/nodes",
+            get(routes::workspace::list_workspace_nodes)
+                .post(routes::workspace::create_workspace_node),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/workspace/nodes/reorder",
+            post(routes::workspace::reorder_workspace_nodes),
+        )
+        .route(
+            "/api/v1/workspace/nodes/{id}",
+            patch(routes::workspace::update_workspace_node)
+                .delete(routes::workspace::delete_workspace_node),
+        )
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())
         // LLM gateway & usage

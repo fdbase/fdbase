@@ -38,11 +38,11 @@ use fdbase_proto::dto::meetings::{
     MeetingSummary,
 };
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
-    CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
-    UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
+    PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::projects::{
     CreateMilestoneRequest, CreateProjectRequest, CreateTaskRequest, MilestoneSummary,
@@ -71,8 +71,9 @@ const STAGE5_PLUGINS: [&str; 6] = [
     CORE_PLUGIN_GITKB,
 ];
 
-const ALL_CORE_PLUGINS: [&str; 14] = [
+const ALL_CORE_PLUGINS: [&str; 16] = [
     CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_WORKSPACE,
     CORE_PLUGIN_KB,
     CORE_PLUGIN_TABLES,
     CORE_PLUGIN_CALENDAR,
@@ -86,7 +87,32 @@ const ALL_CORE_PLUGINS: [&str; 14] = [
     CORE_PLUGIN_CONNECTORS,
     CORE_PLUGIN_CHANNELS,
     CORE_PLUGIN_DEVSTUDIO,
+    CORE_PLUGIN_BOTS,
 ];
+
+async fn enable_core_projects_for_org(
+    app: &axum::Router,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let enabled: PluginSummary = send_json(
+        app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_PROJECTS.to_string(),
+            space_id: None,
+            enabled: Some(true),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        enabled.enabled,
+        "core.projects must be enabled for Stage V test"
+    );
+    Ok(())
+}
 
 fn parse_utc(ts: &str) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
     Ok(DateTime::parse_from_rfc3339(ts)?.with_timezone(&Utc))
@@ -406,6 +432,7 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t38-unified").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let space_id = tenant.space_id;
     let git_remote = EphemeralGitRemote::start(
         "unified",
@@ -866,8 +893,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
     .await?;
     assert_eq!(
         tools.len(),
-        19,
-        "expected all 19 built-in tools when all 14 core plugins are enabled, got {}: {:?}",
+        25,
+        "expected all 25 built-in tools when all 16 core plugins are enabled, got {}: {:?}",
         tools.len(),
         tools.iter().map(|t| &t.name).collect::<Vec<_>>()
     );
@@ -883,8 +910,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
     .await?;
     assert_eq!(
         plugins.plugins.len(),
-        14,
-        "expected all 14 core plugins, got {}",
+        16,
+        "expected all 16 core plugins, got {}",
         plugins.plugins.len()
     );
     for expected_plugin in ALL_CORE_PLUGINS {
@@ -912,6 +939,7 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t38-toggle").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let space_id = tenant.space_id;
     let git_remote = EphemeralGitRemote::start(
         "toggle",
@@ -1188,8 +1216,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
     .await?;
     assert_eq!(
         tools_disabled.len(),
-        8,
-        "expected exactly 8 non-Stage-V tools when all 7 Stage V plugins are disabled, got {}: {:?}",
+        14,
+        "expected exactly 14 non-Stage-V tools when all Stage V plugins are disabled, got {}: {:?}",
         tools_disabled.len(),
         tools_disabled
             .iter()
@@ -1199,7 +1227,7 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
     assert!(
         tools_disabled.iter().all(|t| matches!(
             t.module_id.as_str(),
-            "kb" | "tables" | "workflows" | "ontology"
+            "kb" | "tables" | "workflows" | "ontology" | "memory" | "bots"
         )),
         "unexpected Stage V tool leaked while Stage V plugins disabled: {:?}",
         tools_disabled
@@ -1331,8 +1359,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_toggle_lossless_drill()
     .await?;
     assert_eq!(
         tools_restored.len(),
-        19,
-        "expected all 19 built-in tools restored after re-enabling all 6 Stage V plugins"
+        25,
+        "expected all 25 built-in tools restored after re-enabling all 6 Stage V plugins"
     );
 
     git_remote.cleanup();
@@ -1348,6 +1376,7 @@ async fn e2e_v0_5_space_delete_reclaims_all_stage5_tables() -> Result<(), Box<dy
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t38-cleanup").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let git_remote = EphemeralGitRemote::start(
         "cleanup",
         "reclaim.md",

@@ -8,6 +8,8 @@ use crate::SpaceId;
 
 /// Canonical plugin identifier for the built-in Chat module.
 pub const CORE_PLUGIN_CHAT: &str = "core.chat";
+/// Canonical plugin identifier for the built-in Unified Knowledge Workspace container.
+pub const CORE_PLUGIN_WORKSPACE: &str = "core.workspace";
 /// Canonical plugin identifier for the built-in Knowledge Base module.
 pub const CORE_PLUGIN_KB: &str = "core.kb";
 /// Canonical plugin identifier for the built-in Tables module.
@@ -44,6 +46,7 @@ pub const CORE_PLUGIN_BOTS: &str = "core.bots";
 pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
     match module_id {
         "chat" => Some(CORE_PLUGIN_CHAT),
+        "workspace" => Some(CORE_PLUGIN_WORKSPACE),
         "kb" => Some(CORE_PLUGIN_KB),
         "tables" => Some(CORE_PLUGIN_TABLES),
         "calendar" => Some(CORE_PLUGIN_CALENDAR),
@@ -70,6 +73,7 @@ pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
 pub fn module_id_for_plugin(plugin_id: &str) -> Option<&'static str> {
     match plugin_id {
         CORE_PLUGIN_CHAT => Some("chat"),
+        CORE_PLUGIN_WORKSPACE => Some("workspace"),
         CORE_PLUGIN_KB => Some("kb"),
         CORE_PLUGIN_TABLES => Some("tables"),
         CORE_PLUGIN_CALENDAR => Some("calendar"),
