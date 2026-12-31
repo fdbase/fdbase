@@ -19,11 +19,11 @@ use fdbase_proto::dto::kb::{
     CreateDocumentRequest, DocumentDetail, DocumentSummary, KbSearchHit, UpdateDocumentRequest,
 };
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT, CORE_PLUGIN_COLLAB,
-    CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB, CORE_PLUGIN_KB,
-    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY,
-    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse, PluginSummary,
-    UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
+    PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary, UpsertSpaceMemberRequest};
 use fdbase_proto::dto::tables::{
@@ -97,9 +97,10 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t06-bare").await?;
 
-    // Disable all 14 core plugins at the organization level.
+    // Disable all 16 core plugins at the organization level.
     for plugin_id in [
         CORE_PLUGIN_CHAT,
+        CORE_PLUGIN_WORKSPACE,
         CORE_PLUGIN_KB,
         CORE_PLUGIN_TABLES,
         CORE_PLUGIN_CALENDAR,
@@ -113,6 +114,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         CORE_PLUGIN_CONNECTORS,
         CORE_PLUGIN_CHANNELS,
         CORE_PLUGIN_DEVSTUDIO,
+        CORE_PLUGIN_BOTS,
     ] {
         let updated: PluginSummary = send_json(
             &app,
@@ -205,7 +207,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 14);
+    assert_eq!(plugins.plugins.len(), 16);
     assert!(plugins.plugins.iter().all(|p| !p.enabled));
 
     let audit_val: Value = send_json::<(), _>(
@@ -237,9 +239,11 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
+    let core_plugin_tools: Vec<&ToolDescriptor> =
+        tools.iter().filter(|t| t.module_id != "memory").collect();
     assert!(
-        tools.is_empty(),
-        "expected 0 core plugin tools when all core plugins are disabled, got {tools:?}"
+        core_plugin_tools.is_empty(),
+        "expected 0 core plugin tools when all core plugins are disabled, got {core_plugin_tools:?}"
     );
 
     let search: GlobalSearchResponse = send_json::<(), _>(

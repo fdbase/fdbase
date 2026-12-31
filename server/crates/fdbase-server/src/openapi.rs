@@ -134,6 +134,10 @@ use fdbase_proto::dto::workflows::{
     WorkflowDefinitionSummary, WorkflowRunDetail, WorkflowRunSummary, WorkflowStepRunSummary,
     WorkflowStepSpec,
 };
+use fdbase_proto::dto::workspace::{
+    CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
+    UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
+};
 use fdbase_proto::{
     ApplyOverlayPatchRequest, ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,
     CalendarEventId, CalendarEventStatus, CalendarId, ChannelBindingId, ChannelCardId,
@@ -152,7 +156,7 @@ use fdbase_proto::{
     RefineryJobStatus, RefineryParserKind, Role, SecretId, SecretScopeType, SessionId, SpaceId,
     SpaceRole, TableId, TaskId, TaskPriority, TaskStatus, UpdateJobId, UpdateJobStatus, UpdateMode,
     UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId, WorkflowRunStatus,
-    WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus, WorkflowTriggerKind,
+    WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus, WorkflowTriggerKind, WorkspaceNodeId,
 };
 use fdbase_updater::{ReleaseArtifact, SignedReleaseManifest};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
@@ -167,7 +171,7 @@ use crate::routes::{
     approvals, audit, auth, bot_triggers, bots, calendar, channels, chat, collab, compat,
     connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
     meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
-    spaces, system, tables, tables_projection, updater, wire, workflows,
+    spaces, system, tables, tables_projection, updater, wire, workflows, workspace,
 };
 
 struct BearerSecurityAddon;
@@ -251,6 +255,11 @@ impl Modify for BearerSecurityAddon {
         memory::forget_memory,
         memory::get_memory_config,
         memory::update_memory_config,
+        workspace::list_workspace_nodes,
+        workspace::create_workspace_node,
+        workspace::update_workspace_node,
+        workspace::delete_workspace_node,
+        workspace::reorder_workspace_nodes,
         bots::list_bots,
         bots::create_bot,
         bots::get_bot,
@@ -536,6 +545,7 @@ impl Modify for BearerSecurityAddon {
         MessageStatus,
         UpdateMode,
         UpdateJobStatus,
+        WorkspaceNodeId,
         // Setup, Auth, Sessions, API Tokens, OIDC & Shares
         SetupStatusResponse,
         SetupInitRequest,
@@ -571,6 +581,14 @@ impl Modify for BearerSecurityAddon {
         CreateSpaceRequest,
         UpdateSpaceRequest,
         UpsertSpaceMemberRequest,
+        // Unified Knowledge Workspace (`core.workspace`)
+        WorkspaceNode,
+        WorkspaceNodeListResponse,
+        CreateWorkspaceNodeRequest,
+        UpdateWorkspaceNodeRequest,
+        DeleteWorkspaceNodeResponse,
+        WorkspaceNodeReorderItem,
+        ReorderWorkspaceNodesRequest,
         // Gateway
         ProviderSummary,
         CreateProviderRequest,

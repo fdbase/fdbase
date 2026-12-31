@@ -86,6 +86,10 @@ pub use dto::workflows::{
     WorkflowDefinitionSummary, WorkflowRunDetail, WorkflowRunSummary, WorkflowStepRunSummary,
     WorkflowStepSpec,
 };
+pub use dto::workspace::{
+    CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
+    UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
+};
 pub use serde_json;
 pub use sync::LockExt;
 

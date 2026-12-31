@@ -3,11 +3,17 @@
 //! Kept in a dedicated module alongside `manifest.rs` to respect the file-size ratchet while
 //! preserving 100% backward compatibility with existing `fdbase-extension.json` v2 manifests.
 
+use std::collections::HashSet;
+
 use fdbase_proto::AppError;
+use fdbase_proto::dto::plugins::module_id_for_plugin;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::manifest::{ManifestV2, RuntimeTier, TransportType};
+use crate::manifest::{ManifestV2, RuntimeTier, TransportType, is_valid_manifest_id};
+
+/// Hard upper bound on flat `depends_on` declarations in a single manifest.
+pub const MAX_DEPENDS_ON: usize = 32;
 
 /// Four-tier plugin freedom and stability grade defined by ADR-0002 §5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -91,7 +97,7 @@ impl PluginCapabilitySlot {
     }
 }
 
-/// Six controlled frontend UI mount slots defined by ADR-0002 §5.
+/// Controlled frontend UI mount slots defined by ADR-0002 §5 & ADR-0005 §2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiSlot {
@@ -101,6 +107,8 @@ pub enum UiSlot {
     ChatArtifact,
     Inspector,
     StandalonePage,
+    WorkspaceNode,
+    EditorEmbed,
 }
 
 impl UiSlot {
@@ -114,6 +122,8 @@ impl UiSlot {
             Self::ChatArtifact => "chat_artifact",
             Self::Inspector => "inspector",
             Self::StandalonePage => "standalone_page",
+            Self::WorkspaceNode => "workspace_node",
+            Self::EditorEmbed => "editor_embed",
         }
     }
 }
@@ -239,6 +249,48 @@ pub fn validate_constitution(manifest: &ManifestV2) -> Result<(), AppError> {
         validate_permission_pattern("permissions.write_via_hitl", pattern)?;
     }
 
+    validate_depends_on(&manifest.id, &manifest.depends_on)?;
+
+    Ok(())
+}
+
+/// Validates flat `depends_on` declarations without recursive plugin trees (ADR-0005 §2).
+fn validate_depends_on(manifest_id: &str, depends_on: &[String]) -> Result<(), AppError> {
+    if depends_on.len() > MAX_DEPENDS_ON {
+        return Err(AppError::BadRequest(format!(
+            "depends_on exceeds maximum of {MAX_DEPENDS_ON} entries"
+        )));
+    }
+
+    let mut seen = HashSet::with_capacity(depends_on.len());
+    for dep in depends_on {
+        if dep.is_empty() || dep != dep.trim() || !is_valid_manifest_id(dep) {
+            return Err(AppError::BadRequest(format!(
+                "invalid depends_on plugin id '{dep}': must match ^[a-z0-9][a-z0-9._-]{{1,127}}$"
+            )));
+        }
+        if dep.starts_with('.') || dep.ends_with('.') || dep.contains("..") || !dep.contains('.') {
+            return Err(AppError::BadRequest(format!(
+                "invalid depends_on plugin id '{dep}': must be a dot-namespaced plugin id (e.g. 'core.workspace')"
+            )));
+        }
+        if dep == manifest_id {
+            return Err(AppError::BadRequest(format!(
+                "depends_on must not reference self ('{manifest_id}')"
+            )));
+        }
+        if dep.starts_with("core.") && module_id_for_plugin(dep).is_none() {
+            return Err(AppError::BadRequest(format!(
+                "depends_on references unknown core plugin '{dep}'"
+            )));
+        }
+        if !seen.insert(dep.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate depends_on plugin id '{dep}'"
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -297,6 +349,7 @@ mod tests {
             driver: None,
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
+            depends_on: Vec::new(),
         }
     }
 
@@ -326,6 +379,24 @@ mod tests {
             serde_json::to_string(&UiSlot::StandalonePage)?,
             "\"standalone_page\""
         );
+        assert_eq!(
+            serde_json::to_string(&UiSlot::WorkspaceNode)?,
+            "\"workspace_node\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UiSlot::EditorEmbed)?,
+            "\"editor_embed\""
+        );
+        assert_eq!(
+            serde_json::from_str::<UiSlot>("\"workspace_node\"")?,
+            UiSlot::WorkspaceNode
+        );
+        assert_eq!(
+            serde_json::from_str::<UiSlot>("\"editor_embed\"")?,
+            UiSlot::EditorEmbed
+        );
+        assert_eq!(UiSlot::WorkspaceNode.as_str(), "workspace_node");
+        assert_eq!(UiSlot::EditorEmbed.as_str(), "editor_embed");
         assert_eq!(
             serde_json::to_string(&NetworkPolicy::Allowlist)?,
             "\"allowlist\""
@@ -475,5 +546,79 @@ mod tests {
                 "expected permissions.write_via_hitl '{bad_pattern}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn depends_on_validates_flat_workspace_dependencies_and_rejects_self_unknown_and_malformed_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let valid_json = json!({
+            "schema_version": "fdbase.ext/v2",
+            "id": "ext.videos",
+            "slug": "videos",
+            "version": "1.0.0",
+            "name": { "en": "Videos", "zh-CN": "视频" },
+            "license": "Apache-2.0",
+            "grade": "G1",
+            "driver": "sidecar",
+            "dependsOn": ["core.workspace", "core.kb", "ext.media-core"],
+            "capability_slots": ["data", "ui"],
+            "ui_slots": ["workspace_node", "editor_embed"],
+            "runtime": {
+                "tier": "sidecar",
+                "transport": "reverse_ws"
+            }
+        });
+        let parsed: ManifestV2 = serde_json::from_value(valid_json)?;
+        parsed.validate()?;
+        assert_eq!(
+            parsed.depends_on,
+            vec!["core.workspace", "core.kb", "ext.media-core"]
+        );
+        assert_eq!(
+            parsed.ui_slots,
+            vec![UiSlot::WorkspaceNode, UiSlot::EditorEmbed]
+        );
+
+        // Self-dependency must be rejected.
+        let mut self_dep = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        self_dep.depends_on = vec![self_dep.id.clone()];
+        assert!(self_dep.validate().is_err());
+
+        // Unknown core.* plugin IDs must be rejected.
+        for unknown_core in ["core.nonexistent", "core.does_not_exist", "core.unknown"] {
+            let mut m = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+            m.depends_on = vec![unknown_core.to_string()];
+            assert!(
+                m.validate().is_err(),
+                "expected unknown core plugin '{unknown_core}' to be rejected"
+            );
+        }
+
+        // Malformed / un-namespaced / whitespace / duplicate IDs must be rejected.
+        for bad_dep in [
+            "",
+            "   ",
+            " core.workspace",
+            "core.workspace ",
+            "workspace",
+            "Core.Workspace",
+            "core..workspace",
+            ".core.workspace",
+            "core.workspace.",
+            "ext/videos",
+        ] {
+            let mut m = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+            m.depends_on = vec![bad_dep.to_string()];
+            assert!(
+                m.validate().is_err(),
+                "expected malformed depends_on '{bad_dep}' to be rejected"
+            );
+        }
+
+        let mut dup = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        dup.depends_on = vec!["core.workspace".to_string(), "core.workspace".to_string()];
+        assert!(dup.validate().is_err());
+
+        Ok(())
     }
 }

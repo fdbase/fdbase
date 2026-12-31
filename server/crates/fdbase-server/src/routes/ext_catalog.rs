@@ -11,7 +11,8 @@ use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
     CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
     CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginSummary,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
+    PluginSummary,
 };
 use fdbase_proto::{ErrorBody, Role, SpaceId, SpaceRole};
 use serde::Deserialize;
@@ -177,16 +178,33 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
             vec!["chat_artifact", "context_action"],
             "none",
         ),
+        CORE_PLUGIN_WORKSPACE => (
+            "G0",
+            vec!["data", "ui"],
+            vec!["workspace_node", "editor_embed", "standalone_page"],
+            "none",
+        ),
         CORE_PLUGIN_KB => (
             "G0",
             vec!["data", "memory", "ui"],
-            vec!["file_renderer", "context_action"],
+            vec![
+                "workspace_node",
+                "editor_embed",
+                "file_renderer",
+                "context_action",
+            ],
             "none",
         ),
         CORE_PLUGIN_TABLES => (
             "G1",
             vec!["data", "tools", "ui"],
-            vec!["table_view", "context_action", "inspector"],
+            vec![
+                "workspace_node",
+                "editor_embed",
+                "table_view",
+                "context_action",
+                "inspector",
+            ],
             "none",
         ),
         CORE_PLUGIN_REFINERY => (

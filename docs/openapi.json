@@ -14476,6 +14476,255 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/workspace/nodes": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Lists all active workspace tree nodes in a space ordered by `position ASC`.",
+        "operationId": "list_workspace_nodes",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered active workspace nodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNodeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Creates a workspace tree node inside a space and emits a realtime SSE revision event.",
+        "operationId": "create_workspace_node",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkspaceNodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Workspace node created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid node fields or parent_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active workspace node with the same target_uri already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/workspace/nodes/reorder": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Atomically reorders and/or reparents workspace nodes within a space.",
+        "operationId": "reorder_workspace_nodes",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderWorkspaceNodesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated ordered workspace nodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNodeListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid reorder payload or hierarchy cycle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space/node not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/system/version": {
       "get": {
         "tags": [
@@ -16607,6 +16856,158 @@
           },
           "404": {
             "description": "Workflow not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workspace/nodes/{id}": {
+      "delete": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Soft-archives a workspace node (`archived_at = now()`) and promotes active direct children.",
+        "operationId": "delete_workspace_node",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workspace node ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceNodeId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace node soft-archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteWorkspaceNodeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace node not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Updates a workspace node's parent placement, position, cached title/icon, or pin state.",
+        "operationId": "update_workspace_node",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workspace node ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceNodeId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkspaceNodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace node updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid update or hierarchy cycle detected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace node not found or core.workspace plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -20546,6 +20947,55 @@
           }
         }
       },
+      "CreateWorkspaceNodeRequest": {
+        "type": "object",
+        "description": "Request payload to create a workspace tree node inside a space.",
+        "required": [
+          "provider_plugin",
+          "node_kind",
+          "target_uri"
+        ],
+        "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node_kind": {
+            "type": "string"
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNodeId"
+              }
+            ]
+          },
+          "position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "provider_plugin": {
+            "type": "string"
+          },
+          "target_uri": {
+            "type": "string"
+          },
+          "title_cache": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "CreatedApiTokenResponse": {
         "type": "object",
         "description": "One-time response returned upon creating a scoped API token, including the plaintext token.",
@@ -20597,6 +21047,18 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DeleteWorkspaceNodeResponse": {
+        "type": "object",
+        "description": "Response returned after soft-archiving a workspace node.",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
           }
         }
       },
@@ -21788,6 +22250,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PluginCapabilitySlot"
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "description": {
@@ -24806,6 +25274,21 @@
           }
         }
       },
+      "ReorderWorkspaceNodesRequest": {
+        "type": "object",
+        "description": "Request payload to atomically reorder and/or reparent workspace nodes within a space.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceNodeReorderItem"
+            }
+          }
+        }
+      },
       "ResourceQuotaSpec": {
         "type": "object",
         "description": "Compute and lifecycle resource quotas for sidecar/container extensions.",
@@ -25838,6 +26321,42 @@
             "type": "object",
             "required": [
               "org_id",
+              "space_id",
+              "action",
+              "type"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "node_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorkspaceNodeId"
+                  }
+                ]
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "workspace_tree_updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
               "resource_kind",
               "resource_id",
               "type"
@@ -26574,14 +27093,16 @@
       },
       "UiSlot": {
         "type": "string",
-        "description": "Six controlled frontend UI mount slots defined by ADR-0002 §5.",
+        "description": "Controlled frontend UI mount slots defined by ADR-0002 §5 & ADR-0005 §2.",
         "enum": [
           "context_action",
           "file_renderer",
           "table_view",
           "chat_artifact",
           "inspector",
-          "standalone_page"
+          "standalone_page",
+          "workspace_node",
+          "editor_embed"
         ]
       },
       "UnifiedExtensionCatalogResponse": {
@@ -27935,6 +28456,47 @@
           }
         }
       },
+      "UpdateWorkspaceNodeRequest": {
+        "type": "object",
+        "description": "Request payload to update a workspace node's placement, cached title/icon, or pin state.",
+        "properties": {
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_pinned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNodeId"
+              }
+            ]
+          },
+          "position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "title_cache": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "UploadKbFileRequest": {
         "type": "object",
         "description": "Multipart form contract for `POST /api/v1/kb/upload`.",
@@ -28834,6 +29396,141 @@
           "schedule",
           "event"
         ]
+      },
+      "WorkspaceNode": {
+        "type": "object",
+        "description": "Thin tree skeleton node in `workspace_nodes` referencing a plugin-owned resource via `target_uri`.",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "position",
+          "provider_plugin",
+          "node_kind",
+          "target_uri",
+          "title_cache",
+          "is_pinned",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "archived_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/WorkspaceNodeId"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "node_kind": {
+            "type": "string"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNodeId"
+              }
+            ]
+          },
+          "position": {
+            "type": "number",
+            "format": "double"
+          },
+          "provider_plugin": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "target_uri": {
+            "type": "string"
+          },
+          "title_cache": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WorkspaceNodeId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique identifier for a node in the unified knowledge workspace tree."
+      },
+      "WorkspaceNodeListResponse": {
+        "type": "object",
+        "description": "Response envelope returning ordered active workspace nodes for a space.",
+        "required": [
+          "nodes"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceNode"
+            }
+          }
+        }
+      },
+      "WorkspaceNodeReorderItem": {
+        "type": "object",
+        "description": "Single node placement entry within a batch reorder request.",
+        "required": [
+          "id",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WorkspaceNodeId"
+          },
+          "parent_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNodeId"
+              }
+            ]
+          },
+          "position": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       }
     },
     "securitySchemes": {

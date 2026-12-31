@@ -11,8 +11,8 @@ use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
     CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
     CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, PluginListResponse,
-    PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
+    PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, SpaceRole};
 use serde_json::json;
@@ -36,6 +36,14 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         module_id: "chat",
         name: "对话工作台",
         description: "多模型流式对话、上下文引用与 Agent 工具协作",
+        category: "core",
+        default_enabled: true,
+    },
+    CorePluginSpec {
+        id: CORE_PLUGIN_WORKSPACE,
+        module_id: "workspace",
+        name: "知识工作区",
+        description: "统一知识工作区树编排、多类型节点混排嵌套与跨资源互嵌容器",
         category: "core",
         default_enabled: true,
     },
@@ -77,7 +85,7 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         name: "项目管理",
         description: "里程碑规划、强类型任务状态流转与列表/看板双模工作台",
         category: "core",
-        default_enabled: true,
+        default_enabled: false,
     },
     CorePluginSpec {
         id: CORE_PLUGIN_COLLAB,
@@ -641,10 +649,47 @@ mod tests {
             )
             .await?;
 
-        // 1. All 15 core plugins default to enabled.
+        // 1. All 16 core plugins are registered: core.workspace defaults enabled,
+        //    core.projects defaults disabled (ADR-0005), all other core plugins default enabled.
         let initial = core.plugins.list_plugins(&owner, Some(space.id)).await?;
-        assert_eq!(initial.plugins.len(), 15);
-        assert!(initial.plugins.iter().all(|p| p.enabled && p.org_enabled));
+        assert_eq!(initial.plugins.len(), 16);
+        let ws_plugin = initial
+            .plugins
+            .iter()
+            .find(|p| p.id == CORE_PLUGIN_WORKSPACE)
+            .ok_or("missing core.workspace plugin")?;
+        assert!(ws_plugin.default_enabled && ws_plugin.org_enabled && ws_plugin.enabled);
+
+        let proj_plugin = initial
+            .plugins
+            .iter()
+            .find(|p| p.id == CORE_PLUGIN_PROJECTS)
+            .ok_or("missing core.projects plugin")?;
+        assert!(!proj_plugin.default_enabled && !proj_plugin.org_enabled && !proj_plugin.enabled);
+
+        assert!(
+            initial
+                .plugins
+                .iter()
+                .filter(|p| p.id != CORE_PLUGIN_PROJECTS)
+                .all(|p| p.default_enabled && p.enabled && p.org_enabled)
+        );
+
+        // Enabling core.projects explicitly at org level turns it on without affecting other plugins.
+        let proj_enabled = core
+            .plugins
+            .update_plugin_state(
+                &owner,
+                UpdatePluginStateRequest {
+                    plugin_id: CORE_PLUGIN_PROJECTS.to_string(),
+                    space_id: None,
+                    enabled: Some(true),
+                },
+            )
+            .await?;
+        assert!(!proj_enabled.default_enabled);
+        assert!(proj_enabled.org_enabled);
+        assert!(proj_enabled.enabled);
 
         // 2. Non-admin member cannot toggle org or space plugin states.
         assert!(matches!(

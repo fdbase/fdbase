@@ -133,6 +133,27 @@ async fn query_space_project_counts(
     Ok((projects, milestones, tasks))
 }
 
+async fn enable_core_projects_for_org(
+    app: &axum::Router,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let enabled: PluginSummary = send_json(
+        app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_PROJECTS.to_string(),
+            space_id: None,
+            enabled: Some(true),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(enabled.enabled, "core.projects must be enabled for test");
+    Ok(())
+}
+
 #[tokio::test]
 async fn projects_state_machine_rejects_illegal_transitions_and_atomic_batch_rollback()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -141,6 +162,7 @@ async fn projects_state_machine_rejects_illegal_transitions_and_atomic_batch_rol
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t32-proj-sm").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let space_a = tenant.space_id;
 
     // 1. Create a project (key: "ENG"), a milestone, and 3 tasks (t1, t2, t3 initially backlog).
@@ -486,6 +508,8 @@ async fn projects_viewer_readonly_and_cross_space_org_isolation()
     };
     let org1 = seed_isolated_org_and_login(&app, &db, "t32-rbac-org1").await?;
     let org2 = seed_isolated_org_and_login(&app, &db, "t32-rbac-org2").await?;
+    enable_core_projects_for_org(&app, &org1.token).await?;
+    enable_core_projects_for_org(&app, &org2.token).await?;
 
     // Create dedicated Space A and Space B in Org 1.
     let space_a: SpaceSummary = send_json(
@@ -988,6 +1012,7 @@ async fn projects_agent_batch_transition_and_create_require_hitl_approval()
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t32-proj-hitl").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let space_a = tenant.space_id;
 
     // 1. Verify GET /api/v1/tools?space_id=<A> exposes all 3 projects tools with exact risk levels.
@@ -1328,6 +1353,7 @@ async fn projects_plugin_toggle_lossless_and_space_delete_hook_reclaims_all_rows
         return Ok(());
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t32-proj-toggle").await?;
+    enable_core_projects_for_org(&app, &tenant.token).await?;
     let space_a = tenant.space_id;
     let needle = "ORION_PROJECTS_TOGGLE_NEEDLE";
     let soft_uri = "fdb://kb/doc/test".to_string();
