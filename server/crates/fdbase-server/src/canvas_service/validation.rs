@@ -12,7 +12,7 @@ use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_PROJECTS,
     CORE_PLUGIN_WORKFLOWS,
 };
-use fdbase_proto::{AppError, UserId};
+use fdbase_proto::{AppError, TableId, UserId};
 use serde_json::json;
 
 /// Canonical schema version for ADR-0004 Phase 1 canvas layouts.
@@ -29,6 +29,9 @@ pub const DEFAULT_HOME_SLUG: &str = "home";
 
 /// Default title for a space's primary Home canvas.
 pub const DEFAULT_HOME_TITLE: &str = "我的桌面";
+
+/// Default slug for a multi-dimensional table's dashboard (`table_view`) canvas.
+pub const DEFAULT_TABLE_VIEW_SLUG: &str = "dashboard";
 
 /// Canonical provider identifier for the MemoryHub core widget.
 pub const CORE_PLUGIN_MEMORY: &str = "core.memory";
@@ -362,6 +365,45 @@ pub fn default_home_layout() -> CanvasLayout {
                 appearance: WidgetAppearance::default(),
                 config: json!({ "items": [] }),
                 spec: json!({ "primitive": "checklist" }),
+            },
+        ],
+    }
+}
+
+/// Synthesizes the default starter dashboard layout for a `table_view` canvas scoped to `table_id`.
+#[must_use]
+pub fn default_table_view_layout(table_id: TableId, table_name: &str) -> CanvasLayout {
+    let trimmed = table_name.trim();
+    let prefix: String = if trimmed.is_empty() {
+        "数据表".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    };
+    CanvasLayout {
+        schema_version: CANVAS_SCHEMA_VERSION,
+        columns: CANVAS_COLUMNS,
+        widgets: vec![
+            CanvasWidget {
+                id: "w_table_metric".to_string(),
+                provider: "builtin".to_string(),
+                widget_type: "table_metric".to_string(),
+                size: WidgetSize::S2x1,
+                pos: WidgetPosition { col: 0, row: 0 },
+                title: format!("{prefix} · 指标汇总"),
+                appearance: WidgetAppearance::default(),
+                config: json!({ "table_id": table_id }),
+                spec: json!({ "primitive": "stat" }),
+            },
+            CanvasWidget {
+                id: "w_table_list".to_string(),
+                provider: "builtin".to_string(),
+                widget_type: "table_list".to_string(),
+                size: WidgetSize::S2x1,
+                pos: WidgetPosition { col: 2, row: 0 },
+                title: format!("{prefix} · 最新记录"),
+                appearance: WidgetAppearance::default(),
+                config: json!({ "table_id": table_id, "limit": 6 }),
+                spec: json!({ "primitive": "list" }),
             },
         ],
     }

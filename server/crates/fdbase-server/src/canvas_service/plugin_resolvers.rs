@@ -11,9 +11,9 @@
 //! 7. `pinned_memories` (`core.memory`)
 //! 8. `team_usage` (`core.usage` — strict Owner/Admin RBAC lock)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use fdbase_proto::dto::canvases::{CanvasWidget, ResolvedWidget, ResolvedWidgetStatus, WidgetSize};
 use fdbase_proto::dto::gateway::UsageSummary;
 use fdbase_proto::dto::plugins::{
@@ -24,6 +24,10 @@ use fdbase_proto::{AppError, Principal, SpaceId};
 use serde_json::{Value, json};
 
 use super::CanvasService;
+use super::plugin_formatters::{
+    MAX_CALENDAR_SCHEDULE_ITEMS, build_calendar_markers, build_calendar_schedule_items,
+    build_project_progress_payload, truncate_chars,
+};
 use super::validation::{CORE_PLUGIN_MEMORY, CORE_PLUGIN_USAGE};
 
 /// Maximum items returned by list-based core plugin widgets.
@@ -153,70 +157,11 @@ impl CanvasService {
             )
             .await?;
 
-        let mut marker_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for ev in &events {
-            let day_key = ev.starts_at.format("%Y-%m-%d").to_string();
-            *marker_counts.entry(day_key).or_insert(0) += 1;
-        }
         let href = format!("/spaces/{space_id}/calendar");
-        let markers: Vec<Value> = marker_counts
-            .into_iter()
-            .map(|(date, count)| {
-                json!({
-                    "date": date,
-                    "tone": "brand",
-                    "count": count,
-                    "href": href,
-                })
-            })
-            .collect();
-
-        let limit = widget_limit(&widget.config, 6);
-        let today = now.date_naive();
-        let tomorrow = today + Duration::days(1);
-        let mut upcoming: Vec<Value> = events
-            .iter()
-            .filter(|ev| {
-                let start_day = ev.starts_at.date_naive();
-                let end_day = ev.ends_at.date_naive();
-                (start_day <= tomorrow && end_day >= today) || start_day >= today
-            })
-            .take(limit)
-            .map(|ev| {
-                let time_label = if ev.all_day {
-                    ev.starts_at.format("%m-%d 全天").to_string()
-                } else {
-                    format!(
-                        "{} – {}",
-                        ev.starts_at.format("%m-%d %H:%M"),
-                        ev.ends_at.format("%H:%M")
-                    )
-                };
-                json!({
-                    "id": ev.id,
-                    "title": ev.title,
-                    "subtitle": time_label,
-                    "meta": ev.location,
-                    "href": href,
-                })
-            })
-            .collect();
-
-        if upcoming.is_empty() {
-            upcoming = events
-                .iter()
-                .take(limit)
-                .map(|ev| {
-                    json!({
-                        "id": ev.id,
-                        "title": ev.title,
-                        "subtitle": ev.starts_at.format("%m-%d %H:%M").to_string(),
-                        "meta": ev.location,
-                        "href": href,
-                    })
-                })
-                .collect();
-        }
+        let markers = build_calendar_markers(&events, &href);
+        let limit = widget_limit(&widget.config, MAX_CALENDAR_SCHEDULE_ITEMS)
+            .min(MAX_CALENDAR_SCHEDULE_ITEMS);
+        let upcoming = build_calendar_schedule_items(&events, now.date_naive(), limit, &href);
 
         Ok(ok_widget(
             widget,
@@ -424,33 +369,17 @@ impl CanvasService {
             .projects
             .list_projects(principal, Some(space_id), None)
             .await?;
-
-        let mut total_tasks: i64 = 0;
-        let mut done_tasks: i64 = 0;
-        let mut segments = Vec::with_capacity(projects.len().min(limit));
-        let mut items = Vec::with_capacity(projects.len().min(limit));
-
-        for project in projects.into_iter().take(limit) {
-            total_tasks += project.task_count;
-            done_tasks += project.done_task_count;
-            segments.push(json!({
-                "id": project.id,
-                "label": project.name,
-                "value": project.done_task_count,
-                "target": project.task_count,
-            }));
-            items.push(json!({
-                "id": project.id,
-                "title": project.name,
-                "subtitle": format!("{}/{} 任务完成", project.done_task_count, project.task_count),
-                "badge": project.status,
-                "href": format!("/spaces/{space_id}/projects/{}", project.id),
-            }));
-        }
+        let payload = build_project_progress_payload(&projects, space_id, limit);
 
         Ok(ok_widget(
             widget,
-            build_project_progress_spec(widget.size, done_tasks, total_tasks, segments, items),
+            build_project_progress_spec(
+                widget.size,
+                payload.done_tasks,
+                payload.total_tasks,
+                payload.segments,
+                payload.items,
+            ),
         ))
     }
 
@@ -799,15 +728,6 @@ fn parse_month_override(config: &Value) -> Option<(i32, u32)> {
     let raw = config.get("month").and_then(Value::as_str)?.trim();
     let date = NaiveDate::parse_from_str(&format!("{raw}-01"), "%Y-%m-%d").ok()?;
     Some((date.year(), date.month()))
-}
-
-fn truncate_chars(input: &str, max_chars: usize) -> String {
-    let trimmed = input.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let prefix: String = trimmed.chars().take(max_chars).collect();
-    format!("{prefix}…")
 }
 
 #[cfg(test)]

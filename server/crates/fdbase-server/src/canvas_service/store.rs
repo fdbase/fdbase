@@ -9,7 +9,10 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::CanvasService;
-use super::validation::{DEFAULT_HOME_SLUG, DEFAULT_HOME_TITLE, default_home_layout};
+use super::validation::{
+    DEFAULT_HOME_SLUG, DEFAULT_HOME_TITLE, DEFAULT_TABLE_VIEW_SLUG, default_home_layout,
+    default_table_view_layout,
+};
 
 pub(super) const CANVAS_COLS: &str = "id, org_id, space_id, scope_type, owner_user_id, table_id, slug, title, layout_json, previous_layout_json, revision, created_by, updated_by, created_at, updated_at";
 
@@ -147,6 +150,45 @@ impl CanvasService {
         .execute(self.db.pool())
         .await
         .map_err(db_err("failed initializing default home canvas"))?;
+        Ok(())
+    }
+
+    pub(super) async fn ensure_default_table_view_canvas(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        table_id: TableId,
+        table_name: &str,
+    ) -> Result<(), AppError> {
+        let layout_json = serde_json::to_value(default_table_view_layout(table_id, table_name))
+            .map_err(|err| {
+                AppError::Internal(format!(
+                    "failed serializing default table_view canvas: {err}"
+                ))
+            })?;
+        let trimmed = table_name.trim();
+        let title = if trimmed.is_empty() {
+            "仪表盘".to_string()
+        } else {
+            let short: String = trimmed.chars().take(80).collect();
+            format!("{short} · 仪表盘")
+        };
+        sqlx::query(
+            "INSERT INTO widget_canvases \
+             (org_id, space_id, scope_type, owner_user_id, table_id, slug, title, layout_json, revision, created_by, updated_by) \
+             VALUES ($1, $2, 'table_view', NULL, $3, $4, $5, $6, 1, $7, $7) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(principal.org_id.as_uuid())
+        .bind(space_id.as_uuid())
+        .bind(table_id.as_uuid())
+        .bind(DEFAULT_TABLE_VIEW_SLUG)
+        .bind(&title)
+        .bind(&layout_json)
+        .bind(principal.user_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(db_err("failed initializing default table_view canvas"))?;
         Ok(())
     }
 

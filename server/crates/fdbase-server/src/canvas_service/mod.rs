@@ -4,6 +4,7 @@
 //! space-baseline-to-personal-override editing, single-step Undo/Reset, data source discovery,
 //! and concurrent per-widget data resolution with isolated error boundaries.
 
+pub mod plugin_formatters;
 mod plugin_resolvers;
 mod resolver;
 mod store;
@@ -32,8 +33,9 @@ use uuid::Uuid;
 use store::{CANVAS_COLS, CanvasRow, db_err, row_to_canvas};
 pub use validation::{
     CANVAS_COLUMNS, CANVAS_SCHEMA_VERSION, CanvasRecordState, CanvasUpdatePlan, CanvasWriteMode,
-    DEFAULT_HOME_SLUG, DEFAULT_HOME_TITLE, MAX_WIDGETS_PER_CANVAS, compute_undo_transition,
-    compute_update_transition, default_home_layout, validate_canvas_layout,
+    DEFAULT_HOME_SLUG, DEFAULT_HOME_TITLE, DEFAULT_TABLE_VIEW_SLUG, MAX_WIDGETS_PER_CANVAS,
+    compute_undo_transition, compute_update_transition, default_home_layout,
+    default_table_view_layout, validate_canvas_layout,
 };
 
 /// Read-only service dependencies injected into [`CanvasService`] at server bootstrap.
@@ -108,6 +110,22 @@ impl CanvasService {
             .require_space_access(principal, space_id, SpaceRole::Viewer)
             .await?;
 
+        let verified_table = if scope_type == CanvasScopeType::TableView {
+            if let Some(tid) = table_id {
+                let summary = self.tables.get_table_summary(principal, tid).await?;
+                if summary.space_id != space_id {
+                    return Err(AppError::Forbidden(
+                        "table does not belong to this space".into(),
+                    ));
+                }
+                Some(summary)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut rows = self
             .fetch_scoped_canvases(
                 principal.org_id,
@@ -120,6 +138,21 @@ impl CanvasService {
 
         if rows.is_empty() && scope_type == CanvasScopeType::Home && table_id.is_none() {
             self.ensure_default_home_canvas(principal, space_id).await?;
+            rows = self
+                .fetch_scoped_canvases(
+                    principal.org_id,
+                    space_id,
+                    scope_type,
+                    table_id,
+                    principal.user_id,
+                )
+                .await?;
+        } else if rows.is_empty()
+            && scope_type == CanvasScopeType::TableView
+            && let (Some(tid), Some(table)) = (table_id, verified_table.as_ref())
+        {
+            self.ensure_default_table_view_canvas(principal, space_id, tid, &table.name)
+                .await?;
             rows = self
                 .fetch_scoped_canvases(
                     principal.org_id,
@@ -496,6 +529,30 @@ impl CanvasService {
                     None,
                     None,
                     DEFAULT_HOME_SLUG,
+                )
+                .await?
+            {
+                return Ok(baseline.into_summary());
+            }
+        } else if existing.scope_type == CanvasScopeType::TableView
+            && let Some(tid) = existing.table_id
+        {
+            let table_name = self
+                .tables
+                .get_table_summary(principal, tid)
+                .await
+                .map(|t| t.name)
+                .unwrap_or_else(|_| "仪表盘".to_string());
+            self.ensure_default_table_view_canvas(principal, existing.space_id, tid, &table_name)
+                .await?;
+            if let Some(baseline) = self
+                .find_canvas_by_key(
+                    principal.org_id,
+                    existing.space_id,
+                    CanvasScopeType::TableView,
+                    None,
+                    Some(tid),
+                    DEFAULT_TABLE_VIEW_SLUG,
                 )
                 .await?
             {
