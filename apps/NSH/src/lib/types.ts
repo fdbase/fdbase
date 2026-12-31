@@ -276,6 +276,8 @@ export interface WorkspaceNode {
   target_uri: string;
   title_cache: string;
   icon?: string | null;
+  cover_url?: string | null;
+  cover_position?: number;
   is_pinned: boolean;
   archived_at?: string | null;
   created_by?: string | null;
@@ -291,6 +293,8 @@ export interface CreateWorkspaceNodeRequest {
   target_uri: string;
   title_cache?: string;
   icon?: string | null;
+  cover_url?: string | null;
+  cover_position?: number;
 }
 
 export interface UpdateWorkspaceNodeRequest {
@@ -298,8 +302,12 @@ export interface UpdateWorkspaceNodeRequest {
   position?: number;
   title_cache?: string;
   icon?: string | null;
+  cover_url?: string | null;
+  cover_position?: number;
   is_pinned?: boolean;
 }
+
+export type UpdateWorkspaceNodePayload = UpdateWorkspaceNodeRequest;
 
 export interface ReorderWorkspaceNodeItem {
   id: string;
@@ -369,6 +377,7 @@ export interface TableSchema {
   description?: string | null;
   fields: TableField[];
   default_view?: TableViewMode;
+  views?: TableSavedView[];
   record_count?: number;
   field_count?: number;
   updated_at: string;
